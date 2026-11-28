@@ -208,7 +208,7 @@ class DisposableProjectionTests(unittest.TestCase):
             {"entity_id": "light.hamcp_contract_light", "state": "off"},
             {"entity_id": "input_text.dashboard_private", "state": driver.SENTINEL}])
         registry = project_inventory("registry", [])
-        result = scan(driver.DASHBOARD, "sha256:" + "a" * 64, states, registry, core_version="2026.9.4")
+        result = scan(driver.DASHBOARD, "sha256:" + "a" * 64, states, registry, core_version="2026.11.3")
         header = {"coverage": result["coverage"], "counts": result["counts"],
                   "sources": [states.metadata(), registry.metadata()]}
         return header, result["items"]
@@ -281,7 +281,7 @@ class DisposableRetryOnceCleanTests(unittest.TestCase):
     The beta.32 publish failure was a background ``storage_delay_save`` of
     ``repairs.issue_registry``. The observer's origin label cannot prove that
     save was independent (Core's executor and thread-safe callbacks drop the
-    request context), so the 2026.9.4 dashboard lane discards that window and
+    request context), so the 2026.11.3 dashboard lane discards that window and
     reruns it once through the alarmo lane's ``observe_retry_once_clean``; the
     rerun verifies strictly. Only the delayed-save kind may ask for the rerun.
     """
@@ -445,7 +445,7 @@ class DisposableRetainedWindowReplayTests(unittest.IsolatedAsyncioTestCase):
         commands = (["lovelace/config"] if upstream_read else []) + (
             ["config/entity_registry/list"] if native_reads else [])
         hashes = {"core.entity_registry": "a" * 64}
-        return {"interval_id": uuid.uuid4().hex, "overflow": False, "expired": False, "core_version": "2026.9.4",
+        return {"interval_id": uuid.uuid4().hex, "overflow": False, "expired": False, "core_version": "2026.11.3",
                 "coverage": {"synthetic": True}, "observer_sha256": self.observer_sha256,
                 "baseline_store_hashes": hashes, "final_store_hashes": dict(hashes),
                 "events": [{"kind": "command", "origin": "command", "command": x} for x in commands] + list(extra)}

@@ -496,5 +496,408 @@
     "dashboard_reviewed_head": "2791151b27424f686bc16c59f521ce5301517727",
     "contract": "docs/V2_4_0_BETA15_ACCEPTANCE.md",
     "installed_acceptance": "separate, not established by this source evidence"
+  },
+  "hamcp444_frontend_profile": {
+    "register": "HAMCP-444",
+    "profile_commit": "a67b691a451e0b3fc469679b07158f963a61842c",
+    "profile_frontend_version": "20261028.4",
+    "frontend_by_core": {
+      "2026.11.0": {
+        "frontend_commit": "a67b691a451e0b3fc469679b07158f963a61842c",
+        "frontend_version": "20261028.4"
+      },
+      "2026.11.3": {
+        "frontend_commit": "1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa",
+        "frontend_version": "20261028.8"
+      }
+    },
+    "unmapped_core": "frontend_commit reports the profile commit and default_rules_applicable is false; built-in defaults stay off (source_gate_pending)",
+    "frontend_execution": false,
+    "source_handling": "downloaded frontend source was hash-checked against the git tree blobs and read or diffed only; it was never built or run",
+    "cited_file_bindings": [
+      {
+        "path": "src/common/const.ts",
+        "git_blob_20261028_4": "3c00b776821108744fb1619531ae721c24db0e73",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "b91f81193f816a4e7b599a160ce767d72df25fa028653c4a8eaaa915fec1eeb7"
+      },
+      {
+        "path": "src/components/entity/ha-entity-toggle.ts",
+        "git_blob_20261028_4": "4376892ffb8ff04d5b5612fb6853a2356d9ade43",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "c3744af332f55f13fd4ae3c117ecd82603557fb19e508d23c81a666b8a6249b8"
+      },
+      {
+        "path": "src/components/tile/ha-tile-icon.ts",
+        "git_blob_20261028_4": "4c3a365596344d138907f7903af6ca57eee874ac",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "dbfe65c9d8702168f4bc4004a10f9fccf64ee4f9160c3d7ae5837a01b5fef01d"
+      },
+      {
+        "path": "src/data/input_datetime.ts",
+        "git_blob_20261028_4": "943b6c3c351aa1471d7dcb738ff3bc75cc9a71de",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "d56bdf109d92f087e5d59d5e2e59a7d801be1c6c2f9133fe471affc5610a6708"
+      },
+      {
+        "path": "src/data/input_select.ts",
+        "git_blob_20261028_4": "2be7274243f3ef05e640c0d413c5aa6dcfa20823",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "76e179cb480d7deda91ad9c3f841055ea3e2fab9ce0e65aa3448576341d30071"
+      },
+      {
+        "path": "src/data/input_text.ts",
+        "git_blob_20261028_4": "3b2f10614699645706eab7b7fe246bc4b971646d",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "c396458a66775fed3ccb37aa196f4ccf371e4ff0137563c670f4666ee707f375"
+      },
+      {
+        "path": "src/data/lovelace/config/section.ts",
+        "git_blob_20261028_4": "5f1dc5e0d6e72d9db095b76dedbc40f61bdb39af",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "f5d06df65ff7205030ee021e685be8ecad004d8dda5c38441b904d2b6f8ecc55"
+      },
+      {
+        "path": "src/data/lovelace/config/types.ts",
+        "git_blob_20261028_4": "b5b15ed37ae8ddae21464dae7778a2afb074e563",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "70a975c21218de671e0f5fa5810b81272905626f114ddac2374b6ee95f5b2069"
+      },
+      {
+        "path": "src/data/lovelace/config/view.ts",
+        "git_blob_20261028_4": "59b2edc9db1ac8a46ee12994ba842bafd8c49d84",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "284d44aff55138b96c2740cd3634427e2e9d0a2bf0683bb766455382b25d3ae2"
+      },
+      {
+        "path": "src/panels/lovelace/cards/hui-button-card.ts",
+        "git_blob_20261028_4": "bd7e11a843e8802bcd1bd1b82b70dda9036493ae",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "21f94fc0ccd7a804850e8364894148ae2d6e9c93818f9e1bba827e75946fdf35"
+      },
+      {
+        "path": "src/panels/lovelace/cards/hui-conditional-card.ts",
+        "git_blob_20261028_4": "ca53b589bca95d0937f24cc57e138dcafe288f99",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "a489876cff081c863f5848bd78d712e1b5ccd4bfa4c0c729a803f20a93a6433c"
+      },
+      {
+        "path": "src/panels/lovelace/cards/hui-entities-card.ts",
+        "git_blob_20261028_4": "1e7d02f6da8e5c4714c009854c94439365dbb5c4",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "a5bdff774472b83d1bb4a1a27b39d72f59cac79d4aa70e96fbfc1a6dc4861570"
+      },
+      {
+        "path": "src/panels/lovelace/cards/hui-grid-card.ts",
+        "git_blob_20261028_4": "fc11b6b89a3f01432f2e0c0b11062badb56f730a",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "0a52a59bbb507c8f71f6bea557449d2ff8818b4662f445740be42129192b0ed3"
+      },
+      {
+        "path": "src/panels/lovelace/cards/hui-stack-card.ts",
+        "git_blob_20261028_4": "f8a3a426d9cb9130a3f331ebea2812e79385a6d0",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "09f9c24a979bfa5127b7e60c8f2cafeed9d6b608f9a3005cabd3197b08aeb831"
+      },
+      {
+        "path": "src/panels/lovelace/cards/hui-tile-card.ts",
+        "git_blob_20261028_4": "8395f4eb62c2ce92eae0f53ecd7cb959a28578f2",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "ca0c30b570706a2c98eff82bca01c2aca4565af0b41afb8450c423f4897db6c3"
+      },
+      {
+        "path": "src/panels/lovelace/cards/migrate-card-config.ts",
+        "git_blob_20261028_4": "75c439cb6d63515e55ef76dc79fb9df2ef51c192",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "61ddfc95491d1eaff2b0c0e8846701488c795169796d2876d311aa74b50e0457"
+      },
+      {
+        "path": "src/panels/lovelace/common/entity/turn-on-off-entities.ts",
+        "git_blob_20261028_4": "2ec57543c1b17a83d7fff4e13d358acafafab1dc",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "a16d7c8805001fe7374c86a1bbe11005c579f410a4b2eadcd956fc251d4c6640"
+      },
+      {
+        "path": "src/panels/lovelace/common/find-entities.ts",
+        "git_blob_20261028_4": "145023edde662c81b8c52c286a67074aee04cd05",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "761cddc3c7e198fb942484b222092ab82a1b21bde3021f5da40ebdd4b939d818"
+      },
+      {
+        "path": "src/panels/lovelace/common/handle-action.ts",
+        "git_blob_20261028_4": "71effde7f01a3da08d27feb9cba7d47593c1eddc",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": true,
+        "sha256_20261028_4": "cd9302fc32ec23a3d02460e366f89b0997baf11561937e2022e6fea4df3182f4",
+        "git_blob_20261028_8": "a3b537bcf831bcdf3a79b87a86c17c05b73f98b4",
+        "sha256_20261028_8": "1718f86b7f0c6eee8df96578644debbe521db02f8000150d9e5dae7a8f88d278"
+      },
+      {
+        "path": "src/panels/lovelace/common/process-config-entities.ts",
+        "git_blob_20261028_4": "f9ff1d85c8c3c56f2119161fbfe0826ddfb98170",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "9944ea2014a25ef1cccf3624f34047a03034ca1e6fd597e1edcea68694a766fc"
+      },
+      {
+        "path": "src/panels/lovelace/common/validate-condition.ts",
+        "git_blob_20261028_4": "891f0273627057f729885b7a388a2e1703bf97b3",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "55adf3b6bcfce587ee2e4f07e8899c8f90e48dcce7d42cec4708683215588baf"
+      },
+      {
+        "path": "src/panels/lovelace/components/hui-conditional-base.ts",
+        "git_blob_20261028_4": "4852345aef30faeda0fec0438aa1a2a18844e13a",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "f725e656d9e7b3bcbb07c636cf25730232a9155346024208a709e99ba1678a2c"
+      },
+      {
+        "path": "src/panels/lovelace/components/hui-entities-toggle.ts",
+        "git_blob_20261028_4": "7b8c41d5015456f0fe2307c55988760c303a0fa7",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "33fa46a894d69ea056295c5c427a7f047f34c891a966fc700c5c33010d7fd83a"
+      },
+      {
+        "path": "src/panels/lovelace/components/hui-generic-entity-row.ts",
+        "git_blob_20261028_4": "c3dfe49c0b84d12dfa0af4734801de40459a7ae7",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "10483422aaacebeba25ff04c639ed1b5c392c899b852ddaeb3e353a7c6e99e30"
+      },
+      {
+        "path": "src/panels/lovelace/create-element/create-element-base.ts",
+        "git_blob_20261028_4": "3f6d96d486efc21b6d7c367ae8882d121cc1c7f5",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "9b4f30ba3135ee3298369b845f4c13904d92eb5c0d02a60126f59865af7d6fe8"
+      },
+      {
+        "path": "src/panels/lovelace/create-element/create-row-element.ts",
+        "git_blob_20261028_4": "6532bb478f1a4399c3afe92bfac91f94dcd1ec23",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "755c56752e2abbda8a2ed661087d8b98ba102767786c829e915e9c5e2f5a86aa"
+      },
+      {
+        "path": "src/panels/lovelace/entity-rows/hui-input-button-entity-row.ts",
+        "git_blob_20261028_4": "5d5371cac7816deecc043d6e171ce8c1ca4f64d2",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "5d1f8cd541eefb6c45a9e3038c3b6acda2d9d1dcb5b18c428ff792ff7d279bc1"
+      },
+      {
+        "path": "src/panels/lovelace/entity-rows/hui-input-datetime-entity-row.ts",
+        "git_blob_20261028_4": "f379b8b0649636c3525efcd207ec193f8f4e6f2b",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "ff9e86081609050658657fcf944fe14d8c1b95ccddccf9b47b886de4ef162441"
+      },
+      {
+        "path": "src/panels/lovelace/entity-rows/hui-input-number-entity-row.ts",
+        "git_blob_20261028_4": "5422658e6b8a1fa1d048282ccbc592830dea435f",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "ebd4b70e1bca8260e3a4f3ebcd04c76d64d0b8f918aa6a8a559cb92355c4ff61"
+      },
+      {
+        "path": "src/panels/lovelace/entity-rows/hui-input-select-entity-row.ts",
+        "git_blob_20261028_4": "3fd3241de9635540ac39b65b84af3978e462e7eb",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "c4d677b1225edd2d2032c08676ec21a4237b1646aec6b44d0006e39b8e54dfbc"
+      },
+      {
+        "path": "src/panels/lovelace/entity-rows/hui-input-text-entity-row.ts",
+        "git_blob_20261028_4": "ae002f352a25ce1627191476280c68a9c4c0c920",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "d3920f321ae18a76097e9242f27c910cf3f68f29af49174ce9f2bd915e05f02b"
+      },
+      {
+        "path": "src/panels/lovelace/entity-rows/hui-simple-entity-row.ts",
+        "git_blob_20261028_4": "de48717041b672edde4f804827f1e84a4a0334c5",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "2c15c8d63c513f8be5d3453ed5d23226301bf3b00fb9f965c91bffb99958cbfe"
+      },
+      {
+        "path": "src/panels/lovelace/entity-rows/hui-toggle-entity-row.ts",
+        "git_blob_20261028_4": "34c5706cbf68a440ba13657ac1ff6e55ed23c614",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "e008397fd927eebf366c9b4d16b8ebfbfd576bdfd546926ae4ebd4c221fe33f1"
+      },
+      {
+        "path": "src/panels/lovelace/special-rows/hui-attribute-row.ts",
+        "git_blob_20261028_4": "439087380814ad3a75ce5776a253eed727c7d70d",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "0bd3357c21a49e59a1f982e7f101eeffcf82666613773db3316ce7e80d0fa41c"
+      },
+      {
+        "path": "src/panels/lovelace/special-rows/hui-button-row.ts",
+        "git_blob_20261028_4": "1ffe93a0e7f69ce26d6b25a00c604d0bca406035",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "177c3087c83c5bcc4a38c720d1acaeb0bc8b2b672090e40561e478a11f779e52"
+      },
+      {
+        "path": "src/panels/lovelace/special-rows/hui-call-service-row.ts",
+        "git_blob_20261028_4": "2894460e1c6ccb4daa6536bfed38e2e54af39a29",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "513beb18b82b38edbe490925d02928a4636682f7fd469207d16c0ee212e3f098"
+      },
+      {
+        "path": "test/common/entity/can_toggle_domain.test.ts",
+        "git_blob_20261028_4": "59157b0e09f4608f2f2e0f80f7d8a54d23ca9d54",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "9822a0932e168ec06e2d588dcbf0bcf6703d7c4859f3493f19701c367105b9ca"
+      },
+      {
+        "path": "test/common/entity/can_toggle_state.test.ts",
+        "git_blob_20261028_4": "aad816438bbe5d71717930d39e791b5099fa62fe",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "e9ac8613705adb1f5885df30f468150c1807bc2fd3ddee07f8ddc5565edc5923"
+      },
+      {
+        "path": "test/panels/lovelace/cards/hui-tile-card.test.ts",
+        "git_blob_20261028_4": "f938765851863e7d9bdd3ff1c7072aaa5b5032e1",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "8ccb8779ca7c411d0063b4908fa98a49dd959fc88a49fbb9a7f4118ab7736177"
+      },
+      {
+        "path": "test/panels/lovelace/common/directives/action-handler-directive.test.ts",
+        "git_blob_20261028_4": "59e7c1ac23d5274000e17f8755c3acd77b32b68c",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "409cecbe635c1b30744a896a1aa788e7af1bac7660195b6434ca433b026f7e51"
+      },
+      {
+        "path": "test/panels/lovelace/common/validate-condition.test.ts",
+        "git_blob_20261028_4": "8470ea685bcdbf5b5ef2949bfd2e5e3a87d75718",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "e588c8bfc6ce5d7de9d82d9beb4fe50f0863ae70235c12858568f9e6d42214b8"
+      },
+      {
+        "path": "test/panels/lovelace/handle-action.test.ts",
+        "git_blob_20261028_4": "dd26a98cba31facb39f8f12f0ac1025fccb6936f",
+        "changed_from_20260826_7": false,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "5ef5948685f39d0fd59e9c31d7f94b09290755a5b4607444738a42694445ee98"
+      }
+    ],
+    "changed_rules": [
+      {
+        "rule": "condition_entity_id_gap",
+        "path": "src/panels/lovelace/common/validate-condition.ts",
+        "sha256": "55adf3b6bcfce587ee2e4f07e8899c8f90e48dcce7d42cec4708683215588baf",
+        "git_blob": "891f0273627057f729885b7a388a2e1703bf97b3",
+        "lines": "53,134-135,192-198,241-247",
+        "behavior": "state/numeric_state prefer a Core-form entity_id over entity and the host entity. The analyzer reports a gap for a condition with entity_id and takes no reference from entity."
+      },
+      {
+        "rule": "condition_enabled_gap",
+        "path": "src/common/condition/translate.ts",
+        "sha256": "de0250a02b0b9425576424294b00b746ea2565c20db14c6519f6e08bf19dbca9",
+        "git_blob": "8891689f3925b06b61526e9d75c84ab7a3af6117",
+        "lines": "97-99",
+        "behavior": "enabled false is skipped by Core inside and/or/not; any other non-true enabled is left to Core. The analyzer reports a dynamic_value gap and does not walk that condition."
+      },
+      {
+        "rule": "condition_single_child",
+        "path": "src/common/condition/sanitize.ts",
+        "sha256": "bc0d94ec63a41fb7b452d6dd3ff26d991a41c64a5ddd1ba66feaecfba4bffc59",
+        "git_blob": "53755c1c8d4b9d471798d4f446446f85b032ae53",
+        "lines": "12-33",
+        "behavior": "Logical conditions accept one condition object or a list (ensureArray). The analyzer walks a dict as one child; a missing or null conditions stays malformed."
+      },
+      {
+        "rule": "condition_single_child",
+        "path": "src/common/condition/translate.ts",
+        "sha256": "de0250a02b0b9425576424294b00b746ea2565c20db14c6519f6e08bf19dbca9",
+        "git_blob": "8891689f3925b06b61526e9d75c84ab7a3af6117",
+        "lines": "39-41,286-303",
+        "behavior": "logicalChildren uses ensureArray; missing conditions is treated as true by the translation."
+      },
+      {
+        "rule": "icon_reachability",
+        "path": "src/panels/lovelace/cards/tile/tile-card-helpers.ts",
+        "sha256": "35f51b1b19127010f1fad23d8525202599b14dccaf340bca0323c66b9c4e5c84",
+        "git_blob": "315a3d4f45c7ff56e880720f7df22beef2dfe586",
+        "lines": "33-37",
+        "behavior": "hasTileIconAction is true when icon_tap_action is absent or any icon tap, hold or double tap action is set, so an icon hold-only config keeps the icon interactive."
+      },
+      {
+        "rule": "icon_reachability",
+        "path": "src/panels/lovelace/cards/hui-tile-card.ts",
+        "sha256": "ca0c30b570706a2c98eff82bca01c2aca4565af0b41afb8450c423f4897db6c3",
+        "git_blob": "8395f4eb62c2ce92eae0f53ecd7cb959a28578f2",
+        "lines": "45,177-183,312-326",
+        "behavior": "The icon's interactive property is hasTileIconAction(config); icon actions dispatch through _handleIconAction. The analyzer emits the icon slots and no gap for tap none plus hold or double tap."
+      },
+      {
+        "rule": "icon_reachability",
+        "path": "src/components/tile/ha-tile-icon.ts",
+        "sha256": "dbfe65c9d8702168f4bc4004a10f9fccf64ee4f9160c3d7ae5837a01b5fef01d",
+        "git_blob": "4c3a365596344d138907f7903af6ca57eee874ac",
+        "lines": "28-29,64-68,92-96",
+        "behavior": "interactive false still disables pointer and focus; only its inputs changed (see tile-card-helpers)."
+      },
+      {
+        "rule": "section_nested_sections_gap",
+        "path": "src/panels/lovelace/sections/hui-section.ts",
+        "sha256": "1bdeeecc946cbb11e95c1dfbe26ef35991f5dd56fe41bb2a062c6b55e0d66c8f",
+        "git_blob": "890da95ca279faec6db580d154e6235b28cada6d",
+        "lines": "106,411-441",
+        "behavior": "A section renders nested config.sections as child sections. The analyzer does not walk them and reports a gap; the section's own cards are walked."
+      }
+    ],
+    "unchanged_rules": {
+      "summary": "every other cited file that changed from 20260826.7 was diffed; the changes do not alter a behavior the rules model",
+      "row_domains": "create-row-element.ts maps fan to a new fan row instead of toggle; a non-helper row with no supported type was a gap before and stays a gap",
+      "condition_kinds": "validate-condition.ts adds Core visibility conditions (sun, zone, template, device, platform); kinds outside the profile stay gaps",
+      "conditional_base": "hui-conditional-base.ts passes every condition to its listeners; the analyzer never evaluates visibility",
+      "helpers_and_toggles": "helper rows, ha-entity-toggle and the input_text/input_select dispatch changed labels and the callService argument only; domains and services are unchanged",
+      "tile_defaults": "tile-card-helpers.ts keeps tap more-info and icon tap toggle for DOMAINS_TOGGLE plus button, input_button and scene, else none"
+    },
+    "superseded_rows": {
+      "icon_reachability": "the 20260826.7 row's icon hold-only gap no longer applies; see changed_rules"
+    },
+    "review_20261028_8": {
+      "changed_cited_files": [
+        "src/panels/lovelace/common/handle-action.ts"
+      ],
+      "sha256": "1718f86b7f0c6eee8df96578644debbe521db02f8000150d9e5dae7a8f88d278",
+      "git_blob": "a3b537bcf831bcdf3a79b87a86c17c05b73f98b4",
+      "lines": "17-21,129-145",
+      "judgment": "navigate fires a cancelable hass-navigate event before navigating; no control, service or default changes, so no rule changes from 20261028.4"
+    },
+    "known_gap_follow_up": "a Core-form entity_id in a state or numeric_state condition stays a gap"
   }
 }
