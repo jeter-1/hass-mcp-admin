@@ -213,16 +213,43 @@ _INPUT_TEXT_MAX_LENGTH = 255
 # millisecond per character, so only a pattern this short is compiled.
 _INPUT_TEXT_PATTERN_MAX_LENGTH = 255
 _STORAGE_HELPER_TEXT_MAX_LENGTH = 255
+# Core keeps a state of at most 255 characters; a longer selected option
+# makes the state fall back to unknown (core.py StateMachine
+# async_set_internal).
+_INPUT_SELECT_OPTION_MAX_LENGTH = 255
 # The one duration form Core stores.  ASCII digits only, and never ``$`` or
 # ``\d``: both would let a trailing newline or another script's digits pass.
 _TIMER_DURATION = re.compile(r"(0|[1-9][0-9]*):[0-5][0-9]:[0-5][0-9]")
 # Core keeps a duration as a ``timedelta``, whose largest value is this many
 # whole hours (plus 59:59).
 _TIMER_CORE_MAX_HOURS = 23999999999
-_TIMER_STRICT_MAX_HOURS = 99999
-_COUNTER_SAFE_INTEGER = 2**53 - 1
-_DATE_TEXT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
-_TIME_TEXT = re.compile(r"([0-9]{2}):([0-9]{2}):([0-9]{2})")
+# Starting a timer adds its duration to the current time, which overflows
+# after the year 9999: from about 69890000 hours at the end of 2026.  The
+# refusal uses this fixed bound, so it does not depend on the date.
+_TIMER_START_MAX_HOURS = 50000000
+_TIMER_LONG_WARNING_HOURS = 99999
+_HOURS_PER_YEAR = 8766
+# A browser reads JSON numbers as doubles, exact up to this magnitude.
+_COUNTER_BROWSER_EXACT = 2**53 - 1
+# Core's store writer (orjson) refuses an integer outside this range.
+_COUNTER_STORE_MINIMUM = -(2**63)
+_COUNTER_STORE_MAXIMUM = 2**64 - 1
+# How Core 2026.11.3 reads input_datetime ``initial`` at start-up
+# (input_datetime/entity.py parse_initial_datetime): util/dt.py
+# parse_datetime with both parts, parse_date (strptime) with the date only,
+# parse_time with the time only.  These reproduce the regular-expression
+# and strptime paths for ASCII digits with no trailing newline.  A spelling
+# only Core's ciso8601 path reads is not reproduced, so it is refused as
+# one Engineering cannot confirm.
+_DATETIME_READABLE = re.compile(
+    r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})[T ]([0-9]{1,2}):([0-9]{1,2})"
+    r"(?::([0-9]{1,2})(?:\.([0-9]{1,6})[0-9]{0,6})?)?"
+    r"(Z|[+-][0-9]{2}(?::?[0-9]{2}(?::?[0-9]{2})?)?)?"
+)
+_DATE_READABLE = re.compile(r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})")
+_TIME_READABLE = re.compile(
+    r"([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?::[0-9]{1,2})*)?"
+)
 # J-5: fields a plan may keep at their current stored value without stating
 # it, because the read view shows only presence and length.
 KEEP_CURRENT_FIELDS: dict[str, frozenset[str]] = {
@@ -2024,109 +2051,190 @@ def _validate_input_datetime(config: dict[str, Any]) -> list[str]:
     return errors
 
 
-# HAMCP-346 design section 4: Engineering's rules that are narrower than
-# Core's for the update-only helper types.  Each refuses a new value only; a
-# value carried from the stored item is kept and disclosed.  ``accepts`` is
-# quoted in the refusal, ``protects`` in the release notes.
+# HAMCP-346 design section 4, with Josh's R1 (2026-11-28): Engineering
+# refuses a value Core accepts only where that value demonstrably breaks the
+# helper, or where Engineering cannot confirm it does not.  Each rule refuses
+# a new value only; a value carried from the stored item is kept and
+# disclosed.  The refusal quotes ``effect`` and ``accepts``.
 _ALL_UPDATE_ONLY = tuple(sorted(UPDATE_ONLY_HELPER_TYPES))
 STORAGE_HELPER_STRICTER_RULES: dict[str, dict[str, Any]] = {
-    "name_not_blank": {
-        "types": _ALL_UPDATE_ONLY,
-        "fields": ("name",),
-        "accepts": "a name with at least one character that is not white space",
-        "protects": (
-            "a helper with a blank name, which cannot be told apart in "
-            "lists and pickers"
-        ),
-    },
-    "name_max_length": {
-        "types": _ALL_UPDATE_ONLY,
-        "fields": ("name",),
-        "accepts": "a name of at most 255 characters",
-        "protects": "a name too long for lists, pickers and the approval page",
-    },
-    "icon_max_length": {
-        "types": _ALL_UPDATE_ONLY,
-        "fields": ("icon",),
-        "accepts": "an icon of at most 255 characters",
-        "protects": "an icon string no icon set could name",
-    },
     "timer_duration_max_hours": {
         "types": ("timer",),
         "fields": ("duration",),
-        "accepts": "a duration of at most 99999 hours, as H:MM:SS",
-        "protects": "a mistyped duration that makes a timer run for years",
+        "effect": (
+            "starting a timer this long can fail with an overflow error, "
+            "because it would end after the year 9999"
+        ),
+        "accepts": "a duration of at most 50000000 whole hours, as H:MM:SS",
     },
-    "input_select_option_not_empty": {
+    "input_select_option_max_length": {
         "types": ("input_select",),
         "fields": ("options",),
-        "accepts": "options that each have at least one character",
-        "protects": "an empty option, which shows as a blank choice",
+        "effect": (
+            "selecting an option longer than 255 characters fails and the "
+            "helper's state falls back to unknown"
+        ),
+        "accepts": "options of at most 255 characters each",
     },
     "input_text_pattern_compiles": {
         "types": ("input_text",),
         "fields": ("pattern",),
-        "accepts": (
-            "a regular expression of at most 255 characters that Python's "
-            "re module compiles"
+        "effect": (
+            "Home Assistant cannot compile this pattern, so every later "
+            "change of the text fails"
         ),
-        "protects": (
-            "a pattern Home Assistant cannot compile, which makes every "
-            "later change of the text fail"
-        ),
+        "accepts": "a regular expression that Python's re module compiles",
     },
-    "input_datetime_initial_format": {
+    "input_text_pattern_max_length": {
+        "types": ("input_text",),
+        "fields": ("pattern",),
+        "effect": (
+            "a pattern longer than 255 characters is too long for "
+            "Engineering to confirm it compiles"
+        ),
+        "accepts": "a pattern of at most 255 characters",
+    },
+    "input_datetime_initial_readable": {
         "types": ("input_datetime",),
         "fields": ("has_date", "has_time", "initial"),
+        "effect": (
+            "Engineering cannot confirm Home Assistant reads this initial "
+            "value for the chosen date and time parts, and a value it "
+            "cannot read stops the helper from loading"
+        ),
         "accepts": (
             "initial as YYYY-MM-DD HH:MM:SS with both has_date and "
             "has_time, YYYY-MM-DD with has_date only, or HH:MM:SS with "
-            "has_time only; omit initial to clear it"
-        ),
-        "protects": (
-            "an initial value Home Assistant cannot read for the chosen "
-            "date and time parts when it next loads the helper"
+            "has_time only, or another spelling Engineering confirms Home "
+            "Assistant reads; omit initial to clear it"
         ),
     },
     "counter_step_positive": {
         "types": ("counter",),
         "fields": ("step",),
+        "effect": (
+            "a step of 0 makes every counter.set_value call fail with a "
+            "division by zero"
+        ),
         "accepts": "a step of 1 or more",
-        "protects": "a counter whose increment and decrement do nothing",
+    },
+    "counter_integer_64_bit": {
+        "types": ("counter",),
+        "fields": ("initial", "maximum", "minimum", "step"),
+        "effect": (
+            "Home Assistant cannot save a number outside the 64-bit range "
+            "to its store"
+        ),
+        "accepts": (
+            "integers from -9223372036854775808 to 18446744073709551615 "
+            "for initial, minimum, maximum and step"
+        ),
+    },
+}
+# Values Core accepts that only cost usability (R1): the owner can still set
+# them, and the plan says what follows.  A value carried from the stored
+# item gives no warning.  ``warning`` is the plan's text, or ``None`` where
+# the text depends on the value.
+STORAGE_HELPER_PLAN_WARNINGS: dict[str, dict[str, Any]] = {
+    "name_not_blank": {
+        "types": _ALL_UPDATE_ONLY,
+        "fields": ("name",),
+        "warning": (
+            "{helper_type} name is blank: this helper will have no visible "
+            "name in lists and pickers."
+        ),
+    },
+    "name_max_length": {
+        "types": _ALL_UPDATE_ONLY,
+        "fields": ("name",),
+        "warning": (
+            "{helper_type} name is longer than 255 characters: it may not "
+            "fit in lists, pickers or the approval page."
+        ),
+    },
+    "icon_max_length": {
+        "types": _ALL_UPDATE_ONLY,
+        "fields": ("icon",),
+        "warning": (
+            "{helper_type} icon is longer than 255 characters: no icon set "
+            "names an icon this long, so the helper may show no icon."
+        ),
+    },
+    "timer_duration_years": {
+        "types": ("timer",),
+        "fields": ("duration",),
+        "warning": None,
+    },
+    "input_select_option_not_empty": {
+        "types": ("input_select",),
+        "fields": ("options",),
+        "warning": (
+            "input_select has an empty option: it shows as a blank choice."
+        ),
+    },
+    "input_datetime_initial_spelling": {
+        "types": ("input_datetime",),
+        "fields": ("has_date", "has_time", "initial"),
+        "warning": None,
     },
     "counter_initial_within_bounds": {
         "types": ("counter",),
         "fields": ("initial", "maximum", "minimum"),
-        "accepts": (
-            "minimum <= initial <= maximum, where a null bound is no bound"
-        ),
-        "protects": (
-            "a counter whose stored start value is outside its own limits"
+        "warning": (
+            "counter initial is outside its minimum and maximum: after a "
+            "start without a restored value the counter shows its initial "
+            "value, outside its own limits, and a reset moves it to the "
+            "nearest limit."
         ),
     },
-    "counter_integer_safe_range": {
+    "counter_minimum_above_maximum": {
+        "types": ("counter",),
+        "fields": ("maximum", "minimum"),
+        "warning": (
+            "counter minimum is above its maximum: every increment, "
+            "decrement and reset ends at the maximum, and every "
+            "counter.set_value call fails."
+        ),
+    },
+    "counter_integer_browser_exact": {
         "types": ("counter",),
         "fields": ("initial", "maximum", "minimum", "step"),
-        "accepts": (
-            "integers from -9007199254740991 to 9007199254740991 for "
-            "initial, minimum, maximum and step"
-        ),
-        "protects": (
-            "a number too large for a browser to show exactly or for Home "
-            "Assistant to save"
+        "warning": (
+            "counter {field} is beyond 9007199254740991 in size: a browser "
+            "shows it rounded, and saving this helper from the Home "
+            "Assistant UI can write the rounded value back."
         ),
     },
 }
+# Rules judged one field at a time, so one carried field never waives the
+# rule for another.
+_PER_FIELD_RULES = frozenset(
+    {"counter_integer_64_bit", "counter_integer_browser_exact"}
+)
 # The stored form of ``initial`` for each allowed pair of (has_date,
-# has_time), with a made-up example; Core refuses the pair (False, False).
+# has_time), with a made-up example and the other spellings Engineering
+# confirms Core reads; Core refuses the pair (False, False).
 _INPUT_DATETIME_INITIAL_FORMS = {
     (True, True): (
         "has_date and has_time",
         "YYYY-MM-DD HH:MM:SS",
         "2000-01-02 03:04:05",
+        "a T in place of the space, a one-digit month, day, hour, minute "
+        "or second, no seconds, a fraction of a second after the seconds, "
+        "and an offset at the end as Z, +HH, +HHMM or +HH:MM (or with -)",
     ),
-    (True, False): ("has_date only", "YYYY-MM-DD", "2000-01-02"),
-    (False, True): ("has_time only", "HH:MM:SS", "03:04:05"),
+    (True, False): (
+        "has_date only",
+        "YYYY-MM-DD",
+        "2000-01-02",
+        "a one-digit month or day",
+    ),
+    (False, True): (
+        "has_time only",
+        "HH:MM:SS",
+        "03:04:05",
+        "one-digit parts, and HH:MM without seconds",
+    ),
 }
 _KEPT_AS_STORED = "kept as stored; outside Engineering's rule for new values"
 _RESTORED_AS_STORED = (
@@ -2168,14 +2276,16 @@ def storage_helper_stricter_findings(
     baseline: dict[str, Any] | None,
     *,
     restoring: bool = False,
-) -> tuple[list[str], list[dict[str, Any]]]:
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
     """Judge one HAMCP-346 proposal against Engineering's stricter rules.
 
     ``baseline`` is the stored item the plan read, or for an undo the item
     it restores; ``None`` waives nothing.  A rule is waived when every field
     it reads is carried from the baseline exactly, and each waiver is
     returned so the plan can disclose it.  Core's own rules are checked
-    first and are never waived.  Returns ``(errors, kept)``.
+    first and are never waived.  Returns ``(errors, kept, warnings)``; a
+    warning names a new value Core accepts that only costs usability, and
+    a refused proposal has none.
     """
 
     if resource_type not in UPDATE_ONLY_HELPER_TYPES:
@@ -2185,10 +2295,10 @@ def storage_helper_stricter_findings(
     if not isinstance(proposed, dict) or not _mapping_keys_are_strings(
         proposed
     ):
-        return ["proposed_config must be an object with string keys"], []
+        return ["proposed_config must be an object with string keys"], [], []
     core_errors = _validate_update_only_helper(resource_type, proposed)
     if core_errors:
-        return _deduplicate(core_errors), []
+        return _deduplicate(core_errors), [], []
     if baseline is not None and not isinstance(baseline, dict):
         raise TypeError("baseline must be an object or null")
     stored = (
@@ -2198,10 +2308,12 @@ def storage_helper_stricter_findings(
     )
     errors: list[str] = []
     kept: list[dict[str, Any]] = []
-    for rule_id, fields in _stricter_rule_instances(resource_type, proposed):
+    for rule_id, fields in _rule_instances(
+        STORAGE_HELPER_STRICTER_RULES, resource_type, proposed
+    ):
         if _stricter_rule_holds(rule_id, fields, proposed):
             continue
-        if stored is not None and _stricter_rule_carried(
+        if stored is not None and _rule_carried(
             resource_type, rule_id, fields, proposed, stored
         ):
             kept.append(
@@ -2214,10 +2326,26 @@ def storage_helper_stricter_findings(
             continue
         errors.append(
             f"{resource_type} {', '.join(fields)} is outside Engineering's "
-            f"rule {rule_id} for new values; accepted: "
+            f"rule {rule_id} for new values: "
+            f"{STORAGE_HELPER_STRICTER_RULES[rule_id]['effect']}; accepted: "
             f"{_stricter_rule_accepts(rule_id, proposed)}"
         )
-    return errors, kept
+    if errors:
+        return errors, kept, []
+    warnings: list[dict[str, Any]] = []
+    for rule_id, fields in _rule_instances(
+        STORAGE_HELPER_PLAN_WARNINGS, resource_type, proposed
+    ):
+        text = _plan_warning_text(resource_type, rule_id, fields, proposed)
+        if text is None or (
+            stored is not None
+            and _rule_carried(resource_type, rule_id, fields, proposed, stored)
+        ):
+            continue
+        warnings.append(
+            {"fields": list(fields), "rule": rule_id, "warning": text}
+        )
+    return errors, kept, warnings
 
 
 def _stricter_rule_accepts(rule_id: str, proposed: dict[str, Any]) -> str:
@@ -2227,19 +2355,21 @@ def _stricter_rule_accepts(rule_id: str, proposed: dict[str, Any]) -> str:
     never quotes a proposed or stored value.
     """
 
-    if rule_id == "input_datetime_initial_format":
-        parts, form, example = _INPUT_DATETIME_INITIAL_FORMS[
+    if rule_id == "input_datetime_initial_readable":
+        parts, form, example, also = _INPUT_DATETIME_INITIAL_FORMS[
             (proposed["has_date"], proposed["has_time"])
         ]
         return (
             f"initial as {form} for this helper ({parts}), for example "
-            f'"{example}"; omit initial to clear it'
+            f'"{example}", also with {also}; omit initial to clear it'
         )
     return STORAGE_HELPER_STRICTER_RULES[rule_id]["accepts"]
 
 
-def _stricter_rule_instances(
-    resource_type: str, proposed: dict[str, Any]
+def _rule_instances(
+    table: dict[str, dict[str, Any]],
+    resource_type: str,
+    proposed: dict[str, Any],
 ) -> list[tuple[str, tuple[str, ...]]]:
     """List each rule check for a proposal, with the fields that check reads.
 
@@ -2248,32 +2378,39 @@ def _stricter_rule_instances(
     """
 
     instances: list[tuple[str, tuple[str, ...]]] = []
-    for rule_id, rule in STORAGE_HELPER_STRICTER_RULES.items():
+    for rule_id, rule in table.items():
         if resource_type not in rule["types"]:
             continue
         fields = rule["fields"]
-        if rule_id == "counter_integer_safe_range":
+        if rule_id in _PER_FIELD_RULES:
             instances.extend((rule_id, (field,)) for field in fields)
         elif len(fields) > 1 or fields[0] in proposed:
             instances.append((rule_id, fields))
     return instances
 
 
-def _stricter_rule_carried(
+def _rule_carried(
     resource_type: str,
     rule_id: str,
     fields: tuple[str, ...],
     proposed: dict[str, Any],
     stored: dict[str, Any],
 ) -> bool:
-    """Return whether what a rule refuses is exactly what is stored."""
+    """Return whether what a rule refuses or warns of is what is stored."""
 
+    # The two option rules are judged per option, so a stored option may
+    # stay while other options are added, removed or reordered.
+    options = stored.get("options")
+    stored_options = options if isinstance(options, list) else []
     if rule_id == "input_select_option_not_empty":
-        # Judged per option: an empty option already stored may stay while
-        # other options are added, removed or reordered.
-        options = stored.get("options")
-        return isinstance(options, list) and any(
-            type(option) is str and not option for option in options
+        return any(
+            type(option) is str and not option for option in stored_options
+        )
+    if rule_id == "input_select_option_max_length":
+        return all(
+            option in stored_options
+            for option in proposed["options"]
+            if len(option) > _INPUT_SELECT_OPTION_MAX_LENGTH
         )
     defaults = _STORAGE_HELPER_CORE_DEFAULTS[resource_type]
     return all(
@@ -2298,41 +2435,124 @@ def _stricter_rule_holds(
     """Return whether a Core-valid proposal meets one stricter rule."""
 
     value = proposed.get(fields[0])
-    if rule_id == "name_not_blank":
-        return bool(value.strip())
-    if rule_id in {"name_max_length", "icon_max_length"}:
-        return len(value) <= _STORAGE_HELPER_TEXT_MAX_LENGTH
     if rule_id == "timer_duration_max_hours":
-        return _timer_duration_hours(value) <= _TIMER_STRICT_MAX_HOURS
-    if rule_id == "input_select_option_not_empty":
-        return "" not in value
+        return _timer_duration_hours(value) <= _TIMER_START_MAX_HOURS
+    if rule_id == "input_select_option_max_length":
+        return all(
+            len(option) <= _INPUT_SELECT_OPTION_MAX_LENGTH for option in value
+        )
     if rule_id == "input_text_pattern_compiles":
-        return _pattern_compiles(value)
-    if rule_id == "input_datetime_initial_format":
-        if "initial" not in proposed:
-            return True
-        return _input_datetime_initial_fits(
-            proposed["has_date"], proposed["has_time"], proposed["initial"]
+        # A longer pattern is never compiled: input_text_pattern_max_length
+        # refuses it, and compiling costs time in proportion to its length.
+        return len(
+            value
+        ) > _INPUT_TEXT_PATTERN_MAX_LENGTH or _pattern_compiles(value)
+    if rule_id == "input_text_pattern_max_length":
+        return len(value) <= _INPUT_TEXT_PATTERN_MAX_LENGTH
+    if rule_id == "input_datetime_initial_readable":
+        initial = proposed.get("initial")
+        # Core reads an absent or empty initial as no initial.
+        return not initial or (
+            _input_datetime_reading(
+                proposed["has_date"], proposed["has_time"], initial
+            )
+            is not None
         )
     if rule_id == "counter_step_positive":
         return value >= 1
-    if rule_id == "counter_initial_within_bounds":
-        initial = proposed["initial"]
-        minimum = proposed["minimum"]
-        maximum = proposed["maximum"]
-        return (minimum is None or minimum <= initial) and (
-            maximum is None or initial <= maximum
-        )
-    if rule_id == "counter_integer_safe_range":
-        return value is None or -_COUNTER_SAFE_INTEGER <= value <= (
-            _COUNTER_SAFE_INTEGER
+    if rule_id == "counter_integer_64_bit":
+        return value is None or (
+            _COUNTER_STORE_MINIMUM <= value <= _COUNTER_STORE_MAXIMUM
         )
     raise ValueError("unknown stricter storage-helper rule")
 
 
+def _plan_warning_text(
+    resource_type: str,
+    rule_id: str,
+    fields: tuple[str, ...],
+    proposed: dict[str, Any],
+) -> str | None:
+    """Return a plan warning's text when it applies to a proposal."""
+
+    value = proposed.get(fields[0])
+    if rule_id == "name_not_blank":
+        applies = not value.strip()
+    elif rule_id in {"name_max_length", "icon_max_length"}:
+        applies = len(value) > _STORAGE_HELPER_TEXT_MAX_LENGTH
+    elif rule_id == "timer_duration_years":
+        hours = _timer_duration_hours(value)
+        if hours <= _TIMER_LONG_WARNING_HOURS:
+            return None
+        return (
+            f"timer duration is about {round(hours / _HOURS_PER_YEAR)} "
+            "years: once started, the timer runs that long before it "
+            "finishes."
+        )
+    elif rule_id == "input_select_option_not_empty":
+        applies = "" in value
+    elif rule_id == "input_datetime_initial_spelling":
+        return _input_datetime_spelling_warning(proposed)
+    elif rule_id == "counter_initial_within_bounds":
+        initial = proposed["initial"]
+        minimum = proposed["minimum"]
+        maximum = proposed["maximum"]
+        applies = (minimum is not None and initial < minimum) or (
+            maximum is not None and initial > maximum
+        )
+    elif rule_id == "counter_minimum_above_maximum":
+        minimum = proposed["minimum"]
+        maximum = proposed["maximum"]
+        applies = (
+            minimum is not None and maximum is not None and minimum > maximum
+        )
+    elif rule_id == "counter_integer_browser_exact":
+        applies = value is not None and abs(value) > _COUNTER_BROWSER_EXACT
+    else:
+        raise ValueError("unknown storage-helper plan warning")
+    if not applies:
+        return None
+    return STORAGE_HELPER_PLAN_WARNINGS[rule_id]["warning"].format(
+        helper_type=resource_type, field=fields[0]
+    )
+
+
+def _input_datetime_spelling_warning(proposed: dict[str, Any]) -> str | None:
+    """Say how Core reads an ``initial`` not spelled in its stored form."""
+
+    if "initial" not in proposed:
+        return None
+    initial = proposed["initial"]
+    if not initial:
+        return (
+            "input_datetime initial is empty: Home Assistant treats it as no "
+            "initial value. Omit initial to clear it."
+        )
+    has_date = proposed["has_date"]
+    has_time = proposed["has_time"]
+    reading = _input_datetime_reading(has_date, has_time, initial)
+    if reading is None:
+        return None
+    aware = False
+    if isinstance(reading, datetime.datetime):
+        text = reading.isoformat(sep=" ")
+        aware = reading.tzinfo is not None
+        # The stored form has neither a fraction of a second nor an offset.
+        stored_form = reading.microsecond == 0 and not aware
+    else:
+        text = reading.isoformat()
+        stored_form = True
+    if stored_form and text == initial:
+        return None
+    form = _INPUT_DATETIME_INITIAL_FORMS[(has_date, has_time)][1]
+    zone = " and converts it to its own time zone" if aware else ""
+    return (
+        f"input_datetime initial is not in the stored form {form}: Home "
+        f"Assistant reads it as {text}{zone}."
+    )
+
+
 def _pattern_compiles(value: str) -> bool:
-    if len(value) > _INPUT_TEXT_PATTERN_MAX_LENGTH:
-        return False
     try:
         with catch_warnings():
             # A pattern Python only warns about still compiles in Core.
@@ -2343,40 +2563,56 @@ def _pattern_compiles(value: str) -> bool:
     return True
 
 
-def _input_datetime_initial_fits(
+def _input_datetime_reading(
     has_date: bool, has_time: bool, initial: str
-) -> bool:
-    """Return whether ``initial`` is the stored form for the chosen parts."""
+) -> datetime.datetime | datetime.date | datetime.time | None:
+    """Return what Core reads ``initial`` as, or ``None`` if unconfirmed."""
 
-    if has_date and has_time:
-        date_text, separator, time_text = initial.partition(" ")
-        return (
-            bool(separator)
-            and _is_date_text(date_text)
-            and _is_time_text(time_text)
-        )
-    if has_date:
-        return _is_date_text(initial)
-    return _is_time_text(initial)
-
-
-def _is_date_text(value: str) -> bool:
-    match = _DATE_TEXT.fullmatch(value)
-    if match is None:
-        return False
     try:
-        datetime.date(*(int(part) for part in match.groups()))
+        if has_date and has_time:
+            return _datetime_reading(initial)
+        if has_date:
+            match = _DATE_READABLE.fullmatch(initial)
+            if match is None:
+                return None
+            return datetime.date(*(int(part) for part in match.groups()))
+        match = _TIME_READABLE.fullmatch(initial)
+        if match is None:
+            return None
+        hour, minute, second = match.groups()
+        return datetime.time(int(hour), int(minute), int(second or 0))
     except ValueError:
-        return False
-    return True
+        return None
 
 
-def _is_time_text(value: str) -> bool:
-    match = _TIME_TEXT.fullmatch(value)
+def _datetime_reading(initial: str) -> datetime.datetime | None:
+    """Reproduce Core's util/dt.py regular-expression datetime reading."""
+
+    match = _DATETIME_READABLE.fullmatch(initial)
     if match is None:
-        return False
-    hours, minutes, seconds = (int(part) for part in match.groups())
-    return hours <= 23 and minutes <= 59 and seconds <= 59
+        return None
+    year, month, day, hour, minute, second, fraction, zone = match.groups()
+    tzinfo = None
+    if zone == "Z":
+        tzinfo = datetime.timezone.utc
+    elif zone is not None:
+        digits = zone[1:].replace(":", "")
+        offset = datetime.timedelta(
+            hours=int(digits[:2]),
+            minutes=int(digits[2:4] or 0),
+            seconds=int(digits[4:] or 0),
+        )
+        tzinfo = datetime.timezone(-offset if zone[0] == "-" else offset)
+    return datetime.datetime(
+        int(year),
+        int(month),
+        int(day),
+        int(hour),
+        int(minute),
+        int(second or 0),
+        int((fraction or "0").ljust(6, "0")),
+        tzinfo=tzinfo,
+    )
 
 
 def keep_current_fields_refusal(

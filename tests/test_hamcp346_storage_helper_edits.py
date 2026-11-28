@@ -94,102 +94,251 @@ CLASS_COUNTS = {
     "timer": {"A": 68, "B": 70, "C": 38},
 }
 
+# Engineering's stricter rules (design section 4 with Josh's R1), in module
+# order.  Each refuses a new value that breaks the helper, or that
+# Engineering cannot confirm Home Assistant reads.
+DURATION = "timer_duration_max_hours"
+OPTION_LEN = "input_select_option_max_length"
+PATTERN = "input_text_pattern_compiles"
+PATTERN_LEN = "input_text_pattern_max_length"
+DATETIME = "input_datetime_initial_readable"
+STEP = "counter_step_positive"
+RANGE = "counter_integer_64_bit"
+# The plan warnings (R1), in module order.  Each names a new value Core
+# accepts that only costs usability; the owner can still set it.
 BLANK = "name_not_blank"
 NAME_LEN = "name_max_length"
 ICON_LEN = "icon_max_length"
-DURATION = "timer_duration_max_hours"
+YEARS = "timer_duration_years"
 OPTION = "input_select_option_not_empty"
-PATTERN = "input_text_pattern_compiles"
-DATETIME = "input_datetime_initial_format"
-STEP = "counter_step_positive"
+SPELLING = "input_datetime_initial_spelling"
 BOUNDS = "counter_initial_within_bounds"
-SAFE = "counter_integer_safe_range"
+ORDER = "counter_minimum_above_maximum"
+EXACT = "counter_integer_browser_exact"
 
 RULE_FIELDS = {
+    DURATION: ("duration",),
+    OPTION_LEN: ("options",),
+    PATTERN: ("pattern",),
+    PATTERN_LEN: ("pattern",),
+    DATETIME: ("has_date", "has_time", "initial"),
+    STEP: ("step",),
+    RANGE: ("initial", "maximum", "minimum", "step"),
+}
+RULE_TYPES = {
+    DURATION: ("timer",),
+    OPTION_LEN: ("input_select",),
+    PATTERN: ("input_text",),
+    PATTERN_LEN: ("input_text",),
+    DATETIME: ("input_datetime",),
+    STEP: ("counter",),
+    RANGE: ("counter",),
+}
+# What each refusal says: the effect, then what is accepted.
+REFUSAL_TEXT = {
+    DURATION: (
+        "starting a timer this long can fail with an overflow error, because "
+        "it would end after the year 9999",
+        "a duration of at most 50000000 whole hours, as H:MM:SS",
+    ),
+    OPTION_LEN: (
+        "selecting an option longer than 255 characters fails and the "
+        "helper's state falls back to unknown",
+        "options of at most 255 characters each",
+    ),
+    PATTERN: (
+        "Home Assistant cannot compile this pattern, so every later change "
+        "of the text fails",
+        "a regular expression that Python's re module compiles",
+    ),
+    PATTERN_LEN: (
+        "a pattern longer than 255 characters is too long for Engineering "
+        "to confirm it compiles",
+        "a pattern of at most 255 characters",
+    ),
+    DATETIME: (
+        "Engineering cannot confirm Home Assistant reads this initial value "
+        "for the chosen date and time parts, and a value it cannot read "
+        "stops the helper from loading",
+        "initial as YYYY-MM-DD HH:MM:SS with both has_date and has_time, "
+        "YYYY-MM-DD with has_date only, or HH:MM:SS with has_time only, or "
+        "another spelling Engineering confirms Home Assistant reads; omit "
+        "initial to clear it",
+    ),
+    STEP: (
+        "a step of 0 makes every counter.set_value call fail with a "
+        "division by zero",
+        "a step of 1 or more",
+    ),
+    RANGE: (
+        "Home Assistant cannot save a number outside the 64-bit range to "
+        "its store",
+        "integers from -9223372036854775808 to 18446744073709551615 for "
+        "initial, minimum, maximum and step",
+    ),
+}
+WARNING_FIELDS = {
     BLANK: ("name",),
     NAME_LEN: ("name",),
     ICON_LEN: ("icon",),
-    DURATION: ("duration",),
+    YEARS: ("duration",),
     OPTION: ("options",),
-    PATTERN: ("pattern",),
-    DATETIME: ("has_date", "has_time", "initial"),
-    STEP: ("step",),
+    SPELLING: ("has_date", "has_time", "initial"),
     BOUNDS: ("initial", "maximum", "minimum"),
-    SAFE: ("initial", "maximum", "minimum", "step"),
+    ORDER: ("maximum", "minimum"),
+    EXACT: ("initial", "maximum", "minimum", "step"),
 }
-RULE_TYPES = {
+WARNING_TYPES = {
     BLANK: NEW_TYPES,
     NAME_LEN: NEW_TYPES,
     ICON_LEN: NEW_TYPES,
-    DURATION: ("timer",),
+    YEARS: ("timer",),
     OPTION: ("input_select",),
-    PATTERN: ("input_text",),
-    DATETIME: ("input_datetime",),
-    STEP: ("counter",),
+    SPELLING: ("input_datetime",),
     BOUNDS: ("counter",),
-    SAFE: ("counter",),
+    ORDER: ("counter",),
+    EXACT: ("counter",),
 }
+# Each warning's text; None where the text depends on the value.
+WARNING_TEXT = {
+    BLANK: (
+        "{helper_type} name is blank: this helper will have no visible name "
+        "in lists and pickers."
+    ),
+    NAME_LEN: (
+        "{helper_type} name is longer than 255 characters: it may not fit in "
+        "lists, pickers or the approval page."
+    ),
+    ICON_LEN: (
+        "{helper_type} icon is longer than 255 characters: no icon set names "
+        "an icon this long, so the helper may show no icon."
+    ),
+    YEARS: None,
+    OPTION: "input_select has an empty option: it shows as a blank choice.",
+    SPELLING: None,
+    BOUNDS: (
+        "counter initial is outside its minimum and maximum: after a start "
+        "without a restored value the counter shows its initial value, "
+        "outside its own limits, and a reset moves it to the nearest limit."
+    ),
+    ORDER: (
+        "counter minimum is above its maximum: every increment, decrement "
+        "and reset ends at the maximum, and every counter.set_value call "
+        "fails."
+    ),
+    EXACT: (
+        "counter {field} is beyond 9007199254740991 in size: a browser shows "
+        "it rounded, and saving this helper from the Home Assistant UI can "
+        "write the rounded value back."
+    ),
+}
+EMPTY_DATETIME_WARNING = (
+    "input_datetime initial is empty: Home Assistant treats it as no initial "
+    "value. Omit initial to clear it."
+)
 
 
 def _labels(prefix: str, *indexes: int) -> list[str]:
     return [f"{prefix}/{index}" for index in indexes]
 
 
-def _reviewed(*groups: tuple[tuple[str, ...], list[str]]) -> dict[str, tuple[str, ...]]:
-    reviewed: dict[str, tuple[str, ...]] = {
-        "set/name/13": (BLANK,),
-        "set/name/27": (NAME_LEN,),
-        "set/icon/27": (ICON_LEN,),
-    }
-    for rules, labels in groups:
+def _closed(*groups: tuple[tuple[Any, ...], list[str]]) -> dict[str, tuple[Any, ...]]:
+    closed: dict[str, tuple[Any, ...]] = {}
+    for findings, labels in groups:
         for label in labels:
-            assert label not in reviewed, label
-            reviewed[label] = tuple(sorted(rules))
-    return reviewed
+            assert label not in closed, label
+            closed[label] = findings
+    return closed
+
+
+def _warned(
+    *groups: tuple[tuple[Any, ...], list[str]],
+) -> dict[str, tuple[Any, ...]]:
+    return _closed(
+        (((BLANK, ("name",)),), ["set/name/13"]),
+        (((NAME_LEN, ("name",)),), ["set/name/27"]),
+        (((ICON_LEN, ("icon",)),), ["set/icon/27"]),
+        *groups,
+    )
 
 
 # The closed, hand-reviewed list of proposals Core stores exactly and
 # Engineering's stricter rules refuse as new values: row label -> rule ids.
 STRICTER_REFUSED = {
-    "timer": _reviewed(
-        ((BLANK,), ["set/name/12"]),
-        ((DURATION,), _labels("set/duration", 33, 34)),
+    "timer": _closed(((DURATION,), ["set/duration/34"])),
+    "input_button": {},
+    "input_select": _closed(((OPTION_LEN,), ["set/options/42"])),
+    "input_text": _closed(
+        ((PATTERN_LEN,), ["set/pattern/27"]),
+        ((PATTERN,), _labels("set/pattern", 32, 33, 35, 36)),
     ),
-    "input_button": _reviewed(),
-    "input_select": _reviewed(
-        ((OPTION,), _labels("set/options", 31, 32, 33) + ["cross/4"]),
-    ),
-    "input_text": _reviewed(
-        ((PATTERN,), _labels("set/pattern", 27, 32, 33, 35, 36)),
-    ),
-    "input_datetime": _reviewed(
+    "input_datetime": _closed(
         (
             (DATETIME,),
             ["set/has_date/2", "set/has_time/2"]
-            + _labels("set/initial", *range(12, 20), *range(26, 34), *range(35, 39))
-            + _labels("cross", 1, 2, 3, 5, 6, 8, 10, 11, 12, 13, 15, 16, 18, 19, 20),
+            + _labels("set/initial", *range(13, 20), *range(26, 34), 36, 37, 38)
+            + _labels("cross", 2, 3, 5, 6, 10, 11, 12, 13, 16, 18, 19, 20),
         ),
     ),
-    "counter": _reviewed(
-        ((BOUNDS,), _labels("set/initial", 5, 7, 8, 27, 28, 29, 30, 31, 33)),
-        ((BOUNDS, SAFE), _labels("set/initial", 32, 34, 35)),
-        ((BOUNDS,), _labels("set/minimum", 7, 8, 26, 27, 28, 29, 30, 31)),
-        ((BOUNDS, SAFE), _labels("set/minimum", 32, 35)),
-        ((SAFE,), ["set/minimum/34"]),
-        ((BOUNDS,), _labels("set/maximum", 3, 4, 5, 33)),
-        ((SAFE,), _labels("set/maximum", 32, 35)),
-        ((BOUNDS, SAFE), ["set/maximum/34"]),
-        ((STEP,), ["set/step/3"]),
-        ((SAFE,), _labels("set/step", 32, 35)),
+    "counter": _closed(
         (
-            (BOUNDS,),
+            (RANGE,),
+            ["set/initial/35", "set/minimum/35", "set/maximum/35", "set/step/35"],
+        ),
+        ((STEP,), ["set/step/3", "cross/36"]),
+    ),
+}
+
+_IN_BOUNDS = (BOUNDS, WARNING_FIELDS[BOUNDS])
+_IN_ORDER = (ORDER, WARNING_FIELDS[ORDER])
+
+
+def _exact(field: str) -> tuple[str, tuple[str, ...]]:
+    return (EXACT, (field,))
+
+
+# The closed, hand-reviewed list of proposals Core stores exactly and
+# Engineering accepts with plan warnings: row label -> (rule, fields) in the
+# order the plan shows them.
+PLAN_WARNED = {
+    "timer": _warned(
+        (((BLANK, ("name",)),), ["set/name/12"]),
+        (((YEARS, ("duration",)),), ["set/duration/33"]),
+    ),
+    "input_button": _warned(),
+    "input_select": _warned(
+        (
+            ((OPTION, ("options",)),),
+            _labels("set/options", 31, 32, 33) + ["cross/4"],
+        ),
+    ),
+    "input_text": _warned(),
+    "input_datetime": _warned(
+        (
+            ((SPELLING, WARNING_FIELDS[SPELLING]),),
+            _labels("set/initial", 12, 35) + _labels("cross", 1, 8, 15),
+        ),
+    ),
+    "counter": _warned(
+        ((_IN_BOUNDS,), _labels("set/initial", 5, 7, 8, 27, 28, 29, 30, 31, 33)),
+        ((_IN_BOUNDS, _exact("initial")), _labels("set/initial", 32, 34)),
+        ((_IN_BOUNDS, _IN_ORDER), _labels("set/minimum", 7, 8, 27, 28, 29, 30, 31)),
+        ((_IN_BOUNDS,), ["set/minimum/26"]),
+        ((_IN_BOUNDS, _IN_ORDER, _exact("minimum")), ["set/minimum/32"]),
+        ((_exact("minimum"),), ["set/minimum/34"]),
+        ((_IN_BOUNDS,), _labels("set/maximum", 3, 4)),
+        ((_IN_BOUNDS, _IN_ORDER), _labels("set/maximum", 5, 33)),
+        ((_exact("maximum"),), ["set/maximum/32"]),
+        ((_IN_BOUNDS, _IN_ORDER, _exact("maximum")), ["set/maximum/34"]),
+        ((_exact("step"),), ["set/step/32"]),
+        (
+            (_IN_BOUNDS,),
             _labels(
                 "cross",
-                *(6, 7, 11, 12, 16, 18, 19, 20, 23, 24),
-                *(25, 28, 29, 30, 31, 32, 33, 35, 37, 38),
+                *(6, 7, 11, 12, 16, 18, 19, 20, 23, 24, 25, 32, 33, 35),
             ),
         ),
-        ((BOUNDS, STEP), ["cross/36"]),
+        ((_IN_BOUNDS, _IN_ORDER), _labels("cross", 28, 29, 30, 31, 37, 38)),
     ),
 }
 
@@ -222,24 +371,30 @@ INPUT_NUMBER_REFUSED_C = {
 SYNTHETIC_SECRET_TEXT = "Synthetic9!kept#Text"
 
 # What an input_datetime refusal says is accepted, for each allowed pair of
-# (has_date, has_time): the one form that helper stores, with an example.
+# (has_date, has_time): the form that helper stores, with an example, then
+# the other spellings Engineering confirms Core reads.
 DATETIME_ACCEPTS = {
     (True, True): (
         "initial as YYYY-MM-DD HH:MM:SS for this helper (has_date and has_time), "
-        'for example "2000-01-02 03:04:05"; omit initial to clear it'
+        'for example "2000-01-02 03:04:05", also with a T in place of the '
+        "space, a one-digit month, day, hour, minute or second, no seconds, a "
+        "fraction of a second after the seconds, and an offset at the end as "
+        "Z, +HH, +HHMM or +HH:MM (or with -); omit initial to clear it"
     ),
     (True, False): (
         "initial as YYYY-MM-DD for this helper (has_date only), "
-        'for example "2000-01-02"; omit initial to clear it'
+        'for example "2000-01-02", also with a one-digit month or day; omit '
+        "initial to clear it"
     ),
     (False, True): (
         "initial as HH:MM:SS for this helper (has_time only), "
-        'for example "03:04:05"; omit initial to clear it'
+        'for example "03:04:05", also with one-digit parts, and HH:MM without '
+        "seconds; omit initial to clear it"
     ),
 }
 
 _RULE_IN_ERROR = re.compile(
-    r" is outside Engineering's rule ([a-z_]+) for new values; accepted: "
+    r" is outside Engineering's rule ([a-z_0-9]+) for new values: "
 )
 
 
@@ -283,7 +438,7 @@ def _findings(
     baseline: dict[str, Any] | None = None,
     *,
     restoring: bool = False,
-) -> tuple[list[str], list[dict[str, Any]]]:
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
     return resources.storage_helper_stricter_findings(
         kind, proposal, baseline, restoring=restoring
     )
@@ -304,14 +459,13 @@ def _refusal(
     fields: tuple[str, ...],
     proposal: dict[str, Any] | None = None,
 ) -> str:
+    effect, accepts = REFUSAL_TEXT[rule_id]
     if rule_id == DATETIME:
         assert proposal is not None, "the accepted form depends on the flags"
         accepts = DATETIME_ACCEPTS[(proposal["has_date"], proposal["has_time"])]
-    else:
-        accepts = resources.STORAGE_HELPER_STRICTER_RULES[rule_id]["accepts"]
     return (
         f"{kind} {', '.join(fields)} is outside Engineering's rule {rule_id} "
-        f"for new values; accepted: {accepts}"
+        f"for new values: {effect}; accepted: {accepts}"
     )
 
 
@@ -328,6 +482,49 @@ def _kept(
             else "kept as stored; outside Engineering's rule for new values"
         ),
     }
+
+
+def _warning(
+    kind: str,
+    rule_id: str,
+    fields: tuple[str, ...] | None = None,
+    *,
+    text: str | None = None,
+) -> dict[str, Any]:
+    fields = WARNING_FIELDS[rule_id] if fields is None else fields
+    if text is None:
+        template = WARNING_TEXT[rule_id]
+        assert template is not None, "this warning's text depends on the value"
+        text = template.format(helper_type=kind, field=fields[0])
+    return {"fields": list(fields), "rule": rule_id, "warning": text}
+
+
+def _years_warning(years: int) -> str:
+    return (
+        f"timer duration is about {years} years: once started, the timer runs "
+        "that long before it finishes."
+    )
+
+
+def _spelling_warning(form: str, reading: str, *, zone: bool = False) -> str:
+    converts = " and converts it to its own time zone" if zone else ""
+    return (
+        f"input_datetime initial is not in the stored form {form}: Home "
+        f"Assistant reads it as {reading}{converts}."
+    )
+
+
+# The warning texts in PLAN_WARNED that depend on the value.
+VALUE_WARNINGS = {
+    ("timer", "set/duration/33"): _years_warning(11),
+    ("input_datetime", "set/initial/35"): _spelling_warning(
+        "YYYY-MM-DD HH:MM:SS", "2026-01-02 03:04:05"
+    ),
+    ("input_datetime", "set/initial/12"): EMPTY_DATETIME_WARNING,
+    ("input_datetime", "cross/1"): EMPTY_DATETIME_WARNING,
+    ("input_datetime", "cross/8"): EMPTY_DATETIME_WARNING,
+    ("input_datetime", "cross/15"): EMPTY_DATETIME_WARNING,
+}
 
 
 class TruthTableTests(unittest.TestCase):
@@ -749,41 +946,85 @@ class ExistingTypeTests(unittest.TestCase):
 
 
 class StricterRuleTests(unittest.TestCase):
-    """Engineering's narrower rules refuse new values and nothing stored."""
+    """Engineering refuses a new value only where it breaks the helper (R1).
 
-    def test_the_rule_list_is_closed_and_each_rule_is_described(self) -> None:
+    A value that only costs usability is accepted with a plan warning.
+    Neither a refusal nor a warning applies to a value carried from the
+    stored item.
+    """
+
+    def _assert_class_c_outcomes(self, kind: str) -> tuple[dict, dict]:
+        refused: dict[str, tuple[str, ...]] = {}
+        warned: dict[str, tuple[Any, ...]] = {}
+        for row in _rows(kind):
+            if row["class"] != "C":
+                continue
+            errors, kept, plan_warnings = _findings(kind, row["proposal"])
+            with self.subTest(row=row["id"]):
+                self.assertEqual([], kept)
+                if errors:
+                    # A refused plan shows no warnings.
+                    self.assertEqual([], plan_warnings)
+            if errors:
+                refused[_label(row)] = _rule_ids(errors)
+            if plan_warnings:
+                warned[_label(row)] = tuple(
+                    (item["rule"], tuple(item["fields"])) for item in plan_warnings
+                )
+        return refused, warned
+
+    def test_the_rule_tables_are_closed_and_each_entry_is_described(self) -> None:
         rules = resources.STORAGE_HELPER_STRICTER_RULES
-        self.assertEqual(set(RULE_FIELDS), set(rules))
+        plan_warnings = resources.STORAGE_HELPER_PLAN_WARNINGS
+        self.assertEqual(list(RULE_FIELDS), list(rules))
+        self.assertEqual(list(WARNING_FIELDS), list(plan_warnings))
+        self.assertEqual(set(), set(rules) & set(plan_warnings))
+        self.assertEqual({RANGE, EXACT}, resources._PER_FIELD_RULES)
+        self.assertEqual(set(NEW_TYPES), set(resources.UPDATE_ONLY_HELPER_TYPES))
         for rule_id, rule in rules.items():
             with self.subTest(rule=rule_id):
-                self.assertEqual({"accepts", "fields", "protects", "types"}, set(rule))
+                self.assertEqual({"accepts", "effect", "fields", "types"}, set(rule))
                 self.assertEqual(RULE_FIELDS[rule_id], rule["fields"])
                 self.assertEqual(RULE_TYPES[rule_id], rule["types"])
-                self.assertTrue(rule["accepts"].strip())
-                self.assertTrue(rule["protects"].strip())
+                self.assertEqual(
+                    REFUSAL_TEXT[rule_id], (rule["effect"], rule["accepts"])
+                )
                 for kind in rule["types"]:
                     self.assertLessEqual(
                         set(rule["fields"]), set(ROWS[f"{kind}/full"]["proposal"])
                     )
+        for rule_id, rule in plan_warnings.items():
+            with self.subTest(warning=rule_id):
+                self.assertEqual({"fields", "types", "warning"}, set(rule))
+                self.assertEqual(WARNING_FIELDS[rule_id], rule["fields"])
+                self.assertEqual(WARNING_TYPES[rule_id], rule["types"])
+                self.assertEqual(WARNING_TEXT[rule_id], rule["warning"])
+                for kind in rule["types"]:
+                    self.assertLessEqual(
+                        set(rule["fields"]), set(ROWS[f"{kind}/full"]["proposal"])
+                    )
+        self.assertEqual(
+            set(DATETIME_ACCEPTS), set(resources._INPUT_DATETIME_INITIAL_FORMS)
+        )
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                self.assertEqual(([], [], []), _findings(kind, _full(kind)))
 
     def test_exactly_the_reviewed_core_exact_rows_are_refused(self) -> None:
         self.assertEqual(
-            121, sum(len(reviewed) for reviewed in STRICTER_REFUSED.values())
+            45, sum(len(reviewed) for reviewed in STRICTER_REFUSED.values())
         )
         for kind in NEW_TYPES:
-            found: dict[str, tuple[str, ...]] = {}
-            kept_without_a_baseline: list[str] = []
-            for row in _rows(kind):
-                if row["class"] != "C":
-                    continue
-                errors, kept = _findings(kind, row["proposal"])
-                if kept:
-                    kept_without_a_baseline.append(row["id"])
-                if errors:
-                    found[_label(row)] = _rule_ids(errors)
+            refused, _ = self._assert_class_c_outcomes(kind)
             with self.subTest(kind=kind):
-                self.assertEqual(STRICTER_REFUSED[kind], found)
-                self.assertEqual([], kept_without_a_baseline)
+                self.assertEqual(STRICTER_REFUSED[kind], refused)
+
+    def test_exactly_the_reviewed_core_exact_rows_are_warned_about(self) -> None:
+        self.assertEqual(77, sum(len(reviewed) for reviewed in PLAN_WARNED.values()))
+        for kind in NEW_TYPES:
+            _, warned = self._assert_class_c_outcomes(kind)
+            with self.subTest(kind=kind):
+                self.assertEqual(PLAN_WARNED[kind], warned)
 
     def test_core_errors_come_first_and_are_never_waived(self) -> None:
         wrong: list[str] = []
@@ -793,33 +1034,38 @@ class StricterRuleTests(unittest.TestCase):
                     continue
                 stored = {"id": ITEM_ID, **row["proposal"]}
                 for restoring in (False, True):
-                    errors, kept = _findings(
+                    errors, kept, plan_warnings = _findings(
                         kind, row["proposal"], stored, restoring=restoring
                     )
-                    if not errors or kept or any(
-                        _RULE_IN_ERROR.search(error) for error in errors
+                    if (
+                        not errors
+                        or kept
+                        or plan_warnings
+                        or any(_RULE_IN_ERROR.search(error) for error in errors)
                     ):
                         wrong.append(row["id"])
         self.assertEqual([], wrong)
 
-    def test_each_refusal_names_the_rule_and_what_is_accepted(self) -> None:
+    def test_each_refusal_names_the_rule_its_effect_and_what_is_accepted(
+        self,
+    ) -> None:
         for kind in NEW_TYPES:
             for label, rule_ids in STRICTER_REFUSED[kind].items():
                 proposal = ROWS[f"{kind}/{label}"]["proposal"]
-                errors, _ = _findings(kind, proposal)
+                errors, _, _ = _findings(kind, proposal)
                 expected = []
                 for rule_id in resources.STORAGE_HELPER_STRICTER_RULES:
                     if rule_id not in rule_ids:
                         continue
-                    if rule_id != SAFE:
+                    if rule_id != RANGE:
                         expected.append(
                             _refusal(kind, rule_id, RULE_FIELDS[rule_id], proposal)
                         )
                         continue
                     expected.extend(
-                        _refusal(kind, SAFE, (field,))
-                        for field in RULE_FIELDS[SAFE]
-                        if abs(proposal[field] or 0) > 2**53 - 1
+                        _refusal(kind, RANGE, (field,))
+                        for field in RULE_FIELDS[RANGE]
+                        if not -(2**63) <= (proposal[field] or 0) <= 2**64 - 1
                     )
                 with self.subTest(row=f"{kind}/{label}"):
                     # Built from the type, field names, rule and, for
@@ -827,17 +1073,35 @@ class StricterRuleTests(unittest.TestCase):
                     # value is quoted.
                     self.assertEqual(expected, errors)
 
+    def test_each_warning_names_its_fields_and_what_follows(self) -> None:
+        for kind in NEW_TYPES:
+            for label, items in PLAN_WARNED[kind].items():
+                proposal = ROWS[f"{kind}/{label}"]["proposal"]
+                expected = [
+                    _warning(
+                        kind, rule_id, fields, text=VALUE_WARNINGS.get((kind, label))
+                    )
+                    for rule_id, fields in items
+                ]
+                with self.subTest(row=f"{kind}/{label}"):
+                    self.assertEqual(([], [], expected), _findings(kind, proposal))
+        self.assertLessEqual(
+            set(VALUE_WARNINGS),
+            {(kind, label) for kind in NEW_TYPES for label in PLAN_WARNED[kind]},
+        )
+
     def test_every_refused_row_is_kept_when_it_is_what_is_stored(self) -> None:
         for kind in NEW_TYPES:
             for label, rule_ids in STRICTER_REFUSED[kind].items():
                 proposal = ROWS[f"{kind}/{label}"]["proposal"]
                 stored = {"id": ITEM_ID, **copy.deepcopy(proposal)}
                 for restoring in (False, True):
-                    errors, kept = _findings(
+                    errors, kept, plan_warnings = _findings(
                         kind, proposal, stored, restoring=restoring
                     )
                     with self.subTest(row=f"{kind}/{label}", restoring=restoring):
                         self.assertEqual([], errors)
+                        self.assertEqual([], plan_warnings)
                         self.assertEqual(
                             rule_ids, tuple(sorted({item["rule"] for item in kept}))
                         )
@@ -854,49 +1118,104 @@ class StricterRuleTests(unittest.TestCase):
                                 set(item["fields"]), set(RULE_FIELDS[item["rule"]])
                             )
 
+    def test_every_warned_row_is_silent_when_it_is_what_is_stored(self) -> None:
+        for kind in NEW_TYPES:
+            for label in PLAN_WARNED[kind]:
+                proposal = ROWS[f"{kind}/{label}"]["proposal"]
+                stored = {"id": ITEM_ID, **copy.deepcopy(proposal)}
+                for restoring in (False, True):
+                    with self.subTest(row=f"{kind}/{label}", restoring=restoring):
+                        self.assertEqual(
+                            ([], [], []),
+                            _findings(kind, proposal, stored, restoring=restoring),
+                        )
+
     def test_a_rename_keeps_every_stored_out_of_rule_value(self) -> None:
         cases = (
-            ("timer", {"duration": "100000:00:00"}, DURATION),
+            ("timer", {"duration": "60000000:00:00"}, DURATION, ("duration",)),
+            (
+                "input_select",
+                {"options": ["a" * 256, "alpha"], "initial": "alpha"},
+                OPTION_LEN,
+                ("options",),
+            ),
+            ("input_text", {"pattern": "("}, PATTERN, ("pattern",)),
+            ("input_text", {"pattern": "a" * 256}, PATTERN_LEN, ("pattern",)),
+            (
+                "input_datetime",
+                {"initial": "synthetic"},
+                DATETIME,
+                RULE_FIELDS[DATETIME],
+            ),
+            ("counter", {"step": 0}, STEP, ("step",)),
+            ("counter", {"initial": 2**64, "maximum": None}, RANGE, ("initial",)),
+        )
+        for kind, stored_values, rule_id, fields in cases:
+            stored = _stored(kind, **stored_values)
+            proposal = _full(kind, **stored_values, name="Synthetic renamed")
+            with self.subTest(kind=kind, rule=rule_id):
+                self.assertTrue(_accepts(kind, proposal))
+                errors, _, _ = _findings(kind, proposal)
+                self.assertEqual((rule_id,), _rule_ids(errors))
+                self.assertEqual(
+                    ([], [_kept(rule_id, fields)], []),
+                    _findings(kind, proposal, stored),
+                )
+
+    def test_a_rename_gives_no_warning_for_a_stored_value(self) -> None:
+        cases = (
             ("input_select", {"options": ["", "alpha"], "initial": "alpha"}, OPTION),
-            ("input_text", {"pattern": "("}, PATTERN),
-            ("input_datetime", {"initial": "synthetic"}, DATETIME),
-            ("counter", {"step": 0}, STEP),
-            ("counter", {"initial": 20}, BOUNDS),
             ("input_button", {"icon": "mdi:" + "a" * 252}, ICON_LEN),
+            ("counter", {"initial": 20}, BOUNDS),
+            ("counter", {"maximum": 2**53}, EXACT),
+            ("timer", {"duration": "100000:00:00"}, YEARS),
+            ("input_datetime", {"initial": "2026-01-02T03:04:05"}, SPELLING),
         )
         for kind, stored_values, rule_id in cases:
             stored = _stored(kind, **stored_values)
             proposal = _full(kind, **stored_values, name="Synthetic renamed")
             with self.subTest(kind=kind, rule=rule_id):
                 self.assertTrue(_accepts(kind, proposal))
-                errors, _ = _findings(kind, proposal)
-                self.assertEqual((rule_id,), _rule_ids(errors))
+                errors, kept, plan_warnings = _findings(kind, proposal)
+                self.assertEqual(([], []), (errors, kept))
+                self.assertEqual([rule_id], [item["rule"] for item in plan_warnings])
+                self.assertEqual(([], [], []), _findings(kind, proposal, stored))
+
+    def test_a_new_value_is_judged_despite_a_stored_one(self) -> None:
+        unbounded = {"maximum": None}
+        refused = (
+            ("timer", {}, "duration", "60000000:00:00", "60000001:00:00", DURATION),
+            ("input_text", {}, "pattern", "(", "((", PATTERN),
+            ("input_text", {}, "pattern", "a" * 256, "b" * 256, PATTERN_LEN),
+            ("input_datetime", {}, "initial", "synthetic", "synthetic two", DATETIME),
+            ("counter", unbounded, "initial", 2**64, 2**64 + 1, RANGE),
+        )
+        for kind, common, field, stored_value, proposed_value, rule_id in refused:
+            stored = _stored(kind, **common, **{field: stored_value})
+            proposal = _full(kind, **common, **{field: proposed_value})
+            fields = (field,) if rule_id == RANGE else RULE_FIELDS[rule_id]
+            with self.subTest(kind=kind, rule=rule_id):
                 self.assertEqual(
-                    ([], [_kept(rule_id, RULE_FIELDS[rule_id])]),
+                    ([_refusal(kind, rule_id, fields, proposal)], [], []),
                     _findings(kind, proposal, stored),
                 )
-
-    def test_a_new_out_of_rule_value_is_refused_despite_a_stored_one(self) -> None:
-        cases = (
-            ("timer", "duration", "100000:00:00", "100001:00:00", DURATION),
+        warned = (
             ("timer", "name", " ", "  ", BLANK),
             ("input_button", "name", "a" * 256, "b" * 256, NAME_LEN),
-            ("input_text", "pattern", "(", "((", PATTERN),
-            ("input_datetime", "initial", "synthetic", "synthetic two", DATETIME),
             ("counter", "initial", 20, 21, BOUNDS),
         )
-        for kind, field, stored_value, proposed_value, rule_id in cases:
+        for kind, field, stored_value, proposed_value, rule_id in warned:
             stored = _stored(kind, **{field: stored_value})
             proposal = _full(kind, **{field: proposed_value})
             with self.subTest(kind=kind, rule=rule_id):
                 self.assertEqual(
-                    ([_refusal(kind, rule_id, RULE_FIELDS[rule_id], proposal)], []),
+                    ([], [], [_warning(kind, rule_id)]),
                     _findings(kind, proposal, stored),
                 )
 
     def test_a_stored_value_inside_the_rules_waives_nothing(self) -> None:
         for kind in NEW_TYPES:
-            for label in STRICTER_REFUSED[kind]:
+            for label in (*STRICTER_REFUSED[kind], *PLAN_WARNED[kind]):
                 proposal = ROWS[f"{kind}/{label}"]["proposal"]
                 with self.subTest(row=f"{kind}/{label}"):
                     self.assertEqual(
@@ -904,40 +1223,48 @@ class StricterRuleTests(unittest.TestCase):
                         _findings(kind, proposal, _stored(kind)),
                     )
 
-    def test_a_stored_empty_option_never_blocks_other_option_edits(self) -> None:
-        stored = _stored("input_select", options=["", "alpha", "beta"], initial="alpha")
-        kept = [_kept(OPTION, ("options",))]
-        for options in (
-            ["", "alpha", "beta", "gamma"],
-            ["beta", "", "alpha"],
-            ["", "alpha"],
-        ):
-            with self.subTest(options=options):
-                self.assertEqual(
-                    ([], kept),
-                    _findings(
-                        "input_select",
-                        _full("input_select", options=options, initial="alpha"),
-                        stored,
-                    ),
-                )
-        self.assertEqual(
-            ([], []),
-            _findings(
-                "input_select",
-                _full("input_select", options=["alpha", "beta"], initial="alpha"),
-                stored,
+    def test_a_stored_long_option_is_kept_option_by_option(self) -> None:
+        long_a = "a" * 256
+        long_b = "b" * 256
+        stored = _stored("input_select", options=[long_a, "alpha"], initial="alpha")
+        kept = [_kept(OPTION_LEN, ("options",))]
+        refusal = [_refusal("input_select", OPTION_LEN, ("options",))]
+        cases = (
+            ([long_a, "alpha", "beta"], ([], kept, [])),
+            (["alpha", long_a], ([], kept, [])),
+            (["alpha", "beta"], ([], [], [])),
+            ([long_a, long_b, "alpha"], (refusal, [], [])),
+            ([long_b, "alpha"], (refusal, [], [])),
+            (
+                [long_a, "", "alpha"],
+                ([], kept, [_warning("input_select", OPTION)]),
             ),
         )
+        for options, expected in cases:
+            with self.subTest(options=[len(option) for option in options]):
+                proposal = _full("input_select", options=options, initial="alpha")
+                self.assertTrue(_accepts("input_select", proposal))
+                self.assertEqual(
+                    expected, _findings("input_select", proposal, stored)
+                )
 
-    def test_a_new_empty_option_is_refused(self) -> None:
-        refusal = [_refusal("input_select", OPTION, ("options",))]
+    def test_only_a_stored_empty_option_silences_the_empty_option_warning(
+        self,
+    ) -> None:
         proposal = _full("input_select", options=["", "alpha"], initial="alpha")
         self.assertTrue(_accepts("input_select", proposal))
-        for stored_options in (["alpha"], ["alpha", " "], "", None):
+        warning = ([], [], [_warning("input_select", OPTION)])
+        for stored_options, expected in (
+            (["alpha"], warning),
+            (["alpha", " "], warning),
+            ("", warning),
+            (None, warning),
+            (["", "beta"], ([], [], [])),
+            (["beta", ""], ([], [], [])),
+        ):
             with self.subTest(stored_options=stored_options):
                 self.assertEqual(
-                    (refusal, []),
+                    expected,
                     _findings(
                         "input_select",
                         proposal,
@@ -945,25 +1272,74 @@ class StricterRuleTests(unittest.TestCase):
                     ),
                 )
 
-    def test_the_safe_integer_range_is_judged_field_by_field(self) -> None:
-        large = 2**53
-        stored = _stored("counter", maximum=large)
+    def test_the_64_bit_range_is_judged_field_by_field(self) -> None:
+        lowest = -(2**63)
+        highest = 2**64 - 1
         self.assertEqual(
-            ([], [_kept(SAFE, ("maximum",))]),
-            _findings("counter", _full("counter", maximum=large, step=2), stored),
+            (
+                [],
+                [],
+                [
+                    _warning("counter", EXACT, ("maximum",)),
+                    _warning("counter", EXACT, ("minimum",)),
+                ],
+            ),
+            _findings("counter", _full("counter", minimum=lowest, maximum=highest)),
         )
         self.assertEqual(
-            ([_refusal("counter", SAFE, ("step",))], [_kept(SAFE, ("maximum",))]),
-            _findings("counter", _full("counter", maximum=large, step=large), stored),
+            ([], [], [_warning("counter", EXACT, ("step",))]),
+            _findings("counter", _full("counter", step=highest)),
+        )
+        for field, changes in (
+            ("maximum", {"maximum": highest + 1}),
+            ("minimum", {"minimum": lowest - 1}),
+            ("initial", {"initial": highest + 1, "maximum": None}),
+            ("step", {"step": highest + 1}),
+        ):
+            with self.subTest(field=field):
+                proposal = _full("counter", **changes)
+                self.assertTrue(_accepts("counter", proposal))
+                self.assertEqual(
+                    ([_refusal("counter", RANGE, (field,))], [], []),
+                    _findings("counter", proposal),
+                )
+        stored = _stored("counter", maximum=highest + 1)
+        self.assertEqual(
+            ([], [_kept(RANGE, ("maximum",))], []),
+            _findings("counter", _full("counter", maximum=highest + 1, step=2), stored),
         )
         self.assertEqual(
-            ([_refusal("counter", SAFE, ("maximum",))], []),
-            _findings("counter", _full("counter", maximum=large + 1), stored),
+            (
+                [_refusal("counter", RANGE, ("step",))],
+                [_kept(RANGE, ("maximum",))],
+                [],
+            ),
+            _findings(
+                "counter",
+                _full("counter", maximum=highest + 1, step=highest + 1),
+                stored,
+            ),
         )
-        for value in (large - 1, 1 - large):
+        self.assertEqual(
+            (
+                [
+                    _refusal("counter", RANGE, ("initial",)),
+                    _refusal("counter", RANGE, ("maximum",)),
+                ],
+                [],
+                [],
+            ),
+            _findings(
+                "counter", _full("counter", initial=highest + 1, maximum=highest + 1)
+            ),
+        )
+
+    def test_the_browser_exact_warning_starts_beyond_2_to_the_53(self) -> None:
+        exact = 2**53 - 1
+        for value in (exact, -exact):
             with self.subTest(value=value):
                 self.assertEqual(
-                    ([], []),
+                    ([], [], []),
                     _findings(
                         "counter",
                         _full(
@@ -975,37 +1351,59 @@ class StricterRuleTests(unittest.TestCase):
                     ),
                 )
         self.assertEqual(
-            ([_refusal("counter", SAFE, ("minimum",))], []),
-            _findings("counter", _full("counter", minimum=-large)),
+            (
+                [],
+                [],
+                [
+                    _warning("counter", EXACT, ("initial",)),
+                    _warning("counter", EXACT, ("maximum",)),
+                ],
+            ),
+            _findings(
+                "counter", _full("counter", initial=exact + 1, maximum=exact + 1)
+            ),
+        )
+        self.assertEqual(
+            (
+                [],
+                [],
+                [
+                    _warning("counter", EXACT, ("initial",)),
+                    _warning("counter", EXACT, ("minimum",)),
+                ],
+            ),
+            _findings(
+                "counter", _full("counter", initial=-exact - 1, minimum=-exact - 1)
+            ),
         )
 
     def test_a_cross_field_rule_is_waived_only_when_all_its_fields_carry(self) -> None:
         stored = _stored("counter", initial=20)
-        refusal = [_refusal("counter", BOUNDS, RULE_FIELDS[BOUNDS])]
+        warning = ([], [], [_warning("counter", BOUNDS)])
         self.assertEqual(
-            ([], [_kept(BOUNDS, RULE_FIELDS[BOUNDS])]),
+            ([], [], []),
             _findings("counter", _full("counter", initial=20, step=2), stored),
         )
         for change in ({"maximum": 15}, {"minimum": 1}, {"initial": 30}):
             with self.subTest(change=change):
                 self.assertEqual(
-                    (refusal, []),
+                    warning,
                     _findings(
                         "counter", _full("counter", **{"initial": 20, **change}), stored
                     ),
                 )
         # Design section 8: moving a bound past an unchanged initial.
         self.assertEqual(
-            (refusal, []),
+            warning,
             _findings("counter", _full("counter", minimum=5), _stored("counter")),
         )
         self.assertEqual(
-            ([], []),
+            ([], [], []),
             _findings("counter", _full("counter", maximum=25, initial=20), stored),
         )
         stored_datetime = _stored("input_datetime", initial="2026-01-02")
         self.assertEqual(
-            ([], [_kept(DATETIME, RULE_FIELDS[DATETIME])]),
+            ([], [_kept(DATETIME, RULE_FIELDS[DATETIME])], []),
             _findings(
                 "input_datetime",
                 _full("input_datetime", initial="2026-01-02"),
@@ -1013,7 +1411,7 @@ class StricterRuleTests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            ([], []),
+            ([], [], []),
             _findings(
                 "input_datetime",
                 _full("input_datetime", initial="2026-01-02", has_time=False),
@@ -1029,6 +1427,7 @@ class StricterRuleTests(unittest.TestCase):
                     )
                 ],
                 [],
+                [],
             ),
             _findings("input_datetime", time_only, stored_datetime),
         )
@@ -1036,13 +1435,13 @@ class StricterRuleTests(unittest.TestCase):
     def test_carry_over_compares_json_values_exactly(self) -> None:
         proposal = _full("counter", step=0)
         self.assertEqual(
-            ([], [_kept(STEP, ("step",))]),
+            ([], [_kept(STEP, ("step",))], []),
             _findings("counter", proposal, _stored("counter", step=0)),
         )
         for stored_step in (False, 0.0, "0", None):
             with self.subTest(stored_step=stored_step):
                 self.assertEqual(
-                    ([_refusal("counter", STEP, ("step",))], []),
+                    ([_refusal("counter", STEP, ("step",))], [], []),
                     _findings(
                         "counter", proposal, _stored("counter", step=stored_step)
                     ),
@@ -1066,7 +1465,6 @@ class StricterRuleTests(unittest.TestCase):
                 self.assertFalse(same(other, nested))
 
     def test_a_default_core_fills_counts_as_carried(self) -> None:
-        bounds = RULE_FIELDS[BOUNDS]
         stored = {
             "id": ITEM_ID,
             "name": "Synthetic counter",
@@ -1081,34 +1479,60 @@ class StricterRuleTests(unittest.TestCase):
             "restore": True,
             "step": 1,
         }
+        warning = ([], [], [_warning("counter", BOUNDS)])
         self.assertTrue(_accepts("counter", filled))
-        self.assertEqual(
-            ([_refusal("counter", BOUNDS, bounds)], []), _findings("counter", filled)
-        )
-        self.assertEqual(
-            ([], [_kept(BOUNDS, bounds)]), _findings("counter", filled, stored)
-        )
+        self.assertEqual(warning, _findings("counter", filled))
+        self.assertEqual(([], [], []), _findings("counter", filled, stored))
         # Not Core's default for the missing field, so it is a new value.
         self.assertEqual(
-            ([_refusal("counter", BOUNDS, bounds)], []),
-            _findings("counter", dict(filled, maximum=10), stored),
+            warning, _findings("counter", dict(filled, maximum=10), stored)
         )
         # The stored item states a different value, so nothing is filled.
         self.assertEqual(
-            ([_refusal("counter", BOUNDS, bounds)], []),
-            _findings("counter", filled, dict(stored, maximum=10)),
+            warning, _findings("counter", filled, dict(stored, maximum=10))
+        )
+        # The same holds for a refusal: the filled has_time is carried.
+        stored_datetime = {
+            "id": ITEM_ID,
+            "name": "Synthetic datetime",
+            "has_date": True,
+            "initial": "synthetic",
+        }
+        filled_datetime = {
+            "name": "Synthetic datetime",
+            "has_date": True,
+            "has_time": False,
+            "initial": "synthetic",
+        }
+        self.assertTrue(_accepts("input_datetime", filled_datetime))
+        self.assertEqual(
+            ([], [_kept(DATETIME, RULE_FIELDS[DATETIME])], []),
+            _findings("input_datetime", filled_datetime, stored_datetime),
+        )
+        both = dict(filled_datetime, has_time=True)
+        self.assertEqual(
+            (
+                [_refusal("input_datetime", DATETIME, RULE_FIELDS[DATETIME], both)],
+                [],
+                [],
+            ),
+            _findings("input_datetime", both, stored_datetime),
         )
 
     def test_a_pattern_over_the_length_bound_is_never_compiled(self) -> None:
         at_bound = "a" * 255
+        too_long = [_refusal("input_text", PATTERN_LEN, ("pattern",))]
         with mock.patch.object(resources.re, "compile", wraps=re.compile) as compiler:
-            self.assertEqual(
-                ([_refusal("input_text", PATTERN, ("pattern",))], []),
-                _findings("input_text", _full("input_text", pattern=at_bound + "a")),
-            )
+            for pattern in (at_bound + "a", "(" * 256):
+                with self.subTest(pattern=pattern[:2]):
+                    self.assertEqual(
+                        (too_long, [], []),
+                        _findings("input_text", _full("input_text", pattern=pattern)),
+                    )
             compiler.assert_not_called()
             self.assertEqual(
-                ([], []), _findings("input_text", _full("input_text", pattern=at_bound))
+                ([], [], []),
+                _findings("input_text", _full("input_text", pattern=at_bound)),
             )
             compiler.assert_called_once_with(at_bound)
 
@@ -1120,47 +1544,86 @@ class StricterRuleTests(unittest.TestCase):
             with self.assertRaises(FutureWarning):
                 re.compile(pattern)
             self.assertEqual(
-                ([], []), _findings("input_text", _full("input_text", pattern=pattern))
+                ([], [], []),
+                _findings("input_text", _full("input_text", pattern=pattern)),
             )
         for broken in ("(", "[", "(?P<n", "*"):
             with self.subTest(pattern=broken):
                 self.assertEqual(
-                    ([_refusal("input_text", PATTERN, ("pattern",))], []),
+                    ([_refusal("input_text", PATTERN, ("pattern",))], [], []),
                     _findings("input_text", _full("input_text", pattern=broken)),
                 )
 
-    def test_input_datetime_initial_must_fit_the_chosen_parts(self) -> None:
+    def test_input_datetime_initial_is_judged_by_how_core_reads_it(self) -> None:
         both = {"has_date": True, "has_time": True}
         date_only = {"has_date": True, "has_time": False}
         time_only = {"has_date": False, "has_time": True}
-        accepted = (
+        stored_both = "YYYY-MM-DD HH:MM:SS"
+        silent = (
             (both, "2026-01-02 03:04:05"),
             (date_only, "2026-01-02"),
             (time_only, "03:04:05"),
             (time_only, "23:59:59"),
             (date_only, "2028-02-29"),
         )
+        # Spellings Core reads differently from what they show, with Core's
+        # reading and whether Core converts it to its own time zone.
+        warned = (
+            (both, "2000-01-02T03:04:05", "2000-01-02 03:04:05", False),
+            (both, "2000-1-2 3:4:5", "2000-01-02 03:04:05", False),
+            (both, "2000-01-02 03:04", "2000-01-02 03:04:00", False),
+            (both, "2000-01-02 03:04:05.5", "2000-01-02 03:04:05.500000", False),
+            (both, "2000-01-02 03:04:05.500000", "2000-01-02 03:04:05.500000", False),
+            (both, "2000-01-02 03:04:05+01:00", "2000-01-02 03:04:05+01:00", True),
+            (both, "2000-01-02 03:04:05-0530", "2000-01-02 03:04:05-05:30", True),
+            (both, "2000-01-02 03:04:05Z", "2000-01-02 03:04:05+00:00", True),
+            (both, "2000-01-02 03:04:05+01", "2000-01-02 03:04:05+01:00", True),
+            (date_only, "2000-1-2", "2000-01-02", False),
+            (time_only, "3:4:5", "03:04:05", False),
+            (time_only, "03:04", "03:04:00", False),
+            (time_only, "03:04:05:06", "03:04:05", False),
+        )
+        # Spellings Core cannot read, or that only its ciso8601 path reads.
         refused = (
-            (both, "2026-01-02"),
+            (both, "2000-01-02"),
             (both, "03:04:05"),
-            (both, "2026-01-02T03:04:05"),
-            (both, "2026-01-02 03:04"),
-            (both, "2026-01-02  03:04:05"),
-            (both, ""),
-            (date_only, "2026-01-02 03:04:05"),
+            (both, "2000-01-02  03:04:05"),
+            (both, "2000-01-02 03:04:05\n"),
+            (both, "\u0662\u0660\u0660\u0660-01-02 03:04:05"),
+            (both, "2000-01-02 24:00:00"),
+            (date_only, "2000-01-02 03:04:05"),
+            (date_only, "2001-02-29"),
             (date_only, "2026-02-30"),
-            (date_only, "2026-1-2"),
             (time_only, "2026-01-02"),
             (time_only, "24:00:00"),
             (time_only, "03:60:00"),
             (time_only, "03:04:60"),
-            (time_only, "03:04"),
+            (time_only, "03:04:05:"),
+            (time_only, "+3:04:05"),
+            (time_only, " 3:04:05"),
+            (time_only, "003:04:05"),
         )
-        for flags, initial in accepted:
+        for flags, initial in silent:
             with self.subTest(flags=flags, initial=initial):
                 proposal = _full("input_datetime", **flags, initial=initial)
                 self.assertTrue(_accepts("input_datetime", proposal))
-                self.assertEqual(([], []), _findings("input_datetime", proposal))
+                self.assertEqual(([], [], []), _findings("input_datetime", proposal))
+        forms = {
+            (True, True): stored_both,
+            (True, False): "YYYY-MM-DD",
+            (False, True): "HH:MM:SS",
+        }
+        for flags, initial, reading, zone in warned:
+            with self.subTest(flags=flags, initial=initial):
+                proposal = _full("input_datetime", **flags, initial=initial)
+                self.assertTrue(_accepts("input_datetime", proposal))
+                text = _spelling_warning(
+                    forms[(flags["has_date"], flags["has_time"])], reading, zone=zone
+                )
+                self.assertEqual(
+                    ([], [], [_warning("input_datetime", SPELLING, text=text)]),
+                    _findings("input_datetime", proposal),
+                )
         for flags, initial in refused:
             with self.subTest(flags=flags, initial=initial):
                 proposal = _full("input_datetime", **flags, initial=initial)
@@ -1176,12 +1639,31 @@ class StricterRuleTests(unittest.TestCase):
                             )
                         ],
                         [],
+                        [],
+                    ),
+                    _findings("input_datetime", proposal),
+                )
+        for flags in (both, date_only, time_only):
+            with self.subTest(flags=flags, initial=""):
+                proposal = _full("input_datetime", **flags, initial="")
+                self.assertTrue(_accepts("input_datetime", proposal))
+                self.assertEqual(
+                    (
+                        [],
+                        [],
+                        [
+                            _warning(
+                                "input_datetime",
+                                SPELLING,
+                                text=EMPTY_DATETIME_WARNING,
+                            )
+                        ],
                     ),
                     _findings("input_datetime", proposal),
                 )
         cleared = _full("input_datetime")
         del cleared["initial"]
-        self.assertEqual(([], []), _findings("input_datetime", cleared))
+        self.assertEqual(([], [], []), _findings("input_datetime", cleared))
 
     def test_an_input_datetime_refusal_shows_a_value_that_helper_accepts(self) -> None:
         all_flags = tuple(DATETIME_ACCEPTS)
@@ -1194,14 +1676,14 @@ class StricterRuleTests(unittest.TestCase):
                 has_time=has_time,
                 initial="synthetic",
             )
-            errors, kept = _findings("input_datetime", refused)
-            self.assertEqual([], kept)
+            errors, kept, plan_warnings = _findings("input_datetime", refused)
+            self.assertEqual(([], []), (kept, plan_warnings))
             self.assertEqual(1, len(errors))
             shown = re.findall(r'for example "([^"]*)"', errors[0])
             with self.subTest(flags=flags):
                 # The refusal alone is enough to correct the proposal: the
-                # example it shows is accepted for this helper's own flags
-                # and for no other pair.
+                # example it shows is accepted without a warning for this
+                # helper's own flags, and refused for every other pair.
                 self.assertEqual(1, len(shown))
                 self.assertNotIn("synthetic", errors[0])
                 for other in all_flags:
@@ -1212,37 +1694,92 @@ class StricterRuleTests(unittest.TestCase):
                         initial=shown[0],
                     )
                     self.assertTrue(_accepts("input_datetime", corrected))
-                    self.assertEqual(
-                        other != flags,
-                        bool(_findings("input_datetime", corrected)[0]),
+                    errors, kept, plan_warnings = _findings(
+                        "input_datetime", corrected
                     )
+                    self.assertEqual(([], []), (kept, plan_warnings))
+                    self.assertEqual(other != flags, bool(errors))
 
     def test_single_field_bounds_sit_exactly_where_stated(self) -> None:
+        def refused(kind: str, rule_id: str, field: str) -> Any:
+            return ([_refusal(kind, rule_id, (field,))], [], [])
+
+        def warned(kind: str, *items: tuple[str, str | None]) -> Any:
+            return (
+                [],
+                [],
+                [_warning(kind, rule_id, text=text) for rule_id, text in items],
+            )
+
+        nothing = ([], [], [])
         cases = (
-            ("timer", {"duration": "99999:59:59"}, None),
-            ("timer", {"duration": "100000:00:00"}, DURATION),
-            ("timer", {"name": "a" * 255}, None),
-            ("timer", {"name": "a" * 256}, NAME_LEN),
-            ("timer", {"name": ""}, BLANK),
-            ("timer", {"name": " \t"}, BLANK),
-            ("timer", {"icon": "mdi:" + "a" * 251}, None),
-            ("timer", {"icon": "mdi:" + "a" * 252}, ICON_LEN),
-            ("counter", {"step": 1}, None),
-            ("counter", {"step": 0}, STEP),
-            ("counter", {"initial": 0, "minimum": 0, "maximum": 0}, None),
-            ("counter", {"initial": 11}, BOUNDS),
-            ("counter", {"initial": -1}, BOUNDS),
-            ("counter", {"initial": 99, "maximum": None}, None),
-            ("counter", {"initial": -99, "minimum": None}, None),
+            ("timer", {"duration": "99999:59:59"}, nothing),
+            ("timer", {"duration": "100000:00:00"}, warned(
+                "timer", (YEARS, _years_warning(11))
+            )),
+            ("timer", {"duration": "50000000:59:59"}, warned(
+                "timer", (YEARS, _years_warning(5704))
+            )),
+            ("timer", {"duration": "50000001:00:00"}, refused(
+                "timer", DURATION, "duration"
+            )),
+            ("timer", {"name": "a" * 255}, nothing),
+            ("timer", {"name": "a" * 256}, warned("timer", (NAME_LEN, None))),
+            ("timer", {"name": ""}, warned("timer", (BLANK, None))),
+            ("timer", {"name": " \t"}, warned("timer", (BLANK, None))),
+            ("timer", {"icon": "mdi:" + "a" * 251}, nothing),
+            ("timer", {"icon": "mdi:" + "a" * 252}, warned("timer", (ICON_LEN, None))),
+            ("counter", {"step": 1}, nothing),
+            ("counter", {"step": 0}, refused("counter", STEP, "step")),
+            ("counter", {"initial": 0, "minimum": 0, "maximum": 0}, nothing),
+            ("counter", {"initial": 11}, warned("counter", (BOUNDS, None))),
+            ("counter", {"initial": -1}, warned("counter", (BOUNDS, None))),
+            ("counter", {"initial": 99, "maximum": None}, nothing),
+            ("counter", {"initial": -99, "minimum": None}, nothing),
+            (
+                "counter",
+                {"initial": 5, "minimum": 6, "maximum": 5},
+                warned("counter", (BOUNDS, None), (ORDER, None)),
+            ),
+            ("counter", {"initial": 5, "minimum": 5, "maximum": 5}, nothing),
+            ("input_select", {"options": ["alpha", "beta", "a" * 255]}, nothing),
+            (
+                "input_select",
+                {"options": ["alpha", "beta", "a" * 256]},
+                refused("input_select", OPTION_LEN, "options"),
+            ),
+            ("input_text", {"pattern": "a" * 255}, nothing),
+            (
+                "input_text",
+                {"pattern": "a" * 256},
+                refused("input_text", PATTERN_LEN, "pattern"),
+            ),
         )
-        for kind, changes, rule_id in cases:
+        for kind, changes, expected in cases:
             with self.subTest(kind=kind, changes=changes):
                 proposal = _full(kind, **changes)
                 self.assertTrue(_accepts(kind, proposal))
-                expected = []
-                if rule_id is not None:
-                    expected.append(_refusal(kind, rule_id, RULE_FIELDS[rule_id]))
-                self.assertEqual((expected, []), _findings(kind, proposal))
+                self.assertEqual(expected, _findings(kind, proposal))
+
+    def test_a_refused_plan_shows_no_warnings(self) -> None:
+        self.assertEqual(
+            ([_refusal("timer", DURATION, ("duration",))], [], []),
+            _findings("timer", _full("timer", name="", duration="60000000:00:00")),
+        )
+        self.assertEqual(
+            ([], [], [_warning("timer", BLANK)]),
+            _findings("timer", _full("timer", name="")),
+        )
+
+    def test_a_kept_value_and_a_warning_are_shown_together(self) -> None:
+        self.assertEqual(
+            ([], [_kept(STEP, ("step",))], [_warning("counter", BLANK)]),
+            _findings(
+                "counter",
+                _full("counter", step=0, name=" "),
+                _stored("counter", step=0),
+            ),
+        )
 
     def test_only_update_only_types_and_object_arguments_are_judged(self) -> None:
         for kind in (*EXISTING_TYPES, "automation", "schedule"):
@@ -1252,13 +1789,17 @@ class StricterRuleTests(unittest.TestCase):
         for proposal in (None, [], "synthetic", {1: "synthetic"}):
             with self.subTest(proposal=proposal):
                 self.assertEqual(
-                    (["proposed_config must be an object with string keys"], []),
+                    (["proposed_config must be an object with string keys"], [], []),
                     _findings("timer", proposal),
                 )
         with self.assertRaisesRegex(TypeError, "baseline must be an object or null"):
             _findings("timer", _full("timer"), ["synthetic"])  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "unknown stricter"):
             resources._stricter_rule_holds("synthetic_rule", ("name",), _full("timer"))
+        with self.assertRaisesRegex(ValueError, "unknown storage-helper plan warning"):
+            resources._plan_warning_text(
+                "timer", "synthetic_rule", ("name",), _full("timer")
+            )
 
 
 class UndoTests(unittest.TestCase):
@@ -1295,7 +1836,7 @@ class UndoTests(unittest.TestCase):
                 )
                 self.assertTrue(_accepts(kind, proposal))
                 self.assertEqual(
-                    ([], []), _findings(kind, proposal, captured, restoring=True)
+                    ([], [], []), _findings(kind, proposal, captured, restoring=True)
                 )
                 self.assertEqual({"id": ITEM_ID, **row["proposal"]}, captured)
 
@@ -1309,14 +1850,25 @@ class UndoTests(unittest.TestCase):
 
     def test_undo_restores_a_value_outside_a_stricter_rule(self) -> None:
         cases = (
-            ("timer", {"duration": "100000:00:00"}, DURATION),
-            ("input_select", {"options": ["", "alpha"], "initial": "alpha"}, OPTION),
-            ("input_text", {"pattern": "("}, PATTERN),
-            ("input_datetime", {"initial": "synthetic"}, DATETIME),
-            ("counter", {"step": 0}, STEP),
-            ("counter", {"initial": 20}, BOUNDS),
+            ("timer", {"duration": "60000000:00:00"}, DURATION, ("duration",)),
+            (
+                "input_select",
+                {"options": ["a" * 256, "alpha"], "initial": "alpha"},
+                OPTION_LEN,
+                ("options",),
+            ),
+            ("input_text", {"pattern": "("}, PATTERN, ("pattern",)),
+            ("input_text", {"pattern": "a" * 256}, PATTERN_LEN, ("pattern",)),
+            (
+                "input_datetime",
+                {"initial": "synthetic"},
+                DATETIME,
+                RULE_FIELDS[DATETIME],
+            ),
+            ("counter", {"step": 0}, STEP, ("step",)),
+            ("counter", {"maximum": 2**64}, RANGE, ("maximum",)),
         )
-        for kind, captured_values, rule_id in cases:
+        for kind, captured_values, rule_id, fields in cases:
             captured = _stored(kind, **captured_values)
             with self.subTest(kind=kind, rule=rule_id):
                 proposal, filled = resources.storage_helper_restore_proposal(
@@ -1325,16 +1877,39 @@ class UndoTests(unittest.TestCase):
                 self.assertEqual([], filled)
                 self.assertTrue(_accepts(kind, proposal))
                 self.assertEqual(
-                    ([], [_kept(rule_id, RULE_FIELDS[rule_id], restoring=True)]),
+                    ([], [_kept(rule_id, fields, restoring=True)], []),
+                    _findings(kind, proposal, captured, restoring=True),
+                )
+
+    def test_undo_restores_a_warned_value_without_a_warning(self) -> None:
+        cases = (
+            ("timer", {"name": ""}),
+            ("timer", {"duration": "100000:00:00"}),
+            ("input_select", {"options": ["", "alpha"], "initial": "alpha"}),
+            ("input_datetime", {"initial": "2026-01-02T03:04:05"}),
+            ("counter", {"initial": 20}),
+            ("counter", {"minimum": 20, "initial": 20}),
+            ("counter", {"step": 2**53}),
+        )
+        for kind, captured_values in cases:
+            captured = _stored(kind, **captured_values)
+            with self.subTest(kind=kind, values=captured_values):
+                proposal, filled = resources.storage_helper_restore_proposal(
+                    kind, captured
+                )
+                self.assertEqual([], filled)
+                self.assertTrue(_findings(kind, proposal)[2])
+                self.assertEqual(
+                    ([], [], []),
                     _findings(kind, proposal, captured, restoring=True),
                 )
 
     def test_undo_to_a_value_other_than_the_captured_one_is_refused(self) -> None:
-        captured = _stored("timer", duration="100000:00:00")
+        captured = _stored("timer", duration="60000000:00:00")
         proposal, _ = resources.storage_helper_restore_proposal("timer", captured)
-        proposal["duration"] = "100001:00:00"
+        proposal["duration"] = "60000001:00:00"
         self.assertEqual(
-            ([_refusal("timer", DURATION, ("duration",))], []),
+            ([_refusal("timer", DURATION, ("duration",))], [], []),
             _findings("timer", proposal, captured, restoring=True),
         )
 
@@ -1342,7 +1917,7 @@ class UndoTests(unittest.TestCase):
         captured = {
             "id": ITEM_ID,
             "name": "Synthetic counter",
-            "initial": -5,
+            "initial": 2**64,
             "minimum": 0,
         }
         proposal, filled = resources.storage_helper_restore_proposal(
@@ -1351,8 +1926,16 @@ class UndoTests(unittest.TestCase):
         self.assertEqual(["maximum", "restore", "step"], filled)
         self.assertTrue(_accepts("counter", proposal))
         self.assertEqual(
-            ([], [_kept(BOUNDS, RULE_FIELDS[BOUNDS], restoring=True)]),
+            ([], [_kept(RANGE, ("initial",), restoring=True)], []),
             _findings("counter", proposal, captured, restoring=True),
+        )
+        captured["initial"] = -5
+        proposal, filled = resources.storage_helper_restore_proposal(
+            "counter", captured
+        )
+        self.assertEqual(["maximum", "restore", "step"], filled)
+        self.assertEqual(
+            ([], [], []), _findings("counter", proposal, captured, restoring=True)
         )
 
     def test_undo_never_waives_what_core_itself_refuses(self) -> None:
@@ -1362,13 +1945,13 @@ class UndoTests(unittest.TestCase):
         )
         self.assertEqual(["has_date", "has_time"], filled)
         self.assertEqual(
-            (["input_datetime needs has_date or has_time"], []),
+            (["input_datetime needs has_date or has_time"], [], []),
             _findings("input_datetime", proposal, captured, restoring=True),
         )
         unknown = {**_stored("timer"), "synthetic_unknown": 1}
         proposal, _ = resources.storage_helper_restore_proposal("timer", unknown)
         self.assertEqual(
-            (["timer config contains unsupported fields: synthetic_unknown"], []),
+            (["timer config contains unsupported fields: synthetic_unknown"], [], []),
             _findings("timer", proposal, unknown, restoring=True),
         )
 
