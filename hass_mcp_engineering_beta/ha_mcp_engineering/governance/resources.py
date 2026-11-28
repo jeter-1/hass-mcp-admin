@@ -2118,6 +2118,23 @@ STORAGE_HELPER_STRICTER_RULES: dict[str, dict[str, Any]] = {
         ),
         "accepts": "a step of 1 or more",
     },
+    # Core's counter/entity.py: set_value refuses any value above the
+    # maximum or below the minimum, so with the minimum above the maximum
+    # it refuses every value; and compute_next_state clamps to the minimum
+    # and then the maximum, so every other change ends at the maximum.
+    "counter_minimum_not_above_maximum": {
+        "types": ("counter",),
+        "fields": ("maximum", "minimum"),
+        "effect": (
+            "a minimum above the maximum makes every counter.set_value call "
+            "fail, and every increment, decrement and reset ends at the "
+            "maximum"
+        ),
+        "accepts": (
+            "a minimum no greater than the maximum, or a null minimum or "
+            "maximum"
+        ),
+    },
     "counter_integer_64_bit": {
         "types": ("counter",),
         "fields": ("initial", "maximum", "minimum", "step"),
@@ -2185,15 +2202,6 @@ STORAGE_HELPER_PLAN_WARNINGS: dict[str, dict[str, Any]] = {
             "start without a restored value the counter shows its initial "
             "value, outside its own limits, and a reset moves it to the "
             "nearest limit."
-        ),
-    },
-    "counter_minimum_above_maximum": {
-        "types": ("counter",),
-        "fields": ("maximum", "minimum"),
-        "warning": (
-            "counter minimum is above its maximum: every increment, "
-            "decrement and reset ends at the maximum, and every "
-            "counter.set_value call fails."
         ),
     },
     "counter_integer_browser_exact": {
@@ -2460,6 +2468,10 @@ def _stricter_rule_holds(
         )
     if rule_id == "counter_step_positive":
         return value >= 1
+    if rule_id == "counter_minimum_not_above_maximum":
+        minimum = proposed["minimum"]
+        maximum = proposed["maximum"]
+        return minimum is None or maximum is None or minimum <= maximum
     if rule_id == "counter_integer_64_bit":
         return value is None or (
             _COUNTER_STORE_MINIMUM <= value <= _COUNTER_STORE_MAXIMUM
@@ -2499,12 +2511,6 @@ def _plan_warning_text(
         maximum = proposed["maximum"]
         applies = (minimum is not None and initial < minimum) or (
             maximum is not None and initial > maximum
-        )
-    elif rule_id == "counter_minimum_above_maximum":
-        minimum = proposed["minimum"]
-        maximum = proposed["maximum"]
-        applies = (
-            minimum is not None and maximum is not None and minimum > maximum
         )
     elif rule_id == "counter_integer_browser_exact":
         applies = value is not None and abs(value) > _COUNTER_BROWSER_EXACT

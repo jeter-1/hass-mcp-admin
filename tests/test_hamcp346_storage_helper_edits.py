@@ -103,6 +103,7 @@ PATTERN = "input_text_pattern_compiles"
 PATTERN_LEN = "input_text_pattern_max_length"
 DATETIME = "input_datetime_initial_readable"
 STEP = "counter_step_positive"
+ORDER = "counter_minimum_not_above_maximum"
 RANGE = "counter_integer_64_bit"
 # The plan warnings (R1), in module order.  Each names a new value Core
 # accepts that only costs usability; the owner can still set it.
@@ -113,7 +114,6 @@ YEARS = "timer_duration_years"
 OPTION = "input_select_option_not_empty"
 SPELLING = "input_datetime_initial_spelling"
 BOUNDS = "counter_initial_within_bounds"
-ORDER = "counter_minimum_above_maximum"
 EXACT = "counter_integer_browser_exact"
 
 RULE_FIELDS = {
@@ -123,6 +123,7 @@ RULE_FIELDS = {
     PATTERN_LEN: ("pattern",),
     DATETIME: ("has_date", "has_time", "initial"),
     STEP: ("step",),
+    ORDER: ("maximum", "minimum"),
     RANGE: ("initial", "maximum", "minimum", "step"),
 }
 RULE_TYPES = {
@@ -132,6 +133,7 @@ RULE_TYPES = {
     PATTERN_LEN: ("input_text",),
     DATETIME: ("input_datetime",),
     STEP: ("counter",),
+    ORDER: ("counter",),
     RANGE: ("counter",),
 }
 # What each refusal says: the effect, then what is accepted.
@@ -170,6 +172,13 @@ REFUSAL_TEXT = {
         "division by zero",
         "a step of 1 or more",
     ),
+    ORDER: (
+        "a minimum above the maximum makes every counter.set_value call "
+        "fail, and every increment, decrement and reset ends at the "
+        "maximum",
+        "a minimum no greater than the maximum, or a null minimum or "
+        "maximum",
+    ),
     RANGE: (
         "Home Assistant cannot save a number outside the 64-bit range to "
         "its store",
@@ -185,7 +194,6 @@ WARNING_FIELDS = {
     OPTION: ("options",),
     SPELLING: ("has_date", "has_time", "initial"),
     BOUNDS: ("initial", "maximum", "minimum"),
-    ORDER: ("maximum", "minimum"),
     EXACT: ("initial", "maximum", "minimum", "step"),
 }
 WARNING_TYPES = {
@@ -196,7 +204,6 @@ WARNING_TYPES = {
     OPTION: ("input_select",),
     SPELLING: ("input_datetime",),
     BOUNDS: ("counter",),
-    ORDER: ("counter",),
     EXACT: ("counter",),
 }
 # Each warning's text; None where the text depends on the value.
@@ -220,11 +227,6 @@ WARNING_TEXT = {
         "counter initial is outside its minimum and maximum: after a start "
         "without a restored value the counter shows its initial value, "
         "outside its own limits, and a reset moves it to the nearest limit."
-    ),
-    ORDER: (
-        "counter minimum is above its maximum: every increment, decrement "
-        "and reset ends at the maximum, and every counter.set_value call "
-        "fails."
     ),
     EXACT: (
         "counter {field} is beyond 9007199254740991 in size: a browser shows "
@@ -283,14 +285,21 @@ STRICTER_REFUSED = {
     "counter": _closed(
         (
             (RANGE,),
-            ["set/initial/35", "set/minimum/35", "set/maximum/35", "set/step/35"],
+            ["set/initial/35", "set/maximum/35", "set/step/35"],
         ),
-        ((STEP,), ["set/step/3", "cross/36"]),
+        ((STEP,), ["set/step/3"]),
+        ((RANGE, ORDER), ["set/minimum/35"]),
+        (
+            (ORDER,),
+            _labels("set/minimum", 7, 8, 27, 28, 29, 30, 31, 32)
+            + _labels("set/maximum", 5, 33, 34)
+            + _labels("cross", 28, 29, 30, 31, 37, 38),
+        ),
+        ((ORDER, STEP), ["cross/36"]),
     ),
 }
 
 _IN_BOUNDS = (BOUNDS, WARNING_FIELDS[BOUNDS])
-_IN_ORDER = (ORDER, WARNING_FIELDS[ORDER])
 
 
 def _exact(field: str) -> tuple[str, tuple[str, ...]]:
@@ -322,14 +331,10 @@ PLAN_WARNED = {
     "counter": _warned(
         ((_IN_BOUNDS,), _labels("set/initial", 5, 7, 8, 27, 28, 29, 30, 31, 33)),
         ((_IN_BOUNDS, _exact("initial")), _labels("set/initial", 32, 34)),
-        ((_IN_BOUNDS, _IN_ORDER), _labels("set/minimum", 7, 8, 27, 28, 29, 30, 31)),
         ((_IN_BOUNDS,), ["set/minimum/26"]),
-        ((_IN_BOUNDS, _IN_ORDER, _exact("minimum")), ["set/minimum/32"]),
         ((_exact("minimum"),), ["set/minimum/34"]),
         ((_IN_BOUNDS,), _labels("set/maximum", 3, 4)),
-        ((_IN_BOUNDS, _IN_ORDER), _labels("set/maximum", 5, 33)),
         ((_exact("maximum"),), ["set/maximum/32"]),
-        ((_IN_BOUNDS, _IN_ORDER, _exact("maximum")), ["set/maximum/34"]),
         ((_exact("step"),), ["set/step/32"]),
         (
             (_IN_BOUNDS,),
@@ -338,7 +343,6 @@ PLAN_WARNED = {
                 *(6, 7, 11, 12, 16, 18, 19, 20, 23, 24, 25, 32, 33, 35),
             ),
         ),
-        ((_IN_BOUNDS, _IN_ORDER), _labels("cross", 28, 29, 30, 31, 37, 38)),
     ),
 }
 
@@ -1012,7 +1016,7 @@ class StricterRuleTests(unittest.TestCase):
 
     def test_exactly_the_reviewed_core_exact_rows_are_refused(self) -> None:
         self.assertEqual(
-            45, sum(len(reviewed) for reviewed in STRICTER_REFUSED.values())
+            62, sum(len(reviewed) for reviewed in STRICTER_REFUSED.values())
         )
         for kind in NEW_TYPES:
             refused, _ = self._assert_class_c_outcomes(kind)
@@ -1020,7 +1024,7 @@ class StricterRuleTests(unittest.TestCase):
                 self.assertEqual(STRICTER_REFUSED[kind], refused)
 
     def test_exactly_the_reviewed_core_exact_rows_are_warned_about(self) -> None:
-        self.assertEqual(77, sum(len(reviewed) for reviewed in PLAN_WARNED.values()))
+        self.assertEqual(60, sum(len(reviewed) for reviewed in PLAN_WARNED.values()))
         for kind in NEW_TYPES:
             _, warned = self._assert_class_c_outcomes(kind)
             with self.subTest(kind=kind):
@@ -1148,6 +1152,12 @@ class StricterRuleTests(unittest.TestCase):
                 RULE_FIELDS[DATETIME],
             ),
             ("counter", {"step": 0}, STEP, ("step",)),
+            (
+                "counter",
+                {"minimum": 6, "maximum": 5, "initial": 5},
+                ORDER,
+                RULE_FIELDS[ORDER],
+            ),
             ("counter", {"initial": 2**64, "maximum": None}, RANGE, ("initial",)),
         )
         for kind, stored_values, rule_id, fields in cases:
@@ -1701,8 +1711,8 @@ class StricterRuleTests(unittest.TestCase):
                     self.assertEqual(other != flags, bool(errors))
 
     def test_single_field_bounds_sit_exactly_where_stated(self) -> None:
-        def refused(kind: str, rule_id: str, field: str) -> Any:
-            return ([_refusal(kind, rule_id, (field,))], [], [])
+        def refused(kind: str, rule_id: str, *fields: str) -> Any:
+            return ([_refusal(kind, rule_id, fields)], [], [])
 
         def warned(kind: str, *items: tuple[str, str | None]) -> Any:
             return (
@@ -1739,8 +1749,12 @@ class StricterRuleTests(unittest.TestCase):
             (
                 "counter",
                 {"initial": 5, "minimum": 6, "maximum": 5},
-                warned("counter", (BOUNDS, None), (ORDER, None)),
+                refused("counter", ORDER, "maximum", "minimum"),
             ),
+            ("counter", {"initial": 5, "minimum": 5, "maximum": None}, nothing),
+            ("counter", {"initial": 5, "minimum": None, "maximum": -5}, warned(
+                "counter", (BOUNDS, None)
+            )),
             ("counter", {"initial": 5, "minimum": 5, "maximum": 5}, nothing),
             ("input_select", {"options": ["alpha", "beta", "a" * 255]}, nothing),
             (
@@ -1778,6 +1792,30 @@ class StricterRuleTests(unittest.TestCase):
                 "counter",
                 _full("counter", step=0, name=" "),
                 _stored("counter", step=0),
+            ),
+        )
+
+    def test_a_stored_minimum_above_its_maximum_is_kept_only_as_a_pair(
+        self,
+    ) -> None:
+        stored = _stored("counter", minimum=6, maximum=5, initial=5)
+        self.assertEqual(
+            ([], [_kept(ORDER, RULE_FIELDS[ORDER])], [_warning("counter", BOUNDS)]),
+            _findings(
+                "counter", _full("counter", minimum=6, maximum=5, initial=4), stored
+            ),
+        )
+        for change in ({"minimum": 7}, {"maximum": 4}):
+            proposal = _full("counter", **{"minimum": 6, "maximum": 5, **change})
+            with self.subTest(change=change):
+                self.assertEqual(
+                    ([_refusal("counter", ORDER, RULE_FIELDS[ORDER])], [], []),
+                    _findings("counter", proposal, stored),
+                )
+        self.assertEqual(
+            ([], [], []),
+            _findings(
+                "counter", _full("counter", minimum=5, maximum=5, initial=5), stored
             ),
         )
 
@@ -1866,6 +1904,12 @@ class UndoTests(unittest.TestCase):
                 RULE_FIELDS[DATETIME],
             ),
             ("counter", {"step": 0}, STEP, ("step",)),
+            (
+                "counter",
+                {"minimum": 6, "maximum": 5, "initial": 5},
+                ORDER,
+                RULE_FIELDS[ORDER],
+            ),
             ("counter", {"maximum": 2**64}, RANGE, ("maximum",)),
         )
         for kind, captured_values, rule_id, fields in cases:
@@ -1888,7 +1932,7 @@ class UndoTests(unittest.TestCase):
             ("input_select", {"options": ["", "alpha"], "initial": "alpha"}),
             ("input_datetime", {"initial": "2026-01-02T03:04:05"}),
             ("counter", {"initial": 20}),
-            ("counter", {"minimum": 20, "initial": 20}),
+            ("counter", {"minimum": 5, "initial": 3}),
             ("counter", {"step": 2**53}),
         )
         for kind, captured_values in cases:
