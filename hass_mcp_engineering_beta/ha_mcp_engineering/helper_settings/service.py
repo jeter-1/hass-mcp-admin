@@ -10,7 +10,10 @@ helper's identity (``helper_key``, ``<domain>/<id>``) is built from its
 sanitized id, so the digest, the order and ``omitted_ids`` never carry text
 the sanitizer withheld. The rest of a row is projected and sanitized only for
 the page's window. Sanitizer counts are kept per helper, so redaction counts
-and their partial reasons describe only the rows the page returns.
+and their partial reasons describe only the rows the page returns. The
+``field_drift`` and ``options_truncated`` reasons are kept per helper too
+(HAMCP-543): a page carries them only for the rows it returns or names in
+``omitted_ids``.
 """
 
 from __future__ import annotations
@@ -204,13 +207,16 @@ async def report(
 
     digest = paging.set_digest(codec, [entry[0] for entry in entries])
     offset = position.require_set(codec, digest, len(entries))
-    window, tallies = [], {}
+    window, tallies, row_reasons = [], {}, {}
     for key, domain, helper_id, clean_id, row, id_tally in entries[offset: offset + request.limit]:
         fields, invalid, options_truncated = project(domain, row)
+        # Kept per helper, like its tally: a page names only its own rows'
+        # drift and truncation, never a row the size budget left for later.
+        row_reasons[key] = set()
         if invalid:
-            reasons.add("field_drift")
+            row_reasons[key].add("field_drift")
         if options_truncated:
-            reasons.add("options_truncated")
+            row_reasons[key].add("options_truncated")
         if index is None:
             entity_id, status = None, "unresolved"
         else:
@@ -235,14 +241,17 @@ async def report(
 
     def head_for(kept, omitted=()) -> dict:
         # A kept row counts its id and fields; an oversized row omitted from
-        # the page shows only its sanitized id in ``omitted_ids``.
+        # the page shows only its sanitized id in ``omitted_ids``. Both keep
+        # their own reasons: an omitted row never reaches a later page.
         counted = _Tally()
+        page_reasons = set(reasons)
         for key in kept:
             for tally in tallies[key]:
                 counted.add(tally)
+            page_reasons |= row_reasons[key]
         for key in omitted:
             counted.add(tallies[key][0])
-        page_reasons = set(reasons)
+            page_reasons |= row_reasons[key]
         if counted.redacted:
             page_reasons.add("redacted_by_policy")
         if counted.truncated:

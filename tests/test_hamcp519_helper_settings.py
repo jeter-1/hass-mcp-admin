@@ -550,6 +550,105 @@ class PagingTests(Base):
         self.assertEqual(error.exception.details["reason"], "page_exceeds_response_limit")
 
 
+class RowReasonPagingTests(Base):
+    """HAMCP-543: ``field_drift`` and ``options_truncated`` belong to a row.
+
+    A page carries them only for a row it returns or names in
+    ``omitted_ids``; a row the size budget leaves for a later page reports
+    them there, and no page loses them.
+    """
+
+    ROW_REASONS = ("field_drift", "options_truncated")
+
+    def fillers(self, count):
+        # ``synthetic_mode_f..`` sorts after ``_aa`` and before ``_zz``.
+        return [{"id": f"synthetic_mode_f{index:02d}", "name": "N" * 200, "options": ["a"]}
+                for index in range(count)]
+
+    async def walk(self, **arguments):
+        pages, cursor = [], ""
+        while True:
+            reply = await self.report(domains=["input_select"], cursor=cursor, **arguments)
+            self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), arguments.get("budget", BUDGET))
+            pages.append(reply)
+            if not reply["has_more"]:
+                return pages
+            cursor = reply["next_cursor"]
+
+    def shown(self, page):
+        return {row["helper_key"] for row in page["helpers"]} | set(page.get("omitted_ids", ()))
+
+    def assertReasonsFollowRows(self, pages, flagged):
+        # ``flagged``: helper_key -> the row reasons it must raise.
+        seen = set()
+        for number, page in enumerate(pages):
+            expected = set().union(*(flagged[key] for key in self.shown(page) if key in flagged))
+            with self.subTest(page=number):
+                self.assertEqual(set(page["partial_reasons"]), expected)
+                self.assertEqual(page["completeness"], "partial" if expected else "complete")
+            seen |= self.shown(page) & set(flagged)
+        self.assertEqual(seen, set(flagged))
+
+    async def assertDeferredRowKeepsItsReason(self, flagged_row, reason):
+        self.set_rows("input_select", [*self.fillers(5), flagged_row])
+        key = f"input_select/{flagged_row['id']}"
+        pages = await self.walk(limit=10, budget=2_500)
+        first = pages[0]
+        # Page 1's window held the flagged row; the size budget deferred it.
+        self.assertEqual(first["total"], 6)
+        self.assertEqual(first["page_limit_reason"], "response_size_limit")
+        self.assertNotIn(key, self.shown(first))
+        self.assertNotIn(reason, first["partial_reasons"])
+        self.assertEqual(first["completeness"], "complete")
+        holding = [page for page in pages if key in self.shown(page)]
+        self.assertEqual(len(holding), 1)
+        self.assertIn(reason, holding[0]["partial_reasons"])
+        self.assertReasonsFollowRows(pages, {key: {reason}})
+
+    async def test_deferred_field_drift_row_reports_on_the_page_that_holds_it(self):
+        await self.assertDeferredRowKeepsItsReason(
+            {"id": "synthetic_mode_zz", "name": "Drift", "options": ["a", 1]}, "field_drift")
+
+    async def test_deferred_options_truncated_row_reports_on_the_page_that_holds_it(self):
+        options = [f"o{index:03d}" for index in range(contracts.MAX_OPTIONS + 20)]
+        await self.assertDeferredRowKeepsItsReason(
+            {"id": "synthetic_mode_zz", "name": "Long", "options": options}, "options_truncated")
+
+    async def test_the_page_holding_a_flagged_row_carries_its_reason_and_later_pages_do_not(self):
+        options = [f"o{index:03d}" for index in range(contracts.MAX_OPTIONS + 20)]
+        self.set_rows("input_select", [
+            {"id": "synthetic_mode_aa", "name": "Drift", "icon": 5, "options": options},
+            *self.fillers(5)])
+        pages = await self.walk(limit=10, budget=2_500)
+        self.assertGreater(len(pages), 1)
+        first = self.by_key(pages[0])
+        self.assertEqual(first["input_select/synthetic_mode_aa"]["invalid_fields"], ["icon"])
+        self.assertEqual(pages[0]["partial_reasons"], ["field_drift", "options_truncated"])
+        self.assertReasonsFollowRows(pages, {"input_select/synthetic_mode_aa": set(self.ROW_REASONS)})
+
+    async def test_an_omitted_oversized_row_keeps_its_reasons_on_the_page_that_names_it(self):
+        big = [f"{index:03d}" + "o" * 900 for index in range(contracts.MAX_OPTIONS + 20)]
+        self.set_rows("input_select", [
+            {"id": "synthetic_mode_aa", "name": "Plain", "options": ["a"]},
+            {"id": "synthetic_mode_bb", "name": "Big", "icon": 5, "options": big},
+            {"id": "synthetic_mode_cc", "name": "Plain", "options": ["a"]}])
+        pages = await self.walk(limit=2)
+        self.assertEqual(len(pages), 2)
+        self.assertEqual(pages[0]["omitted_ids"], ["input_select/synthetic_mode_bb"])
+        self.assertEqual(pages[0]["partial_reasons"], ["field_drift", "options_truncated"])
+        self.assertEqual([row["helper_key"] for row in pages[1]["helpers"]], ["input_select/synthetic_mode_cc"])
+        self.assertReasonsFollowRows(pages, {"input_select/synthetic_mode_bb": set(self.ROW_REASONS)})
+
+    async def test_rows_without_drift_or_truncation_raise_no_row_reason_on_any_page(self):
+        self.set_rows("input_select", [*self.fillers(5),
+                                       {"id": "synthetic_mode_zz", "name": "Plain", "options": ["a", "b"]}])
+        for arguments in ({"limit": 10, "budget": 2_500}, {"limit": 2}, {}):
+            with self.subTest(arguments=arguments):
+                pages = await self.walk(**arguments)
+                self.assertEqual(sum(len(page["helpers"]) for page in pages), 6)
+                self.assertReasonsFollowRows(pages, {})
+
+
 class ArgumentTests(unittest.TestCase):
     def test_defaults_and_canonical_domain_order(self):
         request = contracts.validate_arguments({})
