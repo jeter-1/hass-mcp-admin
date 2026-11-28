@@ -81,7 +81,8 @@ native dashboard search (HAMCP-447) and the `body_numeric_query` wording
 - **`get_history_slices` (HAMCP-511, 527, 513, 517).** The provider changes
   from the delegated `ha_get_history` route to a native Core read
   (`core_history_period`, `data_providers` `["direct_ha_api"]`), with no
-  fallback. The tool name, arguments and reply keys are kept; the
+  fallback; the delegated `ha_get_history` read itself is unchanged. The
+  tool name, arguments and reply keys are kept; the
   `history_slice_read` audit event is removed, and the new
   `read_busy` (409, retryable) refusal carries `details.scope`. Older
   cursors are stale (`provider_contract_changed`). The incident-log and

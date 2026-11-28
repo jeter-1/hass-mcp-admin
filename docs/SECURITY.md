@@ -1543,15 +1543,17 @@ client, Supervisor call, upstream route, fallback or write path. Two of them
 read Core natively: `get_history_slices` sends one fixed Core REST request per
 slice (HAMCP-511, below), and native search reads dashboards with the Core
 WebSocket commands `lovelace/dashboards/list` and `lovelace/config`
-(HAMCP-447, in the native search block above). One delegated route is removed
-(`ha_get_history`), and no limit is raised.
+(HAMCP-447, in the native search block above). `get_history_slices` no
+longer dispatches the delegated `ha_get_history` tool, which stays a
+delegated read, and no limit is raised.
 
 - **Native history read (HAMCP-511).** `get_history_slices` reads one fixed
   native Core request per slice (see the HAMCP-131 bullet below). The
   reader sanitizes each state before it is truncated or digested, with the
-  same known secrets the gateway used. The delegated `ha_get_history`
-  route, its gateway `history_reader` and the `history_slice_read` audit
-  event are removed; there is no delegated or direct fallback.
+  same known secrets the gateway used. It no longer dispatches the
+  delegated `ha_get_history` tool, which stays a delegated read; the gateway
+  `history_reader` and the `history_slice_read` audit event are removed, and
+  there is no delegated or direct fallback.
 - **Read slots (HAMCP-527, HAMCP-513).** Each history read first holds a
   slot: per caller 1 running and 3 waiting, 2 running globally, a 10 s
   wait, then the shared `READ_BUSY` 409. The slots bound concurrent Core
@@ -1638,9 +1640,10 @@ Neither adds a permission, add-on option, role, fallback or write path.
   is truncated or digested, with the same known-secret set the gateway used.
   Each call first holds a read slot (per caller 1 running and 3 waiting, 2
   running globally, 10 s wait, then the shared `READ_BUSY` 409; HAMCP-527,
-  HAMCP-513). The delegated `ha_get_history` route, its gateway
-  `history_reader` and the `history_slice_read` audit event are removed;
-  there is no delegated or direct fallback.
+  HAMCP-513). It no longer dispatches the delegated `ha_get_history` tool,
+  which stays a delegated read; the gateway `history_reader` and the
+  `history_slice_read` audit event are removed, and there is no delegated or
+  direct fallback.
 
 Journal text and recorder states are untrusted. Each service merges, filters
 and limits raw values, then assembles its complete envelope: entries or

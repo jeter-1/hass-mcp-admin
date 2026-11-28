@@ -17,9 +17,11 @@ release head.
   reconciliation audit bound in tests (HAMCP-425, 432, 492, 359, #537).
 - Landed: `get_history_slices` reads Core natively, one
   `GET /api/history/period/<start>` per slice, with read slots and the new
-  retryable `read_busy`; the delegated `ha_get_history` route and the
-  `history_slice_read` audit event are removed, with no fallback; older
-  cursors are stale (HAMCP-511, 527, 513, 517, #542).
+  retryable `read_busy`; it no longer dispatches the delegated
+  `ha_get_history` tool, which stays a delegated read; the gateway
+  `history_reader` and the `history_slice_read` audit event are removed,
+  with no fallback; older cursors are stale (HAMCP-511, 527, 513, 517,
+  #542).
 - Landed: the new read-only tool `get_helper_settings` for UI-created input
   helpers' stored settings (HAMCP-519, #545). The catalog is 115 tools: 89
   Engineering and 26 delegated.
@@ -52,8 +54,12 @@ release head.
 - Landed on `main` and merged into `release/2.11.0`: merge provenance
   accepts passing dispatch `validate` checks (HAMCP-521, #525, #540).
 - Design only: governed edits for more helper types (HAMCP-346, #526).
-- Not in this release: HAMCP-444 (planned for 2.12.0) and HAMCP-445
-  (planned for 2.13.0); HAMCP-486 was withdrawn and closed.
+- Not in this release, as in the release notes: planned for 2.12.0,
+  HAMCP-444, 346 (increment 1), 446, 546, 547, 548, 528, the history
+  oversize-path redaction of 539, 533, 535 and 543; planned for 2.13.0,
+  HAMCP-445, 530, 537 and 541, with 544, 529, 538 and 540 held for 2.13.0;
+  not yet scheduled, HAMCP-534, 536 and 545; deferred, HAMCP-516. HAMCP-486
+  was withdrawn and closed.
 - `V2_4_2_BETA15` release notes and acceptance contract completed, except
   the Evidence binding and the acceptance stages 1 to 3, which the final
   release pull request completes (HAMCP-532).

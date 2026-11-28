@@ -28,9 +28,9 @@ The version is materialized on `release/2.11.0`, created from `main` at
   kinds, then plan again after the upgrade:
   - created-object rollback plans made on 2.4.2-beta.8 to beta.14
     (HAMCP-378);
-  - helper plans whose effect list has entries. They fail closed after the
-    upgrade, and the first start removes the stored ones, applied plans
-    included (HAMCP-542);
+  - helper plans whose effect list has entries. The first start removes
+    the stored ones before execution is ready, applied plans included, so
+    they read as not found (HAMCP-542);
   - dashboard plans that hold a value the new dashboard sensitivity rule
     covers. Their `semantic_diff_sha256` changes, so they fail closed
     (HAMCP-477).
@@ -41,7 +41,7 @@ The version is materialized on `release/2.11.0`, created from `main` at
 ## Items
 
 Every item below landed through its own reviewed pull request into
-`release/2.11.0`, in this order.
+`release/2.11.0`.
 
 | Item | Scope | Pull request |
 | --- | --- | --- |
@@ -130,8 +130,9 @@ Planned at kickoff, not in this release:
   `GET /api/history/period/<start>` per slice, for one entity, significant
   changes only, no attributes, in ascending order. The read lease is checked
   before and after each request and at the transport. Each request is one
-  attempt, with no retry or redirect and a 1 MiB body bound. The delegated
-  `ha_get_history` route is removed, with no fallback.
+  attempt, with no retry or redirect and a 1 MiB body bound. It no longer
+  dispatches the delegated `ha_get_history` tool, with no fallback; that
+  delegated read stays in the catalog.
   - Attribution: `provider.upstream_tool` is `core_history_period` at
     `core-rest-history-period-v1` (was `ha_get_history`); `data_providers`
     is `["direct_ha_api"]` (was `["upstream_read_gateway"]`);
@@ -253,8 +254,12 @@ Planned at kickoff, not in this release:
     `effect_structure`, `effect_projection`, `action_domains`, `services`,
     `reason_codes`, the overflow fingerprints, the profile
     `evidence_fingerprint` and the helper binding `evidence_fingerprint`.
-    Pending and approved helper plans from before the upgrade fail closed
-    with `dependency_risk_drift` (`dependency_risk_fingerprint`).
+    Helper plans from before the upgrade whose effect list has entries are
+    removed at the first start, before execution is ready (next bullet). A
+    pre-upgrade helper plan the first start keeps, such as one deferred mid
+    apply or mid recovery, fails closed at dispatch with
+    `dependency_risk_drift` (`dependency_risk_fingerprint`), because its
+    binding was made under another key.
   - **Stored helper plans are removed at the first start.** Every stored
     helper plan from an earlier version whose effect list has entries is
     removed, pending, approved and applied alike, whatever the entries
@@ -326,11 +331,14 @@ Planned at kickoff, not in this release:
   `ha_get_blueprint` (upstream `ha_manage_blueprints`) now reports
   `collision: false`.
 - **Fixed gateway readers (HAMCP-510).** The fixed gateway readers (script,
-  YAML for every purpose, history) refuse with `failure_category`
+  and YAML for every purpose) refuse with `failure_category`
   `provider_authority_changed` when there is no parent request, or the
   parent has no Core dispatch authorizer. The refusal comes before any child
   request, dispatch or audit. Every production caller has an authorized
-  parent.
+  parent. History is no longer a gateway reader (HAMCP-511): the native
+  history read refuses with `provider_authority_changed` when the request
+  does not hold the tool's own `core.basic_rest_read` lease, checked before
+  and after each Core request.
 - **JSON exponent overflow (HAMCP-471).** Strict JSON decoders that refuse
   `NaN` and `Infinity` also refuse an overflowing exponent such as `1e999`,
   with the same failure, at 16 sites. Finite floats such as `1.5e300` are
@@ -372,11 +380,13 @@ Planned at kickoff, not in this release:
 ## Known limitations
 
 - **Dashboard analysis on Core 2026.11.x (HAMCP-444).** Until HAMCP-444
-  ships, dashboard analysis makes no control findings on Core 2026.11.x:
-  its default rules apply only when Core is exactly 2026.9.4
-  (`dashboard_analysis/rules.py:12` and `:44`, `provider.py:92`), so it
-  fails closed and finds nothing rather than finding the wrong thing.
-  HAMCP-444 is planned for 2.12.0.
+  ships, dashboard analysis withholds its inferred default actions on Core
+  2026.11.x: they apply only when Core is exactly 2026.9.4
+  (`dashboard_analysis/rules.py:12` and `:44`, `provider.py:92`). Where
+  defaults are withheld, the result has a `coverage_gap` with reason
+  `source_gate_pending` instead of a guessed finding. Explicit actions (for
+  example an explicit `tap_action`) and entity references are still
+  reported. HAMCP-444 is planned for 2.12.0.
 - **Dashboard-write guard (HAMCP-477).** What stays out of reach: free text
   with no URL shape (`my key is abc123`); an opaque token with no name
   (`?abc123`); a known secret in a different letter case (HAMCP-529, held
@@ -426,16 +436,25 @@ Planned at kickoff, not in this release:
 - Planned for 2.12.0: the dashboard analysis rule profile for the current
   frontend (HAMCP-444); the first increment of governed edits for more
   helper types (HAMCP-346: timer, input_select, input_text, input_datetime,
-  input_button and counter); `CoreCapabilityUnavailable` refusals sent as
-  tool errors (HAMCP-533); `get_audit_log` argument refusals no longer
-  shown as `internal_server_error` (HAMCP-535); and per-helper
-  `get_helper_settings` `field_drift` and `options_truncated` (HAMCP-543).
+  input_button and counter, including clearing a stored `initial`);
+  readable trace detail (HAMCP-446); trace watches that warn before they
+  lapse and can be renewed (HAMCP-546); a long-window statistics read
+  (HAMCP-547); a higher governed dashboard write ceiling (HAMCP-548);
+  cursors for the remaining list tools (HAMCP-528); redaction on the history
+  read's oversize path (part of HAMCP-539); `CoreCapabilityUnavailable`
+  refusals sent as tool errors (HAMCP-533); `get_audit_log` argument
+  refusals no longer shown as `internal_server_error` (HAMCP-535); and
+  per-helper `get_helper_settings` `field_drift` and `options_truncated`
+  (HAMCP-543).
 - Planned for 2.13.0: a native scene list (HAMCP-445); a native visibility
   policy for search, which replaces the ha-mcp visibility filter approach
   of HAMCP-499 (HAMCP-530); native automation, script and scene bodies for
-  search (HAMCP-537); and, held for 2.13.0, every effect digest on the
-  per-process key (HAMCP-544) and a known secret in a different letter case
-  in the dashboard-write guard (HAMCP-529).
+  search (HAMCP-537); native reads at parity with the delegated reads
+  (HAMCP-541); and, held for 2.13.0, every effect digest on the per-process
+  key (HAMCP-544), a known secret in a different letter case in the
+  dashboard-write guard (HAMCP-529), a sensitivity screen for template
+  results (HAMCP-538) and an audit log that defaults to field names and
+  bounded ids (HAMCP-540).
 - Not yet scheduled: a read-only view of old-form applied rollback plans
   (HAMCP-534); a shared sensitivity rule for configuration reads and
   automation plans (HAMCP-536, design kept); teaching the shared sanitizer

@@ -68,9 +68,13 @@ final release pull request binds their evidence.
 | HAMCP-477 | Dashboard-write sensitive-data guard | landed, #543 (e98945ef); `tests/test_hamcp477_dashboard_write_guard.py` |
 | HAMCP-273, HAMCP-291 | Exact refusals for dashboards too large to read or read back | landed, #547 (2609810b); `tests/test_hamcp291_dashboard_read_failure_mapping.py` |
 
-Not in this release: HAMCP-444 (planned for 2.12.0), HAMCP-445 (planned for
-2.13.0) and HAMCP-486 (withdrawn and closed). HAMCP-296 has no change here;
-the trace watch lifecycle shipped in 2.6.0 (#401).
+Not in this release, as in the release notes: planned for 2.12.0,
+HAMCP-444, 346 (increment 1), 446, 546, 547, 548, 528, the history
+oversize-path redaction of 539, 533, 535 and 543; planned for 2.13.0,
+HAMCP-445, 530, 537 and 541, with 544, 529, 538 and 540 held for 2.13.0;
+not yet scheduled, HAMCP-534, 536 and 545; deferred, HAMCP-516. HAMCP-486
+was withdrawn and closed. HAMCP-296 has no change here; the trace watch
+lifecycle shipped in 2.6.0 (#401).
 
 ## 1. Source and offline acceptance
 
