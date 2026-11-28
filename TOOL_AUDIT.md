@@ -2,6 +2,131 @@
 
 Date: 2026-07-10
 
+## Helper settings (2.4.2-beta.15, HAMCP-519)
+
+`get_helper_settings` is a native, read-only, Engineering-owned evidence
+tool:
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `helper_settings_read_v1`
+  (trust profile `helper-settings-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_websocket_read` and `core.non_device_registry_read`
+  in the HAMCP-164 Core gate.
+
+It lists the UI-created input_boolean, input_number, input_select,
+input_text, input_datetime and input_button helpers from their storage
+collections (`domains` selects some), each with its entity id from the
+entity registry, name, icon, initial and allowlisted settings. An
+input_text initial is presence and length only. YAML helpers are not
+listed. Pages of up to 200 (default 100) by `helper_key` with the shared
+PC-1 cursor. Any unreadable source or drifted field makes the result partial
+with reasons. It never creates, changes, reloads or deletes a helper.
+
+## Trace watch connection, skips and eviction (2.4.2-beta.15, HAMCP-431, HAMCP-524, HAMCP-389)
+
+No new tool, route, permission, option or Home Assistant write. The
+`set_automation_trace_watch` input schema is unchanged; its description and
+its watch rows change.
+
+- **One held connection (HAMCP-431).** The watch poller sends its
+  `trace/list` and `trace/get` frames over one held, authenticated Core
+  connection instead of one connection per frame. Every frame still passes
+  the tick's Core dispatch gate, and a newly opened connection passes it
+  again before its first frame. The connection is bound to the tick's Core
+  generation. It closes after 600 s, when the generation changes, on an
+  authorization failure, timeout, cancellation, transport or protocol error,
+  when a tick has no Core authority or fails, when no watch is active, and at
+  shutdown. `capture_automation_trace` keeps one connection per frame.
+  `get_server_health` `trace_watches.session` reports `open`, `opened`,
+  `frames` and `last_close_reason`.
+- **Skips (HAMCP-524).** `skipped_polls` stays the stored lifetime count.
+  Watch rows add runtime-only fields, never stored and reset at restart:
+  `recent_skipped_polls` and `recent_skip_reasons` over the last hour
+  (`core_authority_unavailable`, `core_authority_retired`,
+  `tick_time_exhausted`, `trace_list_failed`, `trace_read_deferred`),
+  `last_skipped_at` and `last_skip_reason`.
+- **Eviction (HAMCP-389).** In `executed` mode a run that is not a failure
+  never evicts a failure snapshot. When only failures are left it is not
+  captured: outcome `failures_protected`, counted in `uncaptured_runs`. A
+  failure is judged from the stored `script_execution` only. Watch rows add
+  `recent_evicted_count` over the last hour and `churning` (true at 20 or
+  more). `get_server_health` `trace_watches` adds `churning` (at most 10
+  rows of `automation_id` and `recent_evicted_count`) and `churning_count`.
+
+Output keys are added only; no key is removed or renamed.
+
+## Changes without a new tool (2.4.2-beta.15)
+
+Apart from `get_helper_settings` (above), the 2.4.2-beta.15 items add no
+tool, permission or option. The catalog is 115 tools: 89 Engineering (64
+native and 25 canonical) and 26 delegated reads. Trace watches are above;
+native dashboard search (HAMCP-447) and the `body_numeric_query` wording
+(HAMCP-525) are in the `ha_search` row below.
+
+- **List paging (HAMCP-425, HAMCP-432).** `search_entities`,
+  `list_automations`, `list_devices`, `list_entity_registry` and
+  `list_execution_tasks` add an optional `cursor` input (at most 2048
+  characters, empty by default), a public input schema change. Replies add
+  `has_more`, `next_cursor`, `page_limit_reason`, `omitted_oversized` and
+  `omitted_ids`; `search_entities` and `list_execution_tasks` add
+  `returned` and `total`. Cursors are signed, last one hour in one process,
+  and are never echoed in a refusal (`INVALID_CURSOR`, `STALE_CURSOR`). A
+  bare-object reply's largest top-level list gets the first-page bound.
+- **`configuration_integrity_analysis` (HAMCP-492).** A compact page holds
+  at most 24000 characters, with `clamp_reason` `compact_page_budget`.
+- **`get_history_slices` (HAMCP-511, 527, 513, 517).** The provider changes
+  from the delegated `ha_get_history` route to a native Core read
+  (`core_history_period`, `data_providers` `["direct_ha_api"]`), with no
+  fallback; the delegated `ha_get_history` read itself is unchanged. The
+  tool name, arguments and reply keys are kept; the
+  `history_slice_read` audit event is removed, and the new
+  `read_busy` (409, retryable) refusal carries `details.scope`. Older
+  cursors are stale (`provider_contract_changed`). The incident-log and
+  Core-log read-in-progress refusals move to `read_busy`.
+- **`get_audit_log` (HAMCP-518).** An optional `summary` input (a JSON
+  boolean, default false) returns one bounded count summary of the current
+  audit file instead of a page. It is a public input schema change,
+  reviewed in `docs/AUDIT_LOG.md`. The tool's audit record adds `summary`
+  (bool or `null`).
+- **`ha_search` (HAMCP-522, 523, 520).** The area modes list only entities
+  that have a state; every successful reply adds `metadata.warning_codes`;
+  dead engine code is removed. No new source or route.
+- **Governed dashboard plans (HAMCP-477, HAMCP-273, HAMCP-291).** Plan
+  creation refuses a credential in the edit
+  (`dashboard_contains_prohibited_sensitive_data`, at most 16
+  `details.sensitive_paths`, no values), a pre-read over the response limit
+  and a read-back that would not fit
+  (`UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE`, 413, not retryable), before any
+  plan or write. `dashboard_provider_identity_unavailable` adds
+  `details.failure_category`. No limit is raised.
+- **Plan effect data (HAMCP-542).** Credential fields are withheld from
+  effect data, and every effect digest and fingerprint is an HMAC. Stored
+  helper plans from earlier versions whose effect list has entries are
+  removed at the first start, recorded in one counts-only
+  `governance_effect_record_upgrade` audit record.
+- **`rollback_change` (HAMCP-531, HAMCP-378).** It plans an undo for
+  `input_boolean` and `input_number` helper changes, and rollback plans
+  carry a new policy form. Old-form applied created-object rollback plans
+  are not readable through `get_change_plan` and count in
+  `list_change_plans` `projection_failures`.
+- **Risk elevation (HAMCP-394, HAMCP-429).** A script-only evidence gap no
+  longer raises a delete or disable plan's risk by itself; the dependency
+  cap stays at 8.
+- **Smaller output fixes.** `ha_eval_template` reports a successful render
+  as complete (HAMCP-512); a Core-unavailable refusal names the provider and
+  its Core capabilities (HAMCP-514); capability rows report `collision`
+  consistently (HAMCP-515); batch lifecycle adds `limiting_reasons` and
+  `gap_categories` (HAMCP-495); the reliability condition stop names only
+  the step where the run stopped (HAMCP-321).
+- **Refusals before dispatch (HAMCP-510, HAMCP-471).** Fixed gateway
+  readers without an authorized parent request refuse with
+  `provider_authority_changed`; strict JSON decoders refuse an overflowing
+  exponent such as `1e999`.
+
 ## Automation trace list shape (2.4.2-beta.14, HAMCP-508 SI-5)
 
 Breaking output change: `list_automation_traces` returns
@@ -59,7 +184,16 @@ or write path. The native search row is the last one below.
     `core.basic_websocket_read`, `core.non_device_registry_read`,
     `core.direct_device_registry_read`). No automation, script or scene
     configuration is read (S1).
-  - Sub-calls: the automation, script, scene, dashboard and flow-helper
+  - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
+    `search_types` asks for them. The engine reads
+    `lovelace/dashboards/list` and each chosen storage dashboard's
+    `lovelace/config` (the default dashboard's under a fixed rule) through
+    `core.dashboard_configuration_read`, which only such a search holds.
+    It scores each body, then drops it. A YAML dashboard is never read
+    (`not_searched` `yaml_dashboards_skipped`). A record carries
+    `url_path`, `title`, the score and the match flags, never a body. A
+    flow-helper record carries its `entry_id`.
+  - Sub-calls: the automation, script, scene and flow-helper
     buckets come from fixed pages of the delegated `ha_search`, which is
     internal-only (never listed, no `ha_mcp__ha_search`) and keeps its own
     Core requirement, `core.delegated_device_effective_area`. Pages are 150
@@ -69,6 +203,8 @@ or write path. The native search row is the last one below.
   - A numeric-like query, or a helper probe that does not show a clean
     scrub, withholds body matching for the body buckets
     (`body_numeric_query`, `body_scrub_degraded`, `body_scrub_unverified`).
+    The pages are still read, and their rows are matched by name only, so
+    `not_searched` there means the bodies were not matched (HAMCP-525).
   - Partial semantics: each bucket reports its own `partial_reasons`, and a
     failed sub-call affects only its bucket. No visibility filter
     (HAMCP-499).

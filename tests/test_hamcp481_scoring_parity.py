@@ -390,13 +390,29 @@ class ReachabilityTests(unittest.TestCase):
                     importers.append((str(relative), tuple(sorted(hits))))
         # HAMCP-501 W4: the gateway's sub-call page readers take the fixed W3
         # page contract. W6: the application composes CoreReadSession with no
-        # I/O, and the native tool reaches only the engine and SearchError.
+        # I/O, and the native tool reaches only the engine, SearchError and
+        # (HAMCP-523) the closed warning codes.
         # Nothing else outside search imports the package.
         subcalls = "ha_mcp_engineering.search.subcalls"
         self.assertEqual(sorted(importers), [
             ("ha_mcp_engineering/application.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.CoreReadSession")),
+            # HAMCP-447: the Core route's static requirements take the reads
+            # the engine itself would issue (no I/O).
+            ("ha_mcp_engineering/ha_core_readmission/routes.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts",
+                "ha_mcp_engineering.search.engine")),
+            # HAMCP-519: get_helper_settings reads through the fixed Core read
+            # contracts (the entity registry and input_*/list rows) and the
+            # session's INVALID marker; it adds no Core command.
+            ("ha_mcp_engineering/helper_settings/contracts.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/helper_settings/service.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/helper_settings/service.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
@@ -404,7 +420,8 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/tools/search.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.engine")),
             ("ha_mcp_engineering/tools/search.py", (
-                "ha_mcp_engineering.search.reply", "ha_mcp_engineering.search.reply.SearchError")),
+                "ha_mcp_engineering.search.reply", "ha_mcp_engineering.search.reply.SearchError",
+                "ha_mcp_engineering.search.reply.warning_codes")),
         ])
 
 

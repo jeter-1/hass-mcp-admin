@@ -34,6 +34,7 @@ from ..errors import (
     HomeAssistantApiError,
 )
 from ..logging_config import get_logger, log_event
+from ..models.responses import _compact_json
 from ..observability import METRICS, capture_classified_outcomes
 from ..request_context import (
     REQUEST_ID_PATTERN,
@@ -60,6 +61,10 @@ from ..f3_dashboard.errors import (
 )
 from ..f3_dashboard.planning import create_dashboard_update_plan as build_dashboard_update
 from ..f3_dashboard.semantic_diff import REDACTED_PREVIEW
+from ..f3_dashboard.sensitivity import (
+    MAX_SENSITIVE_PATHS,
+    effect_sensitive_paths,
+)
 from ..f3_dashboard.constants import (
     ARTIFACT_SCHEMA,
     MAX_DESCRIPTION_CHARS,
@@ -260,6 +265,8 @@ from .helper_dependency import (
     read_runtime_helper_dependency_risk,
 )
 from .validation import sanitize_context, validate_automation
+from .. import paging
+from ..incident_logs.cursor import CursorCodec
 from .semantic_projection import (
     SemanticProjectionError,
     build_semantic_projection,
@@ -280,6 +287,10 @@ DORMANT_PROFILE_RESOURCE_TYPES = frozenset(
         scene_configuration_contract.RESOURCE_TYPE,
     }
 )
+
+
+# HAMCP-425 (PC-1): list_execution_tasks continuations; one key per process.
+EXECUTION_TASK_CURSORS = CursorCodec("list_execution_tasks")
 
 
 APPROVAL_AUTHORITY_VERSION = 3
@@ -662,6 +673,34 @@ def _sanitize_configuration_caller_context(
         # Preserve the established bounded scalar-only caller-context contract.
         safe.update(sanitize_context({key: value}, known_secrets))
     return safe
+
+
+class _MeasuredDashboardReader:
+    """Pass one dashboard pre-read through and keep it (HAMCP-273)."""
+
+    def __init__(self, gateway: Any) -> None:
+        self._gateway = gateway
+        self.preread_result: Any = None
+
+    async def preread(self, *, url_path: str) -> Any:
+        self.preread_result = await self._gateway.preread(url_path=url_path)
+        return self.preread_result
+
+
+def _dashboard_read_back_size(envelope_size: int, configuration: Any) -> int:
+    """The HAMCP-306 measure of a read reply holding ``configuration``.
+
+    ``envelope_size`` is the pre-read reply without its configuration and
+    without the digits of its own size field; the size counts those digits,
+    so this reaches the same fixed point the provider's measure does.
+    """
+
+    size = envelope_size + len(_compact_json(configuration))
+    while True:
+        measured = envelope_size + len(_compact_json(configuration)) + len(str(size))
+        if measured == size:
+            return size
+        size = measured
 
 
 class AutomationGateway:
@@ -2622,19 +2661,29 @@ class ChangeGovernanceService:
         terminal_outcome: str = "",
         plan_id: str = "",
         limit: int = 20,
+        cursor: str = "",
+        page_budget_chars: int | None = None,
     ) -> dict[str, Any]:
         if state:
             try:
                 ExecutionTaskState(state)
             except ValueError as exc:
                 raise GovernanceError(ErrorCode.INVALID_REQUEST) from exc
+        # HAMCP-425 (PC-1): the cursor is checked before the read; the set
+        # digest after it. page_budget_chars bounds the compact page (None:
+        # no size bound, for in-process callers).
+        codec = EXECUTION_TASK_CURSORS
+        fingerprint = codec.fingerprint(
+            {"state": state, "terminal_outcome": terminal_outcome, "plan_id": plan_id}
+        )
+        position = paging.open_cursor(codec, cursor, fingerprint)
         try:
             tasks = self.task_repository.list()
         except ExecutionTaskStorageError as exc:
             raise GovernanceError(
                 ErrorCode.EXECUTION_TASK_STORAGE_ERROR
             ) from exc
-        summaries = []
+        matched = []
         for task in tasks:
             if state and task.state.value != state:
                 continue
@@ -2645,15 +2694,32 @@ class ChangeGovernanceService:
                 continue
             if plan_id and task.plan_id != plan_id:
                 continue
+            matched.append(task)
+        # created_at descending, then task_id ascending among equal times.
+        matched.sort(key=lambda task: task.task_id)
+        matched.sort(key=lambda task: task.created_at, reverse=True)
+        digest = paging.set_digest(codec, [task.task_id for task in matched])
+        offset = position.require_set(codec, digest, len(matched))
+        summaries = []
+        for task in matched[offset : offset + max(1, min(int(limit), 100))]:
             # HAMCP-181 S6: the summary carries the same facts and counter
             # qualifiers as get_execution_task.
             facts = self._dispatch_facts(task)
             summary = self._public_task(task, include_events=False)
             summary.update(facts.public_fields())
             summaries.append(dispatch_qualify_counters(summary, facts))
-            if len(summaries) >= max(1, min(int(limit), 100)):
-                break
-        return {"count": len(summaries), "tasks": summaries}
+        return paging.fill_page(
+            summaries,
+            codec=codec,
+            query=fingerprint,
+            digest=digest,
+            offset=offset,
+            total=len(matched),
+            row_key="tasks",
+            identity="task_id",
+            budget=page_budget_chars,
+            legacy_truncated=False,
+        )
 
     async def cancel_execution_task(
         self, task_id: str
@@ -5575,6 +5641,32 @@ class ChangeGovernanceService:
             )
         return self._public(plan)
 
+    def _dashboard_changed_sensitive_paths(self, proposal: Any) -> list[str]:
+        """Pointers of the sensitive values a dashboard plan would change.
+
+        Pointers the shared detector would flag are withheld; the list is
+        bounded and never carries a value.
+        """
+
+        compilation = proposal.compilation
+        found: list[str] = []
+        for effect in compilation.effects:
+            for pointer in effect_sensitive_paths(
+                effect,
+                current=proposal.raw_evidence.configuration,
+                resulting=compilation.resulting_configuration,
+            ):
+                if pointer not in found:
+                    found.append(pointer)
+        shown = [
+            pointer
+            for pointer in found
+            if not persistence_safety_errors(pointer, self.sensitive_values)
+        ]
+        if found and not shown:
+            shown = ["*"]
+        return shown[:MAX_SENSITIVE_PATHS]
+
     async def create_dashboard_update_plan(
         self,
         *,
@@ -5611,9 +5703,10 @@ class ChangeGovernanceService:
                 ErrorCode.CONFIGURATION_VALIDATION_FAILED,
                 details={"reason": "dashboard_contains_prohibited_sensitive_data"},
             )
+        reader = _MeasuredDashboardReader(self.dashboard_gateway)
         try:
             proposal = await build_dashboard_update(
-                reader=self.dashboard_gateway,
+                reader=reader,
                 url_path=url_path,
                 operations=patch_operations,
                 title=title,
@@ -5649,18 +5742,33 @@ class ChangeGovernanceService:
         except GovernanceError:
             raise
         except DashboardProviderError as exc:
-            if (
-                exc.details.get("failure_category")
-                in DASHBOARD_ADMISSION_REFUSAL_CATEGORIES
-            ):
+            category = exc.details.get("failure_category")
+            if category in DASHBOARD_ADMISSION_REFUSAL_CATEGORIES:
                 # Not admitted: not a transient outage, so not retryable.
                 raise GovernanceError(
                     ErrorCode.PROVIDER_UNAVAILABLE,
                     details={"reason": "dashboard_provider_not_admitted"},
                 ) from None
+            if category == "response_too_large":
+                # HAMCP-291: the pre-read itself exceeds the response limit.
+                # Name that exact refusal and its sizes; a retry of the same
+                # plan cannot succeed.
+                details = {"reason": "dashboard_read_exceeds_response_limit"}
+                for key in ("estimated_serialized_size", "response_limit"):
+                    if type(exc.details.get(key)) is int:
+                        details[key] = exc.details[key]
+                raise GovernanceError(
+                    ErrorCode.UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE,
+                    details=details,
+                ) from None
+            # HAMCP-291: any other provider failure keeps its closed
+            # category, so the refusal no longer hides the real cause.
+            details = {"reason": "dashboard_provider_identity_unavailable"}
+            if isinstance(category, str):
+                details["failure_category"] = category
             raise GovernanceError(
                 ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
-                details={"reason": "dashboard_provider_identity_unavailable"},
+                details=details,
             ) from exc
         except Exception as exc:
             raise GovernanceError(
@@ -5678,6 +5786,42 @@ class ChangeGovernanceService:
                 ErrorCode.CONFIGURATION_VALIDATION_FAILED,
                 details={"reason": "dashboard_contains_prohibited_sensitive_data"},
             )
+        # HAMCP-477: the dashboard sensitivity rule over every value an
+        # operation adds, replaces or removes. The approval projection holds
+        # each exact before/after value, so a credential under a key the
+        # shared detector does not name is refused here, before any plan,
+        # artifact or write. The refusal names JSON pointers, never values.
+        flagged = self._dashboard_changed_sensitive_paths(proposal)
+        if flagged:
+            raise GovernanceError(
+                ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                details={
+                    "reason": "dashboard_contains_prohibited_sensitive_data",
+                    "sensitive_paths": flagged,
+                },
+            )
+        # HAMCP-273: the apply reads the resulting configuration back through
+        # the same response limit. Refuse a plan whose read-back, measured at
+        # plan time, the limit would refuse. This is the plan-time measure: the
+        # apply-time read can be larger by the request-id length difference
+        # (at most 120 characters) plus the upstream-warning, withheld-count
+        # and redaction differences disclosed for HAMCP-273, so a plan near
+        # the limit can still be applied and then end unverified.
+        response_limit = getattr(self.dashboard_gateway, "response_limit", None)
+        envelope_size = getattr(reader.preread_result, "response_envelope_size", None)
+        if type(response_limit) is int and type(envelope_size) is int:
+            read_back_size = _dashboard_read_back_size(
+                envelope_size, proposal.compilation.resulting_configuration
+            )
+            if read_back_size > response_limit:
+                raise GovernanceError(
+                    ErrorCode.UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE,
+                    details={
+                        "reason": "dashboard_read_back_exceeds_response_limit",
+                        "estimated_serialized_size": read_back_size,
+                        "response_limit": response_limit,
+                    },
+                )
         try:
             approval_projection = build_dashboard_approval_projection(
                 proposal.compilation,

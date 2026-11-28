@@ -109,6 +109,20 @@ WARNING_AMBIGUOUS_FLOOR = (
     "pass an exact floor or area name or ID."
 )
 WARNINGS = (WARNING_ENTITY_SKIPPED, WARNING_CONFIG_SKIPPED, WARNING_AMBIGUOUS_FLOOR)
+# HAMCP-523: each warning's closed code, served as ``metadata.warning_codes``
+# (the key the delegated route served). The text stays in ``warnings``.
+WARNING_CODES = {
+    WARNING_ENTITY_SKIPPED: "entity_search_skipped",
+    WARNING_CONFIG_SKIPPED: "config_search_skipped",
+    WARNING_AMBIGUOUS_FLOOR: "ambiguous_floor_match",
+}
+
+
+def warning_codes(reply: Mapping) -> list[str]:
+    """The closed codes of an assembled reply's warnings, in order."""
+
+    return [WARNING_CODES[text] for text in reply.get("warnings", ())]
+
 
 # Closed ``partial_reasons`` vocabulary (design section 6.1).
 REASON_ORDER = ("paged", "truncated", "filtered", "not_searched", "source_unavailable")
@@ -118,12 +132,14 @@ REASON_CODES = {
     "filtered": frozenset({"sanitizer_redaction", "config_bodies_withheld"}),
     "not_searched": frozenset({
         "read_failed", "upstream_partial", "graph_unavailable",
+        # HAMCP-447: a YAML dashboard is never read.
+        "yaml_dashboards_skipped",
         # HAMCP-501 W6 F1: a sub-call bucket's route body match withheld.
         "body_numeric_query", "body_scrub_degraded", "body_scrub_unverified",
     }),
     "source_unavailable": frozenset({
         "automation_subcall_incomplete", "script_subcall_incomplete",
-        "scene_subcall_incomplete", "dashboard_subcall_incomplete",
+        "scene_subcall_incomplete",
         "helper_subcall_incomplete", "subcall_not_admitted",
         "malformed_state_row", "area_registry", "floor_registry", "label_registry",
         "device_registry", "entity_aliases",

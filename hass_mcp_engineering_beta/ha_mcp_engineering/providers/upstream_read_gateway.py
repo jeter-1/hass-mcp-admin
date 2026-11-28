@@ -7,6 +7,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, fields as dataclass_fields, replace as dataclass_replace
 import json
+import math
 import re
 import threading
 import time
@@ -868,30 +869,13 @@ class YamlConfigReader:
     purpose: str | None = None
 
 
-# HAMCP-131: the only argument shape the history-slice reader sends. One
-# entity, absolute UTC bounds Engineering computed, ascending, minimal.
-_HISTORY_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00\Z")
-_HISTORY_ENTITY = re.compile(r"[a-z0-9_]{1,64}\.[a-z0-9_]{1,190}\Z")
-
-
-@dataclass(frozen=True)
-class HistoryReader:
-    """One fixed admitted ``ha_get_history`` generation for fixed arguments."""
-
-    read: Callable[[str, str, str, int, int], Awaitable[dict[str, Any]]]
-    current: Callable[[], bool]
-    provenance: str
-    version: str
-    contract: str
-
-
 @dataclass(frozen=True)
 class SearchSubcallReader:
     """One fixed admitted ``ha_search`` generation for native search sub-calls.
 
     HAMCP-501 W4: ``readers`` maps each sub-call type in
-    ``search.subcalls.SUBCALL_TYPES`` (automation, script, scene, dashboard
-    and flow helper since W6 S1 b+) to a page reader that takes exactly the
+    ``search.subcalls.SUBCALL_TYPES`` (automation, script, scene and flow
+    helper since W6 S1 b+ and HAMCP-447) to a page reader that takes exactly the
     fixed page arguments and returns one ``search.subcalls.PageResult`` or
     raises.
     """
@@ -950,7 +934,8 @@ class _SearchPageCapture:
 
 
 # The record buckets of a 9.2.0 ``ha_search`` reply. On a sub-call page every
-# bucket but the requested one is absent or empty.
+# bucket but the requested one is absent or empty; ``dashboards`` stays here
+# after HAMCP-447 so a page with dashboard records is still refused.
 _SEARCH_PAGE_BUCKETS = (
     "entities", "automations", "scripts", "scenes", "helpers", "dashboards",
 )
@@ -1942,7 +1927,10 @@ class UpstreamReadGateway:
                         "schema_fingerprint": entry.input_schema_fingerprint,
                         "contract_fingerprint": decision.expected_fingerprint,
                         "admission_generation": generation,
-                        "collision": exposed_name != entry.upstream_name,
+                        # HAMCP-515: a collision is an alias forced by a name
+                        # clash (the collision_mappings rows), not a reviewed
+                        # rename.
+                        "collision": exposed_name != entry.exposed_name,
                     }
                 )
             if optional.admitted:
@@ -2092,7 +2080,7 @@ class UpstreamReadGateway:
                         "contract_fingerprint": optional.contract_fingerprint,
                         "admission_generation": generation,
                         "collision": (
-                            exposed_name != optional_entry.upstream_name
+                            exposed_name != optional_entry.exposed_name
                         ),
                         "optional": True,
                     }
@@ -4150,12 +4138,15 @@ class UpstreamReadGateway:
             if not current():
                 return {"success": False, "details": {"failure_category": "provider_authority_changed"}}
             parent = current_telemetry()
+            if parent is None or parent.core_dispatch_authorizer is None:
+                # HAMCP-510: no parent request or no authority to inherit:
+                # refused before a request starts, as for search sub-call pages.
+                return {"success": False, "details": {"failure_category": "provider_authority_changed"}}
             telemetry, token = begin_request()
             telemetry.tool_name = "dependency_script_read"
-            if parent is not None:
-                telemetry.caller_id = parent.caller_id
-                telemetry.core_dispatch_authorizer = parent.core_dispatch_authorizer
-                telemetry.audit_context["parent_request_id"] = parent.request_id
+            telemetry.caller_id = parent.caller_id
+            telemetry.core_dispatch_authorizer = parent.core_dispatch_authorizer
+            telemetry.audit_context["parent_request_id"] = parent.request_id
             result: dict[str, Any] = {}
             try:
                 if not telemetry.authorize_core_dispatch():
@@ -4223,12 +4214,15 @@ class UpstreamReadGateway:
             if not current():
                 return {"success": False, "details": {"failure_category": "provider_authority_changed"}}
             parent = current_telemetry()
+            if parent is None or parent.core_dispatch_authorizer is None:
+                # HAMCP-510: no parent request or no authority to inherit:
+                # refused before a request starts, as for search sub-call pages.
+                return {"success": False, "details": {"failure_category": "provider_authority_changed"}}
             telemetry, token = begin_request()
             telemetry.tool_name = event
-            if parent is not None:
-                telemetry.caller_id = parent.caller_id
-                telemetry.core_dispatch_authorizer = parent.core_dispatch_authorizer
-                telemetry.audit_context["parent_request_id"] = parent.request_id
+            telemetry.caller_id = parent.caller_id
+            telemetry.core_dispatch_authorizer = parent.core_dispatch_authorizer
+            telemetry.audit_context["parent_request_id"] = parent.request_id
             result: dict[str, Any] = {}
             try:
                 if not telemetry.authorize_core_dispatch():
@@ -4266,93 +4260,12 @@ class UpstreamReadGateway:
             purpose=purpose,
         ) if current() else None
 
-    def history_reader(self, *, audit=None) -> HistoryReader | None:
-        """Capture the admitted ``ha_get_history`` route for history slices.
-
-        HAMCP-131: Engineering builds every argument (one validated entity,
-        absolute UTC bounds, ascending order, minimal response, bounded
-        offset and limit); the gateway's argument validation, live catalog
-        revalidation, Core gate and response sanitizer apply unchanged. No
-        caller-selected argument, no fallback and no other upstream tool.
-        """
-
-        with self._lock:
-            routes = [
-                (name, route) for name, route in self._exposed.items()
-                if route.entry.upstream_name == "ha_get_history"
-                and route.entry.classification == "automatic_read"
-            ]
-            if len(routes) != 1:
-                return None
-            name, route = routes[0]
-            core_epoch = self._core_reconciliation_epoch
-
-        current = self._bounded_route_current(name, route, core_epoch)
-
-        async def read(entity_id: str, start_time: str, end_time: str, offset: int, limit: int) -> dict[str, Any]:
-            if (
-                not isinstance(entity_id, str) or not _HISTORY_ENTITY.fullmatch(entity_id)
-                or not isinstance(start_time, str) or not _HISTORY_TIME.fullmatch(start_time)
-                or not isinstance(end_time, str) or not _HISTORY_TIME.fullmatch(end_time)
-                or type(offset) is not int or not 0 <= offset <= 1_000_000
-                or type(limit) is not int or not 1 <= limit <= 1000
-            ):
-                return {"success": False, "details": {"failure_category": "argument_validation"}}
-            if not current():
-                return {"success": False, "details": {"failure_category": "provider_authority_changed"}}
-            parent = current_telemetry()
-            telemetry, token = begin_request()
-            telemetry.tool_name = "history_slice_read"
-            if parent is not None:
-                telemetry.caller_id = parent.caller_id
-                telemetry.core_dispatch_authorizer = parent.core_dispatch_authorizer
-                telemetry.audit_context["parent_request_id"] = parent.request_id
-            result: dict[str, Any] = {}
-            try:
-                if not telemetry.authorize_core_dispatch():
-                    return {"success": False, "details": {"failure_category": "provider_authority_changed"}}
-                result = json.loads(await self.execute(
-                    exposed_name=name, arguments={
-                        "entity_ids": entity_id, "start_time": start_time, "end_time": end_time,
-                        "limit": limit, "offset": offset, "order": "asc", "source": "history",
-                        "minimal_response": True, "significant_changes_only": True,
-                    },
-                    reviewed_schema=route.observed_tool["inputSchema"],
-                    policy_entry=route.entry, admission_generation=route.generation,
-                    contract_fingerprint=route.contract_fingerprint,
-                ))
-                if not current() or not telemetry.authorize_core_dispatch():
-                    result = {"success": False, "details": {"failure_category": "provider_authority_changed"}}
-                return result
-            finally:
-                try:
-                    if audit is not None:
-                        audit.write({
-                            "event": "history_slice_read", "request_id": telemetry.request_id,
-                            "parent_request_id": parent.request_id if parent else None,
-                            "provider": PROVIDER_ID, "upstream_tool": "ha_get_history",
-                            "upstream_version": route.server_version,
-                            "contract_fingerprint": route.contract_fingerprint,
-                            "result_status": "success" if result.get("success") is True else "failed_or_cancelled",
-                            "provider_dispatch_count": telemetry.provider_dispatch_count,
-                            "fallback_occurred": False,
-                        })
-                finally:
-                    end_request(token)
-
-        return HistoryReader(
-            read=read, current=current,
-            provenance=(f"ha-mcp {route.server_version}; contract {route.contract_fingerprint}; "
-                        "one entity per request; no fallback"),
-            version=route.server_version, contract=route.contract_fingerprint,
-        ) if current() else None
-
     def search_subcall_reader(self, *, audit=None) -> SearchSubcallReader | None:
         """Capture the admitted ``ha_search`` route for native search sub-calls.
 
         HAMCP-501 W4 (HAMCP-481 design sections 2.4 to 2.6): one page reader
         for each sub-call type in ``search.subcalls.SUBCALL_TYPES``
-        (automation, script, scene, dashboard and flow helper; W6 S1 b+). A
+        (automation, script, scene and flow helper; W6 S1 b+, HAMCP-447). A
         page takes exactly the fixed ``search.subcalls.page_arguments`` at a
         size in ``search.subcalls.PAGE_SIZE_LADDER``, its offset a multiple
         of its size (W6 S1); anything else is refused before dispatch. Each
@@ -4841,7 +4754,8 @@ class UpstreamReadGateway:
                 )
                 data_value = sanitation.value
                 bounded_truncation = bool(sanitation.truncated_field_count)
-            METRICS.record_provider_result(PROVIDER_ID, completeness, dispatched=True)
+            METRICS.record_provider_result(PROVIDER_ID, completeness, dispatched=True,
+                                           consumer=_gateway_consumer(telemetry, exposed_name))
             publish_current_route = False
             with self._lock:
                 # A completed call proves the discovered route remains usable. Historical
@@ -4949,11 +4863,13 @@ class UpstreamReadGateway:
                 if classified_outcome:
                     METRICS.record_classified_outcome(classified_outcome)
                     METRICS.record_provider_result(
-                        PROVIDER_ID, "complete", dispatched=True
+                        PROVIDER_ID, "complete", dispatched=True,
+                        consumer=_gateway_consumer(telemetry, exposed_name),
                     )
                 else:
                     METRICS.record_provider_result(
-                        PROVIDER_ID, "failed", dispatched=True
+                        PROVIDER_ID, "failed", dispatched=True,
+                        consumer=_gateway_consumer(telemetry, exposed_name),
                     )
             with self._lock:
                 route_is_current = (
@@ -5308,12 +5224,14 @@ class UpstreamReadGateway:
                         PROVIDER_ID,
                         "complete",
                         dispatched=True,
+                        consumer="held_read_canary",
                     )
                 else:
                     METRICS.record_provider_result(
                         PROVIDER_ID,
                         "failed",
                         dispatched=True,
+                        consumer="held_read_canary",
                     )
             response_limit = min(
                 route.entry.response_limit_bytes
@@ -5723,6 +5641,7 @@ class UpstreamReadGateway:
                 PROVIDER_ID,
                 completeness,
                 dispatched=True,
+                consumer="held_read_canary",
             )
             return serialized
         except _GatewayFailure as exc:
@@ -7160,6 +7079,16 @@ def _runtime_descriptor_fields_valid(tool: dict[str, Any]) -> bool:
     )
 
 
+def _gateway_consumer(telemetry: Any, exposed_name: str) -> str:
+    """HAMCP-517: the consumer class of one dispatched gateway request."""
+
+    if telemetry is None:
+        return "unattributed"
+    if telemetry.audit_context.get("parent_request_id") is not None:
+        return "internal_reader"
+    return "delegated_tool" if telemetry.tool_name == exposed_name else "engineering_tool"
+
+
 def _normalize_category(category: str) -> str:
     value = str(category)
     return value if value in _FAILURE_CATEGORIES else "internal_error"
@@ -7277,6 +7206,15 @@ def _reject_non_finite_json_constant(_value: str) -> None:
     raise ValueError("non-finite JSON constant")
 
 
+def _parse_finite_json_float(value: str) -> float:
+    # HAMCP-471: an exponent overflow such as 1e999 never reaches
+    # parse_constant; the float parser returns infinity.
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        _reject_non_finite_json_constant(value)
+    return parsed
+
+
 def _classify_upstream_tool_error(
     upstream_tool: str,
     call_result: dict[str, Any],
@@ -7351,6 +7289,7 @@ def _bounded_canonical_error_payload(value: Any) -> tuple[dict[str, Any], str] |
             canonical,
             object_pairs_hook=_reject_duplicate_json_members,
             parse_constant=_reject_non_finite_json_constant,
+            parse_float=_parse_finite_json_float,
         )
     except (RecursionError, TypeError, UnicodeError, ValueError):
         return None
@@ -7391,6 +7330,7 @@ def _reviewed_upstream_error_payload(
                 text,
                 object_pairs_hook=_reject_duplicate_json_members,
                 parse_constant=_reject_non_finite_json_constant,
+                parse_float=_parse_finite_json_float,
             )
         except (RecursionError, TypeError, UnicodeError, ValueError):
             return None

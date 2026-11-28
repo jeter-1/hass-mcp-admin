@@ -342,6 +342,7 @@ class ErrorTaxonomyTests(unittest.TestCase):
             "validation_failure", "home_assistant_unavailable",
             "logbook_response_limit_exceeded",
             "logbook_busy",
+            "read_busy",
             "home_assistant_api_error", "home_assistant_timeout", "entity_not_found",
             "automation_not_found", "resource_not_found", "addon_not_found",
             "unsupported_operation", "configuration_conflict",
@@ -420,6 +421,7 @@ class ErrorTaxonomyTests(unittest.TestCase):
             ErrorCode.HA_TIMEOUT,
             ErrorCode.HA_UNAVAILABLE,
             ErrorCode.RATE_LIMIT_EXCEEDED,
+            ErrorCode.READ_BUSY,
             ErrorCode.ANALYSIS_UNAVAILABLE,
             ErrorCode.PROVIDER_TIMEOUT,
             ErrorCode.PROVIDER_ERROR,
@@ -871,7 +873,7 @@ class GatewayAndHealthTests(unittest.TestCase):
         self.assertTrue(payload["success"])
         health = payload["data"]
         self.assertEqual(health["server"]["version"], SERVER_VERSION)
-        self.assertEqual(health["registered_tool_count"], 88)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts
+        self.assertEqual(health["registered_tool_count"], 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
         helper_provider = health["governance"][
             "operational_administration"
         ]["helper_state_provider"]

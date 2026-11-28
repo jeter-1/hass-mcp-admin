@@ -1222,11 +1222,14 @@ class NoWritePathTests(unittest.IsolatedAsyncioTestCase):
             "search/related": frozenset({"type", "item_type", "item_id"}),
             "recorder/entity_options/get": frozenset({"type", "entity_id"}),
             "recorder/info": frozenset({"type"}),
+            "lovelace/config": (frozenset({"type"}), frozenset({"type", "url_path"})),
         })
         self.assertEqual(set(ws._SEARCH_IDENTITY), {"automation", "script", "entity"})
         allowed = [{"type": "recorder/info"},
                    {"type": "recorder/entity_options/get", "entity_id": "light.kitchen"},
-                   {"type": "search/related", "item_type": "entity", "item_id": "sensor.yaml_temp"}]
+                   {"type": "search/related", "item_type": "entity", "item_id": "sensor.yaml_temp"},
+                   {"type": "lovelace/config"},
+                   {"type": "lovelace/config", "url_path": "dashboard-test"}]
         refused = [{"type": "recorder/info", "entity_id": "light.kitchen"},
                    {"type": "recorder/entity_options/get"},
                    {"type": "recorder/entity_options/get", "entity_id": "Light.Kitchen"},
@@ -1236,6 +1239,9 @@ class NoWritePathTests(unittest.IsolatedAsyncioTestCase):
                    {"type": "search/related", "item_type": "entity", "item_id": "light..x"},
                    {"type": "search/related", "item_type": "config_entry", "item_id": "light.kitchen"},
                    {"type": "config/entity_registry/update", "entity_id": "light.kitchen"},
+                   {"type": "lovelace/config", "url_path": "Dashboard Test"},
+                   {"type": "lovelace/config", "force": True},
+                   {"type": "lovelace/config/save", "url_path": "dashboard-test"},
                    ["recorder/info"], None]
         for payload in allowed:
             self.assertTrue(ws.batch_command_allowed(payload), payload)
@@ -1434,6 +1440,7 @@ except ImportError:  # pragma: no cover - the module is in this repository
 
 
 from support import ha_mcp_920_yaml as yaml920  # noqa: E402  (HAMCP-437)
+from support.parent_request import enter_authorized_parent  # noqa: E402  (HAMCP-510)
 
 # HAMCP-437: the reader binds the 9.2.0 filesystem-on capture; the stock
 # 9.2.0 catalog omits the YAML tool.
@@ -1442,6 +1449,12 @@ READER_VERSIONS = (yaml920.VERSION,)
 
 class YamlConfigReaderTests(yaml920.Harness):
     """The gateway's fixed recorder-path YAML route (``yaml_config_reader``)."""
+
+    def setUp(self):
+        super().setUp()
+        # HAMCP-510: production reads run inside a parent request with Core
+        # dispatch authority; the no-parent refusal has its own tests.
+        self.parent = enter_authorized_parent(self)
 
     async def test_admitted_reader_dispatches_only_contract_paths(self):
         for version in READER_VERSIONS:
@@ -1468,7 +1481,7 @@ class YamlConfigReaderTests(yaml920.Harness):
                 self.assertEqual([e["event"] for e in events], ["recorder_settings_yaml_read"] * 3)
                 self.assertEqual({e["provider"] for e in events}, {"upstream_read_gateway"})
                 self.assertFalse(any(e["fallback_occurred"] for e in events))
-                self.assertIsNone(current_telemetry())
+                self.assertIs(current_telemetry(), self.parent)
 
     async def test_reader_propagates_caller_and_restores_parent_context(self):
         gateway, transport = await self.gateway()

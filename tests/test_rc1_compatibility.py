@@ -170,8 +170,10 @@ class RC1PublicContractTests(unittest.TestCase):
             self, schemas["list_capabilities"])
         from hamcp294_descriptor_changes import without_hamcp294_inputs  # + HAMCP-294
         schemas["get_logbook"] = without_hamcp294_inputs(self, schemas["get_logbook"])
-        from hamcp475_descriptor_changes import without_hamcp475_inputs  # + HAMCP-475
-        schemas["get_audit_log"] = without_hamcp475_inputs(self, schemas["get_audit_log"])
+        from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs  # + HAMCP-475, HAMCP-518
+        schemas["get_audit_log"] = without_hamcp518_and_475_inputs(self, schemas["get_audit_log"])
+        from hamcp425_descriptor_changes import without_hamcp425_schema_changes  # + HAMCP-425
+        schemas = without_hamcp425_schema_changes(self, schemas)
         beta26_schemas = {
             name: schemas[name]
             for name in BETA26_TOOL_NAMES
@@ -236,6 +238,8 @@ class RC1PublicContractTests(unittest.TestCase):
                         "get_automation_run_counts",
                         # HAMCP-501 W6: additive native search (replaces the delegated read).
                         "ha_search",
+                        # HAMCP-519: additive storage helper settings read.
+                        "get_helper_settings",
                     )
                 )
             ),
@@ -481,7 +485,7 @@ class RC1PublicContractTests(unittest.TestCase):
             BETA26_DIRECT_POLICY_SHA256,
         )
         self.assertEqual(len(CAPABILITIES), 25)
-        self.assertEqual(len(classifications), 88)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts
+        self.assertEqual(len(classifications), 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
         self.assertEqual(PLANNED_CAPABILITIES, ())
         self.assertEqual(SCHEMA_VERSION, "1")
 

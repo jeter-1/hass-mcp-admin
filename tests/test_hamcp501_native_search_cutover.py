@@ -48,7 +48,7 @@ from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa
 from ha_mcp_engineering.providers import upstream_yaml_reader as yaml_reader  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
-from ha_mcp_engineering.search import core_contracts as c, scoring  # noqa: E402
+from ha_mcp_engineering.search import core_contracts as c, reply as reply_module, scoring  # noqa: E402
 from ha_mcp_engineering.tools import search as search_module  # noqa: E402
 from ha_mcp_engineering.upstream_tool_policy import schema_fingerprint  # noqa: E402
 
@@ -110,6 +110,9 @@ class NativeBase(w4.Readers):
         self.metadata = result["metadata"]
         self.check_metadata(self.metadata)
         self.assertEqual(self.metadata["completeness"], "partial" if data["partial"] else "complete")
+        # HAMCP-523: every reply names its warnings' closed codes, in order.
+        self.assertEqual(self.metadata["warning_codes"],
+                         [reply_module.WARNING_CODES[text] for text in data.get("warnings", [])])
         self.assertNotIn("visibility_filter_active", json.dumps(result))
         return data
 
@@ -152,29 +155,26 @@ class NativeTests(NativeBase):
         self.assertEqual([(record["result_status"], record["failure_category"]) for record in self.audits()],
                          [("success", None)] * pages)
 
-    async def test_the_dashboard_scan_withholds_row_25_names(self):
-        rows = [w4.board(index, score=99 - index % 90) for index in range(400)]
-        self.serve("dashboard", w4.pages_of("dashboard", rows))
-        result = await self.call(query="kitchen", search_types=["dashboard"])
-        data = result["data"]
-        self.check_reply(data)
-        self.assertEqual(self.sent(), [("ha_search", w4.arguments("dashboard"))])
-        self.assertEqual((len(data["dashboards"]), data["config_total_matches"], data["fields_withheld"]),
-                         (10, 400, 2))
-        encoded = json.dumps(result)
-        for withheld in ("dash-", "Kitchen board", "url_path", "title"):
-            self.assertNotIn(withheld, encoded)
-        self.transport.sent.clear()
-        await self.ok(query="kitchen", search_types=["dashboard"], offset=200, limit=10)
-        self.assertEqual(self.sent(), [("ha_search", w4.arguments("dashboard", page)) for page in range(2)])
+    async def test_dashboards_are_searched_natively_through_the_tool(self):
+        # HAMCP-447: the registered tool searches dashboards from Core, with no
+        # sub-call page; a record is its url_path, title, score and flags.
+        w4.native_dashboards(self.values)
+        data = await self.ok(query="kitchen", search_types=["dashboard"])
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(data["dashboards"], [{"url_path": "synthetic-board", "title": "Synthetic", "score": 100,
+                                               "match_in_config": True, "match_in_references": False}])
+        self.assertEqual((data["config_total_matches"], data["fields_withheld"]), (1, 0))
+        self.assertNotIn("synthview", json.dumps(data))
+        self.assertEqual(self.transport.calls, 0)
 
-    async def test_a_failed_page_is_disclosed_and_the_other_sub_call_is_served(self):
-        self.served[("dashboard", 0)] = {"isError": True, "content": [{"type": "text", "text": MARKER}]}
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
+    async def test_a_failed_page_is_disclosed_and_native_dashboards_are_served(self):
+        w4.native_dashboards(self.values)
+        self.served[("helper", 0)] = {"isError": True, "content": [{"type": "text", "text": MARKER}]}
         data = await self.ok(query="kitchen", search_types=["dashboard", "helper"])
         self.assertEqual(reasons_of(data),
-                         {("source_unavailable", "dashboard", "dashboard_subcall_incomplete"): None})
-        self.assertEqual([row["entity_id"] for row in data["helpers"]], ["sensor.kitchen_flow_0"])
+                         {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
+        self.assertEqual([row["url_path"] for row in data["dashboards"]], ["synthetic-board"])
+        self.assertEqual(data["helpers"], [])
         self.assertEqual(self.metadata["completeness"], "partial")
         self.assertNotIn(MARKER, json.dumps(data))
         self.assertNotIn(MARKER, json.dumps(self.audits()))
@@ -196,13 +196,36 @@ class NativeTests(NativeBase):
             for search_type in ("automation", "script", "scene", "helper")), ("ha_search", w4.probe_arguments())])
 
     async def test_an_unadmitted_sub_call_route_is_disclosed_with_zero_dispatch(self):
+        # HAMCP-447: dashboards are native, so Core serves them.
+        w4.native_dashboards(self.values)
         with patch.object(search_module.SEARCH, "reader_factory", lambda: None):
             data = await self.ok(query="kitchen", search_types=["helper", "dashboard"])
         self.assertEqual(self.metadata["subcall_route"], "not_admitted")
         self.assertEqual(reasons_of(data),
-                         {("source_unavailable", "helper", "subcall_not_admitted"): None,
-                          ("source_unavailable", "dashboard", "subcall_not_admitted"): None})
+                         {("source_unavailable", "helper", "subcall_not_admitted"): None})
+        self.assertEqual([row["url_path"] for row in data["dashboards"]], ["synthetic-board"])
         self.assertEqual(self.transport.calls, 0)
+
+    async def test_each_warning_carries_its_closed_code(self):
+        # HAMCP-523: the texts stay in data.warnings; the codes are in
+        # metadata.warning_codes, and partial does not change.
+        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
+        data = await self.ok(query="kitchen", search_types=["helper"])
+        self.assertEqual(data["warnings"], [reply_module.WARNING_ENTITY_SKIPPED])
+        self.assertEqual(self.metadata["warning_codes"], ["entity_search_skipped"])
+        self.assertEqual((data["partial"], data["partial_reasons"]), (False, []))
+        data = await self.ok(query="kitchen", domain_filter="light")
+        self.assertEqual(data["warnings"], [reply_module.WARNING_CONFIG_SKIPPED])
+        self.assertEqual(self.metadata["warning_codes"], ["config_search_skipped"])
+        self.assertEqual((data["partial"], data["partial_reasons"]), (False, []))
+        # Both searches run: no warning, and an empty list of codes.
+        data = await self.ok(query="kitchen")
+        self.assertNotIn("warnings", data)
+        self.assertEqual(self.metadata["warning_codes"], [])
+
+    async def test_a_refusal_carries_no_warning_codes(self):
+        result = await self.refused_call(ErrorCode.VALIDATION_FAILURE, query="kitchen", limit=0)
+        self.assertNotIn("warning_codes", result["metadata"])
 
     async def test_an_unconfigured_runtime_refuses_before_any_read(self):
         with patch.multiple(search_module.SEARCH, session_factory=None, reader_factory=None):
@@ -233,7 +256,10 @@ class NativeTests(NativeBase):
 
     async def test_only_the_fixed_read_only_core_commands_are_sent(self):
         self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
+        # HAMCP-447: the native dashboard reads are pinned too.
+        w4.native_dashboards(self.values)
         await self.ok(query="kitchen", search_types=["automation", "script", "scene", "helper", "dashboard"])
+        self.assertEqual(len(self.batches("lovelace/config")), 1)
         await self.ok(query="light.kitchen")
         await self.ok(query="kitchen", exact_match=False,
                       result_fields=["entity_id", "area", "floor", "labels", "aliases"])
@@ -565,6 +591,7 @@ class RoutedTests(NativeBase):
         self.assertIs(result["success"], True, result)
         self.assertIs(result["data"]["partial"], False)
         self.assertEqual(result["metadata"]["completeness"], "complete")
+        self.assertEqual(result["metadata"]["warning_codes"], ["entity_search_skipped"])
         self.assertEqual((record["result_status"], record.get("error_code")), ("success", None))
 
     async def test_a_partial_reply_is_audited_partial(self):
@@ -778,6 +805,18 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(reads_9_2.SEARCH_PUBLIC_SCHEMA_FINGERPRINT,
                          "c6bd01c71eea48b7fbe75c8d86f762b2336ab685e99b3e16acd91bed73e3d5bf")
 
+    def test_the_warning_codes_are_closed_and_one_per_text(self):
+        codes = reply_module.WARNING_CODES
+        self.assertEqual(tuple(codes), reply_module.WARNINGS)
+        self.assertEqual(len(set(codes.values())), len(codes))
+        for code in codes.values():
+            self.assertRegex(code, r"^[a-z]+(_[a-z]+)*$")
+        self.assertEqual(reply_module.warning_codes({"warnings": [reply_module.WARNING_AMBIGUOUS_FLOOR]}),
+                         ["ambiguous_floor_match"])
+        self.assertEqual(reply_module.warning_codes({}), [])
+        with self.assertRaises(KeyError):
+            reply_module.warning_codes({"warnings": ["synthetic unlisted text"]})
+
     def test_the_registered_tool_is_the_native_contract(self):
         tool = search_module.registered_tool()
         self.assertEqual((tool.name, tool.description, tool.parameters),
@@ -851,17 +890,16 @@ class ReachabilityTests(unittest.TestCase):
 
 class InternalReaderSchemaSweepTests(unittest.IsolatedAsyncioTestCase):
     """The W4 defect class, swept: an internal reader that validates with a
-    schema other than the reviewed one. The three other internal readers pass
+    schema other than the reviewed one. The two other internal readers pass
     the raw observed schema. On the admitted 9.2.0 routes it is the reviewed
     schema (script) or a superset whose extra keys the reader never sends and
-    the dispatch shape pins (history: ``upstream_history_9_1.dispatch_arguments``;
-    YAML: ``yaml_reader.validate_arguments`` and ``upstream_arguments``). The
-    arguments each reader really sends validate the same under both."""
+    the dispatch shape pins (YAML: ``yaml_reader.validate_arguments`` and
+    ``upstream_arguments``). The arguments each reader really sends validate
+    the same under both. HAMCP-511 retired the third, the history-slices
+    reader: get_history_slices reads Core natively."""
 
     RAW_ONLY = {"ha_config_get_script": set(),
-                "ha_get_history": {"core_options", "include_schema", "summary"},
                 yaml_reader.TOOL_NAME: {"include_content", "include_parsed"}}
-    TIME = "2026-01-01T00:00:00.000000+00:00"
 
     async def test_each_internal_reader_validates_the_same_under_both_schemas(self):
         gateway, _ = await captures.gateway_920(tools=yaml_admission.captured("9.2.0"))
@@ -869,9 +907,8 @@ class InternalReaderSchemaSweepTests(unittest.IsolatedAsyncioTestCase):
             routes = {route.entry.upstream_name: route for route in gateway._exposed.values()
                       if route.entry.upstream_name in self.RAW_ONLY}
         self.assertEqual(set(routes), set(self.RAW_ONLY))
-        readers = {"ha_config_get_script": (gateway.script_dependency_reader(), [("script.synthetic",)]),
-                   "ha_get_history": (gateway.history_reader(),
-                                      [("sensor.synthetic", self.TIME, self.TIME, 0, 10)])}
+        self.assertFalse(hasattr(gateway, "history_reader"))
+        readers = {"ha_config_get_script": (gateway.script_dependency_reader(), [("script.synthetic",)])}
         for purpose, (paths, _event) in gw.YAML_READER_PURPOSES.items():
             readers[f"{yaml_reader.TOOL_NAME}:{purpose}"] = (
                 gateway.yaml_config_reader(purpose=purpose), [(path,) for path in sorted(paths)])

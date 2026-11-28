@@ -197,6 +197,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "configuration_definitions_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "get_helper_settings", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "helper_settings_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_core_log_history", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -218,7 +225,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "get_history_slices", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["upstream_read_gateway"],
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
         "fallback": "none", "policy": "history_slices_read_v1", "direct_write_allowed": False,
     },
     {
@@ -1064,6 +1071,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "trust_mode": "reviewed_native_read", "trust_profile": "configuration-definitions-read-v1",
     },
     {
+        "tool": "get_helper_settings", "capability": "configuration_definitions",
+        "required_semantics": "Each storage (UI) input helper's entity id, name, icon, initial value and allowlisted settings; input_text initial as presence and length only; YAML helpers not listed; PC-1 cursor pages; partial when any source is unreadable or a field drifts.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_any_source_unreadable_or_field_drifts",
+        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: the selected input_*/list collections and config/entity_registry/list; allowlist projection; input_text initial text never returned; shared sanitizer; no create, update, delete, reload, service call or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "helper-settings-read-v1",
+    },
+    {
         "tool": "get_core_log_history", "capability": "core_log_history",
         "required_semantics": "One bounded retained Core journal window with explicit source, sanitization and unknown retention coverage.",
         "standard_ha_mcp_coverage": "semantically_unsuitable",
@@ -1088,10 +1104,10 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "get_history_slices", "capability": "history_slices",
         "required_semantics": "One entity's state history over a bounded window in fixed time slices with per-page coverage, a signed cursor that re-checks the last state read and each slice-start state, and stale refusal when earlier history changed.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_limited_redacted_or_upstream_failed",
-        "security_justification": "Only the admitted ha_get_history route with Engineering-built absolute bounds, ascending minimal order and bounded offset paging; gateway sanitization plus the strict sanitizer at one exit; versions 8.5.0/8.6.0 only; no direct Home Assistant fallback.",
+        "security_justification": "One fixed Core GET /api/history/period per slice window under the tool's core.basic_rest_read lease, with Engineering-built absolute bounds for one entity, minimal_response, no_attributes and significant_changes_only=1; one attempt with a 1 MiB body bound; known secrets redacted by the reader's sanitizer plus the strict sanitizer at one exit; bounded read slots; no delegated route, write or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "history-slices-read-v1",
     },
     {
@@ -1109,7 +1125,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_source_unavailable_subcall_incomplete_or_budget_spent",
-        "security_justification": "Fixed Core REST and WebSocket reads under the native request's Core lease; automation, script, scene, dashboard and flow-helper matches (the route scrubs or withholds secret-bearing bodies) only through fixed internal ha_search sub-call pages on the 9.2.0 Row 25 route, which is never listed or aliased and is checked against the same lease at each page; known secrets withheld and the strict sanitizer at one exit; no write, service call or fallback.",
+        "security_justification": "Fixed Core REST and WebSocket reads under the native request's Core lease, the dashboard list and storage dashboard configurations among them when dashboards are searched (a YAML dashboard is never read; a configuration is scored, then dropped); automation, script, scene and flow-helper matches (the route scrubs or withholds secret-bearing bodies) only through fixed internal ha_search sub-call pages on the 9.2.0 Row 25 route, which is never listed or aliased and is checked against the same lease at each page; known secrets withheld and the strict sanitizer at one exit; no write, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "native-search-read-v1",
     },
     {

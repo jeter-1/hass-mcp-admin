@@ -36,7 +36,7 @@ from tests import test_hamcp501_search_subcall_readers as w4  # noqa: E402
 from tests.test_hamcp481_native_search_engine import MARKER, reasons_of  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
-from ha_mcp_engineering.search import configs, reply, subcalls  # noqa: E402
+from ha_mcp_engineering.search import configs, reply, scoring, subcalls  # noqa: E402
 
 F1 = ROOT / "docs/evidence/hamcp501/f1"
 GENERATOR = F1 / "generate_body_match_fixtures.py"
@@ -260,20 +260,45 @@ class GoldenTests(unittest.TestCase):
         for number in numbers:
             self.assertLessEqual(set(str(number).lower()), NUMBER_CHARS, number)
 
+    def test_the_rescore_uses_the_one_name_tier(self):
+        # HAMCP-520: the name-only rescore calls the entity scorer's tier;
+        # the duplicate is gone.
+        self.assertFalse(hasattr(configs, "_route_name_tier"))
+        self.assertFalse(hasattr(configs, "ROUTE_FUZZY_THRESHOLD"))
+        calls = []
+        original = scoring.name_tier
+
+        def spy(*args, **kwargs):
+            calls.append((args, kwargs))
+            return original(*args, **kwargs)
+
+        scoring.name_tier = spy
+        try:
+            request = configs.ConfigRequest(query="Front gate", search_types=("automation",),
+                                            exact_match=False, limit=10, offset=0)
+            row = {"entity_id": "automation.front_gate", "friendly_name": "Front gate", "score": 1}
+            kept = configs._name_only(row, request)
+        finally:
+            scoring.name_tier = original
+        self.assertEqual(calls, [(("front gate", ("automation.front_gate", "Front gate")),
+                                  {"exact": False})])
+        self.assertEqual((kept["score"], kept["match_in_name"], kept["match_in_config"]),
+                         (100, True, False))
+
     def test_the_name_rescore_is_the_component_name_tier(self):
         self.assertTrue(any(row["tier"] is not None for row in GOLDEN["name_tiers"]))
         for row in GOLDEN["name_tiers"]:
             with self.subTest(row=row):
                 self.assertEqual(
-                    configs._route_name_tier(row["query"].strip().lower(),
-                                             (row["entity_id"], row["name"]), exact=row["exact"]),
+                    scoring.name_tier(row["query"].strip().lower(),
+                                      (row["entity_id"], row["name"]), exact=row["exact"]),
                     row["tier"])
         # The threshold is the component's; a ratio just under it is no match.
-        self.assertEqual(configs.ROUTE_FUZZY_THRESHOLD, GOLDEN["constants"]["FUZZY_THRESHOLD"])
+        self.assertEqual(scoring.FUZZY_THRESHOLD, GOLDEN["constants"]["FUZZY_THRESHOLD"])
         texts = ("automation.front_gate", "Front gate")
         for query, tier in (("frt g", None), ("fr gt", None), ("frnt gx", 70)):
             with self.subTest(query=query):
-                self.assertEqual(configs._route_name_tier(query, texts, exact=False), tier)
+                self.assertEqual(scoring.name_tier(query, texts, exact=False), tier)
 
     def test_the_raw_page_scrub_state(self):
         other = [text for text in k.SEARCH_SCRUB_DEGRADED_WARNINGS if text != MATCH_TEXT]
@@ -326,8 +351,8 @@ class GoldenTests(unittest.TestCase):
     def test_a_bucket_discloses_its_kept_rows_withheld_names_only(self):
         flow = {"helper_type": "template", "name": "x", "score": 100}
         named = {"entity_id": "timer.x", **flow}
-        self.assertEqual(configs._kept_withheld("helper", (named, flow)),
-                         frozenset({"entry_id", "options_withheld"}))
+        # HAMCP-447: Row 25 admits a flow helper's entry_id.
+        self.assertEqual(configs._kept_withheld("helper", (named, flow)), frozenset({"options_withheld"}))
         self.assertEqual(configs._kept_withheld("helper", (named,)), frozenset())
         self.assertEqual(configs._kept_withheld("helper", ()), frozenset())
         self.assertEqual(configs._kept_withheld("automation", (flow,)), frozenset())
@@ -353,7 +378,7 @@ class GuardTests(unittest.TestCase):
 
     def scan(self, page):
         return asyncio.run(subcalls.scan("automation", self.reader(page, []), query="gate",
-                                         exact_match=True, needed=10))
+                                         exact_match=True))
 
     def probe(self, page, sent):
         return asyncio.run(subcalls.probe_scrub(self.reader(page, sent), query="gate",
@@ -612,20 +637,20 @@ class AcceptanceTests(w4.Readers):
         finally:
             self.readers = original
 
-    async def test_a_dashboard_bucket_gets_no_body_code(self):
-        # Dashboards are outside the component's scrub surfaces and the
-        # trigger (a disclosed residual): their route rows stay as served.
+    async def test_a_native_dashboard_gets_no_body_code(self):
+        # HAMCP-447: dashboards are searched natively, each Core body scored
+        # by Engineering, so no body code applies to them; their records are
+        # served.
         for query, variant, code in (("2468", "clean", "body_numeric_query"),
                                      ("unlock", "degraded", "body_scrub_degraded")):
             with self.subTest(query=query):
                 self.stage(query, "automation", [], variant=variant)
-                self.served[("dashboard", 0)] = self.page(
-                    "dashboard", [w4.board(0, score=100)], query, [w4.SKIP])
+                w4.native_dashboards(self.values, text=f"Synthetic {query} card")
                 native = await self.go(query=query, search_types=["automation", "dashboard"],
                                        exact_match=True)
                 self.assertEqual(self.body_codes(native),
                                  {("not_searched", "automation", code): None})
-                self.assertEqual(len(native["dashboards"]), 1)
+                self.assertEqual([row["url_path"] for row in native["dashboards"]], ["synthetic-board"])
 
     async def test_the_helper_page_scrub_closes_its_own_bucket(self):
         # A helper search reads no probe; its own pages carry the flag.

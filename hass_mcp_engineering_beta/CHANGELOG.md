@@ -1,5 +1,71 @@
 # Changelog
 
+## 2.4.2-beta.15 - 2.11.0 build, items landed (HAMCP-526, HAMCP-532)
+
+Builds on 2.4.2-beta.14 (2.10.0 build, HAMCP-500, #522). Every item pull
+request into `release/2.11.0` has merged; nothing is published or deployed.
+The final release pull request binds the Evidence tier log of the final
+release head.
+
+- Version materialized on `release/2.11.0`, created from `main` at 54627e35,
+  so item pull requests carry no version change. The release transition is
+  from 2.4.2-beta.14 to 2.4.2-beta.15 (HAMCP-526, #524).
+- Landed: list paging for `search_entities`, `list_automations`,
+  `list_devices`, `list_entity_registry` and `list_execution_tasks`
+  (`cursor`, `has_more`, `next_cursor`, `page_limit_reason`), bare-object
+  list bounds, a 24000-character compact integrity page, and the
+  reconciliation audit bound in tests (HAMCP-425, 432, 492, 359, #537).
+- Landed: `get_history_slices` reads Core natively, one
+  `GET /api/history/period/<start>` per slice, with read slots and the new
+  retryable `read_busy`; it no longer dispatches the delegated
+  `ha_get_history` tool, which stays a delegated read; the gateway
+  `history_reader` and the `history_slice_read` audit event are removed,
+  with no fallback; older cursors are stale (HAMCP-511, 527, 513, 517,
+  #542).
+- Landed: the new read-only tool `get_helper_settings` for UI-created input
+  helpers' stored settings (HAMCP-519, #545). The catalog is 115 tools: 89
+  Engineering and 26 delegated.
+- Landed: `get_audit_log` `summary=true` (HAMCP-518, #534).
+- Landed: native search area modes list states only, closed
+  `metadata.warning_codes`, `body_numeric_query` wording and engine cleanup
+  (HAMCP-522, 523, 525, 520, #532); native dashboard search and flow-helper
+  `entry_id` (HAMCP-447, #544).
+- Landed: trace watches share one connection, report skip reasons and
+  evict churning watches (HAMCP-431, 524, 389, #535).
+- Landed: dashboard edits refuse credentials before any write
+  (`dashboard_contains_prohibited_sensitive_data`; HAMCP-477, #543), and
+  dashboards too large to read or read back refuse exactly
+  (`UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE`; HAMCP-273, 291, #547). No limit
+  was raised.
+- Landed: plan effect data withholds credentials, and every effect digest
+  is an HMAC. Stored helper plans from earlier versions whose effect list
+  has entries are removed at the first start, applied ones included;
+  mid-apply or mid-rollback plans are deferred. Re-plan after an upgrade and
+  after a restart (HAMCP-542, #546).
+- Landed: governed undo for `input_boolean` and `input_number` helpers
+  (HAMCP-531, #539); the created-object rollback plan form, script-only
+  evidence gaps and the dependency cap (HAMCP-378, 394, 429, #541).
+- Landed fixes: `ha_eval_template` completeness (HAMCP-512, #533), the
+  provider named in Core-unavailable refusals (HAMCP-514, #536), collision
+  reporting (HAMCP-515, #538), fixed gateway readers without a parent
+  request (HAMCP-510, #527), JSON exponent overflow (HAMCP-471, #528), the
+  condition-stop step (HAMCP-321, #529) and batch lifecycle reasons
+  (HAMCP-495, #530, #531).
+- Landed on `main` and merged into `release/2.11.0`: merge provenance
+  accepts passing dispatch `validate` checks (HAMCP-521, #525, #540).
+- Design only: governed edits for more helper types (HAMCP-346, #526).
+- Not in this release, as in the release notes: planned for 2.12.0,
+  HAMCP-444, 346 (increment 1), 446, 546, 547, 548, 528, the history
+  oversize-path redaction of 539, 533, 535 and 543; planned for 2.13.0,
+  HAMCP-445, 530, 537 and 541, with 544, 529, 538 and 540 held for 2.13.0;
+  not yet scheduled, HAMCP-534, 536 and 545; deferred, HAMCP-516. HAMCP-486
+  was withdrawn and closed.
+- `V2_4_2_BETA15` release notes and acceptance contract completed, except
+  the Evidence binding and the acceptance stages 1 to 3, which the final
+  release pull request completes (HAMCP-532).
+- Rollback: restore the pre-deploy full Home Assistant backup or VM
+  snapshot, which returns 2.4.2-beta.14; no in-place downgrade.
+
 ## 2.4.2-beta.14 - 2.10.0 build, in progress (HAMCP-500)
 
 Builds on 2.4.2-beta.13 (2.9.1 build, HAMCP-455, #500). In progress: items

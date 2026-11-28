@@ -108,7 +108,11 @@ class CanonicalRoutingTests(unittest.IsolatedAsyncioTestCase):
         states = [{"entity_id": "sensor.example", "state": "on", "attributes": {}}]
         with patch.object(compatibility, "rest", new=AsyncMock(return_value=states)):
             payload = json.loads(await compatibility.search_entities("does-not-exist"))
-        self.assertEqual(payload["data"], {"count": 0, "results": [], "truncated": False})
+        # HAMCP-425: the page keys say the walk is complete; no cursor is issued.
+        self.assertEqual(payload["data"], {
+            "count": 0, "results": [], "returned": 0, "total": 0, "truncated": False,
+            "has_more": False, "next_cursor": None, "page_limit_reason": None,
+        })
         self.assertEqual(payload["metadata"]["source_coverage"][0]["completeness"], "complete")
 
     async def test_search_entities_limit_one_is_partial_without_provider_failure(self):
@@ -415,7 +419,7 @@ class ToolListSerializationTests(unittest.TestCase):
     def test_all_registered_tools_have_serializable_json_schemas(self):
         tools = registered_tools(get_registered_server()).values()
         names = [tool.name for tool in tools]
-        self.assertEqual(len(names), 88)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts
+        self.assertEqual(len(names), 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
         self.assertIn("reverify_configuration_task", names)
         self.assertEqual(len(names), len(set(names)))
         self.assertIn("entity_dependency_analysis", names)

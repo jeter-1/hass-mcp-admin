@@ -148,6 +148,9 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "get_thread_matter_topology": ProviderCapability.THREAD_MATTER_TOPOLOGY,
     "get_unregistered_entities": ProviderCapability.UNREGISTERED_ENTITIES,
     "get_configuration_definitions": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-519: helper settings are configuration definitions of storage
+    # helpers; the existing capability is reused, so no model changes.
+    "get_helper_settings": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -321,7 +324,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_history_slices": {
         "policy_id": "history_slices_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "admitted ha_get_history route only; one entity; Engineering-built absolute slice bounds, ascending, minimal; bounded offset paging",
+        "scope": "one fixed GET /api/history/period per slice window (one entity, Engineering-built absolute bounds, minimal_response, no_attributes, significant_changes_only=1, one attempt, 1 MiB body) under the tool's core.basic_rest_read lease; reader-side sanitizer; bounded offset paging; one running and three waiting reads per caller, two running globally, 10 s wait",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_automation_run_counts": {
@@ -331,7 +334,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "ha_search": {
         "policy_id": "native_search_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "the fixed Core reads in search.core_contracts.READS only (states; area, floor, label, entity and device registries; entity registry entries; search/related; input_* lists) under the request's Core lease; automation, script, scene, dashboard and flow-helper matches only through fixed internal ha_search sub-call pages on the 9.2.0 Row 25 route, never listed or aliased; bounded reply",
+        "scope": "the fixed Core reads in search.core_contracts.READS only (states; area, floor, label, entity and device registries; entity registry entries; search/related; input_* lists; the dashboard list and storage dashboard configurations, under core.dashboard_configuration_read when dashboards are searched, a YAML dashboard never read and a configuration scored, then dropped) under the request's Core lease; automation, script, scene and flow-helper matches only through fixed internal ha_search sub-call pages on the 9.2.0 Row 25 route, never listed or aliased; bounded reply",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_unregistered_entities": {
@@ -342,6 +345,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_configuration_definitions": {
         "policy_id": "configuration_definitions_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "admitted YAML reader at fixed definition paths, GET /api/states and /api/config, entity registry, entity/source, config_entries/get for closed domains and manifest/get ha_mcp_tools; db_url and secrets withheld",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_helper_settings": {
+        "policy_id": "helper_settings_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config/entity_registry/list and the selected input_*/list collection reads in search.core_contracts.READS only, under the request's Core lease; allowlist projection, input_text initial as presence and length only, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -566,7 +574,7 @@ def core_log_policy_allows_read() -> bool:
 
 
 def history_slices_policy_allows_read() -> bool:
-    """HAMCP-131: the admitted delegated history route only; no direct fallback."""
+    """HAMCP-131/511: the native Core history read only; no delegated route or fallback."""
     decision = routing_for_tool("get_history_slices")
     return (
         decision.capability == ProviderCapability.HISTORY_SLICES
@@ -594,6 +602,18 @@ def native_search_policy_allows_read() -> bool:
     decision = routing_for_tool("ha_search")
     return (
         decision.capability == ProviderCapability.NATIVE_SEARCH
+        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
+
+
+def helper_settings_policy_allows_read() -> bool:
+    """HAMCP-519: fixed Core helper collection and registry reads only; no fallback."""
+    decision = routing_for_tool("get_helper_settings")
+    return (
+        decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
         and decision.route == CapabilityRoute.ENGINEERING_NATIVE
         and decision.preferred_provider == "engineering"
         and not decision.fallback_providers
