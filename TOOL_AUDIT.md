@@ -59,6 +59,73 @@ its watch rows change.
 
 Output keys are added only; no key is removed or renamed.
 
+## Changes without a new tool (2.4.2-beta.15)
+
+Apart from `get_helper_settings` (above), the 2.4.2-beta.15 items add no
+tool, permission or option. The catalog is 115 tools: 89 Engineering (64
+native and 25 canonical) and 26 delegated reads. Trace watches are above;
+native dashboard search (HAMCP-447) and the `body_numeric_query` wording
+(HAMCP-525) are in the `ha_search` row below.
+
+- **List paging (HAMCP-425, HAMCP-432).** `search_entities`,
+  `list_automations`, `list_devices`, `list_entity_registry` and
+  `list_execution_tasks` add an optional `cursor` input (at most 2048
+  characters, empty by default), a public input schema change. Replies add
+  `has_more`, `next_cursor`, `page_limit_reason`, `omitted_oversized` and
+  `omitted_ids`; `search_entities` and `list_execution_tasks` add
+  `returned` and `total`. Cursors are signed, last one hour in one process,
+  and are never echoed in a refusal (`INVALID_CURSOR`, `STALE_CURSOR`). A
+  bare-object reply's largest top-level list gets the first-page bound.
+- **`configuration_integrity_analysis` (HAMCP-492).** A compact page holds
+  at most 24000 characters, with `clamp_reason` `compact_page_budget`.
+- **`get_history_slices` (HAMCP-511, 527, 513, 517).** The provider changes
+  from the delegated `ha_get_history` route to a native Core read
+  (`core_history_period`, `data_providers` `["direct_ha_api"]`), with no
+  fallback. The tool name, arguments and reply keys are kept; the
+  `history_slice_read` audit event is removed, and the new
+  `read_busy` (409, retryable) refusal carries `details.scope`. Older
+  cursors are stale (`provider_contract_changed`). The incident-log and
+  Core-log read-in-progress refusals move to `read_busy`.
+- **`get_audit_log` (HAMCP-518).** An optional `summary` input (a JSON
+  boolean, default false) returns one bounded count summary of the current
+  audit file instead of a page. It is a public input schema change,
+  reviewed in `docs/AUDIT_LOG.md`. The tool's audit record adds `summary`
+  (bool or `null`).
+- **`ha_search` (HAMCP-522, 523, 520).** The area modes list only entities
+  that have a state; every successful reply adds `metadata.warning_codes`;
+  dead engine code is removed. No new source or route.
+- **Governed dashboard plans (HAMCP-477, HAMCP-273, HAMCP-291).** Plan
+  creation refuses a credential in the edit
+  (`dashboard_contains_prohibited_sensitive_data`, at most 16
+  `details.sensitive_paths`, no values), a pre-read over the response limit
+  and a read-back that would not fit
+  (`UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE`, 413, not retryable), before any
+  plan or write. `dashboard_provider_identity_unavailable` adds
+  `details.failure_category`. No limit is raised.
+- **Plan effect data (HAMCP-542).** Credential fields are withheld from
+  effect data, and every effect digest and fingerprint is an HMAC. Stored
+  helper plans from earlier versions whose effect list has entries are
+  removed at the first start, recorded in one counts-only
+  `governance_effect_record_upgrade` audit record.
+- **`rollback_change` (HAMCP-531, HAMCP-378).** It plans an undo for
+  `input_boolean` and `input_number` helper changes, and rollback plans
+  carry a new policy form. Old-form applied created-object rollback plans
+  are not readable through `get_change_plan` and count in
+  `list_change_plans` `projection_failures`.
+- **Risk elevation (HAMCP-394, HAMCP-429).** A script-only evidence gap no
+  longer raises a delete or disable plan's risk by itself; the dependency
+  cap stays at 8.
+- **Smaller output fixes.** `ha_eval_template` reports a successful render
+  as complete (HAMCP-512); a Core-unavailable refusal names the provider and
+  its Core capabilities (HAMCP-514); capability rows report `collision`
+  consistently (HAMCP-515); batch lifecycle adds `limiting_reasons` and
+  `gap_categories` (HAMCP-495); the reliability condition stop names only
+  the step where the run stopped (HAMCP-321).
+- **Refusals before dispatch (HAMCP-510, HAMCP-471).** Fixed gateway
+  readers without an authorized parent request refuse with
+  `provider_authority_changed`; strict JSON decoders refuse an overflowing
+  exponent such as `1e999`.
+
 ## Automation trace list shape (2.4.2-beta.14, HAMCP-508 SI-5)
 
 Breaking output change: `list_automation_traces` returns

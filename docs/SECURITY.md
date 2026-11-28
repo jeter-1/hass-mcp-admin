@@ -1538,6 +1538,79 @@ Core command: its reads are rows already in native search's fixed table
   leaves every `entity_id_status` `unresolved`. YAML-defined helpers are not
   in the storage collections and are not listed.
 
+The other `2.4.2-beta.15` items add no tool, permission, add-on option, HTTP
+client, Supervisor call, upstream route, fallback or write path. Two of them
+read Core natively: `get_history_slices` sends one fixed Core REST request per
+slice (HAMCP-511, below), and native search reads dashboards with the Core
+WebSocket commands `lovelace/dashboards/list` and `lovelace/config`
+(HAMCP-447, in the native search block above). One delegated route is removed
+(`ha_get_history`), and no limit is raised.
+
+- **Native history read (HAMCP-511).** `get_history_slices` reads one fixed
+  native Core request per slice (see the HAMCP-131 bullet below). The
+  reader sanitizes each state before it is truncated or digested, with the
+  same known secrets the gateway used. The delegated `ha_get_history`
+  route, its gateway `history_reader` and the `history_slice_read` audit
+  event are removed; there is no delegated or direct fallback.
+- **Read slots (HAMCP-527, HAMCP-513).** Each history read first holds a
+  slot: per caller 1 running and 3 waiting, 2 running globally, a 10 s
+  wait, then the shared `READ_BUSY` 409. The slots bound concurrent Core
+  load; they grant no authority.
+- **Dashboard-write guard (HAMCP-477).** Dashboard plan creation applies one
+  dashboard sensitivity rule (`f3_dashboard/sensitivity.py`) to every value
+  an operation adds, replaces or removes, including list items an insert or
+  remove shifts. A string or number under a key containing token, password,
+  passwd, passphrase, secret, authorization, apikey, accesskey, privatekey
+  or credential, a key named pin, passcode, otp, totp or x-api-key, an
+  alarm-panel `code`, a bearer or basic credential, a query or fragment
+  parameter (after `?`, `&`, `#` or `;`, raw or percent-decoded, in any
+  case) that names a credential, a URL userinfo password, or a string still
+  percent-encoded after three decodings, refuses the plan with
+  `dashboard_contains_prohibited_sensitive_data` before any plan, artifact
+  or write. The refusal lists at most 16 JSON pointers and never a value.
+  The semantic-diff preview redacts exactly these values. The shared
+  sanitizer is unchanged and keeps its pre-read and post-read refusals.
+  Out of reach: free text with no URL shape, an opaque token with no name,
+  a known secret in a different letter case (HAMCP-529, held for 2.13.0)
+  and a lock-service `data.code` in a card action. Nothing new is
+  persisted.
+- **Plan effect data (HAMCP-542).** `code`, `pin`, `passcode`, `password`
+  and `access_code` at any depth, and free-form service fields (an alarm or
+  lock `code`, a notify `message`), are withheld from plan effect data and
+  never shown or stored. Every effect digest and fingerprint is an HMAC:
+  withheld values under a per-process random key, made at add-on start and
+  never stored or shown; the others under the installation-secret-derived
+  key, so digests are not comparable across installations. Residual: an
+  `event_data` leaf under a non-credential key, or an unknown field on a
+  known service, is digested with the installation key, so a connector
+  caller could brute-force a short value (HAMCP-544, held for 2.13.0). At
+  the first start, stored helper plans from earlier versions whose effect
+  list has entries are removed (mid-apply and mid-recovery plans are
+  deferred), recorded in one counts-only `governance_effect_record_upgrade`
+  audit record. A quarantine copy that cannot be parsed, or is over the
+  16 MiB restoration bound, is never restored.
+- **Dashboard size refusals (HAMCP-273, HAMCP-291).** A pre-read over the
+  response limit, and a plan whose read-back would not fit, refuse with
+  `UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE` before any plan or write. A
+  pre-read without a usable size fails closed. The refusal reports sizes
+  only. No limit is raised; `config.yaml` is unchanged.
+- **Audit log summary (HAMCP-518).** `get_audit_log` `summary=true` is
+  read-only and returns counts, bounded event and tool names and timestamps
+  only: no record content, parameters or cursor material. Nothing new is
+  persisted.
+- **Disclosure only (HAMCP-514, HAMCP-515, HAMCP-512, HAMCP-495,
+  HAMCP-321).** Provider and capability names in a Core-unavailable
+  refusal, consistent collision flags, template completeness, lifecycle
+  reason names and the condition-stop step are computed from data the tools
+  already read.
+- **Refusals before dispatch (HAMCP-510, HAMCP-471).** A fixed gateway
+  reader without an authorized parent request refuses before any child
+  request, dispatch or audit. Strict JSON decoders refuse an overflowing
+  exponent such as `1e999` as non-finite.
+- **List cursors (HAMCP-425).** Cursors are HMAC-signed with a per-process
+  key, live one hour, are bound to the query, and are never echoed in a
+  refusal.
+
 The `2.4.1-beta.30` incident-window slice (HAMCP-131) adds two read-only tools.
 Neither adds a permission, add-on option, role, fallback or write path.
 
@@ -1554,13 +1627,20 @@ Neither adds a permission, add-on option, role, fallback or write path.
   or credential exists. Requests carry the Supervisor token only to the fixed
   Supervisor host. Per-call request, byte and deadline ceilings bound the
   download.
-- **`get_history_slices`** dispatches only the admitted `ha_get_history`
-  automatic-read route, through a new fixed gateway `history_reader`. It
-  accepts only reviewed versions 8.5.0 and 8.6.0, rechecks route currency
-  before each read, and builds the argument shape itself (strict validation;
-  zero dispatch on a mismatch). The parent caller's telemetry and authority
-  apply, and the audit event is `history_slice_read`. The native `get_history`
-  REST tool is not used, and there is no direct Home Assistant fallback.
+- **`get_history_slices`** reads one fixed native Home Assistant Core request
+  per slice, `GET /api/history/period/<start>` with one validated
+  `filter_entity_id`, an absolute UTC `end_time`, `minimal_response`,
+  `no_attributes` and `significant_changes_only=1` (HAMCP-511, Core
+  2026.11.3). Engineering builds every argument through `rest_path`; the
+  request is one attempt (`SINGLE_READ`: no retry, no redirect, 1 MiB body
+  bound) under the tool's own `core.basic_rest_read` lease, which is checked
+  before and after each request. The reader sanitizes every state before it
+  is truncated or digested, with the same known-secret set the gateway used.
+  Each call first holds a read slot (per caller 1 running and 3 waiting, 2
+  running globally, 10 s wait, then the shared `READ_BUSY` 409; HAMCP-527,
+  HAMCP-513). The delegated `ha_get_history` route, its gateway
+  `history_reader` and the `history_slice_read` audit event are removed;
+  there is no delegated or direct fallback.
 
 Journal text and recorder states are untrusted. Each service merges, filters
 and limits raw values, then assembles its complete envelope: entries or
@@ -1569,7 +1649,12 @@ exit then runs the shared sanitizers once. For logs this is
 `sanitize_log_lines`, then the strict `sanitize_untrusted_data` with the
 access secret and Home Assistant token as known secrets and a shared reference
 registry. A redaction makes the result partial. `SANITIZER_SITES` and AST
-tests pin these as the only call sites. A planted-secret sweep checks every
+tests pin these as the only call sites. Since HAMCP-511 the history reader
+also sanitizes each state before it is truncated or digested
+(`NativeHistoryReader._sanitize`, with the same known secrets
+`settings.ha_token` and `settings.access_secret`), and `_finish` still
+sanitizes the envelope; both history sites are pinned in `SANITIZER_SITES`
+as analysis (`tests/test_hamcp191_shared_sanitizer.py`). A planted-secret sweep checks every
 output field. Cursors are HMAC-signed with a per-process key and a 1-hour
 TTL. The query fingerprint is keyed, so a text filter is not revealed. See
 [HAMCP_131_INCIDENT_LOGS.md](HAMCP_131_INCIDENT_LOGS.md). Stable v1.1.2 is
