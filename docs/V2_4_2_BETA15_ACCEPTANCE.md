@@ -229,6 +229,9 @@ This stage runs only after Josh separately authorizes deploying this
 release. Josh approves each step, and the final release pull request states
 which steps are reads.
 
+**Pending.** It waits for Josh's deploy decision. Its result is recorded in
+a later docs pull request, after HA Admin's installed sitting.
+
 1. **Identity.** `server_info` and `get_server_health` report:
    - `2.4.2-beta.15`;
    - the merged release SHA as build SHA;
