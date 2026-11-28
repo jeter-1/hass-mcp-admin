@@ -339,5 +339,81 @@ class SectionTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["references"], "complete")
 
 
+EARLIER = "380e9b5a81ada29a1d187b4123c54fb3d6fbcc89"  # frontend 20260826.7, the first traced profile
+EVIDENCE = Path(__file__).resolve().parents[1] / "docs" / "evidence" / "dashboard-analysis-source-review.json"
+OLD_ROWS = ("semantic_review", "source_binding_results", "upstream_tests_reviewed")
+
+
+class SourceEvidenceTests(unittest.TestCase):
+    """Every path the profile cites is bound at both mapped frontends, and old rows it retires are named."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.evidence = json.loads(EVIDENCE.read_text(encoding="utf-8"))
+        cls.profile = cls.evidence["hamcp444_frontend_profile"]
+        cls.bindings = {}
+        for row in cls.profile["cited_file_bindings"]:
+            cls.bindings.setdefault(row["path"], []).append(row)
+
+    def test_every_cited_path_has_exactly_one_binding(self):
+        cited = {row["path"] for key in OLD_ROWS for row in self.evidence[key]}
+        cited |= {row["path"] for row in self.profile["changed_rules"]}
+        cited |= set(self.profile["review_20261028_8"]["changed_cited_files"])
+        self.assertEqual(set(self.bindings), cited)
+        for path, rows in self.bindings.items():
+            with self.subTest(path=path):
+                self.assertEqual(len(rows), 1)
+                row = rows[0]
+                self.assertRegex(row["git_blob_20261028_4"], "^[0-9a-f]{40}$")
+                self.assertRegex(row["sha256_20261028_4"], "^[0-9a-f]{64}$")
+                self.assertIs(type(row["changed_from_20260826_7"]), bool)
+                self.assertIs(type(row["changed_in_20261028_8"]), bool)
+                later = {k for k in row if k.endswith("_20261028_8") and k != "changed_in_20261028_8"}
+                if row["changed_in_20261028_8"]:
+                    self.assertEqual(later, {"git_blob_20261028_8", "sha256_20261028_8"})
+                    self.assertNotEqual(row["git_blob_20261028_8"], row["git_blob_20261028_4"])
+                else:
+                    self.assertEqual(later, set())
+
+    def test_changed_rule_rows_cite_the_bound_profile_bytes(self):
+        for row in self.profile["changed_rules"]:
+            with self.subTest(rule=row["rule"], path=row["path"]):
+                binding = self.bindings[row["path"]][0]
+                self.assertEqual(row["git_blob"], binding["git_blob_20261028_4"])
+                self.assertEqual(row["sha256"], binding["sha256_20261028_4"])
+
+    def test_every_path_changed_in_the_later_frontend_was_re_judged(self):
+        review = self.profile["review_20261028_8"]
+        changed = {path for path, rows in self.bindings.items() if rows[0]["changed_in_20261028_8"]}
+        self.assertEqual(changed, set(review["changed_cited_files"]))
+        for path in changed:
+            self.assertEqual(review["git_blob"], self.bindings[path][0]["git_blob_20261028_8"])
+            self.assertEqual(review["sha256"], self.bindings[path][0]["sha256_20261028_8"])
+
+    def test_blob_identity_names_one_complete_listing_per_profile_commit(self):
+        listings = self.profile["blob_identity"]["tree_listings"]
+        self.assertEqual(sorted(x["commit"] for x in listings), sorted((EARLIER, PROFILE, LATER)))
+        for listing in listings:
+            with self.subTest(commit=listing["commit"]):
+                self.assertIs(listing["truncated"], False)
+                self.assertIn(listing["commit"], listing["request"])
+                self.assertRegex(listing["retrieved"], r"^\d{4}-\d{2}-\d{2}$")
+
+    def test_old_rows_on_a_changed_rule_path_are_named_with_their_retired_clause(self):
+        changed = {row["rule"] for row in self.profile["changed_rules"]}
+        paths = {row["path"] for row in self.profile["changed_rules"]}
+        old = {(row["rule"], row["path"]): row for row in self.evidence["semantic_review"] if row["path"] in paths}
+        named = {(row["rule"], row["path"]): row for row in self.profile["superseded_rows"]}
+        self.assertEqual(set(named), set(old))
+        self.assertIn(("tile_defaults", "src/panels/lovelace/cards/hui-tile-card.ts"), named)
+        for key, row in named.items():
+            with self.subTest(row=key):
+                self.assertEqual(row["section"], "semantic_review")
+                self.assertIn(row["status"], {"superseded", "narrowed"})
+                self.assertIn(row["clause"], old[key]["behavior"])
+                self.assertTrue(row["by"])
+                self.assertLessEqual(set(row["by"]), changed)
+
+
 if __name__ == "__main__":
     unittest.main()

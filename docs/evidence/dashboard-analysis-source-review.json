@@ -514,7 +514,51 @@
     "unmapped_core": "frontend_commit reports the profile commit and default_rules_applicable is false; built-in defaults stay off (source_gate_pending)",
     "frontend_execution": false,
     "source_handling": "downloaded frontend source was hash-checked against the git tree blobs and read or diffed only; it was never built or run",
+    "blob_identity": {
+      "method": "Git blob ids per path come from the recursive GitHub tree listing of each commit. An equal blob id at two commits means identical bytes, so changed_in_20261028_8 false means the 20261028.8 file is the bound 20261028.4 file. Each downloaded file was checked against its listing's blob id before its SHA-256 was recorded.",
+      "tree_listings": [
+        {
+          "commit": "380e9b5a81ada29a1d187b4123c54fb3d6fbcc89",
+          "frontend_version": "20260826.7",
+          "request": "GET https://api.github.com/repos/home-assistant/frontend/git/trees/380e9b5a81ada29a1d187b4123c54fb3d6fbcc89?recursive=1",
+          "truncated": false,
+          "entries": 4197,
+          "retrieved": "2026-11-28"
+        },
+        {
+          "commit": "a67b691a451e0b3fc469679b07158f963a61842c",
+          "frontend_version": "20261028.4",
+          "request": "GET https://api.github.com/repos/home-assistant/frontend/git/trees/a67b691a451e0b3fc469679b07158f963a61842c?recursive=1",
+          "truncated": false,
+          "entries": 4772,
+          "retrieved": "2026-11-28"
+        },
+        {
+          "commit": "1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa",
+          "frontend_version": "20261028.8",
+          "request": "GET https://api.github.com/repos/home-assistant/frontend/git/trees/1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa?recursive=1",
+          "truncated": false,
+          "entries": 4779,
+          "retrieved": "2026-11-28"
+        }
+      ],
+      "re_run": "in a home-assistant/frontend clone, git ls-tree <commit> -- <path> for each bound path; compare with git_blob_20261028_4 at both mapped commits, or with git_blob_20261028_8 where recorded"
+    },
     "cited_file_bindings": [
+      {
+        "path": "src/common/condition/sanitize.ts",
+        "git_blob_20261028_4": "53755c1c8d4b9d471798d4f446446f85b032ae53",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "bc0d94ec63a41fb7b452d6dd3ff26d991a41c64a5ddd1ba66feaecfba4bffc59"
+      },
+      {
+        "path": "src/common/condition/translate.ts",
+        "git_blob_20261028_4": "8891689f3925b06b61526e9d75c84ab7a3af6117",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "de0250a02b0b9425576424294b00b746ea2565c20db14c6519f6e08bf19dbca9"
+      },
       {
         "path": "src/common/const.ts",
         "git_blob_20261028_4": "3c00b776821108744fb1619531ae721c24db0e73",
@@ -626,6 +670,13 @@
         "changed_from_20260826_7": false,
         "changed_in_20261028_8": false,
         "sha256_20261028_4": "61ddfc95491d1eaff2b0c0e8846701488c795169796d2876d311aa74b50e0457"
+      },
+      {
+        "path": "src/panels/lovelace/cards/tile/tile-card-helpers.ts",
+        "git_blob_20261028_4": "315a3d4f45c7ff56e880720f7df22beef2dfe586",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "35f51b1b19127010f1fad23d8525202599b14dccaf340bca0323c66b9c4e5c84"
       },
       {
         "path": "src/panels/lovelace/common/entity/turn-on-off-entities.ts",
@@ -747,6 +798,13 @@
         "changed_from_20260826_7": true,
         "changed_in_20261028_8": false,
         "sha256_20261028_4": "e008397fd927eebf366c9b4d16b8ebfbfd576bdfd546926ae4ebd4c221fe33f1"
+      },
+      {
+        "path": "src/panels/lovelace/sections/hui-section.ts",
+        "git_blob_20261028_4": "890da95ca279faec6db580d154e6235b28cada6d",
+        "changed_from_20260826_7": true,
+        "changed_in_20261028_8": false,
+        "sha256_20261028_4": "1bdeeecc946cbb11e95c1dfbe26ef35991f5dd56fe41bb2a062c6b55e0d66c8f"
       },
       {
         "path": "src/panels/lovelace/special-rows/hui-attribute-row.ts",
@@ -886,9 +944,43 @@
       "helpers_and_toggles": "helper rows, ha-entity-toggle and the input_text/input_select dispatch changed labels and the callService argument only; domains and services are unchanged",
       "tile_defaults": "tile-card-helpers.ts keeps tap more-info and icon tap toggle for DOMAINS_TOGGLE plus button, input_button and scene, else none"
     },
-    "superseded_rows": {
-      "icon_reachability": "the 20260826.7 row's icon hold-only gap no longer applies; see changed_rules"
-    },
+    "superseded_rows": [
+      {
+        "section": "semantic_review",
+        "rule": "tile_defaults",
+        "path": "src/panels/lovelace/cards/hui-tile-card.ts",
+        "status": "superseded",
+        "clause": "disabled icon hold/double remain unassessed",
+        "by": [
+          "icon_reachability"
+        ],
+        "now": "icon hold and double tap actions stay reachable whatever the icon tap action; see changed_rules"
+      },
+      {
+        "section": "semantic_review",
+        "rule": "icon_reachability",
+        "path": "src/components/tile/ha-tile-icon.ts",
+        "status": "superseded",
+        "clause": "configured icon hold-only is not asserted reachable",
+        "by": [
+          "icon_reachability"
+        ],
+        "now": "an icon hold-only config keeps the icon interactive; see changed_rules"
+      },
+      {
+        "section": "semantic_review",
+        "rule": "condition_refs",
+        "path": "src/panels/lovelace/common/validate-condition.ts",
+        "status": "narrowed",
+        "clause": "Supported explicit entity references; nested and/or/not",
+        "by": [
+          "condition_entity_id_gap",
+          "condition_enabled_gap",
+          "condition_single_child"
+        ],
+        "now": "explicit references stay supported; a state or numeric_state condition with entity_id and a condition whose enabled is not true are gaps, and a logical condition also takes one child object"
+      }
+    ],
     "review_20261028_8": {
       "changed_cited_files": [
         "src/panels/lovelace/common/handle-action.ts"
