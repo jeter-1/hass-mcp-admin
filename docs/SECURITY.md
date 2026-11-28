@@ -1611,7 +1611,15 @@ delegated read, and no limit is raised.
   exponent such as `1e999` as non-finite.
 - **List cursors (HAMCP-425).** Cursors are HMAC-signed with a per-process
   key, live one hour, are bound to the query, and are never echoed in a
-  refusal.
+  refusal. They are not kept out of audit: `get_helper_settings` and the
+  five list tools with a `cursor` argument (`search_entities`,
+  `list_automations`, `list_devices`, `list_entity_registry`,
+  `list_execution_tasks`) have no audit shape of their own, so the default
+  record keeps the raw cursor. It carries no entity identifier and no
+  credential, only a list position and keyed digests, and is void after a
+  restart; within its hour, an authenticated caller who reads the audit log
+  could reuse it. Reducing it to `cursor_present` is planned for 2.12.0
+  (HAMCP-528); the general class is HAMCP-540, held for 2.13.0.
 
 The `2.4.1-beta.30` incident-window slice (HAMCP-131) adds two read-only tools.
 Neither adds a permission, add-on option, role, fallback or write path.

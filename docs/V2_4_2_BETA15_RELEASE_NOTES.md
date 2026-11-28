@@ -422,9 +422,18 @@ Planned at kickoff, not in this release:
   the default dashboard's when it is read, are still matched as substrings,
   so a text can be confirmed by a matching query. No body is returned.
 - **Helper settings (HAMCP-519).** `field_drift` and `options_truncated`
-  are window-level, not per helper (HAMCP-543, planned for 2.12.0). The raw
-  cursor stays in the default audit record. Coverage is the storage
-  collections only.
+  are window-level, not per helper (HAMCP-543, planned for 2.12.0).
+  Coverage is the storage collections only.
+- **Raw list cursors in the audit record (HAMCP-519, HAMCP-425).** Six
+  tools write the raw signed `cursor` argument into their audit record:
+  `get_helper_settings`, `search_entities`, `list_automations`,
+  `list_devices`, `list_entity_registry` and `list_execution_tasks`. The
+  cursor carries no entity identifier and no credential, only a list
+  position and keyed digests. Its key is per process: it expires after one
+  hour and is void after a restart. Within that hour, an authenticated
+  caller who reads the audit log could reuse it. Reducing it to a
+  `cursor_present` flag is planned for 2.12.0 (HAMCP-528); the general
+  audit-contents class is HAMCP-540, held for 2.13.0.
 - **claude.ai timeout.** A history read can wait up to 10 s for a read slot.
   The claude.ai tool-call timeout is unknown.
 - **Old-form applied rollback plans (HAMCP-378).** They are not readable
