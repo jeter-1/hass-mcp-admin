@@ -581,6 +581,15 @@ class CoreMirrorTests(unittest.TestCase):
         self.assertTrue(errors)
         self.assertNotIn(SYNTHETIC_SECRET_TEXT, _text(errors))
 
+    def test_a_timer_duration_too_long_to_read_as_a_number_is_refused(self) -> None:
+        # int() raises on more digits than this limit, so the hours are
+        # refused by their length before they are read as a number.
+        digits = sys.get_int_max_str_digits() + 1
+        for hours in ("1" + "0" * 11, "9" * digits):
+            with self.subTest(digits=len(hours)):
+                proposal = _full("timer", duration=f"{hours}:00:00")
+                self.assertFalse(_accepts("timer", proposal))
+
     def test_a_supported_type_without_a_validator_fails_closed(self) -> None:
         refusal = "resource_type is not supported for governed configuration writes"
         with mock.patch.object(resources, "UPDATE_ONLY_HELPER_TYPES", frozenset()):
@@ -1039,6 +1048,23 @@ class StricterRuleTests(unittest.TestCase):
                     ),
                 )
 
+    def test_exact_comparison_covers_nested_json_values(self) -> None:
+        same = resources._same_json_value
+        nested = {"alpha": [1, {"beta": "s"}], "gamma": None}
+        self.assertTrue(same(nested, copy.deepcopy(nested)))
+        for other in (
+            {"alpha": [1, {"beta": "s"}], "gamma": False},
+            {"alpha": [1.0, {"beta": "s"}], "gamma": None},
+            {"alpha": [1, {"beta": "s"}, 1], "gamma": None},
+            {"alpha": [1, {"beta": "t"}], "gamma": None},
+            {"alpha": [1, {"delta": "s"}], "gamma": None},
+            {"alpha": [1, {"beta": "s"}]},
+            {"alpha": [1, {"beta": "s"}], "gamma": None, "delta": None},
+        ):
+            with self.subTest(other=other):
+                self.assertFalse(same(nested, other))
+                self.assertFalse(same(other, nested))
+
     def test_a_default_core_fills_counts_as_carried(self) -> None:
         bounds = RULE_FIELDS[BOUNDS]
         stored = {
@@ -1127,6 +1153,7 @@ class StricterRuleTests(unittest.TestCase):
             (time_only, "2026-01-02"),
             (time_only, "24:00:00"),
             (time_only, "03:60:00"),
+            (time_only, "03:04:60"),
             (time_only, "03:04"),
         )
         for flags, initial in accepted:
@@ -2240,15 +2267,19 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         for kind in NEW_TYPES:
             gateway, websocket, rest = self._gateway({})
             with self.subTest(kind=kind):
-                for send in (
-                    gateway.create(kind, _target(kind), _full(kind)),
-                    gateway.write("create", kind, _target(kind), _full(kind)),
-                ):
-                    with self.assertRaisesRegex(
-                        ValueError,
-                        f"^{kind} is update-only; governed creation is not supported$",
+                # The second config would not validate: the refusal names
+                # creation whatever the config holds.
+                for config in (_full(kind), {"synthetic_unknown_field": True}):
+                    for send in (
+                        gateway.create(kind, _target(kind), config),
+                        gateway.write("create", kind, _target(kind), config),
                     ):
-                        await send
+                        with self.assertRaisesRegex(
+                            ValueError,
+                            f"^{kind} is update-only; "
+                            "governed creation is not supported$",
+                        ):
+                            await send
                 with self.assertRaisesRegex(ValueError, "must be create or update"):
                     await gateway.write("delete", kind, _target(kind), _full(kind))
                 self.assertEqual([], websocket.calls)
@@ -2670,6 +2701,31 @@ class DisclosureWiringTests(ConfigurationPlanTestCase):
 
         self.assertEqual([], plan.operations[0].risk.warnings)
         self.assertEqual([], plan.warnings)
+
+    async def test_only_a_helper_update_asks_for_lines(self):
+        # The stand-in answers every call, so a line on the creation or on
+        # the automation update would show that the plan asked for one.
+        marker = "Synthetic marker line."
+        stored = _full("input_number", name="Synthetic disclosure level")
+        with mock.patch.object(
+            governance_service,
+            "storage_helper_update_disclosures",
+            return_value=[marker],
+        ) as asked:
+            _, created = await self.plan(
+                "input_number", self.TARGET, None, stored, action="create"
+            )
+            automation = await self.create_automation_plan()
+            self.assertEqual(0, asked.call_count)
+            _, updated = await self.plan(
+                "input_number", f"{self.TARGET}_stored", stored, dict(stored, max=9.0)
+            )
+            self.assertEqual(1, asked.call_count)
+
+        self.assertEqual([], created.operations[0].risk.warnings)
+        automation_plan = self.service._load(automation["plan_id"])
+        self.assertNotIn(marker, automation_plan.operations[0].risk.warnings)
+        self.assertEqual([marker], updated.operations[0].risk.warnings)
 
 
 class PersistenceSafetyTests(ConfigurationPlanTestCase):
