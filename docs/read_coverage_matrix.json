@@ -140,12 +140,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1017,
+       "line": 1162,
        "anchor": "\"type\": \"automation/config\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1097,
+       "line": 1242,
        "anchor": "rest_path(\"/config/automation/config/{}\", internal_id)"
       }
      ]
@@ -204,7 +204,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 5470,
+       "line": 5503,
        "anchor": "def create_plan"
       },
       {
@@ -231,12 +231,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 493,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 490,
+       "line": 495,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -425,7 +425,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1008,
+       "line": 1153,
        "anchor": "\"type\": \"script/config\""
       }
      ]
@@ -529,12 +529,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 493,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 490,
+       "line": 495,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -1018,12 +1018,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 493,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 490,
+       "line": 495,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -1195,7 +1195,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1278,
+       "line": 1425,
        "anchor": "_read_blueprint_with_status(path)"
       },
       {
@@ -1435,7 +1435,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 493,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       }
      ]
@@ -1573,7 +1573,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 493,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       }
      ]
@@ -1738,7 +1738,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_settings/service.py",
-       "line": 147,
+       "line": 154,
        "anchor": "async def report("
       }
      ]
@@ -2023,7 +2023,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_settings/service.py",
-       "line": 147,
+       "line": 154,
        "anchor": "async def report("
       }
      ]
@@ -2241,7 +2241,7 @@
    "name": "Other storage-collection helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "input_text, input_datetime and input_button storage definitions readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; counter, timer and schedule through the delegated helper list only; no configuration write. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
+   "completeness_reason": "input_text, input_datetime, input_button, counter and timer storage definitions readable through the native get_helper_settings (HAMCP-519; counter and timer HAMCP-551) and the delegated helper list; schedule through the delegated helper list only; no configuration write. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
    "read_paths": [
     {
      "tool": "ha_config_list_helpers",
@@ -2269,7 +2269,7 @@
      "purpose_binding": "helper_settings_read_v1",
      "admission": "native; core.basic_websocket_read + core.non_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-519: Engineering-native read of the input_text/list, input_datetime/list and input_button/list storage collections (UI/API-created records only; YAML-defined entries are NOT listed) and the entity registry, under the request's Core lease. Returns helper_key, entity_id with entity_id_status, name, icon, initial and allowlisted type-specific settings; unknown stored keys are not returned, and drifted fields are withheld and named in invalid_fields. An input_text initial is reported as presence and length only, never its text (Lane C GO). counter, timer and schedule are not read. Pages of at most 200 by helper_key with a set-bound cursor; partial with reasons when a source is unavailable or a field drifts.",
+     "detail": "HAMCP-519: Engineering-native read of the input_text/list, input_datetime/list and input_button/list storage collections (UI/API-created records only; YAML-defined entries are NOT listed) and the entity registry, under the request's Core lease. Returns helper_key, entity_id with entity_id_status, name, icon, initial and allowlisted type-specific settings; unknown stored keys are not returned, and drifted fields are withheld and named in invalid_fields. An input_text initial is reported as presence and length only, never its text (Lane C GO). HAMCP-551 (2.12.0) adds the timer/list and counter/list storage collections, in the default selection: timer duration and restore; counter initial (its stored reset value, not its current count), minimum, maximum, step and restore. schedule is not read. Pages of at most 200 by helper_key with a set-bound cursor; partial with reasons when a source is unavailable or a field drifts.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -2283,7 +2283,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_settings/service.py",
-       "line": 147,
+       "line": 154,
        "anchor": "async def report("
       }
      ]
@@ -2400,12 +2400,13 @@
     },
     {
      "id": "RCG-032",
-     "missing": "Storage-collection input_text, input_datetime and input_button definitions are read natively by get_helper_settings (HAMCP-519) for its allowlisted fields only (input_text initial as presence and length). Counter, timer and schedule settings, and the other stored keys, have no reviewed read path: on ha-mcp 9.2.0, the only reviewed release, the delegated ha_config_list_helpers projection admits only each helper's id, entity_id, name and original_name, so no settings key is returned through it. get_configuration_definitions excludes storage helper domains.",
+     "missing": "Storage-collection input_text, input_datetime, input_button, counter and timer definitions are read natively by get_helper_settings (HAMCP-519; counter and timer HAMCP-551) for its allowlisted fields only (input_text initial as presence and length). Schedule settings, and the other stored keys, have no reviewed read path: on ha-mcp 9.2.0, the only reviewed release, the delegated ha_config_list_helpers projection admits only each helper's id, entity_id, name and original_name, so no settings key is returned through it. get_configuration_definitions excludes storage helper domains.",
      "requirement_type": "feature_work",
      "requirement": "Either accept ha_config_list_helpers as the read contract with a per-type acceptance fixture, or add a native bounded {type}/list reader. Exposure is out of scope for HAMCP-265 (no runtime change).",
      "register": [
       "HAMCP-230",
-      "HAMCP-519"
+      "HAMCP-519",
+      "HAMCP-551"
      ],
      "refs": [
       {
@@ -3189,7 +3190,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1888,
+       "line": 2058,
        "anchor": "dashboards = await collect_dashboard_sources(dashboard_reader, secret=self.secret)"
       }
      ]
@@ -3219,7 +3220,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/core_contracts.py",
-       "line": 80,
+       "line": 93,
        "anchor": "MAX_DASHBOARDS = 500"
       },
       {
@@ -3272,7 +3273,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/gateway.py",
-       "line": 25,
+       "line": 26,
        "anchor": "limit=200"
       },
       {
@@ -3419,7 +3420,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/core_contracts.py",
-       "line": 139,
+       "line": 157,
        "anchor": "_rows(\"dashboards\", \"lovelace/dashboards/list\", DASHBOARD, True, \"url_path\"),"
       },
       {
@@ -6425,7 +6426,7 @@
    "helper_type": "counter",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -6443,7 +6444,7 @@
    "helper_type": "timer",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",

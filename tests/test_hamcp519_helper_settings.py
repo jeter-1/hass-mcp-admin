@@ -4,8 +4,13 @@ Release 2.11.0 Lane C GO, 2026-11-27 (Josh's decisions, as relayed by the
 architect): an ``input_text`` initial value is reported as presence and
 length only; the other initial values are returned; the reply pages with the
 PC-1 cursor. Fixtures model the Home Assistant Core 2026.11.3 storage
-collection rows (``input_*/list``) and ``config/entity_registry/list``.
-Everything is synthetic; no live Home Assistant.
+collection rows (``input_*/list``, ``timer/list`` and ``counter/list``) and
+``config/entity_registry/list``. Everything is synthetic; no live Home
+Assistant.
+
+HAMCP-551 (2.12.0 decision sheet item B3, approved by Josh as relayed by the
+architect, 2026-11-28): ``timer`` and ``counter`` helpers are read too, and the
+default selection includes them (option A). ``schedule`` stays out.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ import ast
 import copy
 import dataclasses
 from datetime import datetime, timezone
+import itertools
 import json
 from pathlib import Path
 import sys
@@ -31,6 +37,7 @@ from ha_mcp_engineering.helper_settings import contracts, service  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.search import configs, engine, subcalls  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
 from ha_mcp_engineering.tools import helper_settings as tool_module  # noqa: E402
@@ -40,8 +47,10 @@ PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
 SECRET = "synthetic-known-secret-519-token"
 TEXT_INITIAL = "synthetic-initial-text-needle"
-ALL_DOMAINS = ("input_boolean", "input_number", "input_select", "input_text", "input_datetime",
-               "input_button")
+INPUT_DOMAINS = ("input_boolean", "input_number", "input_select", "input_text", "input_datetime",
+                 "input_button")
+# HAMCP-551: written out, not derived, so a narrowed table fails here.
+ALL_DOMAINS = (*INPUT_DOMAINS, "timer", "counter")
 BUDGET = 60_000 - paging.ENVELOPE_RESERVE_CHARS
 
 
@@ -55,7 +64,8 @@ def registry_row(entity_id, platform, unique_id, **values):
 
 
 # Core 2026.11.3 storage fields of each collection (the CREATE/STORAGE_FIELDS
-# of components/input_*/__init__.py), with ``id`` added by the collection.
+# of components/<domain>/__init__.py), with ``id`` added by the collection. A
+# websocket-created timer stores ``duration`` as ``H:MM:SS`` (HAMCP-551).
 def helpers():
     return {
         "input_boolean": [{"id": "synthetic_guest", "name": "Synthetic guest", "icon": "mdi:account",
@@ -71,6 +81,10 @@ def helpers():
         "input_datetime": [{"id": "synthetic_alarm", "name": "Synthetic alarm", "icon": None,
                             "has_date": False, "has_time": True, "initial": "07:30:00"}],
         "input_button": [{"id": "synthetic_press", "name": "Synthetic press", "icon": "mdi:gesture-tap"}],
+        "timer": [{"id": "synthetic_timer_a", "name": "Synthetic timer", "icon": "mdi:timer",
+                   "duration": "0:05:00", "restore": False}],
+        "counter": [{"id": "synthetic_count_a", "name": "Synthetic counter", "icon": None, "initial": 0,
+                     "minimum": None, "maximum": 10, "step": 1, "restore": True}],
     }
 
 
@@ -166,7 +180,7 @@ class ProjectionTests(Base):
         self.assertEqual(reply["domains"], list(ALL_DOMAINS))
         self.assertEqual((reply["unavailable_domains"], reply["coverage"]), ([], "storage_collections_only"))
         self.assertEqual((reply["total"], reply["returned"], reply["has_more"], reply["next_cursor"]),
-                         (6, 6, False, None))
+                         (8, 8, False, None))
         rows = self.by_key(reply)
         self.assertEqual(list(rows), sorted(rows))
         for domain, [stored] in self.collections.items():
@@ -192,6 +206,11 @@ class ProjectionTests(Base):
                          {"has_date": False, "has_time": True})
         self.assertIsNone(rows["input_button/synthetic_press"]["initial"])
         self.assertEqual(rows["input_button/synthetic_press"]["settings"], {})
+        self.assertIsNone(rows["timer/synthetic_timer_a"]["initial"])
+        self.assertEqual(rows["timer/synthetic_timer_a"]["settings"], {"duration": "0:05:00", "restore": False})
+        self.assertEqual(rows["counter/synthetic_count_a"]["initial"], {"present": True, "value": 0})
+        self.assertEqual(rows["counter/synthetic_count_a"]["settings"],
+                         {"minimum": None, "maximum": 10, "step": 1, "restore": True})
         self.assertEqual([source["source"] for source in reply["sources"]],
                          ["entity_registry", *(f"{domain}_list" for domain in ALL_DOMAINS)])
         self.assertTrue(all(source["status"] == "complete" for source in reply["sources"]))
@@ -330,7 +349,7 @@ class SourceTests(Base):
         self.assertEqual((reply["completeness"], reply["partial_reasons"], reply["unavailable_domains"]),
                          ("partial", ["source_unavailable"], ["input_select"]))
         self.assertNotIn("input_select/synthetic_mode", self.by_key(reply))
-        self.assertEqual(reply["total"], 5)
+        self.assertEqual(reply["total"], 7)
         self.assertNotIn("synthetic-source-needle", json.dumps(reply))
 
     async def test_every_selected_collection_unavailable_refuses(self):
@@ -649,6 +668,315 @@ class RowReasonPagingTests(Base):
                 self.assertReasonsFollowRows(pages, {})
 
 
+class HelperDomainTableTests(unittest.TestCase):
+    """HAMCP-551: every selectable domain is one closed, declared read."""
+
+    def test_every_domain_has_every_table_entry(self):
+        self.assertEqual(contracts.DOMAINS, ALL_DOMAINS)
+        self.assertEqual(core.HELPER_SETTINGS_DOMAINS, ALL_DOMAINS)
+        self.assertEqual(set(contracts.LIST_READS), set(ALL_DOMAINS))
+        self.assertEqual(set(contracts.SETTINGS_FIELDS), set(ALL_DOMAINS))
+        self.assertEqual(set(contracts.INITIAL_KINDS), set(ALL_DOMAINS))
+        self.assertEqual(core.WHOLE_ROWS, frozenset(f"{domain}_list" for domain in ALL_DOMAINS))
+        for domain in ALL_DOMAINS:
+            name = contracts.LIST_READS[domain]
+            with self.subTest(domain=domain):
+                self.assertEqual(name, f"{domain}_list")
+                read = core.READS[name]
+                self.assertEqual((read.name, read.transport, read.command, read.requirement, read.attested,
+                                  read.shape, read.key, read.argument),
+                                 (name, "websocket", f"{domain}/list", core.BASIC_WEBSOCKET, False, "rows",
+                                  "id", None))
+                self.assertEqual(dict(core.ROW_FIELDS[name]), {"name": core.STR})
+                self.assertIn(name, core.WHOLE_ROWS)
+                self.assertNotIn(name, core.BATCH_READS)
+                self.assertNotIn(name, core.OPTIONAL_FIELDS)
+        self.assertEqual(contracts.INITIAL_KINDS["timer"], None)
+        self.assertEqual(contracts.INITIAL_KINDS["counter"], contracts.INT)
+        self.assertEqual(dict(contracts.SETTINGS_FIELDS["timer"]),
+                         {"duration": contracts.STR, "restore": contracts.BOOL})
+        self.assertEqual(dict(contracts.SETTINGS_FIELDS["counter"]),
+                         {"minimum": contracts.OPTIONAL_INT, "maximum": contracts.OPTIONAL_INT,
+                          "step": contracts.INT, "restore": contracts.BOOL})
+
+    def test_schedule_has_no_read(self):
+        self.assertEqual({read.command for name, read in core.READS.items() if name.endswith("_list")},
+                         {f"{domain}/list" for domain in ALL_DOMAINS})
+        for domain in ("schedule", "input_schedule"):
+            with self.subTest(domain=domain):
+                self.assertNotIn(domain, contracts.DOMAINS)
+                self.assertNotIn(f"{domain}_list", core.READS)
+                self.assertNotIn(f"{domain}/list", {read.command for read in core.READS.values()})
+
+    def test_every_field_kind_is_one_the_projection_checks(self):
+        kinds = {kind for fields in contracts.SETTINGS_FIELDS.values() for kind in fields.values()}
+        kinds |= {kind for kind in contracts.INITIAL_KINDS.values() if kind is not None}
+        self.assertIn(contracts.OPTIONAL_INT, kinds)
+        for kind in sorted(kinds):
+            for value in (None, True, 0, 1.5, "s", ["s"], {}):
+                with self.subTest(kind=kind, value=value):
+                    self.assertIs(type(service._kind_valid(kind, value)), bool)
+        # An int or null; never a bool, a float or a string.
+        self.assertEqual([service._kind_valid(contracts.OPTIONAL_INT, value)
+                          for value in (None, 0, -3, 7, True, False, 1.0, "1")],
+                         [True, True, True, True, False, False, False, False])
+        with self.assertRaises(AssertionError):
+            service._kind_valid("synthetic-kind", 1)
+
+    def test_public_enum_and_description_follow_the_domains(self):
+        tool = tool_module.registered_tool()
+        [array] = [item for item in tool.parameters["properties"]["domains"]["anyOf"]
+                   if item.get("type") == "array"]
+        self.assertEqual(array["items"]["enum"], list(ALL_DOMAINS))
+        self.assertEqual((array["minItems"], array["maxItems"]), (1, len(ALL_DOMAINS)))
+        description = " ".join(tool.description.split())
+        for text in ("input_button, timer and counter helpers", "timer duration and restore",
+                     "counter minimum, maximum, step and restore", "not its current count",
+                     "presence and length only", "YAML"):
+            with self.subTest(text=text):
+                self.assertIn(text, description)
+        self.assertNotIn("schedule", description)
+
+    def test_every_read_is_declared_non_admin_and_write_free(self):
+        reads = contracts.reads_for(contracts.validate_arguments({}))
+        self.assertEqual(reads, ("entity_registry", *(f"{domain}_list" for domain in ALL_DOMAINS)))
+        for name in reads:
+            read = core.READS[name]
+            with self.subTest(read=name):
+                # The non-admin Core profiles; the helper lists are not attested.
+                self.assertIn(read.requirement, (core.BASIC_WEBSOCKET, core.NON_DEVICE_REGISTRY))
+                self.assertEqual((read.transport, read.shape, read.argument), ("websocket", "rows", None))
+                self.assertRegex(read.command, r"\A[a-z_/]+/list\Z")
+        self.assertEqual(core.requirements_for(reads), contracts.CORE_REQUIREMENTS)
+        self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS["get_helper_settings"], contracts.CORE_REQUIREMENTS)
+
+
+class NativeSearchUnchangedTests(unittest.TestCase):
+    """HAMCP-551: native search still reads only the six ``input_*`` lists."""
+
+    def test_native_search_never_reads_timer_or_counter(self):
+        self.assertEqual(core.INPUT_DOMAINS, INPUT_DOMAINS)
+        self.assertEqual(configs._HELPER_LISTS, tuple(f"{domain}_list" for domain in INPUT_DOMAINS))
+        self.assertEqual(subcalls.STORAGE_HELPER_TYPES, frozenset(INPUT_DOMAINS))
+        reads = set()
+        for size in range(1, len(configs.CONFIG_TYPES) + 1):
+            for types in itertools.combinations(configs.CONFIG_TYPES, size):
+                for query in ("synthetic", "timer.synthetic_timer_a"):
+                    request = configs.ConfigRequest(query, False, types, 10, 0)
+                    reads |= set(configs.reads_for(request)) | set(engine.reads_for(None, request))
+        self.assertEqual({name for name in reads if name.endswith("_list")},
+                         {f"{domain}_list" for domain in INPUT_DOMAINS})
+        self.assertFalse(reads & {"timer_list", "counter_list"})
+
+
+ABSENT = object()
+
+
+class TimerCounterTests(Base):
+    """HAMCP-551: stored timer and counter settings."""
+
+    def row(self, domain, **changes):
+        row = {**helpers()[domain][0], **changes}
+        return {key: value for key, value in row.items() if value is not ABSENT}
+
+    async def test_timer_and_counter_rows_project_their_stored_settings(self):
+        reply = await self.report(domains=["counter", "timer"])
+        self.assertEqual(reply["domains"], ["timer", "counter"])
+        self.assertEqual((reply["completeness"], reply["partial_reasons"], reply["total"]), ("complete", [], 2))
+        self.assertEqual(reply["helpers"], [
+            {"helper_key": "counter/synthetic_count_a", "domain": "counter", "id": "synthetic_count_a",
+             "entity_id": "counter.synthetic_count_a", "entity_id_status": "resolved",
+             "name": "Synthetic counter", "icon": None, "initial": {"present": True, "value": 0},
+             "settings": {"minimum": None, "maximum": 10, "step": 1, "restore": True}, "invalid_fields": []},
+            {"helper_key": "timer/synthetic_timer_a", "domain": "timer", "id": "synthetic_timer_a",
+             "entity_id": "timer.synthetic_timer_a", "entity_id_status": "resolved",
+             "name": "Synthetic timer", "icon": "mdi:timer", "initial": None,
+             "settings": {"duration": "0:05:00", "restore": False}, "invalid_fields": []},
+        ])
+
+    async def test_counter_bounds_and_step_accept_every_core_value(self):
+        # ``cv.positive_int`` allows 0; bounds and the reset value may be negative.
+        for changes in ({"minimum": -5, "maximum": 5, "step": 0, "initial": -2},
+                        {"minimum": 0, "maximum": None, "restore": False}):
+            row = self.row("counter", **changes)
+            self.set_rows("counter", [row])
+            reply = await self.report(domains=["counter"])
+            [helper] = reply["helpers"]
+            with self.subTest(changes=changes):
+                self.assertEqual((reply["completeness"], helper["invalid_fields"]), ("complete", []))
+                self.assertEqual(helper["settings"],
+                                 {key: row[key] for key in ("minimum", "maximum", "step", "restore")})
+                self.assertEqual(helper["initial"], {"present": True, "value": row["initial"]})
+
+    async def test_null_or_absent_fields_are_not_drift(self):
+        self.set_rows("counter", [self.row("counter", minimum=None, maximum=ABSENT, step=ABSENT, initial=None)])
+        self.set_rows("timer", [self.row("timer", duration=ABSENT)])
+        reply = await self.report(domains=["timer", "counter"])
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
+        rows = self.by_key(reply)
+        counter, timer = rows["counter/synthetic_count_a"], rows["timer/synthetic_timer_a"]
+        self.assertEqual(counter["settings"], {"minimum": None, "maximum": None, "step": None, "restore": True})
+        self.assertEqual(counter["initial"], {"present": False, "value": None})
+        self.assertEqual(timer["settings"], {"duration": None, "restore": False})
+        self.assertEqual((counter["invalid_fields"], timer["invalid_fields"]), ([], []))
+
+    async def test_field_drift_withholds_the_value(self):
+        cases = (
+            ("timer", "duration", 300), ("timer", "duration", None), ("timer", "duration", {"minutes": 5}),
+            ("timer", "restore", "yes"),
+            ("counter", "minimum", True), ("counter", "maximum", False), ("counter", "maximum", 1.5),
+            ("counter", "minimum", "1"), ("counter", "step", True), ("counter", "step", None),
+            ("counter", "step", 1.0), ("counter", "restore", 1), ("counter", "initial", True),
+            ("counter", "initial", 2.0),
+        )
+        for domain, field, value in cases:
+            row = self.row(domain, **{field: value})
+            self.set_rows(domain, [row])
+            reply = await self.report(domains=[domain])
+            [helper] = reply["helpers"]
+            with self.subTest(domain=domain, field=field, value=value):
+                self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["field_drift"]))
+                self.assertEqual(helper["invalid_fields"], [field])
+                if field == "initial":
+                    self.assertEqual(helper["initial"], {"present": True, "value": None})
+                else:
+                    self.assertIsNone(helper["settings"][field])
+                kept = {key: row[key] for key in contracts.SETTINGS_FIELDS[domain] if key != field}
+                self.assertEqual({key: helper["settings"][key] for key in kept}, kept)
+                self.assertNotIn("minutes", json.dumps(reply))
+
+    async def test_unknown_stored_keys_are_ignored(self):
+        for domain in ("timer", "counter"):
+            self.set_rows(domain, [self.row(domain, synthetic_extra_key="synthetic-extra-needle",
+                                            finishes_at="synthetic-extra-needle")])
+        reply = await self.report(domains=["timer", "counter"])
+        self.assertNotIn("synthetic-extra-needle", json.dumps(reply))
+        self.assertEqual(reply["completeness"], "complete")
+        for helper in reply["helpers"]:
+            with self.subTest(domain=helper["domain"]):
+                self.assertEqual(set(helper["settings"]), set(contracts.SETTINGS_FIELDS[helper["domain"]]))
+
+    async def test_entity_ids_resolve_only_from_their_own_platform(self):
+        self.values["config/entity_registry/list"] = [
+            registry_row("timer.synthetic_timer_a", "timer", "synthetic_timer_a"),
+            # A row whose entity_id is not in its platform's domain never matches.
+            registry_row("timer.synthetic_count_a", "counter", "synthetic_count_a"),
+            registry_row("counter.synthetic_timer_a", "timer", "synthetic_timer_a"),
+            registry_row("schedule.synthetic_count_a", "schedule", "synthetic_count_a"),
+        ]
+        rows = self.by_key(await self.report(domains=["timer", "counter"]))
+        self.assertEqual((rows["timer/synthetic_timer_a"]["entity_id"],
+                          rows["timer/synthetic_timer_a"]["entity_id_status"]),
+                         ("timer.synthetic_timer_a", "resolved"))
+        self.assertEqual((rows["counter/synthetic_count_a"]["entity_id"],
+                          rows["counter/synthetic_count_a"]["entity_id_status"]), (None, "not_registered"))
+        self.values["config/entity_registry/list"] = [
+            registry_row("counter.synthetic_count_a", "counter", "synthetic_count_a"),
+            registry_row("counter.synthetic_count_a_2", "counter", "synthetic_count_a")]
+        rows = self.by_key(await self.report(domains=["counter"]))
+        self.assertEqual(rows["counter/synthetic_count_a"]["entity_id_status"], "ambiguous")
+
+    async def test_mixed_domain_paging_and_cursor(self):
+        self.set_rows("timer", [{"id": f"synthetic_timer_{index}", "name": "T", "duration": "0:01:00",
+                                 "restore": False} for index in range(3)])
+        self.set_rows("counter", [{"id": f"synthetic_count_{index}", "name": "C", "initial": index, "step": 1,
+                                   "restore": True} for index in range(3)])
+        self.set_rows("input_button", [{"id": f"synthetic_press_{index}", "name": "B"} for index in range(2)])
+        domains = ["timer", "input_button", "counter"]
+        keys, sizes, cursor = [], [], ""
+        while True:
+            reply = await self.report(domains=domains, limit=3, cursor=cursor)
+            self.assertEqual(reply["domains"], ["input_button", "timer", "counter"])
+            self.assertEqual((reply["total"], reply["completeness"]), (8, "complete"))
+            sizes.append(len(reply["helpers"]))
+            keys += [row["helper_key"] for row in reply["helpers"]]
+            if not reply["has_more"]:
+                self.assertIsNone(reply["next_cursor"])
+                break
+            cursor = reply["next_cursor"]
+        self.assertEqual(sizes, [3, 3, 2])
+        self.assertEqual(keys, sorted([*(f"timer/synthetic_timer_{index}" for index in range(3)),
+                                       *(f"counter/synthetic_count_{index}" for index in range(3)),
+                                       *(f"input_button/synthetic_press_{index}" for index in range(2))]))
+        # The same set in another caller order is the same query.
+        first = await self.report(domains=["counter", "input_button", "timer"], limit=3)
+        second = await self.report(domains=domains, limit=3, cursor=first["next_cursor"])
+        self.assertEqual([row["helper_key"] for row in second["helpers"]], keys[3:6])
+        self.calls.clear()
+        with self.assertRaises(GovernanceError) as error:
+            await self.report(domains=["timer"], limit=3, cursor=first["next_cursor"])
+        self.assertEqual((error.exception.code, error.exception.details["reason"]),
+                         (ErrorCode.INVALID_CURSOR, "query_mismatch"))
+        self.assertEqual(self.calls, [])
+        self.values["counter/list"].append({"id": "synthetic_count_new", "name": "New"})
+        with self.assertRaises(GovernanceError) as error:
+            await self.report(domains=domains, limit=3, cursor=first["next_cursor"])
+        self.assertEqual((error.exception.code, error.exception.details["reason"]),
+                         (ErrorCode.STALE_CURSOR, "list_continuity_broken"))
+
+    async def test_selected_domains_dispatch_only_their_lists(self):
+        for domains, lists in ((["timer"], ["timer/list"]), (["counter"], ["counter/list"]),
+                               (["counter", "input_text"], ["input_text/list", "counter/list"])):
+            self.calls.clear()
+            await self.report(domains=domains)
+            with self.subTest(domains=domains):
+                self.assertEqual(self.commands(), ["config/entity_registry/list", *lists])
+                self.assertEqual(self.core.route_calls[-1], (core.BASIC_WEBSOCKET, core.NON_DEVICE_REGISTRY))
+                # The session declares only the selected lists, never the rest.
+                self.assertEqual(contracts.reads_for(contracts.validate_arguments({"domains": domains})),
+                                 ("entity_registry", *(command.replace("/", "_") for command in lists)))
+
+    async def test_default_selection_dispatches_all_eight_lists(self):
+        reply = await self.report()
+        self.assertEqual(reply["domains"], list(ALL_DOMAINS))
+        self.assertEqual(self.commands(), [
+            "config/entity_registry/list", "input_boolean/list", "input_number/list", "input_select/list",
+            "input_text/list", "input_datetime/list", "input_button/list", "timer/list", "counter/list"])
+
+    async def test_an_unavailable_timer_list_is_partial_and_the_others_are_returned(self):
+        self.values["timer/list"] = RuntimeError("synthetic-timer-needle")
+        reply = await self.report()
+        self.assertEqual((reply["completeness"], reply["partial_reasons"], reply["unavailable_domains"]),
+                         ("partial", ["source_unavailable"], ["timer"]))
+        self.assertEqual(reply["total"], 7)
+        rows = self.by_key(reply)
+        self.assertNotIn("timer/synthetic_timer_a", rows)
+        self.assertEqual(rows["counter/synthetic_count_a"]["settings"]["maximum"], 10)
+        source = next(item for item in reply["sources"] if item["source"] == "timer_list")
+        self.assertEqual(source["status"], "unavailable")
+        self.assertNotIn("synthetic-timer-needle", json.dumps(reply))
+        self.values["counter/list"] = RuntimeError("synthetic")
+        with self.assertRaises(contracts.HelperSettingsError) as error:
+            await self.report(domains=["timer", "counter"])
+        self.assertRefused("sources_unavailable", error)
+
+    async def test_malformed_and_duplicate_rows_are_reported(self):
+        self.set_rows("counter", [self.row("counter"), {"name": "no id"}, ["not", "a", "row"],
+                                  {"id": "synthetic_count_twin", "name": "One", "step": 1},
+                                  {"id": "synthetic_count_twin", "name": "Two", "step": 2}])
+        self.set_rows("timer", [{"id": "synthetic_timer_b", "duration": "0:01:00", "restore": False}])
+        reply = await self.report(domains=["timer", "counter"])
+        self.assertEqual([(row["helper_key"], row["name"]) for row in reply["helpers"]],
+                         [("counter/synthetic_count_a", "Synthetic counter"),
+                          ("counter/synthetic_count_twin", "One"), ("timer/synthetic_timer_b", None)])
+        self.assertEqual(self.by_key(reply)["timer/synthetic_timer_b"]["invalid_fields"], ["name"])
+        self.assertEqual(set(reply["partial_reasons"]), {"malformed_rows", "duplicate_rows", "field_drift"})
+        self.assertNotIn("Two", json.dumps(reply["helpers"]))
+
+    async def test_undeclared_reads_are_refused_by_the_session(self):
+        session = self.factory(("entity_registry", "input_boolean_list"))
+        for name in ("timer_list", "counter_list", "schedule_list"):
+            with self.subTest(name=name), self.assertRaises(core.CoreReadError) as error:
+                await session.inventory(name)
+            self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
+        self.assertEqual(self.calls, [])
+        for reads in (("entity_registry", "schedule_list"), ("timer_list", "timer_list")):
+            with self.subTest(reads=reads), self.assertRaises(core.CoreReadError) as error:
+                self.factory(reads)
+            self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
+        self.assertEqual(self.calls, [])
+
+
 class ArgumentTests(unittest.TestCase):
     def test_defaults_and_canonical_domain_order(self):
         request = contracts.validate_arguments({})
@@ -660,6 +988,10 @@ class ArgumentTests(unittest.TestCase):
         for arguments in (
             [], {"entity_id": "x"}, {"domains": []}, {"domains": ["input_text", "input_text"]},
             {"domains": ["switch"]}, {"domains": "input_text"}, {"domains": list(ALL_DOMAINS) + ["x"]},
+            # HAMCP-551: schedule stays out; names are exact; no repeats.
+            {"domains": ["schedule"]}, {"domains": ["timer", "schedule"]}, {"domains": ["Timer"]},
+            {"domains": ["counter "]}, {"domains": ["timer", "counter", "timer"]},
+            {"domains": [*ALL_DOMAINS, "timer"]},
             {"limit": 0}, {"limit": 201}, {"limit": True}, {"limit": "10"}, {"limit": 1.0},
             {"cursor": 5}, {"cursor": "c" * (paging.MAX_CURSOR_CHARS + 1)},
         ):
@@ -715,6 +1047,24 @@ class ToolTests(Base):
                 self.assertEqual(response["details"], {"reason": "invalid_arguments"})
                 self.assertNotIn(needle, rendered)
         self.assertEqual(self.calls, [])
+
+    async def test_schedule_is_refused_and_not_reflected(self):
+        for arguments in ({"domains": ["schedule"]}, {"domains": ["timer", "schedule"]},
+                          {"domains": [*ALL_DOMAINS, "schedule"]}):
+            with self.subTest(arguments=arguments):
+                rendered = await tool_module.registered_tool().run(arguments)
+                response = json.loads(rendered)
+                self.assertEqual((response["error_code"], response["details"]),
+                                 (ErrorCode.INVALID_REQUEST.value, {"reason": "invalid_arguments"}))
+                self.assertNotIn("schedule", rendered)
+        self.assertEqual(self.calls, [])
+
+    async def test_default_tool_call_reads_all_eight_lists(self):
+        response = await self.call()
+        self.assertEqual(response["data"]["domains"], list(ALL_DOMAINS))
+        self.assertEqual(response["data"]["total"], 8)
+        self.assertEqual(self.commands(), ["config/entity_registry/list",
+                                           *(f"{domain}/list" for domain in ALL_DOMAINS)])
 
     async def test_policy_refusal_dispatches_nothing(self):
         with patch.object(tool_module, "helper_settings_policy_allows_read", return_value=False):

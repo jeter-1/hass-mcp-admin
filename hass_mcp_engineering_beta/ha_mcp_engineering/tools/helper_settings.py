@@ -1,4 +1,5 @@
-"""Public read-only storage helper settings (HAMCP-519).
+"""Public read-only storage helper settings (HAMCP-519; timer and counter,
+HAMCP-551).
 
 The input boundary validates the raw arguments before SDK coercion and never
 reflects a refused value. The report reuses native search's Core read
@@ -49,18 +50,20 @@ async def get_helper_settings(
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
-    """Read the stored settings of UI-created input helpers. Read-only.
+    """Read the stored settings of UI-created input, timer and counter helpers. Read-only.
 
     Lists input_boolean, input_number, input_select, input_text,
-    input_datetime and input_button helpers from Home Assistant's storage
-    collections (``domains`` selects some; default all), each with its
-    entity_id from the entity registry, name, icon, initial value and
-    settings: number min, max, step, mode, unit and device class; select
-    options (first 100, with options_total); text min, max, mode, pattern
-    and unit; datetime has_date and has_time. An input_text initial value is
-    reported as presence and length only, never its text. Helpers defined in
-    YAML are not in the storage collections and are not listed. Pages in
-    helper_key order: pass next_cursor back as cursor, with the same
+    input_datetime, input_button, timer and counter helpers from Home
+    Assistant's storage collections (``domains`` selects some; default all),
+    each with its entity_id from the entity registry, name, icon, initial
+    value and settings: number min, max, step, mode, unit and device class;
+    select options (first 100, with options_total); text min, max, mode,
+    pattern and unit; datetime has_date and has_time; timer duration and
+    restore; counter minimum, maximum, step and restore. A counter's initial
+    is its stored reset value, not its current count. An input_text initial
+    value is reported as presence and length only, never its text. Helpers
+    defined in YAML are not in the storage collections and are not listed.
+    Pages in helper_key order: pass next_cursor back as cursor, with the same
     domains, while has_more is true; a changed helper set refuses the cursor.
     Any unreadable source or unexpected field makes the result partial with
     reasons. Never creates, changes, reloads or deletes a helper.

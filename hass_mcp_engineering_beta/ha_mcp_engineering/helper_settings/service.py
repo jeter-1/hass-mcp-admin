@@ -1,9 +1,10 @@
 """Read-only storage helper settings report (HAMCP-519).
 
 One ``CoreReadSession`` under the request's Core lease reads the entity
-registry and the selected ``input_*/list`` collections; nothing else is
-dispatched. Every page re-reads its sources (PC-1): the cursor is checked
-before any read, and the set digest after it.
+registry and the selected ``input_*/list``, ``timer/list`` and
+``counter/list`` collections (HAMCP-551); nothing else is dispatched. Every
+page re-reads its sources (PC-1): the cursor is checked before any read, and
+the set digest after it.
 
 Untrusted Core text passes the shared sanitizer before it is returned. Each
 helper's identity (``helper_key``, ``<domain>/<id>``) is built from its
@@ -47,6 +48,9 @@ def _kind_valid(kind: str, value: Any) -> bool:
         return value is None or type(value) is str
     if kind == c.STR_LIST:
         return type(value) is list and all(type(item) is str for item in value)
+    if kind == c.OPTIONAL_INT:
+        # HAMCP-551: a counter's minimum or maximum; a bool is not an int here.
+        return value is None or type(value) is int
     raise AssertionError(kind)
 
 
