@@ -383,7 +383,10 @@ class InputBooleanConfigurationStrategy(_HelperConfigurationStrategy):
 class InputNumberConfigurationStrategy(_HelperConfigurationStrategy):
     resource_type = "input_number"
     id_field = "input_number_id"
+    # HAMCP-346 (J-6): device_class is a stored input_number field that the
+    # resource validator accepts, so the declared vocabulary names it too.
     configuration_fields = (
+        "device_class",
         "icon",
         "initial",
         "max",

@@ -1,0 +1,2977 @@
+"""HAMCP-346 increment 1: storage-helper edits judged against Core's answers.
+
+Every claim about Home Assistant Core here comes from
+``docs/evidence/hamcp346/storage-update-truth-table.json``: what Core
+2026.11.3 stores for each synthetic ``{type}/update`` proposal.  Class A:
+Core refuses.  Class B: Core accepts and stores a different item.  Class C:
+Core stores exactly the proposal.  Engineering must refuse A and B, and must
+accept C unless one of its named stricter rules refuses a new value.
+
+All fixtures are synthetic.  Nothing here reads Home Assistant.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import types
+from typing import Any
+import unittest
+from unittest import mock
+import warnings
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+
+from ha_mcp_engineering.errors import (  # noqa: E402
+    ErrorCode,
+    GovernanceError,
+    HomeAssistantApiError,
+)
+from ha_mcp_engineering import approval_web  # noqa: E402
+from ha_mcp_engineering.f3 import operational_models  # noqa: E402
+from ha_mcp_engineering.f3.contracts import LockMode, LockScope  # noqa: E402
+from ha_mcp_engineering.f3_configuration import locks as f3_locks  # noqa: E402
+from ha_mcp_engineering.f3_configuration import (  # noqa: E402
+    strategies as f3_strategies,
+)
+from ha_mcp_engineering.governance import policy  # noqa: E402
+from ha_mcp_engineering.governance import resources  # noqa: E402
+from ha_mcp_engineering.governance import semantic_projection  # noqa: E402
+from ha_mcp_engineering.governance import service as governance_service  # noqa: E402
+from ha_mcp_engineering.governance.models import (  # noqa: E402
+    ChangeRiskAssessment,
+    ConfigurationOperation,
+    RiskLevel,
+)
+from ha_mcp_engineering.governance.normalize import stable_hash  # noqa: E402
+from tests.test_dev14_configuration_plans import (  # noqa: E402
+    ConfigurationPlanTestCase,
+)
+
+
+EVIDENCE = ROOT / "docs" / "evidence" / "hamcp346"
+TABLE_PATH = EVIDENCE / "storage-update-truth-table.json"
+GENERATOR_PATH = EVIDENCE / "generate_storage_truth_table.py"
+CORE_SOURCES_PATH = (
+    ROOT / "docs" / "evidence" / "hamcp315" / "core-sources" / "2026.11.3.json"
+)
+SCRATCH = ROOT / ".artifacts" / "hamcp346"
+CORE_ARCHIVE = SCRATCH / "core-archive" / "core-92da9f15.tar.gz"
+PROBATIO_WHEEL = SCRATCH / "wheels" / "probatio-0.13.0-py3-none-any.whl"
+
+TABLE = json.loads(TABLE_PATH.read_text(encoding="utf-8"))
+ROWS = {row["id"]: row for row in TABLE["rows"]}
+ITEM_ID = TABLE["item_id"]
+
+NEW_TYPES = (
+    "counter",
+    "input_button",
+    "input_datetime",
+    "input_select",
+    "input_text",
+    "timer",
+)
+EXISTING_TYPES = ("input_boolean", "input_number")
+
+# Rows per type and class in the committed table.
+CLASS_COUNTS = {
+    "counter": {"A": 107, "B": 72, "C": 129},
+    "input_boolean": {"A": 57, "B": 19, "C": 29},
+    "input_button": {"A": 45, "B": 1, "C": 26},
+    "input_datetime": {"A": 84, "B": 50, "C": 72},
+    "input_number": {"A": 326, "B": 68, "C": 181},
+    "input_select": {"A": 95, "B": 25, "C": 38},
+    "input_text": {"A": 205, "B": 52, "C": 120},
+    "timer": {"A": 68, "B": 70, "C": 38},
+}
+
+BLANK = "name_not_blank"
+NAME_LEN = "name_max_length"
+ICON_LEN = "icon_max_length"
+DURATION = "timer_duration_max_hours"
+OPTION = "input_select_option_not_empty"
+PATTERN = "input_text_pattern_compiles"
+DATETIME = "input_datetime_initial_format"
+STEP = "counter_step_positive"
+BOUNDS = "counter_initial_within_bounds"
+SAFE = "counter_integer_safe_range"
+
+RULE_FIELDS = {
+    BLANK: ("name",),
+    NAME_LEN: ("name",),
+    ICON_LEN: ("icon",),
+    DURATION: ("duration",),
+    OPTION: ("options",),
+    PATTERN: ("pattern",),
+    DATETIME: ("has_date", "has_time", "initial"),
+    STEP: ("step",),
+    BOUNDS: ("initial", "maximum", "minimum"),
+    SAFE: ("initial", "maximum", "minimum", "step"),
+}
+RULE_TYPES = {
+    BLANK: NEW_TYPES,
+    NAME_LEN: NEW_TYPES,
+    ICON_LEN: NEW_TYPES,
+    DURATION: ("timer",),
+    OPTION: ("input_select",),
+    PATTERN: ("input_text",),
+    DATETIME: ("input_datetime",),
+    STEP: ("counter",),
+    BOUNDS: ("counter",),
+    SAFE: ("counter",),
+}
+
+
+def _labels(prefix: str, *indexes: int) -> list[str]:
+    return [f"{prefix}/{index}" for index in indexes]
+
+
+def _reviewed(*groups: tuple[tuple[str, ...], list[str]]) -> dict[str, tuple[str, ...]]:
+    reviewed: dict[str, tuple[str, ...]] = {
+        "set/name/13": (BLANK,),
+        "set/name/27": (NAME_LEN,),
+        "set/icon/27": (ICON_LEN,),
+    }
+    for rules, labels in groups:
+        for label in labels:
+            assert label not in reviewed, label
+            reviewed[label] = tuple(sorted(rules))
+    return reviewed
+
+
+# The closed, hand-reviewed list of proposals Core stores exactly and
+# Engineering's stricter rules refuse as new values: row label -> rule ids.
+STRICTER_REFUSED = {
+    "timer": _reviewed(
+        ((BLANK,), ["set/name/12"]),
+        ((DURATION,), _labels("set/duration", 33, 34)),
+    ),
+    "input_button": _reviewed(),
+    "input_select": _reviewed(
+        ((OPTION,), _labels("set/options", 31, 32, 33) + ["cross/4"]),
+    ),
+    "input_text": _reviewed(
+        ((PATTERN,), _labels("set/pattern", 27, 32, 33, 35, 36)),
+    ),
+    "input_datetime": _reviewed(
+        (
+            (DATETIME,),
+            ["set/has_date/2", "set/has_time/2"]
+            + _labels("set/initial", *range(12, 20), *range(26, 34), *range(35, 39))
+            + _labels("cross", 1, 2, 3, 5, 6, 8, 10, 11, 12, 13, 15, 16, 18, 19, 20),
+        ),
+    ),
+    "counter": _reviewed(
+        ((BOUNDS,), _labels("set/initial", 5, 7, 8, 27, 28, 29, 30, 31, 33)),
+        ((BOUNDS, SAFE), _labels("set/initial", 32, 34, 35)),
+        ((BOUNDS,), _labels("set/minimum", 7, 8, 26, 27, 28, 29, 30, 31)),
+        ((BOUNDS, SAFE), _labels("set/minimum", 32, 35)),
+        ((SAFE,), ["set/minimum/34"]),
+        ((BOUNDS,), _labels("set/maximum", 3, 4, 5, 33)),
+        ((SAFE,), _labels("set/maximum", 32, 35)),
+        ((BOUNDS, SAFE), ["set/maximum/34"]),
+        ((STEP,), ["set/step/3"]),
+        ((SAFE,), _labels("set/step", 32, 35)),
+        (
+            (BOUNDS,),
+            _labels(
+                "cross",
+                *(6, 7, 11, 12, 16, 18, 19, 20, 23, 24),
+                *(25, 28, 29, 30, 31, 32, 33, 35, 37, 38),
+            ),
+        ),
+        ((BOUNDS, STEP), ["cross/36"]),
+    ),
+}
+
+# Where the unchanged input_boolean and input_number validators differ from
+# Core.  These predate HAMCP-346 and are pinned so a change is noticed; the
+# accepted class A and B rows and the TypeError are defects, not decisions.
+INPUT_BOOLEAN_REFUSED_C = {"set/name/13", "set/name/27", "set/icon/27"}
+INPUT_NUMBER_ACCEPTED_A = {"set/step/31", "cross/28"}
+INPUT_NUMBER_ACCEPTED_B = set(
+    _labels("set/min", 3, 4, 5, 6, 27)
+    + _labels("set/max", 4, 6, 7, 8, 27, 29)
+    + _labels("set/initial", 3, 4, 6, 27, 29)
+    + _labels("set/step", 4, 6, 27, 29)
+    + _labels("cross", 6, 21, 23, 24, 25, 27)
+)
+INPUT_NUMBER_TYPE_ERROR = set(_labels("set/mode", 20, 21, 22, 23, 24, 25))
+INPUT_NUMBER_REFUSED_C = {
+    "set/name/13",
+    "set/name/27",
+    "set/icon/27",
+    "set/max/26",
+    "set/max/30",
+    "set/max/31",
+    "set/step/32",
+    "set/unit_of_measurement/27",
+    "cross/33",
+}
+
+# A synthetic password-like value; no surface may show it.
+SYNTHETIC_SECRET_TEXT = "Synthetic9!kept#Text"
+
+# What an input_datetime refusal says is accepted, for each allowed pair of
+# (has_date, has_time): the one form that helper stores, with an example.
+DATETIME_ACCEPTS = {
+    (True, True): (
+        "initial as YYYY-MM-DD HH:MM:SS for this helper (has_date and has_time), "
+        'for example "2000-01-02 03:04:05"; omit initial to clear it'
+    ),
+    (True, False): (
+        "initial as YYYY-MM-DD for this helper (has_date only), "
+        'for example "2000-01-02"; omit initial to clear it'
+    ),
+    (False, True): (
+        "initial as HH:MM:SS for this helper (has_time only), "
+        'for example "03:04:05"; omit initial to clear it'
+    ),
+}
+
+_RULE_IN_ERROR = re.compile(
+    r" is outside Engineering's rule ([a-z_]+) for new values; accepted: "
+)
+
+
+def _rows(kind: str) -> list[dict[str, Any]]:
+    return [row for row in TABLE["rows"] if row["type"] == kind]
+
+
+def _label(row: dict[str, Any]) -> str:
+    return row["id"].split("/", 1)[1]
+
+
+def _target(kind: str) -> str:
+    return f"{kind}.{ITEM_ID}"
+
+
+def _full(kind: str, **changes: Any) -> dict[str, Any]:
+    proposal = copy.deepcopy(ROWS[f"{kind}/full"]["proposal"])
+    proposal.update(changes)
+    return proposal
+
+
+def _stored(kind: str, **changes: Any) -> dict[str, Any]:
+    return {"id": ITEM_ID, **_full(kind, **changes)}
+
+
+def _text(value: Any) -> str:
+    """Canonical JSON text, in which ``1``, ``1.0`` and ``true`` differ."""
+
+    return json.dumps(value, sort_keys=True, ensure_ascii=True)
+
+
+def _accepts(kind: str, proposal: Any) -> bool:
+    valid, errors, _ = resources.validate_resource(kind, _target(kind), proposal)
+    assert valid == (not errors), kind
+    return valid
+
+
+def _findings(
+    kind: str,
+    proposal: Any,
+    baseline: dict[str, Any] | None = None,
+    *,
+    restoring: bool = False,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    return resources.storage_helper_stricter_findings(
+        kind, proposal, baseline, restoring=restoring
+    )
+
+
+def _rule_ids(errors: list[str]) -> tuple[str, ...]:
+    found = set()
+    for error in errors:
+        match = _RULE_IN_ERROR.search(error)
+        assert match is not None, "an error names no stricter rule"
+        found.add(match.group(1))
+    return tuple(sorted(found))
+
+
+def _refusal(
+    kind: str,
+    rule_id: str,
+    fields: tuple[str, ...],
+    proposal: dict[str, Any] | None = None,
+) -> str:
+    if rule_id == DATETIME:
+        assert proposal is not None, "the accepted form depends on the flags"
+        accepts = DATETIME_ACCEPTS[(proposal["has_date"], proposal["has_time"])]
+    else:
+        accepts = resources.STORAGE_HELPER_STRICTER_RULES[rule_id]["accepts"]
+    return (
+        f"{kind} {', '.join(fields)} is outside Engineering's rule {rule_id} "
+        f"for new values; accepted: {accepts}"
+    )
+
+
+def _kept(
+    rule_id: str, fields: tuple[str, ...], *, restoring: bool = False
+) -> dict[str, Any]:
+    return {
+        "fields": list(fields),
+        "rule": rule_id,
+        "note": (
+            "restored as previously stored; outside Engineering's rule for "
+            "new values"
+            if restoring
+            else "kept as stored; outside Engineering's rule for new values"
+        ),
+    }
+
+
+class TruthTableTests(unittest.TestCase):
+    """The committed table is whole, classed and tied to the pinned Core."""
+
+    def test_table_holds_the_expected_rows_per_type_and_class(self) -> None:
+        self.assertEqual(
+            "hamcp346-storage-helper-update-truth-table-v1", TABLE["schema"]
+        )
+        self.assertEqual(len(TABLE["rows"]), len(ROWS))
+        self.assertEqual(
+            set(NEW_TYPES) | set(EXISTING_TYPES),
+            {row["type"] for row in TABLE["rows"]},
+        )
+        counts: dict[str, dict[str, int]] = {}
+        for row in TABLE["rows"]:
+            self.assertEqual(row["type"], row["id"].split("/", 1)[0])
+            by_class = counts.setdefault(row["type"], {"A": 0, "B": 0, "C": 0})
+            by_class[row["class"]] += 1
+        self.assertEqual(CLASS_COUNTS, counts)
+
+    def test_each_class_carries_the_answer_that_defines_it(self) -> None:
+        wrong: list[str] = []
+        for row in TABLE["rows"]:
+            exact = {"id": ITEM_ID, **row["proposal"]}
+            if row["class"] == "A":
+                ok = "error" in row and "stored" not in row
+            elif row["class"] == "B":
+                ok = (
+                    "error" not in row
+                    and row["stored"]["id"] == ITEM_ID
+                    and _text(row["stored"]) != _text(exact)
+                )
+            else:
+                ok = "error" not in row and "stored" not in row
+            if not ok:
+                wrong.append(row["id"])
+        self.assertEqual([], wrong)
+
+    def test_provenance_matches_the_pinned_core_source_record(self) -> None:
+        provenance = TABLE["provenance"]
+        pinned = json.loads(CORE_SOURCES_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(pinned["version"], provenance["core_version"])
+        self.assertEqual(pinned["commit"], provenance["core_commit"])
+        self.assertEqual(
+            pinned["archive_sha256"], provenance["core_archive_sha256"]
+        )
+        parsed = provenance["source_files_parsed"]
+        self.assertEqual(
+            [],
+            [
+                path
+                for path, digest in parsed.items()
+                if path in pinned["hashes"] and pinned["hashes"][path] != digest
+            ],
+        )
+        # Covered by the archive hash only; the HAMCP-315 record omits them.
+        self.assertEqual(
+            {"homeassistant/exceptions.py", "homeassistant/util/yaml/objects.py"},
+            {path for path in parsed if path not in pinned["hashes"]},
+        )
+        self.assertTrue(provenance["update_schema_is_storage_fields"])
+        self.assertTrue(provenance["update_replaces_whole_item"])
+
+    def test_generator_and_readme_state_the_same_pins(self) -> None:
+        provenance = TABLE["provenance"]
+        generator = GENERATOR_PATH.read_text(encoding="utf-8")
+        readme = " ".join(
+            (EVIDENCE / "README.md").read_text(encoding="utf-8").split()
+        )
+        for pin in (
+            provenance["core_commit"],
+            provenance["core_archive_sha256"],
+            provenance["probatio_wheel_sha256"],
+        ):
+            self.assertIn(pin, generator)
+            self.assertIn(pin, readme)
+
+    @unittest.skipUnless(
+        CORE_ARCHIVE.is_file() and PROBATIO_WHEEL.is_file(),
+        "the pinned Core archive and probatio wheel are not under "
+        ".artifacts/hamcp346/",
+    )
+    def test_table_regenerates_from_the_pinned_core_archive(self) -> None:
+        scratch = SCRATCH / "tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            output = Path(directory) / "table.json"
+            completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                [
+                    sys.executable,
+                    "-I",
+                    str(GENERATOR_PATH),
+                    "--archive",
+                    str(CORE_ARCHIVE),
+                    "--probatio-wheel",
+                    str(PROBATIO_WHEEL),
+                    "--output",
+                    str(output),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+                env={**os.environ, "TMPDIR": directory},
+            )
+            self.assertEqual(0, completed.returncode, completed.stderr[-2000:])
+            regenerated = json.loads(output.read_text(encoding="utf-8"))
+        committed = copy.deepcopy(TABLE)
+        # The interpreter that ran the generator is recorded, not compared.
+        committed.pop("generated_with")
+        regenerated.pop("generated_with")
+        self.assertEqual(_text(committed), _text(regenerated))
+
+
+class CoreMirrorTests(unittest.TestCase):
+    """``validate_resource`` accepts exactly what Core stores unchanged."""
+
+    def _wrong(self, wanted_class: str, *, accepted: bool) -> list[str]:
+        return [
+            row["id"]
+            for kind in NEW_TYPES
+            for row in _rows(kind)
+            if row["class"] == wanted_class
+            and _accepts(kind, row["proposal"]) is not accepted
+        ]
+
+    def test_every_proposal_core_refuses_is_refused(self) -> None:
+        self.assertEqual([], self._wrong("A", accepted=False))
+
+    def test_every_proposal_core_would_store_differently_is_refused(self) -> None:
+        self.assertEqual([], self._wrong("B", accepted=False))
+
+    def test_every_proposal_core_stores_exactly_is_accepted(self) -> None:
+        self.assertEqual([], self._wrong("C", accepted=True))
+
+    def test_new_types_are_the_closed_update_only_set(self) -> None:
+        self.assertEqual(frozenset(NEW_TYPES), resources.UPDATE_ONLY_HELPER_TYPES)
+        self.assertEqual(
+            frozenset(NEW_TYPES) | frozenset(EXISTING_TYPES),
+            resources.SUPPORTED_HELPER_TYPES,
+        )
+        self.assertLessEqual(
+            resources.SUPPORTED_HELPER_TYPES, resources.SUPPORTED_RESOURCE_TYPES
+        )
+
+    def test_required_fields_are_exactly_the_ones_core_would_fill(self) -> None:
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                defaults = resources.storage_helper_core_defaults(kind)
+                filled = {}
+                for field in ROWS[f"{kind}/full"]["proposal"]:
+                    row = ROWS.get(f"{kind}/omit/{field}")
+                    if row is not None and row["class"] == "B":
+                        filled[field] = row["stored"][field]
+                self.assertEqual(_text(filled), _text(defaults))
+                for field in defaults:
+                    _, errors, _ = resources.validate_resource(
+                        kind, _target(kind), ROWS[f"{kind}/omit/{field}"]["proposal"]
+                    )
+                    self.assertEqual(
+                        [
+                            f"{kind} {field} is required; Home Assistant "
+                            "would otherwise store its default"
+                        ],
+                        errors,
+                    )
+
+    def test_core_defaults_are_returned_as_a_copy(self) -> None:
+        resources.storage_helper_core_defaults("timer")["duration"] = "9:00:00"
+        self.assertEqual(
+            {"duration": "0:00:00", "restore": False},
+            resources.storage_helper_core_defaults("timer"),
+        )
+
+    def test_clearing_initial_is_an_accepted_edit(self) -> None:
+        for kind in ("input_select", "input_text", "input_boolean"):
+            with self.subTest(kind=kind):
+                row = ROWS[f"{kind}/omit/initial"]
+                self.assertEqual("C", row["class"])
+                self.assertNotIn("initial", row["proposal"])
+                self.assertTrue(_accepts(kind, row["proposal"]))
+                diff = resources.structured_resource_diff(
+                    kind, _stored(kind), row["proposal"]
+                )
+                self.assertEqual(
+                    [("initial", "removed")],
+                    [
+                        (item["field"], item["change_type"])
+                        for item in diff["changed_fields"]
+                    ],
+                )
+
+    def test_command_envelope_keys_are_refused_as_fields(self) -> None:
+        for kind in NEW_TYPES:
+            for key, value in (
+                ("id", ITEM_ID),
+                ("type", f"{kind}/delete"),
+                (f"{kind}_id", "synthetic_other"),
+            ):
+                with self.subTest(kind=kind, key=key):
+                    _, errors, _ = resources.validate_resource(
+                        kind, _target(kind), _full(kind, **{key: value})
+                    )
+                    self.assertEqual(
+                        [f"{kind} config contains unsupported fields: {key}"],
+                        errors,
+                    )
+
+    def test_target_must_be_this_type_and_well_formed(self) -> None:
+        for kind in NEW_TYPES:
+            other = "timer" if kind != "timer" else "counter"
+            for target in (
+                f"{other}.{ITEM_ID}",
+                f"{kind}.Synthetic_Item",
+                f"{kind}.",
+                ITEM_ID,
+                f"{kind}.{ITEM_ID}.extra",
+            ):
+                with self.subTest(kind=kind, target=target):
+                    valid, errors, _ = resources.validate_resource(
+                        kind, target, _full(kind)
+                    )
+                    self.assertFalse(valid)
+                    self.assertTrue(errors)
+
+    def test_non_object_and_non_string_key_proposals_are_refused(self) -> None:
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                for proposal in (None, [], "synthetic", 1):
+                    self.assertEqual(
+                        (False, ["proposed_config must be an object"], []),
+                        resources.validate_resource(kind, _target(kind), proposal),
+                    )
+                valid, errors, _ = resources.validate_resource(
+                    kind, _target(kind), {**_full(kind), 1: "synthetic"}
+                )
+                self.assertFalse(valid)
+                self.assertIn("configuration keys must be strings", errors)
+
+    def test_a_known_sensitive_value_still_refuses_the_proposal(self) -> None:
+        proposal = _full("input_text", initial=SYNTHETIC_SECRET_TEXT)
+        self.assertTrue(_accepts("input_text", proposal))
+        valid, errors, _ = resources.validate_resource(
+            "input_text",
+            _target("input_text"),
+            proposal,
+            (SYNTHETIC_SECRET_TEXT,),
+        )
+        self.assertFalse(valid)
+        self.assertTrue(errors)
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, _text(errors))
+
+    def test_a_supported_type_without_a_validator_fails_closed(self) -> None:
+        refusal = "resource_type is not supported for governed configuration writes"
+        with mock.patch.object(resources, "UPDATE_ONLY_HELPER_TYPES", frozenset()):
+            self.assertEqual(
+                (False, [refusal], []),
+                resources.validate_resource("timer", _target("timer"), _full("timer")),
+            )
+        with mock.patch.dict(
+            resources._STORAGE_HELPER_FIELDS, {"synthetic_type": frozenset({"name"})}
+        ), mock.patch.dict(
+            resources._STORAGE_HELPER_CORE_DEFAULTS, {"synthetic_type": {}}
+        ):
+            self.assertEqual(
+                [refusal],
+                resources._validate_update_only_helper(
+                    "synthetic_type", {"name": "Synthetic"}
+                ),
+            )
+        self.assertEqual(
+            (False, [refusal], []),
+            resources.validate_resource("schedule", "schedule.synthetic_item", {}),
+        )
+
+    def test_creation_is_refused_for_every_update_only_type(self) -> None:
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    [f"{kind} is update-only; governed creation is not supported"],
+                    resources.validate_resource_create_identity(
+                        kind, _target(kind), _full(kind)
+                    ),
+                )
+        self.assertEqual(
+            [],
+            resources.validate_resource_create_identity(
+                "input_boolean",
+                "input_boolean.synthetic_boolean",
+                _full("input_boolean"),
+            ),
+        )
+
+
+class ExistingTypeTests(unittest.TestCase):
+    """input_boolean and input_number keep their behaviour, plus J-6."""
+
+    def _differences(
+        self, kind: str, rows: list[dict[str, Any]]
+    ) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {
+            "accepted_a": set(),
+            "accepted_b": set(),
+            "refused_c": set(),
+            "type_error": set(),
+        }
+        for row in rows:
+            try:
+                accepted = _accepts(kind, row["proposal"])
+            except TypeError:
+                found["type_error"].add(_label(row))
+                continue
+            if accepted and row["class"] != "C":
+                found[f"accepted_{row['class'].lower()}"].add(_label(row))
+            elif not accepted and row["class"] == "C":
+                found["refused_c"].add(_label(row))
+        return found
+
+    def test_input_boolean_differs_from_core_only_by_its_older_rules(self) -> None:
+        self.assertEqual(
+            {
+                "accepted_a": set(),
+                "accepted_b": set(),
+                "refused_c": INPUT_BOOLEAN_REFUSED_C,
+                "type_error": set(),
+            },
+            self._differences("input_boolean", _rows("input_boolean")),
+        )
+
+    def test_input_number_without_device_class_is_unchanged(self) -> None:
+        rows = [
+            row
+            for row in _rows("input_number")
+            if "device_class" not in row["proposal"]
+        ]
+        self.assertEqual(
+            {
+                "accepted_a": INPUT_NUMBER_ACCEPTED_A,
+                "accepted_b": INPUT_NUMBER_ACCEPTED_B,
+                "refused_c": INPUT_NUMBER_REFUSED_C,
+                "type_error": INPUT_NUMBER_TYPE_ERROR,
+            },
+            self._differences("input_number", rows),
+        )
+
+    def test_input_number_device_class_rows_match_core_exactly(self) -> None:
+        rows = [
+            row for row in _rows("input_number") if "device_class" in row["proposal"]
+        ]
+        self.assertEqual(
+            {"A": 145, "B": 8, "C": 103},
+            {
+                wanted: sum(1 for row in rows if row["class"] == wanted)
+                for wanted in "ABC"
+            },
+        )
+        self.assertEqual(
+            {
+                "accepted_a": set(),
+                "accepted_b": set(),
+                "refused_c": set(),
+                "type_error": set(),
+            },
+            self._differences("input_number", rows),
+        )
+
+    def test_number_device_classes_and_units_equal_core(self) -> None:
+        expected = {
+            device_class: None if units is None else frozenset(units)
+            for device_class, units in TABLE["number_device_class_units"].items()
+        }
+        self.assertEqual(expected, resources._NUMBER_DEVICE_CLASS_UNITS)
+        self.assertEqual(58, len(expected))
+
+    def test_device_class_refusals_say_what_is_accepted(self) -> None:
+        class_refusal = (
+            "input_number device_class must be a number device class Home "
+            "Assistant supports, in lower case"
+        )
+        unit_refusal = (
+            "input_number unit_of_measurement must be a unit Home Assistant "
+            "accepts for this device_class"
+        )
+        base = _full("input_number")
+        device_class = "apparent_power"
+        self.assertEqual(
+            ["VA", "kVA", "mVA"],
+            sorted(TABLE["number_device_class_units"][device_class]),
+        )
+        cases = (
+            (dict(base, device_class=device_class, unit_of_measurement="VA"), []),
+            (
+                dict(base, device_class=device_class.upper(), unit_of_measurement="VA"),
+                [class_refusal],
+            ),
+            (
+                dict(base, device_class="synthetic_class", unit_of_measurement="VA"),
+                [class_refusal],
+            ),
+            (dict(base, device_class=device_class), [unit_refusal]),
+            (dict(base, device_class=None), [class_refusal]),
+        )
+        for proposal, expected in cases:
+            with self.subTest(expected=expected):
+                _, errors, _ = resources.validate_resource(
+                    "input_number", _target("input_number"), proposal
+                )
+                self.assertEqual(expected, errors)
+
+
+class StricterRuleTests(unittest.TestCase):
+    """Engineering's narrower rules refuse new values and nothing stored."""
+
+    def test_the_rule_list_is_closed_and_each_rule_is_described(self) -> None:
+        rules = resources.STORAGE_HELPER_STRICTER_RULES
+        self.assertEqual(set(RULE_FIELDS), set(rules))
+        for rule_id, rule in rules.items():
+            with self.subTest(rule=rule_id):
+                self.assertEqual({"accepts", "fields", "protects", "types"}, set(rule))
+                self.assertEqual(RULE_FIELDS[rule_id], rule["fields"])
+                self.assertEqual(RULE_TYPES[rule_id], rule["types"])
+                self.assertTrue(rule["accepts"].strip())
+                self.assertTrue(rule["protects"].strip())
+                for kind in rule["types"]:
+                    self.assertLessEqual(
+                        set(rule["fields"]), set(ROWS[f"{kind}/full"]["proposal"])
+                    )
+
+    def test_exactly_the_reviewed_core_exact_rows_are_refused(self) -> None:
+        self.assertEqual(
+            121, sum(len(reviewed) for reviewed in STRICTER_REFUSED.values())
+        )
+        for kind in NEW_TYPES:
+            found: dict[str, tuple[str, ...]] = {}
+            kept_without_a_baseline: list[str] = []
+            for row in _rows(kind):
+                if row["class"] != "C":
+                    continue
+                errors, kept = _findings(kind, row["proposal"])
+                if kept:
+                    kept_without_a_baseline.append(row["id"])
+                if errors:
+                    found[_label(row)] = _rule_ids(errors)
+            with self.subTest(kind=kind):
+                self.assertEqual(STRICTER_REFUSED[kind], found)
+                self.assertEqual([], kept_without_a_baseline)
+
+    def test_core_errors_come_first_and_are_never_waived(self) -> None:
+        wrong: list[str] = []
+        for kind in NEW_TYPES:
+            for row in _rows(kind):
+                if row["class"] == "C":
+                    continue
+                stored = {"id": ITEM_ID, **row["proposal"]}
+                for restoring in (False, True):
+                    errors, kept = _findings(
+                        kind, row["proposal"], stored, restoring=restoring
+                    )
+                    if not errors or kept or any(
+                        _RULE_IN_ERROR.search(error) for error in errors
+                    ):
+                        wrong.append(row["id"])
+        self.assertEqual([], wrong)
+
+    def test_each_refusal_names_the_rule_and_what_is_accepted(self) -> None:
+        for kind in NEW_TYPES:
+            for label, rule_ids in STRICTER_REFUSED[kind].items():
+                proposal = ROWS[f"{kind}/{label}"]["proposal"]
+                errors, _ = _findings(kind, proposal)
+                expected = []
+                for rule_id in resources.STORAGE_HELPER_STRICTER_RULES:
+                    if rule_id not in rule_ids:
+                        continue
+                    if rule_id != SAFE:
+                        expected.append(
+                            _refusal(kind, rule_id, RULE_FIELDS[rule_id], proposal)
+                        )
+                        continue
+                    expected.extend(
+                        _refusal(kind, SAFE, (field,))
+                        for field in RULE_FIELDS[SAFE]
+                        if abs(proposal[field] or 0) > 2**53 - 1
+                    )
+                with self.subTest(row=f"{kind}/{label}"):
+                    # Built from the type, field names, rule and, for
+                    # input_datetime, the two flags, so no proposed or stored
+                    # value is quoted.
+                    self.assertEqual(expected, errors)
+
+    def test_every_refused_row_is_kept_when_it_is_what_is_stored(self) -> None:
+        for kind in NEW_TYPES:
+            for label, rule_ids in STRICTER_REFUSED[kind].items():
+                proposal = ROWS[f"{kind}/{label}"]["proposal"]
+                stored = {"id": ITEM_ID, **copy.deepcopy(proposal)}
+                for restoring in (False, True):
+                    errors, kept = _findings(
+                        kind, proposal, stored, restoring=restoring
+                    )
+                    with self.subTest(row=f"{kind}/{label}", restoring=restoring):
+                        self.assertEqual([], errors)
+                        self.assertEqual(
+                            rule_ids, tuple(sorted({item["rule"] for item in kept}))
+                        )
+                        for item in kept:
+                            self.assertEqual(
+                                _kept(
+                                    item["rule"],
+                                    tuple(item["fields"]),
+                                    restoring=restoring,
+                                ),
+                                item,
+                            )
+                            self.assertLessEqual(
+                                set(item["fields"]), set(RULE_FIELDS[item["rule"]])
+                            )
+
+    def test_a_rename_keeps_every_stored_out_of_rule_value(self) -> None:
+        cases = (
+            ("timer", {"duration": "100000:00:00"}, DURATION),
+            ("input_select", {"options": ["", "alpha"], "initial": "alpha"}, OPTION),
+            ("input_text", {"pattern": "("}, PATTERN),
+            ("input_datetime", {"initial": "synthetic"}, DATETIME),
+            ("counter", {"step": 0}, STEP),
+            ("counter", {"initial": 20}, BOUNDS),
+            ("input_button", {"icon": "mdi:" + "a" * 252}, ICON_LEN),
+        )
+        for kind, stored_values, rule_id in cases:
+            stored = _stored(kind, **stored_values)
+            proposal = _full(kind, **stored_values, name="Synthetic renamed")
+            with self.subTest(kind=kind, rule=rule_id):
+                self.assertTrue(_accepts(kind, proposal))
+                errors, _ = _findings(kind, proposal)
+                self.assertEqual((rule_id,), _rule_ids(errors))
+                self.assertEqual(
+                    ([], [_kept(rule_id, RULE_FIELDS[rule_id])]),
+                    _findings(kind, proposal, stored),
+                )
+
+    def test_a_new_out_of_rule_value_is_refused_despite_a_stored_one(self) -> None:
+        cases = (
+            ("timer", "duration", "100000:00:00", "100001:00:00", DURATION),
+            ("timer", "name", " ", "  ", BLANK),
+            ("input_button", "name", "a" * 256, "b" * 256, NAME_LEN),
+            ("input_text", "pattern", "(", "((", PATTERN),
+            ("input_datetime", "initial", "synthetic", "synthetic two", DATETIME),
+            ("counter", "initial", 20, 21, BOUNDS),
+        )
+        for kind, field, stored_value, proposed_value, rule_id in cases:
+            stored = _stored(kind, **{field: stored_value})
+            proposal = _full(kind, **{field: proposed_value})
+            with self.subTest(kind=kind, rule=rule_id):
+                self.assertEqual(
+                    ([_refusal(kind, rule_id, RULE_FIELDS[rule_id], proposal)], []),
+                    _findings(kind, proposal, stored),
+                )
+
+    def test_a_stored_value_inside_the_rules_waives_nothing(self) -> None:
+        for kind in NEW_TYPES:
+            for label in STRICTER_REFUSED[kind]:
+                proposal = ROWS[f"{kind}/{label}"]["proposal"]
+                with self.subTest(row=f"{kind}/{label}"):
+                    self.assertEqual(
+                        _findings(kind, proposal),
+                        _findings(kind, proposal, _stored(kind)),
+                    )
+
+    def test_a_stored_empty_option_never_blocks_other_option_edits(self) -> None:
+        stored = _stored("input_select", options=["", "alpha", "beta"], initial="alpha")
+        kept = [_kept(OPTION, ("options",))]
+        for options in (
+            ["", "alpha", "beta", "gamma"],
+            ["beta", "", "alpha"],
+            ["", "alpha"],
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(
+                    ([], kept),
+                    _findings(
+                        "input_select",
+                        _full("input_select", options=options, initial="alpha"),
+                        stored,
+                    ),
+                )
+        self.assertEqual(
+            ([], []),
+            _findings(
+                "input_select",
+                _full("input_select", options=["alpha", "beta"], initial="alpha"),
+                stored,
+            ),
+        )
+
+    def test_a_new_empty_option_is_refused(self) -> None:
+        refusal = [_refusal("input_select", OPTION, ("options",))]
+        proposal = _full("input_select", options=["", "alpha"], initial="alpha")
+        self.assertTrue(_accepts("input_select", proposal))
+        for stored_options in (["alpha"], ["alpha", " "], "", None):
+            with self.subTest(stored_options=stored_options):
+                self.assertEqual(
+                    (refusal, []),
+                    _findings(
+                        "input_select",
+                        proposal,
+                        {"id": ITEM_ID, "name": "Synthetic", "options": stored_options},
+                    ),
+                )
+
+    def test_the_safe_integer_range_is_judged_field_by_field(self) -> None:
+        large = 2**53
+        stored = _stored("counter", maximum=large)
+        self.assertEqual(
+            ([], [_kept(SAFE, ("maximum",))]),
+            _findings("counter", _full("counter", maximum=large, step=2), stored),
+        )
+        self.assertEqual(
+            ([_refusal("counter", SAFE, ("step",))], [_kept(SAFE, ("maximum",))]),
+            _findings("counter", _full("counter", maximum=large, step=large), stored),
+        )
+        self.assertEqual(
+            ([_refusal("counter", SAFE, ("maximum",))], []),
+            _findings("counter", _full("counter", maximum=large + 1), stored),
+        )
+        for value in (large - 1, 1 - large):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    ([], []),
+                    _findings(
+                        "counter",
+                        _full(
+                            "counter",
+                            initial=value,
+                            minimum=min(value, 0),
+                            maximum=max(value, 0),
+                        ),
+                    ),
+                )
+        self.assertEqual(
+            ([_refusal("counter", SAFE, ("minimum",))], []),
+            _findings("counter", _full("counter", minimum=-large)),
+        )
+
+    def test_a_cross_field_rule_is_waived_only_when_all_its_fields_carry(self) -> None:
+        stored = _stored("counter", initial=20)
+        refusal = [_refusal("counter", BOUNDS, RULE_FIELDS[BOUNDS])]
+        self.assertEqual(
+            ([], [_kept(BOUNDS, RULE_FIELDS[BOUNDS])]),
+            _findings("counter", _full("counter", initial=20, step=2), stored),
+        )
+        for change in ({"maximum": 15}, {"minimum": 1}, {"initial": 30}):
+            with self.subTest(change=change):
+                self.assertEqual(
+                    (refusal, []),
+                    _findings(
+                        "counter", _full("counter", **{"initial": 20, **change}), stored
+                    ),
+                )
+        # Design section 8: moving a bound past an unchanged initial.
+        self.assertEqual(
+            (refusal, []),
+            _findings("counter", _full("counter", minimum=5), _stored("counter")),
+        )
+        self.assertEqual(
+            ([], []),
+            _findings("counter", _full("counter", maximum=25, initial=20), stored),
+        )
+        stored_datetime = _stored("input_datetime", initial="2026-01-02")
+        self.assertEqual(
+            ([], [_kept(DATETIME, RULE_FIELDS[DATETIME])]),
+            _findings(
+                "input_datetime",
+                _full("input_datetime", initial="2026-01-02"),
+                stored_datetime,
+            ),
+        )
+        self.assertEqual(
+            ([], []),
+            _findings(
+                "input_datetime",
+                _full("input_datetime", initial="2026-01-02", has_time=False),
+                stored_datetime,
+            ),
+        )
+        time_only = _full("input_datetime", initial="2026-01-02", has_date=False)
+        self.assertEqual(
+            (
+                [
+                    _refusal(
+                        "input_datetime", DATETIME, RULE_FIELDS[DATETIME], time_only
+                    )
+                ],
+                [],
+            ),
+            _findings("input_datetime", time_only, stored_datetime),
+        )
+
+    def test_carry_over_compares_json_values_exactly(self) -> None:
+        proposal = _full("counter", step=0)
+        self.assertEqual(
+            ([], [_kept(STEP, ("step",))]),
+            _findings("counter", proposal, _stored("counter", step=0)),
+        )
+        for stored_step in (False, 0.0, "0", None):
+            with self.subTest(stored_step=stored_step):
+                self.assertEqual(
+                    ([_refusal("counter", STEP, ("step",))], []),
+                    _findings(
+                        "counter", proposal, _stored("counter", step=stored_step)
+                    ),
+                )
+
+    def test_a_default_core_fills_counts_as_carried(self) -> None:
+        bounds = RULE_FIELDS[BOUNDS]
+        stored = {
+            "id": ITEM_ID,
+            "name": "Synthetic counter",
+            "initial": -5,
+            "minimum": 0,
+        }
+        filled = {
+            "name": "Synthetic counter",
+            "initial": -5,
+            "minimum": 0,
+            "maximum": None,
+            "restore": True,
+            "step": 1,
+        }
+        self.assertTrue(_accepts("counter", filled))
+        self.assertEqual(
+            ([_refusal("counter", BOUNDS, bounds)], []), _findings("counter", filled)
+        )
+        self.assertEqual(
+            ([], [_kept(BOUNDS, bounds)]), _findings("counter", filled, stored)
+        )
+        # Not Core's default for the missing field, so it is a new value.
+        self.assertEqual(
+            ([_refusal("counter", BOUNDS, bounds)], []),
+            _findings("counter", dict(filled, maximum=10), stored),
+        )
+        # The stored item states a different value, so nothing is filled.
+        self.assertEqual(
+            ([_refusal("counter", BOUNDS, bounds)], []),
+            _findings("counter", filled, dict(stored, maximum=10)),
+        )
+
+    def test_a_pattern_over_the_length_bound_is_never_compiled(self) -> None:
+        at_bound = "a" * 255
+        with mock.patch.object(resources.re, "compile", wraps=re.compile) as compiler:
+            self.assertEqual(
+                ([_refusal("input_text", PATTERN, ("pattern",))], []),
+                _findings("input_text", _full("input_text", pattern=at_bound + "a")),
+            )
+            compiler.assert_not_called()
+            self.assertEqual(
+                ([], []), _findings("input_text", _full("input_text", pattern=at_bound))
+            )
+            compiler.assert_called_once_with(at_bound)
+
+    def test_a_pattern_python_only_warns_about_is_accepted(self) -> None:
+        pattern = "[[a]"
+        re.purge()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            with self.assertRaises(FutureWarning):
+                re.compile(pattern)
+            self.assertEqual(
+                ([], []), _findings("input_text", _full("input_text", pattern=pattern))
+            )
+        for broken in ("(", "[", "(?P<n", "*"):
+            with self.subTest(pattern=broken):
+                self.assertEqual(
+                    ([_refusal("input_text", PATTERN, ("pattern",))], []),
+                    _findings("input_text", _full("input_text", pattern=broken)),
+                )
+
+    def test_input_datetime_initial_must_fit_the_chosen_parts(self) -> None:
+        both = {"has_date": True, "has_time": True}
+        date_only = {"has_date": True, "has_time": False}
+        time_only = {"has_date": False, "has_time": True}
+        accepted = (
+            (both, "2026-01-02 03:04:05"),
+            (date_only, "2026-01-02"),
+            (time_only, "03:04:05"),
+            (time_only, "23:59:59"),
+            (date_only, "2028-02-29"),
+        )
+        refused = (
+            (both, "2026-01-02"),
+            (both, "03:04:05"),
+            (both, "2026-01-02T03:04:05"),
+            (both, "2026-01-02 03:04"),
+            (both, "2026-01-02  03:04:05"),
+            (both, ""),
+            (date_only, "2026-01-02 03:04:05"),
+            (date_only, "2026-02-30"),
+            (date_only, "2026-1-2"),
+            (time_only, "2026-01-02"),
+            (time_only, "24:00:00"),
+            (time_only, "03:60:00"),
+            (time_only, "03:04"),
+        )
+        for flags, initial in accepted:
+            with self.subTest(flags=flags, initial=initial):
+                proposal = _full("input_datetime", **flags, initial=initial)
+                self.assertTrue(_accepts("input_datetime", proposal))
+                self.assertEqual(([], []), _findings("input_datetime", proposal))
+        for flags, initial in refused:
+            with self.subTest(flags=flags, initial=initial):
+                proposal = _full("input_datetime", **flags, initial=initial)
+                self.assertTrue(_accepts("input_datetime", proposal))
+                self.assertEqual(
+                    (
+                        [
+                            _refusal(
+                                "input_datetime",
+                                DATETIME,
+                                RULE_FIELDS[DATETIME],
+                                proposal,
+                            )
+                        ],
+                        [],
+                    ),
+                    _findings("input_datetime", proposal),
+                )
+        cleared = _full("input_datetime")
+        del cleared["initial"]
+        self.assertEqual(([], []), _findings("input_datetime", cleared))
+
+    def test_an_input_datetime_refusal_shows_a_value_that_helper_accepts(self) -> None:
+        all_flags = tuple(DATETIME_ACCEPTS)
+        self.assertEqual({(True, True), (True, False), (False, True)}, set(all_flags))
+        for flags in all_flags:
+            has_date, has_time = flags
+            refused = _full(
+                "input_datetime",
+                has_date=has_date,
+                has_time=has_time,
+                initial="synthetic",
+            )
+            errors, kept = _findings("input_datetime", refused)
+            self.assertEqual([], kept)
+            self.assertEqual(1, len(errors))
+            shown = re.findall(r'for example "([^"]*)"', errors[0])
+            with self.subTest(flags=flags):
+                # The refusal alone is enough to correct the proposal: the
+                # example it shows is accepted for this helper's own flags
+                # and for no other pair.
+                self.assertEqual(1, len(shown))
+                self.assertNotIn("synthetic", errors[0])
+                for other in all_flags:
+                    corrected = dict(
+                        refused,
+                        has_date=other[0],
+                        has_time=other[1],
+                        initial=shown[0],
+                    )
+                    self.assertTrue(_accepts("input_datetime", corrected))
+                    self.assertEqual(
+                        other != flags,
+                        bool(_findings("input_datetime", corrected)[0]),
+                    )
+
+    def test_single_field_bounds_sit_exactly_where_stated(self) -> None:
+        cases = (
+            ("timer", {"duration": "99999:59:59"}, None),
+            ("timer", {"duration": "100000:00:00"}, DURATION),
+            ("timer", {"name": "a" * 255}, None),
+            ("timer", {"name": "a" * 256}, NAME_LEN),
+            ("timer", {"name": ""}, BLANK),
+            ("timer", {"name": " \t"}, BLANK),
+            ("timer", {"icon": "mdi:" + "a" * 251}, None),
+            ("timer", {"icon": "mdi:" + "a" * 252}, ICON_LEN),
+            ("counter", {"step": 1}, None),
+            ("counter", {"step": 0}, STEP),
+            ("counter", {"initial": 0, "minimum": 0, "maximum": 0}, None),
+            ("counter", {"initial": 11}, BOUNDS),
+            ("counter", {"initial": -1}, BOUNDS),
+            ("counter", {"initial": 99, "maximum": None}, None),
+            ("counter", {"initial": -99, "minimum": None}, None),
+        )
+        for kind, changes, rule_id in cases:
+            with self.subTest(kind=kind, changes=changes):
+                proposal = _full(kind, **changes)
+                self.assertTrue(_accepts(kind, proposal))
+                expected = []
+                if rule_id is not None:
+                    expected.append(_refusal(kind, rule_id, RULE_FIELDS[rule_id]))
+                self.assertEqual((expected, []), _findings(kind, proposal))
+
+    def test_only_update_only_types_and_object_arguments_are_judged(self) -> None:
+        for kind in (*EXISTING_TYPES, "automation", "schedule"):
+            with self.subTest(kind=kind):
+                with self.assertRaisesRegex(ValueError, "no stricter storage-helper"):
+                    _findings(kind, {"name": "Synthetic"})
+        for proposal in (None, [], "synthetic", {1: "synthetic"}):
+            with self.subTest(proposal=proposal):
+                self.assertEqual(
+                    (["proposed_config must be an object with string keys"], []),
+                    _findings("timer", proposal),
+                )
+        with self.assertRaisesRegex(TypeError, "baseline must be an object or null"):
+            _findings("timer", _full("timer"), ["synthetic"])  # type: ignore[arg-type]
+        with self.assertRaisesRegex(ValueError, "unknown stricter"):
+            resources._stricter_rule_holds("synthetic_rule", ("name",), _full("timer"))
+
+
+class UndoTests(unittest.TestCase):
+    """Undo restores the captured item (C1) and says what Core fills (C2)."""
+
+    def test_core_fills_its_defaults_on_any_update(self) -> None:
+        # The evidence for C2: an update that omits a defaulted field is
+        # stored with Core's default, so no update can leave it absent.
+        for kind in NEW_TYPES:
+            for field, default in resources.storage_helper_core_defaults(kind).items():
+                row = ROWS[f"{kind}/omit/{field}"]
+                with self.subTest(kind=kind, field=field):
+                    self.assertEqual("B", row["class"])
+                    self.assertNotIn(field, row["proposal"])
+                    self.assertEqual(
+                        _text({**row["proposal"], "id": ITEM_ID, field: default}),
+                        _text(row["stored"]),
+                    )
+
+    def test_restore_proposal_states_core_defaults_and_names_them(self) -> None:
+        for kind in ("counter", "input_text", "timer"):
+            row = ROWS[f"{kind}/name_only"]
+            captured = {"id": ITEM_ID, **row["proposal"]}
+            with self.subTest(kind=kind):
+                proposal, filled = resources.storage_helper_restore_proposal(
+                    kind, captured
+                )
+                self.assertEqual(
+                    sorted(resources.storage_helper_core_defaults(kind)), filled
+                )
+                # Core's own stored result for the same minimal item.
+                self.assertEqual(
+                    _text(row["stored"]), _text({"id": ITEM_ID, **proposal})
+                )
+                self.assertTrue(_accepts(kind, proposal))
+                self.assertEqual(
+                    ([], []), _findings(kind, proposal, captured, restoring=True)
+                )
+                self.assertEqual({"id": ITEM_ID, **row["proposal"]}, captured)
+
+    def test_restore_proposal_of_a_complete_item_is_the_item(self) -> None:
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    (_full(kind), []),
+                    resources.storage_helper_restore_proposal(kind, _stored(kind)),
+                )
+
+    def test_undo_restores_a_value_outside_a_stricter_rule(self) -> None:
+        cases = (
+            ("timer", {"duration": "100000:00:00"}, DURATION),
+            ("input_select", {"options": ["", "alpha"], "initial": "alpha"}, OPTION),
+            ("input_text", {"pattern": "("}, PATTERN),
+            ("input_datetime", {"initial": "synthetic"}, DATETIME),
+            ("counter", {"step": 0}, STEP),
+            ("counter", {"initial": 20}, BOUNDS),
+        )
+        for kind, captured_values, rule_id in cases:
+            captured = _stored(kind, **captured_values)
+            with self.subTest(kind=kind, rule=rule_id):
+                proposal, filled = resources.storage_helper_restore_proposal(
+                    kind, captured
+                )
+                self.assertEqual([], filled)
+                self.assertTrue(_accepts(kind, proposal))
+                self.assertEqual(
+                    ([], [_kept(rule_id, RULE_FIELDS[rule_id], restoring=True)]),
+                    _findings(kind, proposal, captured, restoring=True),
+                )
+
+    def test_undo_to_a_value_other_than_the_captured_one_is_refused(self) -> None:
+        captured = _stored("timer", duration="100000:00:00")
+        proposal, _ = resources.storage_helper_restore_proposal("timer", captured)
+        proposal["duration"] = "100001:00:00"
+        self.assertEqual(
+            ([_refusal("timer", DURATION, ("duration",))], []),
+            _findings("timer", proposal, captured, restoring=True),
+        )
+
+    def test_undo_restores_an_item_stored_without_defaulted_fields(self) -> None:
+        captured = {
+            "id": ITEM_ID,
+            "name": "Synthetic counter",
+            "initial": -5,
+            "minimum": 0,
+        }
+        proposal, filled = resources.storage_helper_restore_proposal(
+            "counter", captured
+        )
+        self.assertEqual(["maximum", "restore", "step"], filled)
+        self.assertTrue(_accepts("counter", proposal))
+        self.assertEqual(
+            ([], [_kept(BOUNDS, RULE_FIELDS[BOUNDS], restoring=True)]),
+            _findings("counter", proposal, captured, restoring=True),
+        )
+
+    def test_undo_never_waives_what_core_itself_refuses(self) -> None:
+        captured = {"id": ITEM_ID, "name": "Synthetic datetime", "initial": "synthetic"}
+        proposal, filled = resources.storage_helper_restore_proposal(
+            "input_datetime", captured
+        )
+        self.assertEqual(["has_date", "has_time"], filled)
+        self.assertEqual(
+            (["input_datetime needs has_date or has_time"], []),
+            _findings("input_datetime", proposal, captured, restoring=True),
+        )
+        unknown = {**_stored("timer"), "synthetic_unknown": 1}
+        proposal, _ = resources.storage_helper_restore_proposal("timer", unknown)
+        self.assertEqual(
+            (["timer config contains unsupported fields: synthetic_unknown"], []),
+            _findings("timer", proposal, unknown, restoring=True),
+        )
+
+
+class KeepCurrentFieldsTests(unittest.TestCase):
+    """J-5: ``keep_current_fields`` for ``input_text.initial`` only."""
+
+    UNSUPPORTED = (
+        "keep_current_fields_unsupported",
+        "keep_current_fields is supported only for input_text, as a list "
+        "naming initial once",
+    )
+
+    def _proposal(self) -> dict[str, Any]:
+        proposal = _full("input_text")
+        del proposal["initial"]
+        return proposal
+
+    def test_the_closed_field_list(self) -> None:
+        self.assertEqual(
+            {"input_text": frozenset({"initial"})}, resources.KEEP_CURRENT_FIELDS
+        )
+        self.assertEqual(
+            {"input_text": frozenset({"initial"})},
+            resources.PRESENCE_AND_LENGTH_FIELDS,
+        )
+
+    def test_absent_or_well_formed_requests_are_not_refused(self) -> None:
+        for kind in (*NEW_TYPES, *EXISTING_TYPES, "automation"):
+            self.assertIsNone(
+                resources.keep_current_fields_refusal(kind, {"name": "S"}, None)
+            )
+        for keep in ([], ["initial"]):
+            self.assertIsNone(
+                resources.keep_current_fields_refusal(
+                    "input_text", self._proposal(), keep
+                )
+            )
+
+    def test_other_types_fields_and_shapes_are_refused(self) -> None:
+        for kind in (*NEW_TYPES, *EXISTING_TYPES, "automation", "script"):
+            if kind == "input_text":
+                continue
+            for keep in (["initial"], []):
+                with self.subTest(kind=kind, keep=keep):
+                    self.assertEqual(
+                        self.UNSUPPORTED,
+                        resources.keep_current_fields_refusal(
+                            kind, {"name": "Synthetic"}, keep
+                        ),
+                    )
+        for keep in (
+            ["pattern"],
+            ["initial", "pattern"],
+            ["initial", "initial"],
+            "initial",
+            ("initial",),
+            {"initial": True},
+            [["initial"]],
+            [1],
+            True,
+        ):
+            with self.subTest(keep=keep):
+                self.assertEqual(
+                    self.UNSUPPORTED,
+                    resources.keep_current_fields_refusal(
+                        "input_text", self._proposal(), keep
+                    ),
+                )
+
+    def test_a_field_both_kept_and_set_is_refused_without_a_read(self) -> None:
+        proposal = _full("input_text", initial=SYNTHETIC_SECRET_TEXT)
+        reason, message = resources.keep_current_fields_refusal(
+            "input_text", proposal, ["initial"]
+        )
+        self.assertEqual("keep_current_field_conflict", reason)
+        self.assertEqual(
+            "input_text initial is named in keep_current_fields and also set "
+            "in proposed_config; send one or the other",
+            message,
+        )
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, message)
+
+    def test_a_kept_value_is_copied_exactly_into_the_proposal(self) -> None:
+        current = _stored("input_text", initial=SYNTHETIC_SECRET_TEXT)
+        proposal = self._proposal()
+        merged, refusal = resources.apply_keep_current_fields(
+            "input_text", proposal, current, ["initial"]
+        )
+        self.assertIsNone(refusal)
+        self.assertEqual(dict(proposal, initial=SYNTHETIC_SECRET_TEXT), merged)
+        self.assertNotIn("initial", proposal)
+        self.assertTrue(_accepts("input_text", merged))
+        diff = resources.structured_resource_diff("input_text", current, merged)
+        self.assertFalse(diff["has_changes"])
+        self.assertIn("initial", diff["unchanged_fields"])
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, _text(diff))
+
+    def test_without_a_request_the_proposal_is_copied_unchanged(self) -> None:
+        proposal = self._proposal()
+        for keep in (None, []):
+            merged, refusal = resources.apply_keep_current_fields(
+                "input_text", proposal, _stored("input_text"), keep
+            )
+            self.assertIsNone(refusal)
+            self.assertEqual(proposal, merged)
+            self.assertIsNot(proposal, merged)
+
+    def test_a_field_the_stored_item_lacks_cannot_be_kept(self) -> None:
+        without = _stored("input_text")
+        del without["initial"]
+        for current in (without, None, [], "synthetic"):
+            with self.subTest(current=type(current).__name__):
+                self.assertEqual(
+                    (
+                        None,
+                        (
+                            "keep_current_field_absent",
+                            "input_text initial cannot be kept because the "
+                            "stored item has no such field; omit it from "
+                            "keep_current_fields to leave it unset",
+                        ),
+                    ),
+                    resources.apply_keep_current_fields(
+                        "input_text", self._proposal(), current, ["initial"]
+                    ),
+                )
+
+
+class ReviewDiffTests(unittest.TestCase):
+    """What a review is shown for a change to one of these helpers."""
+
+    def test_input_text_initial_is_shown_by_presence_and_length_only(self) -> None:
+        other = "Other#Synthetic8!value"
+        absent = {"present": False, "length": None}
+        cases = (
+            (SYNTHETIC_SECRET_TEXT, other, "modified"),
+            (None, SYNTHETIC_SECRET_TEXT, "added"),
+            (SYNTHETIC_SECRET_TEXT, None, "removed"),
+        )
+        for before, after, change_type in cases:
+            current = _stored("input_text", mode="password")
+            proposed = _full("input_text", mode="password")
+            for config, value in ((current, before), (proposed, after)):
+                if value is None:
+                    del config["initial"]
+                else:
+                    config["initial"] = value
+            with self.subTest(change_type=change_type):
+                diff = resources.structured_resource_diff(
+                    "input_text", current, proposed
+                )
+                self.assertEqual(
+                    [
+                        {
+                            "field": "initial",
+                            "change_type": change_type,
+                            "before": (
+                                absent
+                                if before is None
+                                else {"present": True, "length": len(before)}
+                            ),
+                            "after": (
+                                absent
+                                if after is None
+                                else {"present": True, "length": len(after)}
+                            ),
+                        }
+                    ],
+                    diff["changed_fields"],
+                )
+                self.assertNotIn(SYNTHETIC_SECRET_TEXT, _text(diff))
+                self.assertNotIn(other, _text(diff))
+
+    def test_presence_and_length_never_returns_the_value(self) -> None:
+        self.assertEqual(
+            {"present": True, "length": len(SYNTHETIC_SECRET_TEXT)},
+            resources.presence_and_length(
+                "initial", {"initial": SYNTHETIC_SECRET_TEXT}
+            ),
+        )
+        self.assertEqual(
+            {"present": False, "length": None},
+            resources.presence_and_length("initial", {"name": "Synthetic"}),
+        )
+        for value in (None, 7, ["synthetic"], {"synthetic": 1}):
+            self.assertEqual(
+                {"present": True, "length": None},
+                resources.presence_and_length("initial", {"initial": value}),
+            )
+
+    def test_other_initial_fields_are_still_shown(self) -> None:
+        diff = resources.structured_resource_diff(
+            "input_select",
+            _stored("input_select"),
+            _full("input_select", initial="alpha"),
+        )
+        self.assertEqual(
+            [
+                {
+                    "field": "initial",
+                    "change_type": "modified",
+                    "before": "beta",
+                    "after": "alpha",
+                }
+            ],
+            diff["changed_fields"],
+        )
+
+    def test_each_option_is_shown_up_to_a_bound(self) -> None:
+        def options(count: int) -> list[str]:
+            return [f"synthetic option {index}" for index in range(count)]
+
+        diff = resources.structured_resource_diff(
+            "input_select",
+            _stored("input_select", options=options(50), initial="synthetic option 0"),
+            _full("input_select", options=options(51), initial="synthetic option 0"),
+        )
+        self.assertEqual(
+            [
+                {
+                    "field": "options",
+                    "change_type": "modified",
+                    "before": {"type": "list", "count": 50, "items": options(50)},
+                    "after": {
+                        "type": "list",
+                        "count": 51,
+                        "items": options(50),
+                        "items_truncated": True,
+                    },
+                }
+            ],
+            diff["changed_fields"],
+        )
+        long_option = "s" * 200
+        diff = resources.structured_resource_diff(
+            "input_select",
+            _stored("input_select"),
+            _full("input_select", options=["beta", long_option]),
+        )
+        self.assertEqual(
+            {"type": "list", "count": 2, "items": ["beta", "s" * 160 + "..."]},
+            diff["changed_fields"][0]["after"],
+        )
+
+    def test_update_only_types_are_compared_exactly(self) -> None:
+        stored = _stored("counter")
+        self.assertFalse(
+            resources.structured_resource_diff("counter", stored, _full("counter"))[
+                "has_changes"
+            ]
+        )
+        for field, stored_value in (("step", 1.0), ("restore", 1), ("maximum", 10.0)):
+            with self.subTest(field=field):
+                diff = resources.structured_resource_diff(
+                    "counter", dict(stored, **{field: stored_value}), _full("counter")
+                )
+                self.assertEqual(
+                    [(field, "modified")],
+                    [
+                        (item["field"], item["change_type"])
+                        for item in diff["changed_fields"]
+                    ],
+                )
+        without_maximum = dict(stored, maximum=None)
+        del without_maximum["maximum"]
+        diff = resources.structured_resource_diff(
+            "counter", without_maximum, _full("counter", maximum=None)
+        )
+        self.assertEqual(
+            [
+                {
+                    "field": "maximum",
+                    "change_type": "added",
+                    "before": None,
+                    "after": None,
+                }
+            ],
+            diff["changed_fields"],
+        )
+
+    def test_existing_types_keep_their_looser_comparison(self) -> None:
+        stored = {"id": ITEM_ID, **_full("input_number")}
+        proposed = _full("input_number", min=0, max=10, step=1, initial=5)
+        self.assertFalse(
+            resources.structured_resource_diff("input_number", stored, proposed)[
+                "has_changes"
+            ]
+        )
+
+
+POLICY = {"policy_class": "standard", "physical_impact": "none"}
+OTHER_SECRET_TEXT = "Other#Synthetic8!value"
+MALFORMED = (
+    "The plan cannot be approved because one of its semantic changes is "
+    "malformed."
+)
+INCONSISTENT = (
+    "The plan cannot be approved because one of its semantic changes is "
+    "inconsistent."
+)
+APPROVE_BUTTON = "Approve exact plan</button>"
+
+
+def _length(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {"state": "absent"}
+    return {
+        "state": "length_only",
+        "length": len(value) if isinstance(value, str) else None,
+    }
+
+
+def _operation(
+    kind: str,
+    stored: dict[str, Any] | None,
+    proposed: dict[str, Any],
+    *,
+    action: str = "update",
+    known_secrets: tuple[str, ...] = (),
+) -> ConfigurationOperation:
+    """One prepared helper operation with its projection, as a plan stores it."""
+
+    operation = ConfigurationOperation(
+        operation_id="synthetic_operation",
+        order=0,
+        depends_on=[],
+        resource_type="helper",
+        action=action,
+        target_id=_target(kind),
+        helper_type=kind,
+        proposed_config=copy.deepcopy(proposed),
+        current_config=copy.deepcopy(stored),
+        normalized_proposed_config=resources.normalize_resource_config(
+            kind, proposed
+        ),
+        normalized_current_config=resources.normalize_resource_config(kind, stored),
+        current_state_fingerprint=stable_hash(stored),
+        proposed_config_hash=stable_hash(proposed),
+        normalization_version=1,
+        risk=ChangeRiskAssessment(level=RiskLevel.LOW),
+    )
+    projection, digest = semantic_projection.build_semantic_projection(
+        operation, known_secrets=known_secrets, **POLICY
+    )
+    operation.semantic_projection = projection
+    operation.semantic_projection_hash = digest
+    return operation
+
+
+def _text_operation(
+    before: Any, after: Any, *, mode: str = "password", **proposed_changes: Any
+) -> ConfigurationOperation:
+    """An ``input_text`` update whose ``initial`` goes from one value to another.
+
+    ``None`` means the item has no ``initial``.
+    """
+
+    stored = _stored("input_text", mode=mode)
+    proposed = _full("input_text", mode=mode, **proposed_changes)
+    for config, value in ((stored, before), (proposed, after)):
+        if value is None:
+            del config["initial"]
+        else:
+            config["initial"] = value
+    return _operation("input_text", stored, proposed)
+
+
+def _change(operation: ConfigurationOperation, path: str) -> dict[str, Any]:
+    return next(
+        change
+        for change in operation.semantic_projection["changes"]
+        if change["path"] == path
+    )
+
+
+def _altered(operation: ConfigurationOperation, alter: Any) -> ConfigurationOperation:
+    """Return the operation with a hand-altered projection under its own hash.
+
+    The altered record is otherwise a well-formed one: its indexes, its count
+    of protected changes and its hash all agree with its contents.
+    """
+
+    altered = copy.deepcopy(operation)
+    projection = altered.semantic_projection
+    alter(projection["changes"])
+    for index, change in enumerate(projection["changes"]):
+        states = {change["before"].get("state"), change["after"].get("state")}
+        change["change_index"] = index
+        change["sensitive_value_redacted"] = "redacted" in states
+    projection["redacted_change_count"] = sum(
+        change["sensitive_value_redacted"] for change in projection["changes"]
+    )
+    digest = semantic_projection.projection_hash(projection)
+    projection["binding"]["projection_hash"] = digest
+    altered.semantic_projection_hash = digest
+    return altered
+
+
+def _review(operation: ConfigurationOperation) -> dict[str, Any]:
+    """The review record the approval page is given for a one-operation plan."""
+
+    return {
+        "operation_summaries": [
+            {
+                "operation_id": operation.operation_id,
+                "order": operation.order,
+                "depends_on": list(operation.depends_on),
+                "resource_type": operation.resource_type,
+                "helper_type": operation.helper_type,
+                "action": operation.action,
+                "target_id": operation.target_id,
+                "risk_level": operation.risk.level.value,
+                "risk_reasons": [],
+                "warnings": [],
+                "validation_valid": True,
+                "semantic_projection": operation.semantic_projection,
+                "semantic_projection_hash": operation.semantic_projection_hash,
+            }
+        ]
+    }
+
+
+def _page(operation: ConfigurationOperation) -> str:
+    return approval_web._render_review("", _review(operation), "synthetic-csrf")
+
+
+class ProjectionTests(unittest.TestCase):
+    """J-5: an ``input_text`` ``initial`` reaches no projection and no page."""
+
+    CASES = (
+        ("longer", SYNTHETIC_SECRET_TEXT, OTHER_SECRET_TEXT, "modified"),
+        ("same length", SYNTHETIC_SECRET_TEXT, SYNTHETIC_SECRET_TEXT[::-1], "modified"),
+        ("added", None, SYNTHETIC_SECRET_TEXT, "added"),
+        ("removed", SYNTHETIC_SECRET_TEXT, None, "removed"),
+        ("to empty", SYNTHETIC_SECRET_TEXT, "", "modified"),
+    )
+
+    def _assert_valid(self, operation: ConfigurationOperation) -> None:
+        semantic_projection.validate_semantic_projection(
+            operation, recompute=True, **POLICY
+        )
+        self.assertIsNone(
+            approval_web._bounded_operation_summaries(_review(operation))[1]
+        )
+        self.assertIn(APPROVE_BUTTON, _page(operation))
+
+    def _assert_refused(
+        self, operation: ConfigurationOperation, message: str
+    ) -> None:
+        with self.assertRaises(semantic_projection.SemanticProjectionError) as raised:
+            semantic_projection.validate_semantic_projection(operation, **POLICY)
+        self.assertEqual("projection_snapshot_malformed", raised.exception.reason)
+        self.assertEqual(
+            message,
+            approval_web._bounded_operation_summaries(_review(operation))[1],
+        )
+        page = _page(operation)
+        self.assertIn(message, page)
+        self.assertNotIn(APPROVE_BUTTON, page)
+        self.assertNotIn("Value not shown", page)
+        for value in (SYNTHETIC_SECRET_TEXT, OTHER_SECRET_TEXT):
+            self.assertNotIn(value, page)
+
+    def test_initial_is_projected_by_presence_and_length_in_every_mode(self) -> None:
+        for mode in ("text", "password"):
+            for label, before, after, change_type in self.CASES:
+                with self.subTest(mode=mode, case=label):
+                    operation = _text_operation(
+                        before, after, mode=mode, name="Synthetic renamed"
+                    )
+                    projection = operation.semantic_projection
+                    self.assertEqual(
+                        ["/initial", "/name"],
+                        [change["path"] for change in projection["changes"]],
+                    )
+                    self.assertEqual(
+                        {
+                            "change_index": 0,
+                            "path": "/initial",
+                            "change_type": change_type,
+                            "before": _length(before),
+                            "after": _length(after),
+                            "sensitive_value_redacted": False,
+                        },
+                        _change(operation, "/initial"),
+                    )
+                    self.assertEqual(0, projection["redacted_change_count"])
+                    self.assertEqual(
+                        {"state": "value", "value": "Synthetic renamed"},
+                        _change(operation, "/name")["after"],
+                    )
+                    for value in (before, after):
+                        if value:
+                            self.assertNotIn(value, _text(projection))
+                    self._assert_valid(operation)
+
+    def test_an_unchanged_initial_has_no_entry_at_all(self) -> None:
+        operation = _text_operation(
+            SYNTHETIC_SECRET_TEXT, SYNTHETIC_SECRET_TEXT, name="Synthetic renamed"
+        )
+        self.assertEqual(
+            ["/name"],
+            [change["path"] for change in operation.semantic_projection["changes"]],
+        )
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, _text(operation.semantic_projection))
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, _page(operation))
+        self._assert_valid(operation)
+
+    def test_a_stored_initial_that_is_not_text_is_never_walked(self) -> None:
+        for stored_value in (
+            7,
+            True,
+            [SYNTHETIC_SECRET_TEXT],
+            {"synthetic": SYNTHETIC_SECRET_TEXT},
+        ):
+            with self.subTest(stored=type(stored_value).__name__):
+                operation = _text_operation(stored_value, OTHER_SECRET_TEXT)
+                self.assertEqual(
+                    ["/initial"],
+                    [
+                        change["path"]
+                        for change in operation.semantic_projection["changes"]
+                    ],
+                )
+                self.assertEqual(
+                    {"state": "length_only", "length": None},
+                    _change(operation, "/initial")["before"],
+                )
+                self.assertNotIn(
+                    SYNTHETIC_SECRET_TEXT, _text(operation.semantic_projection)
+                )
+                self.assertIn("<code>(not text)</code>", _page(operation))
+                self._assert_valid(operation)
+
+    def test_a_value_a_detector_would_protect_is_still_length_only(self) -> None:
+        stored = _stored("input_text", initial=SYNTHETIC_SECRET_TEXT)
+        proposed = _full("input_text", initial=OTHER_SECRET_TEXT)
+        operation = _operation(
+            "input_text",
+            stored,
+            proposed,
+            known_secrets=(SYNTHETIC_SECRET_TEXT, OTHER_SECRET_TEXT),
+        )
+        self.assertEqual(
+            (_length(SYNTHETIC_SECRET_TEXT), _length(OTHER_SECRET_TEXT)),
+            (
+                _change(operation, "/initial")["before"],
+                _change(operation, "/initial")["after"],
+            ),
+        )
+        self.assertEqual(0, operation.semantic_projection["redacted_change_count"])
+
+    def test_the_rule_does_not_depend_on_the_kind_of_operation(self) -> None:
+        operation = _operation(
+            "input_text",
+            None,
+            _full("input_text", initial=SYNTHETIC_SECRET_TEXT),
+            action="create",
+        )
+        change = _change(operation, "/initial")
+        self.assertEqual(
+            ("added", {"state": "absent"}, _length(SYNTHETIC_SECRET_TEXT)),
+            (change["change_type"], change["before"], change["after"]),
+        )
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, _text(operation.semantic_projection))
+        self._assert_valid(operation)
+
+    def test_the_approval_page_shows_length_and_never_the_value(self) -> None:
+        for label, before, after, _change_type in self.CASES:
+            with self.subTest(case=label):
+                page = _page(_text_operation(before, after))
+                for value in (before, after):
+                    if value is None:
+                        continue
+                    self.assertIn(
+                        "<strong>Value not shown</strong> "
+                        f"<code>({len(value)} characters)</code>",
+                        page,
+                    )
+                    if value:
+                        self.assertNotIn(value, page)
+                self.assertIn(APPROVE_BUTTON, page)
+                self.assertNotIn("cannot be approved", page)
+        self.assertIn(
+            "<strong>Value not shown</strong> <code>(1 character)</code>",
+            _page(_text_operation(SYNTHETIC_SECRET_TEXT, "s")),
+        )
+
+    def test_a_malformed_length_is_rendered_as_invalid(self) -> None:
+        for length in (True, -1, 1.0, "<b>3</b>", [3]):
+            with self.subTest(length=length):
+                self.assertEqual(
+                    '<span class="danger">Invalid projected value</span>',
+                    approval_web._render_projection_snapshot(
+                        {"state": "length_only", "length": length}
+                    ),
+                )
+
+    def test_only_an_input_text_initial_is_length_only(self) -> None:
+        self.assertEqual(
+            frozenset({"/initial"}),
+            semantic_projection.length_only_pointers("helper", "input_text"),
+        )
+        for resource_type, subtype in (
+            ("input_text", "input_text"),
+            ("helper", None),
+            ("helper", ["input_text"]),
+            ("automation", None),
+            ("script", "input_text"),
+            *(
+                ("helper", kind)
+                for kind in (*NEW_TYPES, *EXISTING_TYPES)
+                if kind != "input_text"
+            ),
+        ):
+            with self.subTest(resource_type=resource_type, subtype=subtype):
+                self.assertEqual(
+                    frozenset(),
+                    semantic_projection.length_only_pointers(resource_type, subtype),
+                )
+
+    def test_every_other_helper_value_is_still_projected_in_full(self) -> None:
+        cases = (
+            ("input_select", "initial"),
+            ("input_datetime", "initial"),
+            ("counter", "initial"),
+            ("input_boolean", "initial"),
+            ("input_number", "initial"),
+            ("input_text", "pattern"),
+            ("input_text", "name"),
+        )
+        for kind, field in cases:
+            with self.subTest(kind=kind, field=field):
+                proposed = _full(kind)
+                stored = _stored(kind)
+                del stored[field]
+                operation = _operation(kind, stored, proposed)
+                self.assertEqual(
+                    {
+                        "state": "value",
+                        "value": resources.normalize_resource_config(kind, proposed)[
+                            field
+                        ],
+                    },
+                    _change(operation, f"/{field}")["after"],
+                )
+                self._assert_valid(operation)
+
+    def test_a_record_that_shows_the_value_is_refused(self) -> None:
+        shown = {"state": "value", "value": SYNTHETIC_SECRET_TEXT}
+        protected = {"state": "redacted", "categories": ["synthetic"]}
+
+        def show(side: str, snapshot: dict[str, Any]) -> Any:
+            def alter(changes: list[dict[str, Any]]) -> None:
+                changes[0][side] = copy.deepcopy(snapshot)
+
+            return alter
+
+        def beneath(changes: list[dict[str, Any]]) -> None:
+            changes[0]["path"] = "/initial/0"
+            changes[0]["before"] = copy.deepcopy(shown)
+            changes[0]["after"] = {"state": "value", "value": OTHER_SECRET_TEXT}
+
+        for label, alter in (
+            ("value before", show("before", shown)),
+            ("value after", show("after", shown)),
+            ("protected before", show("before", protected)),
+            ("protected after", show("after", protected)),
+            ("beneath the field", beneath),
+        ):
+            with self.subTest(case=label):
+                operation = _text_operation(SYNTHETIC_SECRET_TEXT, OTHER_SECRET_TEXT)
+                self._assert_refused(_altered(operation, alter), INCONSISTENT)
+
+    def test_a_length_only_claim_anywhere_else_is_refused(self) -> None:
+        claim = {"state": "length_only", "length": 4}
+
+        def alter(changes: list[dict[str, Any]]) -> None:
+            changes[-1]["after"] = copy.deepcopy(claim)
+
+        renamed = _text_operation(
+            SYNTHETIC_SECRET_TEXT, SYNTHETIC_SECRET_TEXT, name="Synthetic renamed"
+        )
+        self.assertEqual("/name", renamed.semantic_projection["changes"][-1]["path"])
+        self._assert_refused(_altered(renamed, alter), INCONSISTENT)
+
+        stored = _stored("input_select")
+        del stored["initial"]
+        select = _operation("input_select", stored, _full("input_select"))
+        self.assertEqual("/initial", select.semantic_projection["changes"][-1]["path"])
+        self._assert_refused(_altered(select, alter), INCONSISTENT)
+
+    def test_a_malformed_length_only_snapshot_is_refused(self) -> None:
+        for label, snapshot in (
+            ("no length", {"state": "length_only"}),
+            ("boolean", {"state": "length_only", "length": True}),
+            ("negative", {"state": "length_only", "length": -1}),
+            ("float", {"state": "length_only", "length": 20.0}),
+            ("text", {"state": "length_only", "length": "20"}),
+            (
+                "value beside it",
+                {
+                    "state": "length_only",
+                    "length": 20,
+                    "value": SYNTHETIC_SECRET_TEXT,
+                },
+            ),
+        ):
+            for side in ("before", "after"):
+                with self.subTest(case=label, side=side):
+
+                    def alter(
+                        changes: list[dict[str, Any]],
+                        side: str = side,
+                        snapshot: dict[str, Any] = snapshot,
+                    ) -> None:
+                        changes[0][side] = copy.deepcopy(snapshot)
+
+                    operation = _text_operation(
+                        SYNTHETIC_SECRET_TEXT, OTHER_SECRET_TEXT
+                    )
+                    self._assert_refused(_altered(operation, alter), MALFORMED)
+
+    def test_length_validity_and_path_consistency_are_exact(self) -> None:
+        for length in (None, 0, 1, 255):
+            self.assertTrue(semantic_projection.length_is_valid(length), length)
+        for length in (True, False, -1, 0.0, "1", [1], {"length": 1}):
+            self.assertFalse(semantic_projection.length_is_valid(length), length)
+
+        pointers = frozenset({"/initial"})
+        consistent = semantic_projection.length_only_change_is_consistent
+        for path, before, after, expected in (
+            ("/initial", "length_only", "length_only", True),
+            ("/initial", "absent", "length_only", True),
+            ("/initial", "length_only", "absent", True),
+            ("/initial", "value", "length_only", False),
+            ("/initial", "length_only", "value", False),
+            ("/initial", "redacted", "absent", False),
+            ("/initial", "absent", "redacted", False),
+            ("/initial/0", "value", "value", False),
+            ("/initial/synthetic", "absent", "value", False),
+            ("/initially", "value", "value", True),
+            ("/name", "value", "value", True),
+            ("/name", "absent", "redacted", True),
+            ("/name", "length_only", "value", False),
+            ("/name", "value", "length_only", False),
+        ):
+            with self.subTest(path=path, before=before, after=after):
+                self.assertIs(expected, consistent(pointers, path, before, after))
+        self.assertFalse(consistent(frozenset(), "/initial", "length_only", "absent"))
+        self.assertTrue(consistent(frozenset(), "/initial/0", "value", "value"))
+
+
+class ReadBackTests(unittest.TestCase):
+    """Verification after a write compares the stored item exactly."""
+
+    def test_the_stored_item_matches_only_when_it_is_the_approved_item(self) -> None:
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                comparison = resources.compare_resource_verification(
+                    kind, _full(kind), _stored(kind)
+                )
+                self.assertTrue(comparison.semantic_match)
+                self.assertEqual((), comparison.mismatch_categories)
+
+    def test_a_value_core_coerced_or_filled_fails_verification(self) -> None:
+        approved = _full("counter")
+        without_maximum = dict(approved)
+        del without_maximum["maximum"]
+        cases = (
+            (dict(approved, step=1.0), ("step",)),
+            (dict(approved, restore=1), ("restore",)),
+            (without_maximum, ("maximum",)),
+            (dict(approved, synthetic_unknown=1), ("other_configuration",)),
+            (dict(approved, name="Synthetic other"), ("name",)),
+        )
+        for observed, categories in cases:
+            with self.subTest(categories=categories):
+                comparison = resources.compare_resource_verification(
+                    "counter", approved, {"id": ITEM_ID, **observed}
+                )
+                self.assertFalse(comparison.semantic_match)
+                self.assertEqual(categories, comparison.mismatch_categories)
+        for kind, field in (
+            ("timer", "duration"),
+            ("input_select", "options"),
+            ("input_text", "pattern"),
+            ("input_datetime", "has_time"),
+            ("counter", "minimum"),
+        ):
+            observed = _stored(kind)
+            del observed[field]
+            with self.subTest(kind=kind, field=field):
+                self.assertEqual(
+                    (field,),
+                    resources.compare_resource_verification(
+                        kind, _full(kind), observed
+                    ).mismatch_categories,
+                )
+
+    def test_a_missing_read_back_is_not_a_match(self) -> None:
+        comparison = resources.compare_resource_verification(
+            "timer", _full("timer"), None, observed_available=False
+        )
+        self.assertFalse(comparison.semantic_match)
+        self.assertEqual(("readback_unavailable",), comparison.mismatch_categories)
+        self.assertFalse(
+            resources.compare_resource_verification(
+                "timer", _full("timer"), None
+            ).semantic_match
+        )
+
+    def test_identity_is_the_storage_id_and_fingerprints_are_exact(self) -> None:
+        matches = resources.resource_identity_matches
+        normalize = resources.normalize_resource_config
+        for kind in NEW_TYPES:
+            target = _target(kind)
+            with self.subTest(kind=kind):
+                self.assertTrue(matches(kind, target, _stored(kind)))
+                self.assertFalse(
+                    matches(kind, target, dict(_stored(kind), id="synthetic_other"))
+                )
+                self.assertFalse(matches(kind, target, _full(kind)))
+                self.assertEqual(_full(kind), normalize(kind, _stored(kind)))
+        self.assertNotEqual(
+            resources.resource_fingerprint("counter", _full("counter", step=1)),
+            resources.resource_fingerprint("counter", _full("counter", step=1.0)),
+        )
+        self.assertIs(int, type(normalize("counter", _full("counter"))["step"]))
+
+
+class _FakeWebSocket:
+    def __init__(self, responses: dict[str, Any]) -> None:
+        self.responses = responses
+        self.calls: list[dict[str, Any]] = []
+
+    async def command(self, payload: dict[str, Any]) -> Any:
+        self.calls.append(copy.deepcopy(payload))
+        return copy.deepcopy(self.responses[payload["type"]])
+
+
+class _FakeRest:
+    def __init__(self) -> None:
+        self.calls: list[Any] = []
+
+    async def request(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((args, kwargs))
+        raise AssertionError("a storage-helper edit never uses REST")
+
+
+class GatewayTests(unittest.IsolatedAsyncioTestCase):
+    """One list to read, one update to write, and nothing else."""
+
+    def _gateway(
+        self, responses: dict[str, Any]
+    ) -> tuple[resources.ConfigurationResourceGateway, _FakeWebSocket, _FakeRest]:
+        websocket = _FakeWebSocket(responses)
+        rest = _FakeRest()
+        gateway = resources.ConfigurationResourceGateway(
+            rest,  # type: ignore[arg-type]
+            websocket,  # type: ignore[arg-type]
+        )
+        return gateway, websocket, rest
+
+    def test_each_new_type_has_its_own_id_field(self) -> None:
+        for kind in NEW_TYPES:
+            self.assertEqual(f"{kind}_id", resources._HELPER_ID_FIELDS[kind])
+
+    async def test_update_sends_one_command_with_the_approved_fields(self) -> None:
+        for kind in NEW_TYPES:
+            approved = _full(kind)
+            gateway, websocket, rest = self._gateway({f"{kind}/update": _stored(kind)})
+            with self.subTest(kind=kind):
+                for send in (
+                    gateway.update(kind, _target(kind), approved),
+                    gateway.write("update", kind, _target(kind), approved),
+                ):
+                    websocket.calls.clear()
+                    self.assertEqual(_stored(kind), await send)
+                    self.assertEqual(
+                        [
+                            _text(
+                                {
+                                    "type": f"{kind}/update",
+                                    f"{kind}_id": ITEM_ID,
+                                    **approved,
+                                }
+                            )
+                        ],
+                        [_text(call) for call in websocket.calls],
+                    )
+                self.assertEqual([], rest.calls)
+
+    async def test_creation_is_refused_before_anything_is_sent(self) -> None:
+        for kind in NEW_TYPES:
+            gateway, websocket, rest = self._gateway({})
+            with self.subTest(kind=kind):
+                for send in (
+                    gateway.create(kind, _target(kind), _full(kind)),
+                    gateway.write("create", kind, _target(kind), _full(kind)),
+                ):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        f"^{kind} is update-only; governed creation is not supported$",
+                    ):
+                        await send
+                with self.assertRaisesRegex(ValueError, "must be create or update"):
+                    await gateway.write("delete", kind, _target(kind), _full(kind))
+                self.assertEqual([], websocket.calls)
+                self.assertEqual([], rest.calls)
+
+    async def test_a_proposal_core_would_not_store_exactly_is_never_sent(self) -> None:
+        for kind in NEW_TYPES:
+            gateway, websocket, rest = self._gateway({f"{kind}/update": _stored(kind)})
+            unsent = [
+                ROWS[f"{kind}/unknown_field"]["proposal"],
+                ROWS[f"{kind}/empty"]["proposal"],
+                _full(kind, type=f"{kind}/delete"),
+                _full(kind, **{f"{kind}_id": "synthetic_other"}),
+                _full(kind, id="synthetic_other"),
+            ] + [
+                row["proposal"]
+                for row in _rows(kind)
+                if row["class"] == "B" and "/omit/" in row["id"]
+            ]
+            for proposal in unsent:
+                with self.subTest(kind=kind, proposal=sorted(proposal)):
+                    with self.assertRaises(ValueError):
+                        await gateway.update(kind, _target(kind), proposal)
+            with self.assertRaises(ValueError):
+                await gateway.update(kind, f"{kind}.Synthetic", _full(kind))
+            self.assertEqual([], websocket.calls)
+            self.assertEqual([], rest.calls)
+
+    async def test_an_update_answer_for_another_item_fails_closed(self) -> None:
+        for answer, reason in (
+            (dict(_stored("timer"), id="synthetic_other"), "identity_mismatch"),
+            (_full("timer"), "identity_mismatch"),
+            (None, "malformed_response"),
+            ([_stored("timer")], "malformed_response"),
+        ):
+            gateway, websocket, _ = self._gateway({"timer/update": answer})
+            with self.subTest(reason=reason):
+                with self.assertRaises(HomeAssistantApiError) as raised:
+                    await gateway.update("timer", _target("timer"), _full("timer"))
+                self.assertEqual(
+                    {
+                        "operation": "timer_config_update",
+                        "resource_id": _target("timer"),
+                        "reason": reason,
+                        "provider_response_received": True,
+                    },
+                    raised.exception.details,
+                )
+                self.assertEqual(1, len(websocket.calls))
+
+    async def test_read_lists_once_and_returns_the_exact_stored_item(self) -> None:
+        for kind in NEW_TYPES:
+            other = dict(_stored(kind), id="synthetic_other")
+            gateway, websocket, rest = self._gateway(
+                {f"{kind}/list": [other, _stored(kind), "synthetic", None]}
+            )
+            with self.subTest(kind=kind):
+                self.assertEqual(_stored(kind), await gateway.get(kind, _target(kind)))
+                self.assertEqual(_stored(kind), await gateway.read(kind, _target(kind)))
+                self.assertEqual([{"type": f"{kind}/list"}] * 2, websocket.calls)
+                self.assertEqual([], rest.calls)
+
+    async def test_a_renamed_helper_is_not_found(self) -> None:
+        # J-7: the entity id's object id no longer equals the storage id.
+        for kind in NEW_TYPES:
+            gateway, websocket, _ = self._gateway({f"{kind}/list": [_stored(kind)]})
+            with self.subTest(kind=kind):
+                self.assertIsNone(await gateway.get(kind, f"{kind}.synthetic_renamed"))
+                self.assertEqual([{"type": f"{kind}/list"}], websocket.calls)
+
+    async def test_a_malformed_or_ambiguous_list_fails_closed(self) -> None:
+        for answer, reason in (
+            ({"items": [_stored("counter")]}, "malformed_collection"),
+            (None, "malformed_collection"),
+            ([_stored("counter"), _stored("counter")], "duplicate_identity"),
+        ):
+            gateway, _, _ = self._gateway({"counter/list": answer})
+            with self.subTest(reason=reason):
+                with self.assertRaises(HomeAssistantApiError) as raised:
+                    await gateway.get("counter", _target("counter"))
+                self.assertEqual(
+                    {
+                        "operation": "counter_config_read",
+                        "resource_id": _target("counter"),
+                        "reason": reason,
+                        "provider_response_received": True,
+                    },
+                    raised.exception.details,
+                )
+
+    async def test_a_malformed_target_is_refused_before_any_read(self) -> None:
+        gateway, websocket, rest = self._gateway({})
+        for target in ("counter.Synthetic", "timer.synthetic_item", "counter"):
+            with self.subTest(target=target):
+                with self.assertRaises(ValueError):
+                    await gateway.get("counter", target)
+        self.assertEqual([], websocket.calls)
+        self.assertEqual([], rest.calls)
+
+
+DISCLOSURE = governance_service.STORAGE_HELPER_UPDATE_DISCLOSURES
+UNBOUNDED_MARKER = "could not be bounded structurally"
+
+
+def _initial_line(kind: str) -> str:
+    return (
+        f"{kind} initial is stored: Home Assistant sets this value every time "
+        "it starts and does not restore the previous state. Omit initial to "
+        "restore the previous state at start."
+    )
+
+
+def _bare(kind: str, **changes: Any) -> dict[str, Any]:
+    """The full synthetic proposal without ``initial``, then the changes."""
+
+    proposal = _full(kind)
+    proposal.pop("initial", None)
+    proposal.update(changes)
+    return proposal
+
+
+def _disclosed(
+    kind: str, stored: dict[str, Any] | None, proposed: dict[str, Any]
+) -> list[str]:
+    return governance_service.storage_helper_update_disclosures(
+        kind,
+        resources.structured_resource_diff(kind, stored, proposed),
+        resources.normalize_resource_config(kind, stored),
+        resources.normalize_resource_config(kind, proposed),
+    )
+
+
+# (type, changes to the stored item, changes to the proposal, expected keys).
+# Both items start from the full synthetic proposal without ``initial``.
+DISCLOSURE_CASES: tuple[tuple[str, dict[str, Any], dict[str, Any], list[str]], ...] = (
+    ("timer", {}, {"duration": "0:10:00"}, ["timer_duration"]),
+    ("timer", {}, {"name": "Synthetic other", "icon": "mdi:alarm"}, []),
+    ("timer", {}, {"restore": True}, []),
+    ("timer", {}, {}, []),
+    (
+        "input_select",
+        {},
+        {"options": ["alpha", "gamma"]},
+        ["input_select_option_removed"],
+    ),
+    (
+        "input_select",
+        {},
+        {"options": ["alpha", "beta", "delta"]},
+        ["input_select_option_removed"],
+    ),
+    ("input_select", {}, {"options": []}, ["input_select_option_removed"]),
+    ("input_select", {}, {"options": ["alpha", "beta", "gamma", "delta"]}, []),
+    ("input_select", {}, {"options": ["gamma", "beta", "alpha"]}, []),
+    ("input_select", {}, {"name": "Synthetic other"}, []),
+    ("input_select", {"initial": "beta"}, {}, []),
+    ("input_select", {}, {"initial": "beta"}, ["initial"]),
+    ("input_select", {"initial": "beta"}, {"initial": "beta"}, ["initial"]),
+    (
+        "input_select",
+        {"initial": "beta"},
+        {"initial": "alpha", "options": ["alpha", "beta"]},
+        ["input_select_option_removed", "initial"],
+    ),
+    ("input_text", {}, {"min": 1}, ["input_text_limits"]),
+    ("input_text", {}, {"max": 19}, ["input_text_limits"]),
+    ("input_text", {}, {"pattern": "[a-y]*"}, ["input_text_limits"]),
+    ("input_text", {"pattern": None}, {}, ["input_text_limits"]),
+    ("input_text", {}, {"mode": "password"}, []),
+    ("input_text", {}, {"unit_of_measurement": "v"}, []),
+    ("input_text", {}, {"name": "Synthetic other", "icon": "mdi:pen"}, []),
+    ("input_text", {"initial": "synthetic"}, {}, []),
+    ("input_text", {}, {"initial": "synthetic"}, ["initial"]),
+    ("input_text", {}, {"initial": ""}, ["initial"]),
+    ("input_text", {"initial": "synthetic"}, {"initial": "synthetic"}, ["initial"]),
+    (
+        "input_text",
+        {},
+        {"max": 19, "initial": SYNTHETIC_SECRET_TEXT},
+        ["input_text_limits", "initial"],
+    ),
+    ("input_datetime", {}, {"has_date": False}, ["input_datetime_form"]),
+    ("input_datetime", {}, {"has_time": False}, ["input_datetime_form"]),
+    ("input_datetime", {}, {"name": "Synthetic other"}, []),
+    ("input_datetime", {"initial": "2026-01-02 03:04:05"}, {}, []),
+    ("input_datetime", {}, {"initial": "2026-01-02 03:04:05"}, ["initial"]),
+    ("input_datetime", {}, {"initial": ""}, []),
+    (
+        "input_datetime",
+        {"initial": "2026-01-02 03:04:05"},
+        {"has_time": False, "initial": "2026-01-02"},
+        ["input_datetime_form", "initial"],
+    ),
+    ("counter", {}, {"maximum": 5}, ["counter_bounds"]),
+    ("counter", {}, {"minimum": 1}, ["counter_bounds"]),
+    ("counter", {"maximum": None}, {}, ["counter_bounds"]),
+    ("counter", {}, {"maximum": None}, []),
+    ("counter", {}, {"minimum": None}, []),
+    ("counter", {}, {"minimum": None, "maximum": 5}, ["counter_bounds"]),
+    ("counter", {}, {"step": 2, "name": "Synthetic other"}, []),
+    ("counter", {"restore": False}, {}, []),
+    ("counter", {}, {"restore": False}, ["counter_restore_off"]),
+    ("counter", {"restore": False}, {"restore": False}, ["counter_restore_off"]),
+    ("counter", {}, {"restore": 0}, []),
+    (
+        "counter",
+        {},
+        {"maximum": 5, "restore": False},
+        ["counter_bounds", "counter_restore_off"],
+    ),
+    ("input_button", {}, {"name": "Synthetic other", "icon": "mdi:bell"}, []),
+    (
+        "input_number",
+        {},
+        {"unit_of_measurement": "v"},
+        ["input_number_display_unit"],
+    ),
+    (
+        "input_number",
+        {},
+        {"device_class": "temperature"},
+        ["input_number_display_unit"],
+    ),
+    (
+        "input_number",
+        {"device_class": "temperature"},
+        {},
+        ["input_number_display_unit"],
+    ),
+    ("input_number", {}, {"max": 9.0, "min": 1.0, "step": 2.0}, []),
+    ("input_number", {}, {"name": "Synthetic other", "mode": "box"}, []),
+    # Held for the owner: no start-value line for the two existing types.
+    ("input_number", {}, {"initial": 5.0}, []),
+    ("input_boolean", {}, {"initial": True}, []),
+    ("input_boolean", {}, {"name": "Synthetic other"}, []),
+)
+
+
+class DisclosureTests(unittest.TestCase):
+    """Design section 5.8: a plan says what the update does to the helper."""
+
+    def _expected(self, kind: str, keys: list[str]) -> list[str]:
+        return [
+            _initial_line(kind) if key == "initial" else DISCLOSURE[key] for key in keys
+        ]
+
+    def test_each_line_appears_for_its_trigger_and_no_other(self) -> None:
+        seen = set()
+        for kind, stored_changes, proposed_changes, keys in DISCLOSURE_CASES:
+            stored = {"id": ITEM_ID, **_bare(kind, **stored_changes)}
+            proposed = _bare(kind, **proposed_changes)
+            with self.subTest(kind=kind, stored=stored_changes, new=proposed_changes):
+                self.assertEqual(
+                    self._expected(kind, keys), _disclosed(kind, stored, proposed)
+                )
+            seen.update(keys)
+        # Every line has a case that produces it.
+        self.assertEqual(set(DISCLOSURE) | {"initial"}, seen)
+
+    def test_a_creation_has_no_line(self) -> None:
+        for kind in NEW_TYPES + EXISTING_TYPES:
+            with self.subTest(kind=kind):
+                self.assertEqual([], _disclosed(kind, None, _full(kind)))
+        classed = _full("input_number", device_class="power")
+        self.assertEqual([], _disclosed("input_number", None, classed))
+
+    def test_another_resource_type_has_no_line(self) -> None:
+        diff = {"changed_fields": [{"field": "duration"}, {"field": "minimum"}]}
+        item = {"duration": "0:10:00", "initial": "synthetic", "restore": False}
+        for kind in ("script", "automation", "schedule", "", "input_boolean"):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    [],
+                    governance_service.storage_helper_update_disclosures(
+                        kind, diff, item, item
+                    ),
+                )
+
+    def test_every_line_is_fixed_text_without_a_value_or_an_entity_id(self) -> None:
+        fixed = set(DISCLOSURE.values()) | {_initial_line(kind) for kind in NEW_TYPES}
+        values = {ITEM_ID, SYNTHETIC_SECRET_TEXT, "Synthetic", "0:10:00", "mdi:"}
+        for kind, stored_changes, proposed_changes, _ in DISCLOSURE_CASES:
+            stored = {"id": ITEM_ID, **_bare(kind, **stored_changes)}
+            for line in _disclosed(kind, stored, _bare(kind, **proposed_changes)):
+                with self.subTest(kind=kind, line=line[:40]):
+                    self.assertIn(line, fixed)
+                    for value in values:
+                        self.assertNotIn(value, line)
+        for line in fixed:
+            # The review record keeps 500 characters of a plan warning.
+            self.assertLess(len(line), 400)
+            # Policy reads that phrase as "the consequence is uncertain".
+            self.assertNotIn(UNBOUNDED_MARKER, line)
+            self.assertEqual(line, line.strip())
+
+    def test_the_lines_do_not_change_the_policy_class(self) -> None:
+        service = governance_service.ChangeGovernanceService
+        for kind, stored_changes, proposed_changes, keys in DISCLOSURE_CASES:
+            if not keys:
+                continue
+            stored = {"id": ITEM_ID, **_bare(kind, **stored_changes)}
+            proposed = _bare(kind, **proposed_changes)
+            operation = _operation(kind, stored, proposed)
+            operation.risk = service._configuration_risk(
+                operation.operation_id, "helper", "update", {}, proposed
+            )
+            without = policy.configuration_operation_policy(operation)
+            operation.risk.warnings.extend(_disclosed(kind, stored, proposed))
+            with self.subTest(kind=kind, keys=keys):
+                self.assertEqual(self._expected(kind, keys), operation.risk.warnings)
+                self.assertEqual(
+                    without, policy.configuration_operation_policy(operation)
+                )
+
+
+class DisclosureWiringTests(ConfigurationPlanTestCase):
+    """The lines reach the plan hash, the plan and the review record."""
+
+    TARGET = "input_number.synthetic_disclosure_level"
+    FLAG = "input_boolean.synthetic_disclosure_flag"
+
+    async def plan(self, helper_type, target_id, stored, proposed, action="update"):
+        if stored is not None:
+            self.gateway.configs[(helper_type, target_id)] = {
+                "id": target_id.split(".", 1)[1],
+                **copy.deepcopy(stored),
+            }
+        created = await self.service.create_configuration_plan(
+            title="Synthetic helper disclosure",
+            description="HAMCP-346 synthetic disclosure fixture",
+            operations=[
+                {
+                    "operation_id": "update_helper",
+                    "resource_type": "helper",
+                    "helper_type": helper_type,
+                    "action": action,
+                    "target_id": target_id,
+                    "depends_on": [],
+                    "proposed_config": copy.deepcopy(proposed),
+                }
+            ],
+        )
+        return created, self.service._load(created["plan_id"])
+
+    async def test_an_input_number_unit_change_is_disclosed_and_hash_bound(self):
+        line = DISCLOSURE["input_number_display_unit"]
+        stored = _full("input_number", name="Synthetic disclosure level")
+        proposed = dict(stored, unit_of_measurement="v")
+
+        created, plan = await self.plan("input_number", self.TARGET, stored, proposed)
+
+        operation = plan.operations[0]
+        self.assertEqual([line], operation.risk.warnings)
+        self.assertEqual([], operation.warnings)
+        self.assertEqual([f"update_helper: {line}"], plan.warnings)
+        subject = policy.policy_subject_payload(plan)
+        self.assertEqual([line], subject["operations"][0]["risk_warnings"])
+        # The approver is shown the line, and the plan still applies.
+        _, review, granted = await self.approve(created)
+        self.assertEqual([f"update_helper: {line}"], review["warnings"])
+        self.assertEqual("approved", granted["status"])
+        applied = await self.service.apply(created["plan_id"], created["plan_hash"])
+        self.assertEqual("succeeded_verified", applied["task_state"])
+        written = self.gateway.configs[("input_number", self.TARGET)]
+        self.assertEqual("v", written["unit_of_measurement"])
+
+    async def test_a_plan_whose_line_was_removed_fails_its_policy_snapshot(self):
+        # The plan hash covers the policy decision, whose subject hash covers
+        # the operation's risk warnings.
+        stored = _full("input_number", name="Synthetic disclosure level")
+        proposed = dict(stored, unit_of_measurement="v")
+        created, plan = await self.plan("input_number", self.TARGET, stored, proposed)
+        self.assertEqual(created["plan_hash"], self.service.plan_hash(plan))
+        self.assertEqual(
+            plan.policy_decision.policy_subject_hash,
+            stable_hash(policy.policy_subject_payload(plan)),
+        )
+        self.service._require_policy_snapshot(plan)
+
+        plan.operations[0].risk.warnings.clear()
+
+        with self.assertRaises(GovernanceError) as raised:
+            self.service._require_policy_snapshot(plan)
+        self.assertEqual(ErrorCode.POLICY_SNAPSHOT_MISMATCH, raised.exception.code)
+
+    async def test_an_edit_with_no_named_effect_adds_no_line(self):
+        stored = _full("input_number", name="Synthetic disclosure level")
+        for suffix, proposed in (
+            ("renamed", dict(stored, name="Synthetic disclosure level renamed")),
+            ("narrowed", dict(stored, max=9.0)),
+        ):
+            _, plan = await self.plan(
+                "input_number", f"{self.TARGET}_{suffix}", stored, proposed
+            )
+            with self.subTest(edit=suffix):
+                self.assertEqual([], plan.operations[0].risk.warnings)
+                self.assertEqual([], plan.warnings)
+
+    async def test_an_input_boolean_plan_is_unchanged(self):
+        stored = {"name": "Synthetic disclosure flag", "initial": True}
+        proposed = {"name": "Synthetic disclosure flag", "icon": "mdi:flag"}
+
+        _, plan = await self.plan("input_boolean", self.FLAG, stored, proposed)
+
+        self.assertEqual([], plan.operations[0].risk.warnings)
+        self.assertEqual([], plan.warnings)
+
+    async def test_a_helper_creation_has_no_line(self):
+        proposed = _full(
+            "input_number",
+            name="Synthetic disclosure level",
+            device_class="power",
+            unit_of_measurement="W",
+        )
+
+        _, plan = await self.plan(
+            "input_number", self.TARGET, None, proposed, action="create"
+        )
+
+        self.assertEqual([], plan.operations[0].risk.warnings)
+        self.assertEqual([], plan.warnings)
+
+
+class PersistenceSafetyTests(ConfigurationPlanTestCase):
+    """A stored helper that carries a known sensitive value cannot be planned.
+
+    A plan keeps the exact stored item, so a stored item the detector flags is
+    refused after the one plan-time read.  Nothing is stored and nothing is
+    dispatched.  The same code path serves every helper type; the new types
+    reach it once the admission wiring lands.
+    """
+
+    TARGET = "input_boolean.synthetic_persistence_flag"
+    REFUSAL = (
+        "The current resource contains prohibited sensitive data and cannot "
+        "be persisted in a configuration plan."
+    )
+
+    def operation(self, proposed):
+        return {
+            "operation_id": "update_helper",
+            "resource_type": "helper",
+            "helper_type": "input_boolean",
+            "action": "update",
+            "target_id": self.TARGET,
+            "depends_on": [],
+            "proposed_config": proposed,
+        }
+
+    async def test_a_stored_sensitive_value_refuses_the_plan_after_one_read(self):
+        # The harness configures this value as a known secret; it is synthetic.
+        known = self.service.sensitive_values[0]
+        self.gateway.configs[("input_boolean", self.TARGET)] = {
+            "id": "synthetic_persistence_flag",
+            "name": f"Synthetic flag {known}",
+        }
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service.create_configuration_plan(
+                title="Synthetic persistence-safety refusal",
+                description="HAMCP-346 synthetic persistence-safety fixture",
+                operations=[self.operation({"name": "Synthetic flag"})],
+            )
+
+        self.assertEqual(
+            ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+        )
+        self.assertEqual(
+            [self.REFUSAL], raised.exception.details["validation_errors"]
+        )
+        self.assertEqual(
+            [("read", "input_boolean", self.TARGET)], self.gateway.calls
+        )
+        self.assertEqual([], self.repository.list())
+        self.assertFalse(known in self.persisted_artifact_text())
+        self.assertFalse(
+            known in json.dumps(raised.exception.details, sort_keys=True)
+        )
+
+    async def test_the_same_stored_item_without_the_value_is_plannable(self):
+        # The refusal is about the stored value, not the helper or the edit.
+        self.gateway.configs[("input_boolean", self.TARGET)] = {
+            "id": "synthetic_persistence_flag",
+            "name": "Synthetic flag stored",
+        }
+
+        created = await self.service.create_configuration_plan(
+            title="Synthetic persistence-safety control",
+            description="HAMCP-346 synthetic persistence-safety fixture",
+            operations=[self.operation({"name": "Synthetic flag"})],
+        )
+
+        self.assertEqual(
+            [("read", "input_boolean", self.TARGET)], self.gateway.calls
+        )
+        self.assertEqual(1, len(self.repository.list()))
+        plan = self.service._load(created["plan_id"])
+        self.assertEqual("update", plan.operations[0].action)
+
+
+class LockIdentityTests(unittest.TestCase):
+    """Lock identity for the new helper types (design section 5.5).
+
+    These are pure calculations.  Nothing reaches them for a new type until
+    the admission wiring lands, which ``PlanGateTests`` pins.
+    """
+
+    ITEM = "synthetic_lock_item"
+
+    @staticmethod
+    def stand_in(resource_type: str, target_id: str) -> Any:
+        # operation_lock_requests reads only the type and the exact target.
+        return types.SimpleNamespace(
+            resource_type=resource_type,
+            target=types.SimpleNamespace(target_id=target_id),
+        )
+
+    def test_every_helper_type_shares_the_helper_prefix(self) -> None:
+        for kind in (*EXISTING_TYPES, *NEW_TYPES):
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    f"helper:{kind}.{self.ITEM}",
+                    f3_locks.resource_lock_key(kind, f"{kind}.{self.ITEM}"),
+                )
+                # Case variants of one target share one identity.
+                self.assertEqual(
+                    f"helper:{kind}.{self.ITEM}",
+                    f3_locks.resource_lock_key(
+                        kind, f"{kind}.{self.ITEM.upper()}"
+                    ),
+                )
+
+    def test_each_new_type_has_exact_resource_reload_and_core_locks(self) -> None:
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                target = f"{kind}.{self.ITEM}"
+                locks = f3_locks.operation_lock_requests(
+                    self.stand_in(kind, target)
+                )
+                by_key = {lock.key: lock for lock in locks}
+                self.assertEqual(
+                    {f"helper:{target}", f"reload:{kind}", "home_assistant:core"},
+                    set(by_key),
+                )
+                self.assertEqual(
+                    LockMode.EXCLUSIVE, by_key[f"helper:{target}"].mode
+                )
+                self.assertEqual(LockMode.SHARED, by_key[f"reload:{kind}"].mode)
+                self.assertEqual(
+                    LockMode.SHARED, by_key["home_assistant:core"].mode
+                )
+                for lock in locks:
+                    self.assertEqual((LockScope.RESOURCE,), lock.scopes)
+
+    def test_a_settings_edit_and_an_option_set_hold_the_same_lock(self) -> None:
+        # HAMCP-145 sets the current option of an input_select.  A settings
+        # edit of the same helper must wait for it, and the reverse.
+        target = f"input_select.{self.ITEM}"
+        option_set_keys, _ = operational_models.operational_escalation_policy(
+            operational_models.SET_INPUT_SELECT_OPTION, target
+        )
+        edit = {
+            lock.key: lock
+            for lock in f3_locks.operation_lock_requests(
+                self.stand_in("input_select", target)
+            )
+        }
+        self.assertEqual((f"helper:{target}",), option_set_keys)
+        self.assertEqual(LockMode.EXCLUSIVE, edit[option_set_keys[0]].mode)
+
+    def test_a_type_outside_the_increment_has_no_lock_identity(self) -> None:
+        for kind in ("schedule", "synthetic_type"):
+            with self.subTest(kind=kind):
+                target = f"{kind}.{self.ITEM}"
+                with self.assertRaises(ValueError) as raised:
+                    f3_locks.resource_lock_key(kind, target)
+                self.assertEqual(
+                    "configuration resource type has no lock identity",
+                    str(raised.exception),
+                )
+                with self.assertRaises(ValueError) as raised:
+                    f3_locks.operation_lock_requests(self.stand_in(kind, target))
+                self.assertEqual(
+                    "configuration resource type has no reload lock",
+                    str(raised.exception),
+                )
+
+    def test_the_dependency_helper_set_is_unchanged(self) -> None:
+        self.assertEqual(
+            frozenset({"input_boolean", "input_select"}),
+            f3_locks._DEPENDENCY_HELPER_DOMAINS,
+        )
+        for kind in sorted(set(NEW_TYPES) - {"input_select"}):
+            with self.subTest(kind=kind):
+                with self.assertRaises(ValueError) as raised:
+                    f3_locks.helper_dependency_lock_key(f"{kind}.{self.ITEM}")
+                self.assertEqual(
+                    "helper dependency identity is invalid", str(raised.exception)
+                )
+
+
+class StrategyVocabularyTests(unittest.TestCase):
+    """The F3 strategy names every field the resource validator accepts.
+
+    J-6 lets an input_number edit carry ``device_class``.  The strategy's
+    declared argument vocabulary has to name the same fields the validator
+    accepts, or the capability description and the accepted proposal differ.
+    """
+
+    ACCEPTED = {
+        "input_boolean": resources._INPUT_BOOLEAN_FIELDS,
+        "input_number": resources._INPUT_NUMBER_FIELDS,
+    }
+
+    def test_existing_helper_vocabularies_match_the_validator(self) -> None:
+        for kind in EXISTING_TYPES:
+            for action in ("create", "update"):
+                with self.subTest(kind=kind, action=action):
+                    strategy = f3_strategies.strategy_for(kind, action)
+                    self.assertEqual(
+                        self.ACCEPTED[kind], frozenset(strategy.configuration_fields)
+                    )
+                    self.assertEqual(
+                        len(strategy.configuration_fields),
+                        len(set(strategy.configuration_fields)),
+                    )
+                    expected = {"type", *self.ACCEPTED[kind]}
+                    if action == "update":
+                        expected.add(f"{kind}_id")
+                    self.assertEqual(
+                        expected, set(strategy.allowed_argument_names)
+                    )
+                    self.assertEqual(
+                        expected, set(strategy.capabilities.argument_names)
+                    )
+
+    def test_an_input_number_device_class_edit_stays_inside_the_vocabulary(
+        self,
+    ) -> None:
+        strategy = f3_strategies.strategy_for("input_number", "update")
+        proposed = {
+            "name": "Synthetic vocabulary level",
+            "min": 0.0,
+            "max": 10.0,
+            "step": 1.0,
+            "mode": "slider",
+            "device_class": "power",
+            "unit_of_measurement": "W",
+        }
+        valid, errors, _ = resources.validate_resource(
+            "input_number", "input_number.synthetic_vocabulary_level", proposed
+        )
+        self.assertEqual((True, []), (valid, errors))
+        self.assertIn("device_class", strategy.argument_names(proposed))
+        self.assertLessEqual(
+            set(strategy.argument_names(proposed)),
+            set(strategy.allowed_argument_names),
+        )
+        self.assertEqual(
+            {
+                "type": "input_number/update",
+                "input_number_id": "synthetic_vocabulary_level",
+                **proposed,
+            },
+            strategy.provider_payload(
+                "input_number.synthetic_vocabulary_level", proposed
+            ),
+        )
+
+
+class PlanGateTests(unittest.TestCase):
+    """The new types are not plannable until the admission wiring lands.
+
+    The governance service keeps its own helper-type list.  Until the dormant
+    profile and its plan-time admission check are wired, the validators above
+    cannot be reached from ``create_configuration_plan``.
+    """
+
+    def test_plan_creation_still_refuses_every_new_helper_type(self) -> None:
+        service = governance_service.ChangeGovernanceService
+        self.assertEqual(
+            frozenset(EXISTING_TYPES), governance_service.SUPPORTED_HELPER_TYPES
+        )
+        self.assertEqual(
+            frozenset({"automation", "script", "helper"}),
+            governance_service.SUPPORTED_CONFIGURATION_RESOURCES,
+        )
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                with self.assertRaises(GovernanceError) as raised:
+                    service._resolved_resource_type("helper", kind)
+                self.assertEqual(
+                    ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+                )
+                self.assertEqual(
+                    {
+                        "validation_errors": [
+                            "helper_type must be input_boolean or input_number"
+                        ]
+                    },
+                    raised.exception.details,
+                )
+        for kind in EXISTING_TYPES:
+            self.assertEqual(kind, service._resolved_resource_type("helper", kind))
+
+    def test_the_execution_chain_has_no_identity_for_a_new_helper_type(
+        self,
+    ) -> None:
+        # A lock identity alone reaches nothing: no strategy, and so no
+        # capability identity, exists for a new type on either action.
+        for kind in NEW_TYPES:
+            for action in ("create", "update"):
+                with self.subTest(kind=kind, action=action):
+                    self.assertNotIn(
+                        (kind, action), f3_strategies.CAPABILITY_IDENTITIES
+                    )
+                    with self.assertRaises(ValueError) as raised:
+                        f3_strategies.strategy_for(kind, action)
+                    self.assertEqual(
+                        "configuration resource type is not reviewed",
+                        str(raised.exception),
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()

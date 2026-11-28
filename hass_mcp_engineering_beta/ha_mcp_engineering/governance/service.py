@@ -510,6 +510,126 @@ PLAN_PROJECTION_FAILURE_CODES = frozenset(
 PROVIDER_RESPONSE_EVIDENCE_INCONSISTENT = (
     "provider_response_evidence_inconsistent"
 )
+# HAMCP-346 design section 5.8: what a helper configuration update does to
+# the running helper, read from each type's ``async_update_config`` and
+# start-up code at Core 2026.11.3.  Planning reads the stored item and never
+# the helper's state, so a line says what can happen and predicts no value.
+# Every line is fixed text: it carries no field value and no entity id.
+STORAGE_HELPER_UPDATE_DISCLOSURES: dict[str, str] = {
+    "timer_duration": (
+        "timer duration changes: an idle timer adopts the new duration. A "
+        "running or paused timer keeps its current duration until it "
+        "finishes or is cancelled."
+    ),
+    "input_select_option_removed": (
+        "input_select options are removed: Home Assistant does not change "
+        "the current option. If the current option is one of the removed "
+        "options, the helper stays on a value that is no longer an option."
+    ),
+    "input_text_limits": (
+        "input_text min, max or pattern changes: Home Assistant keeps the "
+        "current value even if it no longer fits them."
+    ),
+    "input_datetime_form": (
+        "input_datetime has_date or has_time changes: Home Assistant keeps "
+        "the stored date and time and writes the state in the new form. "
+        "This can change the state and trigger automations."
+    ),
+    "counter_bounds": (
+        "counter minimum or maximum changes: if the current value is "
+        "outside the new bounds, Home Assistant moves it inside them. This "
+        "changes the state and can trigger automations."
+    ),
+    "counter_restore_off": (
+        "counter restore is false: Home Assistant sets the counter to "
+        "initial every time it starts and does not restore the previous "
+        "state. Set restore to true to restore the previous state at start."
+    ),
+    "input_number_display_unit": (
+        "input_number device_class or unit_of_measurement changes: if the "
+        "helper has an entity registry entry, Home Assistant may drop its "
+        "display unit when it no longer fits."
+    ),
+}
+# Beyond section 5.8: a stored ``initial`` replaces restore-at-start.  Core
+# reads it as "no initial" when it is absent, and for input_datetime also
+# when it is an empty string.
+STORAGE_HELPER_INITIAL_STORED_DISCLOSURE = (
+    "{helper_type} initial is stored: Home Assistant sets this value every "
+    "time it starts and does not restore the previous state. Omit initial "
+    "to restore the previous state at start."
+)
+
+
+def storage_helper_update_disclosures(
+    helper_type: str,
+    diff: dict[str, Any],
+    current: dict[str, Any] | None,
+    proposed: dict[str, Any] | None,
+) -> list[str]:
+    """Return the consequence lines for one helper configuration update.
+
+    ``diff`` is the operation's ``structured_resource_diff``; ``current`` and
+    ``proposed`` are the stored item and the item the update would store.
+    """
+
+    if not isinstance(current, dict) or not isinstance(proposed, dict):
+        return []
+    changed = {
+        item.get("field")
+        for item in diff.get("changed_fields", [])
+        if isinstance(item, dict)
+    }
+    text = STORAGE_HELPER_UPDATE_DISCLOSURES
+    lines: list[str] = []
+    if helper_type == "timer":
+        if "duration" in changed:
+            lines.append(text["timer_duration"])
+    elif helper_type == "input_select":
+        before = current.get("options")
+        after = proposed.get("options")
+        if (
+            isinstance(before, list)
+            and isinstance(after, list)
+            and any(option not in after for option in before)
+        ):
+            lines.append(text["input_select_option_removed"])
+        if proposed.get("initial") is not None:
+            lines.append(
+                STORAGE_HELPER_INITIAL_STORED_DISCLOSURE.format(
+                    helper_type=helper_type
+                )
+            )
+    elif helper_type == "input_text":
+        if changed & {"min", "max", "pattern"}:
+            lines.append(text["input_text_limits"])
+        if proposed.get("initial") is not None:
+            lines.append(
+                STORAGE_HELPER_INITIAL_STORED_DISCLOSURE.format(
+                    helper_type=helper_type
+                )
+            )
+    elif helper_type == "input_datetime":
+        if changed & {"has_date", "has_time"}:
+            lines.append(text["input_datetime_form"])
+        if proposed.get("initial"):
+            lines.append(
+                STORAGE_HELPER_INITIAL_STORED_DISCLOSURE.format(
+                    helper_type=helper_type
+                )
+            )
+    elif helper_type == "counter":
+        if any(
+            bound in changed and proposed.get(bound) is not None
+            for bound in ("minimum", "maximum")
+        ):
+            lines.append(text["counter_bounds"])
+        if proposed.get("restore") is False:
+            lines.append(text["counter_restore_off"])
+    elif helper_type == "input_number":
+        if changed & {"device_class", "unit_of_measurement"}:
+            lines.append(text["input_number_display_unit"])
+    return lines
 
 
 def _usable_invocation_request_id(value: object) -> str | None:
@@ -8063,6 +8183,17 @@ class ChangeGovernanceService:
                         normalized_current=normalized_current,
                         normalized_proposed=normalized_proposed,
                     )
+                    if resource_type == "helper" and action == "update":
+                        # HAMCP-346: bound into the plan hash with the other
+                        # risk warnings, so the approver reads these lines.
+                        risk.warnings.extend(
+                            storage_helper_update_disclosures(
+                                resolved_type,
+                                diff,
+                                normalized_current,
+                                normalized_proposed,
+                            )
+                        )
             except (TypeError, ValueError, OverflowError) as exc:
                 raise GovernanceError(
                     ErrorCode.CONFIGURATION_PROJECTION_UNREVIEWABLE,
