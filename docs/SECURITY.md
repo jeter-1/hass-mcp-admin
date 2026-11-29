@@ -1685,6 +1685,63 @@ two, `timer/list` and `counter/list` (below).
   never accepted as a counter bound. `schedule` is not read and is refused
   as a domain.
 
+The other `2.4.2-beta.16` items add no tool, permission, add-on option, HTTP
+client, Supervisor call, upstream route, fallback or reachable write path.
+The new reads (`get_statistics`, `get_state_runs`), the helper settings
+timers and counters (HAMCP-551), trace watches (HAMCP-546) and cursor audit
+(HAMCP-528) are described in their own blocks.
+
+- **Dormant helper write path (HAMCP-346 increment 1).** Plans for
+  `counter`, `input_button`, `input_datetime`, `input_select`, `input_text`
+  and `timer` bind to the runtime-only profile
+  `core.storage_collection_helper_configuration_operation`. No signed Core
+  registry sequence names that profile, so every such plan is refused with
+  `pending_signed_registry_admission` at plan time, before any plan,
+  approval or dispatch, with no fallback. The path becomes reachable only
+  after the owner signs the profile, Josh's own action after deploy; the
+  signing lane (HAMCP-552) has not landed. Once admitted, edits use the
+  existing governed plan, exact-hash approval, ordered apply and read-back
+  verification. Stored start values are disclosed in the plan and
+  hash-bound; an unrecognized stored field is named, never its value.
+- **Undo binding (HAMCP-563).** The undo plan builder compares its own read
+  with the verified `resulting_fingerprint` and refuses
+  `CONFIGURATION_CONFLICT` before storing a plan, with nothing dispatched,
+  on the general path and the HAMCP-298 restores-only route. It adds a
+  refusal only; the new argument is private and not in any public schema.
+  The legacy single-automation undo branch passes none.
+- **Dashboard ceiling (HAMCP-548).** Raw and resulting configurations up to
+  55,000 bytes (was 40,000) reach the existing governed plan, approve and
+  apply path; the artifact bound (262,144 bytes) and the read-back bound
+  (HAMCP-273) are unchanged. The new measurement refuses only where the plan
+  store would have refused, before any artifact or plan exists. Refusal
+  details carry counts, sizes and fixed strings only, never configuration
+  content.
+- **Trace summary (HAMCP-446).** The summary view shows structural fields
+  only (step paths and kinds, branch choices, timings, a bounded error text,
+  the trigger description, at most 10 bounded variable names per step), read
+  after the existing trace sanitizer; never variable values, service data or
+  configuration. Its identifiers are the sanitized trace's, never the raw
+  argument. List-row trigger text passes the labelled credential screen and
+  the strict sanitizer. Summary cursors are signed, per process and bound to
+  the run, tool, caller and view; audit records hold `cursor_present`, the
+  view name and `include_path` as a boolean. `view="full"` is the 2.11.0
+  body byte for byte.
+- **History oversize redaction (HAMCP-539).** The oversize `get_history`
+  branch now redacts a configured secret path as the other branches do,
+  including in the cursor and the continuation. It removes a disclosure; it
+  adds no read.
+- **Structured audit-log refusals (HAMCP-535).** `get_audit_log` refusals
+  return a structured failure instead of raising; the audit record carries
+  the closed code and, for the two `validation_failure` refusals, the
+  gateway's generic rejected shape, with no argument value and no cursor.
+- **Disclosure only (HAMCP-543, HAMCP-444).** Helper settings page reasons
+  and the dashboard analysis header (`frontend_commit`,
+  `default_rules_applicable`) are computed from data the tools already read.
+  A Core outside the reviewed frontend map keeps the default rules off. The
+  frontend and Core sources behind the profile were read, never built or
+  run.
+- **Test-only (HAMCP-562).** The HAMCP-209 check masks change tests only.
+
 The other `2.4.2-beta.15` items add no tool, permission, add-on option, HTTP
 client, Supervisor call, upstream route, fallback or write path. Two of them
 read Core natively: `get_history_slices` sends one fixed Core REST request per
