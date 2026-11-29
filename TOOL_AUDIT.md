@@ -149,6 +149,9 @@ downgrade while a v2 slot is present resets the sidecar state:
   of 200 snapshots and 32 MiB);
 - kept and readable: the watches and snapshots in the v1 `index.json`.
 
+Josh accepted this loss with disclosure, with no storage redesign (Q12,
+2026-11-29).
+
 The fixture (four watches, no sidecar overflow) and its shipped-code verdicts
 are in `tests/fixtures/hamcp546_v2_11_0_trace_store_provenance.json`.
 
