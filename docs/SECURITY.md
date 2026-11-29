@@ -883,9 +883,9 @@ delegated provider or fallback.
   captures are refused at capacity; a watch evicts only its own snapshots
   (at most 20 each), and in `executed` mode a run that is not a failure
   never evicts a failure snapshot (HAMCP-389; refused as
-  `failures_protected` when only failures are left; a failure is judged from
-  the stored `script_execution` only, so a run whose only failure sign is the
-  trace `error` field is not protected), and watch captures
+  `failures_protected` when only distinct failures are left; since HAMCP-546
+  a failure is a stored `script_execution` failure reason or a non-empty
+  trace `error`, and the eviction order is in the HAMCP-546 item below), and watch captures
   together stay inside a
   400-snapshot, 100 MiB reservation (HAMCP-296) that is refused, never
   evicted, when full. The store holds at most 500 snapshots and 128 MiB
@@ -923,6 +923,38 @@ delegated provider or fallback.
   approval but write a required, caller-attributed audit row.
 - **Caller binding.** List and read cursors are HMAC-bound to the caller
   with a per-process key.
+- **Watch lifetime, eviction order and notice (HAMCP-546).** A watch lasts
+  1 to 2,160 hours, 168 by default (Josh, C3 and Q3). A longer request is
+  refused as `invalid_arguments` before any Core call, and a renewal never
+  passes now + 2,160 hours. The caps do not change: 20 watches, 20 snapshots
+  each, and the 400-snapshot, 100 MiB reservation (Josh, C6). A watch over
+  its quota evicts its own snapshots one at a time, in this order:
+  1. an unreadable record;
+  2. the oldest snapshot whose path (outcome, last step and branches taken)
+     is held more than once, counting the new capture;
+  3. in `executed` mode, the oldest non-failure.
+
+  When only distinct failures are left, a new failure evicts the oldest
+  failure (Josh, C4) and anything else is refused as `failures_protected`.
+  In `failures` mode the oldest snapshot goes last.
+
+  Path signatures are cached per process and rebuilt from the stored records
+  after a restart, so a damaged record is found only when a cache miss reads
+  it.
+
+  `watch_notice` names expiring and recently lapsed watches, at most 10
+  items. It appears only on `list_trace_snapshots`, the watch `list` action
+  and `get_server_health`; a get or a capture never carries it. It is built
+  from the index already loaded, leaves screened like the rest of the
+  result, sends no Core frame and writes nothing. There is no persistent
+  notification and no automatic renewal (Josh, C6).
+
+  Each watch gets one best-effort `trace_watch_expiring` audit row per term.
+  Which rows were written is held in memory only, so a restart can write a
+  row again.
+
+  The ring size, its source, the unreadable count, the notice and the
+  counter scopes are runtime only; the stored watch keys are unchanged.
 
 The `2.4.1-beta.33` configuration-definition slice (HAMCP-132 slice 2) adds
 the read-only `get_configuration_definitions` tool. It adds no permission,
@@ -1685,8 +1717,10 @@ delegated read, and no limit is raised.
   record keeps the raw cursor. It carries no entity identifier and no
   credential, only a list position and keyed digests, and is void after a
   restart; within its hour, an authenticated caller who reads the audit log
-  could reuse it. Reducing it to `cursor_present` is planned for 2.12.0
-  (HAMCP-528); the general class is HAMCP-540, held for 2.13.0.
+  could reuse it. From 2.12.0 (HAMCP-528), every tool with a continuation
+  cursor, including `get_statistics`, records `<name>_present` and never the
+  value; records written earlier are not migrated. The general class is
+  HAMCP-540, held for 2.13.0.
 
 The `2.4.1-beta.30` incident-window slice (HAMCP-131) adds two read-only tools.
 Neither adds a permission, add-on option, role, fallback or write path.

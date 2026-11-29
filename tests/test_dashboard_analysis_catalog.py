@@ -147,6 +147,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "ha_search",  # + HAMCP-501 W6
                           "get_helper_settings",  # + HAMCP-519
                           "get_statistics"})  # + HAMCP-547
+        # HAMCP-546 is undone before HAMCP-446: its HAMCP-446 text is 446's 2.12.0 text.
+        from hamcp546_descriptor_changes import without_hamcp546_descriptor_changes  # + HAMCP-546
+        current = without_hamcp546_descriptor_changes(self, current)
         # HAMCP-446 is undone first: its 2.11.0 texts hold every earlier change.
         from hamcp446_descriptor_changes import without_hamcp446_descriptor_changes  # + HAMCP-446
         current = without_hamcp446_descriptor_changes(self, current)

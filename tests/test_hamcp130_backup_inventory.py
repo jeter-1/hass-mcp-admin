@@ -187,10 +187,10 @@ def settings(**values):
 
 
 class Base(unittest.IsolatedAsyncioTestCase):
-    async def run_inventory(self, values=None, limit=c.DEFAULT_LIMIT, **kwargs):
+    async def run_inventory(self, values=None, limit=c.DEFAULT_LIMIT, cursor=None, **kwargs):
         service, client, core, telemetry, token = setup(values, **kwargs)
         self.addCleanup(end_request, token)
-        report = await service.inventory(limit)
+        report = await service.inventory(limit, **({"cursor": cursor} if cursor is not None else {}))
         self.client, self.core, self.telemetry = client, core, telemetry
         json.dumps(report)  # serializable
         return report
@@ -534,7 +534,9 @@ class PartialTests(Base):
         self.assertIn({"reason": "backup_records_not_read", "count": 3}, report["omissions"])
         self.assertFalse(signals(report)["no_backups"]["evidence_complete"])
 
-    async def test_response_budget_trims_listing_and_reports_it(self):
+    async def test_response_budget_moves_rows_to_the_next_page(self):
+        # HAMCP-528: rows past the byte budget start the next page; before
+        # paging they were dropped and reported as an omission.
         values = healthy()
         long = "N" * c.MAX_NAME
         values["backup/info"]["backups"] = [
@@ -543,11 +545,24 @@ class PartialTests(Base):
         ]
         report = await self.run_inventory(values, limit=c.MAX_LIMIT)
         self.assertLessEqual(len(json.dumps(report, separators=(",", ":"))), c.RESPONSE_BUDGET)
-        self.assertEqual(report["completeness"], "partial")
-        trimmed = next(o for o in report["omissions"] if o["reason"] == "backups_not_listed_response_bytes")
-        self.assertEqual(report["summary"]["listed_count"], c.MAX_LIMIT - trimmed["count"])
-        self.assertEqual(report["summary"]["more_backups_not_listed"], trimmed["count"])
+        self.assertEqual(report["completeness"], "complete", report["omissions"])
+        self.assertNotIn("backups_not_listed_response_bytes", {o["reason"] for o in report["omissions"]})
+        self.assertEqual(report["page_limit_reason"], "response_size_limit")
+        self.assertTrue(report["has_more"])
+        self.assertEqual(report["summary"]["listed_count"], report["returned"])
+        self.assertEqual(report["summary"]["more_backups_not_listed"], c.MAX_LIMIT - report["returned"])
         self.assertEqual(report["summary"]["backup_count"], c.MAX_LIMIT)
+        listed, page, pages = list(report["backups"]), report, 1
+        while page["has_more"]:
+            # Bounded, so a broken cursor fails the test instead of hanging it.
+            self.assertLess(pages, 1000, "the walk did not end")
+            page = await self.run_inventory(values, limit=c.MAX_LIMIT, cursor=page["next_cursor"])
+            pages += 1
+            self.assertLessEqual(len(json.dumps(page, separators=(",", ":"))), c.RESPONSE_BUDGET)
+            self.assertNotIn("summary", page)
+            listed.extend(page["backups"])
+        self.assertGreater(pages, 1)
+        self.assertEqual([b["backup_id"] for b in listed], [f"b{i:02d}" for i in range(c.MAX_LIMIT)])
         # The served envelope also stays within the tool's response limit.
         with patch.object(BACKUP_INVENTORY, "service", setup(values)[0]), \
                 patch.object(public, "SETTINGS", settings()):
@@ -777,7 +792,8 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                           annotations.openWorldHint), (True, False, True, False))
         schema = tool.parameters
         self.assertIs(schema["additionalProperties"], False)
-        self.assertEqual(set(schema["properties"]), {"limit"})
+        self.assertEqual(set(schema["properties"]), {"limit", "cursor"})
+        self.assertEqual(schema["properties"]["cursor"]["maxLength"], 2048)
         self.assertEqual((schema["properties"]["limit"]["minimum"], schema["properties"]["limit"]["maximum"],
                           schema["properties"]["limit"]["default"]), (1, c.MAX_LIMIT, c.DEFAULT_LIMIT))
         self.assertNotIn("required", schema)
@@ -1368,7 +1384,9 @@ class FieldValidityTests(Base):
         self.assertEqual(len(listed) - 1 + marker["count"], report["omission_reason_count"])
         reasons = {o["reason"]: o["count"] for o in listed}
         summary = report["summary"]
-        self.assertEqual(reasons["backups_not_listed_response_bytes"], summary["more_backups_not_listed"])
+        # HAMCP-528: the budget now ends the page, not the listing.
+        self.assertNotIn("backups_not_listed_response_bytes", reasons)
+        self.assertTrue(report["has_more"])
         self.assertGreater(summary["more_backups_not_listed"], 0)
         self.assertEqual(summary["listed_count"], len(report["backups"]))
         self.assertEqual(summary["listed_count"] + summary["more_backups_not_listed"], summary["backup_count"])

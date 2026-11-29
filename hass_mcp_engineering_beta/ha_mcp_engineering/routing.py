@@ -168,6 +168,94 @@ TRACE_SNAPSHOT_TOOLS = frozenset({
     "set_automation_trace_watch",
 })
 
+# HAMCP-528: every registered tool whose input schema has a continuation
+# cursor argument, by argument name. Its audit records ``<name>_present`` as
+# a bool and never the cursor itself, whichever audit shape the tool has.
+# tests/test_hamcp528_list_cursor.py derives this map from the registered
+# schemas, so a new cursor tool missing here fails the suite.
+CONTINUATION_CURSOR_ARGUMENTS = {
+    **{
+        name: ("cursor",)
+        for name in (
+            "automation_reliability_analysis", "capture_automation_baseline",
+            "change_impact_analysis", "compare_automation_baselines",
+            "configuration_integrity_analysis", "dashboard_integrity_analysis",
+            "entity_dependency_analysis", "get_audit_log", "get_automation_trace",
+            "get_backup_inventory", "get_change_plan", "get_helper_settings",
+            "get_history_slices", "get_incident_logs", "get_integration_inspection",
+            "get_script_trace", "get_statistics", "get_trace_snapshot",
+            "get_unregistered_entities", "handoff_generation",
+            "incident_correlation", "list_automations", "list_change_plans",
+            "list_dashboards", "list_devices", "list_entity_registry",
+            "list_execution_tasks", "list_trace_snapshots", "search_entities",
+            "search_services",
+        )
+    },
+    "list_capabilities": ("detail_cursor",),
+}
+# Any cursor-named argument, mapped or not, never keeps its value in audit.
+_CURSOR_ARGUMENT_NAME = re.compile(r"(?:[A-Za-z0-9_]+_)?cursor")
+# HAMCP-528: the registered input schema's character cap for each cursor
+# above, where it has one. A tool not named here has no schema cap; its own
+# check bounds the cursor after SDK validation.
+CONTINUATION_CURSOR_MAX_CHARS = {
+    **{name: 102 for name in ("capture_automation_baseline", "compare_automation_baselines",
+                              "get_trace_snapshot")},
+    "list_trace_snapshots": 114,
+    **{
+        name: 2048
+        for name in (
+            "dashboard_integrity_analysis", "get_automation_trace", "get_backup_inventory",
+            "get_change_plan", "get_helper_settings", "get_integration_inspection",
+            "get_script_trace", "get_statistics",
+            "get_unregistered_entities", "list_automations", "list_change_plans",
+            "list_dashboards", "list_devices", "list_entity_registry", "list_execution_tasks",
+            "search_entities", "search_services",
+        )
+    },
+    **{name: 4096 for name in ("get_history_slices", "get_incident_logs")},
+    "handoff_generation": 8192,
+}
+# Tools whose registered cursor schema also admits null.
+NULLABLE_CONTINUATION_CURSOR_TOOLS = frozenset({"get_history_slices", "get_incident_logs"})
+
+
+def _cursor_arguments_admitted(tool_name, parameters):
+    """False when a present cursor would fail the tool's registered schema.
+
+    The SDK's own argument error quotes the rejected value back to the
+    caller, so such a cursor is refused here first, with a fixed reply.
+    """
+
+    limit = CONTINUATION_CURSOR_MAX_CHARS.get(tool_name)
+    for name in CONTINUATION_CURSOR_ARGUMENTS.get(tool_name, ()):
+        if name not in parameters:
+            continue
+        value = parameters[name]
+        if value is None and tool_name in NULLABLE_CONTINUATION_CURSOR_TOOLS:
+            continue
+        if type(value) is not str:
+            return False
+        if limit is not None and len(value) > limit:
+            return False
+    return True
+
+
+def _cursor_audit_parameters(tool_name, parameters, audit_parameters):
+    """``audit_parameters`` without cursor values, with each presence flag.
+
+    A presence flag a tool's own audit block already set is kept.
+    """
+
+    audit = {
+        key: value
+        for key, value in audit_parameters.items()
+        if not (isinstance(key, str) and _CURSOR_ARGUMENT_NAME.fullmatch(key))
+    }
+    for name in CONTINUATION_CURSOR_ARGUMENTS.get(tool_name, ()):
+        audit.setdefault(f"{name}_present", bool(parameters.get(name)))
+    return audit
+
 
 def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
     """Bounded HAMCP-225 audit shape; a value is kept only when it is valid.
@@ -225,7 +313,8 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
             action=action if type(action) is str and action in trace_contracts.WATCH_ACTIONS else None,
             automation_id=matched("automation_id", AUTOMATION_CONFIG_ID_PATTERN),
             mode=mode if type(mode) is str and mode in trace_contracts.WATCH_MODES else None,
-            duration_hours=bounded_int("duration_hours", 24, 1, trace_contracts.WATCH_MAX_HOURS),
+            duration_hours=bounded_int("duration_hours", trace_contracts.WATCH_DEFAULT_HOURS, 1,
+                                       trace_contracts.WATCH_MAX_HOURS),
             priority=(priority if type(priority) is str
                       and priority in trace_contracts.WATCH_PRIORITIES else None),
             displace=displace if type(displace) is bool else None,
@@ -1153,6 +1242,29 @@ class AuthenticatedMcpGateway:
                         request_id=request_id,
                     )
                     return
+            # HAMCP-528: after each tool's own pre-validation above, so that
+            # tool keeps its reply.
+            if (
+                rpc_method == "tools/call"
+                and isinstance(rpc, dict)
+                and isinstance(tool_name, str)
+                and isinstance(raw_parameters, dict)
+                and not _cursor_arguments_admitted(tool_name, raw_parameters)
+            ):
+                telemetry.error_code = ErrorCode.INVALID_REQUEST.value
+                failure = FailureResponse(
+                    operation=tool_name, error="InvalidCursorRequest",
+                    error_code=telemetry.error_code, message="Invalid cursor argument.",
+                    retryable=False, request_id=request_id,
+                    # Nothing was dispatched, as a raw-validating tool's own
+                    # refusal states it.
+                    metadata={"provider": "none", "fallback_occurred": False},
+                )
+                await self._respond_mcp_tool_result(
+                    send, rpc_id=rpc.get("id"), rendered=failure.to_json(self.settings.response_size_limit),
+                    request_id=request_id,
+                )
+                return
             core_route = (
                 _gateway_core_route(tool_name, parameters, capability)
                 if isinstance(tool_name, str)
@@ -1445,6 +1557,8 @@ class AuthenticatedMcpGateway:
                     if key.endswith("_id") and isinstance(value, (str, int))
                 }
                 audit_parameters = parameters
+                # The two refusal shapes below hold field names only.
+                value_free_audit = core_unmapped_refused
                 if core_unmapped_refused:
                     # The name has no reviewed audit shape and its arguments
                     # are untrusted.  Retain only bounded field names and the
@@ -1465,6 +1579,7 @@ class AuthenticatedMcpGateway:
                 }:
                     # Invalid caller values are untrusted.  Preserve only the
                     # bounded field names needed to diagnose a schema failure.
+                    value_free_audit = True
                     audit_parameters = {
                         "validation": "rejected",
                         "argument_fields": sorted(
@@ -1611,6 +1726,7 @@ class AuthenticatedMcpGateway:
                 elif tool_name == "list_dashboards":
                     audit_parameters = {
                         "limit": parameters.get("limit", 100),
+                        "cursor_present": bool(parameters.get("cursor")),
                         "provider": "upstream_dashboard",
                     }
                 elif tool_name == "get_dashboard_config":
@@ -1829,6 +1945,10 @@ class AuthenticatedMcpGateway:
                     audit_parameters.update(
                         _delegated_audit_attribution(telemetry)
                     )
+                if not value_free_audit:
+                    # HAMCP-528: one rule for every cursor tool and shape.
+                    audit_parameters = _cursor_audit_parameters(
+                        tool_name, parameters, audit_parameters)
                 self.audit.write(AuditRecord(
                     request_id=request_id,
                     tool_name=tool_name,

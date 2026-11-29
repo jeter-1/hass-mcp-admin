@@ -1113,9 +1113,14 @@ class PublicDashboardToolTests(unittest.IsolatedAsyncioTestCase):
         # The retired 7.13.0 case reported it complete.
         UPSTREAM_DASHBOARD.configure(settings(), transport=FakeTransport())
         result = json.loads(await dashboard_tools.list_dashboards())
+        # HAMCP-528: the tool's reply is one PC-1 page, here the only one.
         self.assertEqual(
             result["data"],
-            {"count": 0, "dashboards": [], "truncated": False},
+            {
+                "count": 0, "dashboards": [], "returned": 0, "total": 0,
+                "truncated": False, "has_more": False, "next_cursor": None,
+                "page_limit_reason": None,
+            },
         )
         self.assertEqual(result["metadata"]["completeness"], "partial")
         self.assertTrue(

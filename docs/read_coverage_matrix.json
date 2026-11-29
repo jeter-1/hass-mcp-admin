@@ -40,7 +40,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 904,
+       "line": 905,
        "anchor": "async def list_automations"
       },
       {
@@ -65,7 +65,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 953,
+       "line": 954,
        "anchor": "async def get_automation_config"
       },
       {
@@ -75,7 +75,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 114,
+       "line": 115,
        "anchor": "def dump(data: Any) -> str:"
       }
      ]
@@ -204,7 +204,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 5787,
+       "line": 5789,
        "anchor": "def create_plan"
       },
       {
@@ -231,12 +231,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 510,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 514,
+       "line": 516,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -322,7 +322,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1018,
+       "line": 1019,
        "anchor": "async def upsert_automation"
       }
      ]
@@ -343,7 +343,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1035,
+       "line": 1036,
        "anchor": "async def delete_automation"
       }
      ]
@@ -529,12 +529,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 510,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 514,
+       "line": 516,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -1018,12 +1018,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 510,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 514,
+       "line": 516,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -1115,7 +1115,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 988,
+       "line": 989,
        "anchor": "async def get_blueprint"
       },
       {
@@ -1125,7 +1125,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1013,
+       "line": 1014,
        "anchor": "text = text[:MAX_CHARS] + \"\\n... [truncated]\""
       }
      ]
@@ -1145,7 +1145,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 977,
+       "line": 978,
        "anchor": "async def list_blueprints"
       },
       {
@@ -1155,7 +1155,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 114,
+       "line": 115,
        "anchor": "def dump(data: Any) -> str:"
       }
      ]
@@ -1220,7 +1220,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1044,
+       "line": 1045,
        "anchor": "async def check_config"
       },
       {
@@ -1435,7 +1435,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 510,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       }
      ]
@@ -1573,7 +1573,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 510,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       }
      ]
@@ -3117,7 +3117,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 507,
+       "line": 512,
        "anchor": "async def list_dashboards"
       },
       {
@@ -3147,22 +3147,22 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 612,
+       "line": 778,
        "anchor": "async def get_dashboard_config"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 207,
+       "line": 212,
        "anchor": "CONFIGURATION_TOOL_GROWING_TIMING = ("
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 2463,
+       "line": 2629,
        "anchor": "def _estimated_configuration_response_size"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 175,
+       "line": 177,
        "anchor": "\"response_too_large\","
       },
       {
@@ -3187,7 +3187,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 812,
+       "line": 978,
        "anchor": "async def get_analysis_configuration"
       },
       {
@@ -3355,7 +3355,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 1077,
+       "line": 1243,
        "anchor": "async def execute_governed_dashboard_update"
       }
      ]
@@ -3389,7 +3389,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 175,
+       "line": 177,
        "anchor": "\"response_too_large\","
       },
       {
@@ -3734,7 +3734,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1121,
+       "line": 1122,
        "anchor": "async def list_entity_registry"
       },
       {
@@ -3869,7 +3869,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1121,
+       "line": 1122,
        "anchor": "async def list_entity_registry"
       }
      ]
@@ -3912,7 +3912,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1078,
+       "line": 1079,
        "anchor": "async def list_devices"
       },
       {
@@ -3988,7 +3988,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1078,
+       "line": 1079,
        "anchor": "async def list_devices"
       }
      ]
@@ -4017,7 +4017,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1072,
+       "line": 1073,
        "anchor": "async def list_areas"
       },
       {
@@ -4032,7 +4032,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 114,
+       "line": 115,
        "anchor": "def dump(data: Any) -> str:"
       }
      ]
@@ -4411,7 +4411,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/entity_reconciliation/contracts.py",
-       "line": 32,
+       "line": 33,
        "anchor": "SOURCE_COMMAND = MappingProxyType({\"type\": \"entity/source\"})"
       },
       {
@@ -4526,7 +4526,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 380,
+       "line": 381,
        "anchor": "async def get_entity"
       },
       {
@@ -4551,7 +4551,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 398,
+       "line": 399,
        "anchor": "async def search_entities"
       },
       {
@@ -4641,7 +4641,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 738,
+       "line": 739,
        "anchor": "async def render_template"
       },
       {
@@ -4802,12 +4802,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1212,
+       "line": 1226,
        "anchor": "async def list_services"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1219,
+       "line": 1233,
        "anchor": "maximum_services = 50"
       },
       {
@@ -4832,7 +4832,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1163,
+       "line": 1164,
        "anchor": "async def search_services"
       },
       {
@@ -4874,7 +4874,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1219,
+       "line": 1233,
        "anchor": "maximum_services = 50"
       }
      ]
@@ -4999,7 +4999,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 607,
+       "line": 608,
        "anchor": "async def get_error_log"
       }
      ]
@@ -5319,7 +5319,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 745,
+       "line": 746,
        "anchor": "async def list_automation_traces"
       }
      ]
@@ -5339,7 +5339,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 785,
+       "line": 786,
        "anchor": "async def get_automation_trace"
       }
      ]
@@ -5409,7 +5409,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 95,
+       "line": 97,
        "anchor": "def get_trace_snapshot"
       }
      ]
@@ -5427,7 +5427,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 120,
+       "line": 122,
        "anchor": "def set_automation_trace_watch"
       },
       {
@@ -5558,7 +5558,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 464,
+       "line": 465,
        "anchor": "async def get_history"
       }
      ]
@@ -6016,12 +6016,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/backup_inventory.py",
-       "line": 15,
+       "line": 16,
        "anchor": "def get_backup_inventory"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/backup_inventory/contracts.py",
-       "line": 27,
+       "line": 29,
        "anchor": "CONFIG_COMMAND"
       }
      ]
@@ -6128,7 +6128,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 284,
+       "line": 285,
        "anchor": "async def get_server_health"
       }
      ]
@@ -6143,7 +6143,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 182,
+       "line": 183,
        "anchor": "async def server_info"
       }
      ]
@@ -6332,7 +6332,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1044,
+       "line": 1045,
        "anchor": "async def check_config"
       }
      ]
@@ -6895,7 +6895,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-     "line": 182,
+     "line": 183,
      "anchor": "async def server_info"
     }
    ]
@@ -6906,7 +6906,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-     "line": 225,
+     "line": 226,
      "anchor": "async def list_capabilities"
     }
    ]
@@ -6917,7 +6917,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-     "line": 1530,
+     "line": 1544,
      "anchor": "async def get_audit_log"
     }
    ]
@@ -6950,7 +6950,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 584,
+     "line": 598,
      "anchor": "def get_execution_task"
     }
    ]
@@ -6961,7 +6961,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 606,
+     "line": 620,
      "anchor": "def inspect_governance_record"
     }
    ]
@@ -6972,7 +6972,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 639,
+     "line": 653,
      "anchor": "def list_execution_tasks"
     }
    ]
@@ -7005,7 +7005,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-     "line": 95,
+     "line": 97,
      "anchor": "def get_trace_snapshot"
     }
    ]
@@ -7115,7 +7115,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 711,
+     "line": 725,
      "anchor": "async def approve_change_plan("
     }
    ]
@@ -7126,7 +7126,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 755,
+     "line": 769,
      "anchor": "async def rollback_change("
     }
    ]
@@ -7137,7 +7137,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 784,
+     "line": 798,
      "anchor": "async def reverify_configuration_task("
     }
    ]
@@ -7568,7 +7568,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "9c5dd0d7f9303431a6f8d4b3af709d5096ce2908a359df2239e9dd060d9b2333",
+   "fingerprint": "e222e72154f4401456b830447e8c952f132f98fa5ec05db6ad96df35005c6e82",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7761,7 +7761,7 @@
     "native:search_entities": "4b30c103858b5555",
     "native:search_services": "bcdecf73c5575c39",
     "native:server_info": "be0768a662e71e7f",
-    "native:set_automation_trace_watch": "af00b9b4ca3cfa76",
+    "native:set_automation_trace_watch": "279dcff77e57fd7e",
     "native:upsert_automation": "349442c319d1ebf1"
    }
   },
@@ -7821,7 +7821,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "7bb9cdc172177739126e1feed68d112fa9da0211e0e20036beaf76bf9ca6371f",
+   "fingerprint": "d32ad78c995b5b498504eca4c00a5a5403c010cea2a5014d440a5fe2e633ac46",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7904,7 +7904,7 @@
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
     "provider_matrix:search_entities": "3182271b806aa7b6",
     "provider_matrix:search_services": "486f6d5fa8212689",
-    "provider_matrix:set_automation_trace_watch": "540d485d09c0c56d",
+    "provider_matrix:set_automation_trace_watch": "072aa6de2cbd6523",
     "route:area_lookup": "19ab6e4933ec5d69",
     "route:audit": "e568704b8e5d25a8",
     "route:automation_baseline_capture": "e568704b8e5d25a8",

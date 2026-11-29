@@ -405,3 +405,20 @@ under-report, never over-report.
 The tool description (`tools/trace_snapshots.py`) is unchanged: that file is a protected path outside this item's
 approval. The config-aware version (the automation's `stored_traces` read through `runtime.py`, and an optional
 persisted counter with a rollback-safe format) is filed as HAMCP-504 (Low).
+
+## 14. Lifetime, warning window and ring size (HAMCP-546, 2.12.0 build)
+
+HAMCP-546 supersedes these values. The earlier text is kept as history.
+
+- **Lifetime.** The maximum lifetime is now 2,160 hours and the default is 168, in place of the section 2
+  `WATCH_MAX_HOURS = 168` and the default 24 (Josh decisions C3 and Q3). Section 3.3's renew bound is now
+  "never later than now + 2,160 h".
+- **Warning window.** The section 3.1 window of `min(24 h, half the term)` is replaced by a tenth of the term,
+  kept between 24 and 168 hours and never more than half the term. The lifecycle block's `warning_window_hours`
+  reports 168, the cap. Each watch row carries its own `warning_window_hours`, and each notice item its
+  `window_hours`.
+- **Ring size.** Section 13's limit 2 is closed for captured runs. The gap check uses the ring size read from the
+  newest fetched detail, stored or not. Until the first fetched detail, and after a restart, it uses the default
+  of 5 and says so with `ring_size_source`.
+
+The caps are unchanged (Josh, C6). The stored watch keys and `store.py` are also unchanged.

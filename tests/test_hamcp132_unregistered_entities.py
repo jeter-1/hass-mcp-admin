@@ -559,7 +559,8 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                           annotations.openWorldHint), (True, False, True, False))
         schema = tool.parameters
         self.assertIs(schema["additionalProperties"], False)
-        self.assertEqual(set(schema["properties"]), {"domains", "limit"})
+        # HAMCP-528 added the optional PC-1 ``cursor``.
+        self.assertEqual(set(schema["properties"]), {"domains", "limit", "cursor"})
         self.assertEqual(schema["properties"]["limit"]["maximum"], c.MAX_LIMIT)
         self.assertEqual(schema["properties"]["limit"]["default"], c.DEFAULT_LIMIT)
         self.assertNotIn("required", schema)
