@@ -280,7 +280,57 @@ CREATED_NEAR = (
 )
 # What only the helper lane sends is as far from the scene lane's list as any other command.
 CREATED_HELPER_ONLY = CREATED_HELPER_EXAMPLES[1:]
-CREATED_SCENE_NEAR = (*CREATED_NEAR, *CREATED_HELPER_ONLY)
+# HAMCP-552: the storage-helper lane sends the registry read and, per type, a list,
+# one exact seed and a delete; one drift of a planned timer, and one rename.
+STORAGE_KINDS = ("counter", "input_button", "input_datetime", "input_select", "input_text", "timer")
+CREATED_STORAGE_EXAMPLES = (
+    {"type": created.REGISTRY_LIST},
+    *({"type": kind + "/list"} for kind in STORAGE_KINDS),
+    *({"type": kind + "/create", "name": "HAMCP G4 edit " + kind + " " + HEX, **created.STORAGE_SEEDS[kind]}
+      for kind in STORAGE_KINDS),
+    {"type": "timer/update", "timer_id": "hamcp_g4_stale_timer_" + HEX, "name": "HAMCP G4 stale timer " + HEX,
+     "icon": "mdi:timer", "duration": "0:09:00", "restore": False},
+    {"type": "config/entity_registry/update", "entity_id": "input_button.hamcp_g4_rename_input_button_" + HEX,
+     "new_entity_id": "input_button.hamcp_g4_moved_" + HEX},
+    *({"type": kind + "/delete", kind + "_id": "hamcp_g4_edit_" + kind + "_" + HEX} for kind in STORAGE_KINDS),
+)
+CREATED_STORAGE_ONLY = CREATED_STORAGE_EXAMPLES[1:]
+COUNTER_SEED, SELECT_SEED, TEXT_SEED, TIMER_SEED = (CREATED_STORAGE_EXAMPLES[index] for index in (7, 10, 11, 12))
+DRIFT, RENAME = CREATED_STORAGE_EXAMPLES[13], CREATED_STORAGE_EXAMPLES[14]
+CREATED_STORAGE_NEAR = (
+    # A seed that is not exactly the lane's: a value, a missing or an extra field, or another name.
+    {**COUNTER_SEED, "maximum": 15}, {key: value for key, value in COUNTER_SEED.items() if key != "restore"},
+    {**SELECT_SEED, "options": ["north", "south", "east", "west"]}, {**TEXT_SEED, "mode": "password"},
+    {**TIMER_SEED, "duration": "0:07:30"}, {**TIMER_SEED, "restore": 0},
+    *({**TIMER_SEED, "name": other} for other in (
+        "Users own timer", "HAMCP G4 other timer " + HEX, "HAMCP G4 edit timer " + HEX.upper(),
+        "HAMCP G4 edit timer " + HEX + "\n", "HAMCP G4 edit light " + HEX, "")),
+    {"type": "timer/create", "name": "HAMCP G4 edit timer " + HEX},
+    # Engineering's governed edit, never this client's: another duration, type or helper.
+    {**DRIFT, "duration": "0:07:30"}, {**DRIFT, "timer_id": "users_own_timer"}, {**DRIFT, "name": "Users own timer"},
+    {"type": "counter/update", "counter_id": "hamcp_g4_edit_counter_" + HEX,
+     "name": "HAMCP G4 edit counter " + HEX, **created.STORAGE_SEEDS["counter"]},
+    {"type": "input_button/update", "input_button_id": "hamcp_g4_edit_input_button_" + HEX,
+     "name": "HAMCP G4 edit input_button " + HEX, "icon": "mdi:bell-ring"},
+    # A rename of an entity the lane does not own, to one it does not own, or with more in it.
+    {**RENAME, "entity_id": "input_button.users_own_button"},
+    {**RENAME, "new_entity_id": "input_button.users_own_button"},
+    {**RENAME, "new_entity_id": "light.hamcp_g4_moved_" + HEX}, {**RENAME, "new_entity_id": None},
+    {**RENAME, "name": "Synthetic"},
+    # A storage helper the lane does not own, or under another type's field.
+    *({"type": "timer/delete", "timer_id": other} for other in (
+        "users_own_timer", "hamcp_g4_", "HAMCP_G4_EDIT_TIMER_" + HEX, "timer.hamcp_g4_edit_timer_" + HEX, None)),
+    {"type": "timer/delete", "counter_id": "hamcp_g4_edit_timer_" + HEX},
+    # A type this lane does not list, a read it does not send, and a reload.
+    {"type": "schedule/list"}, {"type": "timer/list", "domain": "x"},
+    {"type": "config/entity_registry/get", "entity_id": "timer.hamcp_g4_edit_timer_" + HEX},
+    {"type": "call_service", "domain": "timer", "service": "reload"},
+    # What only the helper lane sends.
+    *CREATED_HELPER_ONLY,
+)
+CREATED_SCENE_NEAR = (*CREATED_NEAR, *CREATED_HELPER_ONLY, *CREATED_STORAGE_ONLY)
+# And what only the storage lane sends is as far from the helper lane's list.
+CREATED_HELPER_NEAR = (*CREATED_NEAR, *CREATED_STORAGE_ONLY)
 SEQ13_EXAMPLES = (
     {"type": S.ENTITY_GET, "entity_id": "input_boolean.seq13_lane_" + HEX},
     {"type": S.ENTITY_GET, "entity_id": S.ABSENT},
@@ -521,6 +571,10 @@ NAMED = (
       for assistant in X.KNOWN_ASSISTANTS),
     ("thread_matter", TOPOLOGY_READ, ("refresh",)),
     ("thread_matter_a2", TOPOLOGY_READ, ("refresh",)),
+    # HAMCP-552: every seed field, and the drift's, is the one value the lane sends.
+    *(("created_storage", CREATED_STORAGE_EXAMPLES[7 + index], tuple(created.STORAGE_SEEDS[kind]))
+      for index, kind in enumerate(STORAGE_KINDS)),
+    ("created_storage", DRIFT, ("icon", "duration", "restore")),
 )
 
 
@@ -543,6 +597,8 @@ def others(value):
             yield value.upper()
     elif type(value) is bool:
         yield not value
+    elif type(value) is int:
+        yield from (value + 1, value - 1, *([0] if value else []))
     elif value is None:
         # None is the one value of its type, so here it is any other value at all.
         yield from ("", "synthetic-other-364", False, 0, [], {})
@@ -589,7 +645,8 @@ def security_signatures():
 
 SOCKET_METHODS = frozenset({"ok", "call", "refused"})
 # Every name a lane's client class goes by in its script.
-BUILDERS = frozenset({"RawWebSocket", "LaneRaw", "RawCore", "SceneLaneRaw", "HelperLaneRaw", "A2RawCore"})
+BUILDERS = frozenset({"RawWebSocket", "LaneRaw", "RawCore", "SceneLaneRaw", "HelperLaneRaw", "StorageHelperLaneRaw",
+                      "A2RawCore"})
 THREAD_DIAL = {"max_msg_size": thread.HARNESS_FRAME_BYTES}
 LANES = (
     lane("entity_metadata", entity, entity.RawWebSocket, call, MAIN_SOCKET, ENTITY_EXAMPLES, ENTITY_NEAR,
@@ -609,9 +666,13 @@ LANES = (
          lambda: shape_signatures(created.SCENE_RAW_COMMANDS), settings=configured_local, earlier_check=True,
          commands=created.SCENE_RAW_COMMANDS),
     lane("created_helper", created, created.HelperLaneRaw, call, LOCAL_SOCKET, CREATED_HELPER_EXAMPLES,
-         CREATED_NEAR, (("created_object_contract_acceptance.py", created),), SOCKET_METHODS, 30,
+         CREATED_HELPER_NEAR, (("created_object_contract_acceptance.py", created),), SOCKET_METHODS, 30,
          lambda: shape_signatures(created.HELPER_RAW_COMMANDS), settings=configured_local, earlier_check=True,
          commands=created.HELPER_RAW_COMMANDS),
+    lane("created_storage", created, created.StorageHelperLaneRaw, call, LOCAL_SOCKET, CREATED_STORAGE_EXAMPLES,
+         CREATED_STORAGE_NEAR, (("created_object_contract_acceptance.py", created),), SOCKET_METHODS, 30,
+         lambda: shape_signatures(created.STORAGE_HELPER_RAW_COMMANDS), settings=configured_local,
+         earlier_check=True, commands=created.STORAGE_HELPER_RAW_COMMANDS),
     lane("security_metadata", security, security.RawCore, command, LOCAL_SOCKET, SECURITY_EXAMPLES, SECURITY_NEAR,
          (("security_metadata_contract_acceptance.py", security),), frozenset({"result", "command"}), 60,
          security_signatures),
@@ -627,7 +688,7 @@ BY_NAME = {item.name: item for item in LANES}
 SHAPED = tuple(item for item in LANES if item.module is not security)
 # The two Thread/Matter lanes: a Core, a client class and a closed list each.
 THREAD_LANES = tuple(item for item in LANES if item.module in (thread, a2))
-# The two created-object lanes: one script and one Core, a client class and a closed list each.
+# The three created-object lanes: one script and one Core, a client class and a closed list each.
 CREATED_LANES = tuple(item for item in LANES if item.module is created)
 # The lanes the Core harness runs, on its Core; the others each start a Core of their own.
 HARNESS_LANES = tuple(item for item in SHAPED if item.pin == MAIN_SOCKET)
@@ -1093,20 +1154,52 @@ class ClosedList(ClientCase):
             {"type": "input_number/delete", "input_number_id": created.LANE_ID}))
         self.assertEqual((type(created.LANE_ID), created.LANE_ID.pattern, created.LANE_ID.flags & ~re.UNICODE),
                          (re.Pattern, "hamcp_g4_[0-9a-z_]{1,48}", 0))
-        for commands in (created.SCENE_RAW_COMMANDS, created.HELPER_RAW_COMMANDS):
+        # HAMCP-552: the storage-helper lane's, with each seed and the drift written out too.
+        kinds = ("counter", "input_button", "input_datetime", "input_select", "input_text", "timer")
+        seeds = {
+            "counter": {"icon": "mdi:counter", "initial": 3, "minimum": 0, "maximum": 12, "restore": True,
+                        "step": 1},
+            "input_button": {"icon": "mdi:radiobox-marked"},
+            "input_datetime": {"icon": "mdi:calendar-clock", "has_date": True, "has_time": True,
+                               "initial": "2026-03-04 05:06:07"},
+            "input_select": {"icon": "mdi:format-list-bulleted", "options": ["north", "south", "east"],
+                             "initial": "south"},
+            "input_text": {"icon": "mdi:form-textbox", "min": 0, "max": 24, "initial": "seed", "mode": "text"},
+            "timer": {"icon": "mdi:timer", "duration": "0:04:00", "restore": False}}
+        self.assertEqual(created.STORAGE_DOMAINS, kinds)
+        self.assertEqual(created.STORAGE_SEEDS, seeds)
+        self.assertEqual(created.STORAGE_HELPER_RAW_COMMANDS, (
+            registry_list, *({"type": kind + "/list"} for kind in kinds),
+            *({"type": kind + "/create", "name": created.STORAGE_NAME, **seeds[kind]} for kind in kinds),
+            {"type": "timer/update", "timer_id": created.LANE_ID, "name": created.STORAGE_NAME,
+             "icon": "mdi:timer", "duration": "0:09:00", "restore": False},
+            {"type": "config/entity_registry/update", "entity_id": created.LANE_ENTITY,
+             "new_entity_id": created.LANE_ENTITY},
+            *({"type": kind + "/delete", kind + "_id": created.LANE_ID} for kind in kinds)))
+        self.assertEqual((created.STORAGE_NAME.pattern, created.STORAGE_NAME.flags & ~re.UNICODE), (
+            "HAMCP G4 (?:edit|stale|rename|withheld) (?:counter|input_button|input_datetime|input_select"
+            "|input_text|timer) [0-9a-f]{8}", 0))
+        self.assertEqual((created.LANE_ENTITY.pattern, created.LANE_ENTITY.flags & ~re.UNICODE), (
+            "(?:scene|input_boolean|input_number|counter|input_button|input_datetime|input_select"
+            "|input_text|timer)\\.hamcp_g4_[0-9a-z_]{1,72}", 0))
+        for commands in (created.SCENE_RAW_COMMANDS, created.HELPER_RAW_COMMANDS,
+                         created.STORAGE_HELPER_RAW_COMMANDS):
             self.assertIs(type(commands), tuple)
             self.assertEqual([type(shape) for shape in commands], [dict] * len(commands))
         # One list per lane and no list for the script: each class holds its own, and the
         # class both extend lists nothing.
         self.assertFalse(hasattr(created, "RAW_COMMANDS"))
         self.assertIsNot(created.SCENE_RAW_COMMANDS, created.HELPER_RAW_COMMANDS)
+        self.assertIsNot(created.HELPER_RAW_COMMANDS, created.STORAGE_HELPER_RAW_COMMANDS)
         self.assertEqual(created.LANE_CLIENTS, {"scene_create_delete": created.SceneLaneRaw,
-                                                "created_helper_delete": created.HelperLaneRaw})
+                                                "created_helper_delete": created.HelperLaneRaw,
+                                                "storage_helper_configuration": created.StorageHelperLaneRaw})
         self.assertEqual(set(created.LANE_CLIENTS), set(created.LANES))
         self.assertIs(vars(created.SceneLaneRaw)["commands"], created.SCENE_RAW_COMMANDS)
         self.assertIs(vars(created.HelperLaneRaw)["commands"], created.HELPER_RAW_COMMANDS)
+        self.assertIs(vars(created.StorageHelperLaneRaw)["commands"], created.STORAGE_HELPER_RAW_COMMANDS)
         self.assertEqual(vars(created.LaneRaw)["commands"], ())
-        for client in (created.SceneLaneRaw, created.HelperLaneRaw):
+        for client in (created.SceneLaneRaw, created.HelperLaneRaw, created.StorageHelperLaneRaw):
             self.assertEqual(set(vars(client)) - {"__module__", "__doc__", "__firstlineno__",
                                                   "__static_attributes__"}, {"commands"})
 
@@ -1133,10 +1226,41 @@ class ClosedList(ClientCase):
         self.assertEqual([shape for shape in created.SCENE_RAW_COMMANDS
                           if shape not in created.HELPER_RAW_COMMANDS], [])
 
+    async def test_the_storage_lane_and_the_other_two_refuse_each_others_own_commands(self):
+        # HAMCP-552: the storage lane shares only the registry read with either other lane.
+        scene, helper, storage = (BY_NAME[name] for name in ("created_scene", "created_helper", "created_storage"))
+        only_storage = [shape for shape in created.STORAGE_HELPER_RAW_COMMANDS
+                        if shape not in created.SCENE_RAW_COMMANDS]
+        self.assertEqual(len(only_storage), 20)
+        self.assertEqual([shape for shape in created.STORAGE_HELPER_RAW_COMMANDS
+                          if shape in created.HELPER_RAW_COMMANDS], [{"type": created.REGISTRY_LIST}])
+        self.assertEqual(len(CREATED_STORAGE_ONLY), 20)
+        for payload in CREATED_STORAGE_ONLY:
+            with self.subTest(payload=payload):
+                self.assertTrue(entity.raw_command_listed(payload, tuple(only_storage)))
+                reply, events = await self.sent(storage, copy.deepcopy(payload))
+                self.assertIs(reply["success"], True)
+                self.assertEqual(events[-1][1], {"id": 1, **payload})
+                for other in (scene, helper):
+                    self.assertFalse(entity.raw_command_listed(payload, other.commands))
+                    await self.refused_command(other, copy.deepcopy(payload))
+        for shape in only_storage:
+            self.assertTrue(any(entity.raw_command_listed(payload, (shape,)) for payload in CREATED_STORAGE_ONLY))
+        # And the helper lane's own commands are refused by the storage lane.
+        for payload in CREATED_HELPER_ONLY:
+            with self.subTest(payload=payload):
+                await self.refused_command(storage, copy.deepcopy(payload))
+        # The governed edit itself is Engineering's: the lane client never sends an update of the
+        # approved item, only the one drift of the planned timer.
+        updates = [shape for shape in created.STORAGE_HELPER_RAW_COMMANDS if shape["type"].endswith("/update")
+                   and shape["type"] != "config/entity_registry/update"]
+        self.assertEqual([(shape["type"], shape["duration"]) for shape in updates], [("timer/update", "0:09:00")])
+        self.assertNotEqual(created.DRIFT_DURATION, created.STORAGE_EDITS["timer"]["duration"])
+
     async def test_the_class_the_created_object_lanes_extend_sends_no_command(self):
         base = lane("created_base", created, created.LaneRaw, call, LOCAL_SOCKET, (), (), (), SOCKET_METHODS, 30,
                     set, settings=configured_local, earlier_check=True, commands=())
-        for payload in CREATED_HELPER_EXAMPLES:
+        for payload in (*CREATED_HELPER_EXAMPLES, *CREATED_STORAGE_EXAMPLES):
             with self.subTest(payload=payload):
                 await self.refused_command(base, copy.deepcopy(payload))
 
@@ -1157,7 +1281,7 @@ class NamedValue(ClientCase):
             for field in fields:
                 tabled.setdefault((name, example["type"], frozenset(example), field), []).append(example[field])
         self.assertEqual(set(tabled), set(listed))
-        self.assertEqual(len(tabled), 31)
+        self.assertEqual(len(tabled), 56)
         # And the values a list names for the field are the ones the table sends: no list names one more.
         for key, values in listed.items():
             with self.subTest(field=key):
@@ -1312,8 +1436,9 @@ class CheckedFrame(ClientCase):
                 for stage in STAGES:
                     with self.subTest(lane=item.name, stage=stage, payload=example):
                         await self.changed_during(item, example, stage, nested)
-        # entity_metadata's label and alias lists, and seq-15's options, service data and dashboard.
-        self.assertEqual(count, 11)
+        # entity_metadata's label and alias lists, seq-15's options, service data and dashboard,
+        # and the storage lane's input_select seed options.
+        self.assertEqual(count, 12)
 
     async def test_the_frame_shares_nothing_with_the_callers_payload(self):
         # The copy is the client's own, and the caller's payload is left as it was.
@@ -1371,6 +1496,8 @@ def ids_calls(filename, names):
     return found
 
 
+# Every helper kind a created-object lane creates, reads back or deletes.
+CREATED_KINDS = (*created.HELPER_DOMAINS, *created.STORAGE_DOMAINS)
 # The send sites whose command is not a literal at the call: what each one sends.
 DYNAMIC_SITES = {
     "entity_metadata": {"{'type': command, **arguments}": lambda: ids_calls(
@@ -1379,11 +1506,19 @@ DYNAMIC_SITES = {
     "seq13": {"{'type': command}": lambda: ids_calls("seq13_contract_acceptance.py", seq13)},
     "seq15": {"{'type': DASHBOARD_UPDATE, 'dashboard_id': owned['dashboard'], field: value}": lambda: {
         (seq15.DASHBOARD_UPDATE, frozenset({"type", "dashboard_id", field})) for field in ("url_path", "mode")}},
-    **dict.fromkeys(("created_scene", "created_helper"), {
-        "{'type': domain + '/list'}": lambda: {
-            (domain + "/list", frozenset({"type"})) for domain in created.HELPER_DOMAINS},
-        "{'type': domain + '/delete', domain + '_id': object_id}": lambda: {
-            (domain + "/delete", frozenset({"type", domain + "_id"})) for domain in created.HELPER_DOMAINS}}),
+    # The created-object script's sites, for every helper kind; the reach test says which
+    # kinds each lane sends them for.
+    **dict.fromkeys(("created_scene", "created_helper", "created_storage"), {
+        "{'type': domain + '/list'}": lambda kinds=CREATED_KINDS: {
+            (domain + "/list", frozenset({"type"})) for domain in kinds},
+        "{'type': domain + '/delete', domain + '_id': object_id}": lambda kinds=CREATED_KINDS: {
+            (domain + "/delete", frozenset({"type", domain + "_id"})) for domain in kinds},
+        # HAMCP-552: the storage lane's seed of each kind and its one drift of a planned timer.
+        "{'type': kind + '/create', 'name': name, **STORAGE_SEEDS[kind]}": lambda kinds=created.STORAGE_DOMAINS: {
+            (kind + "/create", frozenset({"type", "name", *created.STORAGE_SEEDS[kind]})) for kind in kinds},
+        "{'type': 'timer/update', 'timer_id': object_id, 'name': name, "
+        "**{**STORAGE_SEEDS['timer'], 'duration': DRIFT_DURATION}}": lambda kinds=None: {
+            ("timer/update", frozenset({"type", "timer_id", "name", *created.STORAGE_SEEDS["timer"]}))}}),
     "security_metadata": {"payload": lambda: {
         (payload["type"], frozenset(payload)) for payload in security.SNAPSHOTS}},
     # Both Thread/Matter lanes read the topology with the product reader's own payload.
@@ -1411,7 +1546,7 @@ class LaneInventory(ClientCase):
                 # Lanes that share a script share its send sites: together their lists are those
                 # sites, and the test after the next says which of them each lane reaches.
                 sharing = [other for other in LANES if other.sources == item.sources]
-                self.assertEqual(len(sharing), 2 if item in CREATED_LANES else 1)
+                self.assertEqual(len(sharing), 3 if item in CREATED_LANES else 1)
                 self.assertEqual(sent, set().union(*(other.signatures() for other in sharing)))
 
     def test_the_loop_behind_the_seq15_dynamic_site_is_the_reviewed_one(self):
@@ -1452,7 +1587,8 @@ class LaneInventory(ClientCase):
         # A domain is one of the two helper domains wherever a helper is created or read back.
         self.assertEqual(created.LANES["created_helper_delete"]["kinds"], created.HELPER_DOMAINS)
         self.assertEqual(created.HELPER_DOMAINS, ("input_boolean", "input_number"))
-        for client in (created.LaneRaw, created.SceneLaneRaw, created.HelperLaneRaw):
+        self.assertEqual(created.LANES["storage_helper_configuration"]["kinds"], created.STORAGE_DOMAINS)
+        for client in (created.LaneRaw, created.SceneLaneRaw, created.HelperLaneRaw, created.StorageHelperLaneRaw):
             self.assertIs(client.ok, entity.RawWebSocket.ok)
             self.assertIs(client.call, entity.RawWebSocket.call)
 
@@ -1494,7 +1630,7 @@ class LaneInventory(ClientCase):
         builders = BUILDERS
         own = {"entity_metadata": "RawWebSocket", "configuration_delete": "LaneRaw", "seq13": "LaneRaw",
                "seq15": "LaneRaw", "created_scene": "SceneLaneRaw", "created_helper": "HelperLaneRaw",
-               "security_metadata": "RawCore", "thread_matter": "RawCore", "thread_matter_a2": "A2RawCore"}
+               "created_storage": "StorageHelperLaneRaw", "security_metadata": "RawCore", "thread_matter": "RawCore", "thread_matter_a2": "A2RawCore"}
         self.assertEqual(set(own), {item.name for item in LANES})
         for item in LANES:
             with self.subTest(lane=item.name):
@@ -1517,8 +1653,8 @@ class LaneInventory(ClientCase):
                     # under (the next test). The names are otherwise each class's base and that table.
                     self.assertEqual(built, [])
                     self.assertEqual(bases, [("LaneRaw", "RawWebSocket"), ("SceneLaneRaw", "LaneRaw"),
-                                             ("HelperLaneRaw", "LaneRaw")])
-                    self.assertEqual(uses, len(bases) + 2)
+                                             ("HelperLaneRaw", "LaneRaw"), ("StorageHelperLaneRaw", "LaneRaw")])
+                    self.assertEqual(uses, len(bases) + len(created.LANE_CLIENTS))
                 elif item.name == "thread_matter_a2":
                     # The script and its runner each build the A2 class once, for the one run; the
                     # only other use of any of these names is that class naming the A1 client as its base.
@@ -1544,7 +1680,8 @@ class LaneInventory(ClientCase):
         self.assertEqual([type(node.ctx) for node in table], [ast.Store, ast.Load])
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         self.assertEqual(ast.unparse(parents[table[0]]), "LANE_CLIENTS = {'scene_create_delete': SceneLaneRaw, "
-                                                         "'created_helper_delete': HelperLaneRaw}")
+                                                         "'created_helper_delete': HelperLaneRaw, "
+                                                         "'storage_helper_configuration': StorageHelperLaneRaw}")
         self.assertIn(parents[table[0]], tree.body)
         build = parents[parents[parents[table[1]]]]
         self.assertEqual(ast.unparse(build), "raw = LANE_CLIENTS[lane](configured)")
@@ -1559,8 +1696,9 @@ class LaneInventory(ClientCase):
                           and "lane" in [argument.arg for argument in node.args.args] and node is not run], [])
 
     def test_each_created_object_lane_reaches_exactly_the_sends_on_its_list(self):
-        # The two lanes share a script, so which of its send sites a lane reaches is read from
-        # what that lane runs: its scenarios, its predecessor probe, and clean-up of what it owns.
+        # The three lanes share a script, so which of its send sites a lane reaches is read from
+        # what that lane runs: its scenarios, its predecessor probe, the fixtures it asks for,
+        # and clean-up of what it owns.
         tree = ast.parse((SCRIPTS / "created_object_contract_acceptance.py").read_text(encoding="utf-8"))
         top = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
@@ -1579,9 +1717,23 @@ class LaneInventory(ClientCase):
         # ``run`` picks the predecessor probe by lane, in one place.
         (choice,) = [node for node in ast.walk(top["run"]) if isinstance(node, ast.If)
                      and ast.unparse(node.test) == "lane == 'scene_create_delete'"]
-        probes = {"scene_create_delete": named(*choice.body), "created_helper_delete": named(*choice.orelse)}
+        (helper_choice,) = choice.orelse
+        self.assertEqual(ast.unparse(helper_choice.test), "lane == 'created_helper_delete'")
+        probes = {"scene_create_delete": named(*choice.body), "created_helper_delete": named(*helper_choice.body),
+                  "storage_helper_configuration": named(*helper_choice.orelse)}
         self.assertEqual(probes, {"scene_create_delete": {"scene_probe", "withheld_scene_create"},
-                                  "created_helper_delete": {"withheld_helper_undo"}})
+                                  "created_helper_delete": {"withheld_helper_undo"},
+                                  "storage_helper_configuration": {"storage_update", "withheld_storage_edit"}})
+        # The fixtures a scenario asks the context for are run's own closures, each one send.
+        closures = {node.name: node for node in top["run"].body if isinstance(node, ast.AsyncFunctionDef)}
+        (handed,) = [node for node in ast.walk(top["run"]) if isinstance(node, ast.keyword) and node.arg == "fixtures"]
+        self.assertEqual(ast.unparse(handed.value), "{'seed': seed, 'drift': drift, 'rename': rename}")
+        fixture_sends = {}
+        for fixture in ("seed", "drift", "rename"):
+            (body,) = closures[fixture].body
+            self.assertIsInstance(body, ast.Return)
+            self.assertEqual(ast.unparse(body.value.value.func), "raw.ok")
+            fixture_sends[fixture] = ast.unparse(body.value.value.args[0])
         # What a Reader method sends, with the methods it calls on itself.
         reader = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Reader")
         methods = {node.name: node for node in reader.body if isinstance(node, ast.AsyncFunctionDef)}
@@ -1613,10 +1765,16 @@ class LaneInventory(ClientCase):
                  and node.func.attr in SOCKET_METHODS and ast.unparse(node.func.value) == "raw"}
         self.assertEqual(sends, {"{'type': REGISTRY_LIST}": False, "{'type': domain + '/list'}": True,
                                  "{'type': domain + '/delete', domain + '_id': object_id}": True})
-        resolve = {"{'type': REGISTRY_LIST}": lambda: {(created.REGISTRY_LIST, frozenset({"type"}))},
-                   **DYNAMIC_SITES["created_helper"]}
-        owners = {}
-        for item, name in zip(CREATED_LANES, ("scene_create_delete", "created_helper_delete")):
+        rename = "{'type': 'config/entity_registry/update', 'entity_id': entity_id, 'new_entity_id': new_entity_id}"
+        self.assertEqual(fixture_sends["rename"], rename)
+        resolve = {"{'type': REGISTRY_LIST}": lambda kinds: {(created.REGISTRY_LIST, frozenset({"type"}))},
+                   rename: lambda kinds: {("config/entity_registry/update",
+                                           frozenset({"type", "entity_id", "new_entity_id"}))},
+                   **DYNAMIC_SITES["created_storage"]}
+        owners, asked = {}, {}
+        names = ("scene_create_delete", "created_helper_delete", "storage_helper_configuration")
+        self.assertEqual([item.name for item in CREATED_LANES], ["created_scene", "created_helper", "created_storage"])
+        for item, name in zip(CREATED_LANES, names):
             with self.subTest(lane=name):
                 self.assertIs(item.client, created.LANE_CLIENTS[name])
                 scenarios = {created.SCENARIOS[scenario].__qualname__.split(".")[0]
@@ -1632,9 +1790,16 @@ class LaneInventory(ClientCase):
                                    for function in reached for node in ast.walk(top[function]))
                 sent = {"{'type': REGISTRY_LIST}"}.union(*(reads(method) for method in used & set(methods)))
                 sent |= {text for text, helpers_only in sends.items() if owners[name] or not helpers_only}
+                asked[name] = {node.slice.value for function in reached for node in ast.walk(top[function])
+                               if isinstance(node, ast.Subscript) and ast.unparse(node.value) == "c.fixtures"}
+                sent |= {fixture_sends[fixture] for fixture in asked[name]}
                 self.assertEqual(adds, name == "created_helper_delete")
-                self.assertEqual(set().union(*(resolve[text]() for text in sent)), item.signatures())
-        self.assertEqual(owners, {"scene_create_delete": False, "created_helper_delete": True})
+                kinds = created.LANES[name]["kinds"]
+                self.assertEqual(set().union(*(resolve[text](kinds) for text in sent)), item.signatures())
+        self.assertEqual(owners, {"scene_create_delete": False, "created_helper_delete": True,
+                                  "storage_helper_configuration": True})
+        self.assertEqual(asked, {"scene_create_delete": set(), "created_helper_delete": set(),
+                                 "storage_helper_configuration": {"seed", "drift", "rename"}})
 
 
 class LaneSettings(ClientCase):

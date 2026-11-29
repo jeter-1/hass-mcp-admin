@@ -1587,6 +1587,26 @@
       "homeassistant/helpers/entity_registry.py",
       "homeassistant/helpers/storage.py"
     ],
+    "core.storage_collection_helper_configuration_operation": [
+      "homeassistant/components/api/__init__.py",
+      "homeassistant/components/api/manifest.json",
+      "homeassistant/components/config/entity_registry.py",
+      "homeassistant/components/counter/__init__.py",
+      "homeassistant/components/counter/manifest.json",
+      "homeassistant/components/input_button/__init__.py",
+      "homeassistant/components/input_button/manifest.json",
+      "homeassistant/components/input_datetime/__init__.py",
+      "homeassistant/components/input_datetime/manifest.json",
+      "homeassistant/components/input_select/__init__.py",
+      "homeassistant/components/input_select/manifest.json",
+      "homeassistant/components/input_text/__init__.py",
+      "homeassistant/components/input_text/manifest.json",
+      "homeassistant/components/timer/__init__.py",
+      "homeassistant/components/timer/manifest.json",
+      "homeassistant/helpers/collection.py",
+      "homeassistant/helpers/entity_registry.py",
+      "homeassistant/helpers/storage.py"
+    ],
     "core.device_configuration_entity_operation": [
       "homeassistant/components/api/__init__.py",
       "homeassistant/components/config/__init__.py",

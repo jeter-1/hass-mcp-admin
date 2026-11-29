@@ -1,4 +1,4 @@
-"""Offline boundaries of the two created-object G4 lanes (HAMCP-329, HAMCP-298).
+"""Offline boundaries of the three created-object G4 lanes (HAMCP-329, HAMCP-298, HAMCP-552).
 
 No Docker, network, Home Assistant or production key. The lane scenarios run
 here against the real service and F3 runtime over the synthetic Core store, so
@@ -7,6 +7,7 @@ runner's orchestration runs with every host command replaced.
 """
 import ast
 import asyncio
+from contextlib import asynccontextmanager
 from copy import deepcopy
 import hashlib
 import inspect
@@ -32,10 +33,21 @@ from core_release_evidence import groups, manifest, passing_subset, read_json
 from entity_metadata_contract_acceptance import raw_command_listed
 
 import tests.hamcp329_298_fixtures as fixtures
+from tests.core_authority_fakes import require_core_authority
+from tests.hamcp069a_entity_fixtures import _provider_identity
+from tests.test_hamcp346_storage_helper_edits import StorageHelperCore
+from ha_mcp_engineering.audit import AuditLogger
 from ha_mcp_engineering.clients import HomeAssistantRestClient
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError
+from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration
+from ha_mcp_engineering.governance.resources import ConfigurationResourceGateway
+from ha_mcp_engineering.governance.service import ChangeGovernanceService
+from ha_mcp_engineering.governance.storage import ChangePlanRepository
+from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements, static_tool_target
+from ha_mcp_engineering.request_context import begin_request, end_request
 
 paths = fixtures.paths
+STORAGE_PROFILE = "core.storage_collection_helper_configuration_operation"
 SOURCE = {"commit": "a" * 40, "runtime_tree": "b" * 40}
 ABSENT = dict.fromkeys(("scenes", "automations", "helpers", "registry_entries"), True)
 API_URL, WEBSOCKET_URL = "http://127.0.0.1:18123/api", "ws://127.0.0.1:18123/api/websocket"
@@ -73,8 +85,8 @@ class Contracts(unittest.TestCase):
                 # A passing lane admits its own profile and nothing else.
                 self.assertEqual(passing_subset([reference], {group: True}), [reference])
                 self.assertEqual(passing_subset([reference], {"general": True}), [])
-        self.assertEqual(len({names for names in map(lane.resource_names, lane.LANES)}), 2)
-        self.assertEqual({fixtures.SCENE_PROFILE, fixtures.HELPER_PROFILE},
+        self.assertEqual(len({names for names in map(lane.resource_names, lane.LANES)}), 3)
+        self.assertEqual({fixtures.SCENE_PROFILE, fixtures.HELPER_PROFILE, STORAGE_PROFILE},
                          {capability for capability, _, _ in lane.LANES.values()})
 
     def test_the_predecessor_route_probe_is_a_complete_create_request(self):
@@ -378,7 +390,7 @@ class LaneClient(unittest.IsolatedAsyncioTestCase):
                        "hamcp_g4_x\n", "hamcp_g4_" + "a" * 49, "xhamcp_g4_x", "hamcp_g4_x y", "", None, 7,
                        b"hamcp_g4_x")
         foreign_entities = ("light.kitchen", "input_boolean.users_real_lamp", "scene.users_own_scene",
-                            "automation.hamcp_g4_x", "script.hamcp_g4_x", "input_select.hamcp_g4_x",
+                            "automation.hamcp_g4_x", "script.hamcp_g4_x", "select.hamcp_g4_x",
                             "input_boolean.hamcp_g4_", "input_boolean.hamcp_g4_x/../y", "hamcp_g4_x",
                             "input_boolean.hamcp_g4_x\n", "scene.hamcp_g4_" + "a" * 73, "", None)
         for binder, values in ((acceptance.scene_route, foreign_ids), (acceptance.automation_route, foreign_ids),
@@ -1179,8 +1191,374 @@ class Scenarios(fixtures.CreatedObjectServiceTestCase):
                          {"input_boolean/list", "input_number/list", "input_boolean/delete", "input_number/delete"})
 
 
+# -- the storage-helper lane (HAMCP-552) --------------------------------------
+STORAGE_GROUP = "storage_helper_configuration"
+
+
+class StorageCore:
+    """A synthetic Core holding the six storage helper types, their registry entries and states.
+
+    Engineering's two clients reach it only as ``command`` (each type's list and
+    update) and ``request`` (the configuration check), each checked for Core
+    authority as the real clients are. The lane's own client reaches it only
+    through the socket ``lane_socket`` stands in for, one frame at a time.
+    """
+
+    def __init__(self):
+        self.items = {kind: {} for kind in acceptance.STORAGE_DOMAINS}
+        self.entries, self.states = {}, set()
+        # Fields Core writes over what Engineering's update sent, to stand in for Core storing something else.
+        self.coerce = {}
+        # Every frame the lane's client sent after authenticating, and every URL it dialled.
+        self.frames, self.dialled = [], []
+
+    async def command(self, payload):
+        require_core_authority(self, "WS", str(payload.get("type")))
+        kind, _, verb = str(payload.get("type")).partition("/")
+        assert kind in self.items and verb in ("list", "update"), payload.get("type")
+        if verb == "list":
+            assert set(payload) == {"type"}, payload
+            return [deepcopy(item) for item in self.items[kind].values()]
+        return self.update(kind, payload, self.coerce)
+
+    async def request(self, method, path, *args, **kwargs):
+        require_core_authority(self, method, str(path))
+        assert (method, str(path)) == ("POST", "/config/core/check_config"), (method, str(path))
+        return {"result": "valid", "errors": None}
+
+    def update(self, kind, payload, coerce=None):
+        message = deepcopy(payload)
+        message.pop("type")
+        object_id = message.pop(kind + "_id")
+        if object_id not in self.items[kind]:
+            raise HomeAssistantApiError(details={"provider_response_received": True})
+        self.items[kind][object_id] = {"id": object_id, **message, **deepcopy(coerce or {})}
+        return deepcopy(self.items[kind][object_id])
+
+    def lane(self, payload):
+        """Core's answer to one command of the lane's own client: (success, result or error)."""
+        kind, _, verb = payload["type"].partition("/")
+        if payload["type"] == acceptance.REGISTRY_LIST:
+            return True, [deepcopy(entry) for entry in self.entries.values()]
+        if payload["type"] == "config/entity_registry/update":
+            entry = self.entries.pop(payload["entity_id"])
+            self.states.discard(payload["entity_id"])
+            entry["entity_id"] = payload["new_entity_id"]
+            self.entries[entry["entity_id"]] = entry
+            self.states.add(entry["entity_id"])
+            return True, {"entity_entry": deepcopy(entry)}
+        if verb == "list":
+            return True, [deepcopy(item) for item in self.items[kind].values()]
+        if verb == "create":
+            fields = {key: value for key, value in payload.items() if key != "type"}
+            object_id = fields["name"].lower().replace(" ", "_")
+            self.items[kind][object_id] = {"id": object_id, **fields}
+            entity_id = kind + "." + object_id
+            self.entries[entity_id] = {"entity_id": entity_id, "platform": kind, "unique_id": object_id}
+            self.states.add(entity_id)
+            return True, deepcopy(self.items[kind][object_id])
+        if payload[kind + "_id"] not in self.items[kind]:
+            return False, {"code": "not_found"}
+        if verb == "update":
+            return True, self.update(kind, payload)
+        assert verb == "delete", verb
+        del self.items[kind][payload[kind + "_id"]]
+        for entity_id, entry in list(self.entries.items()):
+            if (entry["platform"], entry["unique_id"]) == (kind, payload[kind + "_id"]):
+                del self.entries[entity_id]
+                self.states.discard(entity_id)
+        return True, None
+
+
+def lane_socket(core):
+    """A stand-in for ``lane_session``: the shipped ``call`` runs unchanged up to one synthetic socket."""
+    class Socket:
+        def __init__(self):
+            self.incoming = [{"type": "auth_required"}]
+
+        async def receive_json(self):
+            return self.incoming.pop(0)
+
+        async def send_json(self, frame):
+            if frame.get("type") == "auth":
+                self.incoming.append({"type": "auth_ok"})
+                return
+            frame = deepcopy(frame)
+            number = frame.pop("id")
+            core.frames.append(deepcopy(frame))
+            success, value = core.lane(frame)
+            self.incoming.append({"id": number, "type": "result", "success": success,
+                                  **({"result": value} if success else {"error": value})})
+
+    @asynccontextmanager
+    async def connect(url):
+        core.dialled.append(str(url))
+        yield Socket()
+
+    @asynccontextmanager
+    async def session(*, timeout):
+        yield SimpleNamespace(ws_connect=connect)
+    return session
+
+
+class StateRoute:
+    """The guarded REST client's contract for the one route the storage lane sends: a state read."""
+
+    def __init__(self, core):
+        self.core, self.sent = core, []
+
+    async def request(self, method, path, body=None, raw=False, expected_statuses=frozenset()):
+        route = paths.require_route(path, method)
+        paths.request_url(API_URL, route, method)
+        self.sent.append((method, route.template))
+        assert (method, route.template) == ("GET", acceptance.STATE_ROUTE), (method, route.template)
+        if route.values[0] in self.core.states:
+            return {"state": "idle"}
+        assert 404 in expected_statuses
+        return fixtures.ExpectedHttpStatus(404)
+
+
+class StorageScenarios(unittest.IsolatedAsyncioTestCase):
+    """The storage-helper lane's scenarios, unchanged, over the real service, F3 runtime and gateway.
+
+    Core admission is the HAMCP-346 double: no owner-signed registry names
+    the profile yet, so the real ``CoreRuntime`` with a signed entry is the
+    local heavy run's, not this test's.
+    """
+
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.store, self.log = StorageCore(), acceptance.RequestLog()
+        gateway = ConfigurationResourceGateway(acceptance.ObservedRest(self.store, self.log),
+                                               acceptance.ObservedWebSocket(self.store, self.log))
+        self.service = ChangeGovernanceService(
+            ChangePlanRepository(root / "plans"), gateway,
+            AuditLogger(str(root / "audit.jsonl"), "hamcp552-synthetic-audit"),
+            sensitive_values=("hamcp552-synthetic-audit",))
+        self.core = StorageHelperCore()
+        self.service.f3_runtime = F3RuntimeIntegration(
+            service=self.service, storage_root=str(root / "plans"), configuration_gateway=gateway,
+            backup_gateway=None, lifecycle_gateway=None, provider_identity_reader=_provider_identity,
+            retention_days=90, core_runtime=self.core)
+        await self.service.f3_runtime.recover_once("startup")
+        self.telemetry, self.token = begin_request("hamcp552-offline-lane")
+        self.telemetry.caller_id = acceptance.CALLER
+        patcher = patch("lane_session.lane_session", lane_socket(self.store))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.raw = acceptance.LANE_CLIENTS[STORAGE_GROUP](configured())
+        self.raw.client = StateRoute(self.store)
+        raw = self.raw
+
+        # The lane's three fixture writes, as ``acceptance.run`` defines them.
+        async def seed(kind, name):
+            return await raw.ok({"type": kind + "/create", "name": name, **acceptance.STORAGE_SEEDS[kind]})
+
+        async def drift(object_id, name):
+            return await raw.ok({"type": "timer/update", "timer_id": object_id, "name": name,
+                                 **{**acceptance.STORAGE_SEEDS["timer"], "duration": acceptance.DRIFT_DURATION}})
+
+        async def rename(entity_id, new_entity_id):
+            return await raw.ok({"type": "config/entity_registry/update", "entity_id": entity_id,
+                                 "new_entity_id": new_entity_id})
+        self.lane_context = acceptance.Context(
+            service=self.service, log=self.log, reader=acceptance.Reader(raw.status, raw.ok), scene_plan=None,
+            configuration_plan=lambda operations: self.service.create_configuration_plan(
+                title="HAMCP G4 created-object lane", description="Synthetic governed edit",
+                operations=list(operations)),
+            add_automation=None, members=(), fixtures={"seed": seed, "drift": drift, "rename": rename},
+            suffix="0a1b2c3d", settle=0)
+
+    async def asyncTearDown(self):
+        end_request(self.token)
+
+    async def receipt(self, version="2026.11.3"):
+        """A receipt shaped as ``acceptance.run`` builds it, from the offline scenarios."""
+        c = self.lane_context
+        admission = {"profile_available": False, "control_capability_acquired": True}
+        self.core.withdraw()
+        probe = {"title": "HAMCP G4 withheld", "description": "Synthetic governed edit",
+                 "operations": [acceptance.storage_update("timer", "hamcp_g4_withheld_route", {})]}
+        lease = self.core.acquire(static_tool_requirements("create_configuration_plan", probe),
+                                  target=static_tool_target("create_configuration_plan", probe))
+        self.assertIsNotNone(lease)
+        admission.update(await acceptance.withheld_storage_edit(c), route_acquired=True)
+        self.core.admit()
+        scenarios = await acceptance.run_scenarios(STORAGE_GROUP, c)
+        absence = await acceptance.cleanup_fixtures(self.raw, c.owned, attempts=2, delay=0)
+        count = acceptance.LANE_CORES[STORAGE_GROUP][version]
+        return {"result": "PASS", "model": acceptance.MODEL, "lane": STORAGE_GROUP, "core": version,
+                "profile": acceptance.reference(STORAGE_GROUP), "engineering_source": SOURCE,
+                "authority_transition": [count, count + 1], "production_authority": False,
+                "predecessor_admission": admission,
+                "engineering_write_kinds": sorted(set(self.log.writes_since(0))),
+                "authority_leases_released": True, "scenarios": scenarios, "fixture_absence": absence}
+
+    def verify(self, receipt, version="2026.11.3", group=STORAGE_GROUP):
+        with patch.object(acceptance, "engineering_source", return_value=SOURCE):
+            return acceptance.verify_result(group, acceptance.load_receipt(acceptance.receipt_bytes(receipt)),
+                                            core_version=version,
+                                            predecessor_count=acceptance.LANE_CORES[STORAGE_GROUP][version])
+
+    def refuses(self, receipt, *path, value):
+        changed = deepcopy(receipt)
+        target = changed
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+        with self.subTest(path=path, value=value), self.assertRaises((AssertionError, KeyError, TypeError)):
+            self.verify(changed)
+
+    async def test_storage_lane_edits_undoes_and_refuses_on_both_cores(self):
+        receipt = await self.receipt()
+        expected = {"lane": STORAGE_GROUP, "profile_fingerprint": lane.LANES[STORAGE_GROUP][1],
+                    "kinds": sorted(acceptance.STORAGE_DOMAINS),
+                    "scenarios": sorted(acceptance.LANES[STORAGE_GROUP]["scenarios"]), "result": "PASS"}
+        # Josh's Q13: one receipt per Core entry, each checked against its own version and predecessor.
+        self.assertEqual(sorted(acceptance.LANE_CORES[STORAGE_GROUP]), ["2026.11.0", "2026.11.3"])
+        for version in acceptance.LANE_CORES[STORAGE_GROUP]:
+            with self.subTest(version=version):
+                self.assertEqual(self.verify({**receipt, "core": version}, version), expected)
+                other = "2026.11.0" if version == "2026.11.3" else "2026.11.3"
+                with self.assertRaises(AssertionError):
+                    self.verify({**receipt, "core": other}, version)
+        self.assertEqual(receipt["authority_transition"], [38, 39])
+        before, scenarios = receipt["predecessor_admission"], receipt["scenarios"]
+        self.assertEqual(before, {
+            "profile_available": False, "control_capability_acquired": True, "reason_code": acceptance.PENDING,
+            "core_capability": STORAGE_PROFILE, "ha_requests": 0, "undo_writes": [], "plan_created": False,
+            "helper_unchanged": True, "route_acquired": True})
+        self.assertEqual(receipt["engineering_write_kinds"],
+                         sorted(kind + "/update" for kind in acceptance.STORAGE_DOMAINS))
+        self.assertEqual(list(scenarios), list(acceptance.LANES[STORAGE_GROUP]["scenarios"]))
+        # Each ordinary edit, and its undo, is one update of the whole item, exactly as approved.
+        updates = [(kind, payload) for kind, payload in zip(self.log.kinds, self.log.payloads)
+                   if kind.endswith("/update")]
+        self.assertEqual([kind for kind, _ in updates],
+                         [kind + "/update" for kind in acceptance.STORAGE_DOMAINS for _ in range(2)])
+        for kind in acceptance.STORAGE_DOMAINS:
+            edit, undo = (payload for name, payload in updates if name == kind + "/update")
+            object_id = "hamcp_g4_edit_" + kind + "_0a1b2c3d"
+            seeded = {"name": "HAMCP G4 edit " + kind + " 0a1b2c3d", **acceptance.STORAGE_SEEDS[kind]}
+            self.assertEqual(edit, {"type": kind + "/update", kind + "_id": object_id,
+                                    **seeded, **acceptance.STORAGE_EDITS[kind]})
+            self.assertEqual(undo, {"type": kind + "/update", kind + "_id": object_id, **seeded})
+        self.assertEqual(scenarios["stale_edit_refused"]["children"], [["update_helper", "preflight_rejected", 0]])
+        self.assertEqual(scenarios["renamed_entity_refused"]["engineering_requests"], ["input_button/list"])
+        # Engineering only listed, updated and checked the configuration; the lane's client did the rest.
+        self.assertLessEqual(set(self.log.kinds), {
+            *(kind + verb for kind in acceptance.STORAGE_DOMAINS for verb in ("/list", "/update")),
+            "POST /config/core/check_config"})
+        self.assertEqual(receipt["fixture_absence"], ABSENT)
+        self.assertEqual((self.store.items, self.store.entries, self.store.states),
+                         ({kind: {} for kind in acceptance.STORAGE_DOMAINS}, {}, set()))
+        other = lane.LANES["created_helper_delete"][1]
+        for path, value in (
+                (("result",), "WITHHELD"), (("core",), "2026.7.2"), (("production_authority",), True),
+                (("authority_transition",), [32, 33]), (("profile", "contract_fingerprint"), other),
+                (("engineering_source", "runtime_tree"), "c" * 40),
+                (("engineering_write_kinds",), ["timer/delete", "timer/update"]),
+                (("engineering_write_kinds",), ["input_boolean/update"]),
+                (("fixture_absence", "helpers"), False), (("fixture_absence", "registry_entries"), False),
+                (("authority_leases_released",), False),
+                (("predecessor_admission", "reason_code"), "other"),
+                (("predecessor_admission", "core_capability"), "core.created_helper_delete_operation"),
+                (("predecessor_admission", "route_acquired"), False),
+                (("predecessor_admission", "ha_requests"), 1),
+                (("predecessor_admission", "plan_created"), True),
+                (("predecessor_admission", "helper_unchanged"), False),
+                (("predecessor_admission", "undo_writes"), ["timer/update"]),
+                (("scenarios", "edit_counter", "writes"), ["counter/update", "counter/update"]),
+                (("scenarios", "edit_counter", "task_state"), "succeeded_unverified"),
+                (("scenarios", "edit_counter", "children"), [["update_helper", "succeeded_verified", 2]]),
+                (("scenarios", "edit_timer", "update_is_approved_item"), False),
+                (("scenarios", "edit_input_text", "readback_matches"), False),
+                (("scenarios", "edit_input_button", "fields_changed"), ["name"]),
+                (("scenarios", "edit_input_datetime", "readback_fingerprint"), "sha256:short"),
+                (("scenarios", "undo_input_datetime", "readback_fingerprint"),
+                 scenarios["edit_input_datetime"]["readback_fingerprint"]),
+                (("scenarios", "undo_input_select", "restored_seed"), False),
+                (("scenarios", "undo_input_text", "rollback_status"), "refused"),
+                (("scenarios", "undo_timer", "writes"), []),
+                (("scenarios", "stale_edit_refused", "task_state"), "succeeded_verified"),
+                (("scenarios", "stale_edit_refused", "writes"), ["timer/update"]),
+                (("scenarios", "stale_edit_refused", "check"), "other"),
+                (("scenarios", "stale_edit_refused", "drift_retained"), False),
+                (("scenarios", "renamed_entity_refused", "error_code"), "other"),
+                (("scenarios", "renamed_entity_refused", "plan_created"), True),
+                (("scenarios", "renamed_entity_refused", "engineering_requests"),
+                 ["input_button/list", "input_button/update"]),
+                (("scenarios", "renamed_entity_refused", "helper_unchanged"), False)):
+            self.refuses(receipt, *path, value=value)
+        for name in acceptance.LANES[STORAGE_GROUP]["scenarios"]:
+            changed = deepcopy(receipt)
+            del changed["scenarios"][name]
+            with self.subTest(missing=name), self.assertRaises(AssertionError):
+                self.verify(changed)
+        # Neither other lane's check accepts this lane's receipt.
+        for group in ("scene_create_delete", "created_helper_delete"):
+            with self.subTest(group=group), self.assertRaises((AssertionError, KeyError)):
+                self.verify(receipt, group=group)
+
+    async def test_the_storage_lane_sends_each_command_on_its_list_and_no_other(self):
+        await self.receipt()
+        sent, commands = self.store.frames, acceptance.STORAGE_HELPER_RAW_COMMANDS
+        self.assertIs(acceptance.LANE_CLIENTS[STORAGE_GROUP].commands, commands)
+        self.assertTrue(sent)
+        self.assertEqual(set(self.store.dialled), {acceptance.RAW_CORE_URL})
+        for payload in sent:
+            self.assertTrue(raw_command_listed(payload, commands), payload)
+        for shape in commands:
+            self.assertTrue(any(raw_command_listed(payload, (shape,)) for payload in sent), shape)
+        # The one drift and the one rename each name a helper this run owns.
+        owned = {kind + "." + object_id for kind, object_id in self.lane_context.owned["helpers"]}
+        drifts = [payload for payload in sent if payload["type"] == "timer/update"]
+        renames = [payload for payload in sent if payload["type"] == "config/entity_registry/update"]
+        self.assertEqual([("timer." + payload["timer_id"]) in owned for payload in drifts], [True])
+        self.assertEqual([payload["entity_id"] in owned for payload in renames], [True])
+        self.assertEqual({method_route for method_route in self.raw.client.sent}, {("GET", acceptance.STATE_ROUTE)})
+        # The other lanes' lists would refuse every storage command in this run.
+        for group in ("scene_create_delete", "created_helper_delete"):
+            with self.subTest(group=group):
+                self.assertEqual([payload for payload in sent
+                                  if raw_command_listed(payload, acceptance.LANE_CLIENTS[group].commands)],
+                                 [payload for payload in sent if payload["type"] == acceptance.REGISTRY_LIST])
+        # An unlisted command is refused before any frame reaches Core.
+        frames = len(self.store.frames)
+        for payload in ({"type": "timer/update", "timer_id": "hamcp_g4_edit_timer_0a1b2c3d", "name": "x"},
+                        {"type": "input_boolean/create", "name": "HAMCP G4 edit timer 0a1b2c3d"},
+                        {"type": "config/entity_registry/update", "entity_id": "light.hamcp552_synthetic_other",
+                         "new_entity_id": "light.hamcp_g4_x"}):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                await self.raw.call(payload)
+        self.assertEqual(len(self.store.frames), frames)
+
+    async def test_an_edit_core_stores_differently_fails_the_lane(self):
+        self.store.coerce = {"icon": "mdi:alert"}
+        with self.assertRaises(AssertionError):
+            await acceptance.SCENARIOS["edit_counter"](self.lane_context)
+
+    async def test_a_drift_core_ignored_fails_the_stale_control(self):
+        """If the out-of-band change did not land, the stale control does not pass by accident."""
+        real = self.store.lane
+
+        def ignore_drift(payload):
+            if payload["type"] == "timer/update":
+                return True, deepcopy(self.store.items["timer"][payload["timer_id"]])
+            return real(payload)
+        self.store.lane = ignore_drift
+        with self.assertRaises(AssertionError):
+            await acceptance.stale_edit_refused(self.lane_context)
+
+
 class Reached(Exception):
     """The test stops ``acceptance.run`` here, just past the predecessor check."""
+
+
+# Every (lane, Core) pair the lane runs on locally.
+CORES = tuple((group, version) for group, versions in acceptance.LANE_CORES.items() for version in versions)
 
 
 class PredecessorSection(unittest.IsolatedAsyncioTestCase):
@@ -1191,7 +1569,7 @@ class PredecessorSection(unittest.IsolatedAsyncioTestCase):
     """
     CHECK = 'assert predecessor.route_status((spec["capability"],))["available"] is False'
 
-    async def run_to_dependency(self, lane, *, available):
+    async def run_to_dependency(self, lane, *, available, version=acceptance.CORE_VERSION, count=None):
         runtimes, dependency = [], []
 
         class Registry:
@@ -1203,7 +1581,7 @@ class PredecessorSection(unittest.IsolatedAsyncioTestCase):
                 return True
 
         class Runtime:
-            current_observation = SimpleNamespace(version=acceptance.CORE_VERSION)
+            current_observation = SimpleNamespace(version=version)
 
             def __init__(self):
                 runtimes.append(self)
@@ -1234,9 +1612,9 @@ class PredecessorSection(unittest.IsolatedAsyncioTestCase):
             async def shutdown(self):
                 return None
 
-        entry = {"version": acceptance.CORE_VERSION, "capabilities": [
+        entry = {"version": version, "capabilities": [
             {"capability_id": "synthetic.predecessor_%02d" % index}
-            for index in range(acceptance.SIGNED_PREDECESSOR_COUNT)]}
+            for index in range(acceptance.LANE_CORES[lane][version] if count is None else count)]}
         settings = SimpleNamespace(**vars(configured()), ha_url="http://127.0.0.1:18123",
                                    access_secret="synthetic-access")
         with tempfile.TemporaryDirectory() as directory, \
@@ -1256,18 +1634,29 @@ class PredecessorSection(unittest.IsolatedAsyncioTestCase):
     async def test_a_refusing_predecessor_reaches_the_withheld_path(self):
         # Control: the check holds and run() goes on to configure the
         # predecessor's dependency runtime.
-        for group in lane.LANES:
-            with self.subTest(lane=group):
+        for group, version in CORES:
+            with self.subTest(lane=group, version=version):
                 with self.assertRaises(Reached):
-                    await self.run_to_dependency(group, available=False)
+                    await self.run_to_dependency(group, available=False, version=version)
                 self.assertEqual(len(self.runtimes), 1)
                 self.assertEqual(self.dependency, self.runtimes)
 
+    async def test_a_core_the_lane_was_not_reviewed_on_is_refused_before_any_authority(self):
+        for group, version, count in (("scene_create_delete", "2026.11.3", 38),
+                                      ("created_helper_delete", "2026.11.3", 38),
+                                      ("storage_helper_configuration", "2026.7.2", 38),
+                                      ("storage_helper_configuration", "2026.11.3", 32)):
+            with self.subTest(lane=group, version=version, count=count):
+                with self.assertRaises(ValueError) as caught:
+                    await self.run_to_dependency(group, available=False, version=version, count=count)
+                self.assertEqual(caught.exception.args, ("Exact owned disposable created-object lane required",))
+                self.assertEqual((self.runtimes, self.dependency), ([], []))
+
     async def test_an_admitting_predecessor_fails_the_lane_before_any_scenario(self):
-        for group in lane.LANES:
-            with self.subTest(lane=group):
+        for group, version in CORES:
+            with self.subTest(lane=group, version=version):
                 try:
-                    await self.run_to_dependency(group, available=True)
+                    await self.run_to_dependency(group, available=True, version=version)
                 except AssertionError as error:  # assertRaises would drop the traceback
                     frame = traceback.extract_tb(error.__traceback__)[-1]
                 else:

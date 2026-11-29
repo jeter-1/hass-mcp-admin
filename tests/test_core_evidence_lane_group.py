@@ -48,7 +48,7 @@ def receipt(name, value, **changes):
     result = {"group": name, "mode": "ci", "pull": "digest", "source_commit": value["run"]["GITHUB_SHA"],
               "runtime_tree": RUNTIME, "core_version": e.slot(value)["version"], "result": "PASS",
               "cleanup": {"clean": True, "containers_absent": True, "network_absent": True}, "d6a": PROVED}
-    if name in ("scene_create_delete", "created_helper_delete"):
+    if name in ("scene_create_delete", "created_helper_delete", "storage_helper_configuration"):
         result["lane"] = name
     result.update(changes)
     return {k: v for k, v in result.items() if v is not Ellipsis}
@@ -110,11 +110,11 @@ class Scratch(unittest.TestCase):
 
 
 class GroupMap(unittest.TestCase):
-    """D1/D8: the seven lane groups, each process's receipt and every name it owns."""
+    """D1/D8: the eight lane groups, each process's receipt and every name it owns."""
 
-    def test_harness_map_is_exactly_the_seven_lane_groups(self):
+    def test_harness_map_is_exactly_the_eight_lane_groups(self):
         self.assertEqual(set(lg.HARNESSES), set(e.LANE_GROUPS))
-        self.assertEqual(len(lg.HARNESSES), 7)
+        self.assertEqual(len(lg.HARNESSES), 8)
 
     def test_names_come_from_the_harness_constants(self):
         for group in e.LANE_GROUPS:

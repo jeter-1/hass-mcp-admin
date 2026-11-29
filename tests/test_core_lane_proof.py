@@ -48,12 +48,40 @@ def refs_of(entry, group):
     return [r for r in entry['capabilities'] if r['capability_id'] in wanted]
 
 
+# HAMCP-552: the storage helper group is mapped before its first signing round, so no signed
+# entry holds it yet and the CI proof refuses it under rule 1 until that round lands.
+UNSIGNED = ('storage_helper_configuration',)
+
+
+def signed_groups():
+    return [group for group in e.LANE_GROUPS if group not in UNSIGNED]
+
+
 class Transition(unittest.TestCase):
     def setUp(self):
         self.b = signed_entry()
 
+    def test_the_unsigned_groups_are_exactly_those_no_signed_entry_holds(self):
+        ids = {r['capability_id'] for r in self.b['capabilities']}
+        self.assertEqual([g for g in e.LANE_GROUPS if not set(e.groups()[g]) <= ids], list(UNSIGNED))
+        signed, _ = w.journal(JOURNAL.read_bytes())
+        for entry in signed.accepted.entries:
+            held = {r['capability_id'] for r in entry.to_mapping()['capabilities']}
+            for group in UNSIGNED:
+                self.assertFalse(set(e.groups()[group]) & held, (entry.version, group))
+
+    def test_an_unsigned_group_refuses_before_and_after_its_compiled_references(self):
+        for group in UNSIGNED:
+            (wanted,) = e.groups()[group]
+            compiled = [{**refs_of(self.b, 'created_helper_delete')[0], 'capability_id': wanted}]
+            with self.subTest(group=group):
+                with self.assertRaisesRegex(proof.ProofRefusal, 'compiled_group_mismatch'):
+                    proof.transition(self.b, group, refs_of(self.b, group))
+                with self.assertRaisesRegex(proof.ProofRefusal, 'group_not_in_baseline'):
+                    proof.transition(self.b, group, compiled)
+
     def test_every_lane_group_is_baseline_minus_group_then_compiled(self):
-        for group in e.LANE_GROUPS:
+        for group in signed_groups():
             with self.subTest(group=group):
                 old, new = proof.transition(self.b, group, refs_of(self.b, group))
                 self.assertEqual(len(old), 37); self.assertEqual(len(new), 38)
@@ -64,7 +92,7 @@ class Transition(unittest.TestCase):
         # F5: the derived predecessor carries the six other lane-group profiles.
         old, _ = proof.transition(self.b, 'helper_value', refs_of(self.b, 'helper_value'))
         ids = {r['capability_id'] for r in old}
-        for group in set(e.LANE_GROUPS) - {'helper_value'}:
+        for group in set(signed_groups()) - {'helper_value'}:
             self.assertTrue(set(e.groups()[group]) <= ids, group)
 
     def test_rule1_group_absent_from_baseline_refuses(self):

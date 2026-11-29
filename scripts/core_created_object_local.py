@@ -1,8 +1,10 @@
-"""Committed, cached-image G4 lanes for the two created-object profiles (HAMCP-329, HAMCP-298).
+"""Committed, cached-image G4 lanes for the created-object profiles (HAMCP-329, HAMCP-298, HAMCP-552).
 
 ``--lane scene_create_delete`` proves ``core.scene_create_delete_operation`` and
 ``--lane created_helper_delete`` proves ``core.created_helper_delete_operation``
-on the exact Core 2026.11.0 image, one lane per run.
+on the exact Core 2026.11.0 image; ``--lane storage_helper_configuration`` proves
+``core.storage_collection_helper_configuration_operation`` on the exact Core
+2026.11.0 or 2026.11.3 image (``--core``), one lane and one Core per run.
 
 No Docker pulls, host-side GitHub access, publication or production authority.
 Only the cached exact Core image on a dedicated bridge; the Core host port binds
@@ -52,7 +54,23 @@ LANES = {
         "core.created_helper_delete_operation",
         "sha256:3f2e681310a009a4fc853af6fa24f8eca1c671c7dd75bddbbc8b403fec9cdbf4",
         "ha-2026-11-0-helper-delete"),
+    "storage_helper_configuration": (
+        "core.storage_collection_helper_configuration_operation",
+        "sha256:81c8d57987a316615f3b1dcab993df88431348cd43d4b4107ffb460d589b80f1",
+        "ha-2026-11-0-helper-edit"),
 }
+# Local mode's signed predecessor of each (group, Core) pair: the production
+# journal's sha256, its sequence and that entry's capability count. A pair not
+# listed is refused. The HAMCP-552 profile is signed once per entry (HAMCP-346 Q13).
+PREDECESSORS = {
+    ("scene_create_delete", VERSION): (JOURNAL_SHA256, 17, 32),
+    ("created_helper_delete", VERSION): (JOURNAL_SHA256, 17, 32),
+    ("storage_helper_configuration", "2026.11.0"): (
+        "d30648e42eec2ea8e2306ebc17971f3ec766ff1f5de82db5e90653fb97b06fb1", 19, 38),
+    ("storage_helper_configuration", "2026.11.3"): (
+        "d30648e42eec2ea8e2306ebc17971f3ec766ff1f5de82db5e90653fb97b06fb1", 19, 38),
+}
+CORES = tuple(sorted({version for _, version in PREDECESSORS}))
 NETWORK_POSTURE = {"driver": "bridge", "host_bind_address": "127.0.0.1", "egress_allowed": True}
 LABEL = "org.hamcp.lane"
 PORTS = (18123,)
@@ -116,24 +134,33 @@ def source_manifest(group, archive_path, provenance, *, release_commit=None, anc
             "profile_paths": len(profile)}
 
 
+def predecessor(group, version):
+    value = PREDECESSORS.get((group, version))
+    if value is None:
+        raise Refusal("lane_core_unreviewed")
+    return value
+
+
 @diagnostics.checked("image_verify", "journal_inputs")
-def inputs(group, journal_path, archive_path):
+def inputs(group, journal_path, archive_path, version=VERSION):
+    from core_lane_bindings import provenance_name
     from core_registry_one_tap import load_public_key
     from prepare_core_release_registry import parse_journal, require_known_contracts
-    provenance = read_json(core_lane_host.LANE_PROVENANCE)
-    if (sha256(journal_path) != JOURNAL_SHA256
+    journal_sha256, sequence, count = predecessor(group, version)
+    provenance = read_json(ROOT / "tests/fixtures" / provenance_name(version))
+    if (provenance["version"] != version or sha256(journal_path) != journal_sha256
             or sha256(archive_path) != provenance["source_archive_sha256"]):
         raise Refusal("input_hash_mismatch")
     capability, fingerprint, _ = LANES[group]
     reference = compiled_reference(group)
     if reference.get("capability_id") != capability or reference.get("contract_fingerprint") != fingerprint:
         raise Refusal("profile_fingerprint_mismatch")
-    sources = source_manifest(group, archive_path, provenance)
+    sources = source_manifest(group, archive_path, provenance, anchor=version)
     public = load_public_key((ROOT / "docs/evidence/hamcp222/core-public-key.txt").read_bytes(), pinned=True)
     current = parse_journal(Path(journal_path).read_bytes(), public)
-    if current.accepted.sequence != 17:
+    if current.accepted.sequence != sequence:
         raise Refusal("predecessor_sequence_mismatch")
-    entries = [entry for entry in current.accepted.entries if entry.version == VERSION]
+    entries = [entry for entry in current.accepted.entries if entry.version == version]
     if len(entries) != 1:
         raise Refusal("predecessor_entry_missing")
     require_known_contracts(entries[0])
@@ -142,7 +169,7 @@ def inputs(group, journal_path, archive_path):
     # entry retains its journal-authenticated identity. All actual provenance agrees.
     if any(entry[key] != value for key, value in provenance.items() if key != "entry_id"):
         raise Refusal("predecessor_provenance_mismatch")
-    if len(entry["capabilities"]) != 32 or any(
+    if len(entry["capabilities"]) != count or any(
             p["capability_id"] == capability for p in entry["capabilities"]):
         raise Refusal("predecessor_capabilities_mismatch")
     return entry, reference, sources
@@ -162,8 +189,12 @@ def ci_inputs(group, ctx, archive_path):
     return entry, reference, sources
 
 
-def images():
-    return LANE_HOST.images(upstream=False)
+def images(version=VERSION):
+    """The exact Core image of ``version`` and the fixture writer; no ha-mcp child."""
+    if version == VERSION:
+        return LANE_HOST.images(upstream=False)
+    binding = REVIEWED_CORE_BINDINGS[version]
+    return f"ghcr.io/home-assistant/home-assistant:{version}@{binding.image_index_digest}", host.FIXTURE_IMAGE
 
 
 def verify_port_mapping(name, network, container_port, host_port, run_id):
@@ -207,6 +238,7 @@ def _main(argv=None):
     parser.add_argument("--mode", choices=("local", "ci"), required=True)
     parser.add_argument("--pull", choices=("never", "digest"), required=True)
     parser.add_argument("--journal", type=Path, help="local mode only")
+    parser.add_argument("--core", choices=CORES, default=VERSION, help="local mode only (default: 2026.11.0)")
     parser.add_argument("--source-archive", type=Path, required=True)
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--core-memory", default=CORE_MEMORY, help="Core Docker limit (default: 2g)")
@@ -215,6 +247,8 @@ def _main(argv=None):
     core_lane_host.require_mode_arguments(parser, args)
     group, (core_name, network_name), lane_name = args.lane, resource_names(args.lane), LANES[args.lane][2]
     receipt = group + ".json"
+    if args.mode == "ci" and args.core != VERSION:
+        parser.error("--core is local mode only")
     limits = {"core": args.core_memory, "fixture": args.fixture_memory}
     for memory in limits.values():
         host.memory_bytes(memory)
@@ -223,12 +257,16 @@ def _main(argv=None):
             args.run_dir, lambda ctx: ci_inputs(group, ctx, args.source_archive),
             upstream=False, containers=(core_name,), network=network_name)
         admission, version = None, ctx["provenance"]["version"]
+        # CI mode's receipt fields are unchanged; ci_fields records the context's own identity.
+        journal_sha256, receipt_core = JOURNAL_SHA256, VERSION
     else:
         if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CORE_EVIDENCE_CONTEXT"):
             raise Refusal("local_only_closed_lane")
         revision = LANE_HOST.clean_revision()
-        entry, reference, sources = inputs(group, args.journal, args.source_archive)
-        core_image, fixture_image = images()
+        version = args.core
+        journal_sha256, receipt_core = predecessor(group, version)[0], version
+        entry, reference, sources = inputs(group, args.journal, args.source_archive, version)
+        core_image, fixture_image = images(version)
         for image in (core_image, fixture_image):
             cached_image(image)
         LANE_HOST.require_unclaimed((core_name,), network_name)
@@ -236,7 +274,6 @@ def _main(argv=None):
         admission = LANE_HOST.admit(run_dir, receipt, revision, (core_name,), network_name)
         if admission is None:
             return 1
-        version = VERSION
     run_id = uuid4().hex
     owned = LANE_HOST.configuration(run_dir, core_name, CONFIG, includes=INCLUDED)
     # Engineering plan, audit and synthetic-registry state of the run; removed with the fixture.
@@ -251,7 +288,7 @@ def _main(argv=None):
         os.environ.pop(name, None)
     result = {"model": "core-created-object-local-evidence-v1", "group": group,
               "result": "WITHHELD", "started_utc": utc(), "source_commit": revision,
-              "journal_sha256": JOURNAL_SHA256, "core_version": VERSION,
+              "journal_sha256": journal_sha256, "core_version": receipt_core,
               "profile_reference": reference, "contract_fingerprint": reference["contract_fingerprint"],
               **sources, "host_admission": admission, "container_memory": limits,
               "network_posture": NETWORK_POSTURE, "mode": "local", "pull": "never", "cleanup": {"clean": False}}
