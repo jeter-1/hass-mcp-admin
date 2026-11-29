@@ -1547,10 +1547,11 @@ two, `timer/list` and `counter/list` (below).
   `input_*/list` rows; Core 2026.11.3 registers both without `admin_only`.
   The tool's Core requirements are unchanged, and no Core profile, signing,
   registry, catalog or fingerprint changes. Native search never sends them:
-  it still reads the six input lists only. A timer returns `duration` and
-  `restore`; a counter returns `initial` (its stored reset value, not its
-  current count), `minimum`, `maximum`, `step` and `restore`. These fields
-  pass the same kind checks and shared sanitizer as the others; a bool is
+  it still reads the six input lists only. A timer returns `duration` (its
+  configured length, not the time remaining) and `restore`; a counter
+  returns `initial` (its stored reset value, not its current count),
+  `minimum`, `maximum`, `step` and `restore`. These fields pass the same
+  kind checks and shared sanitizer as the others; a bool is
   never accepted as a counter bound. `schedule` is not read and is refused
   as a domain.
 

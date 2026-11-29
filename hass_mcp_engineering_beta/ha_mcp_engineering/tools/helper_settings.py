@@ -59,7 +59,8 @@ async def get_helper_settings(
     value and settings: number min, max, step, mode, unit and device class;
     select options (first 100, with options_total); text min, max, mode,
     pattern and unit; datetime has_date and has_time; timer duration and
-    restore; counter minimum, maximum, step and restore. A counter's initial
+    restore; counter minimum, maximum, step and restore. A timer's duration
+    is its configured length, not the time remaining. A counter's initial
     is its stored reset value, not its current count. An input_text initial
     value is reported as presence and length only, never its text. Helpers
     defined in YAML are not in the storage collections and are not listed.

@@ -769,6 +769,7 @@ class HelperDomainTableTests(unittest.TestCase):
         description = " ".join(tool.description.split())
         for text in ("input_button, timer and counter helpers", "timer duration and restore",
                      "counter minimum, maximum, step and restore", "not its current count",
+                     "A timer's duration is its configured length, not the time remaining",
                      "presence and length only", "YAML"):
             with self.subTest(text=text):
                 self.assertIn(text, description)
