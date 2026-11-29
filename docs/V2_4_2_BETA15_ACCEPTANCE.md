@@ -6,8 +6,8 @@ Its content landed through item pull requests into the `release/2.11.0`
 integration branch (HAMCP-532), and release pull request #549 carried it to
 `main`. Sections 1 to 3 are recorded below. Section 4, the installed
 read-only acceptance, ran on 2026-11-28 after Josh deployed the release;
-its result is recorded at the end of section 4. Josh's acceptance decision
-is pending.
+its result is recorded at the end of section 4. Josh accepted the release
+on 2026-11-28.
 
 See also the release notes:
 [`V2_4_2_BETA15_RELEASE_NOTES.md`](V2_4_2_BETA15_RELEASE_NOTES.md).
@@ -312,7 +312,7 @@ result.
 PASS needs every check. If a step fails, record the response in the release
 task. Whether to roll back is Josh's decision.
 
-### Result: recorded; Josh's acceptance decision pending
+### Result: accepted by Josh
 
 HA Admin ran this stage on 2026-11-28, 17:12-17:39 CST, after Josh deployed
 the release at about 16:40 CST. Every call was a read, in one Engineering
@@ -371,7 +371,16 @@ not observe them.
 - **Reviewer family.** HA Admin, the architect and the author of this
   record are all Claude models. No reviewer from another model family
   observed the installed run.
-- **Result.** [JOSH] Josh's acceptance decision is pending.
+- **After acceptance (outside acceptance).** In an optional step after the
+  sitting, a governed helper configuration plan whose proposal omitted
+  `initial` removed the stored value on a test input_boolean. It was
+  applied and verified (`succeeded_verified`), confirming live the
+  inference in section 2.1 of the
+  [HAMCP-346 design](HAMCP_346_HELPER_EDITS_DESIGN.md) that an update
+  replaces the whole stored item. It was not one of this section's checks.
+- **Result.** Accepted by Josh on 2026-11-28, at about 18:10 CST, with
+  both corrections above. He answered "Yes" to the architect's question
+  "Accept 2.11.0?"; the architect relayed it.
 
 ## Rollback
 

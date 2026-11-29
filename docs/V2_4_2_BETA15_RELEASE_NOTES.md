@@ -24,7 +24,7 @@ head. Release pull request #549 carried 9926c7da to `main`, merged as
 `sha256:268283d79b12740b5d30865b0d23b00ad949a9459ec6c573e5303419059dad95`
 (acceptance, section 3). Josh deployed it on 2026-11-28, and HA Admin ran
 the installed read-only acceptance (acceptance, section 4) the same day.
-Josh's acceptance decision is pending.
+Josh accepted the release on 2026-11-28.
 
 ## Before you upgrade
 
