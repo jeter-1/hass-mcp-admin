@@ -141,7 +141,7 @@ STATIC_CORE_TABLE = {
     "get_security_metadata": MAPPED,  # HAMCP-134: dormant core.security_metadata_read
     "get_thread_matter_topology": MAPPED,  # HAMCP-231: dormant core.thread_matter_topology_read
     "ha_search": MAPPED,  # HAMCP-501 W6: native, search.core_contracts.READS
-    "get_helper_settings": MAPPED,  # HAMCP-519: native, search.core_contracts entity_registry + input_*/list
+    "get_helper_settings": MAPPED,  # HAMCP-519: native, search.core_contracts entity_registry + input_*/list, timer/list, counter/list
     "get_statistics": MAPPED,  # HAMCP-547: native, statistics_read.contracts.CORE_REQUIREMENTS
     "get_state_runs": MAPPED,  # HAMCP-547: native, state_runs.contracts.CORE_REQUIREMENTS
     "get_server_health": CONDITIONAL,

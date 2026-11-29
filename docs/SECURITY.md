@@ -1593,14 +1593,16 @@ three Core WebSocket read commands, held as literals in
 
 The `2.4.2-beta.15` helper settings read (HAMCP-519) adds one read-only
 native tool, `get_helper_settings`. It adds no permission, add-on option,
-client, Supervisor call, upstream route, fallback or write path, and no new
-Core command: its reads are rows already in native search's fixed table
-(`search/core_contracts.py`).
+client, Supervisor call, upstream route, fallback or write path. Its reads
+are rows in native search's closed fixed table (`search/core_contracts.py`).
+In `2.4.2-beta.15` it added no Core command; HAMCP-551 (release 2.12.0) adds
+two, `timer/list` and `counter/list` (below).
 
 - **Fixed reads.** `config/entity_registry/list` and the selected
   `input_boolean/list`, `input_number/list`, `input_select/list`,
-  `input_text/list`, `input_datetime/list` and `input_button/list`, sent on
-  native search's Core read session under the calling request's Core lease.
+  `input_text/list`, `input_datetime/list`, `input_button/list`,
+  `timer/list` and `counter/list`, sent on native search's Core read session
+  under the calling request's Core lease.
   The tool requires `core.basic_websocket_read` and
   `core.non_device_registry_read` in the HAMCP-164 Core gate. There is no
   delegated read and no fallback; with no session factory configured the
@@ -1631,6 +1633,21 @@ Core command: its reads are rows already in native search's fixed table
   collection is unavailable the call fails. An unreadable entity registry
   leaves every `entity_id_status` `unresolved`. YAML-defined helpers are not
   in the storage collections and are not listed.
+- **Timer and counter (HAMCP-551, release 2.12.0).** Josh approved the
+  extension in the 2.12.0 decision sheet (item B3, option A: in the default
+  selection, 2026-11-28), as relayed by the architect. `timer/list` and `counter/list`
+  join the closed table as two more non-attested rows under
+  `core.basic_websocket_read`, transport authority only, like the
+  `input_*/list` rows; Core 2026.11.3 registers both without `admin_only`.
+  The tool's Core requirements are unchanged, and no Core profile, signing,
+  registry, catalog or fingerprint changes. Native search never sends them:
+  it still reads the six input lists only. A timer returns `duration` (its
+  configured length, not the time remaining) and `restore`; a counter
+  returns `initial` (its stored reset value, not its current count),
+  `minimum`, `maximum`, `step` and `restore`. These fields pass the same
+  kind checks and shared sanitizer as the others; a bool is
+  never accepted as a counter bound. `schedule` is not read and is refused
+  as a domain.
 
 The other `2.4.2-beta.15` items add no tool, permission, add-on option, HTTP
 client, Supervisor call, upstream route, fallback or write path. Two of them
