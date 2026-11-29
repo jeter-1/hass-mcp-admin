@@ -5,12 +5,13 @@ tool adds only fixed warnings and metadata. Raw arguments are validated by
 the closed contract before any coercion.
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, WithJsonSchema
 
+from .. import trace_path_summary
 from ..trace_snapshots import contracts as c
 from ..trace_snapshots.runtime import TRACE_SNAPSHOTS
 from ..tool_framework import run_structured
@@ -73,33 +74,46 @@ async def list_trace_snapshots(
     automation_id: Annotated[str, Field(max_length=256)] = "",
     limit: Annotated[int, Field(strict=True, ge=1, le=c.LIST_LIMIT)] = 20,
     cursor: Annotated[str, Field(max_length=114)] = "",
+    include_path: Annotated[bool, Field(strict=True)] = False,
 ) -> str:
     """List stored automation trace snapshots, newest first; no Home Assistant call.
 
     Shows store usage and each snapshot's origin (manual or trace_watch),
-    completeness and expiry. The cursor is bound to this caller and ends at a
+    completeness and expiry. include_path=true adds each row's path
+    (script_execution, last_step and up to 10 branch choices), read from the
+    stored record, to find one run among many; a page then holds at most 20
+    rows and 40,000 bytes. The cursor is bound to this caller and ends at a
     server restart.
     """
     return await _respond(
         "list_trace_snapshots", "Listed stored automation trace snapshots.",
-        lambda service: service.list(automation_id=automation_id, limit=limit, cursor=cursor),
+        lambda service: service.list(automation_id=automation_id, limit=limit, cursor=cursor,
+                                     include_path=include_path),
         [], _PARTIAL_LIST)
 
 
 async def get_trace_snapshot(
     snapshot_id: Annotated[str, Field(min_length=32, max_length=32)],
     cursor: Annotated[str, Field(max_length=102)] = "",
+    view: Annotated[Any, WithJsonSchema(
+        {"type": "string", "enum": list(trace_path_summary.VIEWS), "default": "summary"}
+    )] = trace_path_summary.DEFAULT_VIEW,
 ) -> str:
     """Read one stored automation trace snapshot in pages; no Home Assistant call.
 
-    The first page carries the run summary, config, blueprint inputs and
-    context; later pages carry steps in Core's path order. Every page is
-    re-sanitized on read: a string partly redacted at capture is withheld
-    whole. The cursor is bound to this caller and ends at a server restart.
+    view="summary" (the default) returns the trigger, the branches taken and
+    one bounded row per step, without variable values, service data or
+    config; pass integrity.next_cursor until it is null. view="full" returns
+    the stored trace: the first page carries the run summary, config,
+    blueprint inputs and context; later pages carry steps in Core's path
+    order; pass page.next_cursor. A cursor opens only the view that issued
+    it. Every page is re-sanitized on read: a string partly redacted at
+    capture is withheld whole. The cursor is bound to this caller and ends at
+    a server restart.
     """
     return await _respond(
         "get_trace_snapshot", "Returned one stored automation trace snapshot page.",
-        lambda service: service.get(snapshot_id=snapshot_id, cursor=cursor),
+        lambda service: service.get(snapshot_id=snapshot_id, cursor=cursor, view=view),
         [], _PARTIAL_READ)
 
 

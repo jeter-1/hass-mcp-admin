@@ -347,14 +347,16 @@ class SanitizationTests(ServiceCase):
         self.assertEqual(captured["runs"][0]["completeness"], "partial")
         listed, _ = await self.service.list()
         pages = []
-        cursor = ""
-        while True:
-            page, page_partial = await self.service.get(snapshot_id=snapshot_id, cursor=cursor)
-            self.assertTrue(page_partial)
-            pages.append(page)
-            cursor = page["page"]["next_cursor"]
-            if cursor is None:
-                break
+        # HAMCP-446: walk both views; the summary cursor is in integrity.
+        for view, where in (("full", "page"), ("summary", "integrity")):
+            cursor = ""
+            while True:
+                page, page_partial = await self.service.get(snapshot_id=snapshot_id, cursor=cursor, view=view)
+                self.assertTrue(page_partial)
+                pages.append(page)
+                cursor = page[where]["next_cursor"]
+                if cursor is None:
+                    break
         stored = all_store_bytes(self.root)
         rendered = json.dumps([captured, listed, pages])
         for kind in self.NEEDLES:
@@ -422,13 +424,13 @@ class ListAndGetTests(ServiceCase):
         await self.service.capture(automation_id="a1")
         listed, _ = await self.service.list()
         ids = {e["run_id"]: e["snapshot_id"] for e in listed["snapshots"]}
-        first, _ = await self.service.get(snapshot_id=ids["g1"])
+        first, _ = await self.service.get(snapshot_id=ids["g1"], view="full")
         self.assertEqual([u["kind"] for u in first["units"][:3]], ["config", "blueprint_inputs", "context"])
         self.assertGreater(first["page"]["count"], 1)
         paths = [u["path"] for u in first["units"] if u["kind"] == "step"]
         cursor = first["page"]["next_cursor"]
         while cursor:
-            page, _ = await self.service.get(snapshot_id=ids["g1"], cursor=cursor)
+            page, _ = await self.service.get(snapshot_id=ids["g1"], cursor=cursor, view="full")
             paths += [u["path"] for u in page["units"]]
             cursor = page["page"]["next_cursor"]
         self.assertEqual(paths, [f"action/{i}" for i in range(60)])
@@ -770,7 +772,7 @@ class IdentifierModeTests(ServiceCase):
                 "trigger": {"entity_id": "sensor.api_token",
                             "to_state": {"attributes": {"friendly_name": "API token"}}}}}]}}
         captured, _ = await self.service.capture(automation_id="a1", run_id="r1")
-        page, partial = await self.service.get(snapshot_id=captured["runs"][0]["snapshot_id"])
+        page, partial = await self.service.get(snapshot_id=captured["runs"][0]["snapshot_id"], view="full")
         units = {unit["kind"]: unit["value"] for unit in page["units"] if unit["kind"] != "step"}
         step = next(unit["value"] for unit in page["units"] if unit["kind"] == "step")
         config = units["config"]
@@ -790,7 +792,7 @@ class IdentifierModeTests(ServiceCase):
             "alias": self.URI, "id": KNOWN.upper(), "entity_id": ["sensor.ok", self.URI]},
             "context": {"id": "ctx"}, "trace": {}}
         captured, _ = await self.service.capture(automation_id="a1", run_id="r1")
-        page, partial = await self.service.get(snapshot_id=captured["runs"][0]["snapshot_id"])
+        page, partial = await self.service.get(snapshot_id=captured["runs"][0]["snapshot_id"], view="full")
         config = next(unit["value"] for unit in page["units"] if unit["kind"] == "config")
         self.assertEqual(config, {"alias": credentials.WITHHELD_MARKER, "id": credentials.WITHHELD_MARKER,
                                   "entity_id": ["sensor.ok", credentials.WITHHELD_MARKER]})

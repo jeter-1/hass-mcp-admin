@@ -35,7 +35,8 @@ class Security(a.ServiceCase):
      service=a.TraceSnapshotService(self.root/(form+'-'+pos),self.core.command,self.runtime,self.audit,clock=self.clock)
      self.core.runs=[a.header('r1')];self.core.details['r1']=planted(value,pos)
      cap,partial=await service.capture(automation_id='a1',run_id='r1')
-     page,_=await service.get(snapshot_id=cap['runs'][0]['snapshot_id'])
+     pages=[(await service.get(snapshot_id=cap['runs'][0]['snapshot_id'],view=v))[0] for v in ('summary','full')]
+     page=pages  # HAMCP-446: both views
      with self.subTest(sink='disk'):
       self.assertFalse(N.encode() in a.all_store_bytes(service.store.root),'synthetic credential persisted')
      with self.subTest(sink='readback'):
@@ -47,8 +48,9 @@ class Security(a.ServiceCase):
    for pos in ('variables','context','changed_variables','service_data','error'):
     with self.subTest(form=form,position=pos):
      async def command(payload):return planted(value,pos)
-     with patch.object(a.compatibility,'ws_command',command):out=await a.compatibility.get_automation_trace('a1','r1')
-     self.assertFalse(N in out,'synthetic credential returned by trace tool')
+     for view in ('summary','full'):  # HAMCP-446
+      with patch.object(a.compatibility,'ws_command',command):out=await a.compatibility.get_automation_trace('a1','r1',view)
+      self.assertFalse(N in out,'synthetic credential returned by trace tool')
  async def test_pem_key_and_truncation_boundary(self):
   pem=a.h.private_key_pem(N)
   for label,value in [('key',{pem:'benign'}),('split',{'message':pem.replace('PRIVATE KEY','PRIVATE\nKEY')})]:
@@ -68,7 +70,7 @@ class Security(a.ServiceCase):
  async def test_clean_snapshot_and_strict_rescan(self):
   self.core.add('r1');cap,partial=await self.service.capture(automation_id='a1',run_id='r1')
   self.assertFalse(partial)
-  page,partial=await self.service.get(snapshot_id=cap['runs'][0]['snapshot_id'])
+  page,partial=await self.service.get(snapshot_id=cap['runs'][0]['snapshot_id'],view='full')
   self.assertFalse(partial);self.assertTrue(page['units'])
 
 class Gateway(a.GatewayStackTests):

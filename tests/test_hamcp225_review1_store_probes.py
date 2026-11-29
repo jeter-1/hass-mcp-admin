@@ -40,7 +40,7 @@ class Storage(a.ServiceCase):
   with self.assertRaises(a.c.TraceSnapshotError):await self.service.capture(automation_id='a1',run_id='r1')
   restarted=a.TraceSnapshotService(self.root,self.core.command,self.runtime,self.audit,clock=self.clock)
   listing,_=await restarted.list();self.assertEqual(len(listing['snapshots']),1)
-  page,_=await restarted.get(snapshot_id=listing['snapshots'][0]['snapshot_id'])
+  page,_=await restarted.get(snapshot_id=listing['snapshots'][0]['snapshot_id'],view='full')
   self.assertTrue(page['units'])
  async def test_quarantine_obeys_store_retention_and_capacity(self):
   with patch.object(a.c,'MAX_SNAPSHOTS',1):
