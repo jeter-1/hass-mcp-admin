@@ -156,6 +156,19 @@ def record_signature(record, entry):
     return c.canonical(list(trace_path_summary.branch_signature(summary))), failure
 
 
+def capture_order(entry):
+    """HAMCP-546 (C4): oldest first, for eviction.
+
+    Captures from one poll share a capture time; they keep the order the
+    poll took them in (run start, then run ID), not the random snapshot ID.
+    """
+
+    started = parse_timestamp(entry["started_at"])
+    return (entry["captured_at_ms"], started is None,
+            started.timestamp() if started is not None else 0.0, entry["run_id"],
+            entry["snapshot_id"])
+
+
 def ring_size(record):
     """HAMCP-546 (D11 F1): ``(size, source)`` of the run ring a record's config states.
 
@@ -688,14 +701,18 @@ class TraceSnapshotService:
         self._announce_expiring(index, now_ms)
         return index
 
-    def _held_signature(self, entry):
+    def _held_signature(self, entry, pending=None):
         """A held snapshot's ``record_signature``, or ``None`` when its record is unreadable.
 
-        Read from the record on a cache miss (after a restart), inside the
-        caller's transaction; an I/O failure raises ``StoreError`` and the
-        commit fails closed.
+        ``pending`` holds the signatures of captures this commit has taken
+        but not yet written; their record files do not exist yet, so they
+        are never read. Read from the record on a cache miss (after a
+        restart), inside the caller's transaction; an I/O failure raises
+        ``StoreError`` and the commit fails closed.
         """
 
+        if pending and entry["snapshot_id"] in pending:
+            return pending[entry["snapshot_id"]]
         known = self.signatures.get(entry["snapshot_id"])
         if known is not None:
             return known
@@ -705,7 +722,7 @@ class TraceSnapshotService:
         known = self.signatures[entry["snapshot_id"]] = record_signature(record, entry)
         return known
 
-    def _victims(self, own, excess, new, mode):
+    def _victims(self, own, excess, new, mode, pending=None):
         """HAMCP-546 (C4): the snapshots one capture evicts, or ``None`` to refuse it.
 
         ``own`` is the watch's snapshots oldest first and ``new`` the
@@ -716,12 +733,12 @@ class TraceSnapshotService:
         failures left, a new failure evicts the oldest failure (Josh, C4:
         as 2.11.0 did, replacing the design's refusal) and anything else is
         refused as ``failures_protected`` (HAMCP-389, unchanged). In
-        ``failures`` mode the oldest goes last. Returns ``(victims,
-        unreadable IDs)``.
+        ``failures`` mode the oldest goes last. ``pending`` is as for
+        ``_held_signature``. Returns ``(victims, unreadable IDs)``.
         """
 
         remaining = list(own)
-        known = {e["snapshot_id"]: self._held_signature(e) for e in remaining}
+        known = {e["snapshot_id"]: self._held_signature(e, pending) for e in remaining}
         victims, unreadable = [], []
         while len(victims) < excess and remaining:
             broken = [e for e in remaining if known[e["snapshot_id"]] is None]
@@ -772,6 +789,9 @@ class TraceSnapshotService:
 
         outcomes = {}
         stored, evicted, unreadable = [], [], []
+        # Signatures of this commit's captures, by snapshot ID: a later
+        # capture in the same poll must not read their unwritten records.
+        pending = {}
         with self.store.transaction():
             index = self.store.load_index()
             removed, expired = self._sweep(index, now_ms)
@@ -793,12 +813,12 @@ class TraceSnapshotService:
                     continue
                 victims, broken = [], []
                 if watch is not None:
+                    signature = record_signature(item.record, entry)
                     own = sorted((e for e in index["snapshots"] if e["watch_id"] == watch_id),
-                                 key=lambda e: (e["captured_at_ms"], e["snapshot_id"]))
+                                 key=capture_order)
                     excess = max(0, len(own) - c.WATCH_QUOTA + 1)
                     if excess:
-                        chosen = self._victims(own, excess, record_signature(item.record, entry),
-                                               watch["mode"])
+                        chosen = self._victims(own, excess, signature, watch["mode"], pending)
                         if chosen is None:
                             outcomes[item.run_id] = "failures_protected"
                             continue
@@ -821,6 +841,8 @@ class TraceSnapshotService:
                 gone = {e["snapshot_id"] for e in victims}
                 index["snapshots"] = [e for e in index["snapshots"] if e["snapshot_id"] not in gone]
                 index["snapshots"].append(entry)
+                if watch is not None:
+                    pending[entry["snapshot_id"]] = signature
                 runs.add((entry["automation_id"], entry["run_id"]))
                 evicted.extend(sorted(gone))
                 unreadable.extend(broken)
@@ -859,10 +881,7 @@ class TraceSnapshotService:
                 raise
             # Evicted and swept files go only after the index no longer names them.
             self._tidy(index, [*removed, *evicted])
-            if watch is not None:
-                for item in stored:
-                    self.signatures[item.entry["snapshot_id"]] = record_signature(
-                        item.record, item.entry)
+            self.signatures.update(pending)
             held = {e["snapshot_id"] for e in index["snapshots"]}
             self.signatures = {k: v for k, v in self.signatures.items() if k in held}
         self._audit_watch_expiry(expired)

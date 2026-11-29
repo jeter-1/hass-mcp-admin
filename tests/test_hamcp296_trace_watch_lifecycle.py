@@ -30,6 +30,7 @@ from ha_mcp_engineering.trace_snapshots import runtime as runtime_module  # noqa
 from ha_mcp_engineering.trace_snapshots import store as store_module  # noqa: E402
 from ha_mcp_engineering.trace_snapshots.runtime import TraceSnapshotRuntime  # noqa: E402
 from ha_mcp_engineering.trace_snapshots.service import TraceSnapshotService  # noqa: E402
+from ha_mcp_engineering.trace_snapshots.service import capture_order  # noqa: E402
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -471,7 +472,8 @@ class BudgetTests(LifecycleCase):
         rows = {w["automation_id"]: w for w in self.service.store.load_index()["watches"]}
         own = [e for e in self.watch_origin() if e["watch_id"] == rows["a1"]["watch_id"]]
         self.assertEqual(len(own), c.WATCH_QUOTA)
-        oldest = min(own, key=lambda e: (e["captured_at_ms"], e["snapshot_id"]))
+        # One poll's captures share a capture time (HAMCP-546: run order breaks the tie).
+        oldest = min(own, key=capture_order)
         self.clock.now += 1
         self.core.add("late", minute=59)
         await self.service.poll_once(authority=AUTHORITY)
@@ -507,7 +509,7 @@ class BudgetTests(LifecycleCase):
         self.assertEqual(sum(e["watch_id"] == watch_id for e in self.sidecar()["snapshots"]), 15)
         merged = {e["snapshot_id"] for e in self.service.store.load_index()["snapshots"]}
         self.assertEqual(self.record_ids(), merged)
-        oldest = min(own, key=lambda e: (e["captured_at_ms"], e["snapshot_id"]))["snapshot_id"]
+        oldest = min(own, key=capture_order)["snapshot_id"]
         before = self.record_ids()
         self.clock.now += 1
         self.core.add("late", minute=59)

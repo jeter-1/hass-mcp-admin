@@ -78,7 +78,7 @@ class WatchCase(SkipCase):
 
     def held(self):
         return [e["run_id"] for e in sorted(self.index()["snapshots"],
-                                            key=lambda e: (e["captured_at_ms"], e["snapshot_id"]))]
+                                            key=service_module.capture_order)]
 
     def restart(self):
         self.service = TraceSnapshotService(self.root, self.core.command, self.runtime, self.audit,
@@ -634,6 +634,89 @@ class SignatureCacheTests(WatchCase):
             # The run was not marked seen, so the next poll takes it.
             await self.poll()
             self.assertEqual(self.held(), ["f1", "r3"])
+
+
+class BatchCommitTests(WatchCase):
+    """One poll captures up to five runs; a later one never reads an earlier one's
+    unwritten record, so none is evicted as unreadable."""
+
+    async def batch(self, *runs):
+        for run_id, execution, path in runs:
+            self.add_run(run_id, execution, path=path)
+        await self.poll()
+
+    async def assert_clean(self, overlap=()):
+        """No unreadable eviction; counts reconcile; files match the index.
+
+        ``overlap`` names this poll's captures that a later capture in the
+        same poll evicts by the C4 rules: only those are stored and evicted.
+        """
+
+        row = await self.row()
+        self.assertEqual(row["unreadable_evicted_count"], 0)
+        self.assertEqual(row["captured_count"] - row["evicted_count"], len(self.held()))
+        runs = {e["snapshot_id"]: e["run_id"] for e in self.index()["snapshots"]}
+        both = set()
+        for audit in (r for r in self.audit.rows if r["event"] == "trace_watch_capture"):
+            both |= set(audit["snapshot_ids"]) & set(audit["evicted_snapshot_ids"])
+        self.assertEqual(len(both), len(overlap))
+        self.assertFalse(both & set(runs))
+        records = self.root / c.MODEL / "records"
+        self.assertEqual({p.stem for p in records.glob("*.json")},
+                         {e["snapshot_id"] for e in self.index()["snapshots"]})
+
+    async def test_executed_mode_at_quota(self):
+        with patch.object(c, "WATCH_QUOTA", 3):
+            await self.watched()
+            await self.capture("r1", path=1)
+            await self.capture("r2", path=2)
+            await self.batch(("r3", "finished", 3), ("r4", "finished", 4))
+            self.assertEqual(self.held(), ["r2", "r3", "r4"])
+            await self.assert_clean()
+
+    async def test_failures_mode_at_quota(self):
+        with patch.object(c, "WATCH_QUOTA", 3):
+            await self.watched(mode="failures")
+            await self.capture("f1", "error", path=1)
+            await self.capture("f2", "error", path=2)
+            await self.batch(("f3", "error", 3), ("f4", "aborted", 4))
+            self.assertEqual(self.held(), ["f2", "f3", "f4"])
+            await self.assert_clean()
+
+    async def test_five_runs_in_one_poll_past_the_quota(self):
+        with patch.object(c, "WATCH_QUOTA", 3):
+            await self.watched()
+            await self.capture("r0", path=0)
+            # Snapshot IDs that fall as the runs rise: a tie broken by the ID
+            # would evict the newest of this poll first.
+            falling = iter(range(10**6, 0, -1))
+            with patch.object(service_module.secrets, "token_hex",
+                              lambda size: f"{next(falling):0{2 * size}x}"):
+                await self.batch(*((f"r{n}", "finished", n) for n in range(1, 6)))
+            self.assertEqual(self.held(), ["r3", "r4", "r5"])
+            # r0 goes, then r1 and r2 from this same poll: the oldest non-failures.
+            await self.assert_clean(overlap=("r1", "r2"))
+
+    async def test_two_distinct_failures_in_one_poll_at_twenty(self):
+        self.assertEqual(c.WATCH_QUOTA, 20)
+        await self.watched()
+        for number in range(20):
+            await self.capture(f"f{number:02d}", "error", path=number)
+        await self.batch(("f20", "aborted", 20), ("f21", "error", 21))
+        self.assertEqual(self.held(), [f"f{number:02d}" for number in range(2, 22)])
+        row = self.stored()
+        self.assertEqual((row["captured_count"], row["evicted_count"], row["uncaptured_runs"]),
+                         (22, 2, 0))
+        await self.assert_clean()
+
+    async def test_a_success_after_a_failure_in_one_poll_at_twenty_is_refused(self):
+        await self.watched()
+        for number in range(20):
+            await self.capture(f"f{number:02d}", "error", path=number)
+        await self.batch(("f20", "error", 20), ("r21", "finished", 21))
+        self.assertEqual(self.held(), [f"f{number:02d}" for number in range(1, 21)])
+        self.assertEqual(self.stored()["uncaptured_runs"], 1)
+        await self.assert_clean()
 
 
 class CounterTests(WatchCase):
