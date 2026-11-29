@@ -444,6 +444,26 @@ class BoundedHistorySecretPathTests(unittest.TestCase):
         self.assertLessEqual(len(seen), 2 * per_row * (returned + 1) + 64)
         self.assert_no_leak(text)
 
+    def test_the_fit_is_exact_at_the_budget(self):
+        # The row-by-row sum is the compact size of ``[rows]``: a history of
+        # exactly the budget is returned whole, and one more character keeps
+        # every row but the last.
+        budget = min(compatibility.MAX_CHARS, self.LIMIT) - compatibility.HISTORY_ENVELOPE_RESERVE
+
+        def size(value):
+            return len(json.dumps(value, separators=(",", ":")))
+
+        for count in (1, 2, 40):
+            with self.subTest(rows=count):
+                rows = history_rows(count)
+                rows[-1]["state"] += "x" * (budget - size([rows]))
+                self.assertEqual(size([rows]), budget)
+                self.assertEqual(json.loads(self.bounded([rows])), [rows])
+                rows[-1]["state"] += "x"
+                envelope = json.loads(self.bounded([rows]))
+                self.assertEqual(envelope["metadata"]["completeness"], "partial")
+                self.assertEqual(envelope["data"], [rows[:-1]])
+
 
 class DeviceConfigurationRefusalCodeTests(unittest.TestCase):
     """HAMCP-412 (HAAC-E027)."""
