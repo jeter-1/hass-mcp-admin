@@ -532,6 +532,23 @@ class HistoryTests(HistoryOracle):
         self.authorized = False
         self.assertEqual(await reader.read_slice(ENTITY, start, end), "provider_authority_changed")
 
+    async def test_the_slice_read_checks_its_times_and_the_authority_on_a_refusal(self):
+        reader = native.NativeHistoryReader(self.client)
+        start, end = "2026-08-01T00:00:00.000000+00:00", "2026-08-02T00:00:00.000000+00:00"
+        # Parseable but not the request form: refused before any Core read.
+        for times in ((start, "2026-08-02T00:00:00+00:00"), ("2026-08-01T00:00:00+00:00", end)):
+            with self.subTest(times=times):
+                self.assertEqual(await reader.read_slice(ENTITY, *times), "representation_invalid")
+        self.assertEqual(self.client.calls, [])
+        # A refusal while the lease is lost is the authority change, not a refusal to halve.
+        self.client.refuse = lambda span: True
+
+        def lose(index):
+            self.authorized = False
+        self.client.hook = lose
+        self.assertEqual(await reader.read_slice(ENTITY, start, end), "provider_authority_changed")
+        self.assertEqual(len(self.client.calls), 1)
+
     async def test_a_missing_start_state_is_a_history_gap(self):
         self.history.add(S - HOUR, "on")
         self.history.add(S + 8 * DAY, "off")
@@ -667,6 +684,21 @@ class StatisticsTests(Base):
                 error = await self.refused(statistics_request(start, start + 2 * HOUR_MS))
                 self.assertEqual(error.reason, "state_runs_unavailable")
 
+    async def test_the_service_refuses_a_duplicate_or_off_grid_row_the_reader_passed(self):
+        # Defense in depth: the reader already refuses both within a command.
+        start = us("2026-11-20T00:00:00") // MS
+        for rows in ([(start, start + HOUR_MS, (1.0,))] * 2,
+                     [(start + 60_000, start + HOUR_MS + 60_000, (1.0,))]):
+            with self.subTest(rows=rows):
+                history_reader, statistics_reader = self.readers()
+
+                async def fixed(*_args, rows=rows):
+                    return rows
+                statistics_reader.rows = fixed
+                error = await self.refused(statistics_request(start, start + 2 * HOUR_MS),
+                                           readers=(history_reader, statistics_reader))
+                self.assertEqual(error.cause, "representation_invalid")
+
     async def test_statistics_failures_map_to_closed_causes(self):
         start = us("2026-11-20T00:00:00") // MS
         cases = {"timeout": (HomeAssistantTimeoutError(), "core_read_timeout"),
@@ -771,6 +803,60 @@ class AuthorityTests(Base):
         await self.refused(history_request(S, S + 20 * DAY))
         self.assertEqual((self.telemetry.audit_context["upstream_calls"], self.telemetry.audit_context["failure"]),
                          (2, "core_read_timeout"))
+
+
+class StubHistoryReader:
+    """A history reader with no authority checks of its own: the service's rechecks alone must hold.
+
+    ``replies`` are ``read_slice`` results in order; ``current`` lists the
+    successive ``current()`` answers (then ``True``).
+    """
+
+    version = native.VERSION
+    core_reads = 0
+
+    def __init__(self, replies, current):
+        self.replies, self.answers, self.calls = list(replies), list(current), 0
+
+    def ready(self):
+        return True
+
+    def current(self):
+        return self.answers.pop(0) if self.answers else True
+
+    async def read_slice(self, entity_id, start, end):
+        self.calls += 1
+        return self.replies.pop(0)
+
+
+class ServiceRecheckTests(Base):
+    """The scan's own lease and route rechecks, around every history read."""
+
+    async def scan(self, req, stub):
+        _, statistics_reader = self.readers()
+        return await self.refused(req, readers=(stub, statistics_reader))
+
+    async def test_a_change_after_the_last_read_fails_closed(self):
+        stub = StubHistoryReader([[(S - HOUR, "on")]], [True, False])
+        error = await self.scan(history_request(S, S + HOUR), stub)
+        self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 1))
+
+    async def test_a_change_between_slices_sends_no_further_read(self):
+        stub = StubHistoryReader([[(S - HOUR, "on")], [(S - HOUR, "on")]], [True, True, False])
+        error = await self.scan(history_request(S, S + 8 * DAY), stub)
+        self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 1))
+
+    async def test_a_change_with_the_refusal_is_not_read_as_too_large(self):
+        # A one-hour slice: without the recheck it would fail as unreadable.
+        stub = StubHistoryReader([native.SLICE_REFUSED], [True, False])
+        error = await self.scan(history_request(S, S + HOUR), stub)
+        self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 1))
+
+    async def test_an_unchanged_authority_reads_through(self):
+        stub = StubHistoryReader([[(S - HOUR, "on")], [(S - HOUR, "on")]], [])
+        _, statistics_reader = self.readers()
+        reply = await self.read(history_request(S, S + 8 * DAY), readers=(stub, statistics_reader))
+        self.assertEqual((reply["run_count"], stub.calls), (1, 2))
 
 
 class SlotTests(Base):
