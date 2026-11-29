@@ -1,0 +1,1 @@
+{"case":"metadata_absent_only","reply_bytes":52,"request":{"statistic_ids":["sensor.hamcp547_synthetic_absent"],"type":"recorder/get_statistics_metadata"},"result":[],"success":true,"token":"administrator"}
