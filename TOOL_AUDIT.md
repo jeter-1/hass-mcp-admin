@@ -123,9 +123,14 @@ snapshots", Q1 and Q2 as relayed).
   `not_triggered` runs are never captured.
 - A captured `failed_conditions` run without an `error` field whose path
   (outcome, last step and branches) the watch already holds is not stored
-  and evicts nothing: outcome `duplicate_condition_blocked`. Executed and
-  failure runs keep today's rules; the quota and eviction order are
+  and evicts nothing: outcome `duplicate_condition_blocked`. The quota is
   unchanged.
+- At quota such a blocked run is a non-failure in either mode, so it never
+  evicts a distinct failure: the oldest duplicate goes first, else the
+  oldest non-failure (an earlier blocked run in `failures` mode); with only
+  distinct failures held it is not stored (`failures_protected`, counted in
+  `uncaptured_runs`). Executed and failure runs, and every watch without the
+  flag, keep today's rules exactly (architect, within C4 and C5).
 - Watch rows add `include_condition_failures` and the runtime-only
   `duplicate_condition_blocked_count`; lapsed rows add
   `include_condition_failures`; `counter_scopes` names the new count.

@@ -749,7 +749,7 @@ class TraceSnapshotService:
         known = self.signatures[entry["snapshot_id"]] = record_signature(record, entry)
         return known
 
-    def _victims(self, own, excess, new, mode, pending=None):
+    def _victims(self, own, excess, new, mode, pending=None, blocked=False):
         """HAMCP-546 (C4): the snapshots one capture evicts, or ``None`` to refuse it.
 
         ``own`` is the watch's snapshots oldest first and ``new`` the
@@ -760,8 +760,11 @@ class TraceSnapshotService:
         failures left, a new failure evicts the oldest failure (Josh, C4:
         as 2.11.0 did, replacing the design's refusal) and anything else is
         refused as ``failures_protected`` (HAMCP-389, unchanged). In
-        ``failures`` mode the oldest goes last. ``pending`` is as for
-        ``_held_signature``. Returns ``(victims, unreadable IDs)``.
+        ``failures`` mode the oldest goes last, except for a ``blocked``
+        capture (PR C: a condition-blocked run without an error, on a flagged
+        watch), which follows the ``executed`` rule in either mode and so never evicts a
+        distinct failure. ``pending`` is as for ``_held_signature``.
+        Returns ``(victims, unreadable IDs)``.
         """
 
         remaining = list(own)
@@ -781,7 +784,7 @@ class TraceSnapshotService:
                 spare = [e for e in remaining if not known[e["snapshot_id"]][1]]
                 if duplicates:
                     pick = duplicates[0]
-                elif mode != "executed":
+                elif mode != "executed" and not blocked:
                     pick = remaining[0]
                 elif spare:
                     pick = spare[0]
@@ -843,19 +846,22 @@ class TraceSnapshotService:
                     signature = record_signature(item.record, entry)
                     own = sorted((e for e in index["snapshots"] if e["watch_id"] == watch_id),
                                  key=capture_order)
-                    if (entry["script_execution"] == "failed_conditions" and not signature[1]
-                            and self._conditions(index, watch_id) and any(
-                                held is not None and held[0] == signature[0]
-                                for held in (self._held_signature(e, pending) for e in own))):
-                        # HAMCP-546 (PR C, Q2): a blocked run whose path the
-                        # watch already holds is not stored and evicts nothing.
-                        # Only on a flagged watch, and never for a failure (an
-                        # error field): those keep today's rules.
+                    # HAMCP-546 (PR C): a blocked run is one only the flag
+                    # stores, never a failure (an error field); an unflagged
+                    # watch keeps today's rules exactly.
+                    blocked = (entry["script_execution"] == "failed_conditions"
+                               and not signature[1] and self._conditions(index, watch_id))
+                    if blocked and any(
+                            held is not None and held[0] == signature[0]
+                            for held in (self._held_signature(e, pending) for e in own)):
+                        # Q2: a blocked run whose path the watch already holds
+                        # is not stored and evicts nothing.
                         outcomes[item.run_id] = "duplicate_condition_blocked"
                         continue
                     excess = max(0, len(own) - c.WATCH_QUOTA + 1)
                     if excess:
-                        chosen = self._victims(own, excess, signature, watch["mode"], pending)
+                        chosen = self._victims(own, excess, signature, watch["mode"], pending,
+                                               blocked=blocked)
                         if chosen is None:
                             outcomes[item.run_id] = "failures_protected"
                             continue

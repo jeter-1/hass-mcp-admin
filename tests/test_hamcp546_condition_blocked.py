@@ -4,11 +4,12 @@ A watch added with include_condition_failures also captures failed_conditions
 runs, in either mode (Q1). On such a watch, a failed_conditions run without
 an error field whose path the watch already holds is not stored, evicts
 nothing and is counted under duplicate_condition_blocked_count (Q2, runtime
-only). Executed and failure runs keep their rules; quota and eviction are
-unchanged. The flag lives in the watch sidecar (C5): a store that never set
-it is written byte for byte as 2.11.0 wrote it, and a downgrade to 2.11.0
-resets the sidecar, not the snapshots (the generated fixture and its
-verdicts are checked here).
+only). Executed and failure runs keep their rules and the quota is unchanged;
+at quota a blocked run is a non-failure in either mode and never evicts a
+distinct failure (architect, within C4/C5). The flag lives in the watch
+sidecar (C5): a store that never set it is written byte for byte as 2.11.0
+wrote it, and a downgrade to 2.11.0 resets the sidecar, not the snapshots
+(the generated fixture and its verdicts are checked here).
 
 Offline: the HAMCP-225 fake Core, audit, runtime and clock, and the
 HAMCP-431 and HAMCP-546 watch helpers. Every value is synthetic.
@@ -34,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineeri
 from tests.test_hamcp225_trace_snapshots import all_store_bytes  # noqa: E402
 from tests.test_hamcp296_trace_watch_lifecycle import WorstCaseSizeTests  # noqa: E402
 import tests.test_hamcp431_trace_watch_session as watch_session  # noqa: E402
-from tests.test_hamcp546_trace_watch_survival import ERROR_TEXT, WatchCase  # noqa: E402
+from tests.test_hamcp546_trace_watch_survival import ERROR_TEXT, WatchCase, detail  # noqa: E402
 from ha_mcp_engineering.routing import _trace_snapshot_audit_parameters  # noqa: E402
 from ha_mcp_engineering.tools import trace_snapshots as tool_module  # noqa: E402
 from ha_mcp_engineering.trace_snapshots import contracts as c  # noqa: E402
@@ -364,23 +365,74 @@ class QuotaTests(ConditionCase):
         await self.capture("f4", "error", path=4)
         self.assertEqual(self.held(), ["f1", "f3", "f4"])
 
-    async def test_executed_mode_protects_distinct_failures_from_a_blocked_run(self):
-        await self.flagged()
+    async def assert_failures_protected(self, mode):
+        # Architect, within C4/C5: a blocked run is a non-failure in both
+        # modes, so with only distinct failures held it is refused.
+        await self.flagged(mode)
         for number in range(3):
             await self.capture(f"f{number}", "error", path=number)
         await self.capture("b3", "failed_conditions", path=3)
         self.assertEqual(self.held(), ["f0", "f1", "f2"])
         row = self.stored()
         self.assertEqual((row["uncaptured_runs"], row["evicted_count"]), (1, 0))
+        self.assertIn("b3", row["seen_run_ids"])
 
-    async def test_failures_mode_evicts_the_oldest(self):
-        # Today's failures-mode rule, unchanged: past a duplicate, the oldest
-        # goes, so a distinct blocked run may evict the oldest failure.
+    async def test_executed_mode_protects_distinct_failures_from_a_blocked_run(self):
+        await self.assert_failures_protected("executed")
+
+    async def test_failures_mode_protects_distinct_failures_from_a_blocked_run(self):
+        await self.assert_failures_protected("failures")
+
+    async def assert_oldest_blocked_replaced(self, mode):
+        await self.flagged(mode)
+        await self.capture("f0", "error", path=0)
+        await self.capture("b1", "failed_conditions", path=1)
+        await self.capture("f2", "error", path=2)
+        await self.capture("b3", "failed_conditions", path=3)
+        self.assertEqual(self.held(), ["f0", "f2", "b3"])
+        self.assertEqual(self.stored()["evicted_count"], 1)
+
+    async def test_executed_mode_a_blocked_run_replaces_the_oldest_blocked_run(self):
+        await self.assert_oldest_blocked_replaced("executed")
+
+    async def test_failures_mode_a_blocked_run_replaces_the_oldest_blocked_run(self):
+        await self.assert_oldest_blocked_replaced("failures")
+
+    async def test_failures_mode_a_blocked_run_takes_the_oldest_duplicate_first(self):
         await self.flagged("failures")
+        await self.capture("f0", "error", path=0)
+        await self.capture("f1", "error", path=0)
+        await self.capture("b2", "failed_conditions", path=2)
+        await self.capture("b3", "failed_conditions", path=3)
+        self.assertEqual(self.held(), ["f1", "b2", "b3"])
+
+    async def test_failures_mode_failure_captures_keep_the_oldest_first_rule(self):
+        # Failure captures are unchanged: past a duplicate the oldest goes,
+        # held blocked run or not; an error-bearing blocked run is a failure.
+        await self.flagged("failures")
+        await self.capture("f0", "error", path=0)
+        await self.capture("b1", "failed_conditions", path=1)
+        await self.capture("f2", "error", path=2)
+        await self.capture("f3", "error", path=3)
+        self.assertEqual(self.held(), ["b1", "f2", "f3"])
+        await self.capture("f4", "error", path=4)
+        self.assertEqual(self.held(), ["f2", "f3", "f4"])
+        await self.capture("e5", "failed_conditions", path=5, error=ERROR_TEXT)
+        self.assertEqual(self.held(), ["f3", "f4", "e5"])
+
+    async def test_an_unflagged_failures_watch_keeps_the_oldest_first_rule(self):
+        # The header carries the error (so the run matches) and the record
+        # does not: without the flag that run is not blocked and the oldest
+        # still goes, as in 2.11.0.
+        await self.watched(mode="failures")
         for number in range(3):
             await self.capture(f"f{number}", "error", path=number)
-        await self.capture("b3", "failed_conditions", path=3)
-        self.assertEqual(self.held(), ["f1", "f2", "b3"])
+        self.add_run("x3", "failed_conditions", path=3, error=ERROR_TEXT)
+        self.core.details["x3"] = detail({**self.core.runs[-1], "error": None})
+        await self.poll()
+        self.assertEqual(self.held(), ["f1", "f2", "x3"])
+        record = json.loads(self.record_path("x3").read_text())
+        self.assertIn(record["run"].get("error"), (None, ""))
 
     async def test_a_duplicate_at_quota_evicts_nothing(self):
         await self.flagged()
