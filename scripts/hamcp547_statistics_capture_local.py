@@ -71,6 +71,10 @@ EXTERNAL_START = datetime(2026, 10, 1, 5, tzinfo=timezone.utc)
 EXTERNAL_HOURS = 168
 IMPORT_CHUNK = 500
 
+# No http: block. Core 2026.11.3 stages a YAML http: config that differs from
+# its default as a pending trial and restarts five minutes later unless it is
+# confirmed; this run outlasts that. The holder has no network, so the default
+# bind reaches nothing beyond loopback.
 CONFIGURATION_YAML = f"""homeassistant:
   name: HAMCP547 disposable
   time_zone: {TIME_ZONE}
@@ -79,8 +83,6 @@ CONFIGURATION_YAML = f"""homeassistant:
   elevation: 0
   unit_system: metric
   country: US
-http:
-  server_host: 127.0.0.1
 frontend:
 config:
 api:
