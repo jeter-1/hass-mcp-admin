@@ -838,7 +838,7 @@ class FailureProtectionTests(SkipCase):
         self.assertEqual(self.held(), ["f2", "f3"])
 
     async def test_a_run_whose_only_failure_sign_is_an_error_field_is_not_protected(self):
-        # HAMCP-546 (C4, design option e): an error-only run now counts as a
+        # HAMCP-546 (C-1): an error-only run now counts as a
         # failure. e1 still goes because its path (outcome finished, the same
         # steps) equals r2's, so it is the oldest duplicate; a distinct
         # error-only failure is protected (test_hamcp546_trace_watch_survival).
