@@ -1055,6 +1055,23 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(c.COMMANDS, ("recorder/get_statistics_metadata", "recorder/statistics_during_period",
                                       "recorder/list_statistic_ids"))
 
+    def test_no_statistics_write_command_exists_in_the_runtime_tree(self):
+        # Class check over every runtime module: the only statistics command
+        # literals are the three reads, and no recorder write is named at all.
+        writes = ("import_statistics", "clear_statistics", "adjust_sum_statistics",
+                  "update_statistics_metadata", "change_statistics_unit", "update_statistics_issues",
+                  "validate_statistics")
+        statistics_commands, write_names = set(), set()
+        for path in PACKAGE.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if node.value.startswith("recorder/") and "statistic" in node.value:
+                        statistics_commands.add(node.value)
+                    write_names |= {(path.name, name) for name in writes if name in node.value}
+        self.assertEqual(statistics_commands, set(c.COMMANDS))
+        self.assertEqual(write_names, set())
+
     def test_no_write_batch_or_delegated_reachability(self):
         forbidden = {"call_service", "command_batch", "request", "batch", "execute", "dispatch", "call_tool"}
         for path in (*(PACKAGE / "statistics_read").glob("*.py"), PACKAGE / "tools/statistics_read.py"):
