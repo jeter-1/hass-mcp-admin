@@ -516,6 +516,24 @@ class HistoryTests(HistoryOracle):
                 self.assertEqual([low for low, _ in self.client.calls], [S - overlap, seam - overlap - 1])
                 self.assertEqual(reply["run_count"], 2)
 
+    async def test_the_seam_request_start_walks_past_consecutive_rows(self):
+        # Previous-slice rows at three consecutive microseconds ending at
+        # low - 1 ms: the next request starts strictly before all of them,
+        # one microsecond per row, not one step and stop.
+        overlap = native_overlap()
+        seam = S + 7 * DAY
+        cluster = [seam - overlap - 2, seam - overlap - 1, seam - overlap]
+        history = [(S - HOUR, "off"), *zip(cluster, ("on", "off", "on")),
+                   (seam + HOUR, "off"), (seam + 2 * HOUR, "on")]
+        for ts, state in history:
+            self.history.add(ts, state)
+        req = history_request(S, S + 9 * DAY, match={"states": ["on"]}, top=20)
+        reply = await self.read(req)
+        self.assert_oracle(reply, req, ["on"])
+        starts = [low for low, _ in self.client.calls]
+        self.assertEqual(starts, [S - overlap, seam - overlap - 3])
+        self.assertLess(starts[1], min(cluster))
+
     async def test_a_row_at_the_window_request_start_stays_unseen(self):
         # The disclosed residual, pinned so any change to it shows: the first
         # slice has no previous slice, so a row stamped exactly at start - 1 ms

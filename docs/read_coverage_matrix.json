@@ -5541,7 +5541,7 @@
      "purpose_binding": "state_runs_read_v1",
      "admission": "native; core.basic_rest_read and core.basic_websocket_read compiled-active (NativeHistoryReader.read_slice, core-rest-history-period-v1)",
      "completeness": "partial",
-     "detail": "HAMCP-547: source=history (default). The longest runs of one entity in up to 8 states, or below or above a threshold, reduced on the server; states never returned, only times and durations. The unchanged HAMCP-511 REST /history/period request through NativeHistoryReader.read_slice (uncached): 7-day slices with a 1 ms overlap that halve only on the bare single-read refusal (an oversize body, a disconnect, a redirect or a Unicode error) down to 1 hour; at most 92 days and 24 Core reads a call. A scan that runs out of reads returns a lower bound (read_budget), with no continuation token. HistorySliceService is never entered, so get_history_slices keeps its own caps. History shapes rest on the synthetic recorder of tests/history_slices_sim.py, not a Core capture. Read slots shared with get_statistics.",
+     "detail": "HAMCP-547: source=history (default). The longest runs of one entity in up to 8 states, or below or above a threshold, reduced on the server; states never returned, only times and durations. The unchanged HAMCP-511 REST /history/period request through NativeHistoryReader.read_slice (uncached): 7-day slices that halve only on the bare single-read refusal (an oversize body, a disconnect, a redirect or a Unicode error) down to 1 hour; the first slice is requested from 1 ms before the window start, and a later slice starts at least 1 ms before its lower bound, earlier by 1 microsecond per previous-slice row at that instant; at most 92 days and 24 Core reads a call. A scan that runs out of reads returns a lower bound (read_budget), with no continuation token. HistorySliceService is never entered, so get_history_slices keeps its own caps. History shapes rest on the synthetic recorder of tests/history_slices_sim.py, not a Core capture. Read slots shared with get_statistics.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7805,7 +7805,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "09b7d155c94b42696a00082d774a2e6f57d4979ccc3f1c5944ed9a72ce3e5b8f",
+   "fingerprint": "71a5952b8b40e9b1abfefa73233166a090eb393ac59c19f710452c35a66955a9",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7824,7 +7824,7 @@
     "analytical_policy:get_recorder_settings": "6a0227c762f9894c",
     "analytical_policy:get_script_trace": "877fb353e476a1fc",
     "analytical_policy:get_security_metadata": "77ed729169da7643",
-    "analytical_policy:get_state_runs": "d8f7d6255d94482d",
+    "analytical_policy:get_state_runs": "6aa377d8e75b2a89",
     "analytical_policy:get_statistics": "cafc993f8baec3b9",
     "analytical_policy:get_thread_matter_topology": "3bcb9754a1ba2abb",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",
