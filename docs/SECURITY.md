@@ -1685,8 +1685,10 @@ delegated read, and no limit is raised.
   record keeps the raw cursor. It carries no entity identifier and no
   credential, only a list position and keyed digests, and is void after a
   restart; within its hour, an authenticated caller who reads the audit log
-  could reuse it. Reducing it to `cursor_present` is planned for 2.12.0
-  (HAMCP-528); the general class is HAMCP-540, held for 2.13.0.
+  could reuse it. From 2.12.0 (HAMCP-528), every tool with a continuation
+  cursor, including `get_statistics`, records `<name>_present` and never the
+  value; records written earlier are not migrated. The general class is
+  HAMCP-540, held for 2.13.0.
 
 The `2.4.1-beta.30` incident-window slice (HAMCP-131) adds two read-only tools.
 Neither adds a permission, add-on option, role, fallback or write path.

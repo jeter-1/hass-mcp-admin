@@ -296,6 +296,8 @@ DORMANT_PROFILE_RESOURCE_TYPES = frozenset(
 
 # HAMCP-425 (PC-1): list_execution_tasks continuations; one key per process.
 EXECUTION_TASK_CURSORS = CursorCodec("list_execution_tasks")
+# HAMCP-528 (PC-1): list_change_plans continuations; one key per process.
+PLAN_LIST_CURSORS = CursorCodec("list_change_plans")
 
 
 APPROVAL_AUTHORITY_VERSION = 3
@@ -9587,52 +9589,57 @@ class ChangeGovernanceService:
             )
         return plans
 
-    def list_plans(self, status: str = "", limit: int = 20) -> dict[str, Any]:
+    def list_plans(
+        self,
+        status: str = "",
+        limit: int = 20,
+        *,
+        cursor: str = "",
+        page_budget_chars: int | None = None,
+    ) -> dict[str, Any]:
         started = time.monotonic()
+        # HAMCP-528 (PC-1): the cursor is checked before the read. The match
+        # set is the navigation index's candidates for the status filter, in
+        # index order, read without loading any plan; the set digest, offset
+        # and total count candidates. Plans are loaded only for the page.
+        codec = PLAN_LIST_CURSORS
+        fingerprint = codec.fingerprint({"status": status or ""})
+        position = paging.open_cursor(codec, cursor, fingerprint)
         try:
             plan_metrics = self.repository.navigation_metrics()
             self._ensure_projection_index_current()
+            candidates = self.repository.navigation_plan_ids(status=status)
         except ChangePlanStorageError as exc:
             raise GovernanceError(
                 ErrorCode.CHANGE_PLAN_STORAGE_ERROR
             ) from exc
+        digest = paging.set_digest(codec, candidates)
+        offset = position.require_set(codec, digest, len(candidates))
         selected: list[dict[str, Any]] = []
+        positions: list[int] = []
         bounded_limit = max(1, min(limit, 100))
         enumerated = 0
         failures: list[tuple[ChangePlan, ErrorCode]] = []
-        offset = 0
-        while len(selected) < bounded_limit:
+        index = offset
+        while len(selected) < bounded_limit and index < len(candidates):
+            plan_id = candidates[index]
+            index += 1
+            enumerated += 1
+            plans, candidate_failures = self._resolved_plan_ids((plan_id,))
+            failures.extend(candidate_failures)
+            if not plans:
+                continue
+            plan = plans[0]
             try:
-                candidate_ids = self.repository.navigation_plan_ids(
-                    status=status,
-                    offset=offset,
-                    limit=(bounded_limit - len(selected)),
-                )
-            except ChangePlanStorageError as exc:
-                raise GovernanceError(
-                    ErrorCode.CHANGE_PLAN_STORAGE_ERROR
-                ) from exc
-            if not candidate_ids:
-                break
-            offset += len(candidate_ids)
-            for plan_id in candidate_ids:
-                enumerated += 1
-                plans, candidate_failures = self._resolved_plan_ids(
-                    (plan_id,)
-                )
-                failures.extend(candidate_failures)
-                if not plans:
+                effective_status = self._effective_plan_status(plan)
+                if status and effective_status != status:
                     continue
-                plan = plans[0]
-                try:
-                    effective_status = self._effective_plan_status(plan)
-                    if status and effective_status != status:
-                        continue
-                    selected.append(self._summary(plan))
-                except GovernanceError as exc:
-                    if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
-                        raise
-                    failures.append((plan, exc.code))
+                selected.append(self._summary(plan))
+                positions.append(index - 1)
+            except GovernanceError as exc:
+                if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
+                    raise
+                failures.append((plan, exc.code))
         indexed_failures = dict(self._projection_failure_index)
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
@@ -9658,16 +9665,28 @@ class ChangeGovernanceService:
             records_enumerated=enumerated,
             plans_before=plan_metrics,
         )
-        return {
-            "count": len(selected),
-            "plans": selected,
-            "projection_failures": projected_failures,
-            "projection_failure_count": len(indexed_failures),
-            "projection_failures_truncated": (
-                len(indexed_failures) > len(projected_failures)
-            ),
-            "partial": bool(indexed_failures),
-        }
+        return paging.fill_page(
+            selected,
+            codec=codec,
+            query=fingerprint,
+            digest=digest,
+            offset=offset,
+            total=len(candidates),
+            row_key="plans",
+            identity="plan_id",
+            budget=page_budget_chars,
+            legacy_truncated=False,
+            extra={
+                "projection_failures": projected_failures,
+                "projection_failure_count": len(indexed_failures),
+                "projection_failures_truncated": (
+                    len(indexed_failures) > len(projected_failures)
+                ),
+                "partial": bool(indexed_failures),
+            },
+            positions=positions,
+            scan_end=index,
+        )
 
     def approve(self, plan_id: str, expected_plan_hash: str, approval_note: str = "") -> dict[str, Any]:
         """Request external approval without granting authority to the MCP caller."""

@@ -1856,8 +1856,8 @@ class ToolCompatibilityTests(unittest.TestCase):
                 parameters = without_hamcp518_and_475_inputs(self, parameters)
             from hamcp446_descriptor_changes import without_hamcp446_inputs  # + HAMCP-446
             parameters = without_hamcp446_inputs(self, name, parameters)
-            from hamcp425_descriptor_changes import HAMCP425_TOOLS, without_hamcp425_inputs
-            if name in HAMCP425_TOOLS:  # + HAMCP-425
+            from hamcp425_descriptor_changes import HAMCP425_TOOLS, HAMCP528_TOOLS, without_hamcp425_inputs
+            if name in HAMCP425_TOOLS + HAMCP528_TOOLS:  # + HAMCP-425, HAMCP-528
                 parameters = without_hamcp425_inputs(self, name, parameters)
             digest = hashlib.sha256(
                 json.dumps(

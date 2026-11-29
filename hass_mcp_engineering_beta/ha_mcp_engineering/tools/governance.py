@@ -529,15 +529,29 @@ async def get_change_plan(
     )
 
 
-async def list_change_plans(status: str = "", limit: int = 20) -> str:
-    """List bounded change-plan summaries, optionally filtered by exact status."""
+async def list_change_plans(
+    status: str = "",
+    limit: int = 20,
+    cursor: Annotated[str, Field(strict=True, max_length=paging.MAX_CURSOR_CHARS)] = "",
+) -> str:
+    """List bounded change-plan summaries, optionally filtered by exact status.
+    Pages newest first: pass next_cursor back as cursor, with the same
+    status, while has_more is true. total counts the plans the store's index
+    holds for the filter; a page can hold fewer rows than limit when a plan
+    no longer matches. A changed plan set or a server restart refuses the
+    cursor, so start again without one."""
     return await run_structured(
         "list_change_plans",
         "Returned bounded governed change-plan summaries.",
         _screened(
             "list_change_plans",
             locals(),
-            lambda: GOVERNANCE.require().list_plans(status=status, limit=limit),
+            lambda: GOVERNANCE.require().list_plans(
+                status=status,
+                limit=limit,
+                cursor=cursor,
+                page_budget_chars=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
+            ),
         ),
         response_limit=SETTINGS.response_size_limit,
     )

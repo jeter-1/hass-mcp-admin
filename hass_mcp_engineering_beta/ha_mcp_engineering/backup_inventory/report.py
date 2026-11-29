@@ -87,6 +87,7 @@ def build(
     *,
     now: datetime,
     limit: int,
+    offset: int = 0,
     config: dict | None,
     info: tuple[list[dict], dict, list[dict]] | None,
     sources: list[dict],
@@ -335,7 +336,8 @@ def build(
         "newest_backup_incomplete", None, ["backup_list", "backup_dates", "newest_backup_failures"],
         unreadable, incomplete))
 
-    listed = backups[:limit]
+    # HAMCP-528: the page's window; summary and signals use every backup.
+    listed = backups[offset:offset + limit]
     for backup in backups:
         backup.pop("_date", None)
         backup.pop("_invalid", None)

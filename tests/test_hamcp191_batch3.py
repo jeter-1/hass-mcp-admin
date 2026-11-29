@@ -432,7 +432,8 @@ NON_IDENTIFIER_INPUTS: dict[str, frozenset[str]] = {
         {"title", "description", "expiration_minutes", "patch_operations[].value"}
     ),
     "get_change_plan": frozenset({"detail_section", "cursor", "page_size"}),
-    "list_change_plans": frozenset({"limit"}),
+    # HAMCP-528: the same opaque signed cursor as list_execution_tasks.
+    "list_change_plans": frozenset({"limit", "cursor"}),
     "get_execution_task": frozenset(),
     # HAMCP-425: the cursor is an opaque signed token, as get_change_plan's;
     # a refusal names only the feature and a closed reason, never the value.
