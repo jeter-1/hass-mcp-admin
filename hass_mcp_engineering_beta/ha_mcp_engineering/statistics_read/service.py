@@ -186,7 +186,7 @@ async def _rows(request, reader, codec, fingerprint, position, budget) -> dict:
                     raise _invalid()
                 for row in got:
                     if collected and row[0] <= collected[-1][0]:
-                        # Only the shared seam period may repeat, unchanged.
+                        # Only the shared seam period may repeat, with the same end; the first copy is kept.
                         if seen.get(row[0]) != row[1]:
                             raise _invalid()
                         continue

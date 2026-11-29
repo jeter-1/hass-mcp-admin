@@ -713,6 +713,48 @@ class RowsTests(Base):
                                            end="2026-11-21T00:00:00Z", period="day"))
         self.assertEqual(error.cause, "representation_invalid")
 
+    async def crafted(self, req, windows, replies):
+        """Serve ``replies`` (one list of (start, end, values) per window) from the reader."""
+
+        reader = self.reader()
+        served = iter(replies)
+
+        async def rows(*_args):
+            return next(served)
+
+        with patch.object(c, "chunks", return_value=windows), patch.object(reader, "rows", rows):
+            return await self.read(req, reader=reader)
+
+    async def test_a_seam_row_repeats_only_with_the_same_end(self):
+        start = ms("2026-11-20T00:00:00Z")
+        req = request(statistic_ids=[TEMP], start="2026-11-20T00:00:00Z", end="2026-11-22T00:00:00Z",
+                      period="day")
+        windows = [(start, start + DAY), (start + DAY, start + 2 * DAY)]
+        first = [(start, start + DAY, (1.0, 1.0, 1.0)), (start + DAY, start + 2 * DAY, (2.0, 2.0, 2.0))]
+        reply = await self.crafted(req, windows, [first, [(start + DAY, start + 2 * DAY, (2.0, 2.0, 2.0))]])
+        self.assertEqual([row[1] for row in reply["rows"]], ["2026-11-20T00:00:00Z", "2026-11-21T00:00:00Z"])
+        self.recorder.calls.clear()
+        with self.assertRaises(c.StatisticsReadError) as caught:
+            await self.crafted(req, windows, [first, [(start + DAY, start + 2 * DAY + HOUR, (2.0, 2.0, 2.0))]])
+        self.assertEqual(caught.exception.cause, "representation_invalid")
+
+    async def test_more_kept_rows_than_the_window_plan_fail_closed(self):
+        # Each command stays inside its own plan, but together they exceed
+        # the whole window's.
+        start = ms("2026-11-20T00:00:00Z")
+        req = request(statistic_ids=[TEMP], start="2026-11-20T00:00:00Z", end="2026-11-21T00:00:00Z",
+                      period="day")
+        half = start + DAY // 2
+        each = c.planned_rows(start, half, "day")
+        self.assertEqual(each, c.planned_rows(half, start + DAY, "day"))
+        self.assertGreater(2 * each, c.planned_rows(start, start + DAY, "day"))
+        step = DAY // (2 * each)
+        replies = [[(low, low + step, (1.0, 1.0, 1.0)) for low in range(begin, begin + each * step, step)]
+                   for begin in (start, start + each * step)]
+        with self.assertRaises(c.StatisticsReadError) as caught:
+            await self.crafted(req, [(start, half), (half, start + DAY)], replies)
+        self.assertEqual(caught.exception.cause, "representation_invalid")
+
     async def test_the_command_bound_is_enforced_before_any_row_command(self):
         with patch.object(c, "chunks", return_value=[(0, 1)] * 9):
             error = await self.refused(rows_request())
@@ -764,6 +806,37 @@ class RowsTests(Base):
         self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"), ensure_ascii=False)), 3_000)
         with self.assertRaises(GovernanceError):
             await self.read(rows_request(), budget=500)
+
+    async def test_omitted_ids_from_the_pager_refuse(self):
+        real = paging.fill_page
+
+        def fill_page(*args, **kwargs):
+            return {**real(*args, **kwargs), "omitted_ids": ["synthetic_omitted"]}
+
+        for req in (rows_request(), request()):
+            with self.subTest(inventory=req.inventory), patch.object(service.paging, "fill_page", fill_page):
+                with self.assertRaises(GovernanceError) as caught:
+                    await self.read(req)
+                self.assertEqual(caught.exception.details["reason"], "page_exceeds_response_limit")
+
+    async def test_the_whole_reply_is_checked_against_the_budget(self):
+        # A pager that overshoots its share is caught by the final check.
+        real = paging.fill_page
+
+        def overshoot(*args, **kwargs):
+            return real(*args, **{**kwargs, "budget": kwargs["budget"] + 1_000_000})
+
+        for label, req in {"rows": rows_request(statistic_ids=[TEMP, ENERGY]), "inventory": request()}.items():
+            with self.subTest(label):
+                full = await self.read(req)
+                self.assertFalse(full["has_more"])
+                budget = len(json.dumps(full, separators=(",", ":"))) - 1
+                paged = await self.read(req, budget=budget)
+                self.assertTrue(paged["has_more"])
+                with patch.object(service.paging, "fill_page", overshoot):
+                    with self.assertRaises(GovernanceError) as caught:
+                        await self.read(req, budget=budget)
+                self.assertEqual(caught.exception.details["reason"], "page_exceeds_response_limit")
 
 
 class InventoryTests(Base):
@@ -834,6 +907,31 @@ class SanitizationTests(Base):
         with patch.object(service, "sanitize_untrusted_data", return_value=failed):
             error = await self.refused(rows_request())
         self.assertEqual(error.cause, "sanitization_failed")
+
+    async def test_a_projection_that_loses_a_field_refuses(self):
+        real = service.sanitize_untrusted_data
+
+        def drop_source(value, **kwargs):
+            result = real(value, **kwargs)
+            if type(result.value) is dict and "source" in result.value:
+                result = dataclasses.replace(result, value={k: v for k, v in result.value.items() if k != "source"})
+            return result
+
+        for req in (rows_request(), request()):
+            with self.subTest(inventory=req.inventory), patch.object(service, "sanitize_untrusted_data",
+                                                                      drop_source):
+                error = await self.refused(req)
+            self.assertEqual(error.cause, "sanitization_failed")
+
+    async def test_a_redaction_in_the_exit_pass_refuses(self):
+        # The schema name never passes the projection, so only the exit
+        # pass can see it.
+        reader = native.StatisticsReader(self.recorder, self.core, known_secrets=(c.SCHEMA,))
+        for req in (rows_request(), request()):
+            with self.subTest(inventory=req.inventory):
+                self.recorder.calls.clear()
+                error = await self.refused(req, reader=reader)
+                self.assertEqual(error.cause, "sanitization_failed")
 
 
 class AuthorityTests(Base):
@@ -918,6 +1016,8 @@ class SlotTests(Base):
             await task
         self.assertEqual(caught.exception.reason, "authority_unavailable")
         self.assertEqual(self.recorder.calls, [])
+        # Refused before the reader commits authority (no route lookup).
+        self.assertEqual(self.core.route_calls, [])
 
 
 class ToolTests(Base):
