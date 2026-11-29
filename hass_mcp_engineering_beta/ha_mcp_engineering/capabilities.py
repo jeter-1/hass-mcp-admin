@@ -1111,11 +1111,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "get_helper_settings", "capability": "configuration_definitions",
-        "required_semantics": "Each storage (UI) input helper's entity id, name, icon, initial value and allowlisted settings; input_text initial as presence and length only; YAML helpers not listed; PC-1 cursor pages; partial when any source is unreadable or a field drifts.",
+        "required_semantics": "Each storage (UI) input, timer and counter helper's entity id, name, icon, initial value and allowlisted settings; input_text initial as presence and length only; YAML helpers not listed; PC-1 cursor pages; partial when any source is unreadable or a field drifts.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_any_source_unreadable_or_field_drifts",
-        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: the selected input_*/list collections and config/entity_registry/list; allowlist projection; input_text initial text never returned; shared sanitizer; no create, update, delete, reload, service call or fallback.",
+        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: the selected input_*/list, timer/list and counter/list collections and config/entity_registry/list; allowlist projection; input_text initial text never returned; shared sanitizer; no create, update, delete, reload, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "helper-settings-read-v1",
     },
     {

@@ -58,8 +58,10 @@ from ..f3_dashboard.errors import (
     ProviderAuthorityUnavailableError,
     RiskAnalysisError,
     is_compiler_limit_refusal,
+    json_bound_of,
 )
 from ..f3_dashboard.planning import create_dashboard_update_plan as build_dashboard_update
+from ..f3_dashboard.raw_evidence import is_preread_bound_refusal
 from ..f3_dashboard.semantic_diff import REDACTED_PREVIEW
 from ..f3_dashboard.sensitivity import (
     MAX_SENSITIVE_PATHS,
@@ -67,11 +69,14 @@ from ..f3_dashboard.sensitivity import (
 )
 from ..f3_dashboard.constants import (
     ARTIFACT_SCHEMA,
+    MAX_ARTIFACT_BYTES,
     MAX_DESCRIPTION_CHARS,
+    MAX_JSON_DEPTH,
+    MAX_JSON_NODES,
     MAX_POINTER_CHARS,
     MAX_TITLE_CHARS,
 )
-from ..f3_dashboard.json_codec import engineering_sha256
+from ..f3_dashboard.json_codec import canonical_json_bytes, engineering_sha256
 from ..f3_dashboard.serialization import (
     private_proposal_projection,
     public_proposal_projection,
@@ -901,6 +906,84 @@ def _dashboard_read_back_size(envelope_size: int, configuration: Any) -> int:
         if measured == size:
             return size
         size = measured
+
+
+def _dashboard_artifact_bound_refusal(
+    constraint: str, observed: int, limit: int
+) -> GovernanceError:
+    """HAMCP-548 (A2a): a plan-store bound, named with its size and limit."""
+
+    return GovernanceError(
+        ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+        details={
+            "reason": "dashboard_artifact_storage_error",
+            "dashboard_error_code": "dashboard_artifact_storage_error",
+            "constraint": constraint,
+            "observed": observed,
+            "limit": limit,
+            "stage": "artifact",
+        },
+    )
+
+
+def _json_shape(value: Any) -> tuple[int, int]:
+    """``(nodes, deepest)`` counted as the shared JSON codec counts, unbounded."""
+
+    nodes = deepest = 0
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        nodes += 1
+        deepest = max(deepest, depth)
+        if isinstance(current, list):
+            stack.extend((item, depth + 1) for item in current)
+        elif isinstance(current, dict):
+            stack.extend((item, depth + 1) for item in current.values())
+    return nodes, deepest
+
+
+def _measured_dashboard_artifact_payload_sha256(proposal: Any) -> str:
+    """The payload hash the artifact store will compute, after its bounds.
+
+    HAMCP-548 (A2a): the store refuses an artifact over the shared JSON node
+    or depth bound, or over its byte bound, as a bare retryable storage
+    error, and a payload over the node bound escaped its hash as an uncaught
+    exception. The envelope the store writes is measured here first, so each
+    refusal names its bound, the observed size and the limit, before any
+    artifact exists. The store keeps its own checks.
+    """
+
+    payload = private_proposal_projection(proposal)
+    envelope = {
+        "schema": ARTIFACT_SCHEMA,
+        "plan_id": proposal.plan_id,
+        "created_at": proposal.created_at,
+        "expires_at": proposal.expires_at,
+        "proposal_sha256": proposal.proposal_sha256,
+        # One string node; the bytes are measured after the real hash is set.
+        "payload_sha256": "0" * 64,
+        "payload": payload,
+    }
+    nodes, deepest = _json_shape(envelope)
+    if nodes > MAX_JSON_NODES:
+        raise _dashboard_artifact_bound_refusal(
+            "artifact_json_nodes", nodes, MAX_JSON_NODES
+        )
+    if deepest > MAX_JSON_DEPTH:
+        raise _dashboard_artifact_bound_refusal(
+            "artifact_json_depth", deepest, MAX_JSON_DEPTH
+        )
+    try:
+        envelope["payload_sha256"] = engineering_sha256(payload)
+        artifact_bytes = len(canonical_json_bytes(envelope))
+    except DashboardFoundationError:
+        # The store's own mapping for anything else it would refuse.
+        raise GovernanceError(ErrorCode.CHANGE_PLAN_STORAGE_ERROR) from None
+    if artifact_bytes > MAX_ARTIFACT_BYTES:
+        raise _dashboard_artifact_bound_refusal(
+            "artifact_bytes", artifact_bytes, MAX_ARTIFACT_BYTES
+        )
+    return envelope["payload_sha256"]
 
 
 class AutomationGateway:
@@ -5934,8 +6017,23 @@ class ChangeGovernanceService:
             ) from None
         except DashboardFoundationError as exc:
             details = {"reason": exc.code}
-            if is_compiler_limit_refusal(exc):
+            # HAMCP-548: a pre-read bound is named like a compiler limit.
+            if is_compiler_limit_refusal(exc) or is_preread_bound_refusal(exc):
                 details = {**exc.diagnostic_details(), "reason": exc.code}
+            elif (bound := json_bound_of(exc)) is not None:
+                # HAMCP-548 (A2a): a shared JSON node or depth bound the
+                # planner hits is named with its limit. The planner does not
+                # measure the count, so ``observed`` is omitted, as the F3
+                # contract omits every unmeasured value, and a closed note
+                # says so.
+                details = {
+                    "reason": exc.code,
+                    "dashboard_error_code": exc.code,
+                    "constraint": f"planning_json_{bound[0]}",
+                    "limit": bound[1],
+                    "stage": "planning",
+                    "observed_status": "not_measured_at_plan_time",
+                }
             raise GovernanceError(
                 ErrorCode.CONFIGURATION_VALIDATION_FAILED,
                 details=details,
@@ -6065,8 +6163,9 @@ class ChangeGovernanceService:
         # HAMCP-191 M2: the artifact is written only after the complete new
         # plan passes the strict creation gate, so a refused plan leaves no
         # artifact behind. The plan binds the payload hash the store computes.
-        artifact_payload_sha256 = engineering_sha256(
-            private_proposal_projection(proposal)
+        # HAMCP-548: the store's bounds are measured first and named.
+        artifact_payload_sha256 = _measured_dashboard_artifact_payload_sha256(
+            proposal
         )
 
         elevated = proposal.risk.manual_review_required or (

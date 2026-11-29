@@ -8,6 +8,7 @@ import json
 import re
 
 from ..errors import ErrorCode, GovernanceError
+from ..trace_path_summary import DEFAULT_VIEW, is_view
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN
 
 
@@ -48,6 +49,8 @@ RETENTION_SECONDS = 90 * 24 * 3600
 MAX_CAPTURES = 5
 NOTE_CHARS = 200
 LIST_LIMIT = 50
+# HAMCP-446 (C-5): include_path reads one record per row, so its page is smaller.
+PATH_LIST_LIMIT = 20
 PAGE_BYTES = 40_000
 # A damaged record is deleted; the index keeps at most this many content-free
 # quarantine stubs (identity, observed length and digest), aged on the same
@@ -205,7 +208,7 @@ def validate_capture(arguments):
 
 
 def validate_list(arguments):
-    _closed(arguments, {"automation_id", "limit", "cursor"})
+    _closed(arguments, {"automation_id", "limit", "cursor", "include_path"})
     automation_id = arguments.get("automation_id", "")
     if type(automation_id) is not str:
         raise TraceSnapshotError("invalid_arguments")
@@ -217,15 +220,19 @@ def validate_list(arguments):
     cursor = arguments.get("cursor", "")
     if type(cursor) is not str or (cursor and not LIST_CURSOR.fullmatch(cursor)):
         raise TraceSnapshotError("invalid_arguments")
+    _strict_bool(arguments.get("include_path", False))
 
 
 def validate_get(arguments):
-    _closed(arguments, {"snapshot_id", "cursor"})
+    _closed(arguments, {"snapshot_id", "cursor", "view"})
     snapshot_id = arguments.get("snapshot_id")
     if type(snapshot_id) is not str or not SNAPSHOT_ID.fullmatch(snapshot_id):
         raise TraceSnapshotError("invalid_arguments")
     cursor = arguments.get("cursor", "")
     if type(cursor) is not str or (cursor and not PAGE_CURSOR.fullmatch(cursor)):
+        raise TraceSnapshotError("invalid_arguments")
+    # HAMCP-446: an exact view name; both views page with this cursor form.
+    if not is_view(arguments.get("view", DEFAULT_VIEW)):
         raise TraceSnapshotError("invalid_arguments")
 
 

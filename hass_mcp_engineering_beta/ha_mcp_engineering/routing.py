@@ -52,6 +52,7 @@ from .observability import METRICS
 from .providers.dispatch import CANONICAL_DISPATCHER
 from .providers.routing import requires_prevalidation_enforcement
 from .identifiers import AUTOMATION_CONFIG_ID_PATTERN
+from . import trace_path_summary
 from .trace_snapshots import contracts as trace_contracts
 from .trace_snapshots.service import identifier_cleared as trace_identifier_cleared
 from .request_context import (
@@ -207,10 +208,14 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
             automation_id=matched("automation_id", AUTOMATION_CONFIG_ID_PATTERN),
             limit=bounded_int("limit", 20, 1, trace_contracts.LIST_LIMIT),
             cursor_present=bool(parameters.get("cursor")),
+            include_path=(parameters.get("include_path", False)
+                          if type(parameters.get("include_path", False)) is bool else None),
         )
     elif tool_name == "get_trace_snapshot":
+        view = parameters.get("view", trace_path_summary.DEFAULT_VIEW)
         audit.update(snapshot_id=matched("snapshot_id", trace_contracts.SNAPSHOT_ID),
-                     cursor_present=bool(parameters.get("cursor")))
+                     cursor_present=bool(parameters.get("cursor")),
+                     view=view if trace_path_summary.is_view(view) else None)
     else:
         action, mode = parameters.get("action"), parameters.get("mode", "failures")
         priority = parameters.get("priority")
@@ -235,8 +240,8 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
 
 _TRACE_SNAPSHOT_FIELDS = {
     "capture_automation_trace": frozenset({"automation_id", "run_id", "include_condition_failures", "note"}),
-    "list_trace_snapshots": frozenset({"automation_id", "limit", "cursor"}),
-    "get_trace_snapshot": frozenset({"snapshot_id", "cursor"}),
+    "list_trace_snapshots": frozenset({"automation_id", "limit", "cursor", "include_path"}),
+    "get_trace_snapshot": frozenset({"snapshot_id", "cursor", "view"}),
     "set_automation_trace_watch": frozenset({"action", "automation_id", "mode", "duration_hours",
                                              "priority", "displace", "include_lapsed"}),
 }
@@ -1634,6 +1639,19 @@ class AuthenticatedMcpGateway:
                     # other value; the value itself never enters audit.
                     summary_flag = parameters.get("summary", False)
                     audit_parameters["summary"] = summary_flag if type(summary_flag) is bool else None
+                elif tool_name in ("get_automation_trace", "get_script_trace"):
+                    # HAMCP-446: the summary cursor never enters audit (as
+                    # HAMCP-475); the view is kept only when it is a view.
+                    audit_parameters = {
+                        key: value
+                        for key, value in parameters.items()
+                        if key not in ("view", "cursor")
+                    }
+                    if "view" in parameters:
+                        view = parameters["view"]
+                        audit_parameters["view"] = view if trace_path_summary.is_view(view) else None
+                    if "cursor" in parameters:
+                        audit_parameters["cursor_present"] = bool(parameters["cursor"])
                 elif tool_name in TRACE_SNAPSHOT_TOOLS:
                     # HAMCP-225: pattern-checked identifiers and bounded flags
                     # only; note text, cursors and rejected values are never
