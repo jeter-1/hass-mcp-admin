@@ -1,11 +1,10 @@
 # Engineering 2.4.2-beta.15 release notes
 
-**Status: items landed; not yet released.** Engineering 2.4.2-beta.15 is the
-2.11.0 build. It builds on 2.4.2-beta.14 (the 2.10.0 build, HAMCP-500, #522).
-Every item pull request into the `release/2.11.0` integration branch has
-merged, and these notes describe what landed (HAMCP-532). The final release
-pull request binds the Evidence tier log of the final release head. Nothing
-is published or deployed.
+**Status: released.** Engineering 2.4.2-beta.15 is the 2.11.0 build. It
+builds on 2.4.2-beta.14 (the 2.10.0 build, HAMCP-500, #522). Its content
+landed through item pull requests into the `release/2.11.0` integration
+branch, and these notes describe what landed (HAMCP-532). Release pull
+request #549 carried it to `main`.
 
 Josh approved the 2.11.0 plan on 2026-11-25 and its kickoff on 2026-11-27:
 big answers come back whole, with the native search follow-ups and
@@ -18,7 +17,13 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.11.0`, created from `main` at
 54627e35 (2.4.2-beta.14). The last item pull request, #547, merged at
-2609810b. Nothing is published or deployed.
+2609810b, and the docs rows (#548) merged at 9926c7da, the final release
+head. Release pull request #549 carried 9926c7da to `main`, merged as
+0d322932 on 2026-11-28. It was published the same day: tag
+`v2.4.2-beta.15`, image digest
+`sha256:268283d79b12740b5d30865b0d23b00ad949a9459ec6c573e5303419059dad95`
+(acceptance, section 3). Deploying it is Josh's separate decision; the
+installed read-only acceptance (acceptance, section 4) runs after it.
 
 ## Before you upgrade
 
@@ -474,8 +479,19 @@ Planned at kickoff, not in this release:
 
 ## Evidence
 
-**Pending.** The final release pull request binds each landed item's
-evidence and the single Evidence tier log of the final release head.
+**Passed.** Release pull request #549 binds each landed item's merged head,
+merge commit and head CI run (acceptance, section 1). The Evidence tier
+passed on the final release head 9926c7da (base `main` 2e59cf04),
+2026-11-28 10:50-11:43 CST: 18 of 18 steps, 15,064 tests run once and 20
+skipped. `validation.json` sha256
+`51d6ba0744c43f452fd8aac856c4810d9faaa9de07ca028dfa663b68e392bbfd`. Release
+CI passed on the same head (CI run 46172157880 and full-tier run
+46183796375, Policy locks runs 46172157864, 46172338099, 46172557220 and
+46172751806; acceptance, section 2). The readiness sweep was not ready on
+Core evidence only, which has no run of this head; #549 named that as an
+exception for Josh, accepted by his Ready action (acceptance, section 1).
+The exact-version gates (F2) are covered by the version-gate lint in CI
+(acceptance, section 1).
 
 ## Tool catalog
 
@@ -483,6 +499,14 @@ evidence and the single Evidence tier log of the final release head.
 reads, with ha-mcp 9.2.0. 2.4.2-beta.14 had 114 (88 Engineering and 26
 delegated). The one new tool is `get_helper_settings` (HAMCP-519); no tool
 is removed or renamed.
+
+CI-observed lane values for 9926c7da (CI run 46172157880 and full-tier run
+46183796375, the ha-mcp 9.2.0 exact-image lanes on amd64 and arm64):
+Engineering 2.4.2-beta.15, upstream 9.2.0, 26 delegated, catalog
+fingerprint `0f1a2c75a766a111a83053733c6803ca14d60357137f4ecc7bc7978061982147`
+(the beta.12 and beta.13 value). No lane reports the Engineering native
+count. The live catalog is recorded after the deploy (acceptance, section
+4, step 3).
 
 ## Rollback
 
