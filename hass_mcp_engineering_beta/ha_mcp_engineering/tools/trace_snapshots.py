@@ -164,6 +164,9 @@ async def set_automation_trace_watch(
     failure stop or an error field. In executed mode a run that is not a
     failure never evicts a distinct failure: when only distinct failures are
     left it is not captured (failures_protected, counted in uncaptured_runs).
+    A failed_conditions run without an error field that only the flag
+    captures follows the executed order in either mode, so in failures mode
+    too it never evicts a distinct failure.
     ring_size is the trace ring the newest fetched run's config states
     (ring_size_source trace_config), or 5 assumed (assumed_default) before
     the first fetched run. counter_scopes says what each count covers. Watch snapshots

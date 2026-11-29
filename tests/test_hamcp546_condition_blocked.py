@@ -209,7 +209,11 @@ class ValidationTests(ConditionCase):
                        "failed_conditions runs in either mode",
                        "such a run without an error field whose path the watch already holds "
                        "is not stored and evicts nothing (duplicate_condition_blocked_count, "
-                       "runtime only)"):
+                       "runtime only)",
+                       # Cursor r2 R2-001: the failures-mode order is qualified.
+                       "A failed_conditions run without an error field that only the "
+                       "flag captures follows the executed order in either mode, so in "
+                       "failures mode too it never evicts a distinct failure."):
             self.assertIn(phrase, text)
 
     async def test_the_tool_refuses_before_any_core_call(self):
@@ -407,18 +411,21 @@ class QuotaTests(ConditionCase):
         self.assertEqual(self.held(), ["f1", "b2", "b3"])
 
     async def test_failures_mode_failure_captures_keep_the_oldest_first_rule(self):
-        # Failure captures are unchanged: past a duplicate the oldest goes,
-        # held blocked run or not; an error-bearing blocked run is a failure.
+        # Failure captures are unchanged: with no duplicate path held the
+        # oldest goes, held blocked run or not. A failed_conditions run with
+        # an error field is a failure, so it too evicts the oldest (Cursor r2
+        # R2-002: here the failure f0, not the held blocked run b1).
         await self.flagged("failures")
         await self.capture("f0", "error", path=0)
         await self.capture("b1", "failed_conditions", path=1)
         await self.capture("f2", "error", path=2)
-        await self.capture("f3", "error", path=3)
-        self.assertEqual(self.held(), ["b1", "f2", "f3"])
+        self.assertEqual(self.held(), ["f0", "b1", "f2"])
+        await self.capture("e3", "failed_conditions", path=3, error=ERROR_TEXT)
+        self.assertEqual(self.held(), ["b1", "f2", "e3"])
         await self.capture("f4", "error", path=4)
-        self.assertEqual(self.held(), ["f2", "f3", "f4"])
+        self.assertEqual(self.held(), ["f2", "e3", "f4"])
         await self.capture("e5", "failed_conditions", path=5, error=ERROR_TEXT)
-        self.assertEqual(self.held(), ["f3", "f4", "e5"])
+        self.assertEqual(self.held(), ["e3", "f4", "e5"])
 
     async def test_an_unflagged_failures_watch_keeps_the_oldest_first_rule(self):
         # The header carries the error (so the run matches) and the record
