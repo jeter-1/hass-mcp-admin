@@ -202,10 +202,12 @@ class ResourceValidationTests(unittest.TestCase):
         )
 
     def test_unsupported_helper_type_fails_closed(self):
+        # HAMCP-346 gave input_text a validator, so the example is a helper
+        # type that still has none.
         self.assertInvalid(
-            "input_text",
-            "input_text.note",
-            {"name": "Note", "min": 0, "max": 10},
+            "schedule",
+            "schedule.note",
+            {"name": "Note"},
             "not supported",
         )
 

@@ -2702,6 +2702,7 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
             CORE_DEVICE_CONFIGURATION_PROFILES,  # HAMCP-297
             CORE_CREATED_OBJECT_PROFILES,  # HAMCP-329/298
             CORE_THREAD_MATTER_TOPOLOGY_PROFILES,  # HAMCP-231
+            CORE_STORAGE_HELPER_CONFIGURATION_PROFILES,  # HAMCP-346
         )
         source = _MutableSource(_core_2026_9_snapshot())
         events: list[dict] = []
@@ -2738,7 +2739,9 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                                             # HAMCP-329/298: the dormant created-object profiles.
                                                             + CORE_CREATED_OBJECT_PROFILES
                                                             # HAMCP-231: the dormant Thread/Matter read too.
-                                                            + CORE_THREAD_MATTER_TOPOLOGY_PROFILES))
+                                                            + CORE_THREAD_MATTER_TOPOLOGY_PROFILES
+                                                            # HAMCP-346: the dormant storage-helper settings.
+                                                            + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES))
         self.assertEqual(
             {p["capability_id"] for p in runtime.health_snapshot()["authority_profiles"]
              if not p["disposition"].startswith("admitted_")},
@@ -2749,7 +2752,8 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
              + CORE_MARKETPLACE_PROFILES + CORE_SECURITY_METADATA_PROFILES  # HAMCP-290, HAMCP-134
              + CORE_DEVICE_CONFIGURATION_PROFILES  # HAMCP-297
              + CORE_CREATED_OBJECT_PROFILES  # HAMCP-329/298
-             + CORE_THREAD_MATTER_TOPOLOGY_PROFILES},  # HAMCP-231
+             + CORE_THREAD_MATTER_TOPOLOGY_PROFILES  # HAMCP-231
+             + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES},  # HAMCP-346
         )
         self.assertEqual(summary["fallback_count"], 0)
         encoded = json.dumps(event, sort_keys=True)

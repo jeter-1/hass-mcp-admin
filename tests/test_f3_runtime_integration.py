@@ -924,9 +924,15 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
 
         self.assertEqual(result["task_state"], "succeeded_verified")
         self.assertEqual(len(declarations), 8)
+        # HAMCP-346 adds six dormant settings-update identities; this
+        # sequence still covers the eight shipped ones.
         self.assertEqual(
             {item["capability_id"] for item in declarations},
-            {item[0] for item in CONFIGURATION_REGISTRATIONS},
+            {
+                item[0]
+                for item in CONFIGURATION_REGISTRATIONS
+                if item[1] in {"automation", "script", "input_boolean", "input_number"}
+            },
         )
         self.assertEqual(sum(call[0] == "write" for call in self.gateway.calls), 8)
 
@@ -1070,8 +1076,9 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
         # +2 HAMCP-165 label identities, +2 HAMCP-232/145 dormant identities,
         # +1 HAMCP-106 dormant dashboard metadata identity,
         # +1 HAMCP-071 dormant scene configuration identity,
-        # +4 HAMCP-329/298 dormant scene create and created-object deletes
-        self.assertEqual(len(identities), 29)
+        # +4 HAMCP-329/298 dormant scene create and created-object deletes,
+        # +6 HAMCP-346 dormant storage-helper settings updates
+        self.assertEqual(len(identities), 35)
         # One full dashboard update; HAMCP-106 adds only the metadata update.
         self.assertEqual(
             sorted(item for item in identities if "dashboard" in item),
@@ -1083,8 +1090,9 @@ class F3ConfigurationActivationTests(ConfigurationPlanTestCase):
         self.assertEqual(health["status"], "ready")
         self.assertTrue(health["execution_ready"])
         # +2 HAMCP-165, +2 HAMCP-155, +2 HAMCP-232/145, +1 HAMCP-106,
-        # +1 HAMCP-071, +4 HAMCP-329/298 (registered, dormant until admitted)
-        self.assertEqual(health["activated_capability_count"], 29)
+        # +1 HAMCP-071, +4 HAMCP-329/298, +6 HAMCP-346 (registered, dormant
+        # until admitted)
+        self.assertEqual(health["activated_capability_count"], 35)
         self.assertEqual(health["dashboard_capability_count"], 1)
         self.assertEqual(health["fallback_count"], 0)
         self.assertEqual(health["recovery_cadence_seconds"], 30)

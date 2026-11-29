@@ -79,6 +79,9 @@ class CoreCapabilityClass(str, Enum):
     SCENE_CREATE_DELETE_OPERATION = "scene_create_delete_operation"
     CREATED_HELPER_DELETE_OPERATION = "created_helper_delete_operation"
     THREAD_MATTER_TOPOLOGY_READ = "thread_matter_topology_read"
+    STORAGE_COLLECTION_HELPER_CONFIGURATION_OPERATION = (
+        "storage_collection_helper_configuration_operation"
+    )
     UNCLASSIFIED = "unclassified"
 
     @property
@@ -99,6 +102,7 @@ class CoreCapabilityClass(str, Enum):
             CoreCapabilityClass.SCENE_CONFIGURATION_OPERATION,
             CoreCapabilityClass.SCENE_CREATE_DELETE_OPERATION,
             CoreCapabilityClass.CREATED_HELPER_DELETE_OPERATION,
+            CoreCapabilityClass.STORAGE_COLLECTION_HELPER_CONFIGURATION_OPERATION,
             CoreCapabilityClass.UNCLASSIFIED,
         }
 
@@ -132,6 +136,7 @@ class CoreCapabilityClass(str, Enum):
             CoreCapabilityClass.SCENE_CREATE_DELETE_OPERATION,
             CoreCapabilityClass.CREATED_HELPER_DELETE_OPERATION,
             CoreCapabilityClass.THREAD_MATTER_TOPOLOGY_READ,
+            CoreCapabilityClass.STORAGE_COLLECTION_HELPER_CONFIGURATION_OPERATION,
         }
 
 

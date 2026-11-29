@@ -486,7 +486,9 @@ class ReceiptTests(unittest.TestCase):
             lambda v: v.update(provider_identity="supervisor"),
             lambda v: v["batch_health"].update(withheld_count=0),
             lambda v: v["batch_health"].update(withheld_count=4),  # HAMCP-231: + thread/matter topology
-            lambda v: v["batch_health"].update(withheld_count=6),  # HAMCP-231: + thread/matter topology
+            # HAMCP-346: one fewer and one more than the signed-only dormant set.
+            lambda v: v["batch_health"].update(withheld_count=len(seq15.SIGNED_ONLY_DORMANT) - 1),
+            lambda v: v["batch_health"].update(withheld_count=len(seq15.SIGNED_ONLY_DORMANT) + 1),
             lambda v: v["batch_health"].update(compatible_count=30),
             lambda v: v.update(predecessor_capabilities_sha256="2" * 64),
             lambda v: v["predecessor_admission"].update(route_acquired=True),

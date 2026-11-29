@@ -89,6 +89,8 @@ CREATED_HELPER_DELETE = "core.created_helper_delete_operation"
 SCENE_CREATE_DELETE = "core.scene_create_delete_operation"
 CREATED_OBJECT = (CREATED_HELPER_DELETE, SCENE_CREATE_DELETE)
 TOPOLOGY = "core.thread_matter_topology_read"  # HAMCP-231 (dormant, no sequence names it)
+# HAMCP-346 (dormant, no sequence names it)
+STORAGE_HELPER = "core.storage_collection_helper_configuration_operation"
 MISSING = "positive_authority_missing"
 
 # The public block before HAMCP-242, in order; it must survive unchanged.
@@ -218,6 +220,15 @@ EXPECTED_LIVE_WITHHELD = [
         "disposition": "unavailable",
         "reason_code": MISSING,
         "affected_tools": ["get_security_metadata"],
+    },
+    # HAMCP-346: the dormant storage-collection helper settings updates; only
+    # the argument-conditional helper types require it, so the static table
+    # maps none and create_configuration_plan stays listed for the others.
+    {
+        "capability_id": STORAGE_HELPER,
+        "disposition": "unavailable",
+        "reason_code": MISSING,
+        "affected_tools": [],
     },
     # HAMCP-231: the dormant Thread/Matter topology read (projection order).
     {
@@ -512,8 +523,9 @@ class LiveCaseTests(_LiveCase):
                 # +1 HAMCP-297 dormant device configuration (no sequence names it)
                 # +1 HAMCP-231 dormant Thread/Matter topology read (likewise)
                 # +2 HAMCP-329/298 dormant created-object profiles
-                "unavailable_count": 12,
-                "withheld_count": 12,
+                # +1 HAMCP-346 dormant storage-collection helper settings updates
+                "unavailable_count": 13,
+                "withheld_count": 13,
             },
         )
         self.assertEqual(projection["withheld_capabilities"], EXPECTED_LIVE_WITHHELD)
@@ -533,6 +545,7 @@ class LiveCaseTests(_LiveCase):
         for capability in (
             INPUT_SELECT, SCRIPT_TRACE, HELPER_OPTIONS, DASHBOARD_METADATA, SCENE_CONFIGURATION,
             HELPER_VALUE, MARKETPLACE, DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY,
+            STORAGE_HELPER,  # HAMCP-346
         ):
             self.assertIsNone(self.core.acquire((capability,)))
 
@@ -548,14 +561,15 @@ class LiveCaseTests(_LiveCase):
         # HAMCP-231: nor the dormant Thread/Matter topology read.
         self.assertEqual(projection["compatible_count"], 30)
         # HAMCP-329/298: + 2 dormant created-object profiles.
-        self.assertEqual(projection["withheld_count"], 8)  # HAMCP-231: + thread/matter topology
-        self.assertEqual(projection["unavailable_count"], 8)  # HAMCP-231: + thread/matter topology
+        # HAMCP-346: + the dormant storage-collection helper profile.
+        self.assertEqual(projection["withheld_count"], 9)  # HAMCP-231: + thread/matter topology
+        self.assertEqual(projection["unavailable_count"], 9)  # HAMCP-231: + thread/matter topology
         self.assertEqual(
             projection["withheld_capabilities"],
             [item for item in EXPECTED_LIVE_WITHHELD
              if item["capability_id"] in (
                  SCENE_CONFIGURATION, HELPER_VALUE, MARKETPLACE, SECURITY_METADATA,
-                 DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY)],
+                 DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY, STORAGE_HELPER)],
         )
         self.assertIs(projection["withheld_capabilities_truncated"], False)
         self.assertEqual(
@@ -568,6 +582,7 @@ class LiveCaseTests(_LiveCase):
         self.assertIsNone(self.core.acquire((SECURITY_METADATA,)))  # HAMCP-134
         self.assertIsNone(self.core.acquire((DEVICE_CONFIGURATION,)))  # HAMCP-297
         self.assertIsNone(self.core.acquire((TOPOLOGY,)))  # HAMCP-231
+        self.assertIsNone(self.core.acquire((STORAGE_HELPER,)))  # HAMCP-346
 
     async def test_after_sequence_16_the_list_is_empty_and_compatible_is_31(self):
         # HAMCP-071 seq 16: the synthetic sequence-16 entry names every
@@ -581,12 +596,14 @@ class LiveCaseTests(_LiveCase):
         # HAMCP-231: and the dormant Thread/Matter topology read.
         self.assertEqual(projection["compatible_count"], 31)
         # HAMCP-329/298: + 2 dormant created-object profiles.
-        self.assertEqual(projection["compatible_count"] + 7, len(CORE_RUNTIME_CAPABILITY_PROFILES))  # HAMCP-231: + thread/matter topology
-        self.assertEqual(projection["withheld_count"], 7)  # HAMCP-231: + thread/matter topology
-        self.assertEqual(projection["unavailable_count"], 7)  # HAMCP-231: + thread/matter topology
+        # HAMCP-346: + the dormant storage-collection helper profile.
+        self.assertEqual(projection["compatible_count"] + 8, len(CORE_RUNTIME_CAPABILITY_PROFILES))  # HAMCP-231: + thread/matter topology
+        self.assertEqual(projection["withheld_count"], 8)  # HAMCP-231: + thread/matter topology
+        self.assertEqual(projection["unavailable_count"], 8)  # HAMCP-231: + thread/matter topology
         expected = [item for item in EXPECTED_LIVE_WITHHELD
                     if item["capability_id"] in (HELPER_VALUE, MARKETPLACE, SECURITY_METADATA,
-                                                 DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY)]
+                                                 DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY,
+                                                 STORAGE_HELPER)]
         self.assertEqual(projection["withheld_capabilities"], expected)
         self.assertIs(projection["withheld_capabilities_truncated"], False)
         self.assertEqual((await self.public_block())["withheld_capabilities"], expected)
@@ -595,6 +612,7 @@ class LiveCaseTests(_LiveCase):
         self.assertIsNone(self.core.acquire((SECURITY_METADATA,)))  # HAMCP-134
         self.assertIsNone(self.core.acquire((DEVICE_CONFIGURATION,)))  # HAMCP-297
         self.assertIsNone(self.core.acquire((TOPOLOGY,)))  # HAMCP-231
+        self.assertIsNone(self.core.acquire((STORAGE_HELPER,)))  # HAMCP-346
 
     async def test_projection_adds_no_core_call_and_persists_nothing(self):
         await self.admit(signed_sequence_14_entry())

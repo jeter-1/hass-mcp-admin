@@ -161,14 +161,23 @@ from .policy import (
 from .resources import (
     ConfigurationMutationCompletedUnexpectedlyError,
     ConfigurationMutationNotDispatchedError,
+    NAME_ICON_WARNING_HELPER_TYPES,
     RESOURCE_NORMALIZATION_VERSION,
     ResourceVerificationComparison,
+    STORAGE_HELPER_UNRECOGNIZED_FIELD_WARNING,
+    UPDATE_ONLY_HELPER_TYPES,
+    apply_keep_current_fields,
     compare_resource_verification,
     configuration_write_config,
+    helper_name_icon_warnings,
+    keep_current_fields_refusal,
     normalize_resource_config,
     resource_fingerprint,
     resource_identity_matches,
     persistence_safety_errors,
+    storage_helper_restore_proposal,
+    storage_helper_stricter_findings,
+    storage_helper_unrecognized_fields,
     structured_resource_diff,
     validate_resource_create_identity,
     validate_resource,
@@ -254,7 +263,10 @@ from .entity_metadata_disclosure import (
     read_runtime_dependency_snapshot,
 )
 from . import input_select_option as input_select_contract
-from ..ha_core_readmission.routes import SCRIPT_TRACE_PROFILE
+from ..ha_core_readmission.routes import (
+    SCRIPT_TRACE_PROFILE,
+    STORAGE_HELPER_CONFIGURATION_PROFILE,
+)
 from . import input_select_option_planning
 from .input_select_dependency import (
     INPUT_SELECT_DEPENDENCY_COMPATIBLE_MODELS,
@@ -498,7 +510,9 @@ PLAN_OBSERVABILITY_SECTIONS = frozenset(
     {"summary", "obligation_evidence", "downstream_profiles"}
 )
 SUPPORTED_CONFIGURATION_RESOURCES = frozenset({"automation", "script", "helper"})
-SUPPORTED_HELPER_TYPES = frozenset({"input_boolean", "input_number"})
+SUPPORTED_HELPER_TYPES = (
+    frozenset({"input_boolean", "input_number"}) | UPDATE_ONLY_HELPER_TYPES
+)
 SUPPORTED_CONFIGURATION_ACTIONS = frozenset({"create", "update"})
 AUTOMATION_PROVIDER_RESPONSE_EVENTS = frozenset(
     {
@@ -517,6 +531,192 @@ PLAN_PROJECTION_FAILURE_CODES = frozenset(
 PROVIDER_RESPONSE_EVIDENCE_INCONSISTENT = (
     "provider_response_evidence_inconsistent"
 )
+# HAMCP-346 design section 5.8: what a helper configuration update does to
+# the running helper, read from each type's ``async_update_config`` and
+# start-up code at Core 2026.11.3.  Planning reads the stored item and never
+# the helper's state, so a line says what can happen and predicts no value.
+# Every line is fixed text: it carries no field value and no entity id.
+STORAGE_HELPER_UPDATE_DISCLOSURES: dict[str, str] = {
+    "timer_duration": (
+        "timer duration changes: an idle timer adopts the new duration. A "
+        "running or paused timer keeps its current duration until it "
+        "finishes or is cancelled."
+    ),
+    "input_select_option_removed": (
+        "input_select options are removed: Home Assistant does not change "
+        "the current option. If the current option is one of the removed "
+        "options, the helper stays on a value that is no longer an option."
+    ),
+    "input_text_limits": (
+        "input_text min, max or pattern changes: Home Assistant keeps the "
+        "current value even if it no longer fits them."
+    ),
+    "input_datetime_form": (
+        "input_datetime has_date or has_time changes: Home Assistant keeps "
+        "the stored date and time and writes the state in the new form. "
+        "This can change the state and trigger automations."
+    ),
+    "counter_bounds": (
+        "counter minimum or maximum changes: if the current value is "
+        "outside the new bounds, Home Assistant moves it inside them. This "
+        "changes the state and can trigger automations."
+    ),
+    "counter_restore_off": (
+        "counter restore is false: Home Assistant sets the counter to "
+        "initial every time it starts and does not restore the previous "
+        "state. Set restore to true to restore the previous state at start."
+    ),
+    "input_number_display_unit": (
+        "input_number device_class or unit_of_measurement changes: if the "
+        "helper has an entity registry entry, Home Assistant may drop its "
+        "display unit when it no longer fits."
+    ),
+}
+# Beyond section 5.8: a stored ``initial`` replaces restore-at-start.  Core
+# reads it as "no initial" when it is absent, and for input_datetime also
+# when it is an empty string.
+STORAGE_HELPER_INITIAL_STORED_DISCLOSURE = (
+    "{helper_type} initial is stored: Home Assistant sets this value every "
+    "time it starts and does not restore the previous state. Omit initial "
+    "to restore the previous state at start."
+)
+# Release 2.12.0 B1b: input_number pops a stored ``initial`` when it loads
+# its storage and never applies one on an update.
+STORAGE_HELPER_INPUT_NUMBER_INITIAL_DISCLOSURE = (
+    "input_number initial is stored: Home Assistant does not apply it and "
+    "discards it at the next start."
+)
+
+
+def storage_helper_update_disclosures(
+    helper_type: str,
+    diff: dict[str, Any],
+    current: dict[str, Any] | None,
+    proposed: dict[str, Any] | None,
+) -> list[str]:
+    """Return the consequence lines for one helper configuration update.
+
+    ``diff`` is the operation's ``structured_resource_diff``; ``current`` and
+    ``proposed`` are the stored item and the item the update would store.
+    """
+
+    if not isinstance(current, dict) or not isinstance(proposed, dict):
+        return []
+    changed = {
+        item.get("field")
+        for item in diff.get("changed_fields", [])
+        if isinstance(item, dict)
+    }
+    text = STORAGE_HELPER_UPDATE_DISCLOSURES
+    lines: list[str] = []
+    if helper_type == "timer":
+        if "duration" in changed:
+            lines.append(text["timer_duration"])
+    elif helper_type == "input_select":
+        before = current.get("options")
+        after = proposed.get("options")
+        if (
+            isinstance(before, list)
+            and isinstance(after, list)
+            and any(option not in after for option in before)
+        ):
+            lines.append(text["input_select_option_removed"])
+        if proposed.get("initial") is not None:
+            lines.append(
+                STORAGE_HELPER_INITIAL_STORED_DISCLOSURE.format(
+                    helper_type=helper_type
+                )
+            )
+    elif helper_type == "input_text":
+        if changed & {"min", "max", "pattern"}:
+            lines.append(text["input_text_limits"])
+        if proposed.get("initial") is not None:
+            lines.append(
+                STORAGE_HELPER_INITIAL_STORED_DISCLOSURE.format(
+                    helper_type=helper_type
+                )
+            )
+    elif helper_type == "input_datetime":
+        if changed & {"has_date", "has_time"}:
+            lines.append(text["input_datetime_form"])
+        if proposed.get("initial"):
+            lines.append(
+                STORAGE_HELPER_INITIAL_STORED_DISCLOSURE.format(
+                    helper_type=helper_type
+                )
+            )
+    elif helper_type == "counter":
+        if any(
+            bound in changed and proposed.get(bound) is not None
+            for bound in ("minimum", "maximum")
+        ):
+            lines.append(text["counter_bounds"])
+        if proposed.get("restore") is False:
+            lines.append(text["counter_restore_off"])
+    elif helper_type == "input_number":
+        if changed & {"device_class", "unit_of_measurement"}:
+            lines.append(text["input_number_display_unit"])
+        if proposed.get("initial") is not None:
+            lines.append(STORAGE_HELPER_INPUT_NUMBER_INITIAL_DISCLOSURE)
+    elif helper_type == "input_boolean":
+        if proposed.get("initial") is not None:
+            lines.append(
+                STORAGE_HELPER_INITIAL_STORED_DISCLOSURE.format(
+                    helper_type=helper_type
+                )
+            )
+    return lines
+
+
+# HAMCP-346 sections 5.1, 5.3 and 5.4: fixed refusal and disclosure text for
+# the six update-only helper types.  None of it carries a field value.
+STORAGE_HELPER_SINGLE_OPERATION_ERROR = (
+    "a {helper_type} settings update is the only operation in its plan; "
+    "plan each such helper update separately"
+)
+STORAGE_HELPER_CREATE_ERROR = (
+    "{operation_id}: {helper_type} supports update only; creating one is not "
+    "supported yet"
+)
+STORAGE_HELPER_NOT_FOUND_ERROR = (
+    "The update target does not exist as a storage item; a helper whose "
+    "entity id was renamed is not supported yet."
+)
+STORAGE_HELPER_FILLED_DEFAULT_DISCLOSURE = (
+    "{helper_type} {field} was not stored before; this undo stores Home "
+    "Assistant's default for it."
+)
+
+
+def storage_helper_operation_types(operations: Any) -> list[str]:
+    """Return the HAMCP-346 helper types any raw helper operation names."""
+
+    return sorted(
+        {
+            item["helper_type"]
+            for item in (operations if isinstance(operations, list) else [])
+            if isinstance(item, dict)
+            and item.get("resource_type") == "helper"
+            and isinstance(item.get("helper_type"), str)
+            and item["helper_type"] in UPDATE_ONLY_HELPER_TYPES
+        }
+    )
+
+
+def storage_helper_finding_lines(
+    helper_type: str,
+    kept: list[dict[str, Any]],
+    warnings: list[dict[str, Any]],
+) -> list[str]:
+    """Render stricter-rule waivers and warnings as plan warning lines."""
+
+    lines = [
+        f"{helper_type} {', '.join(item['fields'])}: {item['note']} "
+        f"(rule {item['rule']})."
+        for item in kept
+    ]
+    lines.extend(item["warning"] for item in warnings)
+    return lines
 
 
 def _usable_invocation_request_id(value: object) -> str | None:
@@ -3914,7 +4114,8 @@ class ChangeGovernanceService:
                     ErrorCode.CONFIGURATION_VALIDATION_FAILED,
                     details={
                         "validation_errors": [
-                            "helper_type must be input_boolean or input_number"
+                            "helper_type must be one of: "
+                            + ", ".join(sorted(SUPPORTED_HELPER_TYPES))
                         ]
                     },
                 )
@@ -6166,10 +6367,54 @@ class ChangeGovernanceService:
         caller_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Create one immutable, ordered contract-v2 configuration plan."""
-        return await self._create_configuration_plan(
-            title=title, description=description, operations=operations,
-            expiration_minutes=expiration_minutes, caller_context=caller_context,
-        )
+        storage_helper = self._storage_helper_planning_target(operations)
+        if storage_helper is None:
+            return await self._create_configuration_plan(
+                title=title, description=description, operations=operations,
+                expiration_minutes=expiration_minutes,
+                caller_context=caller_context,
+            )
+        # HAMCP-346 section 5.3: admission was checked first; the one
+        # exact-target lease covers the builder's read and its persistence.
+        lease = self._storage_helper_configuration_planning_lease(*storage_helper)
+        async with lease:
+            return await self._create_configuration_plan(
+                title=title, description=description, operations=operations,
+                expiration_minutes=expiration_minutes,
+                caller_context=caller_context,
+                _before_persist=lease.require_current,
+            )
+
+    def _storage_helper_planning_target(
+        self, operations: Any
+    ) -> tuple[str, str] | None:
+        """Return the one helper type and target a HAMCP-346 plan leases.
+
+        ``None`` when no raw operation names a new helper type.  Otherwise
+        admission is checked before anything else, and the plan must hold
+        exactly that one operation (section 5.3).
+        """
+
+        helper_types = storage_helper_operation_types(operations)
+        if not helper_types:
+            return None
+        for helper_type in helper_types:
+            self._storage_helper_configuration_core(helper_type)
+        target_id = operations[0].get("target_id") if len(operations) == 1 else None
+        if not isinstance(target_id, str) or not target_id:
+            raise GovernanceError(
+                ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                details={
+                    "validation_errors": [
+                        STORAGE_HELPER_SINGLE_OPERATION_ERROR.format(
+                            helper_type=helper_types[0]
+                        )
+                        if len(operations) != 1
+                        else "target_id must be a non-empty string"
+                    ]
+                },
+            )
+        return operations[0]["helper_type"], target_id
 
     async def create_entity_metadata_plan(
         self,
@@ -6576,12 +6821,18 @@ class ChangeGovernanceService:
             self._label_core()
         for resource_type in sorted(availability_exposure):
             self._availability_exposure_core(resource_type)
+        # HAMCP-346: a raw helper operation naming one of the six update-only
+        # helper types, on any route, needs the storage helper profile.
+        storage_helpers = storage_helper_operation_types(operations)
+        for helper_type in storage_helpers:
+            self._storage_helper_configuration_core(helper_type)
         return (
             label
             or bool(availability_exposure)
             or helper_options
             or dashboard_metadata
             or scene_configuration
+            or bool(storage_helpers)
         )
 
     async def create_helper_options_plan(
@@ -6995,6 +7246,54 @@ class ChangeGovernanceService:
             )
         return core
 
+    def _storage_helper_configuration_core(self, helper_type: str) -> Any:
+        """Return Core only if a signed registry admits the HAMCP-346 profile.
+
+        The six update-only helper types are admitted only by the runtime-only
+        ``core.storage_collection_helper_configuration_operation`` profile;
+        until an owner-signed registry names it they are refused
+        ``pending_signed_registry_admission`` before any read.
+        """
+
+        core = getattr(self.f3_runtime, "core_runtime", None)
+        try:
+            available = (
+                core is not None
+                and core.route_status((STORAGE_HELPER_CONFIGURATION_PROFILE,)).get(
+                    "available"
+                )
+                is True
+            )
+        except Exception:
+            available = False
+        if not available:
+            raise GovernanceError(
+                ErrorCode.PROVIDER_UNAVAILABLE,
+                details={
+                    "reason": "pending_signed_registry_admission",
+                    "reason_code": "pending_signed_registry_admission",
+                    "resource_type": helper_type,
+                    "core_capability": STORAGE_HELPER_CONFIGURATION_PROFILE,
+                    "plan_created": False,
+                    "provider_dispatch_occurred": False,
+                },
+            )
+        return core
+
+    def _storage_helper_configuration_planning_lease(
+        self, helper_type: str, target_id: str
+    ) -> Any:
+        """Hold exact-target Core authority across one HAMCP-346 planning."""
+
+        from ..f3_runtime.runtime import _rollback_planning_lease
+
+        core = self._storage_helper_configuration_core(helper_type)
+        return _rollback_planning_lease(
+            core,
+            (STORAGE_HELPER_CONFIGURATION_PROFILE,),
+            target={"target_type": helper_type, "target_id": target_id},
+        )
+
     def _scene_configuration_planning_lease(
         self, target_id: str, *, profile: str = scene_configuration_contract.PROFILE
     ) -> Any:
@@ -7352,6 +7651,8 @@ class ChangeGovernanceService:
         _dashboard_metadata_context: Any | None = None,
         _scene_configuration_context: Any | None = None,
         _created_object_restores: dict[str, str] | None = None,
+        _storage_helper_restore: dict[str, Any] | None = None,
+        _storage_helper_restore_fingerprint: str | None = None,
         _before_persist: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Internal builder; only F3's inverse route supplies durable context.
@@ -7388,6 +7689,12 @@ class ChangeGovernanceService:
         created-object rollback (with ``_configuration_delete_context``): the
         named generic update children restore prior configuration, each
         bound to its lease-observed fingerprint, beside the prepared deletes.
+        ``_storage_helper_restore`` is supplied only by the HAMCP-346 undo
+        branch: the captured stored item the one update restores.  Its
+        proposal must be exactly that item's restore proposal.
+        ``_storage_helper_restore_fingerprint`` comes with it: the applied
+        state's fingerprint the undo branch checked inside its lease, which
+        this builder's own read must still match.
         """
 
         dormant_profiles = self._require_dormant_profile_admission(
@@ -7400,6 +7707,53 @@ class ChangeGovernanceService:
         )
         if dormant_profiles and _before_persist is None:
             # Every dormant-profile persistence holds a current Core lease.
+            raise GovernanceError(ErrorCode.CONFIGURATION_VALIDATION_FAILED)
+        storage_helpers = storage_helper_operation_types(operations)
+        if storage_helpers and len(operations) != 1:
+            # HAMCP-346 section 5.3: the planning lease covers one target.
+            raise GovernanceError(
+                ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                details={
+                    "validation_errors": [
+                        STORAGE_HELPER_SINGLE_OPERATION_ERROR.format(
+                            helper_type=storage_helpers[0]
+                        )
+                    ]
+                },
+            )
+        if (
+            storage_helpers
+            or _storage_helper_restore is not None
+            or _storage_helper_restore_fingerprint is not None
+        ) and (
+            not storage_helpers
+            or (
+                _storage_helper_restore is not None
+                and not isinstance(_storage_helper_restore, dict)
+            )
+            or (_storage_helper_restore is None)
+            != (_storage_helper_restore_fingerprint is None)
+            or (
+                _storage_helper_restore_fingerprint is not None
+                and not isinstance(_storage_helper_restore_fingerprint, str)
+            )
+            or any(
+                context is not None
+                for context in (
+                    _rollback_context,
+                    _entity_metadata_context,
+                    _availability_exposure_context,
+                    _label_context,
+                    _configuration_delete_context,
+                    _helper_options_context,
+                    _dashboard_metadata_context,
+                    _scene_configuration_context,
+                    _created_object_restores,
+                )
+            )
+        ):
+            # HAMCP-346: a new-type update is planned only on the generic
+            # route or its own undo branch, never beside another context.
             raise GovernanceError(ErrorCode.CONFIGURATION_VALIDATION_FAILED)
         if _configuration_delete_context is not None:
             # HAMCP-155: admission first for the internal builder too, before
@@ -7622,6 +7976,7 @@ class ChangeGovernanceService:
         allowed_operation_keys = required_operation_keys | {
             "helper_type",
             "depends_on",
+            "keep_current_fields",
         }
         for index, raw_operation in enumerate(operations):
             if not isinstance(raw_operation, dict):
@@ -7812,6 +8167,23 @@ class ChangeGovernanceService:
                         ]
                     },
                 )
+            storage_helper = (
+                resource_type == "helper"
+                and resolved_type in UPDATE_ONLY_HELPER_TYPES
+            )
+            if storage_helper and action != "update":
+                # HAMCP-346 section 5.1: HAMCP-328 decides creation later.
+                raise GovernanceError(
+                    ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                    details={
+                        "validation_errors": [
+                            STORAGE_HELPER_CREATE_ERROR.format(
+                                operation_id=operation_id,
+                                helper_type=resolved_type,
+                            )
+                        ]
+                    },
+                )
             target_id_value = raw_operation["target_id"]
             target_id = (
                 target_id_value
@@ -7850,6 +8222,29 @@ class ChangeGovernanceService:
                         "validation_errors": [
                             f"{operation_id}: duplicate resource target in one plan"
                         ]
+                    },
+                )
+            # HAMCP-346 J-5, judged before any read.  An explicit null is
+            # not a list, so it is refused like any other malformed value.
+            keep_requested = "keep_current_fields" in raw_operation
+            keep_current = raw_operation.get("keep_current_fields")
+            keep_refusal = (
+                keep_current_fields_refusal(
+                    resolved_type,
+                    proposed_config,
+                    () if keep_current is None else keep_current,
+                )
+                if keep_requested
+                else None
+            )
+            if keep_refusal is not None:
+                raise GovernanceError(
+                    ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                    details={
+                        "resource_id": target_id,
+                        "operation_id": operation_id,
+                        "validation_errors": [keep_refusal[1]],
+                        "reason_code": keep_refusal[0],
                     },
                 )
             if _helper_options_context is not None:
@@ -8033,6 +8428,20 @@ class ChangeGovernanceService:
                         "operation_id": operation_id,
                     },
                 )
+            if _storage_helper_restore_fingerprint is not None and (
+                current is None
+                or resource_fingerprint(resolved_type, current)
+                != _storage_helper_restore_fingerprint
+            ):
+                # HAMCP-346 (Codex r1 R1): the item changed after the undo
+                # branch checked it, so this read is not the state it checked.
+                raise GovernanceError(
+                    ErrorCode.CONFIGURATION_CONFLICT,
+                    details={
+                        "resource_id": target_id,
+                        "operation_id": operation_id,
+                    },
+                )
             if action in {"update", configuration_delete.ACTION} and current is None:
                 raise GovernanceError(
                     ErrorCode.CONFIGURATION_VALIDATION_FAILED,
@@ -8040,12 +8449,100 @@ class ChangeGovernanceService:
                         "resource_id": target_id,
                         "operation_id": operation_id,
                         "validation_errors": [
-                            "The update target does not exist."
+                            # HAMCP-346 J-7: a renamed helper fails closed.
+                            STORAGE_HELPER_NOT_FOUND_ERROR
+                            if storage_helper
+                            else "The update target does not exist."
                         ],
                     },
                 )
+            filled_defaults: list[str] = []
+            if storage_helper and keep_requested:
+                merged, absent = apply_keep_current_fields(
+                    resolved_type, proposed_config, current, keep_current
+                )
+                if absent is not None or merged is None:
+                    reason, message = absent or (
+                        "keep_current_field_absent",
+                        "keep_current_fields could not be applied",
+                    )
+                    raise GovernanceError(
+                        ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                        details={
+                            "resource_id": target_id,
+                            "operation_id": operation_id,
+                            "validation_errors": [message],
+                            "reason_code": reason,
+                        },
+                    )
+                # The kept value joins the proposal the plan binds, so Core's
+                # own rules judge the whole item again.
+                valid, errors, warnings = validate_resource(
+                    resolved_type, target_id, merged, self.sensitive_values
+                )
+                if not valid:
+                    raise GovernanceError(
+                        ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                        details={
+                            "resource_id": target_id,
+                            "operation_id": operation_id,
+                            "validation_errors": [
+                                "The proposal contains prohibited sensitive "
+                                "data."
+                                if (
+                                    "cannot be persisted" in error
+                                    or "prohibited sensitive data" in error
+                                )
+                                else error
+                                for error in errors
+                            ],
+                        },
+                    )
+                proposed_config = merged
+            if _storage_helper_restore is not None:
+                # HAMCP-346 C1/C2: the undo proposal is exactly the captured
+                # item, with Core's default for each field it never stored.
+                expected, filled_defaults = storage_helper_restore_proposal(
+                    resolved_type, _storage_helper_restore
+                )
+                if keep_requested or stable_hash(proposed_config) != stable_hash(
+                    expected
+                ):
+                    raise GovernanceError(
+                        ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                        details={
+                            "resource_id": target_id,
+                            "operation_id": operation_id,
+                            "validation_errors": [
+                                "The undo proposal does not match the captured "
+                                "item."
+                            ],
+                        },
+                    )
 
             try:
+                if storage_helper:
+                    # HAMCP-346 R1: the stricter layer, after the read so a
+                    # stored value carried unchanged is waived and disclosed.
+                    stricter_errors, kept, found = (
+                        storage_helper_stricter_findings(
+                            resolved_type,
+                            proposed_config,
+                            _storage_helper_restore
+                            if _storage_helper_restore is not None
+                            else current,
+                            restoring=_storage_helper_restore is not None,
+                        )
+                    )
+                    if stricter_errors:
+                        raise GovernanceError(
+                            ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                            details={
+                                "resource_id": target_id,
+                                "operation_id": operation_id,
+                                "validation_errors": stricter_errors,
+                            },
+                        )
                 if deleting:
                     normalized_proposed = (
                         created_object_delete.normalize_intent(proposed_config)
@@ -8164,6 +8661,53 @@ class ChangeGovernanceService:
                         normalized_current=normalized_current,
                         normalized_proposed=normalized_proposed,
                     )
+                    if resource_type == "helper" and action == "update":
+                        # HAMCP-346: bound into the plan hash with the other
+                        # risk warnings, so the approver reads these lines.
+                        risk.warnings.extend(
+                            storage_helper_update_disclosures(
+                                resolved_type,
+                                diff,
+                                normalized_current,
+                                normalized_proposed,
+                            )
+                        )
+                    if (
+                        resource_type == "helper"
+                        and resolved_type in NAME_ICON_WARNING_HELPER_TYPES
+                        and not deleting
+                    ):
+                        # Release 2.12.0 Q1: warnings, bound into the hash.
+                        risk.warnings.extend(
+                            helper_name_icon_warnings(
+                                resolved_type, proposed_config, current
+                            )
+                        )
+                    if storage_helper:
+                        risk.warnings.extend(
+                            storage_helper_finding_lines(resolved_type, kept, found)
+                        )
+                        unrecognized = (
+                            storage_helper_unrecognized_fields(
+                                resolved_type, current
+                            )
+                            if _storage_helper_restore is None
+                            else None
+                        )
+                        if unrecognized is not None:
+                            # The architect's ruling: losing a stored field
+                            # is a material effect, named, never its value.
+                            risk.warnings.append(
+                                STORAGE_HELPER_UNRECOGNIZED_FIELD_WARNING.format(
+                                    fields=unrecognized
+                                )
+                            )
+                        risk.warnings.extend(
+                            STORAGE_HELPER_FILLED_DEFAULT_DISCLOSURE.format(
+                                helper_type=resolved_type, field=field
+                            )
+                            for field in filled_defaults
+                        )
             except (TypeError, ValueError, OverflowError) as exc:
                 raise GovernanceError(
                     ErrorCode.CONFIGURATION_PROJECTION_UNREVIEWABLE,

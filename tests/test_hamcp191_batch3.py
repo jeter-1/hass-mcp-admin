@@ -524,6 +524,7 @@ ORDINARY_ARGUMENTS: dict[str, dict] = {
             "operation_id": "update", "resource_type": "helper", "action": "update",
             "target_id": "porch", "proposed_config": {"name": "Porch"},
             "helper_type": "input_boolean", "depends_on": ["first"],
+            "keep_current_fields": ["initial"],  # HAMCP-346
         }],
     },
     "create_dashboard_update_plan": {

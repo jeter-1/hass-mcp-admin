@@ -190,8 +190,9 @@ class HelperUndoIdTests(ConfigurationPlanTestCase):
 
     async def test_other_captured_unknown_field_still_refuses_by_name(self):
         # Only ``id`` is dropped: a captured field the validator does not
-        # know (here a synthetic device_class) still fails closed, naming it.
-        before = {**NUMBER_BEFORE, "device_class": "temperature"}
+        # know (here a synthetic field; HAMCP-346 made device_class known)
+        # still fails closed, naming it.
+        before = {**NUMBER_BEFORE, "synthetic_extra": True}
         source = await self.apply_update(
             "input_number", NUMBER_TARGET, before, NUMBER_PROPOSED
         )
@@ -204,7 +205,7 @@ class HelperUndoIdTests(ConfigurationPlanTestCase):
 
         self.assertEqual(
             raised.exception.details["validation_errors"],
-            ["input_number config contains unsupported fields: device_class"],
+            ["input_number config contains unsupported fields: synthetic_extra"],
         )
         self.assertEqual(len(_writes(self.gateway)), writes)
         # No reverse plan is stored.
@@ -366,10 +367,10 @@ class CreatedObjectRestoreIdTests(CreatedObjectServiceTestCase):
         self.assertEqual(self.ws.helpers["input_boolean"][object_id], captured)
 
     async def test_restore_leg_other_unknown_field_still_refuses_by_name(self):
-        # Only ``id`` is dropped here too: a captured synthetic device_class
-        # still fails closed, naming it, and nothing is written.
+        # Only ``id`` is dropped here too: a captured synthetic field still
+        # fails closed, naming it, and nothing is written.
         existing = {**number_config("Synthetic existing level"),
-                    "device_class": "temperature"}
+                    "synthetic_extra": True}
         changed = number_config("Synthetic existing level")
         created, _object_id, _captured = await self.mixed_source(
             "input_number", existing, changed
@@ -380,7 +381,7 @@ class CreatedObjectRestoreIdTests(CreatedObjectServiceTestCase):
 
         self.assertEqual(
             error.details["validation_errors"],
-            ["input_number config contains unsupported fields: device_class"],
+            ["input_number config contains unsupported fields: synthetic_extra"],
         )
         self.assertEqual(self.writes()[before:], [])
 
