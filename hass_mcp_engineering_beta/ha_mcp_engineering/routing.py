@@ -181,7 +181,7 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "configuration_integrity_analysis", "dashboard_integrity_analysis",
             "entity_dependency_analysis", "get_audit_log", "get_backup_inventory", "get_change_plan",
             "get_helper_settings", "get_history_slices", "get_incident_logs",
-            "get_integration_inspection", "get_trace_snapshot",
+            "get_integration_inspection", "get_statistics", "get_trace_snapshot",
             "get_unregistered_entities", "handoff_generation",
             "incident_correlation", "list_automations", "list_change_plans",
             "list_dashboards", "list_devices", "list_entity_registry",
@@ -204,9 +204,10 @@ CONTINUATION_CURSOR_MAX_CHARS = {
         name: 2048
         for name in (
             "dashboard_integrity_analysis", "get_backup_inventory", "get_change_plan",
-            "get_helper_settings", "get_integration_inspection", "get_unregistered_entities",
-            "list_automations", "list_change_plans", "list_dashboards", "list_devices",
-            "list_entity_registry", "list_execution_tasks", "search_entities", "search_services",
+            "get_helper_settings", "get_integration_inspection", "get_statistics",
+            "get_unregistered_entities", "list_automations", "list_change_plans",
+            "list_dashboards", "list_devices", "list_entity_registry", "list_execution_tasks",
+            "search_entities", "search_services",
         )
     },
     **{name: 4096 for name in ("get_history_slices", "get_incident_logs")},
