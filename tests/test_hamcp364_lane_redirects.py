@@ -236,6 +236,8 @@ class LaneWebSocket(Wired):
                           LOCAL_PORT),
         "created_helper": (lambda: created.HelperLaneRaw(configured_local()).call, {"type": "input_boolean/list"},
                            LOCAL_PORT),
+        "created_storage_helper": (lambda: created.StorageHelperLaneRaw(configured_local()).call,
+                                   {"type": "counter/list"}, LOCAL_PORT),
         # The Thread/Matter lanes: A1 on its own loopback port, A2 on the Core handed over.
         "thread_matter": (lambda: thread.RawCore(configured(THREAD_SOCKET)).command,
                           {"type": thread.LIST_DATASETS_COMMAND}, THREAD_PORT),
@@ -299,6 +301,9 @@ class LaneWebSocket(Wired):
 
     async def test_created_helper_handshake_redirect_is_refused(self):
         await self.refused("created_helper")
+
+    async def test_created_storage_helper_handshake_redirect_is_refused(self):
+        await self.refused("created_storage_helper")
 
     async def test_thread_matter_handshake_redirect_is_refused(self):
         await self.refused("thread_matter")
@@ -511,7 +516,7 @@ class CreatedObjectRest(Wired):
     """
 
     NAME = "hamcp_g4_lamp_0a1b2c3d"
-    CLIENTS = (created.SceneLaneRaw, created.HelperLaneRaw)
+    CLIENTS = (created.SceneLaneRaw, created.HelperLaneRaw, created.StorageHelperLaneRaw)
 
     def test_the_rest_requests_are_checked_through_each_lane_client(self):
         self.assertEqual(self.CLIENTS, tuple(created.LANE_CLIENTS.values()))

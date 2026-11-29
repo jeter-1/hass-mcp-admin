@@ -191,10 +191,7 @@ def ci_inputs(group, ctx, archive_path):
 
 def images(version=VERSION):
     """The exact Core image of ``version`` and the fixture writer; no ha-mcp child."""
-    if version == VERSION:
-        return LANE_HOST.images(upstream=False)
-    binding = REVIEWED_CORE_BINDINGS[version]
-    return f"ghcr.io/home-assistant/home-assistant:{version}@{binding.image_index_digest}", host.FIXTURE_IMAGE
+    return LANE_HOST.images(upstream=False, version=version)
 
 
 def verify_port_mapping(name, network, container_port, host_port, run_id):
