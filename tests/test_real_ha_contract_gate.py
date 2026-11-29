@@ -1707,7 +1707,7 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
 
         # Historical semantics of named Cores (stay explicit; unaffected by a
         # new reviewed binding).
-        for version in ("2026.9.4", "2026.10.0", "2026.10.1", "2026.10.3"):
+        for version in ("2026.10.0", "2026.10.1", "2026.10.3"):
             self.assertEqual(contract._core_binding(version).child_consumer, "8.5.0")
         # HAMCP-437 (I2b ruling 2): 2026.11.0 consumes ha-mcp 9.2.0, and the
         # script-dependency contract still runs on that consumer.
@@ -1718,10 +1718,10 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             image_index_digest="sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847"))
         for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3"):
             self.assertIs(expected(version), schema.CHILD_DEVICE_NAME_PARTS)
-        self.assertIs(expected("2026.9.4"), schema.CHILD_DEVICES)
-        # HAMCP-437 (I2b): the 2026.9.0-2026.9.3 bindings are retired, so those
-        # Cores take the migration route like any unreviewed version.
-        for version in ("2026.9.0", "2026.9.1", "2026.9.2", "2026.9.3"):
+        # HAMCP-437 (I2b): the 2026.9.0-2026.9.3 bindings are retired, and HAMCP-444
+        # retires 2026.9.4, so those Cores take the migration route like any
+        # unreviewed version.
+        for version in ("2026.9.0", "2026.9.1", "2026.9.2", "2026.9.3", "2026.9.4"):
             with self.subTest(retired=version):
                 self.assertIsNone(contract._core_binding(version))
                 self.assertIs(contract._core_test_authority(version), False)

@@ -1,0 +1,1 @@
+{"case":"hour_power","reply_bytes":52,"request":{"end_time":"2026-11-29T01:25:00Z","period":"hour","start_time":"2026-11-01T05:00:00Z","statistic_ids":["sensor.hamcp547_synthetic_power"],"type":"recorder/statistics_during_period","types":["mean","min","max"]},"result":{},"success":true,"token":"administrator"}

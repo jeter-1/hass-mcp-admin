@@ -2,6 +2,29 @@
 
 Date: 2026-07-10
 
+## Recorder statistics (2.4.2-beta.16, HAMCP-547)
+
+`get_statistics` is a native, read-only, Engineering-owned evidence tool:
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `statistics_read_v1`
+  (trust profile `statistics-read-v1`);
+- capability `history_slices` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_websocket_read` in the HAMCP-164 Core gate.
+
+With `statistic_ids` (1 to 8), `start`, `end` and `period` (`5minute`,
+`hour`, `day`, `week`, `month` or `year`), it returns each id's series
+metadata and its rows of the selected `types` (`mean`, `min`, `max`, `sum`,
+`state`, `change`) in the id's display unit. A call plans at most 10,000
+rows; a longer window is refused with the ceiling. Without ids it lists the
+recorder's statistic ids. Pages of up to 1,000 (default 500) rows with the
+shared PC-1 cursor. Missing ids, types or rows make the result partial with
+reasons. The delegated `ha_get_history` is unchanged. It never imports,
+clears, adjusts or validates statistics.
+
 ## Helper settings (2.4.2-beta.15, HAMCP-519)
 
 `get_helper_settings` is a native, read-only, Engineering-owned evidence

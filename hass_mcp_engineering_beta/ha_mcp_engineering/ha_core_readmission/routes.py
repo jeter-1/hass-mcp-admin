@@ -326,6 +326,9 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_history": ("core.basic_rest_read",),
     # HAMCP-511: native GET /api/history/period, one entity per request.
     "get_history_slices": ("core.basic_rest_read",),
+    # HAMCP-547: three fixed recorder WebSocket reads
+    # (statistics_read.contracts.CORE_REQUIREMENTS; a test pins the equality).
+    "get_statistics": ("core.basic_websocket_read",),
     # HAMCP-476: GET /api/logbook and, in all mode, GET /api/states.
     "get_automation_run_counts": ("core.basic_rest_read",),
     # HAMCP-501 W6: native ha_search reads exactly search.core_contracts.READS

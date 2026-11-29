@@ -242,8 +242,9 @@ class CommittedWindowTests(SupportWindowFixture):
                     "provenance": provenance})
 
     def test_alarmo_slot_refuses_unknown_prefix_family_and_non_string(self):
-        # 2026.10.3 and 2026.9.4 have committed provenance but are not window slots.
-        for version in ("2026.10.3", "2026.9.4", "2026.11.1", "2026.11", "2026.11.", "2026.11.*", "2026.1",
+        # 2026.10.3 and 2026.10.1 have committed provenance but are not window slots;
+        # 2026.9.4 is retired (HAMCP-444).
+        for version in ("2026.10.3", "2026.10.1", "2026.9.4", "2026.11.1", "2026.11", "2026.11.", "2026.11.*", "2026.1",
                         "2026.1.*", "2026", "", " 2026.11.0", "2026.11.0 ", "2026.11.0\n", "v2026.11.0",
                         "2026.11.00", "ha-2026-11-0", None, 2026.11, 2026, b"2026.11.0", ["2026.11.0"],
                         {"version": "2026.11.0"}):

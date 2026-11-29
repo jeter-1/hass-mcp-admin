@@ -120,7 +120,7 @@ class CountingWebSocket(_ScriptAnalysisWebSocket):
 
 def walk(configuration):
     result = rules.scan(configuration, "h" * 64, _EMPTY_STATES, _EMPTY_REGISTRY,
-                        core_version=rules.CORE_VERSION, known_secrets=())
+                        core_version="2026.11.3", known_secrets=())
     return {**summarize_scan(configuration, result), "projection_hash": result["projection_hash"]}
 
 
@@ -698,7 +698,7 @@ class FakeCoreRuntime:
         self.generation = 1
         self.acquire_result = object()
         self.revalidates = True
-        self.current_observation = SimpleNamespace(version=rules.CORE_VERSION, fingerprint="f" * 64)
+        self.current_observation = SimpleNamespace(version="2026.11.3", fingerprint="f" * 64)
 
     def route_status(self, capabilities):
         assert tuple(capabilities) == CAPABILITIES
