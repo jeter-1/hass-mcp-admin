@@ -22,8 +22,9 @@ head. Release pull request #549 carried 9926c7da to `main`, merged as
 0d322932 on 2026-11-28. It was published the same day: tag
 `v2.4.2-beta.15`, image digest
 `sha256:268283d79b12740b5d30865b0d23b00ad949a9459ec6c573e5303419059dad95`
-(acceptance, section 3). Deploying it is Josh's separate decision; the
-installed read-only acceptance (acceptance, section 4) runs after it.
+(acceptance, section 3). Josh deployed it on 2026-11-28, and HA Admin ran
+the installed read-only acceptance (acceptance, section 4) the same day.
+Josh's acceptance decision is pending.
 
 ## Before you upgrade
 
@@ -42,6 +43,12 @@ installed read-only acceptance (acceptance, section 4) runs after it.
 - After every restart, plan again any helper plan whose effects include a
   withheld value. Its digests use a per-process key, so it fails closed once
   the process that made it is gone (HAMCP-542).
+
+## After you upgrade
+
+- Refresh the connector so the client sees new tools
+  (`get_helper_settings`). A client can keep its cached tool list until
+  then.
 
 ## Items
 
@@ -495,9 +502,10 @@ The exact-version gates (F2) are covered by the version-gate lint in CI
 
 ## Tool catalog
 
-115 tools: 89 Engineering (64 native and 25 canonical) and 26 delegated
-reads, with ha-mcp 9.2.0. 2.4.2-beta.14 had 114 (88 Engineering and 26
-delegated). The one new tool is `get_helper_settings` (HAMCP-519); no tool
+115 tools, or 116 with the optional `ha_config_get_yaml` enabled: 89
+Engineering (64 native and 25 canonical) and 26 delegated reads, or 27 with
+that tool, with ha-mcp 9.2.0. 2.4.2-beta.14 had 114 (88 Engineering and 26
+delegated), or 115 with that tool. The one new tool is `get_helper_settings` (HAMCP-519); no tool
 is removed or renamed.
 
 CI-observed lane values for 9926c7da (CI run 46172157880 and full-tier run
@@ -505,8 +513,8 @@ CI-observed lane values for 9926c7da (CI run 46172157880 and full-tier run
 Engineering 2.4.2-beta.15, upstream 9.2.0, 26 delegated, catalog
 fingerprint `0f1a2c75a766a111a83053733c6803ca14d60357137f4ecc7bc7978061982147`
 (the beta.12 and beta.13 value). No lane reports the Engineering native
-count. The live catalog is recorded after the deploy (acceptance, section
-4, step 3).
+count. The live catalog listed 116 tools, 89 Engineering and 27
+delegated, with the optional tool enabled (acceptance, section 4, result).
 
 ## Rollback
 

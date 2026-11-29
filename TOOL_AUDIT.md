@@ -63,7 +63,8 @@ Output keys are added only; no key is removed or renamed.
 
 Apart from `get_helper_settings` (above), the 2.4.2-beta.15 items add no
 tool, permission or option. The catalog is 115 tools: 89 Engineering (64
-native and 25 canonical) and 26 delegated reads. Trace watches are above;
+native and 25 canonical) and 26 delegated reads, or 116 with the optional
+`ha_config_get_yaml` enabled (27 delegated). Trace watches are above;
 native dashboard search (HAMCP-447) and the `body_numeric_query` wording
 (HAMCP-525) are in the `ha_search` row below.
 
