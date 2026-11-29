@@ -86,8 +86,9 @@ mapping above. `schedule` is not read.
 
 ## Trace watch lifetime, eviction order and notice (2.12.0 build, HAMCP-546)
 
-There is no new tool, route, permission, option or Home Assistant write; the
-catalog stays at 89 tools. There is no persistent notification, no automatic
+There is no new tool, route, permission, option or Home Assistant write: the
+watch changes add no tool. The 2.12.0 catalog is 91 Engineering tools, 117
+with the 26 upstream tools. There is no persistent notification, no automatic
 renewal and no larger cap (Josh, C6).
 
 **`set_automation_trace_watch`**
@@ -135,8 +136,9 @@ row again.
 
 ## Condition-blocked watch capture (2.12.0 build, HAMCP-546 PR C)
 
-There is no new tool, route, permission or Home Assistant write; the catalog
-stays at 89 tools. The default modes are unchanged (Josh: "Ok for the trace
+There is no new tool, route, permission or Home Assistant write: the watch
+changes add no tool. The 2.12.0 catalog is 91 Engineering tools, 117 with the
+26 upstream tools. The default modes are unchanged (Josh: "Ok for the trace
 snapshots", Q1 and Q2 as relayed).
 
 **`set_automation_trace_watch`**
