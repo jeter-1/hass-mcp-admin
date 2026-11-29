@@ -665,6 +665,10 @@ SANITIZER_SITES = {
     # HAMCP-481: the native ha_search reply (HAMCP-501 W3), which serves the delegated
     # ha_search contract and carries the delegated dashboard and helper sub-call rows.
     ("search/reply.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "delegated"),
+    # HAMCP-547: the native get_statistics read sanitizes each projected value,
+    # then the reply at its one exit.
+    ("statistics_read/service.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "analysis"),
+    ("statistics_read/service.py", "_Cleaner.finish", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-231: the native get_thread_matter_topology free-text screen.
     ("thread_matter_topology.py", "_Screen.apply", "sanitize_untrusted_data"): (1, "identifier"),
     ("tools/compatibility.py", "get_error_log.action", "sanitize_untrusted_data"): (1, "logs"),

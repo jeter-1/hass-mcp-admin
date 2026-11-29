@@ -17,10 +17,11 @@ ha_get_hacs_info; HAMCP-134 added the native get_security_metadata; HAMCP-297 ad
 control_device_configuration; HAMCP-231 added the native get_thread_matter_topology; HAMCP-476 added the
 native get_automation_run_counts; HAMCP-501 W6 added the native ha_search
 and admits the delegated ha_search internal-only, never published; HAMCP-519
-added the native get_helper_settings).  The
-"108-tool" cases (now 116) use the exact ha-mcp 9.2.0
-filesystem-on capture (the 8.5.0 component capture before HAMCP-437) with the optional ``ha_config_get_yaml`` admitted (89 + 27 =
-116 since HAMCP-229, HAMCP-290, HAMCP-134, HAMCP-297, HAMCP-231, HAMCP-476, HAMCP-501 W6 and HAMCP-519), as the round-1 review did; neither is a claim about
+added the native get_helper_settings; HAMCP-547 added the native
+get_statistics).  The
+"108-tool" cases (now 117) use the exact ha-mcp 9.2.0
+filesystem-on capture (the 8.5.0 component capture before HAMCP-437) with the optional ``ha_config_get_yaml`` admitted (90 + 27 =
+117 since HAMCP-229, HAMCP-290, HAMCP-134, HAMCP-297, HAMCP-231, HAMCP-476, HAMCP-501 W6, HAMCP-519 and HAMCP-547), as the round-1 review did; neither is a claim about
 the household's current provider version.  Every call shape is rendered by
 the real tool and envelope, at that size and with every section grown by
 half.  Nothing is sent anywhere.
@@ -152,7 +153,7 @@ def _call_at(limit, **arguments):
 
 
 class _LiveShapedCatalog(unittest.TestCase):
-    # The 115-tool synthetic fixture (114 before HAMCP-519, 113 before HAMCP-476, 112 before HAMCP-231) (stock ha-mcp 9.2.0 descriptors; 8.6.0 before HAMCP-437).
+    # The 116-tool synthetic fixture (115 before HAMCP-547, 114 before HAMCP-519, 113 before HAMCP-476, 112 before HAMCP-231) (stock ha-mcp 9.2.0 descriptors; 8.6.0 before HAMCP-437).
     @staticmethod
     def upstream_capture():
         return capture("9.2.0")["tools"], "9.2.0"
@@ -247,7 +248,7 @@ class LiveShapedFixtureTests(_LiveShapedCatalog):
     def test_the_fixture_reproduces_the_live_overflow(self):
         self.assertEqual(len(self.dynamic), 26)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only
         self.assertNotIn("ha_search", {row["upstream_tool"] for row in self.dynamic})
-        self.assertEqual(build_capability_catalog()["registered_count"], 115)  # HAMCP-229 + HAMCP-290 + HAMCP-134 + HAMCP-297 + HAMCP-231 + HAMCP-476 + HAMCP-501 W6: 88 + 26; HAMCP-519: + helper settings
+        self.assertEqual(build_capability_catalog()["registered_count"], 116)  # HAMCP-229 + HAMCP-290 + HAMCP-134 + HAMCP-297 + HAMCP-231 + HAMCP-476 + HAMCP-501 W6: 88 + 26; HAMCP-519: + helper settings; HAMCP-547: + statistics
         for arguments in ({}, {"status": "delegated"}):
             catalog = build_capability_catalog(**arguments)
             # The established filter-less catalog alone exceeds the cap.
@@ -265,7 +266,7 @@ class SizeTests(_LiveShapedCatalog):
 
     def test_every_call_shape_returns_data_under_the_cap_at_half_again_growth(self):
         with self.grown():
-            self.assertEqual(build_capability_catalog()["registered_count"], 173)  # HAMCP-229: +1 native; HAMCP-290: +1 native, -1 retired delegated, grown; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+            self.assertEqual(build_capability_catalog()["registered_count"], 175)  # HAMCP-229: +1 native; HAMCP-290: +1 native, -1 retired delegated, grown; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics
             for arguments in SHAPES:
                 with self.subTest(**arguments):
                     self.assert_usable(_call(**arguments), arguments)
@@ -334,7 +335,7 @@ class SummaryTests(_LiveShapedCatalog):
                     "dynamic_upstream_count", "status_values", "planned",
                     "core_admission"):
             self.assertEqual(data[key], catalog[key], key)
-        self.assertEqual(data["registered_count"], 115)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(data["registered_count"], 116)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics
         self.assertEqual(
             data["server"],
             {
@@ -346,7 +347,7 @@ class SummaryTests(_LiveShapedCatalog):
             },
         )
         index = {item["tool"]: item for item in data["tool_index"]}
-        self.assertEqual(len(index), 115)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(len(index), 116)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics
         for item in (*catalog["tools"], *catalog["beta_native"],
                      *catalog["dynamic_upstream"]):
             self.assertEqual(
@@ -509,7 +510,7 @@ class FilterSemanticsTests(_LiveShapedCatalog):
             [dict(row) for row in capabilities.CAPABILITY_PROVIDER_MATRIX],
         )
         self.assertEqual(catalog["upstream_read_gateway"], self.gateway)
-        self.assertEqual(len(catalog["beta_native"]), 64)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings
+        self.assertEqual(len(catalog["beta_native"]), 65)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics
 
 
 class SectionSelectorTests(_LiveShapedCatalog):
@@ -550,7 +551,7 @@ class SectionSelectorTests(_LiveShapedCatalog):
             _call(detail_section=" Beta_Native "), {"detail_section": " Beta_Native "}
         )
         self.assertEqual(data["filters"]["detail_section"], "beta_native")
-        self.assertEqual(len(data["beta_native"]), 64)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings
+        self.assertEqual(len(data["beta_native"]), 65)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics
 
     def test_an_unknown_section_is_refused_clearly(self):
         for section in ("planned", "everything", "tool_index", "beta-native"):
@@ -751,7 +752,7 @@ class SizeLimitTests(_LiveShapedCatalog, _Crawler):
         data = build_capability_view(detail_section="beta_native", response_limit=20_000)
         record = data["beta_native"]
         self.assertIs(record["paged"], True)
-        self.assertEqual(record["item_count"], 64)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings
+        self.assertEqual(record["item_count"], 65)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics
         self.assertEqual(record["page"]["offset"], 0)
         self.assertIs(record["page"]["final"], False)
         count = record["page"]["row_count"]
@@ -913,7 +914,7 @@ class SizeLimitTests(_LiveShapedCatalog, _Crawler):
         record = data["beta_native"]
         self.assertEqual(record["reason"], "page_row_exceeds_response_limit")
         self.assertEqual(record["retrieval"], [])
-        self.assertEqual(record["item_count"], 64)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings
+        self.assertEqual(record["item_count"], 65)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics
         self.assertEqual(data["sections"]["beta_native"]["included"], "omitted_size_limit")
 
 
@@ -1056,7 +1057,7 @@ class SizeGuardTests(_LiveShapedCatalog):
 
 
 class _Catalog108(_LiveShapedCatalog):
-    """The exact ha-mcp 9.2.0 filesystem-on capture (8.5.0 component capture before HAMCP-437): 89 native + 27 upstream (116 since HAMCP-519 added get_helper_settings; 115 since HAMCP-501 W6 added the native ha_search and admitted the delegated one internal-only; 114 before HAMCP-476, 113 before HAMCP-231, 108 before HAMCP-253, 109 before HAMCP-311, 110 before HAMCP-229; HAMCP-290 adds the native get_marketplace_inventory and retires the delegated ha_get_hacs_info; HAMCP-134 adds the native get_security_metadata; HAMCP-297 adds control_device_configuration)."""
+    """The exact ha-mcp 9.2.0 filesystem-on capture (8.5.0 component capture before HAMCP-437): 90 native + 27 upstream (117 since HAMCP-547 added get_statistics; 116 since HAMCP-519 added get_helper_settings; 115 since HAMCP-501 W6 added the native ha_search and admitted the delegated one internal-only; 114 before HAMCP-476, 113 before HAMCP-231, 108 before HAMCP-253, 109 before HAMCP-311, 110 before HAMCP-229; HAMCP-290 adds the native get_marketplace_inventory and retires the delegated ha_get_hacs_info; HAMCP-134 adds the native get_security_metadata; HAMCP-297 adds control_device_configuration)."""
 
     @staticmethod
     def upstream_capture():
@@ -1072,7 +1073,7 @@ class ReviewReproductionTests(_Catalog108, _Crawler):
 
     def test_the_fixture_is_the_108_tool_catalog(self):
         catalog = build_capability_catalog()
-        self.assertEqual(catalog["registered_count"], 116)  # HAMCP-229 + HAMCP-290 + HAMCP-134 + HAMCP-297 + HAMCP-231 + HAMCP-476 + HAMCP-501 W6: 88 + 27; HAMCP-519: + helper settings
+        self.assertEqual(catalog["registered_count"], 117)  # HAMCP-229 + HAMCP-290 + HAMCP-134 + HAMCP-297 + HAMCP-231 + HAMCP-476 + HAMCP-501 W6: 88 + 27; HAMCP-519: + helper settings; HAMCP-547: + statistics
         self.assertEqual(catalog["dynamic_upstream_count"], 27)  # HAMCP-290: the delegated ha_get_hacs_info is retired; HAMCP-501 W6 (G1): the delegated ha_search is internal-only
         # HAMCP-437: 50 on 9.2.0, whose policy blocks the retired ha_get_hacs_info as unsupported.
         self.assertEqual(len(catalog["upstream_read_gateway"]["blocked_tools"]), 50)

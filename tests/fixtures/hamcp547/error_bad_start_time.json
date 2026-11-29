@@ -1,0 +1,1 @@
+{"case":"error_bad_start_time","error":{"code":"invalid_start_time","message":"Invalid start_time"},"reply_bytes":110,"request":{"end_time":"2026-10-13T05:00:00Z","period":"day","start_time":"not-a-time","statistic_ids":["sensor.hamcp547_synthetic_temperature"],"type":"recorder/statistics_during_period","types":["mean"]},"success":false,"token":"administrator"}
