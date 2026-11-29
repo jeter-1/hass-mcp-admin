@@ -936,7 +936,11 @@ delegated provider or fallback.
 
   When only distinct failures are left, a new failure evicts the oldest
   failure (Josh, C4) and anything else is refused as `failures_protected`.
-  In `failures` mode the oldest snapshot goes last.
+  In `failures` mode the oldest snapshot goes last, except for a
+  `failed_conditions` run without an error field that only
+  `include_condition_failures` captures (HAMCP-546 PR C): it is a
+  non-failure in either mode and follows the `executed` order, so it never
+  evicts a distinct failure.
 
   Path signatures are cached per process and rebuilt from the stored records
   after a restart, so a damaged record is found only when a cache miss reads

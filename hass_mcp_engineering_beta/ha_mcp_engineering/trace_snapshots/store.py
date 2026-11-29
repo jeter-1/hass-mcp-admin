@@ -18,6 +18,13 @@ generation; a load uses only the newest slot bound to the index on disk.
 The index and its sidecar state therefore commit, or fail, as one
 transaction (Codex review F2): a failed write leaves the prior pair, and the
 new slot is ignored. Damage to either slot resets the sidecar state only.
+
+HAMCP-546 (PR C) adds one optional state key, ``condition_capture``: the
+watch IDs that capture failed_conditions runs. It is written only while not
+empty, under the v2 slot model; without it the slot is the exact v1 shape,
+so default-mode stores are written as 2.11.0 wrote them. Shipped 2.11.0
+treats a v2 slot as damage and resets the sidecar state; its v1 index and
+snapshots stay readable.
 """
 
 from __future__ import annotations
@@ -58,6 +65,9 @@ DAMAGE_REASONS = frozenset({"missing", "unreadable", "digest_mismatch", "invalid
 SIDECAR_SLOTS = ("watch-sidecar-a.json", "watch-sidecar-b.json")
 STATE_KEYS = frozenset({"overflow", "watch_meta", "lapsed", "lapsed_dropped", "snapshots"})
 SIDECAR_KEYS = STATE_KEYS | {"model", "generation", "index_sha256"}
+# HAMCP-546 (PR C): present only in a v2 slot, and then never empty.
+CONDITION_KEY = "condition_capture"
+CONDITION_MAX = c.MAX_WATCHES + c.LAPSED_MAX
 META_KEYS = frozenset({"watch_id", "priority", "renewed_at_ms"})
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 LAPSED_KEYS = frozenset({
@@ -84,7 +94,7 @@ def empty_state():
 
 
 def empty_lifecycle():
-    return {"watch_meta": [], "lapsed": [], "lapsed_dropped": 0}
+    return {"watch_meta": [], "lapsed": [], "lapsed_dropped": 0, CONDITION_KEY: []}
 
 
 def _text(value, limit, *, optional=False):
@@ -200,6 +210,17 @@ def v1_snapshot_ids(entries):
 def validate_sidecar(value):
     """The closed slot shape; any other value is damage (reset, never trusted)."""
 
+    if type(value) is dict and CONDITION_KEY in value:
+        ids = value[CONDITION_KEY]
+        if (set(value) != SIDECAR_KEYS | {CONDITION_KEY}
+                or value["model"] != c.SIDECAR_MODEL_CONDITIONS
+                or type(ids) is not list or not 0 < len(ids) <= CONDITION_MAX
+                or not all(_match(c.WATCH_ID, i) for i in ids)
+                or ids != sorted(set(ids))):
+            raise StoreError("store_invalid")
+        validate_sidecar({key: (c.SIDECAR_MODEL if key == "model" else item)
+                          for key, item in value.items() if key != CONDITION_KEY})
+        return value
     if (type(value) is not dict or set(value) != SIDECAR_KEYS
             or value["model"] != c.SIDECAR_MODEL
             or type(value["generation"]) is not int or not 0 < value["generation"] <= 10**15
@@ -397,6 +418,8 @@ class TraceSnapshotStore:
         state = empty_state()
         if committed is not None:
             state = {key: valid[committed][key] for key in STATE_KEYS}
+            if CONDITION_KEY in valid[committed]:
+                state[CONDITION_KEY] = valid[committed][CONDITION_KEY]
         return state, {
             "index_raw": index_raw, "committed": committed, "present": present,
             "generation": max((value["generation"] for value in valid.values()), default=0),
@@ -468,6 +491,8 @@ class TraceSnapshotStore:
         index["watches"] = watches
         lifecycle = {key: state[key] for key in ("watch_meta", "lapsed", "lapsed_dropped")}
         lifecycle["watch_meta"] = [m for m in lifecycle["watch_meta"] if m["watch_id"] in ids]
+        known = ids | {r["watch_id"] for r in lifecycle["lapsed"]}
+        lifecycle[CONDITION_KEY] = [i for i in state.get(CONDITION_KEY, []) if i in known]
         lifecycle["recovered"] = recovered
         if dropped:
             # Rewrite the sidecar without the dropped entries.
@@ -511,7 +536,8 @@ class TraceSnapshotStore:
                 pass
 
     def _slot_raw(self, generation, index_raw, state):
-        value = validate_sidecar({"model": c.SIDECAR_MODEL, "generation": generation,
+        model = c.SIDECAR_MODEL_CONDITIONS if CONDITION_KEY in state else c.SIDECAR_MODEL
+        value = validate_sidecar({"model": model, "generation": generation,
                                   "index_sha256": c.sha256(index_raw or b""), **state})
         raw = c.canonical(value)
         if len(raw) > c.SIDECAR_BYTES:
@@ -556,6 +582,12 @@ class TraceSnapshotStore:
                  "lapsed": list(lifecycle.get("lapsed", [])),
                  "lapsed_dropped": lifecycle.get("lapsed_dropped", 0),
                  "snapshots": [e for e in snapshots if e["snapshot_id"] not in keep]}
+        # HAMCP-546 (PR C): only flags of watches this state still names, and
+        # the key only when one is left, so a default-mode state is v1 bytes.
+        known = ids | {r["watch_id"] for r in state["lapsed"]}
+        flagged = sorted({i for i in lifecycle.get(CONDITION_KEY, []) if i in known})
+        if flagged:
+            state[CONDITION_KEY] = flagged
         state_raw = c.canonical(state)
         disk = self._disk
         if disk is None:

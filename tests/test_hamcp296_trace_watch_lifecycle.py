@@ -1331,7 +1331,8 @@ class ArgumentTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_tool_refuses_wrong_types_before_the_service(self):
         tool = tool_module.registered_tools()["set_automation_trace_watch"]
         self.assertEqual(set(tool.parameters["properties"]) - {
-            "action", "automation_id", "mode", "duration_hours"}, {"priority", "displace", "include_lapsed"})
+            "action", "automation_id", "mode", "duration_hours"},
+            {"priority", "displace", "include_lapsed", "include_condition_failures"})
         self.assertFalse(tool.parameters["additionalProperties"])
         result = json.loads(await tool.run({"action": "add", "automation_id": "a1", "displace": "yes"}))
         self.assertFalse(result["success"])

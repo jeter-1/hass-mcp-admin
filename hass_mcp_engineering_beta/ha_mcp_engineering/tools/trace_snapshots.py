@@ -127,6 +127,7 @@ async def set_automation_trace_watch(
     priority: Literal["high", "normal"] | None = None,
     displace: Annotated[bool, Field(strict=True)] = False,
     include_lapsed: Annotated[bool, Field(strict=True)] = False,
+    include_condition_failures: Annotated[bool, Field(strict=True)] = False,
 ) -> str:
     """Add, remove, renew or list watched automations whose new runs are captured automatically.
 
@@ -151,6 +152,11 @@ async def set_automation_trace_watch(
     stopped runs matching the mode (failures: error, aborted, cancelled,
     failed_single, failed_max_runs, disallowed_recursion_detected or an error
     field; executed: every run except failed_conditions and not_triggered).
+    include_condition_failures (add only, refused on another action; default
+    false; a replacing add sets it again) also captures failed_conditions
+    runs in either mode; such a run without an error field whose path the
+    watch already holds is not stored and evicts nothing
+    (duplicate_condition_blocked_count, runtime only).
     Each watch keeps at most 20 snapshots; past that it evicts its own, one
     at a time: an unreadable record first, then the oldest snapshot whose
     path (outcome, last step and branches) is held more than once, then in
@@ -158,6 +164,9 @@ async def set_automation_trace_watch(
     failure stop or an error field. In executed mode a run that is not a
     failure never evicts a distinct failure: when only distinct failures are
     left it is not captured (failures_protected, counted in uncaptured_runs).
+    A failed_conditions run without an error field that only the flag
+    captures follows the executed order in either mode, so in failures mode
+    too it never evicts a distinct failure.
     ring_size is the trace ring the newest fetched run's config states
     (ring_size_source trace_config), or 5 assumed (assumed_default) before
     the first fetched run. counter_scopes says what each count covers. Watch snapshots
@@ -179,7 +188,8 @@ async def set_automation_trace_watch(
         "set_automation_trace_watch", "Returned the automation trace watch list.",
         lambda service: service.watch(action=action, automation_id=automation_id, mode=mode,
                                       duration_hours=duration_hours, priority=priority,
-                                      displace=displace, include_lapsed=include_lapsed),
+                                      displace=displace, include_lapsed=include_lapsed,
+                                      include_condition_failures=include_condition_failures),
         [], _PARTIAL_LIST)
 
 
