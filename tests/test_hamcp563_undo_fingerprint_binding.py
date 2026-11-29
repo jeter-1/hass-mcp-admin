@@ -11,8 +11,9 @@ The two call sites are ``_plan_fresh_rollback`` (a plan of updates only) and
 the restore-only branch of ``_create_created_object_rollback`` (the created
 object is already gone).  Each is covered for scripts, automations,
 ``input_boolean`` and ``input_number``.  The legacy single-automation undo
-has no verified fingerprint and is unchanged.  All stores and configuration
-peers are synthetic.
+has no verified fingerprint and is unchanged.  The builder refuses this
+binding beside the HAMCP-346 storage-helper undo binding (Q11).  All stores
+and configuration peers are synthetic.
 """
 
 from __future__ import annotations
@@ -41,6 +42,12 @@ from tests.hamcp329_298_fixtures import (  # noqa: E402
 )
 from tests.test_dev14_configuration_plans import (  # noqa: E402
     ConfigurationPlanTestCase,
+)
+from tests.test_hamcp346_storage_helper_edits import (  # noqa: E402
+    StorageHelperServiceTestCase,
+    _full,
+    _stored,
+    _target,
 )
 from tests.test_f3_runtime_integration import (  # noqa: E402
     _ExactFakeConfigurationGateway,
@@ -552,6 +559,41 @@ class RestoreOnlyUndoBindingTests(CreatedObjectServiceTestCase):
                     {k: v for k, v in restored.items() if k != "id"},
                     {k: v for k, v in captured.items() if k != "id"},
                 )
+
+
+class StorageHelperUndoExclusionTests(StorageHelperServiceTestCase):
+    """Q11: the general undo binding never joins a storage-helper undo's."""
+
+    async def test_both_undo_bindings_together_are_refused_before_any_read(self):
+        self.store("timer")
+        current = await self.service._read_configuration_resource(
+            "timer", _target("timer")
+        )
+        fingerprint = resource_fingerprint("timer", current)
+        self.forget()
+        # Each binding is well formed on its own: one storage-helper update
+        # restoring its captured item, a rollback-model caller and a map
+        # keyed by the plan's one operation.  Only the pairing is refused.
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service._create_configuration_plan(
+                title="Synthetic helper settings undo",
+                description="HAMCP-563 synthetic exclusion fixture",
+                operations=[self.operation("timer", _full("timer"))],
+                caller_context={"rollback_model": ROLLBACK_MODEL},
+                _rollback_restore_fingerprints={"update_helper": fingerprint},
+                _storage_helper_restore=_stored("timer"),
+                _storage_helper_restore_fingerprint=fingerprint,
+                _before_persist=lambda: None,
+            )
+
+        self.assertEqual(
+            ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+        )
+        # Refused before any read or lease, and nothing is stored.
+        self.assertEqual([], self.ws.commands)
+        self.assertEqual([], self.rest.requests)
+        self.assertEqual([], self.core.planning_leases)
+        self.assertEqual([], self.repository.list())
 
 
 if __name__ == "__main__":

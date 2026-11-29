@@ -7836,6 +7836,13 @@ class ChangeGovernanceService:
         ):
             # HAMCP-563: only a general undo binds each restore it verified.
             raise GovernanceError(ErrorCode.CONFIGURATION_VALIDATION_FAILED)
+        if (
+            _rollback_restore_fingerprints is not None
+            and _storage_helper_restore_fingerprint is not None
+        ):
+            # HAMCP-563 (Q11): the general undo binding and the HAMCP-346
+            # storage-helper undo binding never come together.
+            raise GovernanceError(ErrorCode.CONFIGURATION_VALIDATION_FAILED)
         restore_ids = set(_created_object_restores or ())
         if _configuration_delete_context is not None:
             # Admission was checked above; a delete also needs the caller's
