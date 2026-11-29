@@ -1232,13 +1232,13 @@ class PrepareWithhold(unittest.TestCase):
                                              'core_source_commit': row['core_source_commit'],
                                              'core_source_sha256': row['core_source_sha256']}
                                             for row in rows for name in order])
-        self.assertEqual(len(value['include']), 14)
+        self.assertEqual(len(value['include']), 16)
         withheld = json.loads(w.group_matrix(rows[:1], ['marketplace_read']))['include']
         self.assertEqual([r['group'] for r in withheld], [n for n in order if n != 'marketplace_read'])
         self.assertTrue(all(r['context_sha256'] == 'c' * 64 for r in withheld))
         self.assertEqual(json.loads(w.group_matrix([], [])), {'include': []})
 
-    def test_acceptance_prepare_outputs_fourteen_lane_group_rows(self):
+    def test_acceptance_prepare_outputs_sixteen_lane_group_rows(self):
         import core_evidence_workflow as w
         def source(version, *args):
             return e.read_json(ROOT / 'docs/evidence/hamcp315/core-sources' / (version + '.json'))
@@ -1251,7 +1251,7 @@ class PrepareWithhold(unittest.TestCase):
             values = dict(line.split('=', 1) for line in (root / 'out').read_text().splitlines())
             matrix, groups = json.loads(values['matrix'])['include'], json.loads(values['groups'])['include']
             self.assertEqual([r['case'] for r in matrix], ['coverage', 'fixture'])
-            self.assertEqual(len(groups), 14)
+            self.assertEqual(len(groups), 16)
             for row in matrix:
                 mine = [g for g in groups if g['case'] == row['case']]
                 self.assertEqual(sorted(g['group'] for g in mine), sorted(e.LANE_GROUPS))
@@ -1365,7 +1365,8 @@ class ManifestAndWorkflow(unittest.TestCase):
         m=e.manifest();self.assertEqual({r['capability_id'] for r in refs()} | {'core.typed_helper_value_operation', 'core.marketplace_read',
                                         'core.thread_matter_topology_read', 'core.security_metadata_read',
                                         'core.scene_create_delete_operation','core.created_helper_delete_operation',
-                                        'core.device_configuration_entity_operation'},
+                                        'core.device_configuration_entity_operation',
+                                        'core.storage_collection_helper_configuration_operation'},
                                        set(m['profiles'])-{'binding_judgments'})
         self.assertEqual(len(m['paths']),535)  # HAMCP-297: + device configuration entity
     def test_mechanical_literal_core_paths_covered(self):
