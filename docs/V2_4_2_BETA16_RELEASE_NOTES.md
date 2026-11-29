@@ -413,6 +413,18 @@ are the six `<kind>/update` commands.
 - **Cursor audit (HAMCP-528).** Audit records written before this release
   keep the raw cursor; they are not migrated. The general audit-contents
   class is HAMCP-540, held for 2.13.0.
+- **Cancellation reported as an upstream error (HAMCP-568).** A call that is
+  cancelled just as its upstream reply arrives, while the client is closing
+  its upstream session, can be reported as an upstream `internal_error`
+  instead of a cancellation. The window is narrow. It is reproduced on the
+  dashboard analysis read path and on the governed dashboard write. A write
+  caught in the window is recorded as a dispatch whose outcome is uncertain:
+  it is never sent again, and the plan is settled by reading the dashboard
+  back. The backup and lifecycle gateways share the same handling and treat
+  the failure the same way: verification is required and nothing is sent
+  again. The cancellation itself is lost, so the apply goes on to its
+  read-back instead of stopping. A test marked as an expected failure
+  detects the defect; the class-wide fix is planned for 2.13.0.
 
 ## Not in this release
 
