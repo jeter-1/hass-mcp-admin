@@ -16,8 +16,8 @@ Per-release records: [release index](RELEASES.md).
 ## Current state
 
 The version is materialized on `release/2.12.0`, created from `main` at
-eaa79b1d (2.4.2-beta.15). The last item pull request, #567, merged at
-d06e5379, and #566 merged after it at c67d69f5. #568, merged at cb67bcf0,
+eaa79b1d (2.4.2-beta.15). #567 merged at d06e5379, and #566 merged after
+it at c67d69f5. #568, merged at cb67bcf0,
 merges `main` at ca0f8bdc into the release branch, so it carries #551 (the
 2.4.2-beta.15 installed acceptance and catalog corrections), and fixes the
 TOOL_AUDIT catalog counts (IR-2120-001) with a doc-pin test. #568 changes
@@ -120,8 +120,9 @@ are the six `<kind>/update` commands.
     would change, is withheld and counted (`inventory_ids_withheld`) instead
     of failing the call.
   - A Core reply frame over the 1 MiB bound fails as `core_read_failed`
-    with detail `response_too_large`; a close, a disconnect and a binary
-    frame share that label.
+    with detail `response_too_large`; a close and a non-text frame share
+    that label. A disconnect fails as `core_read_unavailable`, or as
+    `provider_authority_changed` when the authority has changed.
   - The audit record holds the raw parameters, as top-level routing's
     default record does; the cursor is recorded as `cursor_present`
     (HAMCP-528).
@@ -390,10 +391,15 @@ are the six `<kind>/update` commands.
 - **Legacy undo branch (HAMCP-563).** The legacy single-automation undo
   branch still passes no verified fingerprint to the plan builder.
 - **Dashboard edits near the cap (HAMCP-548).** On a dashboard near the cap
-  with many action findings, one replacement above about 12 KB can be
-  refused before any write by the artifact bound; make it as two plans. A
-  dashboard with more than 256 risk findings still cannot be edited
-  (HAMCP-554).
+  with many action findings, one plan that replaces a lot of content can be
+  refused at plan time, by name, before any write; the same change made as
+  two separately approved plans goes through. There is no single size
+  limit: how much fits depends on the kind of finding. At the measured
+  shapes a pair of 6,000-byte replacements stores for every kind that
+  leaves room for one, and a larger plan can be refused by the 262,144-byte
+  artifact bound or first by the 16,384-byte patch bound
+  (`docs/F3_DASHBOARD_WRITE_CONTRACT.md`). A dashboard with more than 256
+  risk findings still cannot be edited (HAMCP-554).
 - **Dashboard analysis residuals (HAMCP-444).** Two owner questions recorded
   in #559 stay open [JOSH]: optional `models.py` reason values, and pinning
   `CORE`.
