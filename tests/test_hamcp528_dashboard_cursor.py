@@ -54,6 +54,27 @@ LIST_DASHBOARDS_SOURCE_SHA256 = (
 )
 LIST_ARGUMENTS = {"list_only": True, "include_screenshot": False}
 
+# The page warnings, one per reason the page was cut (review
+# R1-DASHBOARD-LIMIT-WARNING). The limit sentence is the legacy reply's, byte
+# for byte.
+LIMIT_WARNING = "The dashboard inventory was bounded by the requested limit."
+SIZE_WARNING = (
+    "The dashboard inventory page was bounded by the response size limit; "
+    "more dashboards remain."
+)
+
+
+def omission_warning(count):
+    return f"{count} dashboard(s) too large for any page were omitted and are named in omitted_ids."
+
+
+def cut_warnings(warnings):
+    """The page's warnings that say why it was cut."""
+    return [
+        item for item in warnings
+        if item in (LIMIT_WARNING, SIZE_WARNING) or "too large for any page" in item
+    ]
+
 
 def compact(value):
     return json.dumps(value, separators=(",", ":"), default=str)
@@ -160,6 +181,9 @@ class DashboardWalkTests(DashboardHarness):
             self.assertEqual(page["data"]["page_limit_reason"], "response_size_limit")
             self.assertLessEqual(len(compact(page["data"])), 4000)
             self.assertTrue(page["data"]["truncated"])
+            # The size budget cut the page, not the limit of 200.
+            self.assertEqual(cut_warnings(page["warnings"]), [SIZE_WARNING])
+        self.assertEqual(cut_warnings(pages[-1]["warnings"]), [])
 
     async def test_a_row_too_large_for_any_page_is_named_and_skipped(self):
         rows = [dashboard(index) for index in range(4)]
@@ -188,6 +212,9 @@ class DashboardWalkTests(DashboardHarness):
         self.assertEqual(data["omitted_ids"], ["synthetic-board-0001"])
         self.assertIs(data["truncated"], True)
         self.assertEqual(envelope["metadata"]["completeness"], "partial")
+        # Only the omission cut this page: neither the limit nor the size budget.
+        self.assertIsNone(data["page_limit_reason"])
+        self.assertEqual(cut_warnings(envelope["warnings"]), [omission_warning(1)])
 
     async def test_the_first_page_keeps_the_legacy_reply(self):
         rows = [dashboard(index) for index in (4, 2, 8)]
@@ -201,6 +228,10 @@ class DashboardWalkTests(DashboardHarness):
         self.assertEqual(
             {key: data[key] for key in legacy.data}, legacy.data)
         self.assertEqual(envelope["warnings"], legacy.warnings)
+        # The limit-shaped page keeps the legacy sentence byte for byte.
+        self.assertEqual(cut_warnings(envelope["warnings"]), [LIMIT_WARNING])
+        # The unpaged preread method, pinned above, gives the same sentence.
+        self.assertIn(LIMIT_WARNING, legacy.warnings)
         self.assertEqual(envelope["metadata"]["completeness"], legacy.completeness)
         for key, value in legacy.metadata.items():
             if key != "source_timestamp":  # the time of each read

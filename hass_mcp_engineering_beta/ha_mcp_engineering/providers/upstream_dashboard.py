@@ -731,9 +731,20 @@ class UpstreamDashboardProvider:
             warnings.append(
                 f"{read['malformed']} malformed dashboard metadata item(s) were omitted."
             )
-        if page["truncated"]:
+        # Each warning names why the page was cut (review R1-DASHBOARD-LIMIT-WARNING).
+        if page["page_limit_reason"] == "limit":
             warnings.append(
                 "The dashboard inventory was bounded by the requested limit."
+            )
+        elif page["page_limit_reason"] == "response_size_limit":
+            warnings.append(
+                "The dashboard inventory page was bounded by the response size "
+                "limit; more dashboards remain."
+            )
+        if omitted:
+            warnings.append(
+                f"{len(omitted)} dashboard(s) too large for any page were omitted "
+                "and are named in omitted_ids."
             )
         metadata = read["metadata"]
         if redactions.applied:
