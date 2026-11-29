@@ -697,6 +697,28 @@ class BatchCommitTests(WatchCase):
             # r0 goes, then r1 and r2 from this same poll: the oldest non-failures.
             await self.assert_clean(overlap=("r1", "r2"))
 
+    async def test_one_poll_keeps_the_latest_starts_not_the_largest_run_ids(self):
+        # Cursor r2 R2-001: run IDs sort opposite to their starts, so only
+        # the start in capture_order keeps the three latest runs.
+        with patch.object(c, "WATCH_QUOTA", 3):
+            await self.watched()
+            for minute, run_id in enumerate(("q5", "q4", "q3", "q2", "q1"), start=1):
+                self.core.runs.append({**header(run_id, minute=minute),
+                                       "last_step": f"action/{minute}"})
+            await self.poll()
+            self.assertEqual(self.held(), ["q3", "q2", "q1"])
+            await self.assert_clean(overlap=("q5", "q4"))
+
+    async def test_a_same_poll_duplicate_is_compared_by_its_prepared_path(self):
+        # Cursor r2 R2-002: d2 duplicates d1's path, which is not on disk yet;
+        # the older distinct failure f0 stays.
+        with patch.object(c, "WATCH_QUOTA", 2):
+            await self.watched(mode="failures")
+            await self.capture("f0", "error", path=0)
+            await self.batch(("d1", "error", 1), ("d2", "error", 1))
+            self.assertEqual(self.held(), ["f0", "d2"])
+            await self.assert_clean(overlap=("d1",))
+
     async def test_two_distinct_failures_in_one_poll_at_twenty(self):
         self.assertEqual(c.WATCH_QUOTA, 20)
         await self.watched()
