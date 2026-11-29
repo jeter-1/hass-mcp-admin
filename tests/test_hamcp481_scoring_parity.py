@@ -404,8 +404,9 @@ class ReachabilityTests(unittest.TestCase):
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts",
                 "ha_mcp_engineering.search.engine")),
             # HAMCP-519: get_helper_settings reads through the fixed Core read
-            # contracts (the entity registry and input_*/list rows) and the
-            # session's INVALID marker; it adds no Core command.
+            # contracts (the entity registry, input_*/list rows and, from
+            # HAMCP-551, the timer/list and counter/list rows in the same
+            # closed table) and the session's INVALID marker.
             ("ha_mcp_engineering/helper_settings/contracts.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             ("ha_mcp_engineering/helper_settings/service.py", (

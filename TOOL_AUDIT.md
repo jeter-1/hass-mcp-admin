@@ -49,6 +49,16 @@ listed. Pages of up to 200 (default 100) by `helper_key` with the shared
 PC-1 cursor. Any unreadable source or drifted field makes the result partial
 with reasons. It never creates, changes, reloads or deletes a helper.
 
+Release 2.12.0 (HAMCP-551) adds UI-created timer and counter helpers, read
+from `timer/list` and `counter/list` and included when `domains` is omitted:
+timer duration (its configured length, not the time remaining) and restore;
+counter initial (its stored reset value, not its current count), minimum,
+maximum, step and restore. The `domains` enum grows
+from six to eight values, a public input schema change. The reply keys are
+unchanged (the new domains' `settings` hold the fields above), as are the
+category, routing, policy, capability, risk, annotations and Core gate
+mapping above. `schedule` is not read.
+
 ## Trace watch lifetime, eviction order and notice (2.12.0 build, HAMCP-546)
 
 There is no new tool, route, permission, option or Home Assistant write; the
