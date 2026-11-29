@@ -561,6 +561,76 @@ class SnapshotSummaryTests(a.ServiceCase):
 
 
 # ---------------------------------------------------------------------------
+# Full-view-only fields: event_data, conversation_response, blueprint inputs
+# ---------------------------------------------------------------------------
+
+# Cursor r1 R1-02: plain, non-credential text, so no sanitizer withholds it;
+# only the summary projection keeps it out.
+EVENT_NOTE = "zz synthetic event note 446"
+REPLY_NOTE = "zz synthetic conversation reply 446"
+INPUT_NOTE = "zz synthetic blueprint input 446"
+FULL_ONLY = (EVENT_NOTE, REPLY_NOTE, INPUT_NOTE)
+
+
+def with_full_only_fields(detail, prefix):
+    """``detail`` plus an event step, a conversation-response step and blueprint inputs."""
+
+    detail = copy.deepcopy(detail)
+    detail["trace"][f"{prefix}/7"] = [fv.element(f"{prefix}/7", 50, result={
+        "event": "zz_synthetic_event", "event_data": {"note": EVENT_NOTE}})]
+    detail["trace"][f"{prefix}/8"] = [fv.element(f"{prefix}/8", 51, result={
+        "conversation_response": REPLY_NOTE})]
+    detail["blueprint_inputs"] = {"use_blueprint": {"path": "zz_synthetic/blueprint.yaml",
+                                                    "input": {"zz_note": INPUT_NOTE}}}
+    return detail
+
+
+class FullOnlyFieldTests(unittest.IsolatedAsyncioTestCase):
+    def assert_summary_omits(self, summary_text, full_text, summary):
+        for note in FULL_ONLY:
+            with self.subTest(note=note):
+                self.assertIn(note, full_text)  # the field reached this get
+                self.assertNotIn(note, summary_text)
+        self.assertEqual([row.get("event") for row in summary["steps"] if "event" in row],
+                         ["zz_synthetic_event"])
+
+    async def test_automation_summary_omits_full_only_fields(self):
+        detail = with_full_only_fields(fv.automation_cases()["choose_default_complete"], "action")
+        summary_text, _ = await native_call(detail)
+        full_text, _ = await native_call(detail, view="full")
+        self.assert_summary_omits(summary_text, full_text, json.loads(summary_text)["data"])
+
+    async def test_script_summary_omits_full_only_fields(self):
+        detail = with_full_only_fields(fv.script_cases()["child_and_delay"], "sequence")
+        stack = ExitStack()
+        fv._request(stack)
+        self.addCleanup(stack.close)
+
+        class Client:
+            async def command(self, payload):
+                return json.loads(json.dumps(detail))
+        service = script_traces.ScriptTraceService(Client(), fv._Runtime(),
+                                                   known_secrets=(fv.ACCESS_SECRET, fv.HA_TOKEN))
+        summary = await service.get_trace(fv.SCRIPT, detail["run_id"], "summary")
+        full = await service.get_trace(fv.SCRIPT, detail["run_id"], "full")
+        self.assert_summary_omits(json.dumps(summary), json.dumps(full), summary)
+
+
+class SnapshotFullOnlyFieldTests(a.ServiceCase):
+    async def test_snapshot_summary_omits_full_only_fields(self):
+        detail = with_full_only_fields({**a.header("r1"), "config": {"alias": "zz synthetic"},
+                                        "context": {"id": "zz_ctx"}, "trace": {
+                                            "action/0": [{"path": "action/0"}]}}, "action")
+        self.core.add("r1")
+        self.core.details["r1"] = detail
+        value, _ = await self.service.capture(automation_id="a1", run_id="r1")
+        sid = value["runs"][0]["snapshot_id"]
+        summary, _ = await self.service.get(snapshot_id=sid)
+        full, _ = await self.service.get(snapshot_id=sid, view="full")
+        FullOnlyFieldTests.assert_summary_omits(self, json.dumps(summary), json.dumps(full), summary)
+
+
+# ---------------------------------------------------------------------------
 # list_automation_traces rows: the screened trigger (C-8)
 # ---------------------------------------------------------------------------
 
@@ -597,6 +667,25 @@ class ListRowTriggerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(rows["r5"]["trigger"])
         self.assertEqual({run: row["not_triggered"] for run, row in rows.items()},
                          {**{f"r{n}": False for n in range(6)}, "rn": True})
+
+    async def test_trigger_hardened_forms_are_withheld_by_the_labelled_screen(self):
+        # Cursor r1 R1-01: forms the later strict pass alone lets through, so
+        # only the trace exit's labelled screen (sanitize_trace_detail) withholds them.
+        needle = h.needle("hamcp446_list_hardened")
+        forms = {
+            "split": "pass\tword=" + needle,
+            "percent": "pass%77ord%3D" + needle,
+            "confusable": "pаssword=" + needle,
+            "invisible": "pass​word=" + needle,
+            "db_uri": "postgresql" + ":" + "//user:" + needle + "@example.invalid/db",
+            "keyword": "password " + needle,
+        }
+        rows, text = await self.rows(list(forms.values()))
+        self.assertNotIn(needle, text)
+        for n, form in enumerate(forms):
+            with self.subTest(form=form):
+                self.assertIn(rows[f"r{n}"]["trigger"],
+                              ("[withheld:credential_text]", "[withheld:unverifiable_text]"))
 
     async def test_other_callers_get_no_trigger(self):
         async def command(payload):
