@@ -44,7 +44,7 @@ class PlanListHarness(unittest.TestCase):
 
     def service(self):
         return ChangeGovernanceService(
-            ChangePlanRepository(self.root), FakeGateway({"porch": CURRENT}), now=Clock())
+            ChangePlanRepository(self.root), FakeGateway({"synthetic_automation": CURRENT}), now=Clock())
 
     def walk(self, service, **arguments):
         page = service.list_plans(**arguments)
