@@ -59,6 +59,7 @@ from ha_mcp_engineering.governance.models import (  # noqa: E402
 )
 from ha_mcp_engineering.governance.normalize import stable_hash  # noqa: E402
 from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
+from ha_mcp_engineering.governance.task_models import ExecutionTaskState  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     STORAGE_HELPER_CONFIGURATION_PROFILE,
     f3_requirements,
@@ -4763,6 +4764,128 @@ class UndoEdgeTests(StorageHelperServiceTestCase):
         self.assertEqual([{"type": "input_button/list"}], self.ws.commands)
         self.assertEqual(plans, len(self.repository.list()))
         self.assertEqual({"id": ITEM_ID, **proposed}, self.ws.stored("input_button"))
+
+
+class UndoGuardTests(StorageHelperServiceTestCase):
+    """The new-type undo's own eligibility guards, before any read or lease.
+
+    Plan creation allows one new-type operation per plan (section 5.7), so
+    the multi-operation and mismatched-type cases are a stored plan the
+    service would not create; the runtime refuses them anyway.
+    """
+
+    async def applied_timer(self) -> tuple[Any, Any]:
+        self.store("timer")
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+        self.forget()
+        plan = self.service._load(created["plan_id"], f3_rollback_source=True)
+        return plan, self.service.task_repository.get_for_plan(plan.plan_id)
+
+    async def assert_refused_before_any_read(self, call: Any) -> None:
+        plans = len(self.repository.list())
+        with self.assertRaises(GovernanceError) as raised:
+            await call
+        self.assertEqual(ErrorCode.ROLLBACK_NOT_AVAILABLE, raised.exception.code)
+        self.assertEqual([], self.ws.commands)
+        self.assertEqual([], self.core.planning_leases)
+        self.assertEqual(plans, len(self.repository.list()))
+
+    def undo(self, plan: Any, task: Any, helper_type: str = "timer") -> Any:
+        return self.runtime._create_storage_helper_rollback(
+            plan, task, False, helper_type
+        )
+
+    async def test_an_undo_before_apply_is_refused_before_any_read(self):
+        self.store("timer")
+        created = await self.plan(
+            self.operation("timer", _full("timer", **EDITS["timer"]))
+        )
+        self.forget()
+
+        await self.assert_refused_before_any_read(
+            self.service.rollback_change(created["plan_id"])
+        )
+
+    async def test_a_task_that_has_not_settled_is_refused(self):
+        plan, task = await self.applied_timer()
+        for state in (
+            ExecutionTaskState.DISPATCHING,
+            ExecutionTaskState.VERIFYING,
+            ExecutionTaskState.FAILED_PRE_DISPATCH,
+        ):
+            with self.subTest(state=state):
+                await self.assert_refused_before_any_read(
+                    self.undo(plan, dataclasses.replace(task, state=state))
+                )
+
+    async def test_a_stored_plan_with_two_operations_is_refused(self):
+        plan, task = await self.applied_timer()
+        plan.operations = [plan.operations[0], copy.deepcopy(plan.operations[0])]
+
+        await self.assert_refused_before_any_read(self.undo(plan, task))
+
+    async def test_an_operation_that_is_not_that_types_update_is_refused(self):
+        plan, task = await self.applied_timer()
+        await self.assert_refused_before_any_read(self.undo(plan, task, "counter"))
+        operation = plan.operations[0]
+        for field, value in (
+            ("action", "create"),
+            ("resource_type", "script"),
+            ("current_config", None),
+        ):
+            with self.subTest(field=field):
+                plan.operations = [dataclasses.replace(operation, **{field: value})]
+                await self.assert_refused_before_any_read(self.undo(plan, task))
+
+    async def test_a_child_that_did_not_verify_is_refused(self):
+        plan, task = await self.applied_timer()
+        task = dataclasses.replace(task, state=ExecutionTaskState.MANUAL_REVIEW_REQUIRED)
+        children = self.runtime.children
+        original = children.get
+
+        def unverified(child_id: str) -> Any:
+            return dataclasses.replace(
+                original(child_id), normalized_outcome="manual_review_required"
+            )
+
+        with mock.patch.object(children, "get", side_effect=unverified):
+            await self.assert_refused_before_any_read(self.undo(plan, task))
+
+    async def test_the_child_record_fingerprint_decides_current_state(self):
+        # The verified child's resulting fingerprint, not the operation's
+        # copy of it, is what the current item must still match.
+        plan, task = await self.applied_timer()
+        plans = len(self.repository.list())
+        children = self.runtime.children
+        original = children.get
+
+        def elsewhere(child_id: str) -> Any:
+            record = original(child_id)
+            evidence = {
+                **record.evidence,
+                "resulting_state_fingerprint": "sha256:" + "0" * 64,
+            }
+            return dataclasses.replace(record, evidence=evidence)
+
+        with mock.patch.object(children, "get", side_effect=elsewhere):
+            with self.assertRaises(GovernanceError) as raised:
+                await self.undo(plan, task)
+
+        self.assertEqual(ErrorCode.ROLLBACK_NOT_AVAILABLE, raised.exception.code)
+        self.assertEqual([_lease("timer")], self.core.planning_leases)
+        self.assertEqual(plans, len(self.repository.list()))
+
+    async def test_the_source_plan_records_the_undo_plan(self):
+        self.store("timer")
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+
+        undo = await self.undo_plan(created)
+
+        rollback = self.service._load(created["plan_id"]).rollback
+        self.assertEqual(
+            (True, "governed_plan_created", undo["plan_id"]),
+            (rollback.available, rollback.status, rollback.request_id),
+        )
 
 
 class UnrecognizedFieldTests(StorageHelperServiceTestCase):
