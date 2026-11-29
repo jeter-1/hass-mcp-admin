@@ -106,7 +106,18 @@ WATCH_PRIORITIES = ("high", "normal")
 # transactions are never combined (Codex review F2). Worst case: 500 entries
 # of 6,575 bytes plus 20 watch rows of 15,346 bytes, 20 metadata rows and 20
 # lapsed records is about 3.61 MB of the 4,194,304 (``WorstCaseSizeTests``).
+#
+# HAMCP-546 (PR C, Q1): a watch added with include_condition_failures also
+# captures failed_conditions runs. Its watch ID goes in the sidecar's
+# ``condition_capture`` list (sorted, at most one per active or lapsed watch,
+# 40 IDs of 32 characters). The list is written only while it is not empty,
+# and then the slot's model is ``SIDECAR_MODEL_CONDITIONS``; otherwise the
+# slot is the exact v1 shape, so a store that never set the flag is written
+# byte for byte as 2.11.0 wrote it. Shipped 2.11.0 rejects a v2 slot as
+# damage: a downgrade resets the sidecar state and keeps the v1 index and
+# its snapshots (``tests/test_hamcp546_condition_blocked.py``).
 SIDECAR_MODEL = "trace-watch-sidecar-v1"
+SIDECAR_MODEL_CONDITIONS = "trace-watch-sidecar-v2"
 SIDECAR_BYTES = 4 * 1024 * 1024
 # The longest warning window (168 h, a term of 1,680 h or more).
 EXPIRY_WARNING_HOURS = 168
@@ -126,7 +137,13 @@ FAILURE_EXECUTIONS = frozenset({
     "disallowed_recursion_detected",
 })
 OUTCOMES = ("captured", "already_captured", "trace_not_retained", "run_in_progress",
-            "over_size_bound", "store_full", "read_failed", "failures_protected")
+            "over_size_bound", "store_full", "read_failed", "failures_protected",
+            "duplicate_condition_blocked")
+# HAMCP-546 (PR C, Q2): a watch capture of a failed_conditions run whose path
+# (outcome, last step and branches) the watch already holds is not stored
+# (``duplicate_condition_blocked``). It is read, marked seen and counted
+# (``duplicate_condition_blocked_count``, runtime only); it is not an
+# uncaptured run. Executed and failure runs keep their rules.
 # HAMCP-546: what each count on a watch row covers. Snapshots also leave a
 # watch by the 90-day retention and by quarantine, which neither count, and a
 # reinstated watch carries its captured count but starts its eviction count
@@ -139,6 +156,8 @@ COUNTER_SCOPES = {
                                  "since Engineering started"),
     "snapshots_held": "snapshots for this watch ID in the store now",
     "uncaptured_runs": "matching runs not stored (refused, unreadable or failed reads), lifetime",
+    "duplicate_condition_blocked_count": ("failed_conditions runs not stored because the watch "
+                                          "held their path; since Engineering started"),
 }
 
 # HAMCP-524 (release 2.11.0 Lane C GO, 2026-11-27): why a watch poll was
@@ -262,7 +281,7 @@ def validate_get(arguments):
 
 def validate_watch(arguments):
     _closed(arguments, {"action", "automation_id", "mode", "duration_hours", "priority",
-                        "displace", "include_lapsed"})
+                        "displace", "include_lapsed", "include_condition_failures"})
     action = arguments.get("action")
     if type(action) is not str or action not in WATCH_ACTIONS:
         raise TraceSnapshotError("invalid_arguments")
@@ -277,6 +296,7 @@ def validate_watch(arguments):
     if priority is not None and (type(priority) is not str or priority not in WATCH_PRIORITIES):
         raise TraceSnapshotError("invalid_arguments")
     _strict_bool(arguments.get("displace", False))
+    _strict_bool(arguments.get("include_condition_failures", False))
     include_lapsed = _strict_bool(arguments.get("include_lapsed", False))
     present = set(arguments) - {"action"}
     if action == "list":
@@ -299,6 +319,8 @@ def validate_watch(arguments):
         raise TraceSnapshotError("invalid_arguments")
     if action == "add" and "include_lapsed" in present:
         raise TraceSnapshotError("invalid_arguments")
+    # HAMCP-546 (PR C): include_condition_failures is an add input only; the
+    # renew branch above already refuses it.
 
 
 def canonical(value):

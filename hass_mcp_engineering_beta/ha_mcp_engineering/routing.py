@@ -221,6 +221,7 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
         priority = parameters.get("priority")
         displace = parameters.get("displace", False)
         include_lapsed = parameters.get("include_lapsed", False)
+        conditions = parameters.get("include_condition_failures", False)
         audit.update(
             action=action if type(action) is str and action in trace_contracts.WATCH_ACTIONS else None,
             automation_id=matched("automation_id", AUTOMATION_CONFIG_ID_PATTERN),
@@ -231,6 +232,7 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
                       and priority in trace_contracts.WATCH_PRIORITIES else None),
             displace=displace if type(displace) is bool else None,
             include_lapsed=include_lapsed if type(include_lapsed) is bool else None,
+            include_condition_failures=conditions if type(conditions) is bool else None,
         )
     audit["identifiers_withheld"] = withheld
     audit["argument_fields"] = sorted(str(key)[:64] for key in parameters
@@ -244,7 +246,8 @@ _TRACE_SNAPSHOT_FIELDS = {
     "list_trace_snapshots": frozenset({"automation_id", "limit", "cursor", "include_path"}),
     "get_trace_snapshot": frozenset({"snapshot_id", "cursor", "view"}),
     "set_automation_trace_watch": frozenset({"action", "automation_id", "mode", "duration_hours",
-                                             "priority", "displace", "include_lapsed"}),
+                                             "priority", "displace", "include_lapsed",
+                                             "include_condition_failures"}),
 }
 
 
