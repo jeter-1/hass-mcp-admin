@@ -356,7 +356,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_helper_settings": {
         "policy_id": "helper_settings_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "config/entity_registry/list and the selected input_*/list collection reads in search.core_contracts.READS only, under the request's Core lease; allowlist projection, input_text initial as presence and length only, shared sanitizer, PC-1 cursor paging",
+        "scope": "config/entity_registry/list and the selected input_*/list, timer/list and counter/list collection reads in search.core_contracts.READS only, under the request's Core lease; allowlist projection, input_text initial as presence and length only, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {

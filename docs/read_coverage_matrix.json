@@ -45,7 +45,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 347,
+       "line": 348,
        "anchor": "\"list_automations\""
       }
      ]
@@ -70,7 +70,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 348,
+       "line": 349,
        "anchor": "\"get_automation_config\""
       },
       {
@@ -199,7 +199,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 360,
+       "line": 361,
        "anchor": "\"create_change_plan\""
       },
       {
@@ -264,7 +264,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 1158,
+       "line": 1159,
        "anchor": "def f3_requirements"
       },
       {
@@ -562,7 +562,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 1158,
+       "line": 1159,
        "anchor": "def f3_requirements"
       },
       {
@@ -781,7 +781,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 1158,
+       "line": 1159,
        "anchor": "def f3_requirements"
       },
       {
@@ -1120,7 +1120,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 440,
+       "line": 441,
        "anchor": "mounted_read_only_source"
       },
       {
@@ -1150,7 +1150,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 356,
+       "line": 357,
        "anchor": "\"list_blueprints\""
       },
       {
@@ -3055,7 +3055,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 357,
+       "line": 358,
        "anchor": "\"list_dashboards\""
       }
      ]
@@ -3230,7 +3230,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 819,
+       "line": 820,
        "anchor": "requirements = (*requirements, *core_contracts.requirements_for(reads))"
       }
      ]
@@ -3468,7 +3468,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 392,
+       "line": 393,
        "anchor": "DASHBOARD_METADATA_TOOL: ("
       }
      ]
@@ -3672,7 +3672,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 350,
+       "line": 351,
        "anchor": "\"list_entity_registry\""
       }
      ]
@@ -3855,7 +3855,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 349,
+       "line": 350,
        "anchor": "\"list_devices\""
       }
      ]
@@ -3955,7 +3955,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 355,
+       "line": 356,
        "anchor": "\"list_areas\""
       },
       {
@@ -7740,7 +7740,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "d3ce037ef746bc848d488e5c09ae19d60d023f1f32dad061e19057a82dbd710b",
+   "fingerprint": "7bb9cdc172177739126e1feed68d112fa9da0211e0e20036beaf76bf9ca6371f",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7752,7 +7752,7 @@
     "analytical_policy:get_automation_run_counts": "350f1a4f149e30d8",
     "analytical_policy:get_backup_inventory": "430e24fc736585fc",
     "analytical_policy:get_configuration_definitions": "c7ff1c23f46b9db9",
-    "analytical_policy:get_helper_settings": "5f542a5f994a43be",
+    "analytical_policy:get_helper_settings": "806569f4d1a2d20a",
     "analytical_policy:get_history_slices": "72dd43976c0ff9a1",
     "analytical_policy:get_integration_inspection": "85402013290ea72e",
     "analytical_policy:get_marketplace_inventory": "ea56f36e53cd76cd",
@@ -7801,7 +7801,7 @@
     "provider_matrix:get_core_log_history": "b989dec69fd29a1a",
     "provider_matrix:get_dashboard_config": "ea6526e043a00386",
     "provider_matrix:get_entity": "ed46c5a5330b1e02",
-    "provider_matrix:get_helper_settings": "98d0b7ce2bd2a785",
+    "provider_matrix:get_helper_settings": "e89206a8e56a6396",
     "provider_matrix:get_history_slices": "9dd6c29d11390b68",
     "provider_matrix:get_incident_logs": "835913ae0566d5a0",
     "provider_matrix:get_integration_inspection": "03c06ab7e5d46b33",

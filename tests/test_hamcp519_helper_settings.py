@@ -1153,6 +1153,20 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual((matrix["fallback_policy"], matrix["trust_profile"]),
                          ("none", "helper-settings-read-v1"))
 
+    def test_published_prose_names_every_settings_only_collection(self):
+        # HAMCP-551: the matrix row and route scope name each collection read
+        # only get_helper_settings makes; the ha_search scope names none.
+        self.assertTrue(core.SETTINGS_ONLY_DOMAINS)
+        [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == "get_helper_settings"]
+        scope = routing.ANALYTICAL_PROVIDER_POLICIES["get_helper_settings"]["scope"]
+        search_scope = routing.ANALYTICAL_PROVIDER_POLICIES["ha_search"]["scope"]
+        for domain in core.SETTINGS_ONLY_DOMAINS:
+            with self.subTest(domain):
+                self.assertIn(domain, matrix["required_semantics"])
+                self.assertIn(f"{domain}/list", matrix["security_justification"])
+                self.assertIn(f"{domain}/list", scope)
+                self.assertNotIn(domain, search_scope)
+
     def test_policy_gate_refuses_every_weakened_decision(self):
         allowed = routing.routing_for_tool("get_helper_settings")
         self.assertEqual((allowed.capability, allowed.route, allowed.preferred_provider,
