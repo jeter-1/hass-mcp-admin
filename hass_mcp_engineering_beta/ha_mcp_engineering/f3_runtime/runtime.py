@@ -5740,6 +5740,8 @@ class F3RuntimeIntegration:
             raise GovernanceError(ErrorCode.ROLLBACK_NOT_AVAILABLE)
         operations: list[dict[str, Any]] = []
         excluded: list[str] = []
+        # HAMCP-563: each restore is bound to the state verified below.
+        fingerprints: dict[str, str] = {}
         if source_plan.contract_version == 2:
             declarations = self.children.declarations_for_task(task.task_id)
             records = {
@@ -5794,6 +5796,7 @@ class F3RuntimeIntegration:
                     # no helper proposal accepts. Only ``id`` is dropped; every
                     # other captured field is still validated.
                     proposed_config.pop("id", None)
+                fingerprints[operation_id] = resulting_fingerprint
                 operations.append(
                     {
                         "operation_id": operation_id,
@@ -5855,6 +5858,8 @@ class F3RuntimeIntegration:
                 "rollback_model": "f3-governed-rollback-plan-v1",
                 "excluded_operation_ids": excluded[:8],
             },
+            # The legacy single-automation undo has no verified fingerprint.
+            _rollback_restore_fingerprints=fingerprints or None,
             _before_persist=lease.require_current,
         )
         rollback_plan = self.service._load(created["plan_id"])

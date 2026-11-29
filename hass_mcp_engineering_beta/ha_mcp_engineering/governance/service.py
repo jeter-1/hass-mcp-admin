@@ -7251,6 +7251,7 @@ class ChangeGovernanceService:
         _dashboard_metadata_context: Any | None = None,
         _scene_configuration_context: Any | None = None,
         _created_object_restores: dict[str, str] | None = None,
+        _rollback_restore_fingerprints: dict[str, str] | None = None,
         _before_persist: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Internal builder; only F3's inverse route supplies durable context.
@@ -7287,6 +7288,9 @@ class ChangeGovernanceService:
         created-object rollback (with ``_configuration_delete_context``): the
         named generic update children restore prior configuration, each
         bound to its lease-observed fingerprint, beside the prepared deletes.
+        ``_rollback_restore_fingerprints`` is supplied only by F3's general
+        undo routes (HAMCP-563): every operation is bound to the fingerprint
+        verified inside the planning lease, and a changed read refuses.
         """
 
         dormant_profiles = self._require_dormant_profile_admission(
@@ -7356,6 +7360,26 @@ class ChangeGovernanceService:
             or caller_context.get("source") != created_object_rollback.SOURCE
         ):
             # HAMCP-298: restores join a delete plan only on that route.
+            raise GovernanceError(ErrorCode.CONFIGURATION_VALIDATION_FAILED)
+        if _rollback_restore_fingerprints is not None and (
+            not isinstance(_rollback_restore_fingerprints, dict)
+            or not _rollback_restore_fingerprints
+            or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in _rollback_restore_fingerprints.items()
+            )
+            or set(_rollback_restore_fingerprints)
+            != {
+                item.get("operation_id") if isinstance(item, dict) else None
+                for item in (operations if isinstance(operations, list) else [])
+            }
+            or not isinstance(caller_context, dict)
+            or caller_context.get("rollback_model")
+            != "f3-governed-rollback-plan-v1"
+            or _created_object_restores is not None
+            or _configuration_delete_context is not None
+        ):
+            # HAMCP-563: only a general undo binds each restore it verified.
             raise GovernanceError(ErrorCode.CONFIGURATION_VALIDATION_FAILED)
         restore_ids = set(_created_object_restores or ())
         if _configuration_delete_context is not None:
@@ -7925,6 +7949,19 @@ class ChangeGovernanceService:
                 != _created_object_restores[operation_id]
             ):
                 # HAMCP-298: the restore target changed since the lease read.
+                raise GovernanceError(
+                    ErrorCode.CONFIGURATION_CONFLICT,
+                    details={
+                        "resource_id": target_id,
+                        "operation_id": operation_id,
+                    },
+                )
+            if _rollback_restore_fingerprints is not None and (
+                current is None
+                or resource_fingerprint(resolved_type, current)
+                != _rollback_restore_fingerprints[operation_id]
+            ):
+                # HAMCP-563: the undo target changed since the lease read.
                 raise GovernanceError(
                     ErrorCode.CONFIGURATION_CONFLICT,
                     details={
