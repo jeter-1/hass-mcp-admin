@@ -24,8 +24,19 @@ PROBE = ROOT / "tests" / "review_probes" / "hamcp208_219_review2" / "dashboard_r
 PROBE_SHA256 = "95b38abc72d52665a3f5e2a42ba7c9fb0d98dee145a61bee81f93cb6a539f4a1"
 # The reviewer's import path (.:tests:hass_mcp_engineering_beta) and argument (the repository root).
 PATH = [str(ROOT), str(ROOT / "tests"), str(ROOT / "hass_mcp_engineering_beta")]
-RUN_PROBE = ("import runpy, sys; sys.path[0:0] = sys.argv[1:4]; sys.argv[:] = sys.argv[4:]; "
-             "runpy.run_path(sys.argv[0], run_name='__main__')")
+# HAMCP-219 review 2 (M3): the copy that runs differs from the pinned file in one value. The probe's
+# synthetic observation names the Core the review ran on, 2026.9.4; the driver now accepts only the Core
+# its CORE pin names (HAMCP-444 moved that pin). The digest above is still taken from the unmodified file
+# on disk. Only the running copy has that one string replaced, and it must occur there exactly once.
+REVIEWED_CORE = '"core_version": "2026.9.4"'
+ACCEPTANCE = ROOT / "scripts" / "dashboard_analysis_disposable_acceptance.py"
+LANE_CORE = re.search(
+    r'^CORE = "ghcr\.io/home-assistant/home-assistant:(\d{4}\.\d{1,2}\.\d+)@sha256:[0-9a-f]{64}"$',
+    ACCEPTANCE.read_text(encoding="utf-8"), re.M)
+RUN_PROBE = ("import sys; sys.path[0:0] = sys.argv[1:4]; path, old, new = sys.argv[4:7]; "
+             "sys.argv[:] = [path, *sys.argv[7:]]; source = open(path, encoding='utf-8').read(); "
+             "assert source.count(old) == 1, 'reviewed Core value not found exactly once'; "
+             "exec(compile(source.replace(old, new), path, 'exec'), {'__name__': '__main__', '__file__': path})")
 
 
 def output(result):
@@ -36,11 +47,20 @@ def output(result):
 class ReviewerDashboardReceiptProbeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.result = subprocess.run([sys.executable, "-I", "-B", "-c", RUN_PROBE, *PATH, str(PROBE), str(ROOT)],
+        if LANE_CORE is None:
+            raise AssertionError(f"no dated CORE pin (YYYY.M.P) in {ACCEPTANCE.name}")
+        new = f'"core_version": "{LANE_CORE.group(1)}"'
+        cls.result = subprocess.run([sys.executable, "-I", "-B", "-c", RUN_PROBE, *PATH, str(PROBE),
+                                     REVIEWED_CORE, new, str(ROOT)],
                                     cwd=ROOT, capture_output=True, text=True, timeout=120, check=False)
 
     def test_probe_is_the_reviewers_file_byte_for_byte(self):
         self.assertEqual(hashlib.sha256(PROBE.read_bytes()).hexdigest(), PROBE_SHA256)
+
+    def test_the_run_copy_replaces_only_the_reviewed_core_with_the_lane_core(self):
+        self.assertEqual(PROBE.read_text(encoding="utf-8").count(REVIEWED_CORE), 1)
+        self.assertIsNotNone(LANE_CORE)
+        self.assertRegex(LANE_CORE.group(1), r"^\d{4}\.\d{1,2}\.\d+$")
 
     def test_probe_is_not_collected_by_discovery(self):
         self.assertIsNone(re.fullmatch(r"test.*\.py", PROBE.name))

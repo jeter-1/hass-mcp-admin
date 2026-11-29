@@ -225,7 +225,7 @@ NON_STRING_TYPES = ({"mode": "text"}, ["a", "b"])
 
 # Config keys of the built-in cards, rows, elements, features, badges, views
 # and sections of the pinned frontend (home-assistant/frontend 380e9b5a81ad,
-# the dashboard_analysis pin): the interface field names of its lovelace
+# the dashboard_analysis pin before HAMCP-444): the interface field names of its lovelace
 # config types (src/panels/lovelace/{cards,entity-rows,elements,card-features,
 # badges,heading-badges}/types.ts and src/data/lovelace/config/*.ts).
 BUILT_IN_KEYS = """
