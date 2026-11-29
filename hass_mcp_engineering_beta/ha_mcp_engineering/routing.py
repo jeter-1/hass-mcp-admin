@@ -313,7 +313,8 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
             action=action if type(action) is str and action in trace_contracts.WATCH_ACTIONS else None,
             automation_id=matched("automation_id", AUTOMATION_CONFIG_ID_PATTERN),
             mode=mode if type(mode) is str and mode in trace_contracts.WATCH_MODES else None,
-            duration_hours=bounded_int("duration_hours", 24, 1, trace_contracts.WATCH_MAX_HOURS),
+            duration_hours=bounded_int("duration_hours", trace_contracts.WATCH_DEFAULT_HOURS, 1,
+                                       trace_contracts.WATCH_MAX_HOURS),
             priority=(priority if type(priority) is str
                       and priority in trace_contracts.WATCH_PRIORITIES else None),
             displace=displace if type(displace) is bool else None,

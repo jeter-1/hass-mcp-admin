@@ -901,11 +901,11 @@ Completeness: **partial**. Live traces are limited to what Core still retains; s
 | `ha_get_automation_traces` | upstream_read_gateway | adapter token ha-mcp-8.6.0-public-reads-v1 | upstream:ha_get_automation_traces 8.6.0 adapter public-reads-v1 | partial | Delegated trace read via reviewed adapter; Core requirement automation_trace_read. | `routes.py:272`<br>`upstream_reads_8_6.py:992` |
 | `capture_automation_trace` | engineering trace_snapshots | automation-trace-snapshot-v1 | native; signed:core.automation_trace_read (compiled-active) | partial | Durable local snapshot of a trace (262144 B per snapshot, 500-snapshot 128 MiB store, 90-day retention, max 5 captures per call). | `trace_snapshots.py:48`<br>`contracts.py:27` |
 | `list_trace_snapshots` | engineering trace_snapshots | CORE_INDEPENDENT_STATIC_TOOLS (local state) | native | complete | Lists locally stored snapshots. | `trace_snapshots.py:73` |
-| `get_trace_snapshot` | engineering trace_snapshots | CORE_INDEPENDENT_STATIC_TOOLS (local state) | native | complete | Reads one stored snapshot. | `trace_snapshots.py:95` |
+| `get_trace_snapshot` | engineering trace_snapshots | CORE_INDEPENDENT_STATIC_TOOLS (local state) | native | complete | Reads one stored snapshot. | `trace_snapshots.py:97` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
-| `set_automation_trace_watch` | state | Engineering-local watch (max 20 watches, 168 h, 30 s poll; renew, high/normal priority, lapsed records) | native | Local watch state only; no HA write. | `trace_snapshots.py:120`<br>`contracts.py:65` |
+| `set_automation_trace_watch` | state | Engineering-local watch (max 20 watches, 2,160 h, default 168 h, 30 s poll; renew, high/normal priority, lapsed records) | native | Local watch state only; no HA write. | `trace_snapshots.py:122`<br>`contracts.py:65` |
 | `capture_automation_trace` | create | local snapshot store | native | Writes Engineering-local snapshot only; no HA write. | `trace_snapshots.py:48` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
@@ -1147,7 +1147,7 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 | `list_execution_tasks` | Local task store | `governance.py:622` |
 | `compare_automation_baselines` | Compares stored baselines | `audit_baseline.py:55` |
 | `list_trace_snapshots` | Local snapshots | `trace_snapshots.py:73` |
-| `get_trace_snapshot` | Local snapshots | `trace_snapshots.py:95` |
+| `get_trace_snapshot` | Local snapshots | `trace_snapshots.py:97` |
 | `run_held_read_canary` | Exercises held upstream reads (ha_get_operation_status held_for_canary at 8.6.0) | `canary.py:12` |
 | `entity_dependency_analysis` | Compose-only analysis | `analysis.py:70` |
 | `automation_reliability_analysis` | Compose-only analysis | `analysis.py:142` |
@@ -1222,9 +1222,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 193 | `002ec78198531ab1` |
+| tool_catalog | 193 | `35d722d38c1c055e` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 38 | `399eeb418894f7b4` |
-| provider_registry | 231 | `7bb9cdc172177739` |
+| provider_registry | 231 | `d32ad78c995b5b49` |
 
 <!-- END GENERATED -->

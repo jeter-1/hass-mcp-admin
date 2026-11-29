@@ -103,6 +103,9 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "get_helper_settings",  # + HAMCP-519
                                                           "get_statistics"})  # + HAMCP-547
         self.assertEqual(set(expected) - set(actual), set())
+        # HAMCP-546 is undone before HAMCP-446: its HAMCP-446 text is 446's 2.12.0 text.
+        from hamcp546_descriptor_changes import without_hamcp546_descriptor_changes  # + HAMCP-546
+        actual = without_hamcp546_descriptor_changes(self, actual)
         # HAMCP-446 is undone first: its 2.11.0 texts hold every earlier change.
         from hamcp446_descriptor_changes import without_hamcp446_descriptor_changes  # + HAMCP-446
         actual = without_hamcp446_descriptor_changes(self, actual)

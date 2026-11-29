@@ -5336,7 +5336,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 95,
+       "line": 97,
        "anchor": "def get_trace_snapshot"
       }
      ]
@@ -5348,13 +5348,13 @@
      "operations": [
       "state"
      ],
-     "policy": "Engineering-local watch (max 20 watches, 168 h, 30 s poll; renew, high/normal priority, lapsed records)",
+     "policy": "Engineering-local watch (max 20 watches, 2,160 h, default 168 h, 30 s poll; renew, high/normal priority, lapsed records)",
      "admission": "native",
      "detail": "Local watch state only; no HA write.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 120,
+       "line": 122,
        "anchor": "def set_automation_trace_watch"
       },
       {
@@ -6932,7 +6932,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-     "line": 95,
+     "line": 97,
      "anchor": "def get_trace_snapshot"
     }
    ]
@@ -7487,7 +7487,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "002ec78198531ab15e4ce1bd00a10cf893826add6b3fbb3afe9d76eecdbbf5bb",
+   "fingerprint": "35d722d38c1c055e19265fbceaf5667e47312dc39a4e994a8bb077615ad4833f",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7680,7 +7680,7 @@
     "native:search_entities": "4b30c103858b5555",
     "native:search_services": "bcdecf73c5575c39",
     "native:server_info": "be0768a662e71e7f",
-    "native:set_automation_trace_watch": "af00b9b4ca3cfa76",
+    "native:set_automation_trace_watch": "279dcff77e57fd7e",
     "native:upsert_automation": "349442c319d1ebf1"
    }
   },
@@ -7739,7 +7739,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "7bb9cdc172177739126e1feed68d112fa9da0211e0e20036beaf76bf9ca6371f",
+   "fingerprint": "d32ad78c995b5b498504eca4c00a5a5403c010cea2a5014d440a5fe2e633ac46",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7822,7 +7822,7 @@
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
     "provider_matrix:search_entities": "3182271b806aa7b6",
     "provider_matrix:search_services": "486f6d5fa8212689",
-    "provider_matrix:set_automation_trace_watch": "540d485d09c0c56d",
+    "provider_matrix:set_automation_trace_watch": "072aa6de2cbd6523",
     "route:area_lookup": "19ab6e4933ec5d69",
     "route:audit": "e568704b8e5d25a8",
     "route:automation_baseline_capture": "e568704b8e5d25a8",
