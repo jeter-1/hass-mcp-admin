@@ -5,8 +5,9 @@
 Its content landed through item pull requests into the `release/2.11.0`
 integration branch (HAMCP-532), and release pull request #549 carried it to
 `main`. Sections 1 to 3 are recorded below. Section 4, the installed
-read-only acceptance, runs only after Josh separately authorizes the deploy,
-and its result is recorded after it.
+read-only acceptance, ran on 2026-11-28 after Josh deployed the release;
+its result is recorded at the end of section 4. Josh accepted the release
+on 2026-11-28.
 
 See also the release notes:
 [`V2_4_2_BETA15_RELEASE_NOTES.md`](V2_4_2_BETA15_RELEASE_NOTES.md).
@@ -24,8 +25,8 @@ materialized, unstaged release whatever its base
 at 54627e35, and item pull requests carry no version change of their own.
 
 The release is materialized in all three version authorities, with no staged
-declaration left. It was published on 2026-11-28 (section 3). Deploying it
-is Josh's separate decision (section 4).
+declaration left. It was published on 2026-11-28 (section 3), and Josh
+deployed it the same day (section 4).
 
 **Merge provenance.** HAMCP-521 changed the merge provenance check on
 `main` (#525), and `release/2.11.0` merged `main` in #540 (a97b6680).
@@ -221,7 +222,7 @@ head-bound workflow. **Done.**
     `sha256:268283d79b12740b5d30865b0d23b00ad949a9459ec6c573e5303419059dad95`;
   - annotated tag `v2.4.2-beta.15` at 0d322932;
   - a GitHub pre-release, published at 16:10 CST.
-- Deploying it is Josh's separate decision (section 4).
+- Josh deployed it separately, on 2026-11-28 (section 4).
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
@@ -229,14 +230,27 @@ This stage runs only after Josh separately authorizes deploying this
 release. Josh approves each step, and the final release pull request states
 which steps are reads.
 
-**Pending.** It waits for Josh's deploy decision. Its result is recorded in
-a later docs pull request, after HA Admin's installed sitting.
+**Ran on 2026-11-28.** The result is recorded at the end of this section.
+Three expectations below were corrected after the sitting: the field names
+in step 1, the audit code in step 2 (HAMCP-518) and the count in step 3.
+The step 1 correction is explained in that step, and the other two in the
+result.
 
 1. **Identity.** `server_info` and `get_server_health` report:
    - `2.4.2-beta.15`;
    - the merged release SHA as build SHA;
    - `dirty: false`;
-   - `upstream_version` `9.2.0` and `core_version` `2026.11.3`.
+   - `home_assistant.version` and
+     `home_assistant_core_authority.observed_core_version` `2026.11.3`, with
+     `identity_agreement` true, and `upstream_server_version` `9.2.0` from
+     the read gateway and `upstream_dashboard`.
+
+   This step first named the fields `upstream_version` and `core_version`.
+   Neither tool reports fields with those names: they belong to the
+   governance lifecycle's internal runtime snapshot
+   (`operational_runtime_snapshot` in `application.py`), which no tool
+   returns. The corrected bullet names the fields `get_server_health`
+   reports.
 2. **Item checks.** Reads only, in one Engineering process, since signed
    cursors, read slots and the trace-watch counters are per process:
    - **HAMCP-515.** The `ha_get_blueprint` capability row has
@@ -263,7 +277,9 @@ a later docs pull request, after HA Admin's installed sitting.
      `_summary` line whose event counts add up to `records`, with no
      `_page` trailer. `summary=true` with a cursor, and `summary="yes"`, are
      each refused as a tool error (`isError` true, "Request validation
-     failed.") with `validation_failure`.
+     failed."). On this release the audit record of each refusal carries
+     `internal_server_error`, not `validation_failure`: the known defect
+     HAMCP-535, planned for 2.12.0.
    - **HAMCP-512.** A successful `ha_eval_template` render reports
      `metadata.completeness: complete`, `data.unavailable_fields`
      `["evaluation_time", "request_id"]`, and the warning that discloses
@@ -288,12 +304,83 @@ a later docs pull request, after HA Admin's installed sitting.
    HAMCP-432, HAMCP-359, HAMCP-525, HAMCP-520 and HAMCP-521.
 
    There are no lifecycle steps.
-3. **Tool catalog.** A fresh `tools/list` lists 115 tools: 89 Engineering
-   (64 native and 25 canonical) and 26 delegated reads, including
+3. **Tool catalog.** A fresh `tools/list` lists 115 tools, or 116 with the
+   optional `ha_config_get_yaml` enabled: 89 Engineering (64 native and 25
+   canonical) and 26 delegated reads, or 27 with that tool, including
    `get_helper_settings`.
 
 PASS needs every check. If a step fails, record the response in the release
 task. Whether to roll back is Josh's decision.
+
+### Result: accepted by Josh
+
+HA Admin ran this stage on 2026-11-28, 17:12-17:39 CST, after Josh deployed
+the release at about 16:40 CST. Every call was a read, in one Engineering
+process. The values below are HA Admin's report as the architect relayed
+it; the architect holds the full report, and the author of this record did
+not observe them.
+
+- **Build (step 1).** `2.4.2-beta.15`; `server.build_sha`
+  0d322932d1d11b813ee3bac7be0881fae4493786, the merged release SHA (#549),
+  and the health `build_sha` matches; `build_time` 2026-11-28T22:05:44Z;
+  `build_dirty` false. No image digest is shown by either tool.
+  `home_assistant.version` and
+  `home_assistant_core_authority.observed_core_version` were `2026.11.3`,
+  with `identity_agreement` true; the read gateway (`admitted_exact`) and
+  `upstream_dashboard` reported `upstream_server_version` `9.2.0`. The
+  release registry was refreshed after the process started, and its
+  freshness was current. The Core authority retired briefly at startup and
+  was restored. The gateway reported `collision_count` 0 and no withheld
+  capabilities, and readiness reported `execution_ready` true with no
+  readiness faults. Step 1 passed.
+- **HA Admin's verdict.** FAIL on two checks: the tool count (step 3) and
+  the audit code of the refused `get_audit_log` calls (step 2, HAMCP-518).
+  Two checks were not established live (below).
+- **The architect's reading.** PASS WITH NOTES. Both FAILs are errors in
+  this contract's expectations, not in the release:
+  1. **Tool catalog (step 3).** The live catalog listed 116 tools: 89
+     Engineering and 27 delegated. The 27th delegated tool is the optional
+     reviewed `ha_config_get_yaml`, which is enabled on this installation.
+     The release's 26 counts the automatic delegated reads only, and the
+     optional tool never joins that count. So the expectation should have
+     been 115 tools, or 116 with the optional tool enabled. 2.4.2-beta.14
+     was likewise 115 live (88 Engineering and 27 delegated). The
+     Engineering count, 89, is as expected.
+  2. **Audit log (step 2, HAMCP-518).** The refused calls behave as
+     designed: each is a tool error, "Request validation failed.". Their
+     audit record carries `internal_server_error`, the known defect
+     HAMCP-535, planned for 2.12.0. So the expectation should have named
+     `internal_server_error` for this release, not `validation_failure`.
+- **Not established live.**
+  - HAMCP-492: the full compact integrity walk did not fit in the sitting.
+    Its first page showed the 24000-character budget clamp, and the offline
+    tests cover the rest.
+  - HAMCP-542: the startup cleanup's audit record was not read by a live
+    call, because the audit file rotated during the sitting. HA Admin's
+    audit export shows the record with `records_failed` 0 and
+    `execution_ready` true, which the architect reads as a pass.
+- **Observations.** HA Admin's other observations go to next-release
+  triage as register rows; none of them is one of this section's checks. A
+  client kept its cached tool list until the connector was refreshed. The
+  release notes now say to refresh the connector after upgrading.
+- **Recovery copies.** The pre-deploy backup and snapshot that the
+  Rollback below assumes were not taken at deploy time. The most recent
+  pre-deploy copies were scheduled backups from earlier the same day, so a
+  stored record changed after them cannot be restored; a snapshot was taken
+  after the first start as a new baseline.
+- **Reviewer family.** HA Admin, the architect and the author of this
+  record are all Claude models. No reviewer from another model family
+  observed the installed run.
+- **After acceptance (outside acceptance).** In an optional step after the
+  sitting, a governed helper configuration plan whose proposal omitted
+  `initial` removed the stored value on a test input_boolean. It was
+  applied and verified (`succeeded_verified`), confirming live the
+  inference in section 2.1 of the
+  [HAMCP-346 design](HAMCP_346_HELPER_EDITS_DESIGN.md) that an update
+  replaces the whole stored item. It was not one of this section's checks.
+- **Result.** Accepted by Josh on 2026-11-28, at about 18:10 CST, with
+  both corrections above. He answered "Yes" to the architect's question
+  "Accept 2.11.0?"; the architect relayed it.
 
 ## Rollback
 
