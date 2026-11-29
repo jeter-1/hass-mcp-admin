@@ -27,6 +27,7 @@ from typing import Any
 
 from ..entity_ids import STRICT_ENTITY_ID
 from ..errors import ErrorCode, GovernanceError
+from ..paging import MAX_CURSOR_CHARS
 
 REGISTRY_COMMAND = MappingProxyType({"type": "config/entity_registry/list"})
 SOURCE_COMMAND = MappingProxyType({"type": "entity/source"})
@@ -46,7 +47,9 @@ MAX_OMITTED_ENTITY_IDS = 50
 
 DOMAIN = re.compile(r"(?!_)(?!.*__)[0-9a-z_]{1,64}(?<!_)\Z", re.ASCII)
 
-ALLOWED_ARGUMENTS = frozenset({"domains", "limit"})
+# HAMCP-528: ``cursor`` is a PC-1 continuation (``paging.py``); only its
+# type and length are checked here, before any read.
+ALLOWED_ARGUMENTS = frozenset({"domains", "limit", "cursor"})
 
 
 class EntityReconciliationError(GovernanceError):
@@ -74,6 +77,9 @@ def validate_arguments(arguments: Any) -> tuple[tuple[str, ...] | None, int]:
         raise ValueError("Invalid unregistered entity arguments.")
     limit = arguments.get("limit", DEFAULT_LIMIT)
     if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
+        raise ValueError("Invalid unregistered entity arguments.")
+    cursor = arguments.get("cursor", "")
+    if type(cursor) is not str or len(cursor) > MAX_CURSOR_CHARS:
         raise ValueError("Invalid unregistered entity arguments.")
     domains = arguments.get("domains")
     if domains is None:

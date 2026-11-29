@@ -157,7 +157,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "provider": "engineering", "data_providers": [], "fallback": "none",
         "policy": "automation-trace-watch-v1", "external_approval_required": False,
         "direct_write_allowed": False, "dispatch_allowed": False, "durable_evidence_write": True,
-        "bounded_poller": {"max_watches": 20, "poll_seconds": 30, "max_hours": 168,
+        "bounded_poller": {"max_watches": 20, "poll_seconds": 30, "max_hours": 2160,
                            "snapshot_quota": 20, "watch_snapshot_reservation": 400,
                            "priorities": ["high", "normal"], "lapsed_records": 20},
     },
@@ -800,8 +800,40 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
             "script",
             "input_boolean",
             "input_number",
+            # HAMCP-346: settings updates of six storage-collection helpers.
+            "counter",
+            "input_button",
+            "input_datetime",
+            "input_select",
+            "input_text",
+            "timer",
         ],
         "direct_write_allowed": False,
+        # HAMCP-346: update-only, one exact existing storage item per plan,
+        # admitted only by its own dormant Core profile.
+        "storage_helper_settings_update": {
+            "resource_types": [
+                "counter",
+                "input_button",
+                "input_datetime",
+                "input_select",
+                "input_text",
+                "timer",
+            ],
+            "actions": ["update"],
+            "target": "one_exact_existing_storage_collection_helper_item",
+            "renamed_entity_id": "fails_closed_as_not_found",
+            "max_operations_per_plan": 1,
+            "keep_current_fields": ["input_text.initial"],
+            "core_capabilities": [
+                "core.storage_collection_helper_configuration_operation"
+            ],
+            "core_admission_requirement": "signed_core_registry_admission",
+            "core_admission": "not_evaluated",
+            "reload": "never",
+            "readback_required": True,
+            "rollback": "separately_approved_reverse_update",
+        },
     },
     {
         "tool": "create_dashboard_update_plan",
@@ -1036,7 +1068,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "unavailable", "direct_ha_coverage": "not_used",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "current_watch_list_in_every_response",
-        "security_justification": "Local watch list only; at most 20 watches and 168 hours; renew and lapsed records are local; the poller holds its own signed Core read authority and pauses when unavailable; no Home Assistant write.",
+        "security_justification": "Local watch list only; at most 20 watches and 2,160 hours; renew and lapsed records are local; the poller holds its own signed Core read authority and pauses when unavailable; no Home Assistant write.",
         "trust_mode": "reviewed_native_read", "trust_profile": "automation-trace-watch-v1",
     },
     {

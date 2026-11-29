@@ -208,7 +208,9 @@ async def _run_disposable(configured, *, expected_image, core_version):
                                        'core.scene_create_delete_operation',
                                        'core.created_helper_delete_operation',
                                        # HAMCP-231 dormant Thread/Matter topology read.
-                                       'core.thread_matter_topology_read'}]
+                                       'core.thread_matter_topology_read',
+                                       # HAMCP-346 dormant storage-helper settings updates (no signing batch yet).
+                                       'core.storage_collection_helper_configuration_operation'}]
     old = [r for r in refs if r['capability_id'] != c.CAPABILITY]
     assert len(old)==20 and len(refs)==21
     key=Ed25519PrivateKey.generate(); now=datetime.now(timezone.utc)

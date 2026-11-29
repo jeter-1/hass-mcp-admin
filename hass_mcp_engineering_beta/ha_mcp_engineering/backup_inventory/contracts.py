@@ -22,6 +22,8 @@ from types import MappingProxyType
 from typing import Any
 
 from ..errors import ErrorCode, GovernanceError
+from ..incident_logs.cursor import CursorCodec
+from ..paging import MAX_CURSOR_CHARS
 
 
 CONFIG_COMMAND = MappingProxyType({"type": "backup/config/info"})
@@ -54,7 +56,10 @@ AUTOMATIC_MAX_AGE_DAYS = {"daily": 2, "custom_days": 8}
 # Folders Core's backup model knows (models.Folder in 2026.10.1).
 CORE_FOLDERS = ("addons/local", "media", "share", "ssl")
 
-ALLOWED_ARGUMENTS = frozenset({"limit"})
+ALLOWED_ARGUMENTS = frozenset({"limit", "cursor"})
+
+# HAMCP-528 (PC-1): continuations of the listed backups; one key per process.
+BACKUP_INVENTORY_CURSORS = CursorCodec("get_backup_inventory")
 
 
 class BackupInventoryError(GovernanceError):
@@ -84,5 +89,8 @@ def validate_arguments(arguments: Any) -> int:
         raise ValueError("Invalid backup inventory arguments.")
     limit = arguments.get("limit", DEFAULT_LIMIT)
     if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
+        raise ValueError("Invalid backup inventory arguments.")
+    cursor = arguments.get("cursor", "")
+    if type(cursor) is not str or len(cursor) > MAX_CURSOR_CHARS:
         raise ValueError("Invalid backup inventory arguments.")
     return limit

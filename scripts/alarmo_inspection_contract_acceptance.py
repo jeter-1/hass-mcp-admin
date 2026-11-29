@@ -824,7 +824,9 @@ async def _run_disposable(configured, existing_core, *, fixture_receipt, expecte
                                        "core.scene_create_delete_operation",
                                        "core.created_helper_delete_operation",
                                        # HAMCP-231 dormant Thread/Matter topology read.
-                                       "core.thread_matter_topology_read"}]
+                                       "core.thread_matter_topology_read",
+                                       # HAMCP-346 dormant storage-helper settings updates (no signing batch yet).
+                                       "core.storage_collection_helper_configuration_operation"}]
     added = [r for r in refs if r["capability_id"] == "core.integration_inspection_metadata_read"]
     old = [r for r in refs if r not in added]
     assert len(old) == 19 and len(added) == 1

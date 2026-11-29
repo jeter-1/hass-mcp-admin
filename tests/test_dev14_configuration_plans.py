@@ -3181,9 +3181,25 @@ class NegativeReachabilityTests(unittest.TestCase):
         )
         self.assertEqual(
             properties["helper_type"]["enum"],
-            ["input_boolean", "input_number"],
+            [
+                "input_boolean",
+                "input_number",
+                # HAMCP-346: settings updates, dormant until signed admission.
+                "counter",
+                "input_button",
+                "input_datetime",
+                "input_select",
+                "input_text",
+                "timer",
+            ],
         )
         self.assertEqual(properties["depends_on"]["maxItems"], 8)
+        # HAMCP-346 J-5: one closed field name, never required.
+        self.assertEqual(properties["keep_current_fields"]["maxItems"], 1)
+        self.assertEqual(
+            properties["keep_current_fields"]["items"],
+            {"const": "initial", "type": "string"},
+        )
 
     def test_only_governed_configuration_planner_is_newly_exposed(self):
         names = {

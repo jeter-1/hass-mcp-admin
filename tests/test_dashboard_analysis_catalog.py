@@ -148,6 +148,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_helper_settings",  # + HAMCP-519
                           "get_statistics",  # + HAMCP-547
                           "get_state_runs"})  # + HAMCP-547
+        # HAMCP-546 is undone before HAMCP-446: its HAMCP-446 text is 446's 2.12.0 text.
+        from hamcp546_descriptor_changes import without_hamcp546_descriptor_changes  # + HAMCP-546
+        current = without_hamcp546_descriptor_changes(self, current)
         # HAMCP-446 is undone first: its 2.11.0 texts hold every earlier change.
         from hamcp446_descriptor_changes import without_hamcp446_descriptor_changes  # + HAMCP-446
         current = without_hamcp446_descriptor_changes(self, current)
@@ -177,6 +180,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         current = without_hamcp298_descriptor_changes(self, current)
         from hamcp508_descriptor_changes import without_hamcp508_descriptor_changes  # + HAMCP-508
         current = without_hamcp508_descriptor_changes(self, current)
+        from hamcp346_descriptor_changes import without_hamcp346_descriptor_changes  # + HAMCP-346
+        current = without_hamcp346_descriptor_changes(self, current)
         self.assertEqual({name: current[name] for name in baseline["descriptors"]}, baseline["descriptors"])
 
     async def test_old_delegated_descriptors_are_identical(self):

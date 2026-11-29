@@ -209,6 +209,24 @@ _F3_CREATED_HELPER_DELETE_OPERATIONS = frozenset(
         ("delete_created_input_number", "delete_created_input_number"),
     }
 )
+# HAMCP-346: storage-collection helper settings updates bind only their own
+# dormant runtime-only profile.  No create identity exists for these types.
+STORAGE_HELPER_CONFIGURATION_PROFILE = (
+    "core.storage_collection_helper_configuration_operation"
+)
+_F3_STORAGE_HELPER_CONFIGURATION_OPERATIONS = frozenset(
+    {
+        ("update_counter_configuration", "update_counter_configuration"),
+        ("update_input_button_configuration", "update_input_button_configuration"),
+        (
+            "update_input_datetime_configuration",
+            "update_input_datetime_configuration",
+        ),
+        ("update_input_select_configuration", "update_input_select_configuration"),
+        ("update_input_text_configuration", "update_input_text_configuration"),
+        ("update_timer_configuration", "update_timer_configuration"),
+    }
+)
 INPUT_SELECT_PROFILE = "core.typed_input_select_option_operation"
 INPUT_SELECT_TOOL = "create_input_select_option_plan"
 _F3_INPUT_SELECT_OPERATIONS = frozenset(
@@ -1209,6 +1227,10 @@ def f3_requirements(prepared: Any) -> tuple[str, ...]:
     elif identity in _F3_CREATED_HELPER_DELETE_OPERATIONS:
         # Never governed_configuration_operation: helper delete is new.
         values.add(CREATED_HELPER_DELETE_PROFILE)
+    elif identity in _F3_STORAGE_HELPER_CONFIGURATION_OPERATIONS:
+        # Never governed_configuration_operation: its signed evidence covered
+        # only automation, script, input_boolean and input_number.
+        values.add(STORAGE_HELPER_CONFIGURATION_PROFILE)
     elif identity in _F3_DASHBOARD_METADATA_OPERATIONS:
         # Never the signed dashboard write contract; the content fingerprint
         # readback uses the signed dashboard configuration read.
@@ -1242,6 +1264,8 @@ F3_ENTRY_ADMISSION_PROFILES = frozenset(
         # HAMCP-329/298: dormant until the combined 2.6 signing.
         SCENE_CREATE_DELETE_PROFILE,
         CREATED_HELPER_DELETE_PROFILE,
+        # HAMCP-346: dormant until an owner-signed registry names it.
+        STORAGE_HELPER_CONFIGURATION_PROFILE,
         # Read-only and never an F3 identity, so it never matches here; listed
         # so the entry set stays exactly "compiled minus shipped".
         SCRIPT_TRACE_PROFILE,
@@ -1345,6 +1369,7 @@ __all__ = [
     "SCENE_CONFIGURATION_PROFILE",
     "SCENE_CREATE_DELETE_PROFILE",
     "CREATED_HELPER_DELETE_PROFILE",
+    "STORAGE_HELPER_CONFIGURATION_PROFILE",
     "SCENE_CONFIGURATION_RESOURCE_TYPE",
     "SCENE_CONFIGURATION_TOOL",
     "pending_admission_selection",

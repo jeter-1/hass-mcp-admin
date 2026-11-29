@@ -48,6 +48,9 @@ from .governance.semantic_projection import (
     SEMANTIC_PROJECTION_SCHEMA_VERSION,
     SemanticProjectionError,
     canonical_projection_bytes,
+    length_is_valid,
+    length_only_change_is_consistent,
+    length_only_pointers,
     projection_hash,
 )
 
@@ -1597,6 +1600,11 @@ def _bounded_operation_summaries(
             )
         redacted_change_count = 0
         paths: set[str] = set()
+        # HAMCP-346 J-5: the page renders a value only where the projection
+        # rule for this resource allows one.
+        length_only = length_only_pointers(
+            resource["resource_type"], resource["resource_subtype"]
+        )
         for change_index, change in enumerate(changes):
             if (
                 not isinstance(change, dict)
@@ -1638,6 +1646,9 @@ def _bounded_operation_summaries(
             if (
                 change["change_type"] != expected_type
                 or change["sensitive_value_redacted"] is not redacted
+                or not length_only_change_is_consistent(
+                    length_only, change["path"], before_state, after_state
+                )
             ):
                 return (
                     operations,
@@ -1716,6 +1727,10 @@ def _review_snapshot_is_valid(value: Any) -> bool:
             and categories
             and categories == sorted(set(categories))
             and all(isinstance(item, str) and item for item in categories)
+        )
+    if state == "length_only":
+        return set(value) == {"state", "length"} and length_is_valid(
+            value["length"]
         )
     if state != "value" or set(value) != {"state", "value"}:
         return False
@@ -1799,6 +1814,16 @@ def _render_projection_snapshot(snapshot: dict[str, Any]) -> str:
             "<strong>Protected value changed</strong> "
             f"<code>({escape(categories)})</code>"
         )
+    if state == "length_only":
+        # HAMCP-346 J-5: presence and length are all the projection holds.
+        length = snapshot.get("length")
+        if not length_is_valid(length):
+            return "<span class=\"danger\">Invalid projected value</span>"
+        if length is None:
+            size = "not text"
+        else:
+            size = f"{length} character" + ("" if length == 1 else "s")
+        return f"<strong>Value not shown</strong> <code>({size})</code>"
     try:
         encoded = json.dumps(
             snapshot.get("value"),

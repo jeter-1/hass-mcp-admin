@@ -82,7 +82,9 @@ async def list_trace_snapshots(
     completeness and expiry. include_path=true adds each row's path
     (script_execution, last_step and up to 10 branch choices), read from the
     stored record, to find one run among many; a page then holds at most 20
-    rows and 40,000 bytes. The cursor is bound to this caller and ends at a
+    rows and 40,000 bytes. watch_notice, present only while a watch is in
+    its warning window or has lapsed in the last 7 days, names them (at most
+    10) and how to renew. The cursor is bound to this caller and ends at a
     server restart.
     """
     return await _respond(
@@ -121,10 +123,11 @@ async def set_automation_trace_watch(
     action: Literal["add", "remove", "list", "renew"],
     automation_id: Annotated[str, Field(max_length=256)] = "",
     mode: Literal["failures", "executed"] = "failures",
-    duration_hours: Annotated[int, Field(strict=True, ge=1, le=c.WATCH_MAX_HOURS)] = 24,
+    duration_hours: Annotated[int, Field(strict=True, ge=1, le=c.WATCH_MAX_HOURS)] = c.WATCH_DEFAULT_HOURS,
     priority: Literal["high", "normal"] | None = None,
     displace: Annotated[bool, Field(strict=True)] = False,
     include_lapsed: Annotated[bool, Field(strict=True)] = False,
+    include_condition_failures: Annotated[bool, Field(strict=True)] = False,
 ) -> str:
     """Add, remove, renew or list watched automations whose new runs are captured automatically.
 
@@ -132,8 +135,11 @@ async def set_automation_trace_watch(
     change is audited with the caller and every response returns the current
     watch list, a lifecycle summary and the lapsed watches (expired, ended or
     displaced in the last 7 days, at most 20). At most 20 watches, each
-    expiring within 168 hours; a watch is expiring_soon when its time left is
-    at most min(24 h, half its term). add on a watched automation replaces
+    lasting duration_hours (default 168, at most 2,160); a watch is
+    expiring_soon when its time left is within its warning window: a tenth
+    of its term, kept between 24 h and 168 h and at most half the term. The
+    list action adds watch_notice while a watch is expiring or lapsed; a
+    watch entering its window is audited once per term. add on a watched automation replaces
     its mode and expiry (and priority when given; new watches are normal).
     add at the limit is refused, unless displace is true: then the normal
     watch that expires soonest is ended and recorded as displaced; a high
@@ -146,12 +152,24 @@ async def set_automation_trace_watch(
     stopped runs matching the mode (failures: error, aborted, cancelled,
     failed_single, failed_max_runs, disallowed_recursion_detected or an error
     field; executed: every run except failed_conditions and not_triggered).
-    Each watch keeps at most 20 snapshots and evicts its own oldest past that;
-    in executed mode a run that is not a failure never evicts a failure
-    snapshot (judged from the stored script_execution only, so a run whose
-    only failure sign is an error field is not protected) and, when only
-    failures are left, is not captured (failures_protected, counted in
-    uncaptured_runs). Watch snapshots
+    include_condition_failures (add only, refused on another action; default
+    false; a replacing add sets it again) also captures failed_conditions
+    runs in either mode; such a run without an error field whose path the
+    watch already holds is not stored and evicts nothing
+    (duplicate_condition_blocked_count, runtime only).
+    Each watch keeps at most 20 snapshots; past that it evicts its own, one
+    at a time: an unreadable record first, then the oldest snapshot whose
+    path (outcome, last step and branches) is held more than once, then in
+    executed mode the oldest non-failure, else the oldest. A failure is a
+    failure stop or an error field. In executed mode a run that is not a
+    failure never evicts a distinct failure: when only distinct failures are
+    left it is not captured (failures_protected, counted in uncaptured_runs).
+    A failed_conditions run without an error field that only the flag
+    captures follows the executed order in either mode, so in failures mode
+    too it never evicts a distinct failure.
+    ring_size is the trace ring the newest fetched run's config states
+    (ring_size_source trace_config), or 5 assumed (assumed_default) before
+    the first fetched run. counter_scopes says what each count covers. Watch snapshots
     together never exceed 400 (100 MiB), and manual snapshots are never
     evicted. Polling pauses while Core authority is unavailable; missed runs
     are counted, never backfilled. Engineering polls over one held Core
@@ -170,7 +188,8 @@ async def set_automation_trace_watch(
         "set_automation_trace_watch", "Returned the automation trace watch list.",
         lambda service: service.watch(action=action, automation_id=automation_id, mode=mode,
                                       duration_hours=duration_hours, priority=priority,
-                                      displace=displace, include_lapsed=include_lapsed),
+                                      displace=displace, include_lapsed=include_lapsed,
+                                      include_condition_failures=include_condition_failures),
         [], _PARTIAL_LIST)
 
 

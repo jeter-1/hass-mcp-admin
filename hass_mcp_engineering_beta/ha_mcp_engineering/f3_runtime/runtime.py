@@ -174,7 +174,13 @@ from ..governance.label_registry import (
     CORE_CAPABILITY as LABEL_CORE_CAPABILITY,
     LABEL_RESOURCE_TYPE,
 )
-from ..governance.resources import resource_fingerprint
+from ..governance.resources import (
+    STORAGE_HELPER_UNRECOGNIZED_FIELD_UNDO,
+    UPDATE_ONLY_HELPER_TYPES,
+    resource_fingerprint,
+    storage_helper_restore_proposal,
+    storage_helper_unrecognized_fields,
+)
 from ..governance.task_models import ExecutionTaskState, TERMINAL_TASK_STATES
 from ..governance.storage import TERMINAL_STATUSES, is_terminal_plan
 from ..governance.task_storage import ExecutionTaskStorageError
@@ -2089,6 +2095,20 @@ class F3RuntimeIntegration:
             for resource in ("automation", "script", "input_boolean", "input_number")
             for action in ("create", "update")
         }
+        # HAMCP-346: storage-collection helper settings are update-only.
+        for resource in (
+            "counter",
+            "input_button",
+            "input_datetime",
+            "input_select",
+            "input_text",
+            "timer",
+        ):
+            configuration_adapters[
+                f"update_{resource}_configuration"
+            ] = ConfigurationOperationAdapter(
+                resource, "update", config_gateway, now=service.now
+            )
         # HAMCP-165: label registry entries are created and updated.
         for action, identity in LABEL_CAPABILITY_IDENTITIES.items():
             configuration_adapters[identity] = ConfigurationOperationAdapter(
@@ -5660,6 +5680,21 @@ class F3RuntimeIntegration:
             return await self._create_scene_configuration_rollback(
                 source_plan, task
             )
+        storage_helper_type = next(
+            (
+                operation.helper_type
+                for operation in source_plan.operations
+                if operation.resource_type == "helper"
+                and operation.helper_type in UPDATE_ONLY_HELPER_TYPES
+            ),
+            None,
+        ) if source_plan.contract_version == 2 else None
+        if storage_helper_type is not None:
+            # HAMCP-346 section 5.7 item 3: admission first, then its own
+            # exact lease; never the generic rollback lease below.
+            return await self._create_storage_helper_rollback(
+                source_plan, task, retry_source, storage_helper_type
+            )
         entity_metadata = source_plan.contract_version == 2 and any(
             operation.resource_type == ENTITY_METADATA_RESOURCE_TYPE
             for operation in source_plan.operations
@@ -5879,6 +5914,149 @@ class F3RuntimeIntegration:
             "operations_excluded": excluded,
             "provider_dispatch_occurred": False,
         }
+
+    async def _create_storage_helper_rollback(
+        self, source_plan: Any, task: Any, retry_source: bool, helper_type: str
+    ) -> dict[str, Any]:
+        """Plan the undo of one verified HAMCP-346 helper settings update.
+
+        Admission is checked before any read or lease.  The eligibility and
+        bookkeeping are ``_plan_fresh_rollback``'s; one exact-target lease
+        for the new profile covers the read and the plan's persistence, and
+        the generic rollback lease is never taken (design section 5.7 item
+        3).  The reverse proposal is the captured item without ``id``, with
+        Core's default for each defaulted field it never stored (C2).
+        Nothing is dispatched here.
+        """
+
+        self.service._storage_helper_configuration_core(helper_type)
+        if (
+            len(source_plan.operations) != 1
+            or task is None
+            or task.state not in {
+                ExecutionTaskState.SUCCEEDED_VERIFIED,
+                ExecutionTaskState.MANUAL_REVIEW_REQUIRED,
+                ExecutionTaskState.FAILED_POST_DISPATCH,
+            }
+        ):
+            raise GovernanceError(ErrorCode.ROLLBACK_NOT_AVAILABLE)
+        operation = source_plan.operations[0]
+        record = next(
+            (
+                self.children.get(item["child_id"])
+                for item in self.children.declarations_for_task(task.task_id)
+                if item["operation_id"] == operation.operation_id
+            ),
+            None,
+        )
+        resulting_fingerprint = (
+            record.evidence.get("resulting_state_fingerprint")
+            if record is not None
+            else operation.post_apply_fingerprint
+        )
+        previously_verified = (
+            record is not None
+            and record.normalized_outcome == "succeeded_verified"
+        ) or (
+            record is None
+            and operation.execution_status == StepExecutionStatus.APPLIED_VERIFIED
+        )
+        if (
+            operation.action != "update"
+            or operation.resource_type != "helper"
+            or operation.helper_type != helper_type
+            or not isinstance(operation.current_config, dict)
+            or not previously_verified
+            or resulting_fingerprint is None
+        ):
+            raise GovernanceError(ErrorCode.ROLLBACK_NOT_AVAILABLE)
+        async with self.service._storage_helper_configuration_planning_lease(
+            helper_type, operation.target_id
+        ) as lease:
+            current = await self.service._read_configuration_resource(
+                helper_type, operation.target_id
+            )
+            if resource_fingerprint(helper_type, current) != resulting_fingerprint:
+                # Changed again after the source plan: nothing to restore.
+                raise GovernanceError(ErrorCode.ROLLBACK_NOT_AVAILABLE)
+            proposed_config, _ = storage_helper_restore_proposal(
+                helper_type, operation.current_config
+            )
+            unrecognized = storage_helper_unrecognized_fields(
+                helper_type, operation.current_config
+            )
+            if unrecognized is not None:
+                # The forward plan warned of this loss; say so here.
+                raise GovernanceError(
+                    ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                    details={
+                        "resource_id": operation.target_id,
+                        "validation_errors": [
+                            f"{helper_type} config contains unsupported "
+                            f"fields: {unrecognized}",
+                            STORAGE_HELPER_UNRECOGNIZED_FIELD_UNDO.format(
+                                fields=unrecognized
+                            ),
+                        ],
+                    },
+                )
+            suffix = stable_hash({"source_operation_id": operation.operation_id})[:12]
+            operation_id = f"rollback_{operation.operation_id[:42]}_{suffix}"
+            lease.require_current()
+            created = await self.service._create_configuration_plan(
+                title=f"Rollback governed change {source_plan.plan_id}"[:160],
+                description=(
+                    "Separately governed reverse update using exact prior "
+                    "configuration evidence from a verified F3 execution."
+                ),
+                operations=[
+                    {
+                        "operation_id": operation_id,
+                        "resource_type": "helper",
+                        "helper_type": helper_type,
+                        "action": "update",
+                        "target_id": operation.target_id,
+                        "proposed_config": proposed_config,
+                        "depends_on": [],
+                    }
+                ],
+                caller_context={
+                    "rollback_source_plan_id": source_plan.plan_id,
+                    "rollback_model": "f3-governed-rollback-plan-v1",
+                    "excluded_operation_ids": [],
+                },
+                _storage_helper_restore=deepcopy(operation.current_config),
+                # The builder reads the item again; it must still be this.
+                _storage_helper_restore_fingerprint=resulting_fingerprint,
+                _before_persist=lease.require_current,
+            )
+            rollback_plan = self.service._load(created["plan_id"])
+            prohibited = (
+                retry_source
+                and rollback_plan.policy_decision.policy_class.value
+                == "prohibited"
+            )
+            source_plan.rollback.available = not prohibited
+            source_plan.rollback.status = (
+                "unavailable_policy_prohibited"
+                if prohibited
+                else "governed_plan_created"
+            )
+            source_plan.rollback.requested_at = self.service._timestamp()
+            source_plan.rollback.request_id = rollback_plan.plan_id
+            self.service._record(source_plan, "rollback_plan_created", "success")
+            return {
+                "status": (
+                    "rollback_unavailable" if prohibited else "rollback_plan_created"
+                ),
+                "source_plan_id": source_plan.plan_id,
+                "rollback_plan_id": rollback_plan.plan_id,
+                "approval_required": not prohibited,
+                "plan_hash": self.service.plan_hash(rollback_plan),
+                "operations_to_restore": [operation_id],
+                "operations_excluded": [],
+                "provider_dispatch_occurred": False,
+            }
 
     async def _create_configuration_delete_rollback(
         self, source_plan: Any, task: Any, lease: Any

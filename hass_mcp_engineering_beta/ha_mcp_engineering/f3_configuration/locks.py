@@ -41,8 +41,19 @@ def resource_lock_key(resource_type: str, target_id: str) -> str:
         prefix = "automation"
     elif resource_type == "script":
         prefix = "script"
-    elif resource_type in {"input_boolean", "input_number", "input_select"}:
+    elif resource_type in {
+        "input_boolean",
+        "input_number",
+        "input_select",
+        "timer",
+        "input_text",
+        "input_datetime",
+        "input_button",
+        "counter",
+    }:
         # HAMCP-145: input_select joins the same exact helper identity space.
+        # HAMCP-346: so do the other storage helpers, which makes a settings
+        # edit and a HAMCP-145 option set on one input_select serialize.
         prefix = "helper"
     elif resource_type in {
         "entity_registry_metadata",
@@ -211,6 +222,14 @@ def operation_lock_requests(
         "script": "reload:script",
         "input_boolean": "reload:input_boolean",
         "input_number": "reload:input_number",
+        # HAMCP-346: a storage helper update sends no reload; these keys keep
+        # the uniform configuration lock graph, as for input_number.
+        "timer": "reload:timer",
+        "input_select": "reload:input_select",
+        "input_text": "reload:input_text",
+        "input_datetime": "reload:input_datetime",
+        "input_button": "reload:input_button",
+        "counter": "reload:counter",
         # HAMCP-069A-1 (owner direction, deviation V6): a registry update
         # needs no reload, but it keeps the uniform configuration lock graph
         # rather than a special-case path.

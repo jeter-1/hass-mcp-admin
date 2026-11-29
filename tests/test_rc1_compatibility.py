@@ -370,8 +370,38 @@ class RC1PublicContractTests(unittest.TestCase):
                     "script",
                     "input_boolean",
                     "input_number",
+                    # HAMCP-346: dormant storage-helper settings updates.
+                    "counter",
+                    "input_button",
+                    "input_datetime",
+                    "input_select",
+                    "input_text",
+                    "timer",
                 ],
                 "direct_write_allowed": False,
+                "storage_helper_settings_update": {
+                    "resource_types": [
+                        "counter",
+                        "input_button",
+                        "input_datetime",
+                        "input_select",
+                        "input_text",
+                        "timer",
+                    ],
+                    "actions": ["update"],
+                    "target": "one_exact_existing_storage_collection_helper_item",
+                    "renamed_entity_id": "fails_closed_as_not_found",
+                    "max_operations_per_plan": 1,
+                    "keep_current_fields": ["input_text.initial"],
+                    "core_capabilities": [
+                        "core.storage_collection_helper_configuration_operation"
+                    ],
+                    "core_admission_requirement": "signed_core_registry_admission",
+                    "core_admission": "not_evaluated",
+                    "reload": "never",
+                    "readback_required": True,
+                    "rollback": "separately_approved_reverse_update",
+                },
             },
         )
         self.assertEqual(

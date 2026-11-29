@@ -93,6 +93,19 @@ class CapabilityIdentityTests(unittest.IsolatedAsyncioTestCase):
             "create_input_number_configuration",
             "update_input_number_configuration",
         }
+        # HAMCP-346: six dormant storage-helper settings updates, which
+        # the descriptor loop below holds to the same gateway contract.
+        expected |= {
+            f"update_{helper_type}_configuration"
+            for helper_type in (
+                "counter",
+                "input_button",
+                "input_datetime",
+                "input_select",
+                "input_text",
+                "timer",
+            )
+        }
         self.assertEqual(set(GATEWAY_IDENTITIES.values()), expected)
         self.assertEqual(
             set(CAPABILITY_IDENTITIES.values()),
@@ -194,7 +207,12 @@ class CapabilityIdentityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(prepared, PreparedOperation)
 
     async def test_all_forward_operations_have_no_executable_rollback(self):
+        # The synthetic fixtures cover the four shipped types; the HAMCP-346
+        # settings updates are pinned the same way in
+        # tests/test_hamcp346_storage_helper_edits.py.
         for resource_type, action in GATEWAY_IDENTITIES:
+            if resource_type not in {"automation", "script", "input_boolean", "input_number"}:
+                continue
             with self.subTest(resource_type=resource_type, action=action):
                 gateway = SyntheticConfigurationGateway()
                 adapter = adapter_for(resource_type, action, gateway)

@@ -321,6 +321,8 @@ def capability_evidence_for_probes(
                 "core.created_helper_delete_operation",
                 # HAMCP-231 Release 2.6.0 (dormant until signed).
                 "core.thread_matter_topology_read",
+                # HAMCP-346 Release 2.12.0 (dormant until signed).
+                "core.storage_collection_helper_configuration_operation",
             ):
                 add(capability_id, rest_ok and websocket_ok, semantic=True)
     return evidence
