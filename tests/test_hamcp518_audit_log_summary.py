@@ -5,7 +5,9 @@ reads, and writes nothing. These tests prove its counts, that every name and
 map it reports is bounded, that it fits the response limit by counting the
 tools and events it leaves out, that the default page is unchanged, that a
 summary with a cursor or a non-boolean flag is refused, and that the gateway
-audits the flag as a bool (``None`` otherwise) and never the cursor.
+audits an accepted call's flag as a bool and never the cursor. Since HAMCP-535
+a refusal is a structured failure with its closed code, audited as a
+validation rejection that keeps only the argument names.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from unittest.mock import patch
 import tests.test_beta_v2  # noqa: F401  (puts the Engineering package on sys.path)
 from tests.support.audit_pages import audit_page_rows, split_audit_page
 
-from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.errors import ErrorCode
 from ha_mcp_engineering.tools import compatibility
 
 SUMMARY_FIELDS = {
@@ -318,11 +320,12 @@ class SummaryRequestTests(_SummaryCase):
         self.assertIsNotNone(cursor)
         for value in (cursor, "hamcp518-synthetic-cursor"):
             with self.subTest(cursor=value[:20]):
-                with self.assertRaises(GovernanceError) as raised:
-                    await compatibility.get_audit_log(cursor=value, summary=True)
-                self.assertEqual(raised.exception.code, ErrorCode.VALIDATION_FAILURE)
+                # HAMCP-535: returned as the structured failure, not raised.
+                failure = json.loads(await compatibility.get_audit_log(cursor=value, summary=True))
+                self.assertIs(failure["success"], False)
+                self.assertEqual(failure["error_code"], ErrorCode.VALIDATION_FAILURE.value)
                 self.assertEqual(
-                    raised.exception.details, {"field": "cursor", "reason": "not_allowed_with_summary"}
+                    failure["details"], {"field": "cursor", "reason": "not_allowed_with_summary"}
                 )
 
     async def test_a_non_boolean_summary_is_refused_on_the_sdk_path_before_any_read(self):
@@ -341,10 +344,11 @@ class SummaryRequestTests(_SummaryCase):
             with self.subTest(value=value):
                 with patch.object(compatibility, "_audit_summary", side_effect=AssertionError("summary ran")), \
                         patch.object(compatibility, "open", side_effect=AssertionError("log read"), create=True):
-                    with self.assertRaises(GovernanceError) as raised:
-                        await run(value)
-                self.assertEqual(raised.exception.code, ErrorCode.VALIDATION_FAILURE)
-                self.assertEqual(raised.exception.details, {"field": "summary", "reason": "not_a_boolean"})
+                    # HAMCP-535: returned as the structured failure, not raised.
+                    failure = json.loads(await run(value))
+                self.assertIs(failure["success"], False)
+                self.assertEqual(failure["error_code"], ErrorCode.VALIDATION_FAILURE.value)
+                self.assertEqual(failure["details"], {"field": "summary", "reason": "not_a_boolean"})
         self.assertIn(compatibility.AUDIT_SUMMARY_KEY, await run(True))
         self.assertNotIn(compatibility.AUDIT_SUMMARY_KEY, await run(False))
 
@@ -379,21 +383,35 @@ class SummaryGatewayAuditTests(_SummaryCase):
             results.append(await self.call(gateway, {"lines": 5, **arguments}))
         summary = json.loads(results[0]["text"])[compatibility.AUDIT_SUMMARY_KEY]
         self.assertEqual(summary["tools"][0]["tool"], "ha_get_state")
-        self.assertEqual(results[3], {"error": ErrorCode.VALIDATION_FAILURE.value})
+        for index in (3, 4):
+            failure = json.loads(results[index]["text"])
+            self.assertIs(failure["success"], False)
+            self.assertEqual(failure["error_code"], ErrorCode.VALIDATION_FAILURE.value)
 
         stored = gateway_audit.read_text(encoding="utf-8")
         records = [json.loads(line) for line in stored.splitlines()]
-        audited = [record["parameters"] for record in records if record.get("tool_name") == "get_audit_log"]
+        tool_records = [record for record in records if record.get("tool_name") == "get_audit_log"]
+        audited = [record["parameters"] for record in tool_records]
         self.assertEqual(len(audited), len(calls))
-        self.assertEqual([item["summary"] for item in audited], [expected for _, expected in calls])
         for item in audited:
             self.assertNotIn("cursor", item)
-        self.assertEqual([item["cursor_present"] for item in audited], [False, False, False, True, False])
+        # An accepted call audits the flag as a bool and whether a cursor was
+        # passed.
+        self.assertEqual([item["summary"] for item in audited[:3]], [expected for _, expected in calls[:3]])
+        self.assertEqual([item["cursor_present"] for item in audited[:3]], [False, False, False])
+        # HAMCP-535: a refused call now carries its closed code, so the
+        # gateway audits it as a validation rejection: argument names only.
+        self.assertEqual(audited[3], {"validation": "rejected", "argument_fields": ["cursor", "lines", "summary"]})
+        self.assertEqual(audited[4], {"validation": "rejected", "argument_fields": ["lines", "summary"]})
+        self.assertEqual(
+            [record.get("error_code") for record in tool_records],
+            [None, None, None, ErrorCode.VALIDATION_FAILURE.value, ErrorCode.VALIDATION_FAILURE.value],
+        )
         self.assertNotIn(marker, stored)
         self.assertNotIn('"yes"', stored)
         self.assertNotIn(self.SECRET, stored)
 
-    async def test_a_non_boolean_flag_on_the_sdk_path_is_a_failure_audited_as_none(self):
+    async def test_a_non_boolean_flag_on_the_sdk_path_is_a_structured_failure_audited_as_rejected(self):
         from mcp.server.fastmcp.exceptions import ToolError
 
         _write(self.path, [_call("ha_get_state")])
@@ -436,12 +454,19 @@ class SummaryGatewayAuditTests(_SummaryCase):
                     "params": {"name": "get_audit_log", "arguments": arguments},
                 })
                 self.assertEqual(response.status_code, 200)
-                self.assertEqual('"isError": true' in response.text, index < 2)
+                # HAMCP-535: the refusal is a structured failure, not tool
+                # error text, so no call is isError.
+                self.assertIn('"isError": false', response.text)
+                self.assertNotIn('"isError": true', response.text)
         stored = gateway_audit.read_text(encoding="utf-8")
         records = [json.loads(line) for line in stored.splitlines()]
         audited = [record for record in records if record.get("tool_name") == "get_audit_log"]
-        self.assertEqual([record["parameters"]["summary"] for record in audited], [None, None, True])
+        self.assertEqual([record["parameters"] for record in audited[:2]],
+                         [{"validation": "rejected", "argument_fields": ["summary"]}] * 2)
+        self.assertIs(audited[2]["parameters"]["summary"], True)
         self.assertEqual([record["result_status"] for record in audited], ["failure", "failure", "success"])
+        self.assertEqual([record.get("error_code") for record in audited],
+                         [ErrorCode.VALIDATION_FAILURE.value] * 2 + [None])
         self.assertNotIn(token, stored)
         for record in audited:
             self.assertNotIn("cursor", record["parameters"])
