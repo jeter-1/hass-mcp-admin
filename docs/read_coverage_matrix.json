@@ -5348,7 +5348,7 @@
      "operations": [
       "state"
      ],
-     "policy": "Engineering-local watch (max 20 watches, 2,160 h, default 168 h, 30 s poll; renew, high/normal priority, lapsed records)",
+     "policy": "Engineering-local watch (max 20 watches, 2,160 h, default 168 h, 30 s poll; renew, high/normal priority, lapsed records, optional failed_conditions capture)",
      "admission": "native",
      "detail": "Local watch state only; no HA write.",
      "refs": [
