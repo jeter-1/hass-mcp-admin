@@ -1,0 +1,1 @@
+{"case":"error_bad_end_time","error":{"code":"invalid_end_time","message":"Invalid end_time"},"reply_bytes":107,"request":{"end_time":"not-a-time","period":"day","start_time":"2026-09-01T05:00:00Z","statistic_ids":["sensor.hamcp547_synthetic_temperature"],"type":"recorder/statistics_during_period","types":["mean"]},"success":false,"token":"administrator"}

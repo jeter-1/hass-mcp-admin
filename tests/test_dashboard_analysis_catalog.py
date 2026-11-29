@@ -145,7 +145,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_thread_matter_topology",  # + HAMCP-231
                           "get_automation_run_counts",  # + HAMCP-476
                           "ha_search",  # + HAMCP-501 W6
-                          "get_helper_settings"})  # + HAMCP-519
+                          "get_helper_settings",  # + HAMCP-519
+                          "get_statistics"})  # + HAMCP-547
         # HAMCP-546 is undone before HAMCP-446: its HAMCP-446 text is 446's 2.12.0 text.
         from hamcp546_descriptor_changes import without_hamcp546_descriptor_changes  # + HAMCP-546
         current = without_hamcp546_descriptor_changes(self, current)
@@ -364,7 +365,9 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
         self.generation = 1
         self.missing_profile = None
         self.authority_checks = []
-        self.observation = SimpleNamespace(version="2026.9.4", fingerprint="sha256:" + "1" * 64)
+        self.observation = SimpleNamespace(version="2026.11.3", fingerprint="sha256:" + "1" * 64)
+        # The native peer must report the observed Core (HAMCP-444 frontend map).
+        self.greeting['ha_version'] = self.auth['ha_version'] = self.observation.version
         self.core = SimpleNamespace(route_status=self.route_status, current_observation=self.observation)
         self.configuration = {"views": [{"cards": [{"type": "entities", "entities": [
             "sensor.test", "sensor.only", "sensor.absent"]},
@@ -511,6 +514,7 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(x == c.REQUIREMENTS for x in self.authority_checks))
         self.assertEqual(data["header"]["transport"]["logical_reads"], 3)
         self.assertTrue(data["header"]["default_rules_applicable"])
+        self.assertEqual(data["header"]["frontend_commit"], "1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa")
         self.assertEqual(data["header"]["transport"]["retries"], 0)
         self.assertEqual(data["header"]["transport"]["native_auth_requests"], 1)
         self.assertEqual(data["header"]["transport"]["native_auth_frames"], 2)
@@ -752,6 +756,8 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result['success'], omitted is None, result)
                     if omitted is None:
                         self.assertFalse(result['data']['header']['default_rules_applicable'])
+                        self.assertEqual(result['data']['header']['frontend_commit'],
+                                         'a67b691a451e0b3fc469679b07158f963a61842c')
                         self.assertEqual(result['data']['header']['coverage']['controls'], 'partial')
                     else:
                         self.assertEqual(before, (self.calls, self.mcp_calls))

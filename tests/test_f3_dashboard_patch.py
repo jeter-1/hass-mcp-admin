@@ -19,6 +19,7 @@ from ha_mcp_engineering.f3_dashboard.constants import (  # noqa: E402
     MAX_INDIVIDUAL_VALUE_BYTES,
     MAX_PATCH_OPERATIONS,
     MAX_POINTER_DEPTH,
+    MAX_RESULT_CONFIG_BYTES,
 )
 from ha_mcp_engineering.f3_dashboard.errors import (  # noqa: E402
     COMPILER_LIMIT_DIAGNOSTICS,
@@ -295,7 +296,7 @@ class DashboardPatchCompilerTests(unittest.TestCase):
             compile_dashboard_patch({}, operations)
         with self.assertRaises(PatchCompilationError):
             compile_dashboard_patch(
-                {"padding": "x" * 39_980, "value": 1},
+                {"padding": "x" * (MAX_RESULT_CONFIG_BYTES - 20), "value": 1},
                 [operation("replace", "/value", "y" * 100)],
             )
 
@@ -465,7 +466,7 @@ class DashboardPatchCompilerTests(unittest.TestCase):
             ],
         )
         self.assertEqual(compiled.resulting_configuration["views"][0]["cards"], original_cards)
-        self.assertLess(compiled.resulting_size_bytes, 40_000)
+        self.assertLess(compiled.resulting_size_bytes, MAX_RESULT_CONFIG_BYTES)
 
     def test_compile_and_hashing_are_deterministic_and_input_is_unchanged(self):
         original = deepcopy(self.config)

@@ -55,10 +55,28 @@ An unusable inventory reports an unknown omitted count as null, not a fabricated
 
 ## Rule profile and output
 
-Rules were traced through exact Core 2026.9.4 source
-`9212531f40a0b7b23229a90d688dd79d9dfccff4`, which pins frontend 20260826.7 at
-`380e9b5a81ada29a1d187b4123c54fb3d6fbcc89`. The supplied complete reference's
-3,614 regular files were verified against SHA-256 and Git blob identities.
+The rule profile is frontend 20261028.4 at
+`a67b691a451e0b3fc469679b07158f963a61842c` (HAMCP-444). Built-in defaults apply
+only to the exact Core releases in `FRONTEND_BY_CORE` in
+`dashboard_analysis/rules.py`: Core 2026.11.0, which pins frontend 20261028.4,
+and Core 2026.11.3, which pins frontend 20261028.8 at
+`1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa`. The 20261028.8 source was compared
+with 20261028.4 and needs no rule change. The rules were first traced through
+frontend 20260826.7 at `380e9b5a81ada29a1d187b4123c54fb3d6fbcc89` (Core 2026.9.4);
+that complete reference's 3,614 regular files were verified against SHA-256 and
+Git blob identities.
+
+Defaults stay off for every other Core, because each Core release pins one
+frontend build and only the mapped builds were reviewed. A default that the
+reviewed source does not cover could name a control the running frontend does
+not create, or miss one it does. Such a Core reports the profile commit with
+`default_rules_applicable` false, keeps literal observations, and reports
+`source_gate_pending` wherever a control exists only by default. The 20261028.4
+profile also reports these gaps: a `state` or `numeric_state` condition with a
+Core-form `entity_id` (the source prefers it over `entity`) and nested section
+`sections` are `unsupported_component`; a condition whose `enabled` is not
+`true` is `dynamic_value`, because the source skips `enabled: false` and leaves
+other values to Core.
 `docs/evidence/dashboard-analysis-source-review.json` records file/line bindings,
 relevant upstream tests inspected, and explicit execution limitations. Source
 inspection and original synthetic tests are not upstream TypeScript execution.

@@ -107,16 +107,6 @@
       "expiry": "G1 mirror manifest (2.9.1)"
     },
     {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dashboard_analysis/rules.py",
-      "symbol": "CORE_VERSION",
-      "literals": {
-        "2026.9.4": 1
-      },
-      "finding": "F2-1",
-      "reason": "Gate loss: default rules apply only when Core equals 2026.9.4, so on Core 2026.11.0 inferred defaults become source_gate_pending gaps; owned by HAMCP-444",
-      "expiry": "R1"
-    },
-    {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/semantic_registry.py",
       "symbol": "SUPPORTED_HOME_ASSISTANT_TEMPLATE_SOURCES",
       "literals": {

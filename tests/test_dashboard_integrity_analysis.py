@@ -139,7 +139,7 @@ if __name__ == "__main__":
 class FrontendRuleTests(unittest.TestCase):
     """Original synthetic cases derived from the pinned source review, no browser claims."""
 
-    def run_scan(self, cards, *, version="2026.9.4", states=None, registry=None, **kwargs):
+    def run_scan(self, cards, *, version="2026.11.3", states=None, registry=None, **kwargs):
         from ha_mcp_engineering.dashboard_analysis.rules import scan
         config = {"views": [{"cards": cards}]}
         result = scan(config, "sha256:" + "a" * 64,
@@ -221,10 +221,13 @@ class FrontendRuleTests(unittest.TestCase):
         self.assertEqual(self.controls(result, "tile_icon_default")[0]["interaction"], "toggle")
         self.assertEqual(self.controls(result, "tile_icon_default")[0]["slot"], "icon_tap_action")
 
-    def test_disabled_tile_icon_does_not_claim_hold_only_reachability(self):
+    def test_disabled_tile_icon_tap_keeps_icon_hold_reachable(self):
+        # Frontend 20261028.4 keeps the icon interactive while an icon hold
+        # or double tap is configured (HAMCP-444); the old gap is retired.
         result = self.run_scan([{"type": "tile", "entity": "sensor.a", "icon_hold_action": {"action": "toggle"}}])
-        self.assertFalse(any(x.get("slot") == "icon_hold_action" for x in self.controls(result)))
-        self.assertEqual(result["coverage"]["controls"], "partial")
+        self.assertEqual([(x["slot"], x["interaction"]) for x in self.controls(result) if x["slot"].startswith("icon_")],
+                         [("icon_tap_action", "none"), ("icon_hold_action", "toggle")])
+        self.assertEqual(result["coverage"]["controls"], "complete")
 
     def test_explicit_none_replaces_default_and_icon_action_stays_separate(self):
         result = self.run_scan([{"type": "tile", "entity": "light.a", "tap_action": {"action": "none"},
@@ -358,7 +361,7 @@ class FrontendRuleTests(unittest.TestCase):
         from ha_mcp_engineering.dashboard_analysis.rules import scan
         with self.assertRaises(c.AnalysisError):
             scan({'views': []}, 'sha256:' + 'a' * 64,
-                 project_inventory('registry', []), project_inventory('states', []), core_version='2026.9.4')
+                 project_inventory('registry', []), project_inventory('states', []), core_version='2026.11.3')
 
     def test_record_identity_binds_source_location_not_changing_availability(self):
         cards = [{"type": "button", "entity": "light.a"}]

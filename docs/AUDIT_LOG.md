@@ -93,13 +93,21 @@ Cursors do not survive an add-on restart or upgrade: the signing key exists
 only in process memory, so every outstanding cursor is then `invalid_cursor`.
 After a restart, start a new walk without a cursor.
 
+Every `get_audit_log` refusal, here and under Summary below, is returned as the
+structured failure other tools use (HAMCP-535): `success` is false, with the
+closed `error_code` and `details` naming the `field` and `reason`. The MCP
+result's `isError` is false, as for other structured refusals.
+
 Redaction is unchanged: records are redacted when written, and the reader
 returns them as written. The reader reads only the current log, not the
 rotated `audit.jsonl.1`.
 
 A `get_audit_log` call's own audit record stores `lines`, `event` and
-`cursor_present` (a boolean), as the other cursor tools do. The cursor itself
-is never recorded, whether the call succeeds or is refused.
+`cursor_present` (a boolean), as the other cursor tools do. A refused call
+also records its closed `error_code`. A call refused with `validation_failure`
+keeps only its argument names (`validation: rejected`, `argument_fields`), as
+other tools' rejected calls do. The cursor itself is never recorded, whether
+the call succeeds or is refused.
 
 ### Migration review (public input schema)
 
@@ -210,9 +218,10 @@ calls. The response is one line, with no `_page` trailer:
 - A `summary` that is not a JSON boolean (for example `"yes"` or `1`) is
   refused with `validation_failure` (`field: summary`,
   `reason: not_a_boolean`), before the log is read; it is not coerced.
-- The call's own audit record adds `summary`: the flag as a boolean, or
-  `null` when the value sent was not a boolean (that call is refused). It is recorded alongside
-  `lines`, `event` and `cursor_present`; the cursor is still never recorded.
+- The call's own audit record adds `summary`, the flag as a boolean. It is
+  recorded alongside `lines`, `event` and `cursor_present`; the cursor is
+  still never recorded. A call refused for either reason above keeps only its
+  argument names (HAMCP-535).
 
 ### Migration review (public input schema)
 
