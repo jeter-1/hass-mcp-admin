@@ -6,13 +6,20 @@ value is reported as presence and length only; the ``input_boolean``,
 ``input_number``, ``input_select`` and ``input_datetime`` initial values are
 reported in full; the list pages with the PC-1 cursor (``paging``).
 
-Sources, all existing fixed reads in ``search.core_contracts.READS``: the six
-``input_*/list`` collection commands (``core.basic_websocket_read``, not
-admin-only) and ``config/entity_registry/list``
-(``core.non_device_registry_read``) to resolve each helper's entity id. No
-write, service call, reload or delegated read is reachable.
+HAMCP-551 (2.12.0 decision sheet item B3, approved by Josh as relayed by the
+architect, 2026-11-28): ``timer`` and ``counter`` storage helpers are read too, and
+the default selection (no ``domains``) includes them (option A). A counter's
+stored ``initial`` is its reset value, not its running count; a timer's
+stored ``duration`` is its configured length, not its remaining time.
 
-Home Assistant Core 2026.11.3 storage fields (``components/input_*/__init__.py``
+Sources, all fixed reads in ``search.core_contracts.READS``: the six
+``input_*/list`` collection commands, ``timer/list`` and ``counter/list``
+(``core.basic_websocket_read``, not admin-only) and
+``config/entity_registry/list`` (``core.non_device_registry_read``) to
+resolve each helper's entity id. No write, service call, reload or delegated
+read is reachable.
+
+Home Assistant Core 2026.11.3 storage fields (``components/<domain>/__init__.py``
 ``STORAGE_FIELDS``) this projection relies on:
 
 - ``input_boolean``: name, initial (bool), icon.
@@ -23,6 +30,12 @@ Home Assistant Core 2026.11.3 storage fields (``components/input_*/__init__.py``
 - ``input_text``: name, min, max, initial, icon, unit_of_measurement,
   pattern, mode (``text`` or ``password``).
 - ``input_datetime``: name, has_date, has_time, icon, initial.
+- ``timer``: name, icon, duration, restore (bool, default false); no
+  initial. A websocket create or update stores ``duration`` as an
+  ``H:MM:SS`` string (``timer/__init__.py`` 142-163, ``entity.py`` 36-40).
+- ``counter``: name, icon, initial (int, default 0), minimum and maximum
+  (int or null, default null), step (``cv.positive_int``: non-negative, so 0
+  is allowed; default 1), restore (bool, default true).
 
 Each ``{domain}/list`` reply holds only the storage collection: a helper
 defined in YAML is not in it, so this tool never lists YAML helpers.
@@ -43,7 +56,7 @@ NAME = "get_helper_settings"
 SCHEMA = "helper-settings-v1"
 PROFILE = "helper-settings-read-v1"
 
-DOMAINS = core.INPUT_DOMAINS
+DOMAINS = core.HELPER_SETTINGS_DOMAINS
 REGISTRY_READ = "entity_registry"
 LIST_READS = MappingProxyType({domain: f"{domain}_list" for domain in DOMAINS})
 CORE_REQUIREMENTS = (core.BASIC_WEBSOCKET, core.NON_DEVICE_REGISTRY)
@@ -62,6 +75,7 @@ BOOL = "bool"
 STR = "str"
 OPTIONAL_STR = "str|None"
 STR_LIST = "list[str]"
+OPTIONAL_INT = "int|None"  # an int, or null; never a bool
 
 # The kind of each domain's initial value; ``None``: the domain has none.
 INITIAL_KINDS = MappingProxyType({
@@ -71,6 +85,8 @@ INITIAL_KINDS = MappingProxyType({
     "input_text": STR,
     "input_datetime": STR,
     "input_button": None,
+    "timer": None,
+    "counter": INT,
 })
 # The value is never returned: presence and length only (GO).
 INITIAL_LENGTH_ONLY = frozenset({"input_text"})
@@ -89,6 +105,10 @@ SETTINGS_FIELDS = MappingProxyType({
         "unit_of_measurement": OPTIONAL_STR,
     }),
     "input_datetime": MappingProxyType({"has_date": BOOL, "has_time": BOOL}),
+    "timer": MappingProxyType({"duration": STR, "restore": BOOL}),
+    "counter": MappingProxyType({
+        "minimum": OPTIONAL_INT, "maximum": OPTIONAL_INT, "step": INT, "restore": BOOL,
+    }),
 })
 
 # Closed reply vocabulary.
