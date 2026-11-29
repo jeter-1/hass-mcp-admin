@@ -1,6 +1,6 @@
 # Engineering 2.4.2-beta.16 acceptance
 
-**Status: items landed except HAMCP-552; not yet released.** This contract
+**Status: all items landed; not yet released.** This contract
 covers the 2.12.0 build, released as 2.4.2-beta.16. It follows
 2.4.2-beta.15 (the 2.11.0 build, HAMCP-526, #549). Its content landed
 through item pull requests into the `release/2.12.0` integration branch. The
@@ -25,8 +25,8 @@ at eaa79b1d, and item pull requests carry no version change of their own
 
 The release is materialized in all three version authorities, with no staged
 declaration left. Nothing is published or deployed. `release/2.12.0` merges
-`main` at ca0f8bdc in #568, which brings #551 (the 2.4.2-beta.15 installed
-acceptance and catalog corrections).
+`main` at ca0f8bdc in #568 (merged at cb67bcf0), which brings #551 (the
+2.4.2-beta.15 installed acceptance and catalog corrections).
 
 The contract has four stages:
 1. source and offline acceptance;
@@ -39,9 +39,8 @@ It authorizes none of the later stages.
 ## Items
 
 Each item was reviewed in its own pull request into `release/2.12.0`. The
-State column names each landed item's merge and its tests. An item that has
-not landed is not part of this release, and this contract makes no claim
-about its behavior. The final release pull request binds their evidence.
+State column names each item's merge and its tests. The final release pull
+request binds their evidence.
 
 | Item | Scope | State |
 | --- | --- | --- |
@@ -61,20 +60,22 @@ about its behavior. The final release pull request binds their evidence.
 | HAMCP-528 | Paging for five more list tools; cursor-free audit records | landed, #565 (b9175ac6); `tests/test_hamcp528_list_cursor.py`, `tests/test_hamcp528_plan_list_cursor.py`, `tests/test_hamcp528_dashboard_cursor.py`, `tests/test_hamcp528_backup_inventory_cursor.py` |
 | HAMCP-563 | Undo plans bound to the verified fingerprint | landed, #566 (c67d69f5); `tests/test_hamcp563_undo_fingerprint_binding.py` |
 | HAMCP-546 | Condition-blocked watch capture | landed, #567 (d06e5379); `tests/test_hamcp546_condition_blocked.py`, `tests/fixtures/hamcp546_v2_11_0_trace_store/` |
-| HAMCP-549 | Merge of `main` (#551) and the TOOL_AUDIT catalog counts (IR-2120-001) | #568, not merged yet; `tests/test_tool_audit_catalog_counts.py` |
-| HAMCP-552 | Signing lane for the new helper profile | not landed |
+| HAMCP-549 | Merge of `main` (#551) and the TOOL_AUDIT catalog counts (IR-2120-001) | landed, #568 (cb67bcf0); `tests/test_tool_audit_catalog_counts.py` |
+| HAMCP-552 | Signing-readiness lane for the new helper profile | landed, #569 (c777db54); `tests/test_core_created_object_local.py`, `tests/test_core_lane_host.py`, `tests/test_core_lane_proof.py`, `tests/test_core_evidence_lane_group.py`, `tests/test_core_release_evidence.py`, `tests/test_core_lane_read_list.py`, `tests/test_hamcp364_lane_raw_clients.py`, `tests/test_hamcp364_lane_redirects.py` |
 
-Not in this release, as in the release notes: HAMCP-552 until it lands; the
-owner's signing of the new helper profile, which is Josh's own action after
-deploy; HAMCP-554, a 2.13 design; and, planned for 2.13.0, HAMCP-565, 568
-and 540.
+Not in this release, as in the release notes: the owner's signing of the
+new helper profile, which is Josh's own action; HAMCP-554, a 2.13 design;
+and, planned for 2.13.0, HAMCP-565, 568 and 540.
 
-### HAMCP-552: signing lane (placeholder, not landed)
+### HAMCP-552: signing-readiness lane
 
-**Placeholder.** HAMCP-552 has not landed. When it does, this section names
-its pull request, merge and tests in the Items table, and section 4 names
-any check of it. The owner's signing itself stays Josh's own action after
-deploy and is not part of this contract.
+HAMCP-552 changes lane scripts, CI mappings and tests only, with no runtime
+change. Its two local lane receipts (Core 2026.11.0 and 2026.11.3, both
+PASS on c74009cc) are recorded in #569 and are not committed. CI reports the
+new group as WITHHELD until the profile is signed. Signing is two manual
+`extend-capabilities` rounds, one per Core entry, each against its receipt,
+and is Josh's own action [JOSH]; it is not part of this contract. There is no section 4 check of the lane;
+the HAMCP-346 dormancy step in section 4 shows the pre-signing refusal.
 
 ## 1. Source and offline acceptance
 

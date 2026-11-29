@@ -1,13 +1,11 @@
 # Engineering 2.4.2-beta.16 release notes
 
-**Status: items landed except HAMCP-552; not yet released.** Engineering
-2.4.2-beta.16 is the 2.12.0 build. It builds on 2.4.2-beta.15 (the 2.11.0
-build, HAMCP-526, #549). Its content landed through item pull requests into
-the `release/2.12.0` integration branch, and these notes describe what
-landed (HAMCP-569). The signing lane for the new helper profile (HAMCP-552)
-has not landed; these notes make no claim about it. The final release pull
-request binds the Evidence tier log of the final release head. Nothing is
-published or deployed.
+**Status: all items landed; not yet released.** Engineering 2.4.2-beta.16
+is the 2.12.0 build. It builds on 2.4.2-beta.15 (the 2.11.0 build,
+HAMCP-526, #549). Its content landed through item pull requests into the
+`release/2.12.0` integration branch, and these notes describe what landed
+(HAMCP-569). The final release pull request binds the Evidence tier log of
+the final release head. Nothing is published or deployed.
 
 Josh approved the 2.12.0 decision sheet on 2026-11-28 and opening the release
 at this version the same day.
@@ -19,11 +17,14 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.12.0`, created from `main` at
 eaa79b1d (2.4.2-beta.15). The last item pull request, #567, merged at
-d06e5379, and #566 merged after it at c67d69f5. #568 merges `main` at
-ca0f8bdc into the release branch, so it carries #551 (the 2.4.2-beta.15
-installed acceptance and catalog corrections), and fixes the TOOL_AUDIT
-catalog counts (IR-2120-001) with a doc-pin test. #568 changes docs and one
-test only, with no runtime change. Nothing is published or deployed.
+d06e5379, and #566 merged after it at c67d69f5. #568, merged at cb67bcf0,
+merges `main` at ca0f8bdc into the release branch, so it carries #551 (the
+2.4.2-beta.15 installed acceptance and catalog corrections), and fixes the
+TOOL_AUDIT catalog counts (IR-2120-001) with a doc-pin test. #568 changes
+docs and one test only, with no runtime change. #569 (HAMCP-552, the signing
+lane for the new helper profile) merged after it at c777db54; it changes
+lane scripts, CI mappings and tests only, with no runtime change. Nothing
+is published or deployed.
 
 ## Before you upgrade
 
@@ -43,8 +44,8 @@ test only, with no runtime change. Nothing is published or deployed.
 - Refresh the connector so the client sees the new tools (`get_statistics`
   and `get_state_runs`). A client can keep its cached tool list until then.
 - Governed edits for the six new helper types stay refused until the owner
-  signs the new helper profile, which is Josh's own action after deploy
-  (HAMCP-346; see Governance and plans).
+  signs the new helper profile. Signing is Josh's own action and is not part
+  of this release (HAMCP-346 and HAMCP-552; see Governance and plans).
 
 ## Items
 
@@ -69,21 +70,37 @@ Every item below landed through its own reviewed pull request into
 | HAMCP-528 | Paging for five more list tools; audit records note a cursor without storing it | #565 |
 | HAMCP-563 | Undo plans bound to the verified fingerprint | #566 |
 | HAMCP-546 | Condition-blocked watch capture | #567 |
-| HAMCP-549 | Merge of `main` (#551) and the TOOL_AUDIT catalog counts (IR-2120-001) | #568, not merged yet |
-| HAMCP-552 | Signing lane for the new helper profile | not landed |
+| HAMCP-549 | Merge of `main` (#551) and the TOOL_AUDIT catalog counts (IR-2120-001) | #568 |
+| HAMCP-552 | Signing-readiness lane for the new helper profile | #569 |
 
 Not in this build: unchanged dashboard risk findings no longer blocking an
 edit (HAMCP-554, a 2.13 design) and the owner's signing of the new helper
-profile, which is Josh's own action after deploy.
+profile, which is Josh's own action.
 
-## HAMCP-552: signing lane (placeholder, not landed)
+## Signing-readiness lane (HAMCP-552, #569)
 
-**Placeholder.** HAMCP-552, the signing lane for the new helper profile
-`core.storage_collection_helper_configuration_operation` in the created-object
-lane, has not landed in `release/2.12.0`. Its candidate covers Core
-2026.11.3 and 2026.11.0 (Q13, Josh). This section is completed from the
-merged HAMCP-552 pull request when it lands; until then these notes make no
-claim about its behavior, and HAMCP-346's new helper types stay refused.
+The new local lane `storage_helper_configuration` proves HAMCP-346's helper
+profile `core.storage_collection_helper_configuration_operation` on Core
+2026.11.0 and 2026.11.3 (Q13, Josh: "both"), one run per Core. Each run
+edits one helper of each of the six storage types and undoes the edit,
+refuses a stale edit after out-of-band drift, refuses an edit after an
+entity_id rename, and shows the pre-signing refusal
+`pending_signed_registry_admission`. Engineering's only writes in the lane
+are the six `<kind>/update` commands.
+
+- It makes signing possible; it does not sign. Signing is two manual
+  `extend-capabilities` rounds, one per Core entry (2026.11.0 and
+  2026.11.3), each against its own lane receipt. Both receipts passed, 14
+  of 14 scenarios each, on the merged head c74009cc. Both rounds are Josh's
+  action [JOSH], and neither is part of this release. Until then the new
+  helper types stay refused.
+- No runtime change: no file under `hass_mcp_engineering_beta/` changes, and
+  there is no signing, registry or journal change. The receipts are not
+  committed.
+- CI maps the new group but, until the profile is signed, its lane proof
+  refuses the group and reports it as WITHHELD, and the run still passes,
+  because CI cannot prove a group outside the signed baseline (observed on
+  c74009cc in the "Automated Core release evidence" run).
 
 ## Added
 
@@ -272,8 +289,8 @@ claim about its behavior, and HAMCP-346's new helper types stay refused.
   - **Dormant.** Every plan for a new type is refused at plan time with
     `pending_signed_registry_admission` until the owner signs the new
     runtime profile `core.storage_collection_helper_configuration_operation`.
-    The signing lane (HAMCP-552) has not landed, and the signing is Josh's
-    own action after deploy.
+    The signing-readiness lane (HAMCP-552, #569) has landed; the signing is
+    Josh's own action and is not part of this release.
   - R1 (Josh): a stricter-than-Core rule refuses only where the value would
     break the helper. Every other stricter rule is a hash-bound plan
     warning. Q1 (Josh): a blank or over-long name, or an over-long icon, on
@@ -340,6 +357,10 @@ claim about its behavior, and HAMCP-346's new helper types stay refused.
   the 26 upstream tools, pinned by `tests/test_tool_audit_catalog_counts.py`.
   It changes docs and one test only, with no runtime change, so the
   integration review of c67d69f5 stays valid.
+- **Signing-readiness lane in CI (HAMCP-552, #569).** The new
+  `storage_helper_configuration` group is mapped in
+  `ci/core-evidence-groups.json` and reported as WITHHELD until signed (see
+  Signing-readiness lane).
 
 ## Tests and design only
 
@@ -378,6 +399,9 @@ claim about its behavior, and HAMCP-346's new helper types stay refused.
   `CORE`.
 - **New helper types (HAMCP-346).** They are refused until the new profile
   is signed (see Governance and plans).
+- **No positive rename control (HAMCP-552).** Refusing an edit after an
+  entity_id rename is the approved HAMCP-346 behavior, so the lane proves the
+  refusal and has no positive control for a rename.
 - **SDK argument errors (HAMCP-561).** An argument of the wrong type other
   than a cursor is refused by the SDK, whose message may quote the value.
 - **Cursor audit (HAMCP-528).** Audit records written before this release
@@ -386,9 +410,8 @@ claim about its behavior, and HAMCP-346's new helper types stay refused.
 
 ## Not in this release
 
-- HAMCP-552, the signing lane for the new helper profile, has not landed.
-- The owner's signing of the new helper profile, Josh's own action after
-  deploy.
+- The owner's signing of the new helper profile: two `extend-capabilities`
+  rounds, Josh's own action.
 - HAMCP-554: unchanged dashboard risk findings no longer blocking an edit (a
   2.13 design).
 - Planned for 2.13.0: HAMCP-565 (the first-slice exposure in

@@ -1,10 +1,10 @@
 # Changelog
 
-## 2.4.2-beta.16 - 2.12.0 build, items landed except HAMCP-552 (HAMCP-549, HAMCP-569)
+## 2.4.2-beta.16 - 2.12.0 build, all items landed (HAMCP-549, HAMCP-569)
 
 Builds on 2.4.2-beta.15 (2.11.0 build, HAMCP-526, #549). Every item pull
-request into `release/2.12.0` has merged except the HAMCP-552 signing lane;
-nothing is published or deployed. The final release pull request binds the
+request into `release/2.12.0` has merged; nothing is published or
+deployed. The final release pull request binds the
 Evidence tier log of the final release head.
 
 - Version materialized on `release/2.12.0`, created from `main` at eaa79b1d,
@@ -50,8 +50,12 @@ Evidence tier log of the final release head.
 - `release/2.12.0` merges `main` (#551) and states the catalog counts in
   `TOOL_AUDIT.md`, pinned by a test (IR-2120-001, #568); docs and one test,
   no runtime change.
-- Not in this release, as in the release notes: HAMCP-552 (not landed), the
-  owner's signing of the new helper profile, HAMCP-554 (a 2.13 design), and,
+- Landed: the signing-readiness lane `storage_helper_configuration` for the
+  HAMCP-346 helper profile on Core 2026.11.0 and 2026.11.3; lane scripts, CI
+  mappings and tests only, no runtime change; CI reports the group as
+  WITHHELD until signed (HAMCP-552, #569).
+- Not in this release, as in the release notes: the owner's signing of the
+  new helper profile (Josh's own action), HAMCP-554 (a 2.13 design), and,
   planned for 2.13.0, HAMCP-565, 568 and 540.
 - `V2_4_2_BETA16` release notes and acceptance contract completed, except
   the Evidence binding and the acceptance stages 1 to 3, which the final

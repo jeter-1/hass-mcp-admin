@@ -1698,8 +1698,10 @@ timers and counters (HAMCP-551), trace watches (HAMCP-546) and cursor audit
   registry sequence names that profile, so every such plan is refused with
   `pending_signed_registry_admission` at plan time, before any plan,
   approval or dispatch, with no fallback. The path becomes reachable only
-  after the owner signs the profile, Josh's own action after deploy; the
-  signing lane (HAMCP-552) has not landed. Once admitted, edits use the
+  after the owner signs the profile, which is Josh's own action and not
+  part of this release. The signing-readiness lane (HAMCP-552) adds lane
+  scripts, CI mappings and tests only: no runtime change, no signing, and
+  no registry or journal change. Once admitted, edits use the
   existing governed plan, exact-hash approval, ordered apply and read-back
   verification. Stored start values are disclosed in the plan and
   hash-bound; an unrecognized stored field is named, never its value.
