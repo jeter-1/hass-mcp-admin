@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.4.2-beta.16 - 2.12.0 build, in progress (HAMCP-549)
+
+Builds on 2.4.2-beta.15 (2.11.0 build, HAMCP-526, #549). In progress: items
+land through reviewed pull requests into `release/2.12.0`, and the final
+release pull request completes this entry.
+
+- Version materialized on `release/2.12.0`, created from `main` at eaa79b1d,
+  so item pull requests carry no version change. The release transition is
+  from 2.4.2-beta.15 to 2.4.2-beta.16.
+- Planned (decision sheet approved 2026-11-28): small fixes (HAMCP-543, 539,
+  535, 551), the 55,000-byte dashboard ceiling with named plan-store bounds
+  (HAMCP-548), paging for more list tools and cursor-free audit records
+  (HAMCP-528), the dashboard analysis rule profile (HAMCP-444), governed
+  edits for more helper types and their signing lane (HAMCP-346, 552),
+  runtime trace evidence (HAMCP-446, 546) and long-window statistics reads
+  (HAMCP-547). None has landed yet.
+- New in-progress `V2_4_2_BETA16` release notes and acceptance contract.
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.15 - 2.11.0 build, items landed (HAMCP-526, HAMCP-532)
 
 Builds on 2.4.2-beta.14 (2.10.0 build, HAMCP-500, #522). Every item pull
