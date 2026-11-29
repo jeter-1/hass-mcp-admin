@@ -234,22 +234,21 @@ _COUNTER_BROWSER_EXACT = 2**53 - 1
 # Core's store writer (orjson) refuses an integer outside this range.
 _COUNTER_STORE_MINIMUM = -(2**63)
 _COUNTER_STORE_MAXIMUM = 2**64 - 1
-# How Core 2026.11.3 reads input_datetime ``initial`` at start-up
+# How Core 2026.11.3 (92da9f15) reads input_datetime ``initial`` at start-up
 # (input_datetime/entity.py parse_initial_datetime): util/dt.py
-# parse_datetime with both parts, parse_date (strptime) with the date only,
-# parse_time with the time only.  These reproduce the regular-expression
-# and strptime paths for ASCII digits with no trailing newline.  A spelling
-# only Core's ciso8601 path reads is not reproduced, so it is refused as
-# one Engineering cannot confirm.
-_DATETIME_READABLE = re.compile(
-    r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})[T ]([0-9]{1,2}):([0-9]{1,2})"
-    r"(?::([0-9]{1,2})(?:\.([0-9]{1,6})[0-9]{0,6})?)?"
-    r"(Z|[+-][0-9]{2}(?::?[0-9]{2}(?::?[0-9]{2})?)?)?"
+# parse_datetime with both parts, parse_date with the date only, parse_time
+# with the time only.  parse_date and parse_time are reproduced exactly, and
+# parse_datetime's regular-expression path uses Core's own DATETIME_RE.
+# Core tries ciso8601 first; Engineering does not ship it, so a spelling
+# only ciso8601 reads (such as a compact, week-date, date-only or hour-only
+# form) is refused as one Engineering cannot confirm.
+_DATETIME_RE = re.compile(
+    r"(?P<year>\d{4})-(?P<month>\d{1,2})-(?P<day>\d{1,2})"
+    r"[T ](?P<hour>\d{1,2}):(?P<minute>\d{1,2})"
+    r"(?::(?P<second>\d{1,2})(?:\.(?P<microsecond>\d{1,6})\d{0,6})?)?"
+    r"(?P<tzinfo>Z|[+-]\d{2}(?::?\d{2}(?::?\d{2})?)?)?$"
 )
-_DATE_READABLE = re.compile(r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})")
-_TIME_READABLE = re.compile(
-    r"([0-9]{1,2}):([0-9]{1,2})(?::([0-9]{1,2})(?::[0-9]{1,2})*)?"
-)
+_DATE_STR_FORMAT = "%Y-%m-%d"
 # J-5: fields a plan may keep at their current stored value without stating
 # it, because the read view shows only presence and length.
 KEEP_CURRENT_FIELDS: dict[str, frozenset[str]] = {
@@ -2659,26 +2658,40 @@ def _input_datetime_reading(
         if has_date and has_time:
             return _datetime_reading(initial)
         if has_date:
-            match = _DATE_READABLE.fullmatch(initial)
-            if match is None:
-                return None
-            return datetime.date(*(int(part) for part in match.groups()))
-        match = _TIME_READABLE.fullmatch(initial)
-        if match is None:
-            return None
-        hour, minute, second = match.groups()
-        return datetime.time(int(hour), int(minute), int(second or 0))
+            return datetime.datetime.strptime(initial, _DATE_STR_FORMAT).date()
+        return _time_reading(initial)
     except ValueError:
+        # Core's regular-expression path raises for a matched but invalid
+        # value, and the helper then fails to load.
+        return None
+
+
+def _time_reading(initial: str) -> datetime.time | None:
+    """Reproduce Core's util/dt.py parse_time."""
+
+    parts = initial.split(":")
+    if len(parts) < 2:
+        return None
+    try:
+        return datetime.time(
+            int(parts[0]),
+            int(parts[1]),
+            int(parts[2]) if len(parts) > 2 else 0,
+        )
+    except (ValueError, OverflowError):
         return None
 
 
 def _datetime_reading(initial: str) -> datetime.datetime | None:
     """Reproduce Core's util/dt.py regular-expression datetime reading."""
 
-    match = _DATETIME_READABLE.fullmatch(initial)
+    match = _DATETIME_RE.match(initial)
     if match is None:
         return None
-    year, month, day, hour, minute, second, fraction, zone = match.groups()
+    parts = match.groupdict()
+    if parts["microsecond"]:
+        parts["microsecond"] = parts["microsecond"].ljust(6, "0")
+    zone = parts.pop("tzinfo")
     tzinfo = None
     if zone == "Z":
         tzinfo = datetime.timezone.utc
@@ -2691,13 +2704,7 @@ def _datetime_reading(initial: str) -> datetime.datetime | None:
         )
         tzinfo = datetime.timezone(-offset if zone[0] == "-" else offset)
     return datetime.datetime(
-        int(year),
-        int(month),
-        int(day),
-        int(hour),
-        int(minute),
-        int(second or 0),
-        int((fraction or "0").ljust(6, "0")),
+        **{name: int(value) for name, value in parts.items() if value is not None},
         tzinfo=tzinfo,
     )
 

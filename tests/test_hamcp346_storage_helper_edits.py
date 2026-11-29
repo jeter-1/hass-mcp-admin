@@ -1649,27 +1649,56 @@ class StricterRuleTests(unittest.TestCase):
             (time_only, "3:4:5", "03:04:05", False),
             (time_only, "03:04", "03:04:00", False),
             (time_only, "03:04:05:06", "03:04:05", False),
+            # Codex r1 R2: Core's own parsers read these too (pinned Core
+            # 92da9f15: DATETIME_RE with \d and $, strptime, int()).
+            (both, "2000-01-02 03:04:05\n", "2000-01-02 03:04:05", False),
+            (
+                both,
+                "\u0662\u0660\u0660\u0660-01-02 03:04:05",
+                "2000-01-02 03:04:05",
+                False,
+            ),
+            (date_only, "2000-01- 2", "2000-01-02", False),
+            (date_only, "\u0662\u0660\u0660\u0660-01-02", "2000-01-02", False),
+            (time_only, "+3:04:05", "03:04:05", False),
+            (time_only, " 3:04:05", "03:04:05", False),
+            (time_only, "003:04:05", "03:04:05", False),
+            (time_only, "3:04:05 ", "03:04:05", False),
+            (time_only, "\u0663:04:05", "03:04:05", False),
+            (time_only, "1_0:04", "10:04:00", False),
+            (time_only, "-0:00", "00:00:00", False),
+            (time_only, "03:04:05:", "03:04:05", False),
         )
-        # Spellings Core cannot read, or that only its ciso8601 path reads.
-        refused = (
-            (both, "2000-01-02"),
+        # Spellings Core cannot read: the helper would fail to load.
+        unreadable = (
             (both, "03:04:05"),
             (both, "2000-01-02  03:04:05"),
-            (both, "2000-01-02 03:04:05\n"),
-            (both, "\u0662\u0660\u0660\u0660-01-02 03:04:05"),
-            (both, "2000-01-02 24:00:00"),
+            (both, "2000-01-02 03:04:05 "),
+            (both, "2000-13-02 03:04:05"),
             (date_only, "2000-01-02 03:04:05"),
+            (date_only, "2000-01-02 "),
             (date_only, "2001-02-29"),
             (date_only, "2026-02-30"),
             (time_only, "2026-01-02"),
+            (time_only, "03"),
+            (time_only, "03:x"),
             (time_only, "24:00:00"),
             (time_only, "03:60:00"),
             (time_only, "03:04:60"),
-            (time_only, "03:04:05:"),
-            (time_only, "+3:04:05"),
-            (time_only, " 3:04:05"),
-            (time_only, "003:04:05"),
+            (time_only, "99999999999999999999:00"),
         )
+        # Spellings only Core's ciso8601 path reads.  Engineering does not
+        # ship ciso8601, so it cannot confirm them and refuses them; the
+        # stored form and every spelling above stay accepted.
+        ciso8601_only = (
+            (both, "2000-01-02"),
+            (both, "20000102T030405"),
+            (both, "2000-01-02T03"),
+            (both, "2000-W01-7T03:04"),
+            (both, "2000-01-02 24:00:00"),
+            (both, "2000-01-02t03:04:05"),
+        )
+        refused = unreadable + ciso8601_only
         for flags, initial in silent:
             with self.subTest(flags=flags, initial=initial):
                 proposal = _full("input_datetime", **flags, initial=initial)
@@ -4575,6 +4604,7 @@ class AdmittedRefusalTests(StorageHelperServiceTestCase):
                         description="HAMCP-346 synthetic storage-helper fixture",
                         operations=[self.operation(kind, _full(kind))],
                         _storage_helper_restore=restore,
+                        _storage_helper_restore_fingerprint="synthetic-fingerprint",
                         _before_persist=lambda: None,
                     )
                 self.assertEqual(
@@ -4584,14 +4614,23 @@ class AdmittedRefusalTests(StorageHelperServiceTestCase):
                 self.assertEqual([], self.ws.commands)
                 self.assertEqual([], self.repository.list())
 
+    async def stored_fingerprint(self, kind: str) -> str:
+        current = await self.service._read_configuration_resource(
+            kind, _target(kind)
+        )
+        self.forget()
+        return resources.resource_fingerprint(kind, current)
+
     async def test_the_internal_builder_restores_only_the_captured_item(self):
         self.store("timer")
+        fingerprint = await self.stored_fingerprint("timer")
         with self.assertRaises(GovernanceError) as raised:
             await self.service._create_configuration_plan(
                 title="Synthetic helper settings edit",
                 description="HAMCP-346 synthetic storage-helper fixture",
                 operations=[self.operation("timer", _full("timer", **EDITS["timer"]))],
                 _storage_helper_restore=_full("timer"),
+                _storage_helper_restore_fingerprint=fingerprint,
                 _before_persist=lambda: None,
             )
 
@@ -4600,6 +4639,94 @@ class AdmittedRefusalTests(StorageHelperServiceTestCase):
             raised.exception.details["validation_errors"],
         )
         self.assertEqual([], self.repository.list())
+
+    async def test_the_internal_builder_binds_a_restore_to_its_fingerprint(self):
+        # Codex r1 R1: a restore and its checked fingerprint come together,
+        # and an incomplete or malformed pair is refused before any read.
+        self.store("timer")
+        restore = _stored("timer")
+        for name, extra in (
+            ("restore without fingerprint", {"_storage_helper_restore": restore}),
+            (
+                "fingerprint without restore",
+                {"_storage_helper_restore_fingerprint": "synthetic-fingerprint"},
+            ),
+            (
+                "fingerprint not a string",
+                {
+                    "_storage_helper_restore": restore,
+                    "_storage_helper_restore_fingerprint": 346,
+                },
+            ),
+        ):
+            with self.subTest(name):
+                self.forget()
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service._create_configuration_plan(
+                        title="Synthetic helper settings edit",
+                        description="HAMCP-346 synthetic storage-helper fixture",
+                        operations=[self.operation("timer", _full("timer"))],
+                        _before_persist=lambda: None,
+                        **extra,
+                    )
+                self.assertEqual(
+                    ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                    raised.exception.code,
+                )
+                self.assertEqual([], self.ws.commands)
+                self.assertEqual([], self.repository.list())
+        with self.subTest("fingerprint beside an existing type"):
+            self.store("input_boolean")
+            self.forget()
+            with self.assertRaises(GovernanceError) as raised:
+                await self.service._create_configuration_plan(
+                    title="Synthetic helper settings edit",
+                    description="HAMCP-346 synthetic storage-helper fixture",
+                    operations=[
+                        self.operation("input_boolean", _full("input_boolean"))
+                    ],
+                    _storage_helper_restore_fingerprint="synthetic-fingerprint",
+                    _before_persist=lambda: None,
+                )
+            self.assertEqual(
+                ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+            )
+            self.assertEqual([], self.ws.commands)
+            self.assertEqual([], self.repository.list())
+
+    async def test_the_internal_builder_refuses_a_restore_over_another_state(self):
+        # Codex r1 R1: the builder's own read must be the state the undo
+        # branch checked; otherwise the plan would restore over a change it
+        # never showed.
+        self.store("timer")
+        fingerprint = await self.stored_fingerprint("timer")
+        restore = _stored("timer")
+        for name, change in (
+            ("edited", lambda: self.store("timer", name="Synthetic edited")),
+            ("removed", lambda: self.ws.items["timer"].clear()),
+        ):
+            with self.subTest(name):
+                change()
+                self.forget()
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service._create_configuration_plan(
+                        title="Synthetic helper settings edit",
+                        description="HAMCP-346 synthetic storage-helper fixture",
+                        operations=[self.operation("timer", _full("timer"))],
+                        _storage_helper_restore=restore,
+                        _storage_helper_restore_fingerprint=fingerprint,
+                        _before_persist=lambda: None,
+                    )
+                self.assertEqual(
+                    ErrorCode.CONFIGURATION_CONFLICT, raised.exception.code
+                )
+                self.assertEqual(
+                    {"resource_id": _target("timer"), "operation_id": "update_helper"},
+                    raised.exception.details,
+                )
+                self.assertEqual([{"type": "timer/list"}], self.ws.commands)
+                self.assertEqual([], self.repository.list())
+                self.store("timer")
 
     async def test_an_empty_target_is_refused_before_any_lease(self):
         self.store("timer")
@@ -4819,6 +4946,61 @@ class UndoEdgeTests(StorageHelperServiceTestCase):
         self.assertEqual(ErrorCode.ROLLBACK_NOT_AVAILABLE, raised.exception.code)
         self.assertEqual(plans, len(self.repository.list()))
         self.assertEqual([{"type": "timer/list"}], self.ws.commands)
+
+    async def test_a_change_between_the_undo_reads_makes_no_plan(self):
+        # Codex r1 R1: the undo checks the applied state, then the plan
+        # builder reads the item again.  A change between the two reads is a
+        # conflict: no undo plan is made and nothing is sent.
+        read = self.service._read_configuration_resource
+        for kind in NEW_TYPES:
+            for name, change in (
+                (
+                    "edited",
+                    lambda kind=kind: self.ws.store(
+                        kind, _stored(kind, name="Synthetic edited between reads")
+                    ),
+                ),
+                ("removed", lambda kind=kind: self.ws.items[kind].clear()),
+            ):
+                with self.subTest(kind=kind, change=name):
+                    self.store(kind)
+                    created = await self.applied(kind, _full(kind, **EDITS[kind]))
+                    plans = len(self.repository.list())
+                    before = self.service._load(created["plan_id"]).rollback
+                    reads = 0
+
+                    async def racing_read(*args: Any, **kwargs: Any) -> Any:
+                        nonlocal reads
+                        reads += 1
+                        if reads == 2:
+                            change()
+                        return await read(*args, **kwargs)
+
+                    self.forget()
+                    with mock.patch.object(
+                        self.service, "_read_configuration_resource", racing_read
+                    ):
+                        with self.assertRaises(GovernanceError) as raised:
+                            await self.service.rollback_change(created["plan_id"])
+
+                    self.assertEqual(
+                        ErrorCode.CONFIGURATION_CONFLICT, raised.exception.code
+                    )
+                    self.assertEqual(2, reads)
+                    self.assertEqual(plans, len(self.repository.list()))
+                    self.assert_only_lists(kind)
+                    after = self.service._load(created["plan_id"]).rollback
+                    self.assertEqual(
+                        (before.available, before.status),
+                        (after.available, after.status),
+                    )
+                    if name == "edited":
+                        self.assertEqual(
+                            _stored(kind, name="Synthetic edited between reads"),
+                            self.ws.stored(kind),
+                        )
+                    else:
+                        self.assertEqual([], self.ws.items[kind])
 
     async def test_an_unknown_captured_field_makes_the_undo_fail_closed(self):
         # The edit replaces the whole item, as Core's own update does, so a

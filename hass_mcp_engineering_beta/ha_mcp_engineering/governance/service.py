@@ -7551,6 +7551,7 @@ class ChangeGovernanceService:
         _scene_configuration_context: Any | None = None,
         _created_object_restores: dict[str, str] | None = None,
         _storage_helper_restore: dict[str, Any] | None = None,
+        _storage_helper_restore_fingerprint: str | None = None,
         _before_persist: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Internal builder; only F3's inverse route supplies durable context.
@@ -7590,6 +7591,9 @@ class ChangeGovernanceService:
         ``_storage_helper_restore`` is supplied only by the HAMCP-346 undo
         branch: the captured stored item the one update restores.  Its
         proposal must be exactly that item's restore proposal.
+        ``_storage_helper_restore_fingerprint`` comes with it: the applied
+        state's fingerprint the undo branch checked inside its lease, which
+        this builder's own read must still match.
         """
 
         dormant_profiles = self._require_dormant_profile_admission(
@@ -7616,11 +7620,21 @@ class ChangeGovernanceService:
                     ]
                 },
             )
-        if (storage_helpers or _storage_helper_restore is not None) and (
+        if (
+            storage_helpers
+            or _storage_helper_restore is not None
+            or _storage_helper_restore_fingerprint is not None
+        ) and (
             not storage_helpers
             or (
                 _storage_helper_restore is not None
                 and not isinstance(_storage_helper_restore, dict)
+            )
+            or (_storage_helper_restore is None)
+            != (_storage_helper_restore_fingerprint is None)
+            or (
+                _storage_helper_restore_fingerprint is not None
+                and not isinstance(_storage_helper_restore_fingerprint, str)
             )
             or any(
                 context is not None
@@ -8306,6 +8320,20 @@ class ChangeGovernanceService:
                 != _created_object_restores[operation_id]
             ):
                 # HAMCP-298: the restore target changed since the lease read.
+                raise GovernanceError(
+                    ErrorCode.CONFIGURATION_CONFLICT,
+                    details={
+                        "resource_id": target_id,
+                        "operation_id": operation_id,
+                    },
+                )
+            if _storage_helper_restore_fingerprint is not None and (
+                current is None
+                or resource_fingerprint(resolved_type, current)
+                != _storage_helper_restore_fingerprint
+            ):
+                # HAMCP-346 (Codex r1 R1): the item changed after the undo
+                # branch checked it, so this read is not the state it checked.
                 raise GovernanceError(
                     ErrorCode.CONFIGURATION_CONFLICT,
                     details={

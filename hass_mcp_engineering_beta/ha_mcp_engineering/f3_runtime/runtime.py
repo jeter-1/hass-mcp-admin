@@ -6026,6 +6026,8 @@ class F3RuntimeIntegration:
                     "excluded_operation_ids": [],
                 },
                 _storage_helper_restore=deepcopy(operation.current_config),
+                # The builder reads the item again; it must still be this.
+                _storage_helper_restore_fingerprint=resulting_fingerprint,
                 _before_persist=lease.require_current,
             )
             rollback_plan = self.service._load(created["plan_id"])
