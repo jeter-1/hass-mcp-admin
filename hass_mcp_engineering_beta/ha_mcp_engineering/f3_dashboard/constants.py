@@ -27,11 +27,14 @@ SUPPORTED_UPSTREAM_VERSIONS = frozenset(
      "9.1.0", "9.1.2", "9.2.0"}
 )
 
-# The current Engineering dashboard provider defaults to a 60,000-byte MCP
-# response and reserves 16,000 bytes for its envelope.  Forty thousand bytes
-# leaves an additional 4,000-byte margin for exact raw read metadata.
-MAX_RAW_CONFIG_BYTES = 40_000
-MAX_RESULT_CONFIG_BYTES = 40_000
+# HAMCP-548: the current Engineering dashboard provider defaults to a
+# 60,000-byte MCP response.  A configuration at 55,000 bytes reads back under
+# it with about 1,300 bytes to spare over the largest read reply measured.
+# Plan creation also refuses a result whose read-back would exceed the
+# configured response limit (HAMCP-273), so a lower configured limit refuses
+# by name before any write.
+MAX_RAW_CONFIG_BYTES = 55_000
+MAX_RESULT_CONFIG_BYTES = 55_000
 
 # Existing bounded structured-provider evidence uses 16 KiB.  F3-B applies the
 # same ceiling independently to patch growth, the canonical patch, and the
@@ -64,9 +67,12 @@ MAX_DIFF_MISMATCH_PATHS = 32
 # HAMCP-337: the complete-review bound applies to introduced or changed
 # findings, the ones a reviewer must assess.  Unchanged findings elsewhere in
 # the dashboard are context and have their own larger evidence bound, so an
-# existing dashboard with many actions no longer refuses a small change.  At
-# about 0.35 KiB per private finding, 256 findings stay well inside the
-# 256 KiB artifact bound beside two 40,000-byte configurations.
+# existing dashboard with many actions no longer refuses a small change.
+# HAMCP-548: beside two 55,000-byte configurations, 256 findings leave room
+# for a small change, but one plan that replaces a lot of content on such a
+# dashboard can exceed the 256 KiB artifact bound.  That plan is refused by
+# name before any write, and the same change goes through as two plans; how
+# much fits depends on the kind of finding.
 MAX_RISK_FINDINGS = 64
 MAX_RISK_EVIDENCE_FINDINGS = 256
 MAX_OBSERVABILITY_EVENTS = 128
