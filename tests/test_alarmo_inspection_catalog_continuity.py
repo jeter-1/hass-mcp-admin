@@ -102,6 +102,9 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "ha_search",  # + HAMCP-501 W6 (native search)
                                                           "get_helper_settings"})  # + HAMCP-519
         self.assertEqual(set(expected) - set(actual), set())
+        # HAMCP-446 is undone first: its 2.11.0 texts hold every earlier change.
+        from hamcp446_descriptor_changes import without_hamcp446_descriptor_changes  # + HAMCP-446
+        actual = without_hamcp446_descriptor_changes(self, actual)
         actual["get_server_health"] = _without_hamcp171_deep_storage_audit(self, actual["get_server_health"])
         actual["get_server_health"] = _without_hamcp242_health_disclosure(self, actual["get_server_health"])
         # HAMCP-425 and HAMCP-492 are undone first: their lines follow 473's and 508's.

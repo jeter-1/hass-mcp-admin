@@ -285,7 +285,7 @@ class ServiceReadTests(ServiceTestCase):
             "long": "x" * 5000,
         }
         client = FakeClient(trace)
-        summary = await self.service(client).get_trace(SCRIPT_ID, RUN_ID)
+        summary = await self.service(client).get_trace(SCRIPT_ID, RUN_ID, "summary")
         self.assertNotIn(ACCESS_SECRET, json.dumps(summary))
         result = await self.service(client).get_trace(SCRIPT_ID, RUN_ID, "full")
         self.assertEqual(client.commands, [st.get_payload(SCRIPT_ID, RUN_ID)] * 2)

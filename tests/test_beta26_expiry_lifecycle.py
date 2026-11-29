@@ -538,6 +538,8 @@ class Beta26PublicCompatibilityTests(unittest.TestCase):
                 "automation_reliability_batch_analysis",
             }
         }
+        from hamcp446_descriptor_changes import without_hamcp446_schema_changes  # + HAMCP-446
+        schemas = without_hamcp446_schema_changes(self, schemas)
         from hamcp226_228_descriptor_changes import without_hamcp226_finding_type
         from hamcp473_descriptor_changes import without_hamcp473_inputs  # + HAMCP-473
         schemas["configuration_integrity_analysis"] = without_hamcp226_finding_type(

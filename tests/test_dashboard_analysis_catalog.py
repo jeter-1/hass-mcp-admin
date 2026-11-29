@@ -146,6 +146,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_automation_run_counts",  # + HAMCP-476
                           "ha_search",  # + HAMCP-501 W6
                           "get_helper_settings"})  # + HAMCP-519
+        # HAMCP-446 is undone first: its 2.11.0 texts hold every earlier change.
+        from hamcp446_descriptor_changes import without_hamcp446_descriptor_changes  # + HAMCP-446
+        current = without_hamcp446_descriptor_changes(self, current)
         current["get_server_health"] = _without_hamcp171_deep_storage_audit(self, current["get_server_health"])
         current["get_server_health"] = _without_hamcp242_health_disclosure(self, current["get_server_health"])
         # HAMCP-425 and HAMCP-492 are undone first: their lines follow 473's and 508's.

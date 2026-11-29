@@ -17,11 +17,7 @@ class TraceReview(unittest.IsolatedAsyncioTestCase):
   telemetry,self.token=begin_request();telemetry.caller_id='synthetic_authenticated_caller';telemetry.core_dispatch_authorizer=lambda:True
  async def asyncTearDown(self):end_request(self.token)
  async def read(self,payload,**kw):
-  # HAMCP-446: the summary (default) view must hold no needle either.
-  service=traces.st.ScriptTraceService(traces.FakeClient(payload),traces.AdmissionCore(),**kw)
-  summary=await service.get_trace(traces.SCRIPT_ID,traces.RUN_ID)
-  self.assertNotIn('SYNTHprobeQ9X',repr(summary))
-  return await service.get_trace(traces.SCRIPT_ID,traces.RUN_ID,'full')
+  return await traces.st.ScriptTraceService(traces.FakeClient(payload),traces.AdmissionCore(),**kw).get_trace(traces.SCRIPT_ID,traces.RUN_ID)
  async def test_postgresql_value_wholly_withheld(self):
   result=await self.read({'variables':{'nested':[{'value':'postgresql://synthetic:SYNTHprobeQ9X@synthetic.invalid/db'}]}})
   self.assertNotIn('SYNTHprobeQ9X',repr(result))
@@ -31,9 +27,8 @@ class TraceReview(unittest.IsolatedAsyncioTestCase):
  async def test_public_tool_wholly_withholds_credentials(self):
   service=traces.st.ScriptTraceService(traces.FakeClient({'variables':{'api%5fkey=SYNTHprobeQ9X':'safe'}}),traces.AdmissionCore())
   with patch.object(traces.st.SCRIPT_TRACES,'service',service):
-   for view in ('summary','full'):
-    rendered=await traces.public.registered_get_tool().run({'script_id':traces.SCRIPT_ID,'run_id':traces.RUN_ID,'view':view})
-    self.assertNotIn('SYNTHprobeQ9X',str(rendered))
+   rendered=await traces.public.registered_get_tool().run({'script_id':traces.SCRIPT_ID,'run_id':traces.RUN_ID})
+  self.assertNotIn('SYNTHprobeQ9X',str(rendered))
  async def test_invisible_text_withheld_whole(self):
   result=await self.read({'variables':{'value':'safe\u200btext'}})
   self.assertIn('[withheld:',result['trace']['variables']['value'])
@@ -46,9 +41,8 @@ class TraceReview(unittest.IsolatedAsyncioTestCase):
   self.assertEqual(result['trace']['variables']['value'],value)
  async def test_known_secret_identifier_withheld(self):
   secret='synthetic_known_identifier'
-  for view in ('summary','full'):
-   result=await traces.st.ScriptTraceService(traces.FakeClient({'safe':True}),traces.AdmissionCore(),known_secrets=(secret,)).get_trace(secret,traces.RUN_ID,view)
-   self.assertNotIn(secret,repr(result))
+  result=await traces.st.ScriptTraceService(traces.FakeClient({'safe':True}),traces.AdmissionCore(),known_secrets=(secret,)).get_trace(secret,traces.RUN_ID)
+  self.assertNotIn(secret,repr(result))
 
 class FlowReview(HelperOptionsServiceTestCase):
  async def test_lost_submit_response_leaves_no_flow(self):

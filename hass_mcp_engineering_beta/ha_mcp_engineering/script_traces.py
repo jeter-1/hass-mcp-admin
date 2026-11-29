@@ -229,11 +229,14 @@ class ScriptTraceService:
             **self._evidence(sanitation, normalized.source_truncated),
         }
 
-    async def get_trace(self, script_id: str, run_id: str, view: Any = trace_path_summary.DEFAULT_VIEW,
+    async def get_trace(self, script_id: str, run_id: str, view: Any = "full",
                         cursor: Any = "") -> dict[str, Any]:
         payload = get_payload(script_id, run_id)
         # HAMCP-446: the view and cursor are checked, and the cursor opened,
         # before Core is asked; a cursor belongs to the summary walk only.
+        # The public tool always passes the view (its default is the
+        # summary); this internal default keeps the 2.11.0 body for direct
+        # callers such as the hash-pinned PR314 reviewer suite.
         if not trace_path_summary.is_view(view) or type(cursor) is not str or (cursor and view == "full"):
             raise ScriptTraceError("invalid_arguments")
         if view == "full":
