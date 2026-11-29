@@ -176,6 +176,8 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "get_core_log_history": ProviderCapability.CORE_LOG_HISTORY,
     "get_incident_logs": ProviderCapability.INCIDENT_LOGS,
     "get_history_slices": ProviderCapability.HISTORY_SLICES,
+    # HAMCP-547: the native recorder statistics read shares the history capability.
+    "get_statistics": ProviderCapability.HISTORY_SLICES,
     "get_automation_run_counts": ProviderCapability.AUTOMATION_RUN_COUNTS,
     "ha_search": ProviderCapability.NATIVE_SEARCH,
     "list_automations": ProviderCapability.AUTOMATION_LIST,
@@ -325,6 +327,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_history_slices": {
         "policy_id": "history_slices_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "one fixed GET /api/history/period per slice window (one entity, Engineering-built absolute bounds, minimal_response, no_attributes, significant_changes_only=1, one attempt, 1 MiB body) under the tool's core.basic_rest_read lease; reader-side sanitizer; bounded offset paging; one running and three waiting reads per caller, two running globally, 10 s wait",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_statistics": {
+        "policy_id": "statistics_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "the fixed Core WebSocket reads recorder/get_statistics_metadata (the requested 1-8 ids), recorder/statistics_during_period (one id per command, Engineering-built UTC bounds, at most 8 commands) and recorder/list_statistic_ids (no arguments) under the tool's core.basic_websocket_read lease; one attempt, 1 MiB reply bound; at most 10,000 planned rows; shared sanitizer; PC-1 cursor paging; read slots shared with get_state_runs, separate from the history slices",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_automation_run_counts": {
@@ -576,6 +583,18 @@ def core_log_policy_allows_read() -> bool:
 def history_slices_policy_allows_read() -> bool:
     """HAMCP-131/511: the native Core history read only; no delegated route or fallback."""
     decision = routing_for_tool("get_history_slices")
+    return (
+        decision.capability == ProviderCapability.HISTORY_SLICES
+        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
+
+
+def statistics_policy_allows_read() -> bool:
+    """HAMCP-547: the native Core recorder statistics reads only; no delegated route or fallback."""
+    decision = routing_for_tool("get_statistics")
     return (
         decision.capability == ProviderCapability.HISTORY_SLICES
         and decision.route == CapabilityRoute.ENGINEERING_NATIVE

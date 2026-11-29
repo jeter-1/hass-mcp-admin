@@ -25,7 +25,7 @@ from tests.support.audit_pages import audit_page_message, audit_page_rows, split
 
 _REAL_FSTAT = os.fstat
 
-from ha_mcp_engineering.errors import ErrorCode, GovernanceError
+from ha_mcp_engineering.errors import ErrorCode
 from ha_mcp_engineering.tools import compatibility
 
 EVENTS = ("tool_call", "auth_failure", "auth_failure_throttled", "rate_limited")
@@ -385,9 +385,12 @@ class CursorRefusalTests(_AuditLogCase):
         return cursor
 
     async def assert_refused(self, code: ErrorCode, **arguments) -> None:
-        with self.assertRaises(GovernanceError) as raised:
-            await compatibility.get_audit_log(**arguments)
-        self.assertEqual(raised.exception.code, code)
+        # HAMCP-535: a refusal is returned as the structured failure, not
+        # raised, so its closed code reaches the client.
+        failure = json.loads(await compatibility.get_audit_log(**arguments))
+        self.assertIs(failure["success"], False)
+        self.assertEqual(failure["error_code"], code.value)
+        self.assertEqual(failure["details"]["field"], "cursor")
 
     async def test_malformed_tampered_and_foreign_cursors_are_invalid(self):
         cursor = await self._cursor()
@@ -583,10 +586,8 @@ class GatewayAuditTests(_AuditLogCase):
                 if not message.get("more_body"):
                     break
             arguments = json.loads(body)["params"]["arguments"]
-            try:
-                result = {"text": await compatibility.get_audit_log(**arguments)}
-            except GovernanceError as error:
-                result = {"error": error.code.value}
+            # HAMCP-535: a refusal is returned, never raised.
+            result = {"text": await compatibility.get_audit_log(**arguments)}
             await send({"type": "http.response.start", "status": 200, "headers": []})
             await send({"type": "http.response.body", "body": json.dumps(result).encode()})
 
@@ -650,13 +651,25 @@ class GatewayAuditTests(_AuditLogCase):
                 if name == "stale":
                     arguments["event"] = "tool_call"
                 result = await self.call(gateway, arguments)
-                self.assertEqual(result, {"error": code.value})
+                failure = json.loads(result["text"])
+                self.assertIs(failure["success"], False)
+                self.assertEqual(failure["error_code"], code.value)
                 sent.append(value)
 
         stored = gateway_audit.read_text(encoding="utf-8")
         records = [json.loads(line) for line in stored.splitlines()]
         calls = [record for record in records if record.get("tool_name") == "get_audit_log"]
         self.assertEqual(len(calls), len(sent) + 1)
+        # The walk succeeds; each refusal is audited with its closed code.
+        self.assertEqual(
+            [record.get("error_code") for record in calls[-len(refused):]],
+            [code.value for _, code in refused.values()],
+        )
+        self.assertEqual(
+            [record["result_status"] for record in calls[-len(refused):]],
+            ["failure"] * len(refused),
+        )
+        self.assertTrue(all(record.get("error_code") is None for record in calls[:-len(refused)]))
         for record in calls:
             self.assertNotIn("cursor", record["parameters"])
             self.assertIsInstance(record["parameters"]["cursor_present"], bool)

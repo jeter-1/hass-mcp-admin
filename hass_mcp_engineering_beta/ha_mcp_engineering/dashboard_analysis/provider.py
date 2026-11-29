@@ -81,15 +81,16 @@ def _now():
 
 def _freeze(path, dashboard, inventories, sources, authority, upstream_metadata,
             started, finished, transport, known_secrets):
-    from .rules import scan, FRONTEND_COMMIT, CORE_VERSION
+    from .rules import scan, frontend_profile
     from .models import FrozenReport
 
+    frontend_commit, default_rules = frontend_profile(authority[1])
     result = scan(dashboard["configuration"], dashboard["engineering_config_hash"],
                   inventories["states"], inventories["registry"],
                   core_version=authority[1], known_secrets=known_secrets)
     header = {"model": c.MODEL, "requested_path": path, "canonical_path": path,
-              "core_version": authority[1], "frontend_commit": FRONTEND_COMMIT,
-              "default_rules_applicable": authority[1] == CORE_VERSION,
+              "core_version": authority[1], "frontend_commit": frontend_commit,
+              "default_rules_applicable": default_rules,
               "config_hash": dashboard["config_hash"],
               "engineering_config_hash": dashboard["engineering_config_hash"],
               "projection_hash": result["projection_hash"], "coverage": result["coverage"],

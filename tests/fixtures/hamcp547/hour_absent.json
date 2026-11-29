@@ -1,0 +1,1 @@
+{"case":"hour_absent","reply_bytes":52,"request":{"end_time":"2026-10-13T05:00:00Z","period":"hour","start_time":"2026-09-01T05:00:00Z","statistic_ids":["sensor.hamcp547_synthetic_absent"],"type":"recorder/statistics_during_period","types":["mean"]},"result":{},"success":true,"token":"administrator"}
