@@ -383,5 +383,176 @@ class UpdateOnlyUndoBindingTests(ConfigurationPlanTestCase):
             )
 
 
+class RestoreOnlyUndoBindingTests(CreatedObjectServiceTestCase):
+    """``_create_created_object_rollback``, restore-only branch: the source
+    plan also created a helper, which is already gone."""
+
+    NEW_FLAG = "Synthetic new flag"
+
+    def existing(self, label):
+        if label == "script":
+            self.config_rest.add("script", SCRIPT_ID, script_config("Synthetic undo script"))
+            return (
+                {
+                    "operation_id": "update_existing",
+                    "resource_type": "script",
+                    "action": "update",
+                    "target_id": SCRIPT_ID,
+                    "proposed_config": script_config(
+                        "Synthetic undo script", entity_id="input_boolean.synthetic_other"
+                    ),
+                },
+                SCRIPT_ID,
+                lambda: self.config_rest.configs["script"],
+                SCRIPT_ID,
+                "alias",
+            )
+        if label == "automation":
+            self.config_rest.add(
+                "automation",
+                AUTOMATION_ID,
+                automation_config(AUTOMATION_ID, "Synthetic undo automation"),
+            )
+            return (
+                {
+                    "operation_id": "update_existing",
+                    "resource_type": "automation",
+                    "action": "update",
+                    "target_id": AUTOMATION_ID,
+                    "proposed_config": automation_config(
+                        AUTOMATION_ID,
+                        "Synthetic undo automation",
+                        entity_id="input_boolean.synthetic_other",
+                    ),
+                },
+                AUTOMATION_ID,
+                lambda: self.config_rest.configs["automation"],
+                AUTOMATION_ID,
+                "alias",
+            )
+        if label == "input_boolean":
+            existing = boolean_config("Synthetic existing flag")
+            changed = {"name": "Synthetic existing flag", "icon": "mdi:flag"}
+        else:
+            existing = level_config("Synthetic existing level")
+            changed = level_config("Synthetic existing level", maximum=40)
+        object_id = existing["name"].lower().replace(" ", "_")
+        self.ws.add_helper(label, existing)
+        update = helper_operation(
+            label, changed, operation_id="update_existing", action="update"
+        )
+        update["target_id"] = f"{label}.{object_id}"
+        return (
+            update,
+            update["target_id"],
+            lambda: self.ws.helpers[label],
+            object_id,
+            "name",
+        )
+
+    async def restore_only_source(self, label):
+        update, target_id, store, store_id, key = self.existing(label)
+        created = await self.applied(
+            await self.configuration_plan(
+                helper_operation("input_boolean", boolean_config(self.NEW_FLAG)),
+                {**update, "depends_on": ["create_helper"]},
+            )
+        )
+        # The created helper is gone, so only the restore leg remains.
+        self.remove_helper("input_boolean", "synthetic_new_flag")
+        return created, target_id, store, store_id, key
+
+    async def assert_change_between_reads_makes_no_plan(self, label, remove=False):
+        created, target_id, store, store_id, key = await self.restore_only_source(label)
+        changed = renamed(store()[store_id], key)
+        mark = self.mark()
+        plan_ids = self.repository.navigation_plan_ids()
+        status = self.service._load(created["plan_id"]).rollback.status
+
+        def change():
+            if remove:
+                del store()[store_id]
+            else:
+                store()[store_id] = copy.deepcopy(changed)
+
+        reads = _race(self, target_id, change)
+
+        error = await self.refused(created["plan_id"])
+
+        self.assertEqual(error.code, ErrorCode.CONFIGURATION_CONFLICT, label)
+        self.assertEqual(error.details["resource_id"], target_id)
+        self.assertTrue(
+            error.details["operation_id"].startswith("rollback_update_existing_")
+        )
+        self.assertEqual(len(reads), 2, label)
+        self.assertEqual(self.repository.navigation_plan_ids(), plan_ids)
+        self.assertEqual(self.writes_since(mark), [])
+        self.assertEqual(self.service_calls(), [])
+        self.assertEqual(
+            self.service._load(created["plan_id"]).rollback.status, status
+        )
+        if remove:
+            self.assertNotIn(store_id, store())
+        else:
+            self.assertEqual(store()[store_id], changed)
+
+    async def test_an_edit_between_the_reads_makes_no_plan(self):
+        for label in ("script", "automation", "input_boolean", "input_number"):
+            with self.subTest(label):
+                await self.assert_change_between_reads_makes_no_plan(label)
+
+    async def test_a_removal_between_the_reads_makes_no_plan(self):
+        for label in ("script", "automation", "input_boolean", "input_number"):
+            with self.subTest(label):
+                await self.assert_change_between_reads_makes_no_plan(label, remove=True)
+
+    async def test_an_unchanged_undo_is_planned_and_applies(self):
+        for label in ("script", "automation", "input_boolean", "input_number"):
+            with self.subTest(label):
+                created, target_id, store, store_id, _key = (
+                    await self.restore_only_source(label)
+                )
+                source = self.service._load(created["plan_id"])
+                captured = source.operations[1].current_config
+                applied_state = copy.deepcopy(store()[store_id])
+                mark = self.mark()
+                reads = _race(self, target_id)
+
+                rollback = await self.service.rollback_change(created["plan_id"])
+
+                self.assertEqual(
+                    rollback["status"], "rollback_partial_plan_created", rollback
+                )
+                self.assertEqual(rollback["operations_to_delete"], [])
+                self.assertEqual(len(reads), 2, label)
+                (restore,) = self.operations(rollback["rollback_plan_id"])
+                self.assertEqual(restore.action, "update")
+                self.assertEqual(restore.target_id, target_id)
+                self.assertEqual(
+                    resource_fingerprint(
+                        self.service._resolved_resource_type(
+                            restore.resource_type, restore.helper_type
+                        ),
+                        restore.current_config,
+                    ),
+                    resource_fingerprint(
+                        self.service._resolved_resource_type(
+                            restore.resource_type, restore.helper_type
+                        ),
+                        applied_state,
+                    ),
+                )
+                self.assertEqual(self.writes_since(mark), [])
+
+                result = await self.apply_rollback(rollback)
+
+                self.assertEqual(result["task_state"], "succeeded_verified", result)
+                restored = store()[store_id]
+                self.assertEqual(
+                    {k: v for k, v in restored.items() if k != "id"},
+                    {k: v for k, v in captured.items() if k != "id"},
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

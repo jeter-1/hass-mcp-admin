@@ -6497,6 +6497,8 @@ class F3RuntimeIntegration:
                         "rollback_model": "f3-governed-rollback-plan-v1",
                         "excluded_operation_ids": excluded_ids,
                     },
+                    # HAMCP-563: each restore is bound to its lease read.
+                    _rollback_restore_fingerprints=restores,
                     _before_persist=lease.require_current,
                 )
             else:
