@@ -694,6 +694,10 @@ class ToolParityTests(unittest.TestCase):
         # inputs are unchanged (asserted by the helper).
         from tests.hamcp425_descriptor_changes import without_hamcp425_schema_changes
         beta_schemas = without_hamcp425_schema_changes(self, beta_schemas)
+        # HAMCP-446 adds optional view and cursor inputs to get_automation_trace
+        # (the only v1.1.2 trace tool here); its other inputs are unchanged.
+        from tests.hamcp446_descriptor_changes import without_hamcp446_schema_changes
+        beta_schemas = without_hamcp446_schema_changes(self, beta_schemas)
         self.assertEqual(beta_schemas, production_schemas)
 
     def test_capability_catalog_preserves_phase3c_provider_truth(self):

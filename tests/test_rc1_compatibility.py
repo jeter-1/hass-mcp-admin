@@ -161,6 +161,8 @@ class RC1PublicContractTests(unittest.TestCase):
         tools = registered_tools(get_registered_server()).values()
         names = tuple(sorted(tool.name for tool in tools))
         schemas = {tool.name: tool.parameters for tool in tools}
+        from hamcp446_descriptor_changes import without_hamcp446_schema_changes  # + HAMCP-446
+        schemas = without_hamcp446_schema_changes(self, schemas)
         from hamcp226_228_descriptor_changes import without_hamcp226_finding_type
         from hamcp473_descriptor_changes import without_hamcp473_inputs  # + HAMCP-473
         schemas["configuration_integrity_analysis"] = without_hamcp226_finding_type(

@@ -33,7 +33,9 @@ from .errors import (
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
+from . import trace_path_summary
 from .ha_core_readmission.routes import SCRIPT_TRACE_PROFILE
+from .incident_logs.cursor import CursorCodec
 from .observability import METRICS
 from .request_context import current_caller_id, current_telemetry
 from .sanitization import SanitizationResult, redaction_summary
@@ -53,6 +55,8 @@ DOMAIN = "script"
 LIST_COMMAND = "trace/list"
 GET_COMMAND = "trace/get"
 COMMANDS = frozenset({LIST_COMMAND, GET_COMMAND})
+# HAMCP-446 (C-3): summary pages of one script run, one key per process.
+GET_SCRIPT_TRACE_CURSORS = CursorCodec("get_script_trace")
 NEVER_SENT_COMMANDS = (
     "trace/contexts",
     "trace/debug/breakpoint/clear",
@@ -225,8 +229,46 @@ class ScriptTraceService:
             **self._evidence(sanitation, normalized.source_truncated),
         }
 
-    async def get_trace(self, script_id: str, run_id: str) -> dict[str, Any]:
+    async def get_trace(self, script_id: str, run_id: str, view: Any = "full",
+                        cursor: Any = "") -> dict[str, Any]:
         payload = get_payload(script_id, run_id)
+        # HAMCP-446: the view and cursor are checked, and the cursor opened,
+        # before Core is asked; a cursor belongs to the summary walk only.
+        # The public tool always passes the view (its default is the
+        # summary); this internal default keeps the 2.11.0 body for direct
+        # callers such as the hash-pinned PR314 reviewer suite.
+        if not trace_path_summary.is_view(view) or type(cursor) is not str or (cursor and view == "full"):
+            raise ScriptTraceError("invalid_arguments")
+        if view == "full":
+            return await self._full_trace(payload)
+        query = trace_path_summary.summary_query(
+            GET_SCRIPT_TRACE_CURSORS, tool="get_script_trace", item_id=payload["item_id"],
+            run_id=payload["run_id"])
+        position = trace_path_summary.open_summary_cursor(GET_SCRIPT_TRACE_CURSORS, cursor, query)
+        result = await self._command(payload)
+        if not isinstance(result, dict):
+            raise ScriptTraceError("invalid_provider_response")
+        sanitation = self._exit(
+            {"script_id": payload["item_id"], "run_id": payload["run_id"], "trace": result}
+        )
+        screened = sanitation.value
+        if not isinstance(screened, dict) or not isinstance(screened.get("trace"), dict):
+            raise ScriptTraceError("invalid_provider_response")
+        summary = trace_path_summary.summarize_detail(
+            # The identity shown is the screened one, never the raw argument.
+            screened["trace"], id_key="script_id", item_id=screened.get("script_id"),
+            run_id=screened.get("run_id"), partial=trace_sanitization_partial(sanitation),
+            with_trigger=False)
+        return {
+            "script_id": screened.get("script_id"),
+            "run_id": screened.get("run_id"),
+            **trace_path_summary.signed_page(GET_SCRIPT_TRACE_CURSORS, summary, query=query,
+                                             position=position),
+            **self._evidence(sanitation, False),
+        }
+
+    async def _full_trace(self, payload: dict[str, Any]) -> dict[str, Any]:
+        # HAMCP-446 (C1): the 2.11.0 body (tests/fixtures/hamcp446 pins it).
         result = await self._command(payload)
         if not isinstance(result, dict):
             raise ScriptTraceError("invalid_provider_response")
