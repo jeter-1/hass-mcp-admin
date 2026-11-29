@@ -6,7 +6,9 @@ from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from ..entity_reconciliation.contracts import DEFAULT_LIMIT, MAX_DOMAINS, MAX_LIMIT, validate_arguments
+from ..entity_reconciliation.contracts import (
+    DEFAULT_LIMIT, MAX_CURSOR_CHARS, MAX_DOMAINS, MAX_LIMIT, validate_arguments,
+)
 from ..entity_reconciliation.service import ENTITY_RECONCILIATION
 from ..tool_framework import run_structured
 from .compatibility import SETTINGS
@@ -15,6 +17,7 @@ from .compatibility import SETTINGS
 async def get_unregistered_entities(
     domains: Annotated[list[str] | None, Field(min_length=1, max_length=MAX_DOMAINS)] = None,
     limit: Annotated[int, Field(strict=True, ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+    cursor: Annotated[str, Field(strict=True, max_length=MAX_CURSOR_CHARS)] = "",
 ) -> str:
     """List entities that have a state but no entity registry entry. Read-only.
 
@@ -26,12 +29,17 @@ async def get_unregistered_entities(
     search/related resolves exactly one. The defining file is never asserted:
     Core does not record it. Any unreadable source makes the result partial
     with reasons. Never registers, renames or removes an entity.
+    Pages in entity_id order: pass next_cursor back as cursor, with the same
+    domains, while has_more is true. Each page reflects its own read; a
+    changed match set or a server restart refuses the cursor, so start again
+    without one. On a later page, truncated and the not-listed omissions
+    describe the rows after that page.
     """
     metadata = {"provider": "engineering", "data_providers": ["direct_ha_api"],
                 "upstream_calls": 0, "fallback_occurred": False}
 
     async def action():
-        result = await ENTITY_RECONCILIATION.require().report(domains, limit)
+        result = await ENTITY_RECONCILIATION.require().report(domains, limit, cursor)
         metadata["completeness"] = result["completeness"]
         return result
 

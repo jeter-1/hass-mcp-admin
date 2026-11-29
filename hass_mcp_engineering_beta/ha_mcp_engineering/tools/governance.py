@@ -107,6 +107,8 @@ IDENTIFIER_INPUTS: dict[str, tuple[str, ...]] = {
         "operations[].target_id",
         "operations[].helper_type",
         "operations[].depends_on",
+        # HAMCP-346 J-5: a closed selector list, screened like depends_on.
+        "operations[].keep_current_fields",
     ),
     "create_dashboard_update_plan": (
         "url_path",
@@ -186,8 +188,23 @@ class ConfigurationOperation(TypedDict):
     action: Literal["create", "update"]
     target_id: str
     proposed_config: dict[str, Any]
-    helper_type: NotRequired[Literal["input_boolean", "input_number"]]
+    helper_type: NotRequired[
+        Literal[
+            "input_boolean",
+            "input_number",
+            "counter",
+            "input_button",
+            "input_datetime",
+            "input_select",
+            "input_text",
+            "timer",
+        ]
+    ]
     depends_on: NotRequired[Annotated[list[str], Field(max_length=8)]]
+    # HAMCP-346 J-5: keep the stored input_text initial without sending it.
+    keep_current_fields: NotRequired[
+        Annotated[list[Literal["initial"]], Field(max_length=1)]
+    ]
 
 
 ConfigurationOperations = Annotated[
@@ -529,15 +546,29 @@ async def get_change_plan(
     )
 
 
-async def list_change_plans(status: str = "", limit: int = 20) -> str:
-    """List bounded change-plan summaries, optionally filtered by exact status."""
+async def list_change_plans(
+    status: str = "",
+    limit: int = 20,
+    cursor: Annotated[str, Field(strict=True, max_length=paging.MAX_CURSOR_CHARS)] = "",
+) -> str:
+    """List bounded change-plan summaries, optionally filtered by exact status.
+    Pages newest first: pass next_cursor back as cursor, with the same
+    status, while has_more is true. total counts the plans the store's index
+    holds for the filter; a page can hold fewer rows than limit when a plan
+    no longer matches. A changed plan set or a server restart refuses the
+    cursor, so start again without one."""
     return await run_structured(
         "list_change_plans",
         "Returned bounded governed change-plan summaries.",
         _screened(
             "list_change_plans",
             locals(),
-            lambda: GOVERNANCE.require().list_plans(status=status, limit=limit),
+            lambda: GOVERNANCE.require().list_plans(
+                status=status,
+                limit=limit,
+                cursor=cursor,
+                page_budget_chars=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
+            ),
         ),
         response_limit=SETTINGS.response_size_limit,
     )

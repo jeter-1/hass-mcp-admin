@@ -19,6 +19,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from .. import paging
 from ..clients.mcp import (
     DashboardTransportError,
     McpDashboardHandshake,
@@ -36,6 +37,7 @@ from ..clients.ha_mcp_endpoint import (
 )
 from ..configuration import Settings, parse_upstream_dashboard_endpoint
 from ..errors import DashboardProviderError, ErrorCode, GovernanceError
+from ..incident_logs.cursor import CursorCodec
 from ..models.responses import SuccessResponse, _compact_json
 from ..observability import METRICS
 from ..request_context import (
@@ -184,6 +186,9 @@ MAX_WARNING_CHARS = 512
 SAFE_UPSTREAM_ERROR_CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 SAFE_UPSTREAM_ACTION = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 RESPONSE_ENVELOPE_RESERVE = 16_000
+# HAMCP-528: the PC-1 cursor of the list_dashboards tool. Its key is per
+# process, so a restart ends a walk.
+DASHBOARD_LIST_CURSORS = CursorCodec("list_dashboards")
 # HAMCP-319 section 6.3 (F4): exact releases whose get mode always reports
 # whether Home Assistant holds a saved config (9.1.0 _finalize_get_result).
 # On these releases anything but ``stored_config: true`` never yields a
@@ -607,6 +612,167 @@ class UpstreamDashboardProvider:
                 "include_screenshot": False,
             },
             normalizer=normalize,
+        )
+
+    async def list_dashboards_page(
+        self, *, limit: int, cursor: str, response_limit: int
+    ) -> DashboardProviderResult:
+        """One PC-1 page of the dashboard inventory (HAMCP-528).
+
+        For the ``list_dashboards`` tool only. ``list_dashboards`` above is
+        unchanged: the governed dashboard preread (``f3_dashboard/gateway.py``)
+        still calls it, with the same request and the same result. This
+        method sends that same upstream request. The cursor is checked before
+        it and the set digest after it, outside ``_execute``, so a refusal
+        keeps its own code.
+
+        Rows page in ``url_path`` order. A page is partial for its own rows'
+        redactions, for upstream warning redactions, for malformed items and
+        a collapsed empty list (facts of the whole read, with no row to
+        follow), and while rows remain or a row was omitted.
+        """
+
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ValueError("limit must be an integer from 1 through 200")
+        codec = DASHBOARD_LIST_CURSORS
+        fingerprint = codec.fingerprint({})
+        # Refused before any upstream dispatch (PC-1).
+        position = paging.open_cursor(codec, cursor, fingerprint)
+        read: dict[str, Any] = {}
+
+        def normalize(
+            payload: dict[str, Any], exchange: McpDashboardRead
+        ) -> DashboardProviderResult:
+            dashboards = payload.get("dashboards")
+            if not isinstance(dashboards, list):
+                self._raise("invalid_response", dispatched=True)
+            # Upstream warnings and dropped items are on every page; each
+            # row's redactions count only on the page that holds it.
+            shared = RedactionTally()
+            warnings = self._upstream_warnings(payload, shared)
+            rows: list[tuple[dict[str, Any], RedactionTally]] = []
+            malformed = 0
+            for item in dashboards:
+                tally = RedactionTally()
+                safe = self._dashboard_metadata(item, tally)
+                if safe is None:
+                    malformed += 1
+                    _merge_tally(shared, tally)
+                    continue
+                rows.append((safe, tally))
+            rows.sort(key=lambda entry: entry[0]["url_path"])
+            collapsed_empty = (
+                not dashboards
+                and exchange.handshake.server_version
+                in COLLAPSIBLE_EMPTY_LIST_RELEASES
+            )
+            # Built inside the read, as ``list_dashboards`` builds it; the
+            # upstream identity's redactions are on every page.
+            metadata = self._metadata(exchange.handshake, "complete", shared)
+            read.update(
+                rows=rows, shared=shared, warnings=warnings, malformed=malformed,
+                collapsed_empty=collapsed_empty, metadata=metadata,
+            )
+            whole = RedactionTally()
+            _merge_tally(whole, shared)
+            for _row, tally in rows:
+                _merge_tally(whole, tally)
+            # The read's own outcome, for provider metrics; the page's
+            # completeness is decided below.
+            completeness = (
+                "partial" if malformed or whole.applied or collapsed_empty else "complete"
+            )
+            return DashboardProviderResult(
+                data={}, warnings=[], metadata={}, completeness=completeness,
+                provider_authority=self._optional_dashboard_provider_authority(
+                    exchange.handshake
+                ),
+            )
+
+        base = await self._execute(
+            operation="list_dashboards",
+            arguments={
+                "list_only": True,
+                "include_screenshot": False,
+            },
+            normalizer=normalize,
+        )
+        rows = read["rows"]
+        digest = paging.set_digest(codec, [row["url_path"] for row, _tally in rows])
+        try:
+            offset = position.require_set(codec, digest, len(rows))
+        except GovernanceError as exc:
+            # The read was dispatched; the refusal says so.
+            raise GovernanceError(exc.code, details={
+                **exc.details, "upstream_dispatch_occurred": True,
+            }) from None
+        window = rows[offset : offset + limit]
+        page = paging.fill_page(
+            [row for row, _tally in window],
+            codec=codec,
+            query=fingerprint,
+            digest=digest,
+            offset=offset,
+            total=len(rows),
+            row_key="dashboards",
+            identity="url_path",
+            budget=response_limit - RESPONSE_ENVELOPE_RESERVE,
+        )
+        omitted = page.get("omitted_ids", [])
+        # True while rows remain or a row was omitted, as on search_services.
+        page["truncated"] = page["has_more"] or bool(omitted)
+        # Every row the page consumed: returned, or named in omitted_ids.
+        redactions = RedactionTally()
+        _merge_tally(redactions, read["shared"])
+        for _row, tally in window[: len(page["dashboards"]) + len(omitted)]:
+            _merge_tally(redactions, tally)
+        warnings = list(read["warnings"])
+        if read["malformed"]:
+            warnings.append(
+                f"{read['malformed']} malformed dashboard metadata item(s) were omitted."
+            )
+        # Each warning names why the page was cut (review R1-DASHBOARD-LIMIT-WARNING).
+        if page["page_limit_reason"] == "limit":
+            warnings.append(
+                "The dashboard inventory was bounded by the requested limit."
+            )
+        elif page["page_limit_reason"] == "response_size_limit":
+            warnings.append(
+                "The dashboard inventory page was bounded by the response size "
+                "limit; more dashboards remain."
+            )
+        if omitted:
+            warnings.append(
+                f"{len(omitted)} dashboard(s) too large for any page were omitted "
+                "and are named in omitted_ids."
+            )
+        metadata = read["metadata"]
+        if redactions.applied:
+            warnings.append(
+                "Sensitive dashboard metadata was redacted; the inventory "
+                "is not complete."
+            )
+        if read["collapsed_empty"]:
+            warnings.append(
+                "The dashboard registry list is empty; this upstream "
+                "release reports a failed registry read as an empty list, "
+                "so dashboard absence is unavailable."
+            )
+        completeness = (
+            "partial"
+            if page["truncated"] or read["malformed"] or redactions.applied
+            or read["collapsed_empty"]
+            else "complete"
+        )
+        metadata["completeness"] = completeness
+        if redactions.applied:
+            metadata["redaction"] = redactions.summary()
+        return DashboardProviderResult(
+            data=page,
+            warnings=warnings[:20],
+            metadata=metadata,
+            completeness=completeness,
+            provider_authority=base.provider_authority,
         )
 
     async def get_dashboard_config(
@@ -2515,6 +2681,14 @@ def _upstream_config_hash(value: Any) -> str:
 
     encoded = _canonical_json(value, ensure_ascii=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def _merge_tally(into: RedactionTally, other: RedactionTally) -> None:
+    """Add ``other``'s redaction counts to ``into`` (HAMCP-528)."""
+
+    into.redacted_field_count += other.redacted_field_count
+    into.categories.update(other.categories)
+    into.marker_collision_count += other.marker_collision_count
 
 
 def _engineering_config_hash(value: Any) -> str:

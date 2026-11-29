@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(Path(__file__).parent))
 
 from ha_mcp_engineering.f3_dashboard.artifact_store import DashboardArtifactStore  # noqa: E402
+from ha_mcp_engineering.f3_dashboard.constants import MAX_RAW_CONFIG_BYTES  # noqa: E402
 from ha_mcp_engineering.f3_dashboard.errors import PatchCompilationError, PlanningError, RawEvidenceError  # noqa: E402
 from ha_mcp_engineering.f3_dashboard.models import AtomicityStatus  # noqa: E402
 from ha_mcp_engineering.f3_dashboard.observability import DashboardWriteObservability  # noqa: E402
@@ -98,7 +99,7 @@ class RawDashboardEvidenceTests(unittest.TestCase):
                 build_raw_dashboard_evidence(candidate, requested_url_path=requested)
 
     def test_oversized_raw_configuration_is_rejected(self):
-        config = {"title": "x" * 40_100}
+        config = {"title": "x" * (MAX_RAW_CONFIG_BYTES + 100)}
         with self.assertRaises(RawEvidenceError):
             build_raw_dashboard_evidence(
                 make_preread(config), requested_url_path="synthetic-dashboard"

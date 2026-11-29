@@ -9,8 +9,9 @@ INSTRUCTIONS = """Operating procedure for this Home Assistant admin server:
 1. Debug with evidence, not hypothesis.
 2. Read blueprint source before reasoning about blueprint behavior.
 3. Test Jinja templates against live state before configuration writes.
-4. Automation, script, input_boolean, and input_number configuration writes
-   and entity registry metadata, enable/disable, assistant exposure, and label create/edit updates require an immutable change plan, exact-hash external approval, ordered
+4. Automation, script, input_boolean, and input_number configuration writes,
+   counter, input_button, input_datetime, input_select, input_text, and timer
+   settings updates, and entity registry metadata, enable/disable, assistant exposure, and label create/edit updates require an immutable change plan, exact-hash external approval, ordered
    governed apply, and exact read-back verification.
 5. Multi-operation plans are non-atomic, stop on the first failure, and never
    roll back automatically. Inspect every per-step result and remaining risk.

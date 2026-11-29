@@ -2,10 +2,11 @@
 
 Fixtures model the Home Assistant Core 2026.11.3 (92da9f15) reply shapes of
 ``GET /api/states``, the area, floor, label, entity and device registry
-lists, ``config/entity_registry/get_entries``, ``search/related`` and the six
-``input_*/list`` collections. HAMCP-501 W6 S1 b+ (approved by Josh as relayed
-by the architect) removed the ``automation/config``, ``script/config`` and
-scene configuration reads: those bodies are searched only through the
+lists, ``config/entity_registry/get_entries``, ``search/related``, the six
+``input_*/list`` collections and (HAMCP-551, read by ``get_helper_settings``
+only) ``timer/list`` and ``counter/list``. HAMCP-501 W6 S1 b+ (approved by
+Josh as relayed by the architect) removed the ``automation/config``,
+``script/config`` and scene configuration reads: those bodies are searched only through the
 delegated sub-call, which scrubs them. Everything is synthetic; no live Home
 Assistant. The module is not registered or routed, so these tests drive it
 directly.
@@ -68,6 +69,9 @@ EXPECTED_TABLE = {
     **{f"{domain}_list": ("websocket", f"{domain}/list", "core.basic_websocket_read", False, "rows")
        for domain in ("input_boolean", "input_number", "input_select", "input_text", "input_datetime",
                       "input_button")},
+    # HAMCP-551: read by get_helper_settings only; native search never issues them.
+    "timer_list": ("websocket", "timer/list", "core.basic_websocket_read", False, "rows"),
+    "counter_list": ("websocket", "counter/list", "core.basic_websocket_read", False, "rows"),
     "entity_registry_entries": ("websocket", "config/entity_registry/get_entries",
                                 "core.basic_websocket_read", False, "entries"),
     # HAMCP-447: native dashboard search.
@@ -135,6 +139,11 @@ def healthy():
         **{f"{domain}/list": [{"id": "guest_mode", "name": "Guest mode", "icon": "mdi:account"}]
            for domain in ("input_boolean", "input_number", "input_select", "input_text", "input_datetime",
                           "input_button")},
+        # HAMCP-551: Core 2026.11.3 stored timer and counter items (synthetic).
+        "timer/list": [{"id": "synthetic_timer_a", "name": "Synthetic timer", "icon": None,
+                        "duration": "0:05:00", "restore": False}],
+        "counter/list": [{"id": "synthetic_count_a", "name": "Synthetic counter", "icon": None,
+                          "initial": 0, "minimum": None, "maximum": 10, "step": 1, "restore": True}],
         # Core 2026.11.3 ``lovelace/dashboards/list`` and batched ``lovelace/config``
         # outcomes (HAMCP-447; synthetic).
         "lovelace/dashboards/list": [
@@ -490,6 +499,15 @@ class InventoryTests(Base):
         # Helper rows are kept whole for body search.
         helpers = await session.inventory("input_select_list")
         self.assertEqual(helpers.value["guest_mode"], {"id": "guest_mode", "name": "Guest mode", "icon": "mdi:account"})
+        # HAMCP-551: so are the timer and counter rows get_helper_settings reads.
+        timers = await session.inventory("timer_list")
+        self.assertEqual(timers.value["synthetic_timer_a"], {
+            "id": "synthetic_timer_a", "name": "Synthetic timer", "icon": None, "duration": "0:05:00",
+            "restore": False})
+        counters = await session.inventory("counter_list")
+        self.assertEqual(counters.value["synthetic_count_a"], {
+            "id": "synthetic_count_a", "name": "Synthetic counter", "icon": None, "initial": 0,
+            "minimum": None, "maximum": 10, "step": 1, "restore": True})
         with self.assertRaises(TypeError):
             states.value["new"] = {}
 
@@ -845,8 +863,9 @@ class ReachabilityTests(unittest.TestCase):
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts",
                 "ha_mcp_engineering.search.engine")),
             # HAMCP-519: get_helper_settings reads through the fixed Core read
-            # contracts (the entity registry and input_*/list rows) and the
-            # session's INVALID marker; it adds no Core command.
+            # contracts (the entity registry and input_*/list rows; HAMCP-551
+            # added the timer/list and counter/list rows to that closed table)
+            # and the session's INVALID marker.
             ("ha_mcp_engineering/helper_settings/contracts.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             ("ha_mcp_engineering/helper_settings/service.py", (

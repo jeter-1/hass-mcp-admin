@@ -12,6 +12,11 @@ Historical descriptor pins remove exactly these changes, asserting each added
 part is present once and has the reviewed shape, so every other byte of the
 old descriptor stays pinned. Undo this before HAMCP-508, whose lines these
 follow.
+HAMCP-528 adds the same optional ``cursor`` input to ``search_services``,
+``get_unregistered_entities``, ``list_dashboards`` and ``list_change_plans``
+and appends five lines to each description, before the trailing docstring
+indent of the second and third. Their other inputs are unchanged. The two
+helpers below undo it with HAMCP-425's.
 """
 
 import json
@@ -57,6 +62,53 @@ HAMCP425_UNCHANGED_INPUTS = {
 }
 HAMCP425_TOOLS = tuple(HAMCP425_APPENDED_LINES)
 
+HAMCP528_APPENDED_LINES = {
+    "search_services": (
+        "\n"
+        "    Pages in service order: pass next_cursor back as cursor, with the same\n"
+        "    query, while has_more is true. Each page reflects its own read; a changed\n"
+        "    match set or a server restart refuses the cursor, so start again without\n"
+        "    one. A row too large for any page is named in omitted_ids.\n"
+        "    truncated is true when more pages remain or a row was omitted."
+    ),
+    "get_unregistered_entities": (
+        "\n"
+        "    Pages in entity_id order: pass next_cursor back as cursor, with the same\n"
+        "    domains, while has_more is true. Each page reflects its own read; a\n"
+        "    changed match set or a server restart refuses the cursor, so start again\n"
+        "    without one. On a later page, truncated and the not-listed omissions\n"
+        "    describe the rows after that page."
+    ),
+    "list_dashboards": (
+        "\n"
+        "    Pages in url_path order: pass next_cursor back as cursor while has_more\n"
+        "    is true. Each page reflects its own read; a changed dashboard set or a\n"
+        "    server restart refuses the cursor, so start again without one. A row too\n"
+        "    large for any page is named in omitted_ids. truncated is true when more\n"
+        "    pages remain or a row was omitted."
+    ),
+    "list_change_plans": (
+        "\n"
+        "    Pages newest first: pass next_cursor back as cursor, with the same\n"
+        "    status, while has_more is true. total counts the plans the store's index\n"
+        "    holds for the filter; a page can hold fewer rows than limit when a plan\n"
+        "    no longer matches. A changed plan set or a server restart refuses the\n"
+        "    cursor, so start again without one."
+    ),
+}
+# The docstring text each description had after the lines, at the base.
+HAMCP528_DESCRIPTION_TAILS = {
+    "search_services": "", "get_unregistered_entities": "\n    ", "list_dashboards": "\n    ",
+    "list_change_plans": "",
+}
+HAMCP528_UNCHANGED_INPUTS = {
+    "search_services": {"limit", "query"},
+    "get_unregistered_entities": {"domains", "limit"},
+    "list_dashboards": {"limit"},
+    "list_change_plans": {"limit", "status"},
+}
+HAMCP528_TOOLS = tuple(HAMCP528_APPENDED_LINES)
+
 HAMCP492_TOOL = "configuration_integrity_analysis"
 HAMCP492_DESCRIPTION_LINES = (
     "    A compact page holds at most 24000 characters. For the whole-analysis\n"
@@ -65,20 +117,34 @@ HAMCP492_DESCRIPTION_LINES = (
 
 
 def without_hamcp425_inputs(case, name, schema):
-    """Tool ``name``'s parameters schema without the HAMCP-425 ``cursor`` input."""
+    """Tool ``name``'s parameters schema without the HAMCP-425 or HAMCP-528 ``cursor`` input."""
 
     schema = json.loads(json.dumps(schema))
     case.assertEqual(schema["properties"].pop("cursor"), HAMCP425_CURSOR_PROPERTY)
     case.assertNotIn("cursor", schema.get("required", []))
-    case.assertEqual(set(schema["properties"]), HAMCP425_UNCHANGED_INPUTS[name])
+    unchanged = HAMCP425_UNCHANGED_INPUTS.get(name) or HAMCP528_UNCHANGED_INPUTS[name]
+    case.assertEqual(set(schema["properties"]), unchanged)
     return schema
+
+
+def without_hamcp528_descriptor_change(case, name, descriptor):
+    """Tool ``name``'s descriptor with the reviewed HAMCP-528 change undone."""
+
+    descriptor = json.loads(json.dumps(descriptor))
+    descriptor["inputSchema"] = without_hamcp425_inputs(case, name, descriptor["inputSchema"])
+    lines, tail = HAMCP528_APPENDED_LINES[name], HAMCP528_DESCRIPTION_TAILS[name]
+    description = descriptor["description"]
+    case.assertEqual(description.count(lines), 1)
+    case.assertTrue(description.endswith(lines + tail))
+    descriptor["description"] = description[: -len(lines + tail)] + tail
+    return descriptor
 
 
 def without_hamcp425_schema_changes(case, schemas):
     """``schemas`` (name -> parameters) with the HAMCP-425 input undone where present."""
 
     schemas = dict(schemas)
-    for name in HAMCP425_TOOLS:
+    for name in HAMCP425_TOOLS + HAMCP528_TOOLS:
         if name in schemas:
             schemas[name] = without_hamcp425_inputs(case, name, schemas[name])
     return schemas
@@ -107,12 +173,15 @@ def without_hamcp492_descriptor_change(case, descriptor):
 
 
 def without_hamcp425_descriptor_changes(case, descriptors):
-    """``descriptors`` (name -> descriptor) with the HAMCP-425 and HAMCP-492 changes undone where present."""
+    """``descriptors`` (name -> descriptor) with the HAMCP-425, HAMCP-492 and HAMCP-528 changes undone where present."""
 
     descriptors = dict(descriptors)
     for name in HAMCP425_TOOLS:
         if name in descriptors:
             descriptors[name] = without_hamcp425_descriptor_change(case, name, descriptors[name])
+    for name in HAMCP528_TOOLS:
+        if name in descriptors:
+            descriptors[name] = without_hamcp528_descriptor_change(case, name, descriptors[name])
     if HAMCP492_TOOL in descriptors:
         descriptors[HAMCP492_TOOL] = without_hamcp492_descriptor_change(case, descriptors[HAMCP492_TOOL])
     return descriptors

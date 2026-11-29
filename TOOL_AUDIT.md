@@ -49,6 +49,112 @@ listed. Pages of up to 200 (default 100) by `helper_key` with the shared
 PC-1 cursor. Any unreadable source or drifted field makes the result partial
 with reasons. It never creates, changes, reloads or deletes a helper.
 
+Release 2.12.0 (HAMCP-551) adds UI-created timer and counter helpers, read
+from `timer/list` and `counter/list` and included when `domains` is omitted:
+timer duration (its configured length, not the time remaining) and restore;
+counter initial (its stored reset value, not its current count), minimum,
+maximum, step and restore. The `domains` enum grows
+from six to eight values, a public input schema change. The reply keys are
+unchanged (the new domains' `settings` hold the fields above), as are the
+category, routing, policy, capability, risk, annotations and Core gate
+mapping above. `schedule` is not read.
+
+## Trace watch lifetime, eviction order and notice (2.12.0 build, HAMCP-546)
+
+There is no new tool, route, permission, option or Home Assistant write; the
+catalog stays at 89 tools. There is no persistent notification, no automatic
+renewal and no larger cap (Josh, C6).
+
+**`set_automation_trace_watch`**
+- `duration_hours` is now 1 to 2,160, default 168; it was 1 to 168, default
+  24 (Josh, C3 and Q3).
+- 2,161 is refused as before: `invalid_request` and `invalid_arguments`,
+  with provider `none` and no Core call.
+- The warning window is a tenth of the term, kept between 24 and 168 hours
+  and never more than half the term.
+- The description is rewritten.
+
+**Watch rows** add these runtime-only fields:
+- `warning_window_hours`;
+- `ring_size` and `ring_size_source`: `trace_config` from the newest
+  fetched detail, stored or not, or `assumed_default` (5) before the first
+  fetched detail and after a restart;
+- `unreadable_evicted_count`.
+
+The retention-gap check uses `ring_size`.
+
+**The `list` action** adds `counter_scopes`, `limits.default_duration_hours`
+and `watch_notice`. The lifecycle block's `warning_window_hours` reports the
+168-hour cap.
+
+**`watch_notice`** appears while a watch is in its warning window or lapsed
+in the last 7 days. It holds at most 10 items: `automation_id`, `status`,
+the times and `window_hours`. It is shown on `list_trace_snapshots` and in
+`get_server_health` `trace_watches`, never on a get. The
+`list_trace_snapshots` description gains one sentence; its inputs are
+unchanged.
+
+**Eviction**
+- An unreadable record goes first.
+- Next is the oldest duplicate path, counting the new capture.
+- In `executed` mode, the oldest non-failure goes next.
+- When only distinct failures are left, a new failure evicts the oldest
+  failure (Josh, C4, in place of the design's refusal), and a non-failure
+  is refused as `failures_protected` (HAMCP-389, unchanged).
+- In `failures` mode the oldest goes last.
+- A run with only a trace `error` now counts as a failure.
+
+One best-effort `trace_watch_expiring` audit row is written per watch per
+term. Which rows were written is held in memory, so a restart can write a
+row again.
+
+## Condition-blocked watch capture (2.12.0 build, HAMCP-546 PR C)
+
+There is no new tool, route, permission or Home Assistant write; the catalog
+stays at 89 tools. The default modes are unchanged (Josh: "Ok for the trace
+snapshots", Q1 and Q2 as relayed).
+
+**`set_automation_trace_watch`**
+- New optional input `include_condition_failures` (strict boolean, default
+  false). It is an `add` input only: sending it on `remove`, `list` or
+  `renew`, false included, is refused as `invalid_arguments`, with no Core
+  call. A replacing `add` sets it again, as it sets the mode.
+- With it, the watch also captures `failed_conditions` runs in either mode.
+  `not_triggered` runs are never captured.
+- A captured `failed_conditions` run without an `error` field whose path
+  (outcome, last step and branches) the watch already holds is not stored
+  and evicts nothing: outcome `duplicate_condition_blocked`. The quota is
+  unchanged.
+- At quota such a blocked run is a non-failure in either mode, so it never
+  evicts a distinct failure: the oldest duplicate goes first, else the
+  oldest non-failure (an earlier blocked run in `failures` mode); with only
+  distinct failures held it is not stored (`failures_protected`, counted in
+  `uncaptured_runs`). Executed and failure runs, and every watch without the
+  flag, keep today's rules exactly (architect, within C4 and C5).
+- Watch rows add `include_condition_failures` and the runtime-only
+  `duplicate_condition_blocked_count`; lapsed rows add
+  `include_condition_failures`; `counter_scopes` names the new count.
+- The audit row of an `add` records `include_condition_failures`.
+
+**Store.** The flag is kept in the watch sidecar as `condition_capture`
+(sorted watch IDs, at most 40). It is written only while not empty, under the
+slot model `trace-watch-sidecar-v2`; otherwise the slot is the exact v1 shape,
+so a store that never set the flag is written byte for byte as 2.11.0 wrote
+it. Shipped 2.11.0 treats a v2 slot as damage, and damage to either slot
+resets the whole sidecar state. Clearing the flag therefore does not make a
+downgrade lossless until later writes have replaced every v2 slot. A
+downgrade while a v2 slot is present resets the sidecar state:
+- lost: priority, renewal and lapsed records, the flag, and what only the
+  sidecar holds (watches 11-20 and snapshot entries past the v1 index bounds
+  of 200 snapshots and 32 MiB);
+- kept and readable: the watches and snapshots in the v1 `index.json`.
+
+Josh accepted this loss with disclosure, with no storage redesign (Q12,
+2026-11-29).
+
+The fixture (four watches, no sidecar overflow) and its shipped-code verdicts
+are in `tests/fixtures/hamcp546_v2_11_0_trace_store_provenance.json`.
+
 ## Trace watch connection, skips and eviction (2.4.2-beta.15, HAMCP-431, HAMCP-524, HAMCP-389)
 
 No new tool, route, permission, option or Home Assistant write. The

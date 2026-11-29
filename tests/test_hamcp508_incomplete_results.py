@@ -138,10 +138,14 @@ class TraceListShape(unittest.IsolatedAsyncioTestCase):
         rows = _trace_rows(2)
         payload = await self.call(rows)
         self.assertEqual(set(payload), {"traces", "returned", "source_truncated", "retention"})
-        # The headers are exactly what the bare list held before SI-5.
-        self.assertEqual(payload["traces"], [header.public() for header in normalize_trace_list(rows).headers])
+        # The headers are exactly what the bare list held before SI-5, plus
+        # (HAMCP-446) the screened trigger and not_triggered on each row.
+        self.assertEqual([{key: row[key] for key in row if key not in ("trigger", "not_triggered")}
+                          for row in payload["traces"]],
+                         [header.public() for header in normalize_trace_list(rows).headers])
         self.assertEqual(set(payload["traces"][0]), {"run_id", "timestamp", "started_at", "finished_at", "state",
-                                                     "script_execution", "last_step", "error"})
+                                                     "script_execution", "last_step", "error",
+                                                     "trigger", "not_triggered"})
         self.assertEqual((payload["returned"], payload["source_truncated"]), (2, False))
         retention = payload["retention"]
         self.assertEqual(retention["source"], "core_stored_trace_ring")

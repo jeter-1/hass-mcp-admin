@@ -52,6 +52,7 @@ from ..trace_normalization import (
     trace_sanitization_warning,
 )
 from ..tool_framework import run_structured, timing_since
+from .. import trace_path_summary
 from ..version import BUILD_DIRTY, BUILD_SHA
 from ..providers.upstream_dashboard import UPSTREAM_DASHBOARD
 
@@ -90,6 +91,9 @@ LIST_AUTOMATIONS_CURSORS = CursorCodec("list_automations")
 LIST_DEVICES_CURSORS = CursorCodec("list_devices")
 LIST_ENTITY_REGISTRY_CURSORS = CursorCodec("list_entity_registry")
 SEARCH_ENTITIES_CURSORS = CursorCodec("search_entities")
+SEARCH_SERVICES_CURSORS = CursorCodec("search_services")
+# HAMCP-446 (C-3): summary pages of one automation run.
+GET_AUTOMATION_TRACE_CURSORS = CursorCodec("get_automation_trace")
 ListCursor = Annotated[str, Field(strict=True, max_length=paging.MAX_CURSOR_CHARS)]
 LOGGER = get_logger("compatibility")
 
@@ -742,7 +746,9 @@ async def render_template(template: str) -> str:
 async def list_automation_traces(automation_id: str) -> str:
     """List recent execution traces for an automation. automation_id is the
     internal id (the 'id' attribute, not the entity_id) — get it from
-    list_automations. Returns run_ids, timestamps, and last_step.
+    list_automations. Returns run_ids, timestamps, and last_step, with each
+    run's trigger description (credential-screened, at most 200 characters)
+    and not_triggered.
     Returns an object: traces, returned, source_truncated and retention. Core
     keeps only each automation's newest traces (default 5), so older runs are
     not listed."""
@@ -750,8 +756,9 @@ async def list_automation_traces(automation_id: str) -> str:
         ws_command,
         automation_id,
         known_secrets=(ACCESS_SECRET, HA_TOKEN),
+        with_trigger=True,
     )
-    slim = [header.public() for header in normalized.headers]
+    slim = [header.row() for header in normalized.headers]
     # HAMCP-508 SI-5: the list is Core's stored ring, not every recent run.
     runs = sum(not header.not_triggered for header in normalized.headers)
     not_triggered = len(slim) - runs
@@ -776,14 +783,92 @@ async def list_automation_traces(automation_id: str) -> str:
 
 
 @mcp.tool()
-async def get_automation_trace(automation_id: str, run_id: str) -> str:
-    """Full step-by-step trace of one automation run: which triggers fired,
-    how each condition evaluated, and where execution stopped. The single
-    best debugging tool here. Engineering withholds credential-like and
-    known-secret values and shortens strings over 2,000 characters; such a
-    trace is marked partial and names the withheld categories. A value an
-    automation resolved from !secret is withheld only when it matches a
-    credential pattern."""
+async def get_automation_trace(
+    automation_id: str,
+    run_id: str,
+    view: Annotated[Any, WithJsonSchema(
+        {"type": "string", "enum": list(trace_path_summary.VIEWS), "default": "summary"}
+    )] = trace_path_summary.DEFAULT_VIEW,
+    cursor: ListCursor = "",
+) -> str:
+    """Step-by-step trace of one automation run: which trigger fired, how each
+    condition evaluated, which branch each choose or if took, and where
+    execution stopped. The single best debugging tool here. For one run's
+    steps and branch path, use this tool; the delegated
+    ha_get_automation_traces returns no step detail.
+    view="summary" (the default) returns the trigger, the branches taken and
+    one bounded row per step, without variable values, service data or
+    config; a long summary pages, so pass integrity.next_cursor until it is
+    null. view="full" returns Core's whole trace as 2.11.0 did.
+    Engineering withholds credential-like and known-secret values and
+    shortens strings over 2,000 characters; such a trace is marked partial
+    and names the withheld categories. A value an automation resolved from
+    !secret is withheld only when it matches a credential pattern."""
+    # HAMCP-446: the view arrives raw (no SDK coercion) and only an exact
+    # name selects one; a cursor belongs to the summary walk only.
+    if not trace_path_summary.is_view(view):
+        raise GovernanceError(
+            ErrorCode.VALIDATION_FAILURE,
+            details={"field": "view", "reason": "not_a_view"},
+        )
+    if view == "full":
+        if cursor:
+            raise GovernanceError(
+                ErrorCode.VALIDATION_FAILURE,
+                details={"field": "cursor", "reason": "not_allowed_with_full_view"},
+            )
+        return await _automation_trace_full(automation_id, run_id)
+    query = trace_path_summary.summary_query(
+        GET_AUTOMATION_TRACE_CURSORS,
+        tool="get_automation_trace",
+        item_id=automation_id,
+        run_id=run_id,
+    )
+    position = trace_path_summary.open_summary_cursor(GET_AUTOMATION_TRACE_CURSORS, cursor, query)
+    result = await ws_command(
+        {
+            "type": "trace/get",
+            "domain": "automation",
+            "item_id": automation_id,
+            "run_id": run_id,
+        }
+    )
+    sanitized = sanitize_trace_detail(
+        result, known_secrets=(ACCESS_SECRET, HA_TOKEN)
+    )
+    partial = trace_sanitization_partial(sanitized)
+    detail = sanitized.value if isinstance(sanitized.value, dict) else {}
+    # The identity shown is Core's, as screened above, never the raw
+    # argument: an argument can match a known secret.
+    summary = trace_path_summary.summarize_detail(
+        detail,
+        id_key="automation_id",
+        item_id=detail.get("item_id"),
+        run_id=detail.get("run_id"),
+        partial=partial,
+    )
+    return json.dumps(
+        {
+            "success": True,
+            "operation": "get_automation_trace",
+            "data": trace_path_summary.signed_page(
+                GET_AUTOMATION_TRACE_CURSORS, summary, query=query, position=position
+            ),
+            "warnings": (
+                [trace_sanitization_warning(sanitized)] if partial else []
+            ),
+            "metadata": {
+                "completeness": "partial" if partial else "complete",
+                "sanitization": trace_sanitization_evidence(sanitized),
+            },
+        },
+        default=str,
+    )
+
+
+async def _automation_trace_full(automation_id: str, run_id: str) -> str:
+    # HAMCP-446 (C1): the 2.11.0 body, byte for byte
+    # (tests/fixtures/hamcp446/full_view_goldens.json pins it).
     result = await ws_command(
         {
             "type": "trace/get",
@@ -1076,15 +1161,24 @@ async def list_entity_registry(query: str = "", limit: int = 100, cursor: ListCu
 
 
 @mcp.tool()
-async def search_services(query: str, limit: int = 30) -> str:
+async def search_services(query: str, limit: int = 30, cursor: ListCursor = "") -> str:
     """Find services by substring match on 'domain.service', name, or
     description. Returns slim results (service, description, field names
     only) — use this for discovery, then list_services(domain) for full
-    field schemas. Much cheaper on context than list_services."""
-    services = await rest("GET", rest_path("/services"))
+    field schemas. Much cheaper on context than list_services.
+    Pages in service order: pass next_cursor back as cursor, with the same
+    query, while has_more is true. Each page reflects its own read; a changed
+    match set or a server restart refuses the cursor, so start again without
+    one. A row too large for any page is named in omitted_ids.
+    truncated is true when more pages remain or a row was omitted."""
     requested_limit = int(limit)
     effective_limit = max(1, min(requested_limit, 100))
     q = query.lower()
+    codec = SEARCH_SERVICES_CURSORS
+    fingerprint = codec.fingerprint({"query": q})
+    # Refused before the read (PC-1).
+    position = paging.open_cursor(codec, cursor, fingerprint)
+    services = await rest("GET", rest_path("/services"))
     out = []
     for dom in services:
         domain = dom.get("domain", "")
@@ -1101,27 +1195,31 @@ async def search_services(query: str, limit: int = 30) -> str:
                     "fields": sorted((meta.get("fields") or {}).keys()),
                 }
             )
-            if len(out) >= effective_limit:
-                return dump(
-                    {
-                        "count": len(out),
-                        "results": out,
-                        "requested_limit": requested_limit,
-                        "effective_limit": effective_limit,
-                        "maximum_limit": 100,
-                        "truncated": True,
-                    }
-                )
-    return dump(
-        {
-            "count": len(out),
-            "results": out,
+    # HAMCP-528 (PC-1): the whole match set in domain.service order, then one
+    # page of it, filled to the response limit less the envelope reserve.
+    out.sort(key=lambda row: row["service"])
+    digest = paging.set_digest(codec, [row["service"] for row in out])
+    offset = position.require_set(codec, digest, len(out))
+    reply = paging.fill_page(
+        out[offset : offset + effective_limit],
+        codec=codec,
+        query=fingerprint,
+        digest=digest,
+        offset=offset,
+        total=len(out),
+        row_key="results",
+        identity="service",
+        budget=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
+        extra={
             "requested_limit": requested_limit,
             "effective_limit": effective_limit,
             "maximum_limit": 100,
-            "truncated": False,
-        }
+        },
     )
+    # D6: true while pages remain or a row was omitted, so a match set of
+    # exactly ``limit`` rows is no longer reported as truncated.
+    reply["truncated"] = reply["has_more"] or bool(reply.get("omitted_ids"))
+    return dump(reply, limit=SETTINGS.response_size_limit)
 
 
 @mcp.tool()

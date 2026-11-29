@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 from typing import Any, Awaitable, Callable
 
+from .. import paging
 from ..clients.paths import rest_path
 from ..entity_ids import STRICT_ENTITY_ID
 from ..errors import (
@@ -15,10 +16,19 @@ from ..errors import (
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
+from ..incident_logs.cursor import CursorCodec
 from ..observability import METRICS
 from ..request_context import current_caller_id, current_telemetry
 from ..sanitization import sanitize_untrusted_data
 from . import contracts as c
+
+
+# HAMCP-528 (PC-1): one codec for the life of the process, so a restart
+# refuses every earlier cursor. The cursor format, key handling and checks
+# are ``paging.py``'s, unchanged.
+UNREGISTERED_ENTITY_CURSORS = CursorCodec("get_unregistered_entities")
+# The PC-1 keys added to the report, counted in its byte budget.
+PAGE_KEYS = ("returned", "total", "has_more", "next_cursor", "page_limit_reason")
 
 
 def utc_now() -> datetime:
@@ -149,14 +159,19 @@ class EntityReconciliationService:
         sources[-1].update(status="unavailable", reason="invalid_response")
 
     async def report(self, domains: tuple[str, ...] | list[str] | None = None,
-                     limit: int = c.DEFAULT_LIMIT) -> dict:
+                     limit: int = c.DEFAULT_LIMIT, cursor: str = "") -> dict:
         # A tuple is normalized; any other non-list (a string included) is
         # passed through unchanged so validation refuses it, never splits it.
         domains, limit = c.validate_arguments(
-            {"limit": limit} | ({} if domains is None else {
+            {"limit": limit, "cursor": cursor} | ({} if domains is None else {
                 "domains": list(domains) if type(domains) is tuple else domains}))
         if current_caller_id() == "anonymous":
             raise c.EntityReconciliationError("authority_unavailable")
+        # HAMCP-528: the cursor binds the domain filter (order-free, as the
+        # match uses it) and is refused before Core dispatch and any read.
+        codec = UNREGISTERED_ENTITY_CURSORS
+        fingerprint = codec.fingerprint({"domains": None if domains is None else sorted(domains)})
+        position = paging.open_cursor(codec, cursor, fingerprint)
         authority = self.authority()
         telemetry = current_telemetry()
         prior_error = telemetry.error_code if telemetry else None
@@ -193,10 +208,30 @@ class EntityReconciliationService:
         unregistered = sorted(state_ids - registry_ids)
         in_scope = [entity_id for entity_id in unregistered
                     if domains is None or entity_id.split(".", 1)[0] in domains]
-        listed = in_scope[:limit]
-        truncated = len(in_scope) > len(listed)
+        digest = paging.set_digest(codec, in_scope)
+        offset = position.require_set(codec, digest, len(in_scope))
+        listed = in_scope[offset:offset + limit]
+        # Rows after this page; on the first page exactly as before.
+        truncated = offset + len(listed) < len(in_scope)
         if truncated:
             omit("entities_not_listed_limit")
+
+        def page(kept: int, trimmed: bool) -> dict[str, Any]:
+            """The PC-1 keys for the first ``kept`` rows of this page."""
+
+            if listed and not kept:
+                # Every page advances at least one row (PC-1).
+                raise paging.page_exceeds_limit(codec.feature)
+            value = paging.fill_page(
+                [{"entity_id": entity_id} for entity_id in listed[:kept]],
+                codec=codec, query=fingerprint, digest=digest, offset=offset,
+                total=len(in_scope), row_key="entities", identity="entity_id",
+                budget=None, legacy_count=False, legacy_truncated=False,
+            )
+            if trimmed and value["has_more"]:
+                # The next cursor resumes at the first row the byte budget dropped.
+                value["page_limit_reason"] = "response_size_limit"
+            return {key: value[key] for key in PAGE_KEYS}
 
         platforms: dict[str, str | None] | None = None
         if listed:
@@ -285,7 +320,7 @@ class EntityReconciliationService:
         for source in sources:
             if source["status"] != "complete":
                 omit(f"source_{source['status']}:{source['source']}")
-        result = self._finish(result, omissions, omit)
+        result = self._finish(result, omissions, omit, page)
         if telemetry:
             telemetry.error_code = prior_error
             telemetry.result_status = "success" if result["complete"] else "partial"
@@ -298,20 +333,24 @@ class EntityReconciliationService:
             )
         return result
 
-    def _finish(self, result: dict, omissions: list[str], omit: Callable[[str], None]) -> dict:
+    def _finish(self, result: dict, omissions: list[str], omit: Callable[[str], None],
+                page: Callable[[int, bool], dict[str, Any]]) -> dict:
         """The single exit point: the complete envelope, sanitized once.
 
         Every field the caller can see, the omissions with their entity IDs
-        included, is assembled first and the strict sanitizer runs over the
-        whole envelope with the known secrets. Nothing is added afterwards; a
-        change (a redaction omission, entities dropped for the byte budget)
-        rebuilds the envelope and sanitizes it again.
+        and the PC-1 keys with ``next_cursor`` included, is assembled first
+        and the strict sanitizer runs over the whole envelope with the known
+        secrets. Nothing is added afterwards; a change (a redaction omission,
+        entities dropped for the byte budget) rebuilds the envelope and
+        sanitizes it again.
         """
 
+        trimmed = False
         while True:
             envelope = {**result, "omissions": list(omissions)}
             envelope["complete"] = not omissions
             envelope["completeness"] = "complete" if envelope["complete"] else "partial"
+            envelope.update(page(len(result["entities"]), trimmed))
             sanitized = sanitize_untrusted_data(envelope, known_secrets=self.known_secrets, max_string=255)
             if sanitized.failed_closed:
                 raise c.EntityReconciliationError("sources_unavailable")
@@ -327,7 +366,7 @@ class EntityReconciliationService:
                 result = {**result, "entities": result["entities"][:kept], "truncated": True,
                           "counts": {**result["counts"], "listed": kept}}
                 omit("entities_not_listed_response_bytes")
-                changed = True
+                trimmed = changed = True
             if not changed:
                 return sanitized.value
 

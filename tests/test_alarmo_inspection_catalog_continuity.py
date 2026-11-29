@@ -103,6 +103,12 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "get_helper_settings",  # + HAMCP-519
                                                           "get_statistics"})  # + HAMCP-547
         self.assertEqual(set(expected) - set(actual), set())
+        # HAMCP-546 is undone before HAMCP-446: its HAMCP-446 text is 446's 2.12.0 text.
+        from hamcp546_descriptor_changes import without_hamcp546_descriptor_changes  # + HAMCP-546
+        actual = without_hamcp546_descriptor_changes(self, actual)
+        # HAMCP-446 is undone first: its 2.11.0 texts hold every earlier change.
+        from hamcp446_descriptor_changes import without_hamcp446_descriptor_changes  # + HAMCP-446
+        actual = without_hamcp446_descriptor_changes(self, actual)
         actual["get_server_health"] = _without_hamcp171_deep_storage_audit(self, actual["get_server_health"])
         actual["get_server_health"] = _without_hamcp242_health_disclosure(self, actual["get_server_health"])
         # HAMCP-425 and HAMCP-492 are undone first: their lines follow 473's and 508's.
@@ -127,6 +133,8 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         actual = without_hamcp379_descriptor_changes(self, actual)
         from hamcp508_descriptor_changes import without_hamcp508_descriptor_changes  # + HAMCP-508
         actual = without_hamcp508_descriptor_changes(self, actual)
+        from hamcp346_descriptor_changes import without_hamcp346_descriptor_changes  # + HAMCP-346
+        actual = without_hamcp346_descriptor_changes(self, actual)
         for name, digest in expected.items():
             self.assertEqual(hashlib.sha256(c.canonical(actual[name])).hexdigest(), digest, name)
         self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 90)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics
