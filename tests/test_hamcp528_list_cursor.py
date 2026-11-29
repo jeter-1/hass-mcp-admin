@@ -1047,6 +1047,42 @@ class CursorPreCheckTests(unittest.IsolatedAsyncioTestCase):
                     _, _, body, _ = await gateway_call(name, {**base_arguments(name), **extra})
                     self.assertNotEqual((rendered_reply(body) or {}).get("error"), "InvalidCursorRequest")
 
+    async def test_the_trace_tools_audit_one_presence_flag_and_refuse_an_over_long_cursor(self):
+        # HAMCP-446 gave both tools a cursor and its own audit branch; 528's
+        # map must agree with that branch and add no second flag.
+        for name in ("get_automation_trace", "get_script_trace"):
+            limit = routing.CONTINUATION_CURSOR_MAX_CHARS[name]
+            for label, extra, present in (("given", {"cursor": CURSOR_VALUE}, True),
+                                          ("empty", {"cursor": ""}, False),
+                                          ("omitted", {}, False)):
+                with self.subTest(tool=name, mode=label):
+                    text, records, body, _ = await gateway_call(name, {**base_arguments(name), **extra})
+                    self.assertNotEqual((rendered_reply(body) or {}).get("error"), "InvalidCursorRequest")
+                    self.assertNotIn(CURSOR_VALUE, text)
+                    self.assertEqual(len(records), 1, text)
+                    parameters = records[0]["parameters"]
+                    self.assertEqual([key for key in parameters if "cursor" in key], ["cursor_present"])
+                    self.assertIs(parameters["cursor_present"], present)
+                    # 528's rule alone gives the value 446's branch gives.
+                    self.assertEqual(routing._cursor_audit_parameters(name, extra, {}),
+                                     {"cursor_present": present})
+            with self.subTest(tool=name, mode="over_cap"):
+                value = NEEDLE + "A" * (limit + 1 - len(NEEDLE))
+                text, records, body, dispatched = await gateway_call(
+                    name, {**base_arguments(name), "cursor": value})
+                reply = rendered_reply(body)
+                self.assertIsNotNone(reply, body)
+                self.assertEqual(reply["error"], "InvalidCursorRequest")
+                self.assertEqual(reply["message"], "Invalid cursor argument.")
+                self.assertEqual(dispatched, 0)
+                for where in (body, text):
+                    self.assertNotIn(NEEDLE, where)
+                # A refusal keeps the shared rejected shape: field names only.
+                self.assertEqual(len(records), 1, text)
+                self.assertEqual(records[0]["parameters"],
+                                 {"argument_fields": sorted({*base_arguments(name), "cursor"}),
+                                  "validation": "rejected"})
+
     async def test_the_sdk_would_quote_the_rejected_value(self):
         # Why the pre-check exists: the SDK's own validation error names it.
         tool = registry._SDK_TOOLS.snapshot()["list_devices"]
