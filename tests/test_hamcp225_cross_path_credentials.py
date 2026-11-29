@@ -254,9 +254,11 @@ class CapturePathTests(a.ServiceCase):
                         run = captured["runs"][0]
                         self.assertEqual(run["outcome"], "captured")
                         self.assertEqual(run["completeness"], "partial")
-                        page, partial = await service.get(snapshot_id=run["snapshot_id"])
-                        self.assertTrue(partial)
-                        self.assertFalse(holds(page, needle), "returned on read-back")
+                        # HAMCP-446: both views of the read-back.
+                        for view in ("summary", "full"):
+                            page, partial = await service.get(snapshot_id=run["snapshot_id"], view=view)
+                            self.assertTrue(partial)
+                            self.assertFalse(holds(page, needle), "returned on read-back")
                         self.assertFalse(holds(captured, needle), "returned by capture")
                 with self.subTest(case=name, sink="store"):
                     self.assertFalse(store_holds(directory, needle), "written to the store")
@@ -264,15 +266,16 @@ class CapturePathTests(a.ServiceCase):
 
 class GetAutomationTracePathTests(unittest.IsolatedAsyncioTestCase):
     async def test_every_case_in_every_position_is_withheld_by_get_automation_trace(self):
-        for name, (value, needle) in cases().items():
+        for view in ("summary", "full"):  # HAMCP-446
+          for name, (value, needle) in cases().items():
             for position in POSITIONS:
-                with self.subTest(case=name, position=position):
+                with self.subTest(view=view, case=name, position=position):
                     async def command(payload, position=position):
                         return planted("r1", position, value)
                     with patch.object(a.compatibility, "ws_command", command), \
                             patch.object(a.compatibility, "ACCESS_SECRET", KNOWN_SECRETS[0]), \
                             patch.object(a.compatibility, "HA_TOKEN", KNOWN_SECRETS[2]):
-                        raw = await a.compatibility.get_automation_trace("a1", "r1")
+                        raw = await a.compatibility.get_automation_trace("a1", "r1", view)
                     envelope = json.loads(raw)
                     self.assertFalse(holds(envelope, needle))
                     self.assertEqual(envelope["metadata"]["completeness"], "partial")

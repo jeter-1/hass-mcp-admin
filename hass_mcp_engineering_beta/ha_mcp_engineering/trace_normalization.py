@@ -18,6 +18,8 @@ from .sanitization import (
 
 MAX_TRACE_HEADERS = 100
 TRACE_STRING_LIMIT = 2_000
+# HAMCP-446 (C-8): Core's per-run trigger description on a list row.
+TRACE_LIST_TRIGGER_CHARS = 200
 # HAMCP-225 review 1 H1: deeper nesting than this is not screened; the
 # subtree is withheld whole and the result fails closed.
 TRACE_SCREEN_DEPTH = 64
@@ -48,6 +50,9 @@ class NormalizedAutomationTraceHeader:
     last_step: str | None = None
     error: Any = None
     not_triggered: bool = False
+    # HAMCP-446: set only by ``fetch_normalized_trace_list(with_trigger=True)``,
+    # after the trace exit's two passes; ``public()`` never carries it.
+    trigger: str | None = None
 
     def public(self) -> dict[str, Any]:
         """Return the stable legacy-compatible trace-list shape."""
@@ -62,6 +67,11 @@ class NormalizedAutomationTraceHeader:
             "last_step": self.last_step,
             "error": self.error,
         }
+
+    def row(self) -> dict[str, Any]:
+        """``public()`` plus Core's trigger description and not-triggered flag (HAMCP-446)."""
+
+        return {**self.public(), "trigger": self.trigger, "not_triggered": self.not_triggered}
 
 
 @dataclass(frozen=True)
@@ -85,14 +95,24 @@ async def fetch_normalized_trace_list(
     automation_id: str,
     *,
     known_secrets: tuple[str, ...] = (),
+    with_trigger: bool = False,
 ) -> NormalizedTraceList:
-    """Use the one trace/list transport payload and normalization pipeline."""
+    """Use the one trace/list transport payload and normalization pipeline.
+
+    ``with_trigger`` (HAMCP-446, C-8) keeps each run's ``trigger``
+    description: it is not an identifier, so it passes the trace exit
+    (``sanitize_trace_detail``: the labelled credential screen, then the
+    strict sanitizer) as Core sent it, before the list's own pass, and is
+    then bounded. A list row never shows text the get withholds.
+    """
 
     result = await command(
         {"type": "trace/list", "domain": "automation", "item_id": automation_id}
     )
     if not isinstance(result, list):
         raise TypeError("trace list response is invalid")
+    if with_trigger:
+        result = [_screened_trigger(item, known_secrets) for item in result]
     sanitation = sanitize_untrusted_data(
         result, known_secrets=known_secrets, max_string=TRACE_STRING_LIMIT
     )
@@ -101,7 +121,20 @@ async def fetch_normalized_trace_list(
     return normalize_trace_list(
         sanitation.value,
         sanitization_failed_closed=sanitation.failed_closed,
+        with_trigger=with_trigger,
     )
+
+
+def _screened_trigger(item: Any, known_secrets: tuple[str, ...]) -> Any:
+    if not isinstance(item, dict) or "trigger" not in item:
+        return item
+    screened = sanitize_trace_detail({"trigger": item["trigger"]}, known_secrets=known_secrets).value
+    value = screened.get("trigger") if isinstance(screened, dict) else None
+    if type(value) is not str:
+        value = None
+    elif len(value) > TRACE_LIST_TRIGGER_CHARS:
+        value = value[:TRACE_LIST_TRIGGER_CHARS]
+    return {**item, "trigger": value}
 
 
 def sanitize_trace_detail(
@@ -237,7 +270,8 @@ def trace_sanitization_warning(result: SanitizationResult) -> str:
 
 
 def normalize_trace_list(
-    safe_result: list[Any], *, sanitization_failed_closed: bool = False
+    safe_result: list[Any], *, sanitization_failed_closed: bool = False,
+    with_trigger: bool = False,
 ) -> NormalizedTraceList:
     """Normalize bounded headers without inventing missing source timestamps."""
 
@@ -283,6 +317,8 @@ def normalize_trace_list(
             last_step=_bounded_text(item.get("last_step"), 160),
             error=item.get("error"),
             not_triggered=item.get("not_triggered") is True,
+            trigger=(item.get("trigger") if with_trigger and type(item.get("trigger")) is str
+                     else None),
         )
         existing = by_run_id.get(run_id)
         if existing is not None:
