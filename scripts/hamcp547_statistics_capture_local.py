@@ -15,8 +15,11 @@ hardening and imports it unchanged:
   cached images by digest, host floors, new run directory) and the helper.
 
 Two things are its own, because the HAMCP-371 versions are bound to Core
-2026.11.0 in America/Chicago: the ``docker create`` argument list for Core
-(``TZ=America/Winnipeg``) and the readiness check. The containers carry the
+2026.11.0: the ``docker create`` argument list for Core (``TZ``) and the
+readiness check. The zone is America/Chicago, whose local midnight is 05:00Z
+in September (the design's worked example) and which leaves daylight saving
+on 1 November 2026, so the DST-end cases hold a 25-hour day. (tzdata 2026f,
+in the Core image, keeps America/Winnipeg at -05:00 from 2026 on.) The containers carry the
 HAMCP-371 project label, and the disposable Core's users are named by the
 seed (``hamcp371_*``).
 
@@ -49,7 +52,7 @@ if str(SCRIPTS) not in sys.path:
 
 MODEL = "hamcp547-statistics-capture-local-v1"
 CORE_VERSION = "2026.11.3"
-TIME_ZONE = "America/Winnipeg"
+TIME_ZONE = "America/Chicago"
 STEM = "hamcp547-capture"
 HOLDER_SCRIPT = "/lane/scripts/hamcp547_statistics_capture_local.py"
 HOLDER_OUT = "/out/capture"
@@ -173,7 +176,7 @@ def _ms(text):
 # --- Holder side: runs inside the holder, talks to 127.0.0.1 only -------------
 
 async def holder_ready(ctx, seed_step):
-    """Core 2026.11.3 in America/Winnipeg, RUNNING, with what the capture uses."""
+    """Core 2026.11.3 in America/Chicago, RUNNING, with what the capture uses."""
     for _ in range(ctx["boot_polls"]):
         status, config = await ctx["core"].rest("GET", "/api/config", token=ctx["access"])
         if status == 200 and isinstance(config, dict) and config.get("state") == "RUNNING":

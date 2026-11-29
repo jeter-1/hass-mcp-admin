@@ -769,10 +769,10 @@ class ToolParityTests(unittest.TestCase):
                 "get_unregistered_entities",
                 "get_configuration_definitions",
                 "get_helper_settings",  # HAMCP-519
-                "get_statistics",  # HAMCP-547
                 "get_core_log_history",
                 "get_incident_logs",
                 "get_history_slices",
+                "get_statistics",  # HAMCP-547
                 "get_automation_run_counts",  # HAMCP-476
                 "ha_search",  # HAMCP-501 W6: native, replaces the delegated read
                 "control_power",
