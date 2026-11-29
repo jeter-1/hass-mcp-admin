@@ -59,6 +59,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     SCENE_CONFIGURATION_PROFILE,
     SCRIPT_TRACE_PROFILE,
     SECURITY_METADATA_PROFILE,
+    STORAGE_HELPER_CONFIGURATION_PROFILE,  # HAMCP-346
     f3_entry_admission_profiles,
 )
 
@@ -290,7 +291,9 @@ class Seam3AdmissionCoverageTests(unittest.TestCase):
              # HAMCP-329/298: dormant created-object profiles.
              SCENE_CREATE_DELETE_PROFILE, CREATED_HELPER_DELETE_PROFILE,
              # HAMCP-231: direct typed read, never an F3 identity.
-             THREAD_MATTER_TOPOLOGY_PROFILE},
+             THREAD_MATTER_TOPOLOGY_PROFILE,
+             # HAMCP-346: dormant storage-helper settings updates.
+             STORAGE_HELPER_CONFIGURATION_PROFILE},
         )
         expected = {
             "delete_automation_configuration": (CONFIGURATION_DELETE_PROFILE,),
@@ -305,6 +308,11 @@ class Seam3AdmissionCoverageTests(unittest.TestCase):
             "update_dashboard_metadata_configuration": (DASHBOARD_METADATA_PROFILE,),
             "update_scene_configuration_configuration": (SCENE_CONFIGURATION_PROFILE,),
             "set_exact_input_boolean_state": (),
+            # HAMCP-346: each new update identity names only its own profile;
+            # the shipped helper updates keep none.
+            "update_timer_configuration": (STORAGE_HELPER_CONFIGURATION_PROFILE,),
+            "update_counter_configuration": (STORAGE_HELPER_CONFIGURATION_PROFILE,),
+            "update_input_number_configuration": (),
         }
         for identity, profiles in expected.items():
             with self.subTest(identity=identity):

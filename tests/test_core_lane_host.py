@@ -379,6 +379,60 @@ class OneSourceOfTruth(unittest.TestCase):
                     self.assertIs(alias.__func__, getattr(lane_host.Lane, name))
 
 
+def core_image(tag, digest):
+    return f"ghcr.io/home-assistant/home-assistant:{tag}@sha256:{digest}"
+
+
+# Every lane's images, pinned to what each produced at 8a8c6e99, before Lane.images took ``version``
+# (HAMCP-552). In CI mode the Core digest is the anchor's; the tag stays the lane's VERSION.
+CORE_DIGESTS = {"2026.10.0": "1b64d38f38d922bf9d59336451fd6453e1d614f934456af4ee3d2a51061be3a4",
+                "2026.10.1": "130241f28d01fa80dfa3b44f7d89781c188d8642ecab9024f079f19f9f82baa0",
+                "2026.10.3": "407b89cd11a8cb67d388d21739a226c74acbbebe1ac59e3b83b11b43ce76b98f",
+                "2026.11.0": "c6c1ca9931036bf3a2c4cc088d8db25dfea3b33935a5ecc83c40349462e2f69e",
+                "2026.11.3": "24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847"}
+FIXTURE_IMAGE = core_image("2026.7.2", "1476924357b46e80735c13e94232ba5c853cac052e9df4bb28d50fa56348097b")
+CHILD_IMAGE = ("ghcr.io/homeassistant-ai/ha-mcp:9.2.0"
+               "@sha256:9de5bf6c4216142fdffe862900abe72dac8dfe9621dd0b2b050d132372b676ba")
+# The two lanes that run the reviewed ha-mcp child; its window has no child for the 2026.10 anchors.
+UPSTREAM = (helper, device)
+CHILD_ANCHORS = ("2026.11.0", "2026.11.3")
+
+
+class ImagesPinned(unittest.TestCase):
+    def expected(self, module, anchor="2026.11.0"):
+        core = core_image("2026.11.0", CORE_DIGESTS[anchor])
+        return (core, CHILD_IMAGE, FIXTURE_IMAGE) if module in UPSTREAM else (core, FIXTURE_IMAGE)
+
+    def test_each_lane_runs_the_images_it_ran_before(self):
+        self.assertEqual(sorted(CORE_DIGESTS), sorted(lane_host.REVIEWED_CORE_BINDINGS))
+        for module in HOSTED.values():
+            with self.subTest(module=module.__name__):
+                self.assertEqual(module.VERSION, "2026.11.0")
+                self.assertEqual(tuple(module.images()), self.expected(module))
+        # A2 runs A1's images and defines none of its own.
+        self.assertNotIn("images", vars(a2))
+
+    def test_ci_mode_takes_the_anchors_binding_as_before(self):
+        for module in HOSTED.values():
+            upstream = module in UPSTREAM
+            for anchor in CORE_DIGESTS:
+                with self.subTest(module=module.__name__, anchor=anchor):
+                    if upstream and anchor not in CHILD_ANCHORS:
+                        with self.assertRaises(module.Refusal) as raised:
+                            module.LANE_HOST.images(upstream=upstream, anchor=anchor)
+                        self.assertEqual(str(raised.exception), "reviewed_upstream_not_in_window")
+                        continue
+                    self.assertEqual(tuple(module.LANE_HOST.images(upstream=upstream, anchor=anchor)),
+                                     self.expected(module, anchor))
+
+    def test_the_storage_lane_runs_each_cores_own_image(self):
+        self.assertEqual(created_object.CORES, ("2026.11.0", "2026.11.3"))
+        for version in created_object.CORES:
+            with self.subTest(version=version):
+                self.assertEqual(tuple(created_object.images(version)),
+                                 (core_image(version, CORE_DIGESTS[version]), FIXTURE_IMAGE))
+
+
 class LaneHost(unittest.TestCase):
     def setUp(self):
         self.directory = Path(tempfile.mkdtemp()).resolve()

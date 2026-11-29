@@ -587,7 +587,7 @@ class ToolParityTests(unittest.TestCase):
 
     def test_all_25_tools_are_registered(self):
         self.assertEqual(len(self.production_tools), 25)
-        self.assertEqual(len(self.beta_tools), 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(len(self.beta_tools), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         self.assertEqual(
             set(self.production_tools),
             set(self.beta_tools)
@@ -656,6 +656,8 @@ class ToolParityTests(unittest.TestCase):
                 "get_thread_matter_topology",  # HAMCP-231: Engineering-native read
                 "get_automation_run_counts",  # HAMCP-476: Engineering-native read
                 "get_helper_settings",  # HAMCP-519: Engineering-native read
+                "get_statistics",  # HAMCP-547: Engineering-native read
+                "get_state_runs",  # HAMCP-547: Engineering-native read
             },
         )
 
@@ -692,6 +694,10 @@ class ToolParityTests(unittest.TestCase):
         # inputs are unchanged (asserted by the helper).
         from tests.hamcp425_descriptor_changes import without_hamcp425_schema_changes
         beta_schemas = without_hamcp425_schema_changes(self, beta_schemas)
+        # HAMCP-446 adds optional view and cursor inputs to get_automation_trace
+        # (the only v1.1.2 trace tool here); its other inputs are unchanged.
+        from tests.hamcp446_descriptor_changes import without_hamcp446_schema_changes
+        beta_schemas = without_hamcp446_schema_changes(self, beta_schemas)
         self.assertEqual(beta_schemas, production_schemas)
 
     def test_capability_catalog_preserves_phase3c_provider_truth(self):
@@ -739,7 +745,7 @@ class ToolParityTests(unittest.TestCase):
         self.assertEqual(result["data"]["server"]["id"], "hass-mcp-engineering-beta")
         self.assertEqual(result["data"]["server"]["name"], "HA MCP Engineering Server Beta")
         self.assertEqual(result["data"]["server"]["version"], SERVER_VERSION)
-        self.assertEqual(result["data"]["tool_count"], 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(result["data"]["tool_count"], 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         self.assertEqual(result["data"]["canonical_tool_count"], 25)
 
     def test_list_capabilities_reports_expected_catalog(self):
@@ -749,7 +755,7 @@ class ToolParityTests(unittest.TestCase):
         self.assertTrue(result["success"])
         catalog = result["data"]
         self.assertEqual(catalog["count"], 25)
-        self.assertEqual(catalog["registered_count"], 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(catalog["registered_count"], 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         self.assertEqual(len(catalog["planned"]), 0)
         self.assertEqual(
             [item["tool"] for item in catalog["beta_native"]],
@@ -771,6 +777,8 @@ class ToolParityTests(unittest.TestCase):
                 "get_core_log_history",
                 "get_incident_logs",
                 "get_history_slices",
+                "get_statistics",  # HAMCP-547
+                "get_state_runs",  # HAMCP-547
                 "get_automation_run_counts",  # HAMCP-476
                 "ha_search",  # HAMCP-501 W6: native, replaces the delegated read
                 "control_power",
@@ -833,7 +841,7 @@ class ToolParityTests(unittest.TestCase):
             {"native": 8, "transitional": 14, "deprecated": 3},
         )
         provider_matrix = section("provider_matrix")
-        self.assertEqual(len(provider_matrix), 38)  # + HAMCP-501 W6 native ha_search; + HAMCP-311 control_helper, HAMCP-297 control_device_configuration, HAMCP-476 get_automation_run_counts; HAMCP-519: + helper settings
+        self.assertEqual(len(provider_matrix), 40)  # + HAMCP-501 W6 native ha_search; + HAMCP-311 control_helper, HAMCP-297 control_device_configuration, HAMCP-476 get_automation_run_counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         self.assertEqual(
             {item["selected_provider"] for item in provider_matrix},
             {"direct_ha_api", "supervisor_core_logs", "supervisor_incident_logs", "engineering", "upstream_dashboard", "upstream_typed_fan", "upstream_typed_power",
@@ -959,7 +967,7 @@ class BetaApplicationTests(unittest.TestCase):
         )
         names = [tool["name"] for tool in listing["result"]["tools"]]
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(names), 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(len(names), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         dashboard_descriptors = {
             tool["name"]: tool
             for tool in listing["result"]["tools"]
@@ -980,7 +988,7 @@ class BetaApplicationTests(unittest.TestCase):
                     "properties"
                 ]
             ),
-            {"limit"},
+            {"limit", "cursor"},  # HAMCP-528: + the PC-1 cursor
         )
         self.assertEqual(
             dashboard_descriptors["list_dashboards"]["inputSchema"][
@@ -1683,7 +1691,7 @@ class BetaApplicationTests(unittest.TestCase):
                 "cursor",
                 "page_size",
             },
-            "list_change_plans": {"status", "limit"},
+            "list_change_plans": {"status", "limit", "cursor"},  # + HAMCP-528
             "approve_change_plan": {"plan_id", "expected_plan_hash", "approval_note"},
             "apply_change_plan": {"plan_id", "expected_plan_hash"},
             "rollback_change": {"plan_id", "expected_plan_hash"},

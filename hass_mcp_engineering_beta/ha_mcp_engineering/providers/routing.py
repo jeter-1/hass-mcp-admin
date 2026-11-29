@@ -176,6 +176,9 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "get_core_log_history": ProviderCapability.CORE_LOG_HISTORY,
     "get_incident_logs": ProviderCapability.INCIDENT_LOGS,
     "get_history_slices": ProviderCapability.HISTORY_SLICES,
+    # HAMCP-547: the native recorder statistics read shares the history capability.
+    "get_statistics": ProviderCapability.HISTORY_SLICES,
+    "get_state_runs": ProviderCapability.HISTORY_SLICES,
     "get_automation_run_counts": ProviderCapability.AUTOMATION_RUN_COUNTS,
     "ha_search": ProviderCapability.NATIVE_SEARCH,
     "list_automations": ProviderCapability.AUTOMATION_LIST,
@@ -327,6 +330,16 @@ ANALYTICAL_PROVIDER_POLICIES = {
         "scope": "one fixed GET /api/history/period per slice window (one entity, Engineering-built absolute bounds, minimal_response, no_attributes, significant_changes_only=1, one attempt, 1 MiB body) under the tool's core.basic_rest_read lease; reader-side sanitizer; bounded offset paging; one running and three waiting reads per caller, two running globally, 10 s wait",
         "writes_allowed": "none", "fallback_policy": "none",
     },
+    "get_statistics": {
+        "policy_id": "statistics_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "the fixed Core WebSocket reads recorder/get_statistics_metadata (the requested 1-8 ids), recorder/statistics_during_period (one id per command, Engineering-built UTC bounds, at most 8 commands) and recorder/list_statistic_ids (no arguments) under the tool's core.basic_websocket_read lease; one attempt, 1 MiB reply bound; at most 10,000 planned rows; shared sanitizer; PC-1 cursor paging; read slots shared with get_state_runs, separate from the history slices",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_state_runs": {
+        "policy_id": "state_runs_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one entity over at most 92 days: the get_history_slices GET /api/history/period request form per slice (7 days, halved to 1 hour only on the bare single-read refusal while the lease and route generation are unchanged; the first slice from 1 ms before the window start, a later slice from at least 1 ms before its lower bound, earlier by 1 microsecond per previous-slice row at that instant) under the tool's core.basic_rest_read lease, or over at most 416 days the get_statistics recorder/get_statistics_metadata and hourly recorder/statistics_during_period commands under its core.basic_websocket_read lease; at most 24 Core reads, one attempt each; reduced on the server to run times and durations; read slots shared with get_statistics, separate from the history slices",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
     "get_automation_run_counts": {
         "policy_id": "automation_run_counts_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/logbook for 1-10 automation entities per request, bisected on a logbook limit within 8 GETs and 60 s (named) or 32 GETs and 120 s (all mode, after one GET /api/states, at most 200 automations); the logbook slot is held for the call; counts and times only",
@@ -349,7 +362,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_helper_settings": {
         "policy_id": "helper_settings_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "config/entity_registry/list and the selected input_*/list collection reads in search.core_contracts.READS only, under the request's Core lease; allowlist projection, input_text initial as presence and length only, shared sanitizer, PC-1 cursor paging",
+        "scope": "config/entity_registry/list and the selected input_*/list, timer/list and counter/list collection reads in search.core_contracts.READS only, under the request's Core lease; allowlist projection, input_text initial as presence and length only, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -576,6 +589,30 @@ def core_log_policy_allows_read() -> bool:
 def history_slices_policy_allows_read() -> bool:
     """HAMCP-131/511: the native Core history read only; no delegated route or fallback."""
     decision = routing_for_tool("get_history_slices")
+    return (
+        decision.capability == ProviderCapability.HISTORY_SLICES
+        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
+
+
+def statistics_policy_allows_read() -> bool:
+    """HAMCP-547: the native Core recorder statistics reads only; no delegated route or fallback."""
+    decision = routing_for_tool("get_statistics")
+    return (
+        decision.capability == ProviderCapability.HISTORY_SLICES
+        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
+
+
+def state_runs_policy_allows_read() -> bool:
+    """HAMCP-547: the native history and statistics reads only; no delegated route or fallback."""
+    decision = routing_for_tool("get_state_runs")
     return (
         decision.capability == ProviderCapability.HISTORY_SLICES
         and decision.route == CapabilityRoute.ENGINEERING_NATIVE

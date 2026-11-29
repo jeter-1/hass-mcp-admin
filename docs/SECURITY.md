@@ -883,9 +883,9 @@ delegated provider or fallback.
   captures are refused at capacity; a watch evicts only its own snapshots
   (at most 20 each), and in `executed` mode a run that is not a failure
   never evicts a failure snapshot (HAMCP-389; refused as
-  `failures_protected` when only failures are left; a failure is judged from
-  the stored `script_execution` only, so a run whose only failure sign is the
-  trace `error` field is not protected), and watch captures
+  `failures_protected` when only distinct failures are left; since HAMCP-546
+  a failure is a stored `script_execution` failure reason or a non-empty
+  trace `error`, and the eviction order is in the HAMCP-546 item below), and watch captures
   together stay inside a
   400-snapshot, 100 MiB reservation (HAMCP-296) that is refused, never
   evicted, when full. The store holds at most 500 snapshots and 128 MiB
@@ -923,6 +923,42 @@ delegated provider or fallback.
   approval but write a required, caller-attributed audit row.
 - **Caller binding.** List and read cursors are HMAC-bound to the caller
   with a per-process key.
+- **Watch lifetime, eviction order and notice (HAMCP-546).** A watch lasts
+  1 to 2,160 hours, 168 by default (Josh, C3 and Q3). A longer request is
+  refused as `invalid_arguments` before any Core call, and a renewal never
+  passes now + 2,160 hours. The caps do not change: 20 watches, 20 snapshots
+  each, and the 400-snapshot, 100 MiB reservation (Josh, C6). A watch over
+  its quota evicts its own snapshots one at a time, in this order:
+  1. an unreadable record;
+  2. the oldest snapshot whose path (outcome, last step and branches taken)
+     is held more than once, counting the new capture;
+  3. in `executed` mode, the oldest non-failure.
+
+  When only distinct failures are left, a new failure evicts the oldest
+  failure (Josh, C4) and anything else is refused as `failures_protected`.
+  In `failures` mode the oldest snapshot goes last, except for a
+  `failed_conditions` run without an error field that only
+  `include_condition_failures` captures (HAMCP-546 PR C): it is a
+  non-failure in either mode and follows the `executed` order, so it never
+  evicts a distinct failure.
+
+  Path signatures are cached per process and rebuilt from the stored records
+  after a restart, so a damaged record is found only when a cache miss reads
+  it.
+
+  `watch_notice` names expiring and recently lapsed watches, at most 10
+  items. It appears only on `list_trace_snapshots`, the watch `list` action
+  and `get_server_health`; a get or a capture never carries it. It is built
+  from the index already loaded, leaves screened like the rest of the
+  result, sends no Core frame and writes nothing. There is no persistent
+  notification and no automatic renewal (Josh, C6).
+
+  Each watch gets one best-effort `trace_watch_expiring` audit row per term.
+  Which rows were written is held in memory only, so a restart can write a
+  row again.
+
+  The ring size, its source, the unreadable count, the notice and the
+  counter scopes are runtime only; the stored watch keys are unchanged.
 
 The `2.4.1-beta.33` configuration-definition slice (HAMCP-132 slice 2) adds
 the read-only `get_configuration_definitions` tool. It adds no permission,
@@ -1497,16 +1533,112 @@ path. Native search is the last bullet below.
     R1-F4 Low), one docs correction batch, verified by the architect; no
     Cursor r2.
 
+The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
+tool, `get_state_runs`. It adds no permission, add-on option, client,
+Supervisor call, upstream route, fallback or write path, and no new Core
+command: it sends only the HAMCP-511 history request and the
+`get_statistics` reads.
+
+- **Fixed reads.** `source=history` sends the unchanged HAMCP-511
+  `GET /api/history/period/<start>` request (one entity,
+  `minimal_response`, `no_attributes`, `significant_changes_only=1`)
+  through `NativeHistoryReader.read_slice`, an uncached twin of `read`.
+  `source=statistics` uses the `get_statistics` reader at `hour`. Every
+  request runs under `SINGLE_READ` (one attempt, no redirect, 1 MiB). The
+  tool requires `core.basic_rest_read` and `core.basic_websocket_read`; the
+  route generation, the observed Core version and the request's Core lease
+  are compared before and after every read, and a change fails the call as
+  `provider_authority_changed`.
+- **Halving.** A history slice starts at 7 days and halves, down to
+  1 hour, only on the bare single-read refusal
+  (`HomeAssistantUnavailableError` with no details) and only while the
+  authority is unchanged. `clients/single_read.py` raises that refusal for
+  an oversize body, and also for a disconnect, a redirect or a Unicode
+  error, so those halve too. Tests pin that every bare refusal the
+  transport raises carries no details, and that an oversize body and a
+  redirect halve end to end through the real REST client. Any other error fails the call; a 1-hour slice still refused
+  fails as `core_read_unavailable`. `read()` keeps mapping the bare refusal
+  to `core_read_unavailable` (pinned), and `HistorySliceService` is never
+  entered (pinned), so `get_history_slices` keeps its 7-day and 12-read
+  refusals.
+- **Bounds.** At most 24 Core reads per call (every history request,
+  refused or not; every statistics command), 92 days of history and
+  416 days of statistics. A scan that runs out of reads returns a partial
+  answer marked `read_budget`, a lower bound up to `coverage.to`; there is
+  no continuation token (D4).
+- **No state values out.** States are compared on the server; the reply
+  carries only times, durations, counts and the sanitized unit. The unit
+  passes the shared sanitizer, and the whole reply once more at its one
+  exit; a redaction or truncation there fails the read.
+- **Read slots.** The `get_statistics` `ReadSlots` instance, shared (see
+  below).
+- **Evidence.** The history shapes rest on the synthetic recorder of
+  `tests/history_slices_sim.py` (Core 2026.11.3 source semantics), as for
+  HAMCP-511; no Core capture of the history request exists. The oversize
+  path is tested through the real REST client against a loopback peer.
+
+The `2.4.2-beta.16` recorder statistics read (HAMCP-547) adds one read-only
+native tool, `get_statistics`. It adds no permission, add-on option,
+client, Supervisor call, upstream route, fallback or write path. It adds
+three Core WebSocket read commands, held as literals in
+`statistics_read/contracts.py` only.
+
+- **Fixed reads.** `recorder/get_statistics_metadata` (always with a
+  non-empty `statistic_ids` list, since an empty list reads every id),
+  `recorder/statistics_during_period` (one statistic id per command, never
+  `units`) and `recorder/list_statistic_ids` (no `statistic_type`). Each is
+  one `command()` on the shared Core WebSocket client under `SINGLE_READ`:
+  one attempt, no redirect and a 1 MiB reply bound. The tool requires
+  `core.basic_websocket_read` in the HAMCP-164 Core gate. The route
+  generation, the observed Core version and the request's Core lease are
+  taken once and compared before and after every command; a change fails
+  the call as `provider_authority_changed`. There is no delegated read and
+  no fallback: the delegated `ha_get_history` is a separate tool and is
+  unchanged.
+- **No write reachable.** No statistics import, clear, adjust, change-unit,
+  update-metadata or validate command exists in the runtime tree; a test
+  pins that, and that the reader refuses any command outside the three.
+- **Bounds.** 1 to 8 ids, at most 10,000 planned rows per call (a longer
+  window is refused as `window_too_large`, stating only the ceiling and its
+  own planned rows), at most 2,500 planned rows per command and 9 commands
+  per page. An id that returns more rows than its plan fails the call.
+- **Strict projection.** A metadata entry must carry exactly the pinned
+  Core 2026.11.3 keys with their types; a row must carry exactly `start`,
+  `end` and the requested types the id has, with finite or null values.
+  A `5minute` or `hour` row must sit on the UTC grid, last one step and lie
+  inside its command's window. A day, week, month or year row must last at
+  least the shortest local period and is kept only when it overlaps
+  `[start, end)`, so a first row may start before `start`. Anything else fails the call as
+  `representation_invalid`. An oversize reply frame maps to
+  `core_read_failed` with detail `response_too_large`; aiohttp raises the
+  same error for a close or another non-text frame, so they share the
+  label.
+- **Sanitizer.** Names, units, the source, the unit class and inventory
+  ids pass the shared sanitizer before they are returned, and the whole
+  reply once more at its one exit; a redaction there fails the read. An
+  inventory id outside the tool's id grammar, or one the sanitizer
+  changed, is counted (`inventory_ids_withheld`), never shown.
+- **Paging.** The shared PC-1 cursor: at most 1,000 rows a page, bound to
+  the arguments and to the row set, which every page re-reads; a changed
+  set refuses the cursor.
+- **Read slots.** One `ReadSlots` instance (the history slices'
+  constants) is shared by `get_statistics` and the later `get_state_runs`
+  and is separate from the history slices' own. In this pool one read runs
+  per caller (three more may wait, for at most 10 s) and two run globally;
+  with the history slices' two, at most four long-window reads run at once.
+
 The `2.4.2-beta.15` helper settings read (HAMCP-519) adds one read-only
 native tool, `get_helper_settings`. It adds no permission, add-on option,
-client, Supervisor call, upstream route, fallback or write path, and no new
-Core command: its reads are rows already in native search's fixed table
-(`search/core_contracts.py`).
+client, Supervisor call, upstream route, fallback or write path. Its reads
+are rows in native search's closed fixed table (`search/core_contracts.py`).
+In `2.4.2-beta.15` it added no Core command; HAMCP-551 (release 2.12.0) adds
+two, `timer/list` and `counter/list` (below).
 
 - **Fixed reads.** `config/entity_registry/list` and the selected
   `input_boolean/list`, `input_number/list`, `input_select/list`,
-  `input_text/list`, `input_datetime/list` and `input_button/list`, sent on
-  native search's Core read session under the calling request's Core lease.
+  `input_text/list`, `input_datetime/list`, `input_button/list`,
+  `timer/list` and `counter/list`, sent on native search's Core read session
+  under the calling request's Core lease.
   The tool requires `core.basic_websocket_read` and
   `core.non_device_registry_read` in the HAMCP-164 Core gate. There is no
   delegated read and no fallback; with no session factory configured the
@@ -1537,6 +1669,80 @@ Core command: its reads are rows already in native search's fixed table
   collection is unavailable the call fails. An unreadable entity registry
   leaves every `entity_id_status` `unresolved`. YAML-defined helpers are not
   in the storage collections and are not listed.
+- **Timer and counter (HAMCP-551, release 2.12.0).** Josh approved the
+  extension in the 2.12.0 decision sheet (item B3, option A: in the default
+  selection, 2026-11-28), as relayed by the architect. `timer/list` and `counter/list`
+  join the closed table as two more non-attested rows under
+  `core.basic_websocket_read`, transport authority only, like the
+  `input_*/list` rows; Core 2026.11.3 registers both without `admin_only`.
+  The tool's Core requirements are unchanged, and no Core profile, signing,
+  registry, catalog or fingerprint changes. Native search never sends them:
+  it still reads the six input lists only. A timer returns `duration` (its
+  configured length, not the time remaining) and `restore`; a counter
+  returns `initial` (its stored reset value, not its current count),
+  `minimum`, `maximum`, `step` and `restore`. These fields pass the same
+  kind checks and shared sanitizer as the others; a bool is
+  never accepted as a counter bound. `schedule` is not read and is refused
+  as a domain.
+
+The other `2.4.2-beta.16` items add no tool, permission, add-on option, HTTP
+client, Supervisor call, upstream route, fallback or reachable write path.
+The new reads (`get_statistics`, `get_state_runs`), the helper settings
+timers and counters (HAMCP-551), trace watches (HAMCP-546) and cursor audit
+(HAMCP-528) are described in their own blocks.
+
+- **Dormant helper write path (HAMCP-346 increment 1).** Plans for
+  `counter`, `input_button`, `input_datetime`, `input_select`, `input_text`
+  and `timer` bind to the runtime-only profile
+  `core.storage_collection_helper_configuration_operation`. No signed Core
+  registry sequence names that profile, so every such plan is refused with
+  `pending_signed_registry_admission` at plan time, before any plan,
+  approval or dispatch, with no fallback. The path becomes reachable only
+  after the owner signs the profile, which is Josh's own action and not
+  part of this release. The signing-readiness lane (HAMCP-552) adds lane
+  scripts, CI mappings and tests only: no runtime change, no signing, and
+  no registry or journal change. Once admitted, edits use the
+  existing governed plan, exact-hash approval, ordered apply and read-back
+  verification. Stored start values are disclosed in the plan and
+  hash-bound; an unrecognized stored field is named, never its value.
+- **Undo binding (HAMCP-563).** The undo plan builder compares its own read
+  with the verified `resulting_fingerprint` and refuses
+  `CONFIGURATION_CONFLICT` before storing a plan, with nothing dispatched,
+  on the general path and the HAMCP-298 restores-only route. It adds a
+  refusal only; the new argument is private and not in any public schema.
+  The legacy single-automation undo branch passes none.
+- **Dashboard ceiling (HAMCP-548).** Raw and resulting configurations up to
+  55,000 bytes (was 40,000) reach the existing governed plan, approve and
+  apply path; the artifact bound (262,144 bytes) and the read-back bound
+  (HAMCP-273) are unchanged. The new measurement refuses only where the plan
+  store would have refused, before any artifact or plan exists. Refusal
+  details carry counts, sizes and fixed strings only, never configuration
+  content.
+- **Trace summary (HAMCP-446).** The summary view shows structural fields
+  only (step paths and kinds, branch choices, timings, a bounded error text,
+  the trigger description, at most 10 bounded variable names per step), read
+  after the existing trace sanitizer; never variable values, service data or
+  configuration. Its identifiers are the sanitized trace's, never the raw
+  argument. List-row trigger text passes the labelled credential screen and
+  the strict sanitizer. Summary cursors are signed, per process and bound to
+  the run, tool, caller and view; audit records hold `cursor_present`, the
+  view name and `include_path` as a boolean. `view="full"` is the 2.11.0
+  body byte for byte.
+- **History oversize redaction (HAMCP-539).** The oversize `get_history`
+  branch now redacts a configured secret path as the other branches do,
+  including in the cursor and the continuation. It removes a disclosure; it
+  adds no read.
+- **Structured audit-log refusals (HAMCP-535).** `get_audit_log` refusals
+  return a structured failure instead of raising; the audit record carries
+  the closed code and, for the two `validation_failure` refusals, the
+  gateway's generic rejected shape, with no argument value and no cursor.
+- **Disclosure only (HAMCP-543, HAMCP-444).** Helper settings page reasons
+  and the dashboard analysis header (`frontend_commit`,
+  `default_rules_applicable`) are computed from data the tools already read.
+  A Core outside the reviewed frontend map keeps the default rules off. The
+  frontend and Core sources behind the profile were read, never built or
+  run.
+- **Test-only (HAMCP-562).** The HAMCP-209 check masks change tests only.
 
 The other `2.4.2-beta.15` items add no tool, permission, add-on option, HTTP
 client, Supervisor call, upstream route, fallback or write path. Two of them
@@ -1618,8 +1824,10 @@ delegated read, and no limit is raised.
   record keeps the raw cursor. It carries no entity identifier and no
   credential, only a list position and keyed digests, and is void after a
   restart; within its hour, an authenticated caller who reads the audit log
-  could reuse it. Reducing it to `cursor_present` is planned for 2.12.0
-  (HAMCP-528); the general class is HAMCP-540, held for 2.13.0.
+  could reuse it. From 2.12.0 (HAMCP-528), every tool with a continuation
+  cursor, including `get_statistics`, records `<name>_present` and never the
+  value; records written earlier are not migrated. The general class is
+  HAMCP-540, held for 2.13.0.
 
 The `2.4.1-beta.30` incident-window slice (HAMCP-131) adds two read-only tools.
 Neither adds a permission, add-on option, role, fallback or write path.

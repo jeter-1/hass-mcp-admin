@@ -1,16 +1,21 @@
 """Read-only storage helper settings report (HAMCP-519).
 
 One ``CoreReadSession`` under the request's Core lease reads the entity
-registry and the selected ``input_*/list`` collections; nothing else is
-dispatched. Every page re-reads its sources (PC-1): the cursor is checked
-before any read, and the set digest after it.
+registry and the selected ``input_*/list``, ``timer/list`` and
+``counter/list`` collections (HAMCP-551); nothing else is dispatched. Every
+page re-reads its sources (PC-1): the cursor is checked before any read, and
+the set digest after it.
 
 Untrusted Core text passes the shared sanitizer before it is returned. Each
 helper's identity (``helper_key``, ``<domain>/<id>``) is built from its
 sanitized id, so the digest, the order and ``omitted_ids`` never carry text
 the sanitizer withheld. The rest of a row is projected and sanitized only for
 the page's window. Sanitizer counts are kept per helper, so redaction counts
-and their partial reasons describe only the rows the page returns.
+and their partial reasons describe only the rows the page returns. The
+``field_drift`` and ``options_truncated`` reasons of a stored helper are kept
+per helper too (HAMCP-543): a page carries them only for the rows it returns
+or names in ``omitted_ids``. ``field_drift`` from the entity registry read is
+still request-wide.
 """
 
 from __future__ import annotations
@@ -44,6 +49,9 @@ def _kind_valid(kind: str, value: Any) -> bool:
         return value is None or type(value) is str
     if kind == c.STR_LIST:
         return type(value) is list and all(type(item) is str for item in value)
+    if kind == c.OPTIONAL_INT:
+        # HAMCP-551: a counter's minimum or maximum; a bool is not an int here.
+        return value is None or type(value) is int
     raise AssertionError(kind)
 
 
@@ -173,9 +181,13 @@ async def report(
         raise c.HelperSettingsError("sources_unavailable")
     if unavailable:
         reasons.add("source_unavailable")
-    for result in (registry, *lists.values()):
+    if registry.status == core.PARTIAL:
+        reasons.update(registry.partial)
+    for result in lists.values():
         if result.status == core.PARTIAL:
-            reasons.update(result.partial)
+            # A list read checks only ``name``, which ``project`` flags on
+            # its own row; its ``field_drift`` is kept per helper below.
+            reasons.update(set(result.partial) - {"field_drift"})
     if registry.status == core.UNAVAILABLE:
         reasons.add("entity_registry_unavailable")
         index = None
@@ -204,13 +216,16 @@ async def report(
 
     digest = paging.set_digest(codec, [entry[0] for entry in entries])
     offset = position.require_set(codec, digest, len(entries))
-    window, tallies = [], {}
+    window, tallies, row_reasons = [], {}, {}
     for key, domain, helper_id, clean_id, row, id_tally in entries[offset: offset + request.limit]:
         fields, invalid, options_truncated = project(domain, row)
+        # Kept per helper, like its tally: a page names only its own rows'
+        # drift and truncation, never a row the size budget left for later.
+        row_reasons[key] = set()
         if invalid:
-            reasons.add("field_drift")
+            row_reasons[key].add("field_drift")
         if options_truncated:
-            reasons.add("options_truncated")
+            row_reasons[key].add("options_truncated")
         if index is None:
             entity_id, status = None, "unresolved"
         else:
@@ -235,14 +250,17 @@ async def report(
 
     def head_for(kept, omitted=()) -> dict:
         # A kept row counts its id and fields; an oversized row omitted from
-        # the page shows only its sanitized id in ``omitted_ids``.
+        # the page shows only its sanitized id in ``omitted_ids``. Both keep
+        # their own reasons: an omitted row never reaches a later page.
         counted = _Tally()
+        page_reasons = set(reasons)
         for key in kept:
             for tally in tallies[key]:
                 counted.add(tally)
+            page_reasons |= row_reasons[key]
         for key in omitted:
             counted.add(tallies[key][0])
-        page_reasons = set(reasons)
+            page_reasons |= row_reasons[key]
         if counted.redacted:
             page_reasons.add("redacted_by_policy")
         if counted.truncated:

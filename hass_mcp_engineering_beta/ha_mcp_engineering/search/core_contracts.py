@@ -4,11 +4,12 @@ HAMCP-501 W6 S1; HAMCP-447 dashboards).
 This is the closed table of every Core read native search may issue: the
 reads in design section 2.2, plus ``config/entity_registry/get_entries`` for
 entity aliases, which ``config/entity_registry/list`` does not carry (added
-by the architect on 2026-11-25). Nothing else exists here: no write, service
-call, reload, options flow or config flow, and no Supervisor or delegated
-call. Under S1 = b+ (approved by Josh as relayed by the architect,
-2026-11-26), native search reads no automation, script or scene body: the
-``automation/config``, ``script/config`` and scene configuration reads are not
+by the architect on 2026-11-25). It also holds the ``timer/list`` and
+``counter/list`` rows only ``get_helper_settings`` reads (HAMCP-551, below).
+Nothing else exists here: no write, service call, reload, options flow or
+config flow, and no Supervisor or delegated call. Under S1 = b+ (approved by
+Josh as relayed by the architect, 2026-11-26), native search reads no
+automation, script or scene body: the ``automation/config``, ``script/config`` and scene configuration reads are not
 in the table, and ``core.automation_configuration_read`` is not a requirement.
 
 Under J2' option A (as relayed by the architect), the reads use only existing
@@ -26,6 +27,14 @@ profile that pins both commands (``websocket_lovelace_dashboards_list`` and
 ``websocket_lovelace_config_get``). A search needs it only when dashboards
 are searched (``REQUIREMENT_ORDER``; ``ha_core_readmission/routes.py``).
 
+HAMCP-551 (2.12.0 decision sheet item B3, approved by Josh as relayed by the
+architect, 2026-11-28): ``get_helper_settings`` also reads the ``timer/list`` and
+``counter/list`` storage collections. They are two more non-attested rows
+under ``core.basic_websocket_read``, like the ``input_*/list`` rows; no
+profile, signing, registry or fingerprint changes. ``INPUT_DOMAINS`` is not
+widened, so native search never issues them (``configs.py`` and
+``subcalls.py`` read ``INPUT_DOMAINS`` only).
+
 Core 2026.11.3 (92da9f154079459b9e547126f9bd9fce726de16a) facts this table
 relies on:
 
@@ -37,6 +46,10 @@ relies on:
   ``has_entity_name``; ``has_entity_name`` is therefore optional here.
 - The six ``input_*/list`` collection commands are not admin-only and reply
   with the stored item dicts.
+- ``timer/list`` and ``counter/list`` are the same collection command
+  (``DictStorageCollectionWebsocket`` with no ``admin_only``,
+  ``helpers/collection.py`` 590-607, 662-666): not admin-only, replying with
+  the stored item dicts; YAML-defined items are not listed.
 - ``lovelace/dashboards/list`` is not admin-only. It replies with each
   dashboard whose configuration is set (``lovelace/dashboard.py``
   ``ws_list_item``): a storage row's ``id``, ``url_path``, ``mode``,
@@ -121,6 +134,11 @@ def _rows(name: str, command: str, requirement: str, attested: bool, key: str) -
 INPUT_DOMAINS = (
     "input_boolean", "input_number", "input_select", "input_text", "input_datetime", "input_button",
 )
+# HAMCP-551: storage helper collections only ``get_helper_settings`` reads.
+# Native search reads ``INPUT_DOMAINS`` only.
+SETTINGS_ONLY_DOMAINS = ("timer", "counter")
+# Every ``<domain>/list`` row in the table, in table order.
+HELPER_SETTINGS_DOMAINS = (*INPUT_DOMAINS, *SETTINGS_ONLY_DOMAINS)
 
 READS = MappingProxyType({
     read.name: read for read in (
@@ -133,7 +151,7 @@ READS = MappingProxyType({
         CoreRead("search_related", "websocket", "search/related", BASIC_WEBSOCKET, False,
                  "related", argument=STRICT_ENTITY_ID),
         *(_rows(f"{domain}_list", f"{domain}/list", BASIC_WEBSOCKET, False, "id")
-          for domain in INPUT_DOMAINS),
+          for domain in HELPER_SETTINGS_DOMAINS),
         CoreRead("entity_registry_entries", "websocket", "config/entity_registry/get_entries",
                  BASIC_WEBSOCKET, False, "entries", argument=STRICT_ENTITY_ID),
         _rows("dashboards", "lovelace/dashboards/list", DASHBOARD, True, "url_path"),
@@ -175,8 +193,9 @@ ROW_FIELDS = MappingProxyType({
         "parent_device_id": OPTIONAL_STR, "labels": STR_LIST, "disabled_by": OPTIONAL_STR,
         "manufacturer": OPTIONAL_STR, "model": OPTIONAL_STR, "next_name_part": OPTIONAL_STR,
     }),
-    # Helper rows are kept whole: body search reads every stored field.
-    **{f"{domain}_list": MappingProxyType({"name": STR}) for domain in INPUT_DOMAINS},
+    # Helper rows are kept whole: body search and the helper settings read
+    # project the stored fields themselves.
+    **{f"{domain}_list": MappingProxyType({"name": STR}) for domain in HELPER_SETTINGS_DOMAINS},
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
 # (HAMCP-251); a present value must still be a bool. Core 2026.11.3 sends
@@ -188,7 +207,7 @@ OPTIONAL_FIELDS = MappingProxyType({
     "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
 })
 # Rows whose reply is reduced to the fields above; the others keep every field.
-WHOLE_ROWS = frozenset(f"{domain}_list" for domain in INPUT_DOMAINS)
+WHOLE_ROWS = frozenset(f"{domain}_list" for domain in HELPER_SETTINGS_DOMAINS)
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).
 RELATED_TYPES = frozenset({

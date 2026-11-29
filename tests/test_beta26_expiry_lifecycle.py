@@ -491,6 +491,8 @@ class Beta26PublicCompatibilityTests(unittest.TestCase):
                 "get_automation_run_counts",  # HAMCP-476: additive native read
                 "ha_search",  # HAMCP-501 W6: additive native read
                 "get_helper_settings",  # HAMCP-519: additive native read
+                "get_statistics",  # HAMCP-547: additive native read
+                "get_state_runs",  # HAMCP-547: additive native read
                 "get_integration_inspection",
                 "get_backup_inventory",
                 "get_recorder_settings",
@@ -538,6 +540,8 @@ class Beta26PublicCompatibilityTests(unittest.TestCase):
                 "automation_reliability_batch_analysis",
             }
         }
+        from hamcp446_descriptor_changes import without_hamcp446_schema_changes  # + HAMCP-446
+        schemas = without_hamcp446_schema_changes(self, schemas)
         from hamcp226_228_descriptor_changes import without_hamcp226_finding_type
         from hamcp473_descriptor_changes import without_hamcp473_inputs  # + HAMCP-473
         schemas["configuration_integrity_analysis"] = without_hamcp226_finding_type(
@@ -553,9 +557,9 @@ class Beta26PublicCompatibilityTests(unittest.TestCase):
         schemas = without_hamcp425_schema_changes(self, schemas)
         encoded = json.dumps(schemas, sort_keys=True, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(), F2_PUBLIC_SCHEMA_SHA256)
-        self.assertEqual(len(tools), 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(len(tools), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         self.assertEqual(len(CAPABILITIES), 25)
-        self.assertEqual(len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES), 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         self.assertEqual(PLANNED_CAPABILITIES, ())
         self.assertEqual(SCHEMA_VERSION, "1")
 

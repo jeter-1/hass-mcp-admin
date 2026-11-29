@@ -79,23 +79,26 @@ class ScriptTraceCrossPathTests(traces.ServiceTestCase):
             self.assertTrue(any(not name.endswith("_key") for name in positions))
 
     async def test_every_case_in_every_position_is_withheld_by_get_script_trace(self):
-        for name, (value, needle) in cross.cases().items():
+        # HAMCP-446: both views pass the one exit.
+        for view in ("summary", "full"):
+          for name, (value, needle) in cross.cases().items():
             for position in cross.POSITIONS:
-                with self.subTest(case=name, position=position):
+                with self.subTest(view=view, case=name, position=position):
                     client = traces.FakeClient(cross.planted(traces.RUN_ID, position, value))
-                    result = await self.service(client).get_trace(traces.SCRIPT_ID, traces.RUN_ID)
+                    result = await self.service(client).get_trace(traces.SCRIPT_ID, traces.RUN_ID, view)
                     self.assertFalse(cross.holds(result, needle))
                     self.assertEqual(result["completeness"], "partial")
                     self.assertEqual(self.telemetry.completeness, "partial")
 
     async def test_every_case_in_every_position_is_withheld_by_the_public_tool(self):
-        for name, (value, needle) in cross.cases().items():
+        for view in ("summary", "full"):
+          for name, (value, needle) in cross.cases().items():
             for position in cross.POSITIONS:
-                with self.subTest(case=name, position=position):
+                with self.subTest(view=view, case=name, position=position):
                     client = traces.FakeClient(cross.planted(traces.RUN_ID, position, value))
                     with patch.object(st.SCRIPT_TRACES, "service", self.service(client)):
                         rendered = await public.registered_get_tool().run(
-                            {"script_id": traces.SCRIPT_ID, "run_id": traces.RUN_ID})
+                            {"script_id": traces.SCRIPT_ID, "run_id": traces.RUN_ID, "view": view})
                     envelope = json.loads(rendered)
                     self.assertFalse(cross.holds(envelope, needle))
                     self.assertEqual(envelope["metadata"]["completeness"], "partial")
@@ -127,10 +130,11 @@ class ScriptTraceCrossPathTests(traces.ServiceTestCase):
         run_secret = "SyntheticKnownRunIdentifier"
         service = st.ScriptTraceService(traces.FakeClient({"safe": True}), self.core,
                                         known_secrets=(script_secret, run_secret))
-        result = await service.get_trace(script_secret, run_secret)
-        self.assertFalse(cross.holds(result, script_secret))
-        self.assertFalse(cross.holds(result, run_secret))
-        self.assertEqual(result["completeness"], "partial")
+        for view in ("summary", "full"):
+            result = await service.get_trace(script_secret, run_secret, view)
+            self.assertFalse(cross.holds(result, script_secret))
+            self.assertFalse(cross.holds(result, run_secret))
+            self.assertEqual(result["completeness"], "partial")
         listing = st.ScriptTraceService(
             traces.FakeClient([traces.short_trace(run_secret, START, item_id=script_secret)]),
             self.core, known_secrets=(script_secret, run_secret))
@@ -142,7 +146,7 @@ class ScriptTraceCrossPathTests(traces.ServiceTestCase):
     async def test_benign_identifiers_and_text_stay_complete(self):
         detail = cross.planted(traces.RUN_ID, "variables", "Kitchen 20 °C, Küche\nordinary text")
         result = await self.service(traces.FakeClient(detail)).get_trace(
-            traces.SCRIPT_ID, traces.RUN_ID)
+            traces.SCRIPT_ID, traces.RUN_ID, "full")
         self.assertEqual(result["completeness"], "complete")
         self.assertEqual((result["script_id"], result["run_id"]), (traces.SCRIPT_ID, traces.RUN_ID))
         self.assertEqual(result["trace"]["config"]["variables"]["message"],

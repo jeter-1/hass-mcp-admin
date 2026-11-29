@@ -30,6 +30,7 @@ from ha_mcp_engineering.trace_snapshots import runtime as runtime_module  # noqa
 from ha_mcp_engineering.trace_snapshots import store as store_module  # noqa: E402
 from ha_mcp_engineering.trace_snapshots.runtime import TraceSnapshotRuntime  # noqa: E402
 from ha_mcp_engineering.trace_snapshots.service import TraceSnapshotService  # noqa: E402
+from ha_mcp_engineering.trace_snapshots.service import capture_order  # noqa: E402
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -194,6 +195,10 @@ class BoundsTests(unittest.TestCase):
 
 class WarningTests(LifecycleCase):
     async def test_expiring_soon_uses_the_smaller_of_24h_and_half_the_term(self):
+        # HAMCP-546 (C3): the window now scales with the term (a tenth, kept
+        # in [24 h, 168 h], at most half). For these 72 h and 4 h terms it is
+        # still 24 h and 2 h; tests/test_hamcp546_trace_watch_survival.py
+        # covers longer terms.
         await self.add("long", duration_hours=72)
         await self.add("short", duration_hours=4)
         value = await self.listed()
@@ -209,7 +214,10 @@ class WarningTests(LifecycleCase):
         self.clock.now += 46 * HOUR  # long: 24h left
         value = await self.listed()
         self.assertEqual(value["lifecycle"]["expiring_soon_count"], 1)
+        # HAMCP-546 (C-6): the lifecycle field reports the window's cap, now
+        # 168 h; each watch row and notice item carries its own window.
         self.assertEqual(value["lifecycle"]["warning_window_hours"], c.EXPIRY_WARNING_HOURS)
+        self.assertEqual(value["watches"][0]["warning_window_hours"], 24)
         self.assertTrue(value["watches"][0]["expiring_soon"])
 
     async def test_refusals_carry_the_lifecycle_block(self):
@@ -464,7 +472,8 @@ class BudgetTests(LifecycleCase):
         rows = {w["automation_id"]: w for w in self.service.store.load_index()["watches"]}
         own = [e for e in self.watch_origin() if e["watch_id"] == rows["a1"]["watch_id"]]
         self.assertEqual(len(own), c.WATCH_QUOTA)
-        oldest = min(own, key=lambda e: (e["captured_at_ms"], e["snapshot_id"]))
+        # One poll's captures share a capture time (HAMCP-546: run order breaks the tie).
+        oldest = min(own, key=capture_order)
         self.clock.now += 1
         self.core.add("late", minute=59)
         await self.service.poll_once(authority=AUTHORITY)
@@ -500,7 +509,7 @@ class BudgetTests(LifecycleCase):
         self.assertEqual(sum(e["watch_id"] == watch_id for e in self.sidecar()["snapshots"]), 15)
         merged = {e["snapshot_id"] for e in self.service.store.load_index()["snapshots"]}
         self.assertEqual(self.record_ids(), merged)
-        oldest = min(own, key=lambda e: (e["captured_at_ms"], e["snapshot_id"]))["snapshot_id"]
+        oldest = min(own, key=capture_order)["snapshot_id"]
         before = self.record_ids()
         self.clock.now += 1
         self.core.add("late", minute=59)
@@ -853,6 +862,12 @@ class CoherentCommitTests(LifecycleCase):
     def new_service(self):
         return TraceSnapshotService(self.root, self.core.command, self.runtime, self.audit,
                                     known_secrets=(KNOWN,), clock=self.clock)
+
+    async def add(self, automation_id, **kwargs):
+        # HAMCP-546: these fixtures order watches by expiry using the 24 h
+        # default of 2.11.0; the default is now 168 h, so the term is given.
+        kwargs.setdefault("duration_hours", 24)
+        return await super().add(automation_id, **kwargs)
 
     async def ten_and_overflow(self, extra=0):
         """Ten primary watches, then "ov" (the eleventh: overflow), with baselines."""
@@ -1316,7 +1331,8 @@ class ArgumentTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_tool_refuses_wrong_types_before_the_service(self):
         tool = tool_module.registered_tools()["set_automation_trace_watch"]
         self.assertEqual(set(tool.parameters["properties"]) - {
-            "action", "automation_id", "mode", "duration_hours"}, {"priority", "displace", "include_lapsed"})
+            "action", "automation_id", "mode", "duration_hours"},
+            {"priority", "displace", "include_lapsed", "include_condition_failures"})
         self.assertFalse(tool.parameters["additionalProperties"])
         result = json.loads(await tool.run({"action": "add", "automation_id": "a1", "displace": "yes"}))
         self.assertFalse(result["success"])

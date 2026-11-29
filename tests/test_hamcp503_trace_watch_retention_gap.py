@@ -42,7 +42,9 @@ def at(minute):
 
 class RetentionGapCase(ServiceCase):
     async def add_watch(self, automation_id="a1", mode="executed"):
-        value, _ = await self.service.watch(action="add", automation_id=automation_id, mode=mode)
+        # HAMCP-546: a 24 h term (the 2.11.0 default), so the 48 h jumps below lapse it.
+        value, _ = await self.service.watch(action="add", automation_id=automation_id, mode=mode,
+                                            duration_hours=24)
         return value
 
     async def row(self, automation_id="a1"):

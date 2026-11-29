@@ -36,6 +36,11 @@ PAYLOAD_FIELDS = frozenset({"v", "q", "o", "s", "f", "x"})
 _HEX32 = re.compile(r"[0-9a-f]{32}")
 # The longest page_limit_reason, so the reserved envelope is a worst case.
 _LONGEST_REASON = "response_size_limit"
+# Every key ``fill_page`` itself writes, besides the tool's ``row_key``.
+_PAGE_KEYS = frozenset({
+    "count", "returned", "total", "truncated", "has_more", "next_cursor",
+    "page_limit_reason", "omitted_oversized", "omitted_ids",
+})
 
 
 def _compact(value: Any) -> str:
@@ -139,6 +144,9 @@ def fill_page(
     budget: int | None,
     legacy_count: bool = True,
     legacy_truncated: bool = True,
+    extra: dict[str, Any] | None = None,
+    positions: Sequence[int] | None = None,
+    scan_end: int | None = None,
 ) -> dict[str, Any]:
     """The page that starts at ``offset`` of a ``total``-row ordered match set.
 
@@ -151,9 +159,32 @@ def fill_page(
     page is skipped and named in ``omitted_ids``; every page advances at
     least one row. ``count`` equals
     ``returned`` and ``truncated`` equals ``has_more`` where the tool has them.
+
+    ``extra`` (HAMCP-528) holds a tool's own fixed reply keys, placed after
+    ``row_key`` and counted in the envelope against ``budget``. A key that
+    is also a page key is a programming error. ``None`` leaves the reply
+    exactly as before.
+
+    ``positions`` and ``scan_end`` (HAMCP-528) are for a tool whose match
+    set is a list of candidates it filters while it reads, so a candidate
+    can yield no row: ``positions`` is each window row's candidate index,
+    ascending, and ``scan_end`` is the index after the last candidate the
+    read examined. ``offset``, ``total`` and the cursor then count
+    candidates, not rows. ``None`` (both) means one row per candidate from
+    ``offset``, exactly as before.
     """
 
     window = list(window)
+    if (positions is None) != (scan_end is None):
+        raise ValueError("positions and scan_end are given together")
+    if positions is None:
+        positions = range(offset, offset + len(window))
+        scan_end = offset + len(window)
+    elif len(positions) != len(window):
+        raise ValueError("one position per window row")
+    extra = dict(extra or {})
+    if not extra.keys().isdisjoint(_PAGE_KEYS | {row_key}):
+        raise ValueError("an extra reply key collides with a page key")
 
     def encode(position: int) -> str:
         return codec.encode({"v": CURSOR_VERSION, "q": query, "o": position, "s": digest})
@@ -164,6 +195,7 @@ def fill_page(
         if legacy_count:
             value["count"] = shown
         value[row_key] = kept
+        value.update(extra)
         value["returned"] = shown
         value["total"] = total
         if legacy_truncated:
@@ -191,7 +223,7 @@ def fill_page(
         room = budget - base
         kept, omitted, stopped = [], [], False
         # The window's last row is the match set's last row (review A1-OMIT-001).
-        final = offset + len(window) == total
+        final = scan_end == total
         for index, row in enumerate(window):
             size = len(_compact(row))
             cost = size + (1 if kept else 0)
@@ -222,14 +254,17 @@ def fill_page(
         consumed = len(kept) + len(omitted)
         if window and consumed == 0:
             raise page_exceeds_limit(codec.feature)
-    has_more = offset + consumed < total
+    # Where the next page starts: the first row not consumed, or past every
+    # candidate this read examined.
+    following = positions[consumed] if consumed < len(window) else scan_end
+    has_more = following < total
     if not has_more:
         reason = None
     elif stopped:
         reason = "response_size_limit"
     else:
         reason = "limit"
-    value = reply(kept, omitted, has_more, encode(offset + consumed) if has_more else None, reason)
+    value = reply(kept, omitted, has_more, encode(following) if has_more else None, reason)
     if budget is not None and len(_compact(value)) > budget:
         raise page_exceeds_limit(codec.feature)
     return value

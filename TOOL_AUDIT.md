@@ -2,6 +2,54 @@
 
 Date: 2026-07-10
 
+## State runs (2.4.2-beta.16, HAMCP-547)
+
+`get_state_runs` is a native, read-only, Engineering-owned evidence tool:
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `state_runs_read_v1`
+  (trust profile `state-runs-v1`);
+- capability `history_slices` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_rest_read` and `core.basic_websocket_read` in the
+  HAMCP-164 Core gate.
+
+For one `entity_id`, a `start` and an `end` and a `match` (1 to 8
+`states`, or `below` or `above` a number), it returns the `top` (1 to 20,
+default 5) longest runs, the run count, the matched seconds and the
+coverage. States are matched on the server and never returned. `source`
+`history` (default) reads the recorder history in slices, up to 92 days
+and 24 Core reads; when the reads run out first, the answer is partial and
+a lower bound up to `coverage.to`, with no continuation token. `source`
+`statistics` reads hourly long-term statistics (`max`, `min`, `mean` or
+`change`) up to 416 days. A longer window is refused with the ceiling.
+`get_history_slices` and `get_statistics` are unchanged.
+
+## Recorder statistics (2.4.2-beta.16, HAMCP-547)
+
+`get_statistics` is a native, read-only, Engineering-owned evidence tool:
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `statistics_read_v1`
+  (trust profile `statistics-read-v1`);
+- capability `history_slices` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_websocket_read` in the HAMCP-164 Core gate.
+
+With `statistic_ids` (1 to 8), `start`, `end` and `period` (`5minute`,
+`hour`, `day`, `week`, `month` or `year`), it returns each id's series
+metadata and its rows of the selected `types` (`mean`, `min`, `max`, `sum`,
+`state`, `change`) in the id's display unit. A call plans at most 10,000
+rows; a longer window is refused with the ceiling. Without ids it lists the
+recorder's statistic ids. Pages of up to 1,000 (default 500) rows with the
+shared PC-1 cursor. Missing ids, types or rows make the result partial with
+reasons. The delegated `ha_get_history` is unchanged. It never imports,
+clears, adjusts or validates statistics.
+
 ## Helper settings (2.4.2-beta.15, HAMCP-519)
 
 `get_helper_settings` is a native, read-only, Engineering-owned evidence
@@ -25,6 +73,168 @@ input_text initial is presence and length only. YAML helpers are not
 listed. Pages of up to 200 (default 100) by `helper_key` with the shared
 PC-1 cursor. Any unreadable source or drifted field makes the result partial
 with reasons. It never creates, changes, reloads or deletes a helper.
+
+Release 2.12.0 (HAMCP-551) adds UI-created timer and counter helpers, read
+from `timer/list` and `counter/list` and included when `domains` is omitted:
+timer duration (its configured length, not the time remaining) and restore;
+counter initial (its stored reset value, not its current count), minimum,
+maximum, step and restore. The `domains` enum grows
+from six to eight values, a public input schema change. The reply keys are
+unchanged (the new domains' `settings` hold the fields above), as are the
+category, routing, policy, capability, risk, annotations and Core gate
+mapping above. `schedule` is not read.
+
+## Trace watch lifetime, eviction order and notice (2.12.0 build, HAMCP-546)
+
+There is no new tool, route, permission, option or Home Assistant write: the
+watch changes add no tool. The 2.12.0 catalog is 91 Engineering tools, 117
+with the 26 upstream tools. There is no persistent notification, no automatic
+renewal and no larger cap (Josh, C6).
+
+**`set_automation_trace_watch`**
+- `duration_hours` is now 1 to 2,160, default 168; it was 1 to 168, default
+  24 (Josh, C3 and Q3).
+- 2,161 is refused as before: `invalid_request` and `invalid_arguments`,
+  with provider `none` and no Core call.
+- The warning window is a tenth of the term, kept between 24 and 168 hours
+  and never more than half the term.
+- The description is rewritten.
+
+**Watch rows** add these runtime-only fields:
+- `warning_window_hours`;
+- `ring_size` and `ring_size_source`: `trace_config` from the newest
+  fetched detail, stored or not, or `assumed_default` (5) before the first
+  fetched detail and after a restart;
+- `unreadable_evicted_count`.
+
+The retention-gap check uses `ring_size`.
+
+**The `list` action** adds `counter_scopes`, `limits.default_duration_hours`
+and `watch_notice`. The lifecycle block's `warning_window_hours` reports the
+168-hour cap.
+
+**`watch_notice`** appears while a watch is in its warning window or lapsed
+in the last 7 days. It holds at most 10 items: `automation_id`, `status`,
+the times and `window_hours`. It is shown on `list_trace_snapshots` and in
+`get_server_health` `trace_watches`, never on a get. The
+`list_trace_snapshots` description gains one sentence; its inputs are
+unchanged.
+
+**Eviction**
+- An unreadable record goes first.
+- Next is the oldest duplicate path, counting the new capture.
+- In `executed` mode, the oldest non-failure goes next.
+- When only distinct failures are left, a new failure evicts the oldest
+  failure (Josh, C4, in place of the design's refusal), and a non-failure
+  is refused as `failures_protected` (HAMCP-389, unchanged).
+- In `failures` mode the oldest goes last.
+- A run with only a trace `error` now counts as a failure.
+
+One best-effort `trace_watch_expiring` audit row is written per watch per
+term. Which rows were written is held in memory, so a restart can write a
+row again.
+
+## Condition-blocked watch capture (2.12.0 build, HAMCP-546 PR C)
+
+There is no new tool, route, permission or Home Assistant write: the watch
+changes add no tool. The 2.12.0 catalog is 91 Engineering tools, 117 with the
+26 upstream tools. The default modes are unchanged (Josh: "Ok for the trace
+snapshots", Q1 and Q2 as relayed).
+
+**`set_automation_trace_watch`**
+- New optional input `include_condition_failures` (strict boolean, default
+  false). It is an `add` input only: sending it on `remove`, `list` or
+  `renew`, false included, is refused as `invalid_arguments`, with no Core
+  call. A replacing `add` sets it again, as it sets the mode.
+- With it, the watch also captures `failed_conditions` runs in either mode.
+  `not_triggered` runs are never captured.
+- A captured `failed_conditions` run without an `error` field whose path
+  (outcome, last step and branches) the watch already holds is not stored
+  and evicts nothing: outcome `duplicate_condition_blocked`. The quota is
+  unchanged.
+- At quota such a blocked run is a non-failure in either mode, so it never
+  evicts a distinct failure: the oldest duplicate goes first, else the
+  oldest non-failure (an earlier blocked run in `failures` mode); with only
+  distinct failures held it is not stored (`failures_protected`, counted in
+  `uncaptured_runs`). Executed and failure runs, and every watch without the
+  flag, keep today's rules exactly (architect, within C4 and C5).
+- Watch rows add `include_condition_failures` and the runtime-only
+  `duplicate_condition_blocked_count`; lapsed rows add
+  `include_condition_failures`; `counter_scopes` names the new count.
+- The audit row of an `add` records `include_condition_failures`.
+
+**Store.** The flag is kept in the watch sidecar as `condition_capture`
+(sorted watch IDs, at most 40). It is written only while not empty, under the
+slot model `trace-watch-sidecar-v2`; otherwise the slot is the exact v1 shape,
+so a store that never set the flag is written byte for byte as 2.11.0 wrote
+it. Shipped 2.11.0 treats a v2 slot as damage, and damage to either slot
+resets the whole sidecar state. Clearing the flag therefore does not make a
+downgrade lossless until later writes have replaced every v2 slot. A
+downgrade while a v2 slot is present resets the sidecar state:
+- lost: priority, renewal and lapsed records, the flag, and what only the
+  sidecar holds (watches 11-20 and snapshot entries past the v1 index bounds
+  of 200 snapshots and 32 MiB);
+- kept and readable: the watches and snapshots in the v1 `index.json`.
+
+Josh accepted this loss with disclosure, with no storage redesign (Q12,
+2026-11-29).
+
+The fixture (four watches, no sidecar overflow) and its shipped-code verdicts
+are in `tests/fixtures/hamcp546_v2_11_0_trace_store_provenance.json`.
+
+## Changes without a new tool (2.4.2-beta.16)
+
+Apart from `get_statistics` and `get_state_runs` (above), the 2.4.2-beta.16
+items add no tool, permission or add-on option. The catalog is 117 tools: 91
+Engineering (66 native and 25 canonical) and 26 delegated reads, or 118 with
+the optional `ha_config_get_yaml` enabled (27 delegated). Helper settings
+(HAMCP-551) and trace watches (HAMCP-546) are in their sections above.
+
+- **Trace gets (HAMCP-446).** `get_automation_trace`, `get_script_trace`
+  and `get_trace_snapshot` add an optional `view` (`summary`, the default,
+  or `full`), and the two trace gets add an optional summary `cursor`, a
+  public input schema change. The default reply is a bounded summary with no
+  variable values, service data or configuration; `view="full"` is the
+  2.11.0 body byte for byte. `list_trace_snapshots` adds `include_path`, and
+  `list_automation_traces` rows add `trigger` and `not_triggered`. No new
+  Core read or route.
+- **List paging (HAMCP-528).** `search_services`,
+  `get_unregistered_entities`, `list_change_plans`, `get_backup_inventory`
+  and `list_dashboards` add an optional `cursor` input, a public input
+  schema change, and replies add `returned`, `total`, `has_more`,
+  `next_cursor` and `page_limit_reason`, with the shared PC-1 cursor. The
+  gateway refuses a present but invalid cursor on every tool with a
+  continuation cursor before dispatch ("Invalid cursor argument."), and
+  every such tool's audit record holds `<name>_present`, never the value.
+- **`get_audit_log` (HAMCP-535).** Argument refusals are structured
+  failures (`isError` false, `success` false, closed `error_code`,
+  `details.field` and `details.reason`) instead of tool errors, and the
+  audit record carries the closed code. The input schema is unchanged.
+- **`get_helper_settings` page reasons (HAMCP-543).** `field_drift` and
+  `options_truncated` follow the page's rows; request-wide reasons are
+  unchanged. No schema change.
+- **`get_history` oversize branch (HAMCP-539).** With a configured secret
+  path, an oversize reply redacts it like the other branches; without one
+  the reply is unchanged byte for byte.
+- **`dashboard_integrity_analysis` (HAMCP-444).** On Core 2026.11.0 and
+  2026.11.3 the default rules apply from a reviewed frontend profile, and
+  the header reports `frontend_commit` and `default_rules_applicable`. Other
+  Cores keep `source_gate_pending`. No new read.
+- **Governed dashboard plans (HAMCP-548).** The raw and resulting
+  configuration ceiling rises from 40,000 to 55,000 bytes; the artifact
+  bound is unchanged. The plan-store bounds refuse as
+  `CONFIGURATION_VALIDATION_FAILED` with `details.reason`
+  `dashboard_artifact_storage_error` instead of the retryable
+  `CHANGE_PLAN_STORAGE_ERROR`. No new write path.
+- **`create_configuration_plan` helper types (HAMCP-346 increment 1).**
+  `operations[].helper_type` accepts six more storage helper types and an
+  optional `keep_current_fields`, a public input schema change. Every plan
+  for a new type is refused with `pending_signed_registry_admission` until
+  the owner signs `core.storage_collection_helper_configuration_operation`;
+  the write path is dormant, with no fallback.
+- **`rollback_change` (HAMCP-563).** The undo plan builder is bound to the
+  verified fingerprint and refuses `CONFIGURATION_CONFLICT` before storing
+  a plan when the target changed between reads. No schema change.
 
 ## Trace watch connection, skips and eviction (2.4.2-beta.15, HAMCP-431, HAMCP-524, HAMCP-389)
 

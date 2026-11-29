@@ -8,6 +8,7 @@ import json
 import re
 
 from ..errors import ErrorCode, GovernanceError
+from ..trace_path_summary import DEFAULT_VIEW, is_view
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN
 
 
@@ -48,6 +49,8 @@ RETENTION_SECONDS = 90 * 24 * 3600
 MAX_CAPTURES = 5
 NOTE_CHARS = 200
 LIST_LIMIT = 50
+# HAMCP-446 (C-5): include_path reads one record per row, so its page is smaller.
+PATH_LIST_LIMIT = 20
 PAGE_BYTES = 40_000
 # A damaged record is deleted; the index keeps at most this many content-free
 # quarantine stubs (identity, observed length and digest), aged on the same
@@ -74,7 +77,12 @@ WATCH_QUOTA = 20
 # ``store_full`` and nothing is evicted for it (refuse, not evict).
 WATCH_STORE_SNAPSHOTS = MAX_WATCHES * WATCH_QUOTA
 WATCH_STORE_BYTES = WATCH_STORE_SNAPSHOTS * SNAPSHOT_BYTES
-WATCH_MAX_HOURS = 168
+# HAMCP-546 (Josh, release 2.12.0 decisions C3 and Q3, replacing W1's 168 h
+# term): a watch lasts up to 2,160 h (90 days, the snapshot retention) and
+# 168 h (7 days) unless asked otherwise. A longer value is refused as
+# ``invalid_arguments`` before any read, as a value above 168 h was before.
+WATCH_MAX_HOURS = 2160
+WATCH_DEFAULT_HOURS = 168
 POLL_SECONDS = 30.0
 TICK_SECONDS = 20.0
 MAX_SEEN_RUNS = 100
@@ -84,9 +92,10 @@ WATCH_MODES = ("failures", "executed")
 WATCH_ACTIONS = ("add", "remove", "list", "renew")
 WATCH_PRIORITIES = ("high", "normal")
 
-# HAMCP-296 lifecycle (implementation defaults pending Josh, Q2): a watch
-# warns when its time left is at most min(24 h, half its current term);
-# at most 20 lapsed records are kept, each for at most 7 days.
+# HAMCP-296 lifecycle: at most 20 lapsed records are kept, each for at most
+# 7 days. HAMCP-546 (C3, design D3): a watch warns when its time left is at
+# most its warning window, a tenth of its current term held between 24 h and
+# 168 h and never more than half the term (``warning_window_ms``).
 #
 # HAMCP-296 watch sidecar: everything past the v1 index bounds (watches
 # 11-20, priority and renewal rows, lapsed records and the snapshot entries
@@ -97,9 +106,25 @@ WATCH_PRIORITIES = ("high", "normal")
 # transactions are never combined (Codex review F2). Worst case: 500 entries
 # of 6,575 bytes plus 20 watch rows of 15,346 bytes, 20 metadata rows and 20
 # lapsed records is about 3.61 MB of the 4,194,304 (``WorstCaseSizeTests``).
+#
+# HAMCP-546 (PR C, Q1): a watch added with include_condition_failures also
+# captures failed_conditions runs. Its watch ID goes in the sidecar's
+# ``condition_capture`` list (sorted, at most one per active or lapsed watch,
+# 40 IDs of 32 characters). The list is written only while it is not empty,
+# and then the slot's model is ``SIDECAR_MODEL_CONDITIONS``; otherwise the
+# slot is the exact v1 shape, so a store that never set the flag is written
+# byte for byte as 2.11.0 wrote it. Shipped 2.11.0 rejects a v2 slot as
+# damage: a downgrade resets the sidecar state and keeps the v1 index and
+# its snapshots (``tests/test_hamcp546_condition_blocked.py``).
 SIDECAR_MODEL = "trace-watch-sidecar-v1"
+SIDECAR_MODEL_CONDITIONS = "trace-watch-sidecar-v2"
 SIDECAR_BYTES = 4 * 1024 * 1024
-EXPIRY_WARNING_HOURS = 24
+# The longest warning window (168 h, a term of 1,680 h or more).
+EXPIRY_WARNING_HOURS = 168
+EXPIRY_WARNING_MIN_HOURS = 24
+# HAMCP-546 (C6, design f1): the ``watch_notice`` on list_trace_snapshots,
+# the watch ``list`` action and health names at most this many watches.
+NOTICE_ITEMS = 10
 LAPSED_MAX = 20
 LAPSED_RETENTION_SECONDS = 7 * 24 * 3600
 LAPSE_REASONS = ("expired", "identifier_unavailable", "displaced", "store_recovery")
@@ -112,7 +137,29 @@ FAILURE_EXECUTIONS = frozenset({
     "disallowed_recursion_detected",
 })
 OUTCOMES = ("captured", "already_captured", "trace_not_retained", "run_in_progress",
-            "over_size_bound", "store_full", "read_failed", "failures_protected")
+            "over_size_bound", "store_full", "read_failed", "failures_protected",
+            "duplicate_condition_blocked")
+# HAMCP-546 (PR C, Q2): on a watch with include_condition_failures, a capture
+# of a failed_conditions run without an error field whose path (outcome, last
+# step and branches) the watch already holds is not stored
+# (``duplicate_condition_blocked``). It is read, marked seen and counted
+# (``duplicate_condition_blocked_count``, runtime only); it is not an
+# uncaptured run. Executed and failure runs keep their rules.
+# HAMCP-546: what each count on a watch row covers. Snapshots also leave a
+# watch by the 90-day retention and by quarantine, which neither count, and a
+# reinstated watch carries its captured count but starts its eviction count
+# again, so ``captured_count - evicted_count`` need not equal
+# ``snapshots_held``.
+COUNTER_SCOPES = {
+    "captured_count": "snapshots stored for this watch ID, carried over a reinstatement",
+    "evicted_count": "snapshots removed for the quota since the watch was added or reinstated",
+    "unreadable_evicted_count": ("of those, unreadable records removed first; "
+                                 "since Engineering started"),
+    "snapshots_held": "snapshots for this watch ID in the store now",
+    "uncaptured_runs": "matching runs not stored (refused, unreadable or failed reads), lifetime",
+    "duplicate_condition_blocked_count": ("failed_conditions runs not stored because the watch "
+                                          "held their path; since Engineering started"),
+}
 
 # HAMCP-524 (release 2.11.0 Lane C GO, 2026-11-27): why a watch poll was
 # skipped. The stored ``skipped_polls`` stays the lifetime count; the reasons,
@@ -205,7 +252,7 @@ def validate_capture(arguments):
 
 
 def validate_list(arguments):
-    _closed(arguments, {"automation_id", "limit", "cursor"})
+    _closed(arguments, {"automation_id", "limit", "cursor", "include_path"})
     automation_id = arguments.get("automation_id", "")
     if type(automation_id) is not str:
         raise TraceSnapshotError("invalid_arguments")
@@ -217,27 +264,31 @@ def validate_list(arguments):
     cursor = arguments.get("cursor", "")
     if type(cursor) is not str or (cursor and not LIST_CURSOR.fullmatch(cursor)):
         raise TraceSnapshotError("invalid_arguments")
+    _strict_bool(arguments.get("include_path", False))
 
 
 def validate_get(arguments):
-    _closed(arguments, {"snapshot_id", "cursor"})
+    _closed(arguments, {"snapshot_id", "cursor", "view"})
     snapshot_id = arguments.get("snapshot_id")
     if type(snapshot_id) is not str or not SNAPSHOT_ID.fullmatch(snapshot_id):
         raise TraceSnapshotError("invalid_arguments")
     cursor = arguments.get("cursor", "")
     if type(cursor) is not str or (cursor and not PAGE_CURSOR.fullmatch(cursor)):
         raise TraceSnapshotError("invalid_arguments")
+    # HAMCP-446: an exact view name; both views page with this cursor form.
+    if not is_view(arguments.get("view", DEFAULT_VIEW)):
+        raise TraceSnapshotError("invalid_arguments")
 
 
 def validate_watch(arguments):
     _closed(arguments, {"action", "automation_id", "mode", "duration_hours", "priority",
-                        "displace", "include_lapsed"})
+                        "displace", "include_lapsed", "include_condition_failures"})
     action = arguments.get("action")
     if type(action) is not str or action not in WATCH_ACTIONS:
         raise TraceSnapshotError("invalid_arguments")
     automation_id = arguments.get("automation_id", "")
     mode = arguments.get("mode", "failures")
-    hours = arguments.get("duration_hours", 24)
+    hours = arguments.get("duration_hours", WATCH_DEFAULT_HOURS)
     priority = arguments.get("priority")
     if type(mode) is not str or mode not in WATCH_MODES:
         raise TraceSnapshotError("invalid_arguments")
@@ -246,6 +297,7 @@ def validate_watch(arguments):
     if priority is not None and (type(priority) is not str or priority not in WATCH_PRIORITIES):
         raise TraceSnapshotError("invalid_arguments")
     _strict_bool(arguments.get("displace", False))
+    _strict_bool(arguments.get("include_condition_failures", False))
     include_lapsed = _strict_bool(arguments.get("include_lapsed", False))
     present = set(arguments) - {"action"}
     if action == "list":
@@ -268,6 +320,8 @@ def validate_watch(arguments):
         raise TraceSnapshotError("invalid_arguments")
     if action == "add" and "include_lapsed" in present:
         raise TraceSnapshotError("invalid_arguments")
+    # HAMCP-546 (PR C): include_condition_failures is an add input only; the
+    # renew branch above already refuses it.
 
 
 def canonical(value):
@@ -281,3 +335,11 @@ def sha256(raw):
 
 def utc_text(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def warning_window_ms(term_ms):
+    """HAMCP-546 (design D3): a tenth of the term in [24 h, 168 h], at most half."""
+
+    hour = 3_600_000
+    tenth = min(max(term_ms / 10, EXPIRY_WARNING_MIN_HOURS * hour), EXPIRY_WARNING_HOURS * hour)
+    return min(tenth, term_ms / 2)

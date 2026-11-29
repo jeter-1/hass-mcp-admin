@@ -2253,7 +2253,7 @@ class SlotBindingTests(unittest.TestCase):
             root = window_root(directory)
             # Rotation among reviewed Cores (amendment 2026-10-11): a roll back to
             # 2026.10.3 with 2026.11.0 as rollback, no candidate under evaluation;
-            # the reviewed 2026.9.4 stays outside the window. Only the window changes.
+            # the reviewed 2026.11.3 stays outside the window. Only the window changes.
             pins = {version: {"version": version, "image_index_digest":
                               core_lane_bindings.reviewed_lane_binding(version).image_index_digest}
                     for version in ("2026.10.3", "2026.11.0")}
@@ -2263,10 +2263,10 @@ class SlotBindingTests(unittest.TestCase):
                 self.assertEqual(acceptance.slot_binding("2026.10.3")["slot"], "current")
                 self.assertEqual(acceptance.slot_binding("2026.11.0")["slot"], "rollback")
                 with self.assertRaisesRegex(ValueError, "exact support-window Core slot"):
-                    acceptance.slot_binding("2026.9.4")
+                    acceptance.slot_binding("2026.11.3")
                 with tempfile.TemporaryDirectory() as scratch, patch("subprocess.run") as run, self.assertRaises(ValueError):
                     acceptance.verify_disposable_cleanup(Path(scratch) / "result.json", Path(scratch) / "out.json",
-                                                         "2026.9.4")
+                                                         "2026.11.3")
                 run.assert_not_called()
 
 

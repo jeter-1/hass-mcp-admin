@@ -23,10 +23,11 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 CONTEXT_ENV = "CORE_EVIDENCE_CONTEXT"
 PROVENANCE_FIELDS = frozenset({"entry_id", "server_name", "version", "source_commit", "source_tree",
                               "source_archive_sha256", "image_index_digest", "architecture_manifests"})
-# HAMCP-443 D1/D8: the seven groups the lane-groups job proves, one artifact per case and group.
+# HAMCP-443 D1/D8: the eight groups the lane-groups job proves, one artifact per case and group.
 # Every other group comes from the lanes run itself (the fixed producer map).
 LANE_GROUPS = ("helper_value", "marketplace_read", "security_metadata", "device_configuration_entity",
-               "scene_create_delete", "created_helper_delete", "thread_matter_topology")
+               "scene_create_delete", "created_helper_delete", "storage_helper_configuration",
+               "thread_matter_topology")
 # D6: the only group an owner dispatch may withhold; its Core reaches an external store.
 WITHHOLDABLE = frozenset({"marketplace_read"})
 EXTERNAL_DEPENDENCY = "external_dependency_unavailable"

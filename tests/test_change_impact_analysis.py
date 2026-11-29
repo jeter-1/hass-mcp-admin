@@ -1780,7 +1780,7 @@ class DirectProviderTests(unittest.IsolatedAsyncioTestCase):
 class ToolCompatibilityTests(unittest.TestCase):
     def test_additive_dev14_tools_preserve_the_f2_compatible_schema_set(self):
         tools = registered_tools(get_registered_server()).values()
-        self.assertEqual(len(tools), 89)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings
+        self.assertEqual(len(tools), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         current = {item.name: item for item in tools}
         self.assertEqual(
             set(current) - set(BETA14_SCHEMA_HASHES),
@@ -1840,6 +1840,8 @@ class ToolCompatibilityTests(unittest.TestCase):
                 "get_automation_run_counts",  # HAMCP-476: additive native read
                 "ha_search",  # HAMCP-501 W6: additive native read
                 "get_helper_settings",  # HAMCP-519: additive native read
+                "get_statistics",  # HAMCP-547: additive native read
+                "get_state_runs",  # HAMCP-547: additive native read
             },
         )
         from hamcp247_descriptor_changes import without_hamcp247_detail_section
@@ -1853,8 +1855,10 @@ class ToolCompatibilityTests(unittest.TestCase):
             if name == "get_audit_log":  # + HAMCP-475
                 from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs
                 parameters = without_hamcp518_and_475_inputs(self, parameters)
-            from hamcp425_descriptor_changes import HAMCP425_TOOLS, without_hamcp425_inputs
-            if name in HAMCP425_TOOLS:  # + HAMCP-425
+            from hamcp446_descriptor_changes import without_hamcp446_inputs  # + HAMCP-446
+            parameters = without_hamcp446_inputs(self, name, parameters)
+            from hamcp425_descriptor_changes import HAMCP425_TOOLS, HAMCP528_TOOLS, without_hamcp425_inputs
+            if name in HAMCP425_TOOLS + HAMCP528_TOOLS:  # + HAMCP-425, HAMCP-528
                 parameters = without_hamcp425_inputs(self, name, parameters)
             digest = hashlib.sha256(
                 json.dumps(

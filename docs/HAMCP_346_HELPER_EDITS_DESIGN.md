@@ -772,6 +772,58 @@ These decisions do not authorize a build. Each protected file in §7 still
 needs Josh's named OK at build time. Signing still needs its own owner
 session.
 
+### 9.1 Build-time decisions (release 2.12.0)
+
+Josh's decisions below were relayed by the HA MCP Architect on 2026-11-28.
+The architect records them, quoting his words, in its named-OKs record for
+release 2.12.0. The architect's rulings within that approved scope are marked
+as rulings, not as Josh's decisions. Where a decision changes an earlier
+section, the earlier text stays as written and this section governs.
+
+| # | Decision | Source | Changes |
+|---|---|---|---|
+| R1 | A stricter-than-Core rule refuses only where the value would break the helper. Every other rule becomes a hash-bound plan warning. | Josh, 14:11 CST, "Approved as recommended" | §4 table and §8 negatives |
+| B1 | `ha_core_readmission/source.py`, `ha_core_readmission/models.py` (a dedicated `CoreCapabilityClass` member) and `mcp_server.py` (one instruction sentence) are approved for this build. | Josh, 14:21 CST, "Yes it does" (the whole decision sheet) | §7 file list |
+| B1a | `governance/resources.py` also closes the two older `input_number` validator defects: a list or mapping `mode` raised `TypeError`, and a `step` below Core's `1e-9` was accepted. Both are now refused. | same | §4.1 |
+| B1b | `input_boolean` and `input_number` plans disclose the stored start value, bound into the plan hash. | same | §5.8 |
+| B2 | Sign the new profile for edits in 2.12, without waiting for HAMCP-328's creates. The profile code in this build is final. | same | J-4 |
+| B2a | The signing-readiness lane (HAMCP-552) is a later pull request, inside 2.12.0. It is not part of this build. | same | §5.3 |
+| Q1 | A blank or over-long `name` or an over-long `icon` is a hash-bound plan warning for `input_boolean` and `input_number`, as for the new types. Core's own rules still refuse (an empty or non-string name, or an icon without `:`). Script icons keep their bound. | Josh, about 18:10 CST, "4. Warnings yes" | §4 "All types keep the existing name and icon checks" |
+| C1 | Ruling: undo is always possible. At undo planning, a value equal to the captured one is restored even if it is outside a stricter rule. It is disclosed as "restored as previously stored; outside Engineering's rule for new values". Core's rules still apply. | Architect ruling | §5.7 item 2 and its §8 negative, which becomes a positive test plus a negative for a value that differs from the captured one |
+| C2 | Ruling: a Core-defaulted field missing from the captured item is restored at Core's default, and the undo plan says so. | Architect ruling | §5.7 |
+| C3 | Ruling: the non-empty option rule is judged per element. A stored empty option never blocks adding, removing or reordering the others. | Architect ruling | §4 |
+| C4 | Ruling: carry-over applies to every stricter rule. The rules judge new values only, and there is no separate option-count bound. | Architect ruling | §4 |
+| — | Ruling: a stored field Engineering does not recognize is named, never its value, in a hash-bound forward plan warning: "The stored item has a field Engineering does not recognize (<name>). Home Assistant replaces the whole item, so this update removes it, and an undo of this plan cannot restore it." The undo of such a plan stays refused, and its message names that cause. | Architect ruling, on the builder's finding ("disclose material effects") | §5.7 and §5.8 |
+| — | Ruling: counter `minimum` above `maximum` is a refusal for a new pair, and a stored pair is carried. This supersedes the earlier warning ruling: Core 2026.11.3 `counter/entity.py:133-145` makes every `set_value` fail on such a counter. | Architect ruling, on the builder's finding | §4 counter row |
+
+**The stricter rules as built.**
+- Refusals for a new value:
+  - timer duration above 50,000,000 hours;
+  - an `input_select` option over 255 characters;
+  - an `input_text.pattern` that does not compile, or is over 255 characters (never compiled);
+  - an `input_datetime.initial` that Core's parsers would not read;
+  - counter `step` 0;
+  - counter integers outside -2^63..2^64-1;
+  - counter `minimum` above `maximum`.
+- Plan warnings:
+  - a blank name;
+  - a name or icon over 255 characters;
+  - a timer above 99,999 hours;
+  - an empty option;
+  - a non-canonical datetime spelling;
+  - a counter `initial` outside its bounds;
+  - counter integers beyond 2^53;
+  - a stored field Engineering does not recognize, named but never shown, which the update removes.
+
+**Differences from §8 as written.**
+- §8's counter negative becomes a warning under R1. That is the plan that moves `minimum` so the unchanged `initial` falls outside it.
+- The undo negative becomes C1's positive form.
+
+**Live evidence.**
+- What happened: after the 2.11.0 deploy, a governed plan on a test `input_boolean`, whose proposal omitted `initial`, reached `succeeded_verified`, and the stored `initial` was gone.
+- What it confirms: §2.1 on Core 2026.11.3.
+- Source: HA Admin's report, relayed by the architect. This build did not observe it.
+
 ## 10. Non-actions
 
 - No source, schema, profile, registry, workflow or release change.

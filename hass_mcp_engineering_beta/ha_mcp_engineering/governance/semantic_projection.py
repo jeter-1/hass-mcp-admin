@@ -35,7 +35,7 @@ MAX_SEMANTIC_PROJECTION_BYTES_PER_PLAN = (
 
 _ABSENT = object()
 _CHANGE_TYPES = frozenset({"added", "modified", "removed"})
-_SNAPSHOT_STATES = frozenset({"absent", "redacted", "value"})
+_SNAPSHOT_STATES = frozenset({"absent", "length_only", "redacted", "value"})
 
 
 @dataclass(frozen=True)
@@ -128,6 +128,53 @@ def _review_snapshot(
     return {"state": "value", "value": deepcopy(value)}
 
 
+def length_only_pointers(
+    resource_type: Any, resource_subtype: Any
+) -> frozenset[str]:
+    """Return the paths of one resource reviewed by presence and length only.
+
+    HAMCP-346 J-5: the stored ``initial`` of an ``input_text`` helper never
+    reaches a projection, changed or not, in any mode.  A projection and the
+    page that renders it are both checked against this one answer.
+    """
+
+    if resource_type != "helper" or not isinstance(resource_subtype, str):
+        return frozenset()
+    from .resources import PRESENCE_AND_LENGTH_FIELDS
+
+    return frozenset(
+        _pointer((field,))
+        for field in PRESENCE_AND_LENGTH_FIELDS.get(resource_subtype, ())
+    )
+
+
+def _length_only_snapshot(value: Any) -> dict[str, Any]:
+    if value is _ABSENT:
+        return {"state": "absent"}
+    return {
+        "state": "length_only",
+        "length": len(value) if isinstance(value, str) else None,
+    }
+
+
+def length_only_change_is_consistent(
+    pointers: frozenset[str], path: str, before_state: Any, after_state: Any
+) -> bool:
+    """Return whether one change keeps every length-only path value-free.
+
+    A length-only path may hold only ``absent`` or ``length_only`` snapshots,
+    nothing may be projected beneath it, and no other path may claim the
+    state.
+    """
+
+    states = {before_state, after_state}
+    if path in pointers:
+        return states <= {"absent", "length_only"}
+    return "length_only" not in states and not any(
+        path.startswith(pointer + "/") for pointer in pointers
+    )
+
+
 def _append_changes(
     destination: list[dict[str, Any]],
     before: Any,
@@ -135,8 +182,20 @@ def _append_changes(
     *,
     path: tuple[str | int, ...],
     known_secrets: tuple[str, ...],
+    length_only: frozenset[str] = frozenset(),
 ) -> None:
     if _json_equal(before, after):
+        return
+
+    if _pointer(path) in length_only:
+        # Never walked, sanitized or copied: neither the value nor any part
+        # of it can reach the projection.
+        _append_change(
+            destination,
+            path,
+            _length_only_snapshot(before),
+            _length_only_snapshot(after),
+        )
         return
 
     if isinstance(before, dict) or isinstance(after, dict):
@@ -176,6 +235,7 @@ def _append_changes(
                         after_mapping.get(key, _ABSENT),
                         path=(*path, key),
                         known_secrets=known_secrets,
+                        length_only=length_only,
                     )
                 return
             # An empty container added or removed still carries meaning.
@@ -217,17 +277,26 @@ def _append_changes(
                         ),
                         path=(*path, index),
                         known_secrets=known_secrets,
+                        length_only=length_only,
                     )
                 return
             if before is not _ABSENT and after is not _ABSENT:
                 return
 
-    before_snapshot = _review_snapshot(
-        before, path=path, known_secrets=known_secrets
+    _append_change(
+        destination,
+        path,
+        _review_snapshot(before, path=path, known_secrets=known_secrets),
+        _review_snapshot(after, path=path, known_secrets=known_secrets),
     )
-    after_snapshot = _review_snapshot(
-        after, path=path, known_secrets=known_secrets
-    )
+
+
+def _append_change(
+    destination: list[dict[str, Any]],
+    path: tuple[str | int, ...],
+    before_snapshot: dict[str, Any],
+    after_snapshot: dict[str, Any],
+) -> None:
     before_state = before_snapshot["state"]
     after_state = after_snapshot["state"]
     change_type = (
@@ -307,6 +376,9 @@ def build_semantic_projection(
         after,
         path=(),
         known_secrets=known_secrets,
+        length_only=length_only_pointers(
+            operation.resource_type, operation.helper_type
+        ),
     )
     redacted_count = sum(
         item["sensitive_value_redacted"] for item in changes
@@ -376,9 +448,24 @@ def _validate_snapshot(value: Any) -> None:
         ):
             raise SemanticProjectionError("projection_snapshot_malformed")
         return
+    if state == "length_only":
+        if set(value) != {"state", "length"} or not length_is_valid(
+            value["length"]
+        ):
+            raise SemanticProjectionError("projection_snapshot_malformed")
+        return
     if set(value) != {"state", "value"}:
         raise SemanticProjectionError("projection_snapshot_malformed")
     canonical_projection_bytes(value["value"])
+
+
+def length_is_valid(length: Any) -> bool:
+    """Return whether a length-only snapshot's ``length`` is well formed.
+
+    ``None`` is the length of a stored value that is not a string.
+    """
+
+    return length is None or (type(length) is int and length >= 0)
 
 
 def validate_semantic_projection(
@@ -442,6 +529,9 @@ def validate_semantic_projection(
         raise SemanticProjectionError("projection_changes_malformed")
     paths: set[str] = set()
     redacted_count = 0
+    length_only = length_only_pointers(
+        operation.resource_type, operation.helper_type
+    )
     for index, change in enumerate(changes):
         if not isinstance(change, dict) or set(change) != {
             "change_index",
@@ -464,6 +554,13 @@ def validate_semantic_projection(
         paths.add(change["path"])
         _validate_snapshot(change["before"])
         _validate_snapshot(change["after"])
+        if not length_only_change_is_consistent(
+            length_only,
+            change["path"],
+            change["before"]["state"],
+            change["after"]["state"],
+        ):
+            raise SemanticProjectionError("projection_snapshot_malformed")
         sensitive = (
             change["before"]["state"] == "redacted"
             or change["after"]["state"] == "redacted"

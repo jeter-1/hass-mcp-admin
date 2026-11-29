@@ -1,5 +1,68 @@
 # Changelog
 
+## 2.4.2-beta.16 - 2.12.0 build, all items landed (HAMCP-549, HAMCP-569)
+
+Builds on 2.4.2-beta.15 (2.11.0 build, HAMCP-526, #549). Every item pull
+request into `release/2.12.0` has merged; nothing is published or
+deployed. The final release pull request binds the
+Evidence tier log of the final release head.
+
+- Version materialized on `release/2.12.0`, created from `main` at eaa79b1d,
+  so item pull requests carry no version change. The release transition is
+  from 2.4.2-beta.15 to 2.4.2-beta.16 (HAMCP-549, #552).
+- Landed: the new read-only tools `get_statistics` (recorder long-term
+  statistics, #558) and `get_state_runs` (time in given states over a long
+  window, #563), sharing one set of read slots (HAMCP-547). The catalog is
+  117 tools, or 118 with the optional `ha_config_get_yaml`: 91 Engineering
+  and 26 delegated, or 27.
+- Landed: the three trace gets default to a compact summary view;
+  `view="full"` returns the 2.11.0 body byte for byte (HAMCP-446, #557).
+- Landed: trace watches last 1 to 2,160 hours, 168 by default, with a
+  scaled expiry warning, `watch_notice`, and a failure-protecting eviction
+  order (HAMCP-546, #564); `include_condition_failures` on
+  `set_automation_trace_watch` captures condition-blocked runs (HAMCP-546,
+  #567). Using the flag changes what a downgrade to 2.11.0 keeps; see the
+  release notes' Rollback.
+- Landed: paging for `search_services`, `get_unregistered_entities`,
+  `list_change_plans`, `get_backup_inventory` and `list_dashboards`; an
+  invalid cursor on any paged tool is refused before dispatch, and audit
+  records hold `<name>_present`, never the cursor (HAMCP-528, #565).
+- Landed: `get_helper_settings` reads stored timers and counters; `domains`
+  grows from six to eight values (HAMCP-551, #556); page reasons follow the
+  page's rows (HAMCP-543, #553).
+- Landed: `get_audit_log` refusals are structured failures (`isError`
+  false, `success` false, closed `error_code`) and audited with that code
+  (HAMCP-535, #560).
+- Landed: dashboard analysis applies the default rules on Core 2026.11.0
+  and 2026.11.3 from a reviewed frontend 20261028.4 profile (HAMCP-444,
+  #559).
+- Landed: governed edits for `counter`, `input_button`, `input_datetime`,
+  `input_select`, `input_text` and `timer` helpers, dormant: refused with
+  `pending_signed_registry_admission` until the owner signs the new profile
+  (HAMCP-346 increment 1, #555).
+- Landed: governed dashboard edits up to 55,000 bytes, with the plan-store
+  bounds refused by name as `CONFIGURATION_VALIDATION_FAILED` (HAMCP-548,
+  #561); undo plans bound to the verified fingerprint, refusing
+  `CONFIGURATION_CONFLICT` when the target changed (HAMCP-563, #566).
+- Landed fix: an oversize `get_history` reply redacts a configured secret
+  path like the other branches (HAMCP-539, #554).
+- Test-only: HAMCP-209 check masks (HAMCP-562, #562).
+- `release/2.12.0` merges `main` (#551) and states the catalog counts in
+  `TOOL_AUDIT.md`, pinned by a test (IR-2120-001, #568); docs and one test,
+  no runtime change.
+- Landed: the signing-readiness lane `storage_helper_configuration` for the
+  HAMCP-346 helper profile on Core 2026.11.0 and 2026.11.3; lane scripts, CI
+  mappings and tests only, no runtime change; CI reports the group as
+  WITHHELD until signed (HAMCP-552, #569).
+- Not in this release, as in the release notes: the owner's signing of the
+  new helper profile (Josh's own action), HAMCP-554 (a 2.13 design), and,
+  planned for 2.13.0, HAMCP-565, 568 and 540.
+- `V2_4_2_BETA16` release notes and acceptance contract completed, except
+  the Evidence binding and the acceptance stages 1 to 3, which the final
+  release pull request completes (HAMCP-569).
+- Rollback: restore the pre-deploy full Home Assistant backup or VM
+  snapshot, which returns 2.4.2-beta.15; no in-place downgrade.
+
 ## 2.4.2-beta.15 - 2.11.0 build, items landed (HAMCP-526, HAMCP-532)
 
 Builds on 2.4.2-beta.14 (2.10.0 build, HAMCP-500, #522). Every item pull

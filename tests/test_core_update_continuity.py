@@ -165,25 +165,14 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         await runtime.reconcile_once()
         self.assertEqual(len(self.fetches), fetches)
 
-    async def test_core3_and4_disposable_lanes_require_exact_fixture_and_admit_typed_references(self):
+    async def test_retired_core9_disposable_lanes_are_refused(self):
         sys.path.insert(0, str(ROOT / "scripts"))
-        from core_registry_contract_lane import configure_with_test_authority, lane_entry
-        from tests.test_ha_core_2026_9_integration import settings
-        # HAMCP-437 (I2b): 2026.9.3 is retired; 2026.9.4 stays test-only (HAMCP-444).
-        for version in ("2026.9.4",):
-            with self.subTest(version=version):
-                runtime = CoreRuntime()
-                configure = runtime.configure
-                def synthetic_transport(configured, *, release_registry):
-                    configure(configured, release_registry=release_registry,
-                              source=ProjectedCoreSource(release_registry, version, typed_operations=True))
-                entry = lane_entry(version)
-                image = "ghcr.io/home-assistant/home-assistant:" + version + "@" + entry["image_index_digest"]
-                with patch.object(runtime, "configure", side_effect=synthetic_transport):
-                    await configure_with_test_authority(runtime, settings(), cache_path=self.cache.with_name(version + ".json"),
-                                                       expected_image=image, core_version=version)
-                self.assert_admitted(runtime, 20)  # + HAMCP-311: the disposable lane signs every compiled typed profile
-                self.assertIsNone(runtime.acquire(("core.integration_inspection_metadata_read",)))
+        from core_registry_contract_lane import lane_entry
+        # HAMCP-437 (I2b) retired 2026.9.2 and 2026.9.3; HAMCP-444 retires 2026.9.4
+        # (the dashboard lane runs on 2026.11.3). No retired Core has a lane entry.
+        for version in ("2026.9.2", "2026.9.3", "2026.9.4"):
+            with self.subTest(retired=version), self.assertRaises(ValueError):
+                lane_entry(version)
         # Controls generated to be absent from the reviewed list (HAMCP-159 R2).
         for version in (*core_bindings.unreviewed_versions(), "latest", "../core", None):
             with self.subTest(version=version), self.assertRaises(ValueError):
@@ -200,6 +189,8 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         expected_digests = {
             "2026.10.3": "sha256:407b89cd11a8cb67d388d21739a226c74acbbebe1ac59e3b83b11b43ce76b98f",
             "2026.11.0": "sha256:c6c1ca9931036bf3a2c4cc088d8db25dfea3b33935a5ecc83c40349462e2f69e",
+            # HAMCP-444: the dashboard lane's Core.
+            "2026.11.3": "sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847",
         }
         for version, digest in expected_digests.items():
             with self.subTest(version=version):
@@ -224,6 +215,9 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
                         runtime, settings(), cache_path=self.cache.with_name(version + ".json"),
                         expected_image=image, core_version=version)
                 self.assert_admitted(runtime, 20)  # + HAMCP-311: the disposable lane signs every compiled typed profile
+                # Carried from the retired 2026.9.4 lane test (HAMCP-444): the lane admits no
+                # integration-inspection metadata read.
+                self.assertIsNone(runtime.acquire(("core.integration_inspection_metadata_read",)))
                 probe = seen["registry"].probe_profile_for(version)
                 self.assertEqual(probe, CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE)
                 self.assertNotEqual(probe, CHILD_DEVICE_PROBE_PROFILE)
@@ -573,7 +567,7 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ha_get_hacs_info", tools)
         self.assertNotIn("ha_search", tools)
         self.assertIn("ha_search", gateway._internal)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 115)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 117)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
         self.assertNotIn("ha_get_operation_status", tools)
         result = json.loads(await tools["ha_get_state"].run(dict(STATE_ARGUMENTS)))
         self.assertTrue(result["success"])

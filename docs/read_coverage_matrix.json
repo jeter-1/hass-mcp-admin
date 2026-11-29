@@ -35,17 +35,17 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 493,
+       "line": 506,
        "anchor": "bounded_automation_inventory_read"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 795,
+       "line": 905,
        "anchor": "async def list_automations"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 344,
+       "line": 369,
        "anchor": "\"list_automations\""
       }
      ]
@@ -60,22 +60,22 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 499,
+       "line": 512,
        "anchor": "exact_automation_config_read"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 844,
+       "line": 954,
        "anchor": "async def get_automation_config"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 345,
+       "line": 370,
        "anchor": "\"get_automation_config\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 110,
+       "line": 115,
        "anchor": "def dump(data: Any) -> str:"
       }
      ]
@@ -100,7 +100,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 259,
+       "line": 277,
        "anchor": "\"ha_config_get_automation\""
       }
      ]
@@ -115,7 +115,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 275,
+       "line": 278,
        "anchor": "loaded_automation_entities-v1"
       },
       {
@@ -125,7 +125,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 299,
+       "line": 317,
        "anchor": "\"capture_automation_baseline\""
       }
      ]
@@ -140,12 +140,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1017,
+       "line": 1162,
        "anchor": "\"type\": \"automation/config\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1097,
+       "line": 1242,
        "anchor": "rest_path(\"/config/automation/config/{}\", internal_id)"
       }
      ]
@@ -194,17 +194,17 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 197,
+       "line": 200,
        "anchor": "\"create_change_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 357,
+       "line": 382,
        "anchor": "\"create_change_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 5470,
+       "line": 5789,
        "anchor": "def create_plan"
       },
       {
@@ -226,17 +226,17 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 198,
+       "line": 201,
        "anchor": "\"create_configuration_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 490,
+       "line": 516,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -264,7 +264,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 1155,
+       "line": 1180,
        "anchor": "def f3_requirements"
       },
       {
@@ -274,7 +274,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 125,
+       "line": 127,
        "anchor": "apply_change_plan"
       }
      ]
@@ -290,7 +290,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 214,
+       "line": 217,
        "anchor": "\"create_configuration_delete_plan\""
       },
       {
@@ -317,12 +317,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 186,
+       "line": 189,
        "anchor": "\"upsert_automation\": ProviderCapability"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 909,
+       "line": 1019,
        "anchor": "async def upsert_automation"
       }
      ]
@@ -338,12 +338,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 193,
+       "line": 196,
        "anchor": "\"delete_automation\": ProviderCapability"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 926,
+       "line": 1036,
        "anchor": "async def delete_automation"
       }
      ]
@@ -400,7 +400,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 264,
+       "line": 282,
        "anchor": "\"ha_config_get_script\""
       }
      ]
@@ -425,7 +425,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1008,
+       "line": 1153,
        "anchor": "\"type\": \"script/config\""
       }
      ]
@@ -524,17 +524,17 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 198,
+       "line": 201,
        "anchor": "\"create_configuration_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 490,
+       "line": 516,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -562,7 +562,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 1155,
+       "line": 1180,
        "anchor": "def f3_requirements"
       },
       {
@@ -572,7 +572,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 125,
+       "line": 127,
        "anchor": "apply_change_plan"
       }
      ]
@@ -588,7 +588,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 214,
+       "line": 217,
        "anchor": "\"create_configuration_delete_plan\""
       },
       {
@@ -664,7 +664,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 263,
+       "line": 281,
        "anchor": "\"ha_config_get_scene\""
       }
      ]
@@ -738,7 +738,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 221,
+       "line": 224,
        "anchor": "\"create_scene_configuration_plan\""
       },
       {
@@ -781,7 +781,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 1155,
+       "line": 1180,
        "anchor": "def f3_requirements"
       },
       {
@@ -791,7 +791,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 125,
+       "line": 127,
        "anchor": "apply_change_plan"
       }
      ]
@@ -865,7 +865,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 221,
+       "line": 224,
        "anchor": "\"create_scene_configuration_plan\""
       }
      ]
@@ -899,7 +899,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 269,
+       "line": 287,
        "anchor": "\"ha_config_list_groups\""
       }
      ]
@@ -934,7 +934,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 346,
+       "line": 359,
        "anchor": "configuration_definitions_read_v1"
       },
       {
@@ -974,7 +974,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 267,
+       "line": 285,
        "anchor": "\"ha_config_get_yaml\""
       }
      ]
@@ -994,7 +994,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 270,
+       "line": 288,
        "anchor": "\"ha_config_list_helpers\""
       }
      ]
@@ -1013,17 +1013,17 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 198,
+       "line": 201,
        "anchor": "\"create_configuration_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 490,
+       "line": 516,
        "anchor": "SUPPORTED_CONFIGURATION_ACTIONS"
       },
       {
@@ -1110,22 +1110,22 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 451,
+       "line": 464,
        "anchor": "bounded_blueprint_source_read"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 879,
+       "line": 989,
        "anchor": "async def get_blueprint"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 437,
+       "line": 462,
        "anchor": "mounted_read_only_source"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 904,
+       "line": 1014,
        "anchor": "text = text[:MAX_CHARS] + \"\\n... [truncated]\""
       }
      ]
@@ -1140,22 +1140,22 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 517,
+       "line": 530,
        "anchor": "bounded_blueprint_inventory_read"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 868,
+       "line": 978,
        "anchor": "async def list_blueprints"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 353,
+       "line": 378,
        "anchor": "\"list_blueprints\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 110,
+       "line": 115,
        "anchor": "def dump(data: Any) -> str:"
       }
      ]
@@ -1180,7 +1180,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 273,
+       "line": 291,
        "anchor": "\"ha_get_blueprint\""
       }
      ]
@@ -1195,7 +1195,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1278,
+       "line": 1425,
        "anchor": "_read_blueprint_with_status(path)"
       },
       {
@@ -1215,17 +1215,17 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 457,
+       "line": 470,
        "anchor": "configuration_validation_read"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 935,
+       "line": 1045,
        "anchor": "async def check_config"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 325,
+       "line": 343,
        "anchor": "\"check_config\""
       }
      ]
@@ -1274,7 +1274,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 346,
+       "line": 359,
        "anchor": "configuration_definitions_read_v1"
       },
       {
@@ -1314,7 +1314,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 267,
+       "line": 285,
        "anchor": "\"ha_config_get_yaml\""
       }
      ]
@@ -1329,12 +1329,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 433,
+       "line": 446,
        "anchor": "bounded_template_render_read"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 322,
+       "line": 340,
        "anchor": "\"render_template\""
       }
      ]
@@ -1435,7 +1435,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       }
      ]
@@ -1474,7 +1474,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 267,
+       "line": 285,
        "anchor": "\"ha_config_get_yaml\""
       }
      ]
@@ -1489,7 +1489,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 346,
+       "line": 359,
        "anchor": "configuration_definitions_read_v1"
       },
       {
@@ -1573,7 +1573,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/service.py",
-       "line": 488,
+       "line": 512,
        "anchor": "SUPPORTED_CONFIGURATION_RESOURCES"
       }
      ]
@@ -1612,7 +1612,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 267,
+       "line": 285,
        "anchor": "\"ha_config_get_yaml\""
       }
      ]
@@ -1627,7 +1627,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 346,
+       "line": 359,
        "anchor": "configuration_definitions_read_v1"
       },
       {
@@ -1713,7 +1713,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 270,
+       "line": 288,
        "anchor": "\"ha_config_list_helpers\""
       }
      ]
@@ -1733,12 +1733,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 319,
+       "line": 337,
        "anchor": "\"get_helper_settings\": (\"core.basic_websocket_read\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_settings/service.py",
-       "line": 147,
+       "line": 155,
        "anchor": "async def report("
       }
      ]
@@ -1753,13 +1753,13 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/resources.py",
-       "line": 763,
+       "line": 1047,
        "anchor": "{resource_type}/list"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/resources.py",
-       "line": 89,
-       "anchor": "SUPPORTED_HELPER_TYPES = frozenset"
+       "line": 104,
+       "anchor": "SUPPORTED_HELPER_TYPES = ("
       }
      ]
     },
@@ -1832,13 +1832,13 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 774,
+       "line": 788,
        "anchor": "\"tool\": \"create_configuration_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 189,
-       "anchor": "helper_type: NotRequired[Literal[\"input_boolean\", \"input_number\"]]"
+       "line": 191,
+       "anchor": "helper_type: NotRequired["
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_configuration/strategies.py",
@@ -1852,12 +1852,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/resources.py",
-       "line": 892,
+       "line": 1178,
        "anchor": "{resource_type}/create"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/resources.py",
-       "line": 1000,
+       "line": 1286,
        "anchor": "{resource_type}/update"
       },
       {
@@ -1878,7 +1878,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 349,
+       "line": 363,
        "anchor": "\"tool\": \"create_helper_state_plan\""
       },
       {
@@ -1959,7 +1959,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 466,
+       "line": 480,
        "anchor": "\"tool\": \"create_configuration_delete_plan\""
       }
      ]
@@ -1981,7 +1981,7 @@
    "name": "input_select helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Storage definition readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; the only write is selecting an existing option (state), and set_options is never sent.",
+   "completeness_reason": "Storage definition readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; the state write selects an existing option, and set_options is never sent; the dormant HAMCP-346 settings update (pending signed registry admission) replaces the stored item.",
    "read_paths": [
     {
      "tool": "ha_config_list_helpers",
@@ -1998,7 +1998,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 270,
+       "line": 288,
        "anchor": "\"ha_config_list_helpers\""
       }
      ]
@@ -2018,12 +2018,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 319,
+       "line": 337,
        "anchor": "\"get_helper_settings\": (\"core.basic_websocket_read\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_settings/service.py",
-       "line": 147,
+       "line": 155,
        "anchor": "async def report("
       }
      ]
@@ -2096,7 +2096,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 615,
+       "line": 629,
        "anchor": "\"tool\": \"create_input_select_option_plan\""
       },
       {
@@ -2120,6 +2120,42 @@
        "anchor": "2026.10.3 only"
       }
      ]
+    },
+    {
+     "tool": "create_configuration_plan",
+     "operations": [
+      "update"
+     ],
+     "policy": "governed_configuration_operation strategies: immutable plan, exact-hash external approval, one whole-item {type}/update of one exact existing storage item, exact read-back; no create, no delete, no reload",
+     "admission": "signed:core.storage_collection_helper_configuration_operation (runtime-only, dormant: no signed registry sequence names it, so every plan refuses pending_signed_registry_admission)",
+     "detail": "HAMCP-346: operations[].resource_type=helper, helper_type in input_select; action update only, one operation per plan. A renamed helper fails closed as not found. Rollback is the separately approved reverse update through rollback_change; a stored field Engineering does not recognize is named in a plan warning and makes that undo refuse. (Researched for: input_select.)",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
+       "line": 814,
+       "anchor": "\"storage_helper_settings_update\": {"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
+       "line": 191,
+       "anchor": "helper_type: NotRequired["
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_configuration/strategies.py",
+       "line": 61,
+       "anchor": "(\"input_select\", \"update\"): \"update_input_select_configuration\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/resources.py",
+       "line": 79,
+       "anchor": "UPDATE_ONLY_HELPER_TYPES = frozenset("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/profiles.py",
+       "line": 1372,
+       "anchor": "\"core.storage_collection_helper_configuration_operation\""
+      }
+     ]
     }
    ],
    "gaps": [
@@ -2134,13 +2170,13 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 774,
+       "line": 788,
        "anchor": "\"tool\": \"create_configuration_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 189,
-       "anchor": "helper_type: NotRequired[Literal[\"input_boolean\", \"input_number\"]]"
+       "line": 191,
+       "anchor": "helper_type: NotRequired["
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_configuration/strategies.py",
@@ -2165,7 +2201,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 615,
+       "line": 629,
        "anchor": "\"tool\": \"create_input_select_option_plan\""
       }
      ]
@@ -2229,7 +2265,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 466,
+       "line": 480,
        "anchor": "\"tool\": \"create_configuration_delete_plan\""
       }
      ]
@@ -2241,7 +2277,7 @@
    "name": "Other storage-collection helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "input_text, input_datetime and input_button storage definitions readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; counter, timer and schedule through the delegated helper list only; no configuration write. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
+   "completeness_reason": "input_text, input_datetime and input_button storage definitions readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; counter, timer and schedule through the delegated helper list only; the only configuration write is the dormant HAMCP-346 settings update of counter, input_button, input_datetime, input_text and timer (pending signed registry admission); schedule has none. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
    "read_paths": [
     {
      "tool": "ha_config_list_helpers",
@@ -2258,7 +2294,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 270,
+       "line": 288,
        "anchor": "\"ha_config_list_helpers\""
       }
      ]
@@ -2278,12 +2314,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 319,
+       "line": 337,
        "anchor": "\"get_helper_settings\": (\"core.basic_websocket_read\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_settings/service.py",
-       "line": 147,
+       "line": 155,
        "anchor": "async def report("
       }
      ]
@@ -2344,7 +2380,44 @@
      ]
     }
    ],
-   "write_paths": [],
+   "write_paths": [
+    {
+     "tool": "create_configuration_plan",
+     "operations": [
+      "update"
+     ],
+     "policy": "governed_configuration_operation strategies: immutable plan, exact-hash external approval, one whole-item {type}/update of one exact existing storage item, exact read-back; no create, no delete, no reload",
+     "admission": "signed:core.storage_collection_helper_configuration_operation (runtime-only, dormant: no signed registry sequence names it, so every plan refuses pending_signed_registry_admission)",
+     "detail": "HAMCP-346: operations[].resource_type=helper, helper_type in counter, input_button, input_datetime, input_text, timer; action update only, one operation per plan. A renamed helper fails closed as not found. Rollback is the separately approved reverse update through rollback_change; a stored field Engineering does not recognize is named in a plan warning and makes that undo refuse. (Researched for: counter, input_button, input_datetime, input_text, timer.)",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
+       "line": 814,
+       "anchor": "\"storage_helper_settings_update\": {"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
+       "line": 191,
+       "anchor": "helper_type: NotRequired["
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_configuration/strategies.py",
+       "line": 58,
+       "anchor": "(\"counter\", \"update\"): \"update_counter_configuration\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/resources.py",
+       "line": 79,
+       "anchor": "UPDATE_ONLY_HELPER_TYPES = frozenset("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/profiles.py",
+       "line": 1372,
+       "anchor": "\"core.storage_collection_helper_configuration_operation\""
+      }
+     ]
+    }
+   ],
    "gaps": [
     {
      "id": "RCG-030",
@@ -2357,13 +2430,13 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 774,
+       "line": 788,
        "anchor": "\"tool\": \"create_configuration_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 189,
-       "anchor": "helper_type: NotRequired[Literal[\"input_boolean\", \"input_number\"]]"
+       "line": 191,
+       "anchor": "helper_type: NotRequired["
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_configuration/strategies.py",
@@ -2436,7 +2509,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 466,
+       "line": 480,
        "anchor": "\"tool\": \"create_configuration_delete_plan\""
       }
      ]
@@ -2515,7 +2588,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 270,
+       "line": 288,
        "anchor": "\"ha_config_list_helpers\""
       }
      ]
@@ -2618,7 +2691,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 494,
+       "line": 508,
        "anchor": "\"tool\": \"create_helper_options_plan\""
       },
       {
@@ -2678,7 +2751,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 494,
+       "line": 508,
        "anchor": "\"tool\": \"create_helper_options_plan\""
       }
      ]
@@ -2694,13 +2767,13 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 774,
+       "line": 788,
        "anchor": "\"tool\": \"create_configuration_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 189,
-       "anchor": "helper_type: NotRequired[Literal[\"input_boolean\", \"input_number\"]]"
+       "line": 191,
+       "anchor": "helper_type: NotRequired["
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_configuration/strategies.py",
@@ -2744,7 +2817,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 494,
+       "line": 508,
        "anchor": "\"tool\": \"create_helper_options_plan\""
       }
      ]
@@ -2840,7 +2913,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 270,
+       "line": 288,
        "anchor": "\"ha_config_list_helpers\""
       }
      ]
@@ -2930,13 +3003,13 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 774,
+       "line": 788,
        "anchor": "\"tool\": \"create_configuration_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 189,
-       "anchor": "helper_type: NotRequired[Literal[\"input_boolean\", \"input_number\"]]"
+       "line": 191,
+       "anchor": "helper_type: NotRequired["
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_configuration/strategies.py",
@@ -2974,7 +3047,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 270,
+       "line": 288,
        "anchor": "\"ha_config_list_helpers\""
       }
      ]
@@ -3039,12 +3112,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 747,
+       "line": 761,
        "anchor": "\"tool\": \"list_dashboards\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 507,
+       "line": 512,
        "anchor": "async def list_dashboards"
       },
       {
@@ -3054,7 +3127,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 354,
+       "line": 379,
        "anchor": "\"list_dashboards\""
       }
      ]
@@ -3069,27 +3142,27 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 760,
+       "line": 774,
        "anchor": "\"tool\": \"get_dashboard_config\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 612,
+       "line": 778,
        "anchor": "async def get_dashboard_config"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 207,
+       "line": 212,
        "anchor": "CONFIGURATION_TOOL_GROWING_TIMING = ("
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 2463,
+       "line": 2629,
        "anchor": "def _estimated_configuration_response_size"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 175,
+       "line": 177,
        "anchor": "\"response_too_large\","
       },
       {
@@ -3114,7 +3187,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 812,
+       "line": 978,
        "anchor": "async def get_analysis_configuration"
       },
       {
@@ -3124,7 +3197,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 296,
+       "line": 314,
        "anchor": "\"dashboard_integrity_analysis\""
       }
      ]
@@ -3189,7 +3262,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/provider.py",
-       "line": 1888,
+       "line": 2058,
        "anchor": "dashboards = await collect_dashboard_sources(dashboard_reader, secret=self.secret)"
       }
      ]
@@ -3219,7 +3292,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/core_contracts.py",
-       "line": 80,
+       "line": 93,
        "anchor": "MAX_DASHBOARDS = 500"
       },
       {
@@ -3229,7 +3302,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 816,
+       "line": 841,
        "anchor": "requirements = (*requirements, *core_contracts.requirements_for(reads))"
       }
      ]
@@ -3243,36 +3316,36 @@
      ],
      "policy": "bounded_existing_dashboard_update_non_atomic_v1 (F3 update_existing_dashboard)",
      "admission": "native governed plan/approve/apply; reads via signed:core.dashboard_configuration_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "detail": "Existing storage-mode dashboard only, patch operations 1-16, MAX_PATCH_BYTES 16_384, raw and result config capped at 40_000 bytes, artifact 262_144. Preread uses list_dashboards(limit=200)+get_dashboard_config(force_reload=True), so a dashboard whose get_dashboard_config response is refused cannot be planned or read back. That read refuses when its compact whole-response estimate exceeds SETTINGS.response_size_limit (default 60_000); the estimate is at most 84 characters above the real compact response, so every response of at most 59,916 compact characters is returned. One non-retrying setter call; prepare_rollback returns None (no rollback). Dashboard create/delete and resource writes are not reachable.",
+     "detail": "Existing storage-mode dashboard only, patch operations 1-16, MAX_PATCH_BYTES 16_384, raw and result config capped at 55_000 bytes (HAMCP-548), artifact 262_144. Preread uses list_dashboards(limit=200)+get_dashboard_config(force_reload=True), so a dashboard whose get_dashboard_config response is refused cannot be planned or read back. That read refuses when its compact whole-response estimate exceeds SETTINGS.response_size_limit (default 60_000); the estimate is at most 84 characters above the real compact response, so every response of at most 59,916 compact characters is returned. One non-retrying setter call; prepare_rollback returns None (no rollback). Dashboard create/delete and resource writes are not reachable.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 793,
+       "line": 839,
        "anchor": "\"tool\": \"create_dashboard_update_plan\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-       "line": 461,
+       "line": 478,
        "anchor": "async def create_dashboard_update_plan"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/constants.py",
-       "line": 33,
-       "anchor": "MAX_RAW_CONFIG_BYTES = 40_000"
+       "line": 36,
+       "anchor": "MAX_RAW_CONFIG_BYTES = 55_000"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/constants.py",
-       "line": 56,
+       "line": 59,
        "anchor": "MAX_PATCH_OPERATIONS = 16"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/raw_evidence.py",
-       "line": 116,
+       "line": 187,
        "anchor": "exact_rows[0].mode != \"storage\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/gateway.py",
-       "line": 25,
+       "line": 26,
        "anchor": "limit=200"
       },
       {
@@ -3282,7 +3355,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 1077,
+       "line": 1243,
        "anchor": "async def execute_governed_dashboard_update"
       }
      ]
@@ -3316,13 +3389,13 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
-       "line": 175,
+       "line": 177,
        "anchor": "\"response_too_large\","
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/constants.py",
-       "line": 33,
-       "anchor": "MAX_RAW_CONFIG_BYTES = 40_000"
+       "line": 36,
+       "anchor": "MAX_RAW_CONFIG_BYTES = 55_000"
       }
      ]
     },
@@ -3419,7 +3492,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/core_contracts.py",
-       "line": 139,
+       "line": 157,
        "anchor": "_rows(\"dashboards\", \"lovelace/dashboards/list\", DASHBOARD, True, \"url_path\"),"
       },
       {
@@ -3442,7 +3515,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 527,
+       "line": 541,
        "anchor": "\"tool\": \"create_dashboard_metadata_plan\""
       },
       {
@@ -3467,7 +3540,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 389,
+       "line": 414,
        "anchor": "DASHBOARD_METADATA_TOOL: ("
       }
      ]
@@ -3528,7 +3601,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 268,
+       "line": 286,
        "anchor": "\"ha_config_list_dashboard_resources\""
       },
       {
@@ -3579,7 +3652,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 1226,
+       "line": 1290,
        "anchor": "\"tool\": \"ha_config_get_yaml\""
       },
       {
@@ -3661,17 +3734,17 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1012,
+       "line": 1122,
        "anchor": "async def list_entity_registry"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 511,
+       "line": 524,
        "anchor": "\"policy_id\": \"bounded_entity_registry_read\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 347,
+       "line": 372,
        "anchor": "\"list_entity_registry\""
       }
      ]
@@ -3729,7 +3802,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 372,
+       "line": 386,
        "anchor": "\"tool\": \"create_entity_metadata_plan\""
       },
       {
@@ -3765,7 +3838,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 400,
+       "line": 414,
        "anchor": "\"tool\": \"create_entity_availability_exposure_plan\""
       },
       {
@@ -3796,7 +3869,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1012,
+       "line": 1122,
        "anchor": "async def list_entity_registry"
       }
      ]
@@ -3839,12 +3912,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 969,
+       "line": 1079,
        "anchor": "async def list_devices"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 505,
+       "line": 518,
        "anchor": "\"policy_id\": \"bounded_device_registry_read\""
       },
       {
@@ -3854,7 +3927,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 346,
+       "line": 371,
        "anchor": "\"list_devices\""
       }
      ]
@@ -3915,7 +3988,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 969,
+       "line": 1079,
        "anchor": "async def list_devices"
       }
      ]
@@ -3944,22 +4017,22 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 963,
+       "line": 1073,
        "anchor": "async def list_areas"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 523,
+       "line": 536,
        "anchor": "\"policy_id\": \"complete_area_registry_read\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 352,
+       "line": 377,
        "anchor": "\"list_areas\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 110,
+       "line": 115,
        "anchor": "def dump(data: Any) -> str:"
       }
      ]
@@ -3979,7 +4052,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 290,
+       "line": 308,
        "anchor": "\"ha_list_floors_areas\""
       }
      ]
@@ -4025,7 +4098,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 290,
+       "line": 308,
        "anchor": "\"ha_list_floors_areas\""
       },
       {
@@ -4076,7 +4149,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 262,
+       "line": 280,
        "anchor": "\"ha_config_get_label\""
       },
       {
@@ -4100,7 +4173,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 433,
+       "line": 447,
        "anchor": "\"tool\": \"create_label_plan\""
       },
       {
@@ -4165,7 +4238,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 261,
+       "line": 279,
        "anchor": "\"ha_config_get_category\""
       },
       {
@@ -4268,7 +4341,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 1212,
+       "line": 1276,
        "anchor": "\"tool\": \"ha_get_integration\""
       },
       {
@@ -4283,7 +4356,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 286,
+       "line": 304,
        "anchor": "\"ha_get_integration\""
       }
      ]
@@ -4313,7 +4386,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 314,
+       "line": 332,
        "anchor": "\"get_configuration_definitions\""
       },
       {
@@ -4338,12 +4411,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/entity_reconciliation/contracts.py",
-       "line": 32,
+       "line": 33,
        "anchor": "SOURCE_COMMAND = MappingProxyType({\"type\": \"entity/source\"})"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 311,
+       "line": 329,
        "anchor": "\"get_unregistered_entities\""
       }
      ]
@@ -4368,7 +4441,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 242,
+       "line": 260,
        "anchor": "RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (\"ha_get_hacs_info\",)"
       },
       {
@@ -4453,12 +4526,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 376,
+       "line": 381,
        "anchor": "async def get_entity"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 481,
+       "line": 494,
        "anchor": "\"policy_id\": \"exact_entity_state_read\""
       }
      ]
@@ -4478,12 +4551,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 394,
+       "line": 399,
        "anchor": "async def search_entities"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 487,
+       "line": 500,
        "anchor": "\"policy_id\": \"bounded_entity_state_search\""
       }
      ]
@@ -4503,7 +4576,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 287,
+       "line": 305,
        "anchor": "\"ha_get_state\""
       }
      ]
@@ -4523,12 +4596,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 239,
+       "line": 253,
        "anchor": "\"tool\": \"ha_search\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 249,
+       "line": 267,
        "anchor": "INTERNAL_ONLY_DELEGATED_READ_TOOLS"
       }
      ]
@@ -4568,17 +4641,17 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 710,
+       "line": 739,
        "anchor": "async def render_template"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 408,
+       "line": 421,
        "anchor": "DIRECT_HA_TOOL_EXCEPTIONS"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 322,
+       "line": 340,
        "anchor": "\"render_template\""
       }
      ]
@@ -4598,7 +4671,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 271,
+       "line": 289,
        "anchor": "\"ha_eval_template\""
       }
      ]
@@ -4631,12 +4704,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 246,
+       "line": 260,
        "anchor": "\"tool\": \"control_power\", \"category\": \"ordinary_runtime_action\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 1140,
+       "line": 1204,
        "anchor": "explicit_signed_core.typed_power_operation_or_exact_legacy_core_2026.9.2"
       }
      ]
@@ -4652,12 +4725,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 255,
+       "line": 269,
        "anchor": "\"tool\": \"control_helper\", \"category\": \"ordinary_runtime_action\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 1151,
+       "line": 1215,
        "anchor": "explicit_signed_core.typed_helper_value_operation_only"
       }
      ]
@@ -4673,12 +4746,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 264,
+       "line": 278,
        "anchor": "\"tool\": \"control_device_configuration\", \"category\": \"ordinary_runtime_action\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 1162,
+       "line": 1226,
        "anchor": "explicit_signed_core.device_configuration_entity_operation_only"
       }
      ]
@@ -4694,12 +4767,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 275,
+       "line": 289,
        "anchor": "\"tool\": \"control_fan\", \"category\": \"ordinary_runtime_action\""
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "line": 1181,
+       "line": 1245,
        "anchor": "explicit_signed_core.typed_fan_operation_or_exact_legacy_core_2026.9.2"
       }
      ]
@@ -4729,17 +4802,17 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1103,
+       "line": 1226,
        "anchor": "async def list_services"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1110,
+       "line": 1233,
        "anchor": "maximum_services = 50"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 535,
+       "line": 548,
        "anchor": "\"policy_id\": \"bounded_service_schema_read\""
       }
      ]
@@ -4759,12 +4832,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1054,
+       "line": 1164,
        "anchor": "async def search_services"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 529,
+       "line": 542,
        "anchor": "\"policy_id\": \"bounded_service_catalog_search\""
       }
      ]
@@ -4784,7 +4857,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 291,
+       "line": 309,
        "anchor": "\"ha_list_services\""
       }
      ]
@@ -4801,7 +4874,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 1110,
+       "line": 1233,
        "anchor": "maximum_services = 50"
       }
      ]
@@ -4830,7 +4903,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 289,
+       "line": 307,
        "anchor": "\"ha_get_zone\""
       },
       {
@@ -4855,7 +4928,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 288,
+       "line": 306,
        "anchor": "\"ha_get_todo\""
       }
      ]
@@ -4875,7 +4948,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 260,
+       "line": 278,
        "anchor": "\"ha_config_get_calendar_events\""
       }
      ]
@@ -4921,12 +4994,12 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 76,
+       "line": 78,
        "anchor": "MAX_ERROR_LOG_ENTRIES = 200"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 579,
+       "line": 608,
        "anchor": "async def get_error_log"
       }
      ]
@@ -4946,7 +5019,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 564,
+       "line": 577,
        "anchor": "def core_log_policy_allows_read"
       },
       {
@@ -5246,7 +5319,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 717,
+       "line": 746,
        "anchor": "async def list_automation_traces"
       }
      ]
@@ -5266,7 +5339,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 754,
+       "line": 786,
        "anchor": "async def get_automation_trace"
       }
      ]
@@ -5281,7 +5354,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 272,
+       "line": 290,
        "anchor": "ha_get_automation_traces"
       },
       {
@@ -5301,12 +5374,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 47,
+       "line": 48,
        "anchor": "def capture_automation_trace"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/trace_snapshots/contracts.py",
-       "line": 26,
+       "line": 27,
        "anchor": "MAX_SNAPSHOTS"
       }
      ]
@@ -5321,7 +5394,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 72,
+       "line": 73,
        "anchor": "def list_trace_snapshots"
       }
      ]
@@ -5336,7 +5409,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 89,
+       "line": 97,
        "anchor": "def get_trace_snapshot"
       }
      ]
@@ -5348,18 +5421,18 @@
      "operations": [
       "state"
      ],
-     "policy": "Engineering-local watch (max 20 watches, 168 h, 30 s poll; renew, high/normal priority, lapsed records)",
+     "policy": "Engineering-local watch (max 20 watches, 2,160 h, default 168 h, 30 s poll; renew, high/normal priority, lapsed records, optional failed_conditions capture)",
      "admission": "native",
      "detail": "Local watch state only; no HA write.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 106,
+       "line": 122,
        "anchor": "def set_automation_trace_watch"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/trace_snapshots/contracts.py",
-       "line": 62,
+       "line": 65,
        "anchor": "MAX_WATCHES"
       }
      ]
@@ -5375,7 +5448,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-       "line": 47,
+       "line": 48,
        "anchor": "def capture_automation_trace"
       }
      ]
@@ -5391,7 +5464,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/trace_snapshots/contracts.py",
-       "line": 16,
+       "line": 17,
        "anchor": "CAPABILITY"
       }
      ]
@@ -5415,17 +5488,17 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/script_traces.py",
-       "line": 36,
+       "line": 37,
        "anchor": "async def list_script_traces"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/script_traces.py",
-       "line": 49,
+       "line": 51,
        "anchor": "PENDING_ADMISSION_REASON"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 218,
+       "line": 236,
        "anchor": "SCRIPT_TRACE_PROFILE ="
       }
      ]
@@ -5440,12 +5513,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/script_traces.py",
-       "line": 52,
+       "line": 53,
        "anchor": "async def get_script_trace"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/script_traces.py",
-       "line": 47,
+       "line": 49,
        "anchor": "PROFILE = SCRIPT_TRACE_PROFILE"
       }
      ]
@@ -5468,7 +5541,7 @@
    "name": "State history (recorder)",
    "group": "History, recorder and statistics",
    "completeness": "partial",
-   "completeness_reason": "Native window capped at 168 h; slice reader 7 days; recorder retention bounds everything.",
+   "completeness_reason": "Native window capped at 168 h; slice reader 7 days; recorder retention bounds everything. get_state_runs (HAMCP-547) reduces runs over up to 92 days in 24 reads, a lower bound when they run out.",
    "read_paths": [
     {
      "tool": "get_history",
@@ -5485,7 +5558,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 460,
+       "line": 465,
        "anchor": "async def get_history"
       }
      ]
@@ -5510,7 +5583,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/history_slices/native.py",
-       "line": 189,
+       "line": 211,
        "anchor": "async def _fetch"
       }
      ]
@@ -5530,8 +5603,43 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 278,
+       "line": 296,
        "anchor": "ha_get_history"
+      }
+     ]
+    },
+    {
+     "tool": "get_state_runs",
+     "provider": "direct_ha_api",
+     "purpose_binding": "state_runs_read_v1",
+     "admission": "native; core.basic_rest_read and core.basic_websocket_read compiled-active (NativeHistoryReader.read_slice, core-rest-history-period-v1)",
+     "completeness": "partial",
+     "detail": "HAMCP-547: source=history (default). The longest runs of one entity in up to 8 states, or below or above a threshold, reduced on the server; states never returned, only times and durations. The unchanged HAMCP-511 REST /history/period request through NativeHistoryReader.read_slice (uncached): 7-day slices that halve only on the bare single-read refusal (an oversize body, a disconnect, a redirect or a Unicode error) down to 1 hour; the first slice is requested from 1 ms before the window start, and a later slice starts at least 1 ms before its lower bound, earlier by 1 microsecond per previous-slice row at that instant; at most 92 days and 24 Core reads a call. A scan that runs out of reads returns a lower bound (read_budget), with no continuation token. HistorySliceService is never entered, so get_history_slices keeps its own caps. History shapes rest on the synthetic recorder of tests/history_slices_sim.py, not a Core capture. Read slots shared with get_statistics.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "line": 181,
+       "anchor": "\"get_state_runs\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "line": 352,
+       "anchor": "\"get_state_runs\": (\"core.basic_rest_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/state_runs/contracts.py",
+       "line": 51,
+       "anchor": "MAX_READS = 24"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/state_runs/service.py",
+       "line": 376,
+       "anchor": "async def read(request"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/history_slices/native.py",
+       "line": 192,
+       "anchor": "async def read_slice"
       }
      ]
     }
@@ -5542,7 +5650,7 @@
      "id": "RCG-075",
      "missing": "History older than recorder purge_keep_days",
      "requirement_type": "impossible_via_ha_api",
-     "requirement": "Recorder retention governs; only long-term statistics survive.",
+     "requirement": "Recorder retention governs; only long-term statistics survive (readable through get_statistics, HAMCP-547).",
      "register": [],
      "refs": [
       {
@@ -5610,7 +5718,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
-       "line": 179,
+       "line": 182,
        "anchor": "\"get_automation_run_counts\": ProviderCapability"
       },
       {
@@ -5705,15 +5813,45 @@
    "name": "Long-term statistics",
    "group": "History, recorder and statistics",
    "completeness": "partial",
-   "completeness_reason": "Reachable only as a generic pass-through; no native bounded reader and no recorder/statistics_* command in Engineering.",
+   "completeness_reason": "Native bounded reader get_statistics (HAMCP-547): metadata, rows and the id inventory through three fixed recorder WebSocket reads; validate_statistics, energy-grade periods and statistics writes have no path. The delegated ha_get_history source=statistics pass-through stays, unreviewed.",
    "read_paths": [
+    {
+     "tool": "get_statistics",
+     "provider": "direct_ha_api",
+     "purpose_binding": "statistics_read_v1",
+     "admission": "native; core.basic_websocket_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-547: Engineering-native read under the request's Core lease. Only recorder/get_statistics_metadata, recorder/statistics_during_period (one statistic id per command) and recorder/list_statistic_ids are sent, each one attempt with a 1 MiB reply bound and no fallback. 1-8 ids, periods 5minute/hour/day/week/month/year, types mean/min/max/sum/state/change; at most 10,000 planned rows per call (a longer window is refused with the ceiling) and pages of at most 1,000 rows with a set-bound cursor. Without ids, the paged statistic id inventory; an id outside the tool's id grammar is counted, never shown. Missing ids, types or rows make the result partial with reasons. Shares the history slices read-slot constants through its own slots.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "line": 180,
+       "anchor": "\"get_statistics\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "line": 349,
+       "anchor": "\"get_statistics\": (\"core.basic_websocket_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/statistics_read/contracts.py",
+       "line": 55,
+       "anchor": "COMMANDS = (METADATA_COMMAND"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/statistics_read/service.py",
+       "line": 102,
+       "anchor": "async def read("
+      }
+     ]
+    },
     {
      "tool": "ha_get_history",
      "provider": "upstream_read_gateway",
      "purpose_binding": "adapter token ha-mcp-8.6.0-public-reads-v1 (source=statistics)",
      "admission": "upstream:ha_get_history 8.6.0 adapter public-reads-v1",
      "completeness": "partial",
-     "detail": "Only path: source enum includes 'statistics' (needs state_class). Arguments pass through unchanged; no statistics-specific projection or response-shape review exists (unreviewed).",
+     "detail": "Delegated pass-through, left unchanged by HAMCP-547: source enum includes 'statistics' (needs state_class). Arguments pass through unchanged; no statistics-specific projection or response-shape review exists (unreviewed).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
@@ -5726,15 +5864,45 @@
        "anchor": "'enum': ['history', 'statistics']"
       }
      ]
+    },
+    {
+     "tool": "get_state_runs",
+     "provider": "direct_ha_api",
+     "purpose_binding": "state_runs_read_v1",
+     "admission": "native; core.basic_rest_read and core.basic_websocket_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-547: source=statistics. Runs below or above a threshold over hourly long-term statistics (max, min, mean or change; below defaults to max, above to min) through the get_statistics reader at period hour: up to 416 days, at most 4 row commands plus one metadata read. Absent or null hours are gaps (missing_rows); a window with no hour start is partial (no_hour_in_window) and reads no rows. The reader's Core 2026.11.3 captures (tests/fixtures/hamcp547) are replayed by the get_statistics tests; the get_state_runs tests use its synthetic recorder.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "line": 181,
+       "anchor": "\"get_state_runs\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "line": 352,
+       "anchor": "\"get_state_runs\": (\"core.basic_rest_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/state_runs/contracts.py",
+       "line": 51,
+       "anchor": "MAX_READS = 24"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/state_runs/service.py",
+       "line": 376,
+       "anchor": "async def read(request"
+      }
+     ]
     }
    ],
    "write_paths": [],
    "gaps": [
     {
      "id": "RCG-079",
-     "missing": "Native bounded long-term statistics reader (statistics_during_period, list_statistic_ids, validate_statistics, energy-grade periods)",
+     "missing": "validate_statistics and energy-grade periods (get_statistics, HAMCP-547, covers metadata, statistics_during_period rows and list_statistic_ids)",
      "requirement_type": "feature_work",
-     "requirement": "New purpose-bound reader + Core profile (basic_websocket_read or new), caps and tests.",
+     "requirement": "New purpose-bound reads for recorder/validate_statistics and energy periods, caps and tests.",
      "register": [],
      "refs": []
     },
@@ -5801,7 +5969,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 285,
+       "line": 303,
        "anchor": "ha_get_app"
       }
      ]
@@ -5913,12 +6081,12 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/backup_inventory.py",
-       "line": 15,
+       "line": 16,
        "anchor": "def get_backup_inventory"
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/backup_inventory/contracts.py",
-       "line": 27,
+       "line": 29,
        "anchor": "CONFIG_COMMAND"
       }
      ]
@@ -6010,7 +6178,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "line": 284,
+       "line": 302,
        "anchor": "ha_get_system_health"
       }
      ]
@@ -6025,7 +6193,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 280,
+       "line": 285,
        "anchor": "async def get_server_health"
       }
      ]
@@ -6040,7 +6208,7 @@
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 178,
+       "line": 183,
        "anchor": "async def server_info"
       }
      ]
@@ -6229,7 +6397,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "line": 935,
+       "line": 1045,
        "anchor": "async def check_config"
       }
      ]
@@ -6356,7 +6524,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "none",
+   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
    "governed_delete": "none",
    "state_write": "select option plan; control_helper select_option",
    "gaps": [
@@ -6375,7 +6543,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "none",
+   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
    "governed_delete": "none",
    "state_write": "control_helper set_value",
    "gaps": [
@@ -6393,7 +6561,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "none",
+   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
    "governed_delete": "none",
    "state_write": "control_helper set_datetime",
    "gaps": [
@@ -6411,7 +6579,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "none",
+   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
    "governed_delete": "none",
    "state_write": "control_helper press",
    "gaps": [
@@ -6429,7 +6597,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "none",
+   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
    "governed_delete": "none",
    "state_write": "control_helper increment/decrement/reset/set_value",
    "gaps": [
@@ -6447,7 +6615,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "none",
+   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
    "governed_delete": "none",
    "state_write": "control_helper start/pause/cancel/finish",
    "gaps": [
@@ -6792,7 +6960,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-     "line": 178,
+     "line": 183,
      "anchor": "async def server_info"
     }
    ]
@@ -6803,7 +6971,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-     "line": 221,
+     "line": 226,
      "anchor": "async def list_capabilities"
     }
    ]
@@ -6814,7 +6982,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-     "line": 1396,
+     "line": 1544,
      "anchor": "async def get_audit_log"
     }
    ]
@@ -6825,7 +6993,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 501,
+     "line": 518,
      "anchor": "def get_change_plan"
     }
    ]
@@ -6836,7 +7004,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 532,
+     "line": 549,
      "anchor": "def list_change_plans"
     }
    ]
@@ -6847,7 +7015,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 567,
+     "line": 598,
      "anchor": "def get_execution_task"
     }
    ]
@@ -6858,7 +7026,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 589,
+     "line": 620,
      "anchor": "def inspect_governance_record"
     }
    ]
@@ -6869,7 +7037,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 622,
+     "line": 653,
      "anchor": "def list_execution_tasks"
     }
    ]
@@ -6891,7 +7059,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-     "line": 72,
+     "line": 73,
      "anchor": "def list_trace_snapshots"
     }
    ]
@@ -6902,7 +7070,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/trace_snapshots.py",
-     "line": 89,
+     "line": 97,
      "anchor": "def get_trace_snapshot"
     }
    ]
@@ -7001,7 +7169,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 122,
+     "line": 124,
      "anchor": "cancel_execution_task"
     }
    ]
@@ -7012,7 +7180,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 694,
+     "line": 725,
      "anchor": "async def approve_change_plan("
     }
    ]
@@ -7023,7 +7191,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 738,
+     "line": 769,
      "anchor": "async def rollback_change("
     }
    ]
@@ -7034,7 +7202,7 @@
    "refs": [
     {
      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
-     "line": 767,
+     "line": 798,
      "anchor": "async def reverify_configuration_task("
     }
    ]
@@ -7401,6 +7569,14 @@
     "device_registry"
    ],
    "note": "Runtime-only: needs signed Core registry admission for the observed Core release; registry sequence 19 signs it for Core 2026.11.0 and 2026.11.3 only. HAMCP-231 Thread dataset and Matter topology read, served by the static get_thread_matter_topology route."
+  },
+  "core.storage_collection_helper_configuration_operation": {
+   "probe_profile": false,
+   "used_by": [
+    "helpers_input_select",
+    "helpers_storage_other"
+   ],
+   "note": "Runtime-only: needs signed Core registry admission for the observed Core release; no registry sequence names it yet. HAMCP-346 settings updates of counter, input_button, input_datetime, input_select, input_text and timer, planned through create_configuration_plan."
   }
  },
  "reader_purpose_index": {
@@ -7457,7 +7633,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "71904c7bcf129ee9b059818f435ca9193d01dd91515d7ab352c87005b4103051",
+   "fingerprint": "92205a28eed54384b77544f970b0b7cb4ad01b4bdc58157d21d4f276e942cf4f",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7582,7 +7758,7 @@
     "native:create_backup_plan": "54694d76de3c86d9",
     "native:create_change_plan": "895c397d9123f486",
     "native:create_configuration_delete_plan": "1aa89c354aab1dda",
-    "native:create_configuration_plan": "a5b80313d43b9886",
+    "native:create_configuration_plan": "c861b4c347d3d4fb",
     "native:create_dashboard_metadata_plan": "40154aac4cb3818e",
     "native:create_dashboard_update_plan": "0b5de7cfdbbff891",
     "native:create_entity_availability_exposure_plan": "b1db5c63373d7236",
@@ -7621,6 +7797,8 @@
     "native:get_script_trace": "bdcc56fc9240073d",
     "native:get_security_metadata": "c8b8e10861cd264f",
     "native:get_server_health": "651f3ed8e2147c3b",
+    "native:get_state_runs": "d4338f3dc7b9516a",
+    "native:get_statistics": "8818611dbbc2f2fa",
     "native:get_thread_matter_topology": "fa2b26ee9e4f780e",
     "native:get_trace_snapshot": "f0a0ea0a51834d97",
     "native:get_unregistered_entities": "0900bfb5774b2aa4",
@@ -7649,7 +7827,7 @@
     "native:search_entities": "4b30c103858b5555",
     "native:search_services": "bcdecf73c5575c39",
     "native:server_info": "be0768a662e71e7f",
-    "native:set_automation_trace_watch": "af00b9b4ca3cfa76",
+    "native:set_automation_trace_watch": "279dcff77e57fd7e",
     "native:upsert_automation": "349442c319d1ebf1"
    }
   },
@@ -7665,7 +7843,7 @@
    }
   },
   "core_profiles": {
-   "fingerprint": "399eeb418894f7b46c1bb41b3353234d95c5fd9fa8fa9a5c269067e914edd678",
+   "fingerprint": "95353227bea8d70ec031ca95adaf4c4cc85667337f53e75b42a0ac4e52acec4f",
    "items": {
     "core.automation_baseline_metadata_read": "f8c04b01aba5e280",
     "core.automation_configuration_read": "3125b3bdc771fcf3",
@@ -7698,6 +7876,7 @@
     "core.script_trace_read": "5392b24575813054",
     "core.security_metadata_read": "f6b6373d7cbb137b",
     "core.state_service_discovery": "96b31bbbc4596df8",
+    "core.storage_collection_helper_configuration_operation": "35144d7fbf762d59",
     "core.template_semantics": "07a5afff81947d5f",
     "core.thread_matter_topology_read": "94562504f2e89506",
     "core.typed_fan_operation": "8b7778b8fa3852c8",
@@ -7708,7 +7887,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "289f4c0695577588d6b48dc9d973191ac00ce04230e19c7b2f12218bbd6e9106",
+   "fingerprint": "df2271a6d1bd3f85ba5a05391ba37c0acda84df5bcaba6aab9be33552469cb1b",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7720,13 +7899,15 @@
     "analytical_policy:get_automation_run_counts": "350f1a4f149e30d8",
     "analytical_policy:get_backup_inventory": "430e24fc736585fc",
     "analytical_policy:get_configuration_definitions": "c7ff1c23f46b9db9",
-    "analytical_policy:get_helper_settings": "5f542a5f994a43be",
+    "analytical_policy:get_helper_settings": "806569f4d1a2d20a",
     "analytical_policy:get_history_slices": "72dd43976c0ff9a1",
     "analytical_policy:get_integration_inspection": "85402013290ea72e",
     "analytical_policy:get_marketplace_inventory": "ea56f36e53cd76cd",
     "analytical_policy:get_recorder_settings": "6a0227c762f9894c",
     "analytical_policy:get_script_trace": "877fb353e476a1fc",
     "analytical_policy:get_security_metadata": "77ed729169da7643",
+    "analytical_policy:get_state_runs": "6aa377d8e75b2a89",
+    "analytical_policy:get_statistics": "cafc993f8baec3b9",
     "analytical_policy:get_thread_matter_topology": "3bcb9754a1ba2abb",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",
     "analytical_policy:ha_search": "76678c3461107017",
@@ -7768,11 +7949,13 @@
     "provider_matrix:get_core_log_history": "b989dec69fd29a1a",
     "provider_matrix:get_dashboard_config": "ea6526e043a00386",
     "provider_matrix:get_entity": "ed46c5a5330b1e02",
-    "provider_matrix:get_helper_settings": "98d0b7ce2bd2a785",
+    "provider_matrix:get_helper_settings": "e89206a8e56a6396",
     "provider_matrix:get_history_slices": "9dd6c29d11390b68",
     "provider_matrix:get_incident_logs": "835913ae0566d5a0",
     "provider_matrix:get_integration_inspection": "03c06ab7e5d46b33",
     "provider_matrix:get_recorder_settings": "65cf21ccb99937ff",
+    "provider_matrix:get_state_runs": "2be8f085740cd42f",
+    "provider_matrix:get_statistics": "97ad865bb913b950",
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
     "provider_matrix:get_unregistered_entities": "8fe52b963d3faa93",
     "provider_matrix:ha_config_get_yaml": "e86641ff5957e4df",
@@ -7789,7 +7972,7 @@
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
     "provider_matrix:search_entities": "3182271b806aa7b6",
     "provider_matrix:search_services": "486f6d5fa8212689",
-    "provider_matrix:set_automation_trace_watch": "540d485d09c0c56d",
+    "provider_matrix:set_automation_trace_watch": "072aa6de2cbd6523",
     "route:area_lookup": "19ab6e4933ec5d69",
     "route:audit": "e568704b8e5d25a8",
     "route:automation_baseline_capture": "e568704b8e5d25a8",
@@ -7908,6 +8091,8 @@
     "tool_capability:get_script_trace": "8171d54e0e02451e",
     "tool_capability:get_security_metadata": "ddbbbb6f1b128c38",
     "tool_capability:get_server_health": "8855233a0eba6936",
+    "tool_capability:get_state_runs": "2de4f387f82c16ea",
+    "tool_capability:get_statistics": "2de4f387f82c16ea",
     "tool_capability:get_thread_matter_topology": "d9827365b7d7422b",
     "tool_capability:get_trace_snapshot": "4d89a17bb1fec68b",
     "tool_capability:get_unregistered_entities": "de7bb70e9907028d",

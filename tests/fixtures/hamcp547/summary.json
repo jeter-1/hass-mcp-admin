@@ -1,0 +1,178 @@
+{
+ "all_steps_ok": true,
+ "cases": [
+  "day_energy_change",
+  "day_energy_dst_end",
+  "day_external",
+  "day_temperature_unaligned",
+  "day_temperature_worked",
+  "day_temperature_wrong_family",
+  "day_wind_mean",
+  "day_wind_mean_min_max",
+  "error_bad_end_time",
+  "error_bad_period",
+  "error_bad_start_time",
+  "error_bad_type",
+  "five_minute_power",
+  "hour_absent",
+  "hour_energy_dst_end",
+  "hour_external",
+  "hour_power",
+  "hour_temperature_before_first",
+  "hour_temperature_full_chunk_0",
+  "hour_temperature_full_chunk_1",
+  "hour_temperature_mean_only",
+  "inventory_after_import",
+  "inventory_before_import",
+  "inventory_statistic_type_mean",
+  "inventory_statistic_type_sum",
+  "metadata_absent_only",
+  "metadata_after_import",
+  "metadata_before_import",
+  "metadata_empty_list_reads_all",
+  "month_energy",
+  "ordinary_user_day_temperature",
+  "ordinary_user_inventory",
+  "ordinary_user_metadata",
+  "rows_empty_id_list",
+  "rows_two_ids_mixed_families",
+  "week_energy",
+  "year_energy"
+ ],
+ "contracts_source": "/lane/hass_mcp_engineering_beta/ha_mcp_engineering/statistics_read/contracts.py",
+ "five_minute_window": [
+  "2026-11-29T01:10:00+00:00",
+  "2026-11-29T01:25:00+00:00"
+ ],
+ "imported_rows": {
+  "hamcp547:synthetic_external": 168,
+  "sensor.hamcp547_synthetic_energy": 2545,
+  "sensor.hamcp547_synthetic_temperature": 2518,
+  "sensor.hamcp547_synthetic_wind_direction": 2545
+ },
+ "rows": {
+  "day_energy_change": {
+   "chunks": 1,
+   "planned_rows": 45,
+   "rows": 43
+  },
+  "day_energy_dst_end": {
+   "chunks": 1,
+   "planned_rows": 7,
+   "rows": 6
+  },
+  "day_external": {
+   "chunks": 1,
+   "planned_rows": 9,
+   "rows": 7
+  },
+  "day_temperature_unaligned": {
+   "chunks": 1,
+   "planned_rows": 5,
+   "rows": 5
+  },
+  "day_temperature_worked": {
+   "chunks": 1,
+   "planned_rows": 45,
+   "rows": 43
+  },
+  "day_temperature_wrong_family": {
+   "chunks": 1,
+   "planned_rows": 45,
+   "rows": 43
+  },
+  "day_wind_mean": {
+   "chunks": 1,
+   "planned_rows": 45,
+   "rows": 43
+  },
+  "day_wind_mean_min_max": {
+   "chunks": 1,
+   "planned_rows": 45,
+   "rows": 43
+  },
+  "five_minute_power": {
+   "chunks": 1,
+   "planned_rows": 3,
+   "rows": 2
+  },
+  "hour_absent": {
+   "chunks": 1,
+   "planned_rows": 1008,
+   "rows": 0
+  },
+  "hour_energy_dst_end": {
+   "chunks": 1,
+   "planned_rows": 26,
+   "rows": 26
+  },
+  "hour_external": {
+   "chunks": 1,
+   "planned_rows": 168,
+   "rows": 168
+  },
+  "hour_power": {
+   "chunks": 1,
+   "planned_rows": 669,
+   "rows": 0
+  },
+  "hour_temperature_before_first": {
+   "chunks": 1,
+   "planned_rows": 36,
+   "rows": 7
+  },
+  "hour_temperature_full": {
+   "chunks": 2,
+   "planned_rows": 2545,
+   "rows": 2518
+  },
+  "hour_temperature_mean_only": {
+   "chunks": 1,
+   "planned_rows": 24,
+   "rows": 23
+  },
+  "month_energy": {
+   "chunks": 1,
+   "planned_rows": 5,
+   "rows": 4
+  },
+  "ordinary_user_day_temperature": {
+   "chunks": 1,
+   "planned_rows": 45,
+   "rows": 43
+  },
+  "week_energy": {
+   "chunks": 1,
+   "planned_rows": 17,
+   "rows": 16
+  },
+  "year_energy": {
+   "chunks": 1,
+   "planned_rows": 2,
+   "rows": 1
+  }
+ },
+ "steps": {
+  "administrator_token": {
+   "is_admin": true,
+   "is_owner": true,
+   "kind": "long-lived access token of the disposable Core's owner user",
+   "lifespan_days": 1
+  },
+  "onboard": {
+   "steps_listed": 4
+  },
+  "ordinary_user_token": {
+   "group_ids": [
+    "system-users"
+   ],
+   "is_admin": false,
+   "is_owner": false,
+   "lifespan_days": 1
+  },
+  "ready": {
+   "time_zone": "America/Chicago",
+   "version": "2026.11.3"
+  }
+ }
+}

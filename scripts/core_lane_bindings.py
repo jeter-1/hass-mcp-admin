@@ -42,11 +42,7 @@ class CoreBinding:
 
 
 REVIEWED_CORE_BINDINGS = {
-    # HAMCP-437 (I2b): kept only for the dashboard lane until the 20261028.4 rule
-    # profile lands (HAMCP-444); D4 deviation approved by Josh 2026-11-20.
-    # Test-only: no support-window slot uses it.
-    "2026.9.4": CoreBinding("sha256:3e6710a7ab2a61311d9d899b719f6c3657791c63e8f4942cec4ebc42401d6b76",
-                            CHILD_DEVICES, True, "8.5.0"),
+    # HAMCP-444: 2026.9.4 is retired; the dashboard lane runs on 2026.11.3.
     # HAMCP-437 (I2b): 2026.10.0 and 2026.10.1 are kept only for the seq-15 offline
     # acceptance test until HAMCP-367 reworks the seq-15 window; D4 deviation
     # approved by Josh 2026-11-20. Test-only: no support-window slot uses them.
