@@ -63,6 +63,9 @@ NEED_ATTRIBUTE_DOMAINS = frozenset({"climate", "humidifier", "input_datetime", "
 # The gateway's response sanitizer string bound on the delegated route.
 MAX_SANITIZED_STRING = 2_000
 
+# ``read_slice``'s reason for the bare single-read refusal (HAMCP-547).
+SLICE_REFUSED = "slice_refused"
+
 _REQUEST_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00\Z")
 _ROW_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{6})?\+00:00\Z")
 _FULL_ROW = frozenset({"entity_id", "state", "attributes", "last_changed", "last_updated"})
@@ -186,7 +189,26 @@ class NativeHistoryReader:
             partial = partial or safe[1]
         return states, len(rows), partial
 
-    async def _fetch(self, entity_id: str, start: str, end: str):
+    async def read_slice(self, entity_id: str, start: str, end: str):
+        """One uncached slice for ``get_state_runs`` (HAMCP-547): raw rows or a reason.
+
+        The same request as ``read``. The bare single-read refusal
+        (``HomeAssistantUnavailableError`` with no details: an oversize
+        body, a disconnect, a redirect or a Unicode error) is reported as
+        ``SLICE_REFUSED`` so the caller may halve the slice; every other
+        failure keeps its ``read`` reason. The raw states never leave the
+        reduction: its reply holds only times and durations.
+        """
+
+        if (
+            not c.valid_entity_id(entity_id)
+            or type(start) is not str or _REQUEST_TIME.fullmatch(start) is None
+            or type(end) is not str or _REQUEST_TIME.fullmatch(end) is None
+        ):
+            return "representation_invalid"
+        return await self._fetch(entity_id, start, end, bare_reason=SLICE_REFUSED)
+
+    async def _fetch(self, entity_id: str, start: str, end: str, *, bare_reason: str | None = None):
         start_us, end_us = c.parse_upstream_us(start), c.parse_upstream_us(end)
         if start_us is None or end_us is None or not start_us < end_us:
             return "representation_invalid"
@@ -206,8 +228,12 @@ class NativeHistoryReader:
             return "core_read_timeout"
         except HomeAssistantApiError:
             return "core_read_failed"
-        except HomeAssistantUnavailableError:
-            return "provider_authority_changed" if not self.current() else "core_read_unavailable"
+        except HomeAssistantUnavailableError as error:
+            if not self.current():
+                return "provider_authority_changed"
+            if bare_reason is not None and type(error) is HomeAssistantUnavailableError and not error.details:
+                return bare_reason
+            return "core_read_unavailable"
         except Exception:
             return "core_read_unavailable"
         finally:

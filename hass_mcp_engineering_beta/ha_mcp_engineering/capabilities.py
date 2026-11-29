@@ -236,6 +236,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "statistics_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "get_state_runs", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "state_runs_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_automation_run_counts", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1157,6 +1164,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_ids_types_or_rows_missing_or_text_redacted",
         "security_justification": "Three fixed Core WebSocket recorder reads (get_statistics_metadata, statistics_during_period one id per command, list_statistic_ids) under the tool's core.basic_websocket_read lease; Engineering-built UTC bounds; one attempt with a 1 MiB reply bound; at most 9 commands and 10,000 planned rows; strict representation checks; shared sanitizer on Core text plus one exit pass; bounded read slots; no import, adjust, clear, delegated route, write or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "statistics-read-v1",
+    },
+    {
+        "tool": "get_state_runs", "capability": "history_slices",
+        "required_semantics": "The longest runs of one entity in 1-8 states, or below or above a threshold, over a half-open window: exact from state history (at most 92 days) or hourly from long-term statistics (at most 416 days); the top 1-20 runs with start, end, seconds and open-edge flags, the run count and matched seconds; covered span and partial reasons; a scan that runs out of reads is a lower bound, with no continuation.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_history_gaps_rows_missing_or_read_budget_spent",
+        "security_justification": "The reviewed get_history_slices history request (one entity, Engineering-built bounds, one attempt, 1 MiB body) or the reviewed get_statistics metadata and hourly row commands, under the tool's own Core leases; at most 24 Core reads; a slice halves only on the bare single-read refusal while the lease and route generation are unchanged; states never leave the server (the reply holds times and durations); shared sanitizer on the unit plus one exit pass; read slots shared with get_statistics; no delegated route, write or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "state-runs-v1",
     },
     {
         "tool": "get_automation_run_counts", "capability": "automation_run_counts",

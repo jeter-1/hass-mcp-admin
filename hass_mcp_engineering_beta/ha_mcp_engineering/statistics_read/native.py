@@ -151,6 +151,8 @@ class StatisticsReader:
     version = VERSION
     contract = CONTRACT
     provenance = PROVENANCE
+    # The tool's Core requirements; get_state_runs' subclass names its own.
+    requirements = c.CORE_REQUIREMENTS
 
     def __init__(self, client: Any, core_runtime: Any, *, known_secrets: tuple[str, ...] = ()):
         self.client = client
@@ -174,7 +176,7 @@ class StatisticsReader:
 
     def authority(self):
         try:
-            status = self.core_runtime.route_status(c.CORE_REQUIREMENTS)
+            status = self.core_runtime.route_status(self.requirements)
             observation = self.core_runtime.current_observation
         except Exception:
             raise c.StatisticsReadError("authority_unavailable") from None
