@@ -7,8 +7,9 @@ All fields below are computed at runtime. No stored watch key changes.
 - **Watch rows** add four fields:
   - `warning_window_hours`: the warning window for this watch's current term;
   - `ring_size`: the automation's runs ring;
-  - `ring_size_source`: `trace_config`, read from the newest captured detail,
-    or `assumed_default` (5) before the first capture or after a restart;
+  - `ring_size_source`: `trace_config`, read from the newest fetched detail,
+    stored or not, or `assumed_default` (5) before the first fetched detail or
+    after a restart;
   - `unreadable_evicted_count`: unreadable records removed first, counted
     since Engineering started.
 - **Watch `list`** adds `counter_scopes` (what each counter covers and when

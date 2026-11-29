@@ -1845,8 +1845,8 @@ class TraceSnapshotService:
         full and its oldest run started after the previous successful
         listing, runs between the two may never have been listed. The ring's
         size is the one the newest fetched detail's config states (HAMCP-546,
-        D11 F1); until a first capture Core's default of 5 is assumed, and
-        the watch row says which (``ring_size_source``). Not-triggered traces
+        D11 F1); before the first fetched detail Core's default of 5 is
+        assumed, and the watch row says which (``ring_size_source``). Not-triggered traces
         are not watched, so only the runs ring is checked.
         """
 

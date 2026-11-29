@@ -905,7 +905,7 @@ Completeness: **partial**. Live traces are limited to what Core still retains; s
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
-| `set_automation_trace_watch` | state | Engineering-local watch (max 20 watches, 168 h, 30 s poll; renew, high/normal priority, lapsed records) | native | Local watch state only; no HA write. | `trace_snapshots.py:122`<br>`contracts.py:65` |
+| `set_automation_trace_watch` | state | Engineering-local watch (max 20 watches, 2,160 h, default 168 h, 30 s poll; renew, high/normal priority, lapsed records) | native | Local watch state only; no HA write. | `trace_snapshots.py:122`<br>`contracts.py:65` |
 | `capture_automation_trace` | create | local snapshot store | native | Writes Engineering-local snapshot only; no HA write. | `trace_snapshots.py:48` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |

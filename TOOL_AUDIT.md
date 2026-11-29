@@ -67,7 +67,8 @@ renewal and no larger cap (Josh, C6).
 **Watch rows** add these runtime-only fields:
 - `warning_window_hours`;
 - `ring_size` and `ring_size_source`: `trace_config` from the newest
-  captured detail, or `assumed_default` (5) before the first capture;
+  fetched detail, stored or not, or `assumed_default` (5) before the first
+  fetched detail and after a restart;
 - `unreadable_evicted_count`.
 
 The retention-gap check uses `ring_size`.
@@ -93,7 +94,9 @@ unchanged.
 - In `failures` mode the oldest goes last.
 - A run with only a trace `error` now counts as a failure.
 
-One `trace_watch_expiring` audit row is written per watch per term.
+One best-effort `trace_watch_expiring` audit row is written per watch per
+term. Which rows were written is held in memory, so a restart can write a
+row again.
 
 ## Trace watch connection, skips and eviction (2.4.2-beta.15, HAMCP-431, HAMCP-524, HAMCP-389)
 

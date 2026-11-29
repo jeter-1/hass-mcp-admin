@@ -415,9 +415,10 @@ HAMCP-546 supersedes these values. The earlier text is kept as history.
   "never later than now + 2,160 h".
 - **Warning window.** The section 3.1 window of `min(24 h, half the term)` is replaced by a tenth of the term,
   kept between 24 and 168 hours and never more than half the term. The lifecycle block's `warning_window_hours`
-  reports 168, the cap. Each watch row and each notice item carry their own `window_hours`.
+  reports 168, the cap. Each watch row carries its own `warning_window_hours`, and each notice item its
+  `window_hours`.
 - **Ring size.** Section 13's limit 2 is closed for captured runs. The gap check uses the ring size read from the
-  newest captured detail. Until the first capture, and after a restart, it uses the default of 5 and says so with
-  `ring_size_source`.
+  newest fetched detail, stored or not. Until the first fetched detail, and after a restart, it uses the default
+  of 5 and says so with `ring_size_source`.
 
 The caps are unchanged (Josh, C6). The stored watch keys and `store.py` are also unchanged.

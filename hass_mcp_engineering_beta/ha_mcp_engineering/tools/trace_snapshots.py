@@ -159,8 +159,8 @@ async def set_automation_trace_watch(
     failure never evicts a distinct failure: when only distinct failures are
     left it is not captured (failures_protected, counted in uncaptured_runs).
     ring_size is the trace ring the newest fetched run's config states
-    (ring_size_source trace_config), or 5 assumed (assumed_default) until a
-    first capture. counter_scopes says what each count covers. Watch snapshots
+    (ring_size_source trace_config), or 5 assumed (assumed_default) before
+    the first fetched run. counter_scopes says what each count covers. Watch snapshots
     together never exceed 400 (100 MiB), and manual snapshots are never
     evicted. Polling pauses while Core authority is unavailable; missed runs
     are counted, never backfilled. Engineering polls over one held Core

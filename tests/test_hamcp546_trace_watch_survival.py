@@ -180,6 +180,26 @@ class LifetimeBoundsTests(WatchCase):
         for phrase in ("2,160", "168", "failures_protected", "ring_size", "counter_scopes"):
             self.assertIn(phrase, watch_text)
 
+    def test_the_read_coverage_policy_states_the_bounds(self):
+        # Cursor r1 R1-001: the hand-kept policy sentence survives --write.
+        matrix = json.loads((Path(__file__).resolve().parents[1] / "docs"
+                             / "read_coverage_matrix.json").read_text(encoding="utf-8"))
+
+        def rows(node):
+            if isinstance(node, dict):
+                if node.get("tool") == "set_automation_trace_watch" and "policy" in node:
+                    yield node["policy"]
+                for value in node.values():
+                    yield from rows(value)
+            elif isinstance(node, list):
+                for value in node:
+                    yield from rows(value)
+
+        policies = list(rows(matrix))
+        self.assertEqual(len(policies), 1)
+        self.assertIn(f"max {c.MAX_WATCHES} watches, {c.WATCH_MAX_HOURS:,} h, "
+                      f"default {c.WATCH_DEFAULT_HOURS} h,", policies[0])
+
 
 class WarningWindowTests(WatchCase):
     """C3: a tenth of the term, between 24 and 168 hours, and never over half of it."""
@@ -304,6 +324,23 @@ class NoticeTests(WatchCase):
         for name in ("tools/compatibility.py", "script_traces.py", "trace_normalization.py",
                      "trace_path_summary.py"):
             self.assertNotIn("watch_notice", (PACKAGE / name).read_text(encoding="utf-8"))
+
+    async def test_add_renew_and_remove_carry_no_notice(self):
+        # Cursor r1 R1-002: of the watch actions only list carries it.
+        await self.add_watch(duration_hours=24)
+        await self.add_watch("zz_synthetic_b", duration_hours=24)
+        self.clock.now += 20 * HOUR
+        value, _ = await self.service.watch(action="list")
+        self.assertEqual(value["watch_notice"]["expiring_count"], 2)
+        for action, arguments in (
+                ("add", {"automation_id": "zz_synthetic_c", "mode": "failures"}),
+                ("renew", {"automation_id": "zz_synthetic_b"}),
+                ("remove", {"automation_id": "zz_synthetic_c"})):
+            with self.subTest(action=action):
+                value, _ = await self.service.watch(action=action, **arguments)
+                self.assertNotIn("watch_notice", json.dumps(value))
+        value, _ = await self.service.watch(action="list")
+        self.assertEqual(value["watch_notice"]["expiring_count"], 1)
 
     async def test_the_notice_sends_nothing_to_core_and_writes_nothing(self):
         await self.add_watch(duration_hours=24)
