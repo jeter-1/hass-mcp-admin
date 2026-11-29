@@ -1,4 +1,4 @@
-"""Offline D5 coverage of the seven lane groups' Core dependencies by the O3 read list (HAMCP-443 D5).
+"""Offline D5 coverage of the eight lane groups' Core dependencies by the O3 read list (HAMCP-443 D5).
 
 O3 admits a release to the lanes only when every path on ci/core-contract-read-files.json is
 byte-identical to the reviewed anchor's, so a Core file a lane depends on that is not on that list
@@ -52,6 +52,7 @@ ROUTES = {
 }
 EXACT_ROUTES = frozenset({"/api", "/api/config"})
 COLLECTION = "homeassistant/helpers/collection.py"
+STORAGE = ("counter", "input_button", "input_datetime", "input_select", "input_text", "timer")
 # Each WebSocket command the lane scripts send, exactly, -> the Core files that register it.
 COMMANDS = {command: files for files, commands in (
     ((C + "websocket_api/auth.py",), ("auth",)),
@@ -72,14 +73,21 @@ COMMANDS = {command: files for files, commands in (
     ((C + "input_boolean/__init__.py", COLLECTION), ("input_boolean/create", "input_boolean/delete",
                                                      "input_boolean/list")),
     ((C + "input_number/__init__.py", COLLECTION), ("input_number/delete", "input_number/list")),
+    *(((C + kind + "/__init__.py", COLLECTION), tuple(kind + "/" + verb for verb in ("create", "delete", "list",
+                                                                                     "update")))
+      for kind in STORAGE),
     ((C + "marketplace/websocket/__init__.py",), ("marketplace/info", "marketplace/warning/accept")),
     ((C + "marketplace/websocket/repository.py",), ("marketplace/repository/install",)),
     ((C + "thread/websocket_api.py",), ("thread/add_dataset_tlv",)),
 ) for command in commands}
 # Exact admissions of the "type" expressions the resolver cannot read, one pair each.
 DYNAMIC = {
-    ("created_object_contract_acceptance", "domain + '/list'"): ("input_boolean/list", "input_number/list"),
-    ("created_object_contract_acceptance", "domain + '/delete'"): ("input_boolean/delete", "input_number/delete"),
+    # The shared reader and cleanup serve both created-object lanes' helper domains.
+    **{("created_object_contract_acceptance", "domain + '/" + verb + "'"): tuple(
+        domain + "/" + verb for domain in ("input_boolean", "input_number", *STORAGE)) for verb in ("list", "delete")},
+    # The storage helper edit lane's own commands.
+    **{("created_object_contract_acceptance", "kind + '/" + verb + "'"): tuple(kind + "/" + verb for kind in STORAGE)
+       for verb in ("create", "delete", "list", "update")},
     # A diagnostics record's own field, not a command.
     ("lane_failure_diagnostics", "kind if kind in SAFE_TYPES else 'Exception'"): (),
 }
@@ -95,7 +103,7 @@ NODE_IDS = json.loads((core_lane_host.MATTER_STUB / "provenance.json").read_text
 
 ALL = frozenset(LANE_GROUPS)
 STUB = frozenset({"device_configuration_entity", "thread_matter_topology"})
-CREATED = frozenset({"scene_create_delete", "created_helper_delete"})
+CREATED = frozenset({"scene_create_delete", "created_helper_delete", "storage_helper_configuration"})
 DEFAULT_CONFIG = ("Integration closure only; no lane command goes to it. Drift changes what loads beside the lane, "
                   "not the contract files the proof reads (its profile, on the list); a dropped integration the "
                   "lane uses fails its setup or read, so the group is WITHHELD.")
@@ -326,9 +334,9 @@ class ReadListCoverageTests(unittest.TestCase):
         """A Lanes whose harness has one more top-level definition."""
         return Lanes({harness: (SCRIPTS / (harness + ".py")).read_text() + "\n\n" + body + "\n"})
 
-    def test_the_seven_lane_groups_are_the_harness_map(self):
+    def test_the_eight_lane_groups_are_the_harness_map(self):
         self.assertEqual(set(lg.HARNESSES), ALL)
-        self.assertEqual(len(ALL), 7)
+        self.assertEqual(len(ALL), 8)
 
     def test_every_lane_dependency_is_listed_or_a_disclosed_gap(self):
         for group in sorted(ALL):
@@ -354,6 +362,9 @@ class ReadListCoverageTests(unittest.TestCase):
         self.assertTrue({C + "thread/__init__.py", C + "matter/config_flow.py", C + "matter/helpers.py"} <= thread)
         created, _ = self.lanes.dependencies("created_helper_delete")
         self.assertTrue({YAML_LOADER, C + "config/automation.py", C + "input_number/__init__.py"} <= created)
+        storage, _ = self.lanes.dependencies("storage_helper_configuration")
+        self.assertTrue({COLLECTION, C + "timer/__init__.py", C + "input_select/__init__.py",
+                         C + "config/entity_registry.py"} <= storage)
 
     def test_engineering_owned_commands_are_covered_by_the_capability_profile(self):
         for group in sorted(ALL):
@@ -366,11 +377,16 @@ class ReadListCoverageTests(unittest.TestCase):
 
     def test_a_dynamic_admission_matches_its_source(self):
         tree = self.lanes.tree("created_object_contract_acceptance")
-        domains = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
-                       and [ast.unparse(t) for t in node.targets] == ["HELPER_DOMAINS"])
+        helpers, storage = (next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                                 and [ast.unparse(t) for t in node.targets] == [name])
+                            for name in ("HELPER_DOMAINS", "STORAGE_DOMAINS"))
+        self.assertEqual(storage, STORAGE)
         for verb in ("list", "delete"):
             admitted = DYNAMIC[("created_object_contract_acceptance", "domain + '/" + verb + "'")]
-            self.assertEqual(admitted, tuple(domain + "/" + verb for domain in domains))
+            self.assertEqual(admitted, tuple(domain + "/" + verb for domain in helpers + storage))
+        for verb in ("create", "delete", "list", "update"):
+            admitted = DYNAMIC[("created_object_contract_acceptance", "kind + '/" + verb + "'")]
+            self.assertEqual(admitted, tuple(kind + "/" + verb for kind in storage))
 
     def test_anchored_data_cites_its_core_file_and_reviewed_anchors(self):
         for (module, name), paths in ANCHORED.items():

@@ -232,12 +232,14 @@ class Lane:
             raise m.Refusal("host_command_failed")
         return result
 
-    def images(self, *, upstream, anchor=None):
+    def images(self, *, upstream, anchor=None, version=None):
         """The exact Core image, the reviewed ha-mcp child when the lane runs one, and the fixture writer.
-        The binding is the lane's own VERSION's, or in CI mode the context's anchor's."""
+        The Core is the lane's own VERSION unless a local run names another ``version``. The binding is
+        that Core's, or in CI mode the context's anchor's."""
         m = self.module
-        binding = REVIEWED_CORE_BINDINGS[m.VERSION if anchor is None else anchor]
-        core = f"ghcr.io/home-assistant/home-assistant:{m.VERSION}@{binding.image_index_digest}"
+        version = m.VERSION if version is None else version
+        binding = REVIEWED_CORE_BINDINGS[version if anchor is None else anchor]
+        core = f"ghcr.io/home-assistant/home-assistant:{version}@{binding.image_index_digest}"
         if not upstream:
             return core, host.FIXTURE_IMAGE
         import yaml

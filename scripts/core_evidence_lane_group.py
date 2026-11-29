@@ -33,6 +33,7 @@ HARNESSES = {
     "device_configuration_entity": ((core_device_configuration_local, ("CORE", "UPSTREAM", "STUB")),),
     "scene_create_delete": ((core_created_object_local, None),),
     "created_helper_delete": ((core_created_object_local, None),),
+    "storage_helper_configuration": ((core_created_object_local, None),),
     # D1: A1 and A2 run as separate processes on separate networks; the group needs both.
     "thread_matter_topology": ((core_thread_matter_topology_local, ("CORE",)),
                                (core_thread_matter_topology_a2_local, ("CORE", "STUB"))),

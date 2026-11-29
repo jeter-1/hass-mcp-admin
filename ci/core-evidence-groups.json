@@ -69,6 +69,9 @@
   "created_helper_delete": [
     "core.created_helper_delete_operation"
   ],
+  "storage_helper_configuration": [
+    "core.storage_collection_helper_configuration_operation"
+  ],
   "device_configuration_entity": [
     "core.device_configuration_entity_operation"
   ],

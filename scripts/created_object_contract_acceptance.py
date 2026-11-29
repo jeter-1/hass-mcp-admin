@@ -1,9 +1,11 @@
-"""Disposable-Core G4 acceptance for the two dormant created-object profiles.
+"""Disposable-Core G4 acceptance for three dormant configuration profiles.
 
 HAMCP-329 ``core.scene_create_delete_operation`` and HAMCP-298
-``core.created_helper_delete_operation``, Core 2026.11.0 only.
+``core.created_helper_delete_operation``, Core 2026.11.0 only; HAMCP-552
+``core.storage_collection_helper_configuration_operation`` (the HAMCP-346
+storage-helper edits), Core 2026.11.0 and 2026.11.3.
 
-Each lane loads exactly one of the two compiled profiles into a test-signed,
+Each lane loads exactly one of the compiled profiles into a test-signed,
 in-memory authority (the signed predecessor's references plus that profile) and
 drives the production composition against an owned loopback Core: a governed
 forward change that ends ``succeeded_verified``, its governed undo that ends
@@ -58,6 +60,32 @@ SCENE_POST = "POST " + SCENE_ROUTE
 SCENE_DELETE = "DELETE " + SCENE_ROUTE
 AUTOMATION_POST = "POST " + AUTOMATION_ROUTE
 HELPER_DOMAINS = ("input_boolean", "input_number")
+# HAMCP-552: the six storage-collection helper types the HAMCP-346 profile
+# edits. Engineering only updates them; the lane's own client creates each one.
+STORAGE_DOMAINS = ("counter", "input_button", "input_datetime", "input_select", "input_text", "timer")
+# Each seed states every field Core would otherwise default, so Core stores it
+# exactly as sent and an edit of it is a whole-item proposal Engineering accepts.
+STORAGE_SEEDS = {
+    "counter": {"icon": "mdi:counter", "initial": 3, "minimum": 0, "maximum": 12, "restore": True, "step": 1},
+    "input_button": {"icon": "mdi:radiobox-marked"},
+    "input_datetime": {"icon": "mdi:calendar-clock", "has_date": True, "has_time": True,
+                       "initial": "2026-03-04 05:06:07"},
+    "input_select": {"icon": "mdi:format-list-bulleted", "options": ["north", "south", "east"], "initial": "south"},
+    "input_text": {"icon": "mdi:form-textbox", "min": 0, "max": 24, "initial": "seed", "mode": "text"},
+    "timer": {"icon": "mdi:timer", "duration": "0:04:00", "restore": False},
+}
+# One ordinary settings edit per type; everything else is carried as stored.
+STORAGE_EDITS = {
+    "counter": {"maximum": 15},
+    "input_button": {"icon": "mdi:bell-ring"},
+    "input_datetime": {"initial": "2026-08-09 10:11:12"},
+    "input_select": {"options": ["north", "south", "east", "west"]},
+    "input_text": {"max": 40},
+    "timer": {"duration": "0:07:30"},
+}
+# The lane's own out-of-band change to a planned timer (the stale-state control).
+DRIFT_DURATION = "0:09:00"
+STORAGE_LABELS = ("edit", "stale", "rename", "withheld")
 READ_ONLY_POSTS = frozenset({"POST /config/core/check_config", "POST /template"})
 WS_WRITE_SUFFIXES = frozenset({"create", "update", "delete", "remove"})
 SYNTHETIC_PROVIDER_IDENTITY = {"slug": "hamcp329_298_disposable_lane",
@@ -81,11 +109,30 @@ LANES = {
         "writes": frozenset({AUTOMATION_POST, *(domain + "/" + verb for domain in HELPER_DOMAINS
                                                 for verb in ("create", "delete"))}),
     },
+    "storage_helper_configuration": {
+        "capability": "core.storage_collection_helper_configuration_operation",
+        "fingerprint": "sha256:81c8d57987a316615f3b1dcab993df88431348cd43d4b4107ffb460d589b80f1",
+        "kinds": STORAGE_DOMAINS,
+        "scenarios": (*(verb + "_" + kind for kind in STORAGE_DOMAINS for verb in ("edit", "undo")),
+                      "stale_edit_refused", "renamed_entity_refused"),
+        "writes": frozenset(kind + "/update" for kind in STORAGE_DOMAINS),
+    },
+}
+# The Core versions each lane runs on locally, with the capability count of the
+# signed predecessor entry for that version. A pair not listed is refused.
+LANE_CORES = {
+    "scene_create_delete": {"2026.11.0": SIGNED_PREDECESSOR_COUNT},
+    "created_helper_delete": {"2026.11.0": SIGNED_PREDECESSOR_COUNT},
+    "storage_helper_configuration": {"2026.11.0": 38, "2026.11.3": 38},
 }
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 # What the lane's own client may name: only fixtures this lane owns.
 LANE_ID = re.compile(r"hamcp_g4_[0-9a-z_]{1,48}")
-LANE_ENTITY = re.compile(r"(?:scene|input_boolean|input_number)\.hamcp_g4_[0-9a-z_]{1,72}")
+LANE_ENTITY = re.compile(r"(?:scene|input_boolean|input_number|counter|input_button|input_datetime|input_select"
+                         r"|input_text|timer)\.hamcp_g4_[0-9a-z_]{1,72}")
+# The name of a storage helper the lane's own client creates or drifts.
+STORAGE_NAME = re.compile(r"HAMCP G4 (?:" + "|".join(STORAGE_LABELS) + r") (?:" + "|".join(STORAGE_DOMAINS)
+                          + r") [0-9a-f]{8}")
 # Every method and route the lane's own client sends. No scene config write or
 # delete is among them: those are Engineering's, through its gateways.
 LANE_REQUESTS = frozenset({("GET", STATE_ROUTE), ("GET", SCENE_ROUTE), ("GET", AUTOMATION_ROUTE),
@@ -218,6 +265,18 @@ HELPER_RAW_COMMANDS = (
     *({"type": domain + "/list"} for domain in HELPER_DOMAINS),
     *({"type": domain + "/delete", domain + "_id": LANE_ID} for domain in HELPER_DOMAINS),
 )
+# The storage-helper lane reads the registry and each type's list, creates each
+# seed exactly, drifts one planned timer, renames one owned entity id, and
+# deletes a lane-owned helper. Engineering alone sends an update it governs.
+STORAGE_HELPER_RAW_COMMANDS = (
+    {"type": REGISTRY_LIST},
+    *({"type": kind + "/list"} for kind in STORAGE_DOMAINS),
+    *({"type": kind + "/create", "name": STORAGE_NAME, **STORAGE_SEEDS[kind]} for kind in STORAGE_DOMAINS),
+    {"type": "timer/update", "timer_id": LANE_ID, "name": STORAGE_NAME,
+     **{**STORAGE_SEEDS["timer"], "duration": DRIFT_DURATION}},
+    {"type": "config/entity_registry/update", "entity_id": LANE_ENTITY, "new_entity_id": LANE_ENTITY},
+    *({"type": kind + "/delete", kind + "_id": LANE_ID} for kind in STORAGE_DOMAINS),
+)
 
 
 class LaneRaw(RawWebSocket):
@@ -282,7 +341,14 @@ class HelperLaneRaw(LaneRaw):
     commands = HELPER_RAW_COMMANDS
 
 
-LANE_CLIENTS = {"scene_create_delete": SceneLaneRaw, "created_helper_delete": HelperLaneRaw}
+class StorageHelperLaneRaw(LaneRaw):
+    """The storage-helper lane's client."""
+
+    commands = STORAGE_HELPER_RAW_COMMANDS
+
+
+LANE_CLIENTS = {"scene_create_delete": SceneLaneRaw, "created_helper_delete": HelperLaneRaw,
+                "storage_helper_configuration": StorageHelperLaneRaw}
 
 
 class Reader:
@@ -330,7 +396,7 @@ class Context:
     """What one scenario may use; the lane and the offline test each build one."""
 
     def __init__(self, *, service, log, reader, scene_plan, configuration_plan, add_automation, members,
-                 suffix=None, settle=0.2):
+                 fixtures=None, suffix=None, settle=0.2):
         self.service = service
         self.log = log
         self.reader = reader
@@ -338,6 +404,8 @@ class Context:
         self.configuration_plan = configuration_plan
         self.add_automation = add_automation
         self.members = tuple(members)
+        # The storage lane's own fixture writes: "seed", "drift" and "rename".
+        self.fixtures = dict(fixtures or {})
         self.suffix = suffix or secrets.token_hex(4)
         self.settle = settle
         self.owned = {"scenes": [], "helpers": [], "automations": []}
@@ -659,11 +727,134 @@ async def mixed_plan_undo(c):
     return {**value, "rollback_status": rolled["status"], "reverse_order": order, "consumer_restored": True}
 
 
+# -- storage-helper configuration lane (HAMCP-552) ---------------------------
+def storage_update(kind, object_id, proposed):
+    """One governed whole-item settings update of a storage helper (HAMCP-346)."""
+    return {"operation_id": "update_helper", "resource_type": "helper", "helper_type": kind, "action": "update",
+            "target_id": kind + "." + object_id, "depends_on": [], "proposed_config": dict(proposed)}
+
+
+def storage_config(stored):
+    return {key: value for key, value in stored.items() if key != "id"}
+
+
+async def seeded_helper(c, kind, label):
+    """A lane-owned helper of ``kind``, created by the lane's own client and read back exactly as seeded."""
+    name = "HAMCP G4 " + label + " " + kind + " " + c.suffix
+    object_id = name.lower().replace(" ", "_")
+    entity_id = kind + "." + object_id
+    c.owned["helpers"].append((kind, object_id))
+    created = await c.fixtures["seed"](kind, name)
+    assert created.get("id") == object_id, sorted(created)
+    readback, stored = await c.until(lambda: c.reader.helper(kind, object_id, entity_id),
+                                     lambda item: item["state_status"] == 200)
+    assert readback == {"stored": True, "registry_entity_id": entity_id, "entity_id": entity_id,
+                        "state_status": 200}, readback
+    assert stored == {"id": object_id, "name": name, **STORAGE_SEEDS[kind]}, sorted(stored)
+    return object_id, entity_id, stored
+
+
+async def stored_helper(c, kind, object_id, entity_id):
+    readback, stored = await c.reader.helper(kind, object_id, entity_id)
+    assert readback["stored"] is True and readback["state_status"] == 200, readback
+    return stored
+
+
+async def edited_helper(c, kind, plan, object_id, entity_id, expected):
+    """Apply one plan; the update is sent once, exactly as approved, and Core stores exactly that item."""
+    result, _value, mark = await applied(c, plan, [kind + "/update"])
+    sent = c.log.payloads_since(mark, kind + "/update")
+    assert sent == [{"type": kind + "/update", kind + "_id": object_id, **storage_config(expected)}], sent
+    stored = await stored_helper(c, kind, object_id, entity_id)
+    assert stored == expected, sorted(stored)
+    return {"result": "PASS", **result, "update_is_approved_item": True, "readback_matches": True,
+            "readback_fingerprint": digest(stored)}
+
+
+def _storage_scenarios(kind):
+    async def edit(c):
+        object_id, entity_id, seeded = await seeded_helper(c, kind, "edit")
+        expected = {**seeded, **STORAGE_EDITS[kind]}
+        mark = c.log.mark()
+        plan = await c.configuration_plan([storage_update(kind, object_id, storage_config(expected))])
+        assert c.log.writes_since(mark) == []
+        value = await edited_helper(c, kind, plan, object_id, entity_id, expected)
+        c.state[kind] = (plan, object_id, entity_id, seeded)
+        return {**value, "fields_changed": sorted(STORAGE_EDITS[kind])}
+
+    async def undo(c):
+        """The governed undo of the edit restores the seeded item exactly."""
+        plan, object_id, entity_id, seeded = c.state[kind]
+        rolled, reverse = await undo_plan(c, plan["plan_id"], delete=[], restore=1)
+        return {**await edited_helper(c, kind, reverse, object_id, entity_id, seeded),
+                "rollback_status": rolled["status"], "restored_seed": True}
+    return edit, undo
+
+
+async def stale_edit_refused(c):
+    """A helper changed after its plan was approved is not updated: the apply stops before dispatch."""
+    object_id, entity_id, seeded = await seeded_helper(c, "timer", "stale")
+    plan = await c.configuration_plan([storage_update("timer", object_id, {
+        **storage_config(seeded), **STORAGE_EDITS["timer"]})])
+    drifted = await c.fixtures["drift"](object_id, seeded["name"])
+    assert drifted.get("duration") == DRIFT_DURATION, sorted(drifted)
+    mark = c.log.mark()
+    result = await approve_apply(c.service, plan)
+    value = facts(c.service, plan["plan_id"])
+    task = c.service.task_repository.get_for_plan(plan["plan_id"])
+    reason = c.service.f3_runtime.pre_dispatch_refusal(task) or {}
+    stored = await stored_helper(c, "timer", object_id, entity_id)
+    return {"result": "PASS", "task_state": result.get("task_state"), "children": value["children"],
+            "writes": c.log.writes_since(mark), "check": reason.get("check"),
+            "diagnostic_codes": sorted(reason.get("diagnostic_codes") or []),
+            "drift_retained": stored == {**seeded, "duration": DRIFT_DURATION}}
+
+
+async def renamed_entity_refused(c):
+    """HAMCP-346 J-7: a helper whose entity id was renamed fails closed as not found, before any plan."""
+    from ha_mcp_engineering.errors import GovernanceError
+    from ha_mcp_engineering.governance.service import STORAGE_HELPER_NOT_FOUND_ERROR
+    kind = "input_button"
+    object_id, entity_id, seeded = await seeded_helper(c, kind, "rename")
+    moved = kind + ".hamcp_g4_moved_" + c.suffix
+    await c.fixtures["rename"](entity_id, moved)
+    await c.until(lambda: c.reader.helper(kind, object_id, moved),
+                  lambda item: item["registry_entity_id"] == moved and item["state_status"] == 200)
+    mark, plans = c.log.mark(), len(c.service.repository.list())
+    proposed = {**storage_config(seeded), **STORAGE_EDITS[kind]}
+    try:
+        await c.configuration_plan([storage_update(kind, "hamcp_g4_moved_" + c.suffix, proposed)])
+    except GovernanceError as exc:
+        code, details = exc.code, exc.details if isinstance(exc.details, dict) else {}
+    else:
+        raise AssertionError("A governed refusal was expected")
+    stored = await stored_helper(c, kind, object_id, moved)
+    return {"result": "PASS", "error_code": code.value,
+            "validation_errors_match": details.get("validation_errors") == [STORAGE_HELPER_NOT_FOUND_ERROR],
+            "engineering_requests": c.log.kinds[mark:], "writes": c.log.writes_since(mark),
+            "plan_created": len(c.service.repository.list()) != plans, "helper_unchanged": stored == seeded}
+
+
+async def withheld_storage_edit(c):
+    """Without the profile a storage-helper edit is refused before any read: no plan, nothing sent."""
+    object_id, entity_id, seeded = await seeded_helper(c, "timer", "withheld")
+    mark, plans = c.log.mark(), len(c.service.repository.list())
+    details = await refused(c.configuration_plan([storage_update("timer", object_id, {
+        **storage_config(seeded), **STORAGE_EDITS["timer"]})]))
+    return {"reason_code": details.get("reason_code"), "core_capability": details.get("core_capability"),
+            "ha_requests": c.log.mark() - mark, "undo_writes": c.log.writes_since(mark),
+            "plan_created": len(c.service.repository.list()) != plans,
+            "helper_unchanged": await stored_helper(c, "timer", object_id, entity_id) == seeded}
+
+
 SCENARIOS = {"scene_create": scene_create, "scene_undo": scene_undo, "scene_recreate": scene_recreate,
              "scene_existing_id_refused": scene_existing_id_refused, "scene_recreate_undo": scene_recreate_undo,
              "mixed_plan_create": mixed_plan_create, "mixed_plan_undo": mixed_plan_undo}
 for _domain in HELPER_DOMAINS:
     SCENARIOS["helper_create_" + _domain], SCENARIOS["helper_undo_" + _domain] = _helper_scenarios(_domain)
+for _kind in STORAGE_DOMAINS:
+    SCENARIOS["edit_" + _kind], SCENARIOS["undo_" + _kind] = _storage_scenarios(_kind)
+SCENARIOS.update(stale_edit_refused=stale_edit_refused, renamed_entity_refused=renamed_entity_refused)
 
 
 async def run_scenarios(lane, c):
@@ -727,6 +918,21 @@ def _forward_and_undo(scenarios, forward, undo, writes):
     assert scenarios[undo]["rollback_status"] == "rollback_plan_created"
 
 
+def _edit_and_undo(scenarios, kind):
+    """One governed settings edit and its governed undo, each one exact update, read back."""
+    edit, undo = scenarios["edit_" + kind], scenarios["undo_" + kind]
+    for value in (edit, undo):
+        assert value["result"] == "PASS" and value["task_state"] == VERIFIED
+        assert value["writes"] == [kind + "/update"] and value["children"]
+        assert all(child[1:] == [VERIFIED, 1] for child in value["children"]), value["children"]
+        assert value["update_is_approved_item"] is True and value["readback_matches"] is True
+        fingerprint = value["readback_fingerprint"]
+        assert type(fingerprint) is str and re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint)
+    assert edit["fields_changed"] == sorted(STORAGE_EDITS[kind])
+    assert undo["rollback_status"] == "rollback_plan_created" and undo["restored_seed"] is True
+    assert undo["readback_fingerprint"] != edit["readback_fingerprint"]
+
+
 def verify_result(lane, result, *, core_version=CORE_VERSION, predecessor_count=SIGNED_PREDECESSOR_COUNT):
     """Strict re-check of one serialized lane receipt against current source."""
     spec = LANES[lane]
@@ -765,6 +971,20 @@ def verify_result(lane, result, *, core_version=CORE_VERSION, predecessor_count=
         assert scenarios["scene_recreate_undo"]["readback"] == {
             "config_status": 404, "registry_entity_id": None, "state_status": 404,
             "entity_id": recreate["readback"]["entity_id"]}
+    elif lane == "storage_helper_configuration":
+        # The route acquires (it needs only the planning capability); the service refuses before any read.
+        assert before["reason_code"] == PENDING and before["core_capability"] == spec["capability"]
+        assert before["route_acquired"] is True and before["ha_requests"] == 0
+        assert before["plan_created"] is False and before["helper_unchanged"] is True
+        for kind in STORAGE_DOMAINS:
+            _edit_and_undo(scenarios, kind)
+        assert scenarios["stale_edit_refused"] == {
+            "result": "PASS", "task_state": "failed_pre_dispatch", "children": [["update_helper", "preflight_rejected", 0]],
+            "writes": [], "check": "target_state", "diagnostic_codes": ["stale_target_state"], "drift_retained": True}
+        assert scenarios["renamed_entity_refused"] == {
+            "result": "PASS", "error_code": "configuration_validation_failed", "validation_errors_match": True,
+            "engineering_requests": ["input_button/list"], "writes": [], "plan_created": False,
+            "helper_unchanged": True}
     else:
         assert before["forward_task_state"] == VERIFIED and before["helper_retained"] is True
         assert before["identity_captured"] is False and before["identity_outcome"] == "capability_unadmitted"
@@ -782,8 +1002,8 @@ def verify_result(lane, result, *, core_version=CORE_VERSION, predecessor_count=
         mixed = scenarios["mixed_plan_undo"]
         assert mixed["reverse_order"] == [["automation", "update"], ["helper", "delete"]]
         assert mixed["consumer_restored"] is True and mixed["delete_argument_is_captured_identity"] is True
-    kinds = sorted({name.removeprefix("helper_create_") for name in scenarios if name.startswith("helper_create_")}
-                   or {"scene"})
+    kinds = sorted({name.removeprefix(prefix) for name in scenarios for prefix in ("helper_create_", "edit_")
+                    if name.startswith(prefix)} or {"scene"})
     return {"lane": lane, "profile_fingerprint": spec["fingerprint"], "kinds": kinds,
             "scenarios": list(scenarios), "result": "PASS"}
 
@@ -822,7 +1042,8 @@ async def run(lane, configured, entry, directory, *, mode):
         version, signed_count = entry["version"], len(old)
     else:
         old = entry["capabilities"]
-        version, signed_count = CORE_VERSION, SIGNED_PREDECESSOR_COUNT
+        version = entry["version"]
+        signed_count = LANE_CORES[lane].get(version)
     if (entry["version"] != version or len(old) != signed_count
             or spec["capability"] in {item["capability_id"] for item in old}
             or urlsplit(configured.ha_url).hostname not in {"127.0.0.1", "localhost", "::1"}):
@@ -952,11 +1173,23 @@ async def run(lane, configured, entry, directory, *, mode):
             await asyncio.sleep(0.1)
         raise AssertionError("Synthetic consumer did not appear")
 
+    async def seed(kind, name):
+        return await raw.ok({"type": kind + "/create", "name": name, **STORAGE_SEEDS[kind]})
+
+    async def drift(object_id, name):
+        return await raw.ok({"type": "timer/update", "timer_id": object_id, "name": name,
+                             **{**STORAGE_SEEDS["timer"], "duration": DRIFT_DURATION}})
+
+    async def rename(entity_id, new_entity_id):
+        return await raw.ok({"type": "config/entity_registry/update", "entity_id": entity_id,
+                             "new_entity_id": new_entity_id})
+
     def context(runtime, service):
         scene_plan, configuration_plan = planners(runtime, service)
         return Context(service=service, log=log, reader=reader, scene_plan=scene_plan,
                        configuration_plan=configuration_plan, add_automation=add_automation,
-                       members=("input_boolean.hamcp_g4_lamp", "input_boolean.hamcp_g4_strip"))
+                       members=("input_boolean.hamcp_g4_lamp", "input_boolean.hamcp_g4_strip"),
+                       fixtures={"seed": seed, "drift": drift, "rename": rename})
 
     dependency_runtime = DependencyAnalysisRuntime()
     contexts = []
@@ -994,8 +1227,18 @@ async def run(lane, configured, entry, directory, *, mode):
                     admission.update(await withheld_scene_create(before, direct))
                     assert log.kinds == [] and requests == 0
                     admission.update(route_acquired=False)
-                else:
+                elif lane == "created_helper_delete":
                     admission.update(await withheld_helper_undo(before))
+                else:
+                    # The plan route needs only the planning capability, so it
+                    # acquires; the service itself refuses the edit before any read.
+                    probe = {"title": "HAMCP G4 withheld", "description": "Synthetic governed edit",
+                             "operations": [storage_update("timer", "hamcp_g4_withheld_route", {})]}
+                    lease = predecessor.acquire(static_tool_requirements("create_configuration_plan", probe),
+                                                target=static_tool_target("create_configuration_plan", probe))
+                    assert lease is not None
+                    predecessor.release(lease)
+                    admission.update(await withheld_storage_edit(before), route_acquired=True)
         await dependency_runtime.shutdown()
 
         runtime = await authority(old + [added], "extension")
