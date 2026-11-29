@@ -15,8 +15,9 @@ kept once. Each id's row count must stay within the planned bound, else the
 read fails closed.
 
 Reads are admitted through one ``ReadSlots`` (HAMCP-527 constants) shared
-with ``get_state_runs`` and separate from the history slices' own, so at
-most four long-window reads run at once. Untrusted Core text (names, units,
+with ``get_state_runs`` and separate from the history slices' own: one read
+runs per caller (three more may wait) and two run globally, so with the
+history slices' two at most four long-window reads run at once. Untrusted Core text (names, units,
 source, unit class, inventory ids) passes the shared sanitizer before it is
 returned; ``_finish`` sanitizes the whole reply once more, and a redaction
 there fails the read closed.

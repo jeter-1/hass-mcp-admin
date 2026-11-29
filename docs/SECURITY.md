@@ -1524,8 +1524,11 @@ three Core WebSocket read commands, held as literals in
   per page. An id that returns more rows than its plan fails the call.
 - **Strict projection.** A metadata entry must carry exactly the pinned
   Core 2026.11.3 keys with their types; a row must carry exactly `start`,
-  `end` and the requested types the id has, on the period grid and inside
-  the window, with finite or null values. Anything else fails the call as
+  `end` and the requested types the id has, with finite or null values.
+  A `5minute` or `hour` row must sit on the UTC grid, last one step and lie
+  inside its command's window. A day, week, month or year row must last at
+  least the shortest local period and is kept only when it overlaps
+  `[start, end)`, so a first row may start before `start`. Anything else fails the call as
   `representation_invalid`. An oversize reply frame maps to
   `core_read_failed` with detail `response_too_large`; aiohttp raises the
   same error for a close or another non-text frame, so they share the
@@ -1540,8 +1543,9 @@ three Core WebSocket read commands, held as literals in
   set refuses the cursor.
 - **Read slots.** One `ReadSlots` instance (the history slices'
   constants) is shared by `get_statistics` and the later `get_state_runs`
-  and is separate from the history slices' own, so at most four
-  long-window reads run at once.
+  and is separate from the history slices' own. In this pool one read runs
+  per caller (three more may wait, for at most 10 s) and two run globally;
+  with the history slices' two, at most four long-window reads run at once.
 
 The `2.4.2-beta.15` helper settings read (HAMCP-519) adds one read-only
 native tool, `get_helper_settings`. It adds no permission, add-on option,

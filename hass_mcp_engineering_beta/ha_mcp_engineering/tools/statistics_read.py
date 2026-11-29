@@ -114,7 +114,9 @@ class StatisticsTool(Tool):
                 metadata={"provider": "none", "fallback_occurred": False},
                 response_limit=_response_limit())
             return self.fn_metadata.convert_result(rendered) if convert_result else rendered
-        return await super().run(arguments, context, convert_result)
+        # A null counts as absent, as the boundary read it, so the defaults apply.
+        given = {key: value for key, value in arguments.items() if value is not None}
+        return await super().run(given, context, convert_result)
 
 
 def registered_tool():

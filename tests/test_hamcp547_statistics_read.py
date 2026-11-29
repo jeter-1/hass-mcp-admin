@@ -1067,6 +1067,18 @@ class ToolTests(Base):
                 self.assertNotIn(needle, rendered)
         self.assertEqual(self.recorder.calls, [])
 
+    async def test_null_arguments_count_as_absent(self):
+        rows = {"statistic_ids": [TEMP], "start": "2026-11-20T00:00:00Z", "end": "2026-11-21T00:00:00Z",
+                "period": "hour"}
+        for arguments in ({"limit": None}, {"cursor": None}, {"limit": None, "cursor": None},
+                          {**rows, "limit": None, "cursor": None, "types": None}):
+            with self.subTest(arguments=arguments):
+                rendered = await tool_module.registered_tool().run(arguments)
+                self.assertNotIn("input_value", rendered)
+                data = json.loads(rendered)["data"]
+                self.assertEqual(data["mode"], "rows" if "period" in arguments else "inventory")
+        self.assertEqual(data["series"][0]["rows"], 24)
+
     async def test_window_too_large_states_the_ceiling(self):
         response = await self.call(statistic_ids=[TEMP], start="2025-01-01T00:00:00Z", end="2026-11-01T00:00:00Z",
                                    period="hour")
