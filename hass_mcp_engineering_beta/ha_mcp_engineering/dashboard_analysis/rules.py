@@ -1,15 +1,24 @@
-"""Closed configured-behavior rules for frontend 20260826.7.
+"""Closed configured-behavior rules for frontend 20261028.4, also reviewed for 20261028.8.
 
 Source/line/test provenance is in docs/evidence/dashboard-analysis-source-review.json.
+Built-in defaults apply only to the exact Core releases in FRONTEND_BY_CORE; every
+other Core reports source_gate_pending wherever a control exists only by default.
 This is a configuration inspection, never a browser or service-eligibility test.
 Only fixed structural keys are visited. Raw values never leave the worker.
 """
 
+from types import MappingProxyType
+
 from . import contracts as c
 from .provider import safe_entity
 
-FRONTEND_COMMIT = "380e9b5a81ada29a1d187b4123c54fb3d6fbcc89"
-CORE_VERSION = "2026.9.4"
+PROFILE_COMMIT = "a67b691a451e0b3fc469679b07158f963a61842c"  # frontend 20261028.4
+# Each Core release pins one frontend build. Only these exact releases had
+# their pinned frontend reviewed against this profile.
+FRONTEND_BY_CORE = MappingProxyType({
+    "2026.11.0": "a67b691a451e0b3fc469679b07158f963a61842c",  # 20261028.4
+    "2026.11.3": "1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa",  # 20261028.8
+})
 TOGGLE_DOMAINS = frozenset({"fan", "input_boolean", "light", "switch", "group",
                             "automation", "humidifier", "valve"})
 HELPERS = {"input_boolean": None, "input_number": "input_number.set_value",
@@ -21,6 +30,13 @@ HELPER_TYPES = {"input_boolean": "toggle-entity", "input_number": "input-number-
 ACTIONS = frozenset({"none", "more-info", "toggle", "perform-action", "call-service",
                      "navigate", "url", "assist", "fire-dom-event"})
 SLOTS = ("tap_action", "hold_action", "double_tap_action")
+
+
+def frontend_profile(core_version):
+    """(frontend commit, default rules applicable) for an exact Core release."""
+    if type(core_version) is str and core_version in FRONTEND_BY_CORE:
+        return FRONTEND_BY_CORE[core_version], True
+    return PROFILE_COMMIT, False
 
 
 def truthy(value):
@@ -41,7 +57,7 @@ class Scanner:
         self.fingerprint = fingerprint
         self.states, self.registry = dict(states.records), dict(registry.records)
         self.inventories_complete = states.complete and registry.complete
-        self.defaults = core_version == CORE_VERSION
+        self.defaults = frontend_profile(core_version)[1]
         self.secrets = known_secrets
         self.items, self.unique, self.ids, self.entity_pointers = [], set(), set(), set()
         self.nodes = self.occurrences = self.bytes = 0
@@ -130,15 +146,28 @@ class Scanner:
         if type(obj) is not dict:
             self.gap(pointer, "malformed_selector", conditional=True)
             return
+        if "enabled" in obj and obj["enabled"] is not True:
+            # The source skips enabled: false and leaves any non-boolean
+            # enabled to Core; neither is a static dependency.
+            self.gap(pointer, "dynamic_value", conditional=True)
+            return
         kind = obj.get("condition", "state")
         if type(kind) is not str:
             self.gap(pointer, "malformed_selector", conditional=True)
         elif kind in {"and", "or", "not"}:
-            if "conditions" in obj:
-                self.array(obj["conditions"], pointer + "/conditions", depth + 1, self.conditions, True)
-            else:
+            if "conditions" not in obj:
                 self.gap(pointer, "malformed_selector", conditional=True)
+            elif type(obj["conditions"]) is dict:
+                # The source accepts one condition object as a single child.
+                self.conditions(obj["conditions"], pointer + "/conditions", depth + 1, True)
+            else:
+                self.array(obj["conditions"], pointer + "/conditions", depth + 1, self.conditions, True)
         elif kind in {"state", "numeric_state"}:
+            if "entity_id" in obj:
+                # The source prefers a Core-form entity_id over entity and the
+                # host entity; that form is outside this profile.
+                self.gap(pointer, conditional=True)
+                return
             if "entity" in obj:
                 self.entity(obj["entity"], pointer + "/entity", depth + 1,
                             rule="condition_entity", conditional=True)
@@ -376,6 +405,9 @@ class Scanner:
         for key in ("badges", "features", "header", "footer", "sidebar"):
             if key in obj:
                 self.gap(pointer, conditional=conditional)
+        if kind == "section" and "sections" in obj:
+            # Nested sections are not walked; the section's own cards are.
+            self.gap(pointer, conditional=conditional)
         card_type = obj.get("type")
         if kind in {"dashboard", "view", "section"}:
             allowed = {None, "masonry", "panel", "sidebar", "sections"} if kind == "view" else {None, "grid"}
@@ -424,17 +456,9 @@ class Scanner:
             self.slots(obj, pointer, depth, entity, conditional, defaults, card_type + "_default")
             if card_type == "tile":
                 default = "toggle" if domain in TOGGLE_DOMAINS or domain in {"button", "input_button", "scene"} else "none"
-                icon = obj.get("icon_tap_action", {"action": default})
-                if type(icon) is dict and icon.get("action") == "none":
-                    # Do not certify an icon hold-only config as reachable
-                    # while the source disables the icon's interaction target.
-                    if any(k in obj for k in ("icon_hold_action", "icon_double_tap_action")):
-                        self.gap(pointer, conditional=conditional)
-                    else:
-                        self.slots(obj, pointer, depth, entity, conditional,
-                                   {"tap_action": default}, "tile_icon_default", "icon_")
-                else:
-                    self.slots(obj, pointer, depth, entity, conditional, {"tap_action": default}, "tile_icon_default", "icon_")
+                # The icon stays interactive while an icon hold or double tap
+                # is configured, whatever its tap action.
+                self.slots(obj, pointer, depth, entity, conditional, {"tap_action": default}, "tile_icon_default", "icon_")
         else:
             self.gap(pointer, conditional=conditional)
 

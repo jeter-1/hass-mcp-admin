@@ -1,4 +1,4 @@
-"""Test-only observation of exact Core 2026.9.4; never a shipped component.
+"""Test-only observation of exact Core 2026.11.3; never a shipped component.
 
 Hooks observe commands, flow entry/continuation/abort, services and Store save,
 queue/write/remove. They never retain command arguments or store contents.
@@ -24,9 +24,9 @@ COMMANDS = frozenset({"lovelace/config", "manifest/get", "config_entries/get", "
     "alarmo/config", "alarmo/areas", "alarmo/sensors", "alarmo/entities", "alarmo/sensor_groups"})
 CONTROL_COMMANDS = frozenset({DOMAIN + "/ready", DOMAIN + "/start", DOMAIN + "/finish"})
 TOLERATED_KEYS = frozenset({"auth", "core.restore_state"})
-# Named, never tolerated and never hashed (HAMCP-219 review 1); Core 2026.9.4
-# (9212531f) helpers/issue_registry.py:26, :100-128 schedules its save with
-# async_delay_save (helpers/registry.py:13, :78-79). The driver may discard a
+# Named, never tolerated and never hashed (HAMCP-219 review 1); Core 2026.11.3
+# (92da9f15) helpers/issue_registry.py:30, :106-123, :240-258 schedules its save
+# with async_delay_save (helpers/registry.py:14, :88-89). The driver may discard a
 # window holding only that scheduling and rerun it once; the rerun must be
 # clean. /start waits for its pending save too, so a rerun opens after the flush.
 RETRY_KEYS = frozenset({"repairs.issue_registry"})
@@ -146,7 +146,7 @@ async def async_setup(hass, _config):
     from homeassistant.components import websocket_api
     from homeassistant.components.websocket_api.connection import ActiveConnection
 
-    if __version__ != "2026.9.4" or DOMAIN in hass.data:
+    if __version__ != "2026.11.3" or DOMAIN in hass.data:
         raise ValueError("observer requires its exact disposable Core revision")
     ledger = Ledger()
     hass.data[DOMAIN] = ledger
