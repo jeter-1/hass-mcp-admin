@@ -116,8 +116,8 @@ snapshots", Q1 and Q2 as relayed).
 
 **`set_automation_trace_watch`**
 - New optional input `include_condition_failures` (strict boolean, default
-  false). It is an `add` input only: on `remove`, `list` or `renew` any
-  value other than false is refused as `invalid_arguments`, with no Core
+  false). It is an `add` input only: sending it on `remove`, `list` or
+  `renew`, false included, is refused as `invalid_arguments`, with no Core
   call. A replacing `add` sets it again, as it sets the mode.
 - With it, the watch also captures `failed_conditions` runs in either mode.
   `not_triggered` runs are never captured.
@@ -135,10 +135,17 @@ snapshots", Q1 and Q2 as relayed).
 (sorted watch IDs, at most 40). It is written only while not empty, under the
 slot model `trace-watch-sidecar-v2`; otherwise the slot is the exact v1 shape,
 so a store that never set the flag is written byte for byte as 2.11.0 wrote
-it. Shipped 2.11.0 treats a v2 slot as damage: a downgrade resets the sidecar
-state (priority, renewal and lapsed records, and the flag) and keeps every
-watch and snapshot readable. The fixture and its shipped-code verdicts are in
-`tests/fixtures/hamcp546_v2_11_0_trace_store_provenance.json`.
+it. Shipped 2.11.0 treats a v2 slot as damage, and damage to either slot
+resets the whole sidecar state. Clearing the flag therefore does not make a
+downgrade lossless until later writes have replaced every v2 slot. A
+downgrade while a v2 slot is present resets the sidecar state:
+- lost: priority, renewal and lapsed records, the flag, and what only the
+  sidecar holds (watches 11-20 and snapshot entries past the v1 index bounds
+  of 200 snapshots and 32 MiB);
+- kept and readable: the watches and snapshots in the v1 `index.json`.
+
+The fixture (four watches, no sidecar overflow) and its shipped-code verdicts
+are in `tests/fixtures/hamcp546_v2_11_0_trace_store_provenance.json`.
 
 ## Trace watch connection, skips and eviction (2.4.2-beta.15, HAMCP-431, HAMCP-524, HAMCP-389)
 
