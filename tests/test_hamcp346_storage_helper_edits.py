@@ -4995,9 +4995,40 @@ class UndoGuardTests(StorageHelperServiceTestCase):
             (rollback.available, rollback.status, rollback.request_id),
         )
 
+    async def test_a_prohibited_undo_plan_is_reported_as_the_general_path_does(self):
+        # A storage-helper plan never carries a bound retry proof, so, as on
+        # the general undo path, the undo plan's policy class does not turn
+        # the result into "rollback_unavailable"; approval refuses it later.
+        self.store("timer")
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+        service_type = type(self.service)
+        real = service_type._configuration_risk
+
+        def assess(*args, **kwargs):
+            risk = real(*args, **kwargs)
+            if args[4] == _full("timer"):
+                # Only the undo proposal: an unbounded consequence is prohibited.
+                risk.warnings.append("Synthetic effect could not be bounded structurally.")
+                risk.apply_allowed = False
+            return risk
+
+        with mock.patch.object(
+            service_type, "_configuration_risk", staticmethod(assess)
+        ):
+            undo = await self.service.rollback_change(created["plan_id"])
+            undo_plan = self.service._load(undo["rollback_plan_id"])
+
+        self.assertEqual("prohibited", undo_plan.policy_decision.policy_class.value)
+        self.assertEqual("rollback_plan_created", undo["status"], undo)
+        self.assertTrue(undo["approval_required"])
+        rollback = self.service._load(created["plan_id"]).rollback
+        self.assertEqual(
+            (True, "governed_plan_created", undo["rollback_plan_id"]),
+            (rollback.available, rollback.status, rollback.request_id),
+        )
+
     async def test_an_applied_undo_can_itself_be_undone(self):
-        # An undo of an undo is a retry source; an ordinary policy class
-        # keeps it a governed plan, never "rollback_unavailable".
+        # An applied undo is itself an ordinary source for the next undo.
         self.store("timer")
         created = await self.applied("timer", _full("timer", **EDITS["timer"]))
         undo = await self.undo_plan(created)
