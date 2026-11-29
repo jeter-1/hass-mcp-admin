@@ -26,6 +26,52 @@ listed. Pages of up to 200 (default 100) by `helper_key` with the shared
 PC-1 cursor. Any unreadable source or drifted field makes the result partial
 with reasons. It never creates, changes, reloads or deletes a helper.
 
+## Trace watch lifetime, eviction order and notice (2.12.0 build, HAMCP-546)
+
+There is no new tool, route, permission, option or Home Assistant write; the
+catalog stays at 89 tools. There is no persistent notification, no automatic
+renewal and no larger cap (Josh, C6).
+
+**`set_automation_trace_watch`**
+- `duration_hours` is now 1 to 2,160, default 168; it was 1 to 168, default
+  24 (Josh, C3 and Q3).
+- 2,161 is refused as before: `invalid_request` and `invalid_arguments`,
+  with provider `none` and no Core call.
+- The warning window is a tenth of the term, kept between 24 and 168 hours
+  and never more than half the term.
+- The description is rewritten.
+
+**Watch rows** add these runtime-only fields:
+- `warning_window_hours`;
+- `ring_size` and `ring_size_source`: `trace_config` from the newest
+  captured detail, or `assumed_default` (5) before the first capture;
+- `unreadable_evicted_count`.
+
+The retention-gap check uses `ring_size`.
+
+**The `list` action** adds `counter_scopes`, `limits.default_duration_hours`
+and `watch_notice`. The lifecycle block's `warning_window_hours` reports the
+168-hour cap.
+
+**`watch_notice`** appears while a watch is in its warning window or lapsed
+in the last 7 days. It holds at most 10 items: `automation_id`, `status`,
+the times and `window_hours`. It is shown on `list_trace_snapshots` and in
+`get_server_health` `trace_watches`, never on a get. The
+`list_trace_snapshots` description gains one sentence; its inputs are
+unchanged.
+
+**Eviction**
+- An unreadable record goes first.
+- Next is the oldest duplicate path, counting the new capture.
+- In `executed` mode, the oldest non-failure goes next.
+- When only distinct failures are left, a new failure evicts the oldest
+  failure (Josh, C4, in place of the design's refusal), and a non-failure
+  is refused as `failures_protected` (HAMCP-389, unchanged).
+- In `failures` mode the oldest goes last.
+- A run with only a trace `error` now counts as a failure.
+
+One `trace_watch_expiring` audit row is written per watch per term.
+
 ## Trace watch connection, skips and eviction (2.4.2-beta.15, HAMCP-431, HAMCP-524, HAMCP-389)
 
 No new tool, route, permission, option or Home Assistant write. The

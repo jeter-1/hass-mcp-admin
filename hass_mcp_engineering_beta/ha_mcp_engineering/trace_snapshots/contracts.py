@@ -77,7 +77,12 @@ WATCH_QUOTA = 20
 # ``store_full`` and nothing is evicted for it (refuse, not evict).
 WATCH_STORE_SNAPSHOTS = MAX_WATCHES * WATCH_QUOTA
 WATCH_STORE_BYTES = WATCH_STORE_SNAPSHOTS * SNAPSHOT_BYTES
-WATCH_MAX_HOURS = 168
+# HAMCP-546 (Josh, release 2.12.0 decisions C3 and Q3, replacing W1's 168 h
+# term): a watch lasts up to 2,160 h (90 days, the snapshot retention) and
+# 168 h (7 days) unless asked otherwise. A longer value is refused as
+# ``invalid_arguments`` before any read, as a value above 168 h was before.
+WATCH_MAX_HOURS = 2160
+WATCH_DEFAULT_HOURS = 168
 POLL_SECONDS = 30.0
 TICK_SECONDS = 20.0
 MAX_SEEN_RUNS = 100
@@ -87,9 +92,10 @@ WATCH_MODES = ("failures", "executed")
 WATCH_ACTIONS = ("add", "remove", "list", "renew")
 WATCH_PRIORITIES = ("high", "normal")
 
-# HAMCP-296 lifecycle (implementation defaults pending Josh, Q2): a watch
-# warns when its time left is at most min(24 h, half its current term);
-# at most 20 lapsed records are kept, each for at most 7 days.
+# HAMCP-296 lifecycle: at most 20 lapsed records are kept, each for at most
+# 7 days. HAMCP-546 (C3, design D3): a watch warns when its time left is at
+# most its warning window, a tenth of its current term held between 24 h and
+# 168 h and never more than half the term (``warning_window_ms``).
 #
 # HAMCP-296 watch sidecar: everything past the v1 index bounds (watches
 # 11-20, priority and renewal rows, lapsed records and the snapshot entries
@@ -102,7 +108,12 @@ WATCH_PRIORITIES = ("high", "normal")
 # lapsed records is about 3.61 MB of the 4,194,304 (``WorstCaseSizeTests``).
 SIDECAR_MODEL = "trace-watch-sidecar-v1"
 SIDECAR_BYTES = 4 * 1024 * 1024
-EXPIRY_WARNING_HOURS = 24
+# The longest warning window (168 h, a term of 1,680 h or more).
+EXPIRY_WARNING_HOURS = 168
+EXPIRY_WARNING_MIN_HOURS = 24
+# HAMCP-546 (C6, design f1): the ``watch_notice`` on list_trace_snapshots,
+# the watch ``list`` action and health names at most this many watches.
+NOTICE_ITEMS = 10
 LAPSED_MAX = 20
 LAPSED_RETENTION_SECONDS = 7 * 24 * 3600
 LAPSE_REASONS = ("expired", "identifier_unavailable", "displaced", "store_recovery")
@@ -116,6 +127,19 @@ FAILURE_EXECUTIONS = frozenset({
 })
 OUTCOMES = ("captured", "already_captured", "trace_not_retained", "run_in_progress",
             "over_size_bound", "store_full", "read_failed", "failures_protected")
+# HAMCP-546: what each count on a watch row covers. Snapshots also leave a
+# watch by the 90-day retention and by quarantine, which neither count, and a
+# reinstated watch carries its captured count but starts its eviction count
+# again, so ``captured_count - evicted_count`` need not equal
+# ``snapshots_held``.
+COUNTER_SCOPES = {
+    "captured_count": "snapshots stored for this watch ID, carried over a reinstatement",
+    "evicted_count": "snapshots removed for the quota since the watch was added or reinstated",
+    "unreadable_evicted_count": ("of those, unreadable records removed first; "
+                                 "since Engineering started"),
+    "snapshots_held": "snapshots for this watch ID in the store now",
+    "uncaptured_runs": "matching runs not stored (refused, unreadable or failed reads), lifetime",
+}
 
 # HAMCP-524 (release 2.11.0 Lane C GO, 2026-11-27): why a watch poll was
 # skipped. The stored ``skipped_polls`` stays the lifetime count; the reasons,
@@ -244,7 +268,7 @@ def validate_watch(arguments):
         raise TraceSnapshotError("invalid_arguments")
     automation_id = arguments.get("automation_id", "")
     mode = arguments.get("mode", "failures")
-    hours = arguments.get("duration_hours", 24)
+    hours = arguments.get("duration_hours", WATCH_DEFAULT_HOURS)
     priority = arguments.get("priority")
     if type(mode) is not str or mode not in WATCH_MODES:
         raise TraceSnapshotError("invalid_arguments")
@@ -288,3 +312,11 @@ def sha256(raw):
 
 def utc_text(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def warning_window_ms(term_ms):
+    """HAMCP-546 (design D3): a tenth of the term in [24 h, 168 h], at most half."""
+
+    hour = 3_600_000
+    tenth = min(max(term_ms / 10, EXPIRY_WARNING_MIN_HOURS * hour), EXPIRY_WARNING_HOURS * hour)
+    return min(tenth, term_ms / 2)

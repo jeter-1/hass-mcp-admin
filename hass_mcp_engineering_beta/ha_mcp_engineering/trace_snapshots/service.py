@@ -18,12 +18,14 @@ import contextvars
 from dataclasses import replace
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import time
 
 from ..configuration_definitions import credentials
 from ..errors import EngineeringServerError, HomeAssistantApiError
+from ..logging_config import get_logger, log_event
 from ..reliability.timestamps import parse_timestamp
 from ..request_context import current_caller_id, current_request_id, current_telemetry
 from ..trace_normalization import (
@@ -46,6 +48,10 @@ _MAX_CATEGORIES = 32
 _NO_EVIDENCE = object()
 # HAMCP-503 TB-3: Core 2026.11.3 DEFAULT_STORED_TRACES (``trace/const.py:19``).
 CORE_DEFAULT_STORED_TRACES = 5
+# HAMCP-546 (D11 F1): where a watch's ring size came from.
+RING_FROM_CONFIG = "trace_config"
+RING_ASSUMED = "assumed_default"
+LOGGER = get_logger("trace_watch")
 _NO_RETENTION_GAP = {"polls": 0, "last_at_ms": None, "listed_at_ms": None}
 # The longest the store worker waits for the event loop to answer the
 # post-lock authority check; no answer refuses the commit.
@@ -131,15 +137,46 @@ def header_matches(mode, header):
     return header.script_execution != "failed_conditions" and not header.not_triggered
 
 
-def failure_entry(entry):
-    """HAMCP-389: a stored snapshot of a failed run.
+def record_signature(record, entry):
+    """HAMCP-546 (C4): ``(branch signature, is failure)`` of one stored record.
 
-    Judged by the entry's stored ``script_execution`` only: the index entry
-    keeps no error field, so a run whose only failure sign is ``error`` is
-    not protected.
+    The signature is the summary's outcome, last step and every branch
+    taken (``trace_path_summary.branch_signature``), as canonical bytes. A
+    run is a failure when it stopped with a failure reason or carries an
+    error (an error-only failure counts, design option e).
     """
 
-    return entry.get("script_execution") in c.FAILURE_EXECUTIONS
+    summary = trace_path_summary.summarize_record(
+        record, snapshot_id=entry["snapshot_id"],
+        captured_at=c.utc_text(entry["captured_at_ms"] / 1000),
+        partial=entry["completeness"] == "partial")
+    run = record.get("run") if isinstance(record, dict) and isinstance(record.get("run"), dict) else {}
+    failure = (run.get("script_execution") in c.FAILURE_EXECUTIONS
+               or run.get("error") not in (None, ""))
+    return c.canonical(list(trace_path_summary.branch_signature(summary))), failure
+
+
+def ring_size(record):
+    """HAMCP-546 (D11 F1): ``(size, source)`` of the run ring a record's config states.
+
+    The trace's ``config`` is the automation's own; ``trace: stored_traces``
+    sets its ring and an absent key means Core's default of 5. A config this
+    cannot read says nothing, so the default is assumed and said so.
+    """
+
+    trace = record.get("trace") if isinstance(record, dict) else None
+    config = trace.get("config") if isinstance(trace, dict) else None
+    if not isinstance(config, dict):
+        return CORE_DEFAULT_STORED_TRACES, RING_ASSUMED
+    options = config.get("trace")
+    if options is None:
+        return CORE_DEFAULT_STORED_TRACES, RING_FROM_CONFIG
+    size = options.get("stored_traces") if isinstance(options, dict) else None
+    if size is None and isinstance(options, dict):
+        return CORE_DEFAULT_STORED_TRACES, RING_FROM_CONFIG
+    if type(size) is int and size > 0:
+        return size, RING_FROM_CONFIG
+    return CORE_DEFAULT_STORED_TRACES, RING_ASSUMED
 
 
 class Prepared:
@@ -188,6 +225,20 @@ class TraceSnapshotService:
         self.recent_skips = {}
         self.last_skips = {}
         self.recent_evictions = {}
+        # HAMCP-546 (C4): snapshot ID -> ``record_signature`` of a watch
+        # snapshot, set at capture and, after a restart, read again from the
+        # record when an eviction first needs it. Used only inside store
+        # transactions; never written.
+        self.signatures = {}
+        # HAMCP-546, kept like ``retention_gaps``: watch ID -> unreadable
+        # records evicted first (C-2) and ``(ring size, source)`` from the
+        # newest detail the watch fetched (D11 F1).
+        self.unreadable_evictions = {}
+        self.ring_sizes = {}
+        # HAMCP-546 (design f2): ``(watch ID, term start)`` pairs whose
+        # ``trace_watch_expiring`` row is written. Runtime only, so a restart
+        # may repeat one row; used only inside store work.
+        self.announced = frozenset()
 
     # ------------------------------------------------------------------
     # Authority, Core reads and record construction
@@ -428,11 +479,76 @@ class TraceSnapshotService:
             lifecycle["lapsed"] = kept
             lifecycle["dirty"] = True
 
-    def _expiring_soon(self, watch, index, now_ms):
+    def _term_start(self, watch, index):
         renewed = self._meta(index, watch["watch_id"])["renewed_at_ms"]
-        term = watch["expires_at_ms"] - max(watch["created_at_ms"], renewed or 0)
-        window = min(c.EXPIRY_WARNING_HOURS * 3_600_000, term / 2)
-        return watch["expires_at_ms"] - now_ms <= window
+        return max(watch["created_at_ms"], renewed or 0)
+
+    def _window_ms(self, watch, index):
+        """HAMCP-546 (C3): the warning window scales with the current term."""
+
+        return c.warning_window_ms(watch["expires_at_ms"] - self._term_start(watch, index))
+
+    def _expiring_soon(self, watch, index, now_ms):
+        return watch["expires_at_ms"] - now_ms <= self._window_ms(watch, index)
+
+    def _notice(self, index, now_ms):
+        """HAMCP-546 (C6, design f1): the ``watch_notice``; ``None`` when nothing is due.
+
+        Shown only on list_trace_snapshots, the watch ``list`` action and
+        health, never on a get. Built from the index already loaded: no Core
+        call and no store write.
+        """
+
+        soon = sorted((w for w in index["watches"] if self._expiring_soon(w, index, now_ms)),
+                      key=lambda w: (w["expires_at_ms"], w["watch_id"]))
+        lapsed = sorted(index["lifecycle"]["lapsed"],
+                        key=lambda r: (r["expired_at_ms"], r["watch_id"]), reverse=True)
+        if not soon and not lapsed:
+            return None
+        items = [{"automation_id": w["automation_id"], "status": "expiring",
+                  "expires_at": c.utc_text(w["expires_at_ms"] / 1000),
+                  "hours_left": round(max(0, w["expires_at_ms"] - now_ms) / 3_600_000, 1),
+                  "window_hours": round(self._window_ms(w, index) / 3_600_000, 1)}
+                 for w in soon]
+        items += [{"automation_id": r["automation_id"], "status": "lapsed",
+                   "reason": r["reason"], "expired_at": c.utc_text(r["expired_at_ms"] / 1000)}
+                  for r in lapsed]
+        return {
+            "expiring_count": len(soon),
+            "soonest_hours_left": items[0]["hours_left"] if soon else None,
+            "lapsed_count": len(lapsed),
+            "items": items[:c.NOTICE_ITEMS],
+            "items_total": len(items),
+            "renew_with": "set_automation_trace_watch(action=\"renew\")",
+        }
+
+    def _announce_expiring(self, index, now_ms):
+        """HAMCP-546 (design f2): one ``trace_watch_expiring`` row per watch per term.
+
+        Written after the transaction, best effort like ``trace_watch_expired``;
+        a row that is not written is tried again on the next tick.
+        """
+
+        active = {(w["watch_id"], self._term_start(w, index)): w for w in index["watches"]}
+        announced = {key for key in self.announced if key in active}
+        for key, watch in sorted(active.items(), key=lambda pair: pair[0]):
+            if key in announced or not self._expiring_soon(watch, index, now_ms):
+                continue
+            window_hours = round(self._window_ms(watch, index) / 3_600_000, 1)
+            if self._write_audit({
+                "event": "trace_watch_expiring", "tool_name": "set_automation_trace_watch",
+                "request_id": watch["request_id"], "result_status": "expiring",
+                "caller_id": watch["caller_id"], "watch_id": watch["watch_id"],
+                "automation_id": watch["automation_id"],
+                "expires_at": c.utc_text(watch["expires_at_ms"] / 1000),
+                "window_hours": window_hours,
+            }, required=False):
+                announced.add(key)
+                log_event(LOGGER, logging.INFO, "trace_watch_expiring",
+                          "A trace watch entered its warning window.",
+                          context={"watch_id": watch["watch_id"], "window_hours": window_hours,
+                                   "expires_at": c.utc_text(watch["expires_at_ms"] / 1000)})
+        self.announced = frozenset(announced)
 
     def _lifecycle(self, index, now_ms):
         lifecycle = index["lifecycle"]
@@ -488,6 +604,9 @@ class TraceSnapshotService:
             "churning_count": len(churning),
             "as_of": c.utc_text(now_ms / 1000),
         }
+        notice = self._notice(index, now_ms)
+        if notice is not None:
+            self.summary["watch_notice"] = notice
 
     def watch_health(self):
         """The screened summary; no disk I/O, no store lock, no Core call."""
@@ -566,7 +685,69 @@ class TraceSnapshotService:
                 self._save(index)
             self._tidy(index, removed)
         self._audit_watch_expiry(expired)
+        self._announce_expiring(index, now_ms)
         return index
+
+    def _held_signature(self, entry):
+        """A held snapshot's ``record_signature``, or ``None`` when its record is unreadable.
+
+        Read from the record on a cache miss (after a restart), inside the
+        caller's transaction; an I/O failure raises ``StoreError`` and the
+        commit fails closed.
+        """
+
+        known = self.signatures.get(entry["snapshot_id"])
+        if known is not None:
+            return known
+        record, damage = self.store.read_record(entry)
+        if damage is not None:
+            return None
+        known = self.signatures[entry["snapshot_id"]] = record_signature(record, entry)
+        return known
+
+    def _victims(self, own, excess, new, mode):
+        """HAMCP-546 (C4): the snapshots one capture evicts, or ``None`` to refuse it.
+
+        ``own`` is the watch's snapshots oldest first and ``new`` the
+        capture's ``record_signature``. One at a time: an unreadable record
+        first, then the oldest duplicate (a signature held more than once,
+        counting the new capture; both classes, by capture time), then, in
+        ``executed`` mode, the oldest non-failure. With only distinct
+        failures left, a new failure evicts the oldest failure (Josh, C4:
+        as 2.11.0 did, replacing the design's refusal) and anything else is
+        refused as ``failures_protected`` (HAMCP-389, unchanged). In
+        ``failures`` mode the oldest goes last. Returns ``(victims,
+        unreadable IDs)``.
+        """
+
+        remaining = list(own)
+        known = {e["snapshot_id"]: self._held_signature(e) for e in remaining}
+        victims, unreadable = [], []
+        while len(victims) < excess and remaining:
+            broken = [e for e in remaining if known[e["snapshot_id"]] is None]
+            if broken:
+                pick = broken[0]
+                unreadable.append(pick["snapshot_id"])
+            else:
+                counts = {new[0]: 1}
+                for e in remaining:
+                    signature = known[e["snapshot_id"]][0]
+                    counts[signature] = counts.get(signature, 0) + 1
+                duplicates = [e for e in remaining if counts[known[e["snapshot_id"]][0]] > 1]
+                spare = [e for e in remaining if not known[e["snapshot_id"]][1]]
+                if duplicates:
+                    pick = duplicates[0]
+                elif mode != "executed":
+                    pick = remaining[0]
+                elif spare:
+                    pick = spare[0]
+                elif new[1]:
+                    pick = remaining[0]
+                else:
+                    return None
+            remaining.remove(pick)
+            victims.append(pick)
+        return victims, unreadable
 
     def _commit(self, prepared, now_ms, *, watch_id=None, update_watch=None, audit=None,
                 authorized=None):
@@ -590,7 +771,7 @@ class TraceSnapshotService:
         """
 
         outcomes = {}
-        stored, evicted = [], []
+        stored, evicted, unreadable = [], [], []
         with self.store.transaction():
             index = self.store.load_index()
             removed, expired = self._sweep(index, now_ms)
@@ -600,7 +781,7 @@ class TraceSnapshotService:
                 if watch is None:
                     # Removed or expired while the poll ran: store nothing.
                     self._tidy_after(index, removed, expired)
-                    return {item.run_id: "watch_removed" for item in prepared}, [], []
+                    return {item.run_id: "watch_removed" for item in prepared}, [], [], []
             runs = {(e["automation_id"], e["run_id"]) for e in index["snapshots"]}
             for item in prepared:
                 if item.outcome != "captured":
@@ -610,23 +791,18 @@ class TraceSnapshotService:
                 if (entry["automation_id"], entry["run_id"]) in runs:
                     outcomes[item.run_id] = "already_captured"
                     continue
-                victims = []
+                victims, broken = [], []
                 if watch is not None:
                     own = sorted((e for e in index["snapshots"] if e["watch_id"] == watch_id),
                                  key=lambda e: (e["captured_at_ms"], e["snapshot_id"]))
                     excess = max(0, len(own) - c.WATCH_QUOTA + 1)
-                    victims = own[:excess]
-                    if excess and watch["mode"] == "executed":
-                        # HAMCP-389 (release 2.11.0 Lane C GO, 2026-11-27): a
-                        # run that is not a failure never evicts a failure
-                        # snapshot; it is refused when only failures are
-                        # left. A failure run evicts the oldest non-failure
-                        # snapshots first, then the oldest failures.
-                        spare = [e for e in own if not failure_entry(e)]
-                        if len(spare) < excess and not failure_entry(entry):
+                    if excess:
+                        chosen = self._victims(own, excess, record_signature(item.record, entry),
+                                               watch["mode"])
+                        if chosen is None:
                             outcomes[item.run_id] = "failures_protected"
                             continue
-                        victims = (spare + [e for e in own if failure_entry(e)])[:excess]
+                        victims, broken = chosen
                 count = len(index["snapshots"]) - len(victims) + 1
                 size = (sum(e["bytes"] for e in index["snapshots"])
                         - sum(e["bytes"] for e in victims) + entry["bytes"])
@@ -647,6 +823,7 @@ class TraceSnapshotService:
                 index["snapshots"].append(entry)
                 runs.add((entry["automation_id"], entry["run_id"]))
                 evicted.extend(sorted(gone))
+                unreadable.extend(broken)
                 stored.append(item)
                 outcomes[item.run_id] = "captured"
             if watch is not None:
@@ -662,7 +839,7 @@ class TraceSnapshotService:
                     self._save(index)
                 self._tidy(index, removed)
                 self._audit_watch_expiry(expired)
-                return outcomes, [], []
+                return outcomes, [], [], []
             if audit is not None and (stored or evicted):
                 # Written before the commit; a failed row stores nothing.
                 self._write_audit(audit([item.entry["snapshot_id"] for item in stored], evicted))
@@ -682,8 +859,14 @@ class TraceSnapshotService:
                 raise
             # Evicted and swept files go only after the index no longer names them.
             self._tidy(index, [*removed, *evicted])
+            if watch is not None:
+                for item in stored:
+                    self.signatures[item.entry["snapshot_id"]] = record_signature(
+                        item.record, item.entry)
+            held = {e["snapshot_id"] for e in index["snapshots"]}
+            self.signatures = {k: v for k, v in self.signatures.items() if k in held}
         self._audit_watch_expiry(expired)
-        return outcomes, [item.entry for item in stored], evicted
+        return outcomes, [item.entry for item in stored], evicted, unreadable
 
     def _tidy_after(self, index, removed, expired):
         if removed or expired or self._dirty(index):
@@ -797,7 +980,7 @@ class TraceSnapshotService:
             lambda: self._authority_holds(authority)))
         if committed is None:
             raise c.TraceSnapshotError("authority_drift")
-        outcomes, stored, _ = committed
+        outcomes, stored, _, _ = committed
         runs = [{"run_id": item.run_id, "outcome": outcomes[item.run_id],
                  **({"snapshot_id": item.entry["snapshot_id"], "completeness": item.entry["completeness"],
                      "bytes": item.entry["bytes"]} if outcomes[item.run_id] == "captured" else {})}
@@ -894,7 +1077,9 @@ class TraceSnapshotService:
             if not hmac.compare_digest(mac, expected):
                 raise c.TraceSnapshotError("invalid_cursor")
             after = (int(captured_ms), snapshot_id)
-        index = await self._run(self._maintain, _ms(self.clock()))
+        now_ms = _ms(self.clock())
+        index = await self._run(self._maintain, now_ms)
+        notice = self._notice(index, now_ms)
         stored_id = self._persisted(automation_id) if automation_id else ""
         entries = sorted((e for e in index["snapshots"]
                           if not stored_id or e["automation_id"] == stored_id),
@@ -917,6 +1102,8 @@ class TraceSnapshotService:
                 "next_cursor": next_cursor,
                 "store": self._usage(index),
             }
+            if notice is not None:
+                result["watch_notice"] = notice
             # HAMCP-446 (C-5): a path page is trimmed from its end to the page
             # bound; the cursor continues after the last row kept.
             if not include_path or len(rows) <= 1 or len(c.canonical(result)) <= c.PAGE_BYTES:
@@ -1070,6 +1257,7 @@ class TraceSnapshotService:
     def _public_watch(self, watch, index, now_ms):
         held = sum(1 for e in index["snapshots"] if e["watch_id"] == watch["watch_id"])
         gap = self.retention_gaps.get(watch["watch_id"], _NO_RETENTION_GAP)
+        ring = self.ring_sizes.get(watch["watch_id"], (CORE_DEFAULT_STORED_TRACES, RING_ASSUMED))
         status = ("paused_core_unavailable" if self.paused and watch["baseline_done"] else
                   "watching" if watch["baseline_done"] else "awaiting_first_poll")
         meta = self._meta(index, watch["watch_id"])
@@ -1090,6 +1278,9 @@ class TraceSnapshotService:
             "retention_gap_polls": gap["polls"],
             "last_retention_gap_at": (None if gap["last_at_ms"] is None
                                       else c.utc_text(gap["last_at_ms"] / 1000)),
+            "ring_size": ring[0], "ring_size_source": ring[1],
+            "unreadable_evicted_count": self.unreadable_evictions.get(watch["watch_id"], 0),
+            "warning_window_hours": round(self._window_ms(watch, index) / 3_600_000, 1),
             **self._recent_fields(watch["watch_id"], now_ms),
         }
 
@@ -1143,6 +1334,8 @@ class TraceSnapshotService:
         self.recent_skips = {k: v for k, v in self.recent_skips.items() if k in keep}
         self.last_skips = {k: v for k, v in self.last_skips.items() if k in keep}
         self.recent_evictions = {k: v for k, v in self.recent_evictions.items() if k in keep}
+        self.unreadable_evictions = {k: v for k, v in self.unreadable_evictions.items() if k in keep}
+        self.ring_sizes = {k: v for k, v in self.ring_sizes.items() if k in keep}
 
     def _watch_list(self, index, now_ms):
         return [self._public_watch(w, index, now_ms)
@@ -1245,7 +1438,8 @@ class TraceSnapshotService:
     def _renew(self, automation_id, hours, include_lapsed, caller, request_id, now):
         """Extend active watches and reinstate lapsed ones in one transaction.
 
-        A renewal never shortens a watch and never passes now + 168 h. A
+        A renewal never shortens a watch and never passes now +
+        ``WATCH_MAX_HOURS`` (2,160 h, HAMCP-546). A
         reinstated watch keeps its ``watch_id``, mode and priority and starts
         a fresh baseline (no backfill, HAMCP-225 M1).
         """
@@ -1333,7 +1527,8 @@ class TraceSnapshotService:
         self._audit_watch_expiry(expired)
         return index, results
 
-    async def watch(self, *, action, automation_id="", mode="failures", duration_hours=24,
+    async def watch(self, *, action, automation_id="", mode="failures",
+                    duration_hours=c.WATCH_DEFAULT_HOURS,
                     priority=None, displace=False, include_lapsed=False):
         arguments = {"action": action}
         if action != "list" or automation_id:
@@ -1381,11 +1576,17 @@ class TraceSnapshotService:
             "lifecycle": self._lifecycle(index, now_ms),
             "lapsed": self._public_lapsed(index),
             "poll_seconds": c.POLL_SECONDS,
+            "counter_scopes": c.COUNTER_SCOPES,
             "limits": {"watches": c.MAX_WATCHES, "duration_hours": c.WATCH_MAX_HOURS,
+                       "default_duration_hours": c.WATCH_DEFAULT_HOURS,
                        "snapshot_quota": c.WATCH_QUOTA,
                        "lapsed_records": c.LAPSED_MAX,
                        "lapsed_retention_days": c.LAPSED_RETENTION_SECONDS // 86400},
         }
+        if action == "list":
+            notice = self._notice(index, now_ms)
+            if notice is not None:
+                result["watch_notice"] = notice
         if action == "renew":
             result["renewed"] = renewed
         if action == "add":
@@ -1626,6 +1827,13 @@ class TraceSnapshotService:
         if counted:
             self._note_skips([watch_id], "trace_read_deferred", at_ms)
         self._note_evictions(watch_id, len(committed[2]), at_ms)
+        if committed[3]:
+            self.unreadable_evictions[watch_id] = (self.unreadable_evictions.get(watch_id, 0)
+                                                   + len(committed[3]))
+        # HAMCP-546 (D11 F1): the ring size the newest fetched detail states.
+        newest = [item.record for item in prepared if item.record is not None]
+        if newest:
+            self.ring_sizes[watch_id] = ring_size(newest[-1])
         self._note_retention_gap(watch, listing.headers, listed_at_ms)
         return True
 
@@ -1635,10 +1843,11 @@ class TraceSnapshotService:
         Core keeps only the newest ``stored_traces`` run traces per
         automation, oldest evicted first. When this listing's run ring is
         full and its oldest run started after the previous successful
-        listing, runs between the two may never have been listed. The cap is
-        assumed to be Core's default of 5: a configured cap below 5 can hide
-        a gap and one above 5 can over-report. Not-triggered traces are not
-        watched, so only the runs ring is checked.
+        listing, runs between the two may never have been listed. The ring's
+        size is the one the newest fetched detail's config states (HAMCP-546,
+        D11 F1); until a first capture Core's default of 5 is assumed, and
+        the watch row says which (``ring_size_source``). Not-triggered traces
+        are not watched, so only the runs ring is checked.
         """
 
         gap = self.retention_gaps.setdefault(watch["watch_id"], dict(_NO_RETENTION_GAP))
@@ -1651,7 +1860,8 @@ class TraceSnapshotService:
                         and watch["last_poll_at_ms"] is not None else watch["created_at_ms"])
         gap["listed_at_ms"] = listed_at_ms
         ring = [h for h in headers if not h.not_triggered]
-        if (len(ring) >= CORE_DEFAULT_STORED_TRACES
+        size, _ = self.ring_sizes.get(watch["watch_id"], (CORE_DEFAULT_STORED_TRACES, RING_ASSUMED))
+        if (len(ring) >= size
                 and min(_ms(h.started_instant.timestamp()) for h in ring) > since_ms):
             gap["polls"] += 1
             gap["last_at_ms"] = _ms(self.clock())

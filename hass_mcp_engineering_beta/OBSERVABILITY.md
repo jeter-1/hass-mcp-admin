@@ -1,5 +1,39 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.12.0 build trace watch lifetime and notice (HAMCP-546)
+
+All fields below are computed at runtime. No stored watch key changes.
+
+- **Watch rows** add four fields:
+  - `warning_window_hours`: the warning window for this watch's current term;
+  - `ring_size`: the automation's runs ring;
+  - `ring_size_source`: `trace_config`, read from the newest captured detail,
+    or `assumed_default` (5) before the first capture or after a restart;
+  - `unreadable_evicted_count`: unreadable records removed first, counted
+    since Engineering started.
+- **Watch `list`** adds `counter_scopes` (what each counter covers and when
+  it resets), `limits.default_duration_hours` (168) and `watch_notice`. The
+  lifecycle block's `warning_window_hours` reports the cap, 168.
+- **`watch_notice`** is present only while a watch is in its warning window
+  or has lapsed in the last 7 days. Its fields:
+  - `expiring_count`, `soonest_hours_left`, `lapsed_count` and `items_total`;
+  - `items`, at most 10, soonest expiry first, then the newest lapsed;
+  - `renew_with`.
+
+  An expiring item has `automation_id`, `status`, `expires_at`,
+  `hours_left` and `window_hours`. A lapsed item has `automation_id`,
+  `status`, `reason` and `expired_at`.
+
+  The notice appears on `list_trace_snapshots`, the watch `list` and
+  `get_server_health` (`trace_watches.watch_notice`), and never on a get.
+- **Audit.** A watch entering its warning window writes one best-effort
+  `trace_watch_expiring` row per term. The row has `tool_name`
+  `set_automation_trace_watch`, `result_status` `expiring`, `watch_id`,
+  `automation_id`, `expires_at` and `window_hours`. A row that fails to
+  write is tried again on the next tick. A restart can write it again.
+- **Log.** Each written row also logs one INFO `trace_watch_expiring` event
+  with `watch_id`, `window_hours` and `expires_at`.
+
 ## 2.6.0 build startup readiness, phase timing and log timestamps (HAMCP-350)
 
 - **Bounded startup wait.** With ha-mcp configured, authenticated MCP traffic
