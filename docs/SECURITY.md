@@ -1533,6 +1533,50 @@ path. Native search is the last bullet below.
     R1-F4 Low), one docs correction batch, verified by the architect; no
     Cursor r2.
 
+The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
+tool, `get_state_runs`. It adds no permission, add-on option, client,
+Supervisor call, upstream route, fallback or write path, and no new Core
+command: it sends only the HAMCP-511 history request and the
+`get_statistics` reads.
+
+- **Fixed reads.** `source=history` sends the unchanged HAMCP-511
+  `GET /api/history/period/<start>` request (one entity,
+  `minimal_response`, `no_attributes`, `significant_changes_only=1`)
+  through `NativeHistoryReader.read_slice`, an uncached twin of `read`.
+  `source=statistics` uses the `get_statistics` reader at `hour`. Every
+  request runs under `SINGLE_READ` (one attempt, no redirect, 1 MiB). The
+  tool requires `core.basic_rest_read` and `core.basic_websocket_read`; the
+  route generation, the observed Core version and the request's Core lease
+  are compared before and after every read, and a change fails the call as
+  `provider_authority_changed`.
+- **Halving.** A history slice starts at 7 days and halves, down to
+  1 hour, only on the bare single-read refusal
+  (`HomeAssistantUnavailableError` with no details) and only while the
+  authority is unchanged. `clients/single_read.py` raises that refusal for
+  an oversize body, and also for a disconnect, a redirect or a Unicode
+  error, so those halve too. Tests pin that every bare refusal the
+  transport raises carries no details, and that an oversize body and a
+  redirect halve end to end through the real REST client. Any other error fails the call; a 1-hour slice still refused
+  fails as `core_read_unavailable`. `read()` keeps mapping the bare refusal
+  to `core_read_unavailable` (pinned), and `HistorySliceService` is never
+  entered (pinned), so `get_history_slices` keeps its 7-day and 12-read
+  refusals.
+- **Bounds.** At most 24 Core reads per call (every history request,
+  refused or not; every statistics command), 92 days of history and
+  416 days of statistics. A scan that runs out of reads returns a partial
+  answer marked `read_budget`, a lower bound up to `coverage.to`; there is
+  no continuation token (D4).
+- **No state values out.** States are compared on the server; the reply
+  carries only times, durations, counts and the sanitized unit. The unit
+  passes the shared sanitizer, and the whole reply once more at its one
+  exit; a redaction or truncation there fails the read.
+- **Read slots.** The `get_statistics` `ReadSlots` instance, shared (see
+  below).
+- **Evidence.** The history shapes rest on the synthetic recorder of
+  `tests/history_slices_sim.py` (Core 2026.11.3 source semantics), as for
+  HAMCP-511; no Core capture of the history request exists. The oversize
+  path is tested through the real REST client against a loopback peer.
+
 The `2.4.2-beta.16` recorder statistics read (HAMCP-547) adds one read-only
 native tool, `get_statistics`. It adds no permission, add-on option,
 client, Supervisor call, upstream route, fallback or write path. It adds
