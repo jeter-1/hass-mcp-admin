@@ -56,6 +56,7 @@ from ha_mcp_engineering.governance.models import (  # noqa: E402
     ChangeRiskAssessment,
     ConfigurationOperation,
     RiskLevel,
+    StepExecutionStatus,
 )
 from ha_mcp_engineering.governance.normalize import stable_hash  # noqa: E402
 from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
@@ -1295,6 +1296,8 @@ class StricterRuleTests(unittest.TestCase):
         refusal = [_refusal("input_select", OPTION_LEN, ("options",))]
         cases = (
             ([long_a, "alpha", "beta"], ([], kept, [])),
+            # An option at the bound is new but not over it.
+            ([long_a, "c" * 255, "alpha"], ([], kept, [])),
             (["alpha", long_a], ([], kept, [])),
             (["alpha", "beta"], ([], [], [])),
             ([long_a, long_b, "alpha"], (refusal, [], [])),
@@ -4524,6 +4527,90 @@ class AdmittedRefusalTests(StorageHelperServiceTestCase):
                     [single.format(helper_type=first)],
                 )
                 self.assertEqual([], self.ws.commands)
+                self.assertEqual([], self.core.planning_leases)
+
+    async def test_the_internal_builder_refuses_a_second_operation_too(self):
+        # Defense in depth behind the public gate (section 5.3).
+        self.store("timer")
+        self.store("input_boolean")
+        operations = [
+            self.operation("timer", _full("timer", **EDITS["timer"])),
+            dict(
+                self.operation("input_boolean", _full("input_boolean")),
+                operation_id="update_flag",
+            ),
+        ]
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service._create_configuration_plan(
+                title="Synthetic helper settings edit",
+                description="HAMCP-346 synthetic storage-helper fixture",
+                operations=operations,
+                _before_persist=lambda: None,
+            )
+
+        self.assertEqual(
+            [
+                governance_service.STORAGE_HELPER_SINGLE_OPERATION_ERROR.format(
+                    helper_type="timer"
+                )
+            ],
+            raised.exception.details["validation_errors"],
+        )
+        self.assertEqual([], self.ws.commands)
+        self.assertEqual([], self.repository.list())
+
+    async def test_the_internal_builder_keeps_the_restore_to_its_own_type(self):
+        self.store("timer")
+        self.store("input_boolean")
+        for kind, restore in (
+            ("input_boolean", _full("input_boolean")),
+            ("timer", "not a mapping"),
+        ):
+            with self.subTest(kind=kind):
+                self.forget()
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service._create_configuration_plan(
+                        title="Synthetic helper settings edit",
+                        description="HAMCP-346 synthetic storage-helper fixture",
+                        operations=[self.operation(kind, _full(kind))],
+                        _storage_helper_restore=restore,
+                        _before_persist=lambda: None,
+                    )
+                self.assertEqual(
+                    ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                    raised.exception.code,
+                )
+                self.assertEqual([], self.ws.commands)
+                self.assertEqual([], self.repository.list())
+
+    async def test_the_internal_builder_restores_only_the_captured_item(self):
+        self.store("timer")
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service._create_configuration_plan(
+                title="Synthetic helper settings edit",
+                description="HAMCP-346 synthetic storage-helper fixture",
+                operations=[self.operation("timer", _full("timer", **EDITS["timer"]))],
+                _storage_helper_restore=_full("timer"),
+                _before_persist=lambda: None,
+            )
+
+        self.assertEqual(
+            ["The undo proposal does not match the captured item."],
+            raised.exception.details["validation_errors"],
+        )
+        self.assertEqual([], self.repository.list())
+
+    async def test_an_empty_target_is_refused_before_any_lease(self):
+        self.store("timer")
+
+        await self.assert_refused(
+            [self.operation("timer", _full("timer"), target_id="")],
+            ["target_id must be a non-empty string"],
+        )
+
+        self.assertEqual([], self.ws.commands)
+        self.assertEqual([], self.core.planning_leases)
 
     async def test_a_renamed_helper_fails_closed_after_one_list(self):
         # J-7: the entity id names an item the store no longer lists.
@@ -4875,6 +4962,27 @@ class UndoGuardTests(StorageHelperServiceTestCase):
         self.assertEqual([_lease("timer")], self.core.planning_leases)
         self.assertEqual(plans, len(self.repository.list()))
 
+    async def test_without_a_child_record_the_operation_status_decides(self):
+        plan, task = await self.applied_timer()
+        operation = plan.operations[0]
+        self.assertEqual(
+            StepExecutionStatus.APPLIED_VERIFIED, operation.execution_status
+        )
+        children = self.runtime.children
+        with mock.patch.object(children, "declarations_for_task", return_value=()):
+            plan.operations = [
+                dataclasses.replace(
+                    operation, execution_status=StepExecutionStatus.FAILED
+                )
+            ]
+            await self.assert_refused_before_any_read(self.undo(plan, task))
+
+            plan.operations = [operation]
+            result = await self.undo(plan, task)
+
+        self.assertEqual("rollback_plan_created", result["status"], result)
+        self.assertEqual([_lease("timer")], self.core.planning_leases)
+
     async def test_the_source_plan_records_the_undo_plan(self):
         self.store("timer")
         created = await self.applied("timer", _full("timer", **EDITS["timer"]))
@@ -4885,6 +4993,30 @@ class UndoGuardTests(StorageHelperServiceTestCase):
         self.assertEqual(
             (True, "governed_plan_created", undo["plan_id"]),
             (rollback.available, rollback.status, rollback.request_id),
+        )
+
+    async def test_an_applied_undo_can_itself_be_undone(self):
+        # An undo of an undo is a retry source; an ordinary policy class
+        # keeps it a governed plan, never "rollback_unavailable".
+        self.store("timer")
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+        undo = await self.undo_plan(created)
+        await self.approve(undo)
+        restored = await self.apply(undo)
+        self.assertEqual("succeeded_verified", restored["task_state"], restored)
+
+        redo = await self.service.rollback_change(undo["plan_id"])
+
+        self.assertEqual("rollback_plan_created", redo["status"], redo)
+        self.assertTrue(redo["approval_required"])
+        rollback = self.service._load(undo["plan_id"]).rollback
+        self.assertEqual(
+            (True, "governed_plan_created", redo["rollback_plan_id"]),
+            (rollback.available, rollback.status, rollback.request_id),
+        )
+        operation = self.service._load(redo["rollback_plan_id"]).operations[0]
+        self.assertEqual(
+            _full("timer", **EDITS["timer"]), operation.proposed_config
         )
 
 
@@ -5127,9 +5259,74 @@ class KeepCurrentFieldsFlowTests(StorageHelperServiceTestCase):
         self.assertEqual(
             "keep_current_field_absent", raised.exception.details["reason_code"]
         )
+        self.assertEqual(
+            [
+                "input_text initial cannot be kept because the stored item has "
+                "no such field; omit it from keep_current_fields to leave it unset"
+            ],
+            raised.exception.details["validation_errors"],
+        )
         self.assertEqual([{"type": "input_text/list"}], self.ws.commands)
         self.assertEqual([], self.repository.list())
 
+
+    async def test_a_kept_initial_outside_a_new_bound_is_refused_unseen(self):
+        # The kept value joins the proposal, so Core's rules judge it again.
+        self.store("input_text", initial=SYNTHETIC_SECRET_TEXT)
+        self.forget()
+        proposed = _bare("input_text", min=0, max=len(SYNTHETIC_SECRET_TEXT) - 1)
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.plan(
+                self.operation("input_text", proposed, keep_current_fields=["initial"])
+            )
+
+        self.assertEqual(
+            ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+        )
+        self.assertIn(
+            "input_text initial length must be within min and max",
+            raised.exception.details["validation_errors"],
+        )
+        self.assertNotIn(
+            SYNTHETIC_SECRET_TEXT,
+            json.dumps(raised.exception.details, sort_keys=True),
+        )
+        self.assertEqual([{"type": "input_text/list"}], self.ws.commands)
+        self.assertEqual([], self.repository.list())
+
+    async def test_a_sensitive_revalidation_error_is_masked(self):
+        # Defense in depth: both inputs were scanned already, so this pins
+        # the mapping that keeps either persistence phrase from leaking.
+        self.store("input_text", initial=SYNTHETIC_SECRET_TEXT)
+        self.forget()
+        real = governance_service.validate_resource
+        phrases = [
+            "synthetic value cannot be persisted here",
+            "synthetic prohibited sensitive data here",
+            "synthetic ordinary finding",
+        ]
+
+        def revalidate(resource_type, target_id, config, sensitive_values):
+            if "initial" in config:
+                return False, list(phrases), []
+            return real(resource_type, target_id, config, sensitive_values)
+
+        with mock.patch.object(
+            governance_service, "validate_resource", side_effect=revalidate
+        ), self.assertRaises(GovernanceError) as raised:
+            await self.plan(
+                self.operation(
+                    "input_text", _bare("input_text"), keep_current_fields=["initial"]
+                )
+            )
+
+        masked = "The proposal contains prohibited sensitive data."
+        self.assertEqual(
+            [masked, masked, "synthetic ordinary finding"],
+            raised.exception.details["validation_errors"],
+        )
+        self.assertEqual([], self.repository.list())
 
 class RegistryAdmissionTests(StorageHelperServiceTestCase):
     """Registration, target allowlist and adapter map agree for each type."""
