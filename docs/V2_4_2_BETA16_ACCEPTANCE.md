@@ -1,11 +1,11 @@
 # Engineering 2.4.2-beta.16 acceptance
 
-**Status: all items landed; not yet released.** This contract
-covers the 2.12.0 build, released as 2.4.2-beta.16. It follows
-2.4.2-beta.15 (the 2.11.0 build, HAMCP-526, #549). Its content landed
-through item pull requests into the `release/2.12.0` integration branch. The
-final release pull request completes every section marked **pending** before
-it is offered for review.
+**Status: released.** This contract covers the 2.12.0 build, released as
+2.4.2-beta.16. It follows 2.4.2-beta.15 (the 2.11.0 build, HAMCP-526,
+#549). Its content landed through item pull requests into the
+`release/2.12.0` integration branch, and release pull request #572 carried
+it to `main`. Sections 1 to 3 are recorded below. Section 4, the installed
+read-only acceptance, waits for Josh's separate deploy decision.
 
 See also the release notes:
 [`V2_4_2_BETA16_RELEASE_NOTES.md`](V2_4_2_BETA16_RELEASE_NOTES.md).
@@ -24,7 +24,8 @@ at eaa79b1d, and item pull requests carry no version change of their own
 (#552).
 
 The release is materialized in all three version authorities, with no staged
-declaration left. Nothing is published or deployed. `release/2.12.0` merges
+declaration left. It was published on 2026-11-29 (section 3). Deploying it
+is Josh's separate decision (section 4). `release/2.12.0` merges
 `main` at ca0f8bdc in #568 (merged at cb67bcf0), which brings #551 (the
 2.4.2-beta.15 installed acceptance and catalog corrections).
 
@@ -39,8 +40,8 @@ It authorizes none of the later stages.
 ## Items
 
 Each item was reviewed in its own pull request into `release/2.12.0`. The
-State column names each item's merge and its tests. The final release pull
-request binds their evidence.
+State column names each item's merge and its tests. Release pull request
+#572 binds their evidence (section 1).
 
 | Item | Scope | State |
 | --- | --- | --- |
@@ -79,38 +80,141 @@ the HAMCP-346 dormancy step in section 4 shows the pre-signing refusal.
 
 ## 1. Source and offline acceptance
 
-**Pending.** The final release pull request binds, for each landed item:
-- its owner decision and scope;
-- its item pull request, reviewed head and review record;
-- its required offline evidence, success and refusal paths, and negative
-  reachability tests;
-- a security section for each provider, write, workflow, public-schema or
-  persistence change.
+**Recorded.** Scope and authority come from the 2.12.0 decision sheet Josh
+approved (release target, above), as the release notes describe. Each item
+pull request's body carries its owner decision and scope, its validation
+tier, its tests and its review record, and a security section where the
+change needs one.
 
-It also binds:
-- `2.4.2-beta.16` materialized, with exact document resolution;
-- the integration review of the release branch;
-- the final head SHA, its `validate` run and the single Evidence tier log
-  named in the release pull request.
+Release pull request #572 binds each item's merged head, merge commit and
+head CI run (table below). The review rounds are summarized from #572, which
+took them from each item pull request and the review copies under
+`~/handoffs/architect/reviews/`. The Cursor rounds ran `grok-4.7-xhigh-fast`
+on the hardened review launcher; the Codex rounds ran `gpt-6-astra` at high
+effort in a read-only sandbox. Cursor and Codex are non-Claude reviewers.
+The architect's checks are Claude self-family checks, not independent
+review. "Relayed" marks a decision of Josh's or a check by the architect,
+as the architect relayed it.
 
-No item evidence is recorded here yet. The Evidence tier runs once, on the
-final release head.
+| PR | Scope | Merged head, merge | Reviewer and final round | CI on the merged head |
+| --- | --- | --- | --- | --- |
+| #552 | HAMCP-549, the 2.4.2-beta.16 declaration | c2644722, a8768b28 | no independent review (version declaration) | 46205599880 success |
+| #554 | HAMCP-539, history oversize redaction | b8cc2118, 0842963b | Cursor r1 READY | 46207976346 success |
+| #553 | HAMCP-543, helper settings page reasons | 84e14b31, 4551a23d | Cursor r1 CHANGES_REQUIRED; r2 READY_WITH_FOLLOW_UP | 46209359369 success |
+| #558 | HAMCP-547, `get_statistics` | dc9f3dbc, d6587b37 | Cursor r1 READY_WITH_FOLLOW_UP | 46217161860 success |
+| #560 | HAMCP-535, `get_audit_log` structured refusals | 6ba99618, 77d86c35 | Cursor r1 READY | 46217755009 success |
+| #559 | HAMCP-444, dashboard rule profile | 977c1ee8, c277914b | Cursor r2 READY on the HAMCP-444 branch; the option B delta verified by the architect (relayed) | 46221430494 success |
+| #562 | HAMCP-562, HAMCP-209 check masks (tests only) | 708a83c5, 8810782e | Cursor r1 READY | 46221807607 success |
+| #561 | HAMCP-548, dashboard ceiling of 55,000 bytes | 57b3ceb9, 7a38a05b | Cursor r1 READY_WITH_FOLLOW_UP | 46225088117 success |
+| #557 | HAMCP-446, trace summary view | f8088caf, 20d67440 | Cursor r1 CHANGES_REQUIRED; the correction is tests only, each shown to kill its mutant, with no delta rereview (architect, relayed) | 46224835986 success |
+| #556 | HAMCP-551, timer and counter settings | 1e24690b, 675d929b | Cursor r1 READY_WITH_FOLLOW_UP | 46228285555 success |
+| #565 | HAMCP-528, five list tools paged; cursor-free audit | 2b252f99, b9175ac6 | Cursor r1 READY_WITH_FOLLOW_UP | 46230821413 success |
+| #564 | HAMCP-546, watch lifetime, eviction order and notice | bbe787de, 4788a0cc | Cursor r1 READY_WITH_FOLLOW_UP; r2 CHANGES_REQUIRED (R2-001 and R2-002, missing tests), closed by the architect (relayed) | 46235665007 success |
+| #555 | HAMCP-346, six more helper types, increment 1 (dormant) | 5a4d9275, 3f6e8e04 | Codex r2 CHANGES_REQUIRED: R1 resolved; R2's open part closed by Josh's Q10 b decision, his exception to R1 (relayed) | 46271685910 success |
+| #567 | HAMCP-546, condition-blocked watch capture | a7a88072, d06e5379 | Cursor r2 READY_WITH_FOLLOW_UP | 46268483575 success |
+| #563 | HAMCP-547, `get_state_runs` | 20c8c048, 5348a80c | Cursor r1 CHANGES_REQUIRED; r2 READY_WITH_FOLLOW_UP | 46274847131 success |
+| #566 | HAMCP-563, undo bound to the verified fingerprint | 09995c00, c67d69f5 | Codex r1 BLOCKED on acceptance evidence only, "No material source defect found"; Josh's Q11 answer (relayed) | 46275947295 success |
+| #568 | HAMCP-549, merge of `main` ca0f8bdc (#551) and IR-2120-001 | ac7ca7cb, cb67bcf0 | no independent review; the delta verified by the architect (relayed) | 46282935194 success |
+| #569 | HAMCP-552, signing-readiness lane | c74009cc, c777db54 | Cursor r1 CHANGES_REQUIRED (one High, fixed); r2 READY | 46292078881 success |
+| #571 | HAMCP-568, cancel-window tests (tests only) | ff0099c5, 95162cf7 | Cursor r1 READY | 46299806427 success |
+| #570 | HAMCP-569, release docs (docs only) | 83487162, 2817c92a | Cursor r1 READY_WITH_FOLLOW_UP on 4eebc502; its three Lows fixed in b4839492, and 83487162 adds the HAMCP-568 limitation; the delta checked by the architect, with no r2 (relayed) | 46300038168 success |
+
+#570's merge commit 2817c92a is the final release head.
+
+**Integration review.** Cursor reviewed the release branch on c67d69f5
+(base 9926c7da): READY_WITH_FOLLOW_UP, with one Low, IR-2120-001, fixed in
+#568. Josh approved that review (relayed). #568 to #571 landed after it and
+change no runtime file: #568 is docs and a doc-pin test, #569 is lane
+scripts, CI mappings and tests, #570 is docs and #571 is tests.
+
+**Runtime changes.** Between `main` at ca0f8bdc and the release head
+2817c92a, 58 protected files changed: 57 under
+`hass_mcp_engineering_beta/ha_mcp_engineering/` and `config.yaml`. Each came
+in through the item pull request #572 names for it, under that pull
+request's named protected authorization, and was declared to the Evidence
+run with `-AuthorizedProtectedPath`, one exact file each. #572 lists every
+file with its pull request. #562, #568, #569, #570 and #571 change no
+protected file. There is no change to `.github/`, `.release/`,
+`hass_mcp_admin/`, `repository.yaml`, `.coderabbit.yaml`, `upstream-trust/`,
+`ci/support-window.yaml`, `support_window.py` or the Dockerfile.
+
+**Release head.**
+- `2.4.2-beta.16` is materialized on `release/2.12.0` (#552). On 2817c92a,
+  against `main` ca0f8bdc, the release transition checks passed
+  (`validate_addon_metadata.py --base-ref origin/main`,
+  `promote_next_release.py --validate-transition 2.4.2-beta.15
+  2.4.2-beta.16` and `validate_promotion_candidate.py
+  --require-materialized`), and document resolution is `exact` for this
+  document.
+- **Evidence tier: passed** on the final release head 2817c92a (base `main`
+  ca0f8bdc), 2026-11-29 14:01-14:56 CST. It ran
+  `check.ps1 -Tier Evidence -Parallel 4 -BaseRef origin/main` with
+  `-AuthorizedProtectedPath` for the 58 protected files, under a 3 GiB
+  memory cap. 15,800 tests ran once and 21 were skipped, in 11 shards, and
+  every other step passed. `validation.json` sha256
+  `8f0405c5c32a93b3eb387468ec106d6b914a82f4d64ab980447b2edec0d2102d`.
+- **Readiness sweep: ready, 3 of 3.** `scripts/release_readiness.py
+  --head 2817c92a… --core-run 46304565234` returned rc 0: the support
+  window (Core 2026.11.3 with ha-mcp 9.2.0), the contract matrix, on the
+  full-tier run Josh dispatched (section 2, relayed), and Core evidence, on
+  #572's own `core-release-evidence.yml` run 46304565234 (`success`), whose
+  coverage and fixture proved Core 2026.11.3.
+- **Exact-version gates (F2).** The new runtime version literals fall inside
+  the support window: `dashboard_analysis/rules.py` maps the frontend
+  commits for Core 2026.11.0 and 2026.11.3, and `statistics_read/native.py`
+  uses the `core-2026.11.3` read-contract label, as
+  `history_slices/native.py` does. `tests/test_version_gate_lint.py`
+  (HAMCP-456) ran in the Evidence run above and in CI.
 
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. **Pending.**
+release transition. **Passed.** Release pull request #572 (`release/2.12.0`
+at 2817c92a into `main` at ca0f8bdc):
+- CI 46304565205 (`pull_request`, 2817c92a): `success` at 14:24 CST, 21 of
+  21 jobs. Core evidence 46304565234 (`pull_request`, 2817c92a): `success`
+  at 14:23 CST. Policy locks 46304565343 and 46309514936, both on 2817c92a:
+  `success`. GitHub's check rollup for #572 showed 42 successful and 4
+  skipped, none failed.
+- Full-tier CI 46305812609 (`workflow_dispatch` on `release/2.12.0` at
+  2817c92a, run by Josh, relayed): `success` at 14:40 CST, 22 of 22 jobs,
+  among them `validate`, Real HA `ha-2026-11-3` (current) and `ha-2026-11-0`
+  (rollback).
+- The head carries two `validate` checks, 141482468322 from the pull
+  request run and 141486966707 from the dispatch.
+  `scripts/validate_ci_provenance.py` accepts the dispatch's as the extra
+  check (HAMCP-521).
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. **Pending.**
+head-bound workflow. **Done.**
+- The Ready action on #572 (`jeter-1`, 2026-11-29 at 15:15 CST) started the
+  head-bound merge workflow, run 46311133406 (`success`). It merged #572 at
+  15:16 CST as `main` 7508887230e02f385ab5847f8d076e218bd96c2b, with parents
+  ca0f8bdc and 2817c92a; its tree is 2817c92a's.
+- Workflow run 46311225538 ("Publish reviewed Engineering release",
+  `success`, 15:16-15:46 CST, 32 of 32 jobs) published that commit:
+  - version image `ghcr.io/jeter-1/hass-mcp-engineering-beta:2.4.2-beta.16`;
+  - commit image
+    `ghcr.io/jeter-1/hass-mcp-engineering-beta:sha-7508887230e02f385ab5847f8d076e218bd96c2b`;
+  - OCI manifest digest
+    `sha256:ce9a8fc7724fd52d55ae4abd0661c1b9191cb1c9542d353f13527e201e011c24`,
+    built 2026-11-29T21:40:18Z, not dirty;
+  - annotated tag `v2.4.2-beta.16` at 75088872;
+  - a GitHub pre-release, published at 15:46 CST.
+- The publication watchdog, run 46314040393 (`success`, started by the
+  publish run), found `main` at 75088872 advertising 2.4.2-beta.16 with
+  every platform present.
+- Deploying it is Josh's separate decision (section 4).
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
 This stage runs only after Josh separately authorizes deploying this
 release. Josh approves each step, and the final release pull request states
 which steps are reads.
+
+**Pending.** It waits for Josh's deploy decision. Nothing here has run.
 
 1. **Identity.** `server_info` and `get_server_health` report:
    - `2.4.2-beta.16`;
@@ -148,8 +252,10 @@ which steps are reads.
      `total`, `has_more`, `next_cursor` and `page_limit_reason`; the pages'
      `returned` values add up to `total`, and no row repeats. A
      `get_statistics` call with a cursor that is not a string is refused
-     with "Invalid cursor argument.", and its audit record holds
-     `cursor_present`, not the value.
+     with "Invalid cursor argument.", and its audit record has the shared
+     rejected shape (`argument_fields` `["cursor"]` and `validation`
+     `rejected`), with no flag and no value. An admitted call's audit
+     record holds `cursor_present`, never the cursor.
    - **HAMCP-535.** `get_audit_log` with `summary="yes"` returns `isError`
      false, `success` false, `error_code` `validation_failure`,
      `details.field` `summary` and `details.reason` `not_a_boolean` (in
