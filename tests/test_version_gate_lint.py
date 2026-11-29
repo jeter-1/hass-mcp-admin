@@ -210,7 +210,8 @@ class VersionGateLintTests(unittest.TestCase):
         expiries = {entry["finding"]: set() for entry in entries.values()}
         for entry in entries.values():
             expiries[entry["finding"]].add(entry["expiry"])
-        self.assertEqual(expiries.get("F2-1"), {"R1"})
+        # F2-1 (the dashboard rules single-Core gate) closed by the exact frontend map (HAMCP-444).
+        self.assertNotIn("F2-1", expiries)
         self.assertEqual(expiries.get("F2-3"), {"2.9.1 cleanup"})
         # F2-5 (the stale history_slices label) closed with the native history read (HAMCP-511).
         self.assertNotIn("F2-5", expiries)

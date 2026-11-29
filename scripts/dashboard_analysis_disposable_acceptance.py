@@ -34,10 +34,10 @@ if str(SCRIPTS) not in sys.path:
 from harness_send import harness_url, register_lane_origin  # noqa: E402
 
 REVIEWED = "2791151b27424f686bc16c59f521ce5301517727"
-CORE = "ghcr.io/home-assistant/home-assistant:2026.9.4@sha256:3e6710a7ab2a61311d9d899b719f6c3657791c63e8f4942cec4ebc42401d6b76"
+CORE = "ghcr.io/home-assistant/home-assistant:2026.11.3@sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847"
 MCP = "ghcr.io/homeassistant-ai/ha-mcp:9.2.0@sha256:9de5bf6c4216142fdffe862900abe72dac8dfe9621dd0b2b050d132372b676ba"
 IMAGE_IDS = {
-    CORE: "sha256:cd74b0e02cee84de9f53b0f8fc079c8979796b81a6b02e1ee0cd09f038703afd",
+    CORE: "sha256:313029fcb3acece69f9f3294eb1344c8e1ade8ab93d3b42b03e368994da1b587",
     MCP: "sha256:39969c24073349ddf76bbf3bf94dc6911155079ceb1c6a2cb85eade54a02b7a4",
 }
 LABEL_KEY = "org.hass-mcp.dashboard-acceptance"
@@ -46,10 +46,10 @@ OBSERVER = "dashboard_interval_observer"
 TOLERATED_STORES = ("auth", "core.restore_state")
 BACKGROUND_SAVE_KINDS = ("storage_save", "storage_delay_save", "storage_write")
 # HAMCP-219 review 1: never tolerated. A window whose only refusal is the
-# delayed-save scheduling of Core's issue registry (Core 2026.9.4 9212531f
-# helpers/issue_registry.py:26, :100-128; helpers/registry.py:13 SAVE_DELAY = 10,
-# :78-79 async_delay_save) is discarded, kept as evidence and rerun once; the
-# rerun must be clean. The observer's origin label is not trusted for this:
+# delayed-save scheduling of Core's issue registry (Core 2026.11.3 92da9f15
+# helpers/issue_registry.py:30, :106-123, :240-258; helpers/registry.py:14
+# SAVE_DELAY = 10, :88-89 async_delay_save) is discarded, kept as evidence and
+# rerun once; the rerun must be clean. The observer's origin label is not trusted for this:
 # Core's executor and thread-safe callbacks drop the request context. An
 # immediate save or a write of this store fails with no rerun.
 RETRY_STORE = "repairs.issue_registry"
@@ -132,7 +132,7 @@ def verify_case_window(events, observed, retry_allowed, native_reads, upstream_r
     """
     from alarmo_inspection_contract_acceptance import RetryableObservation
     require(observed["overflow"] is False and observed["expired"] is False, "observer bound failed")
-    require(observed["core_version"] == "2026.9.4" and all(observed["coverage"].values()), "observer unavailable")
+    require(observed["core_version"] == "2026.11.3" and all(observed["coverage"].values()), "observer unavailable")
     require(observed["observer_sha256"] == observer_sha256, "observer identity drift")
     require(observed["baseline_store_hashes"] == observed["final_store_hashes"], "persisted fixture drift")
     commands, retryable = window_commands(observed["events"], retry_allowed=retry_allowed)
@@ -338,7 +338,7 @@ class Lane:
         installed = json.loads(self.docker("exec", self.core, "python", "-c",
             "from importlib.metadata import version; import json; "
             "print(json.dumps({'core': version('homeassistant'), 'frontend': version('home-assistant-frontend')}))").stdout)
-        require(installed == {"core": "2026.9.4", "frontend": "20260826.7"}, "installed component identity mismatch")
+        require(installed == {"core": "2026.11.3", "frontend": "20261028.8"}, "installed component identity mismatch")
         save(self.out / "component-identities.json", {"installed_core_packages": installed,
              "verified_image_configuration_digests": IMAGE_IDS})
         return self.owned_url(self.core, 8123)
@@ -504,7 +504,7 @@ async def scenario(lane, core_url):
     core = CoreRuntime()
     try:
         await configure_with_test_authority(core, configured, cache_path=lane.out / "test-authority.json",
-                                            expected_image=CORE, core_version="2026.9.4")
+                                            expected_image=CORE, core_version="2026.11.3")
         upstream = UpstreamDashboardProvider(); upstream.configure(configured)
         # Readiness is setup only, not repeated admission or an analysis retry.
         from urllib.parse import urlsplit

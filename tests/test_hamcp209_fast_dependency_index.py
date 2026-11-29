@@ -2268,9 +2268,30 @@ _VALUE_BINDINGS = (
 )
 
 
-def _code_hits(text, codes=None):
-    """Names of codes whose value appears in ``text`` (as a number or string)."""
+# Runs that differ per process or per run: digests under the random withheld
+# key (64 hex), uuid4 ids (32 hex) and ISO timestamps. A short code inside one
+# is chance, not a leak (HAMCP-562), so absence checks search the rest. Only
+# whole runs of exactly 64 or 32 hex are masked: a code glued onto a digest
+# makes a longer run and still counts.
+_RANDOM_RUN = re.compile(
+    r"(?<![0-9a-fA-F])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{32})(?![0-9a-fA-F])"
+    r"|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:\d{2}|Z)?"
+)
 
+
+def _masked(text):
+    """``text`` (or UTF-8 bytes) with every random run replaced by ``#``."""
+
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    return _RANDOM_RUN.sub("#", text)
+
+
+def _code_hits(text, codes=None):
+    """Names of codes whose value appears in ``text`` (as a number or string)
+    outside a random digest, id or timestamp run."""
+
+    text = _masked(text)
     return sorted(
         name for name, value in (codes or _CODES).items()
         if (str(value) if not isinstance(value, str) else value) in text
@@ -2333,6 +2354,43 @@ def _keyed_brute_force(text, key):
             if hmac.new(key, form, hashlib.sha256).hexdigest() in found:
                 recovered.append(plain.decode("ascii"))
     return recovered
+
+
+class CodeHitMaskTests(unittest.TestCase):
+    """HAMCP-562: the absence checks ignore chance matches in random runs only."""
+
+    CODE = {"blueprint input code": 860318}
+
+    def test_a_code_inside_a_random_run_is_not_a_hit(self):
+        for text in (
+            json.dumps({"effect_data_fingerprint": "ab" + "860318" + "c" * 56}),
+            json.dumps({"plan_id": "0f" + "860318" + "e" * 24}),
+            json.dumps({"timestamp": "2026-11-29T02:27:16.860318+00:00"}),
+            json.dumps({"built_at": "2026-11-29T02:27:16.860318"}),
+            json.dumps({"at": "2026-11-29T02:27:16.860318Z"}),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_code_hits(text, self.CODE), [])
+                self.assertNotIn("860318", _masked(text.encode("utf-8")))
+
+    def test_a_code_anywhere_else_is_still_a_hit(self):
+        for text in (
+            json.dumps({"code": 860318}),
+            json.dumps({"code": "860318"}),
+            json.dumps({"effect_data": ["action[11].data.code=860318"]}),
+            json.dumps({"note": "sha256:860318"}),
+            # One hex short of a uuid4 id: not a random run.
+            json.dumps({"ref": "0f" + "860318" + "e" * 23}),
+            # Not exactly 32 or 64 hex: a code glued onto a digest or an id.
+            json.dumps({"fingerprint": "ab" * 32 + "860318"}),
+            json.dumps({"fingerprint": "860318" + "ab" * 32}),
+            json.dumps({"plan_id": "0f" + "860318" + "e" * 25}),
+            json.dumps({"stamp": "2026-11-29 860318"}),
+            json.dumps({"fingerprint": "ab" + "c" * 62, "code": 860318}),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_code_hits(text, self.CODE), ["blueprint input code"])
+                self.assertIn("860318", _masked(text.encode("utf-8")))
 
 
 class NumericEffectSecretTests(unittest.IsolatedAsyncioTestCase):
@@ -2912,7 +2970,7 @@ class PreFixEffectRecordUpgradeTests(unittest.IsolatedAsyncioTestCase):
             {"automation-action-effect-v3"},
         )
         self.namespace = self.current.parent
-        self.assertNotIn(_PRE_FIX_CODE.encode(), _store_bytes(self.root))
+        self.assertNotIn(_PRE_FIX_CODE, _masked(_store_bytes(self.root)))
 
     async def asyncTearDown(self):
         self.temporary.cleanup()
@@ -2958,7 +3016,7 @@ class PreFixEffectRecordUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.current.read_bytes(), self.current_bytes)
         self.assertIsNotNone(repository.get(self.record["plan_id"]))
         stored = _store_bytes(self.root)
-        self.assertNotIn(_PRE_FIX_CODE.encode(), stored)
+        self.assertNotIn(_PRE_FIX_CODE, _masked(stored))
         self.assertNotIn(_PRE_FIX_DIGEST.encode(), stored)
         self.assertEqual(_code_hits(stored.decode("utf-8")), [])
         # Idempotent: a second run (and a restart) changes nothing.
@@ -3057,7 +3115,7 @@ class PreFixEffectRecordUpgradeTests(unittest.IsolatedAsyncioTestCase):
         # removes it rather than restoring it.
         counts = self.repository().retire_pre_fix_effect_records()
         self.assertEqual(self.changed(counts), {"quarantine_removed": 1})
-        self.assertNotIn(_PRE_FIX_CODE.encode(), _store_bytes(self.root))
+        self.assertNotIn(_PRE_FIX_CODE, _masked(_store_bytes(self.root)))
 
     def test_a_record_that_can_be_neither_removed_nor_moved_is_failed(self):
         _, path = self.write_pre_fix("approved")
@@ -3225,7 +3283,7 @@ class PreFixEffectRecordUpgradeTests(unittest.IsolatedAsyncioTestCase):
         text = json.dumps(record)
         for path in forged:
             self.assertNotIn(path.stem, text)
-        self.assertNotIn(_PRE_FIX_CODE, text)
+        self.assertNotIn(_PRE_FIX_CODE, _masked(text))
         self.assertNotIn("effect_record_upgrade", runtime.readiness_state()["faults"])
         # A periodic pass does not run it; a restart finds nothing to do.
         late = self.write_pre_fix("approved")[1]
@@ -3235,7 +3293,7 @@ class PreFixEffectRecordUpgradeTests(unittest.IsolatedAsyncioTestCase):
         _, restarted = self.compose_runtime()
         await restarted.recover_once("startup")
         self.assertEqual(len(self.upgrade_audit_records()), 1)
-        self.assertNotIn(_PRE_FIX_CODE.encode(), _store_bytes(self.root))
+        self.assertNotIn(_PRE_FIX_CODE, _masked(_store_bytes(self.root)))
 
     async def test_a_failed_pass_faults_readiness(self):
         from ha_mcp_engineering.governance.storage import ChangePlanStorageError
@@ -3311,7 +3369,7 @@ class WithheldBindingRestartTests(_InputBooleanServiceTestCase):
 
     async def test_a_withheld_binding_must_be_replanned_after_a_restart(self):
         plan, result = await self.restarted_apply({"code": 418813})
-        self.assertNotIn("418813", _serialized(self.stored_binding(plan)))
+        self.assertNotIn("418813", _masked(_serialized(self.stored_binding(plan))))
         self.assertEqual(result["task_state"], "failed_pre_dispatch", result)
         self.assertFalse(result["provider_dispatch_occurred"])
         self.assertIn("dependency_risk_drift", self.child_codes(result["task_id"]))
@@ -3332,7 +3390,7 @@ class WithheldBindingRestartTests(_InputBooleanServiceTestCase):
         plan, result = await self.restarted_apply(
             {"keypad_entry": "418813"}, service="synthetic_keypad.enter"
         )
-        self.assertNotIn("418813", _serialized(self.stored_binding(plan)))
+        self.assertNotIn("418813", _masked(_serialized(self.stored_binding(plan))))
         self.assertIn("dependency_risk_drift", self.child_codes(result["task_id"]))
         self.assertEqual(self.helper.dispatch_count, 0)
 

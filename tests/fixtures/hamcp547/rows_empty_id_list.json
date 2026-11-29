@@ -1,0 +1,1 @@
+{"case":"rows_empty_id_list","error":{"code":"invalid_format","message":"value must not be empty at 'statistic_ids'. Got []"},"reply_bytes":139,"request":{"end_time":"2026-10-13T05:00:00Z","period":"day","start_time":"2026-09-01T05:00:00Z","statistic_ids":[],"type":"recorder/statistics_during_period","types":["mean"]},"success":false,"token":"administrator"}

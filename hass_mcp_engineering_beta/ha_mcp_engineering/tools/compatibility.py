@@ -38,10 +38,11 @@ from ..health import HEALTH
 from ..identifiers import require_automation_config_id, require_entity_id
 from ..incident_logs.cursor import CursorCodec
 from ..dependency import DEPENDENCY_ANALYSIS
-from ..errors import ErrorCode, GovernanceError, HomeAssistantApiError
+from ..errors import ErrorCode, GovernanceError, HomeAssistantApiError, map_exception
 from ..logging_config import get_logger
 from ..mcp_server import create_mcp_server
-from ..models.responses import dump_json
+from ..models.responses import FailureResponse, dump_json
+from ..request_context import current_request_id, current_telemetry
 from ..sanitization import sanitize_untrusted_data
 from ..trace_normalization import (
     fetch_normalized_trace_list,
@@ -50,7 +51,7 @@ from ..trace_normalization import (
     trace_sanitization_partial,
     trace_sanitization_warning,
 )
-from ..tool_framework import run_structured
+from ..tool_framework import run_structured, timing_since
 from ..version import BUILD_DIRTY, BUILD_SHA
 from ..providers.upstream_dashboard import UPSTREAM_DASHBOARD
 
@@ -499,23 +500,48 @@ def _bounded_history(entity_id: str, data: Any) -> str:
     complete. An oversize single-entity history now keeps whole rows only and
     says how many were withheld and where to continue. Any other shape keeps
     the generic bound, which the dispatcher reports as partial.
+
+    HAMCP-539: the configured secret path is redacted before the size bound
+    on both branches (HAMCP-288). Each row is redacted before it is sized, so
+    the prefix is sized, and its cursor taken, on the rows the reply carries.
+    Rows are redacted only as far as the budget reaches, so the cost follows
+    the reply, not the whole window.
     """
+    from .. import secret_paths
+
     budget = min(MAX_CHARS, SETTINGS.response_size_limit) - HISTORY_ENVELOPE_RESERVE
 
     def size(value):
         return len(json.dumps(value, separators=(",", ":"), default=str))
 
+    def render(value):
+        # The redaction dump_json applies (models/responses.py), with this
+        # reply's own separators: every string and key, then the text.
+        value = secret_paths.redact_tree(value)
+        output = json.dumps(value, default=str)
+        if secret_paths.contains(output):
+            try:
+                value = json.loads(secret_paths.redact(output))
+            except ValueError:
+                value = secret_paths.MARKER
+            output = json.dumps(value, default=str)
+        return output
+
     rows = data[0] if isinstance(data, list) and len(data) == 1 and isinstance(data[0], list) else None
-    if rows is None or size(data) <= budget:
+    if rows is None:
         return dump(data)
-    low, high = 0, len(rows)  # the largest prefix whose rows fit
-    while low < high:
-        middle = (low + high + 1) // 2
-        if size([rows[:middle]]) <= budget:
-            low = middle
-        else:
-            high = middle - 1
-    following = rows[low]
+    # The largest prefix whose redacted rows fit: ``[[a,b]]`` is four
+    # brackets and one comma between rows.
+    kept, used = [], len("[[]]")
+    for row in rows:
+        row = secret_paths.redact_tree(row)
+        used += size(row) + (1 if kept else 0)
+        if used > budget:
+            break
+        kept.append(row)
+    else:
+        return dump([kept])
+    low, following = len(kept), row
     cursor = following.get("last_changed") if isinstance(following, dict) else None
     cursor = cursor if isinstance(cursor, str) else None
     metadata = {
@@ -536,10 +562,9 @@ def _bounded_history(entity_id: str, data: Any) -> str:
         + ("Continue from metadata.cursor with get_history_slices." if cursor is not None
            else "Request fewer hours to read the rest.")
     )
-    return json.dumps(
-        {"success": True, "operation": "get_history", "data": [rows[:low]],
+    return render(
+        {"success": True, "operation": "get_history", "data": [kept],
          "warnings": [warning], "metadata": metadata},
-        default=str,
     )
 
 
@@ -1392,6 +1417,31 @@ def _audit_summary(event: str) -> str:
             kept_events -= 1
 
 
+def _audit_log_refusal(refusal: GovernanceError, started: float) -> str:
+    """HAMCP-535: a get_audit_log refusal as run_structured's failure shape.
+
+    A raised refusal reaches the client as SDK error text with no closed
+    code, so each refusal returns this instead: ``success`` false, the closed
+    ``error_code``, its field/reason ``details``, and the code recorded for
+    the gateway's audit.
+    """
+
+    code, message, retryable, details = map_exception(refusal)
+    telemetry = current_telemetry()
+    if telemetry:
+        telemetry.error_code = code.value
+    return FailureResponse(
+        operation="get_audit_log",
+        error=type(refusal).__name__,
+        error_code=code.value,
+        message=message,
+        details=details,
+        retryable=retryable,
+        timing=timing_since(started),
+        request_id=current_request_id(),
+    ).to_json(SETTINGS.response_size_limit)
+
+
 @mcp.tool()
 async def get_audit_log(
     lines: int = 50,
@@ -1405,34 +1455,40 @@ async def get_audit_log(
     Pages fit the response limit; the last line is always a _page trailer.
     To read older entries, pass its next_cursor until complete is true.
     summary=true returns per-event and per-tool counts for the whole log instead."""
+    # HAMCP-535: every refusal below returns the structured failure; none is
+    # raised.
+    started = time.perf_counter()
     # HAMCP-518: the SDK would coerce a declared bool ("yes" or 1 to true), so
     # the flag arrives raw and only a JSON boolean selects a mode.
     if type(summary) is not bool:
-        raise GovernanceError(
+        return _audit_log_refusal(GovernanceError(
             ErrorCode.VALIDATION_FAILURE,
             details={"field": "summary", "reason": "not_a_boolean"},
-        )
+        ), started)
     if summary:
         if cursor:
-            raise GovernanceError(
+            return _audit_log_refusal(GovernanceError(
                 ErrorCode.VALIDATION_FAILURE,
                 details={"field": "cursor", "reason": "not_allowed_with_summary"},
-            )
+            ), started)
         return _audit_summary(event)
-    claim = _decode_audit_cursor(cursor) if cursor else None
+    try:
+        claim = _decode_audit_cursor(cursor) if cursor else None
+    except GovernanceError as refusal:
+        return _audit_log_refusal(refusal, started)
     event_binding = _audit_digest(event)
     if claim is not None and claim["event"] != event_binding:
-        raise GovernanceError(
+        return _audit_log_refusal(GovernanceError(
             ErrorCode.STALE_CURSOR,
             details={"field": "cursor", "reason": "query_changed"},
-        )
+        ), started)
     path = os.environ.get("AUDIT_PATH", "/data/audit.jsonl")
     if not os.path.exists(path):
         if claim is not None:
-            raise GovernanceError(
+            return _audit_log_refusal(GovernanceError(
                 ErrorCode.STALE_CURSOR,
                 details={"field": "cursor", "reason": "audit_log_rotated"},
-            )
+            ), started)
         return "No audit log yet.\n" + _audit_page_trailer(0, None, True)
     effective_lines = max(1, min(int(lines), 500))
     from collections import deque
@@ -1453,10 +1509,10 @@ async def get_audit_log(
         ):
             # Rotation replaces the file, so a cursor's offsets no longer
             # address the records it was walking.
-            raise GovernanceError(
+            return _audit_log_refusal(GovernanceError(
                 ErrorCode.STALE_CURSOR,
                 details={"field": "cursor", "reason": "audit_log_rotated"},
-            )
+            ), started)
         end = claim["before"] if claim is not None else stat.st_size
         offset = 0
         for raw in f:
@@ -1487,10 +1543,10 @@ async def get_audit_log(
     ):
         # The bytes before the cursor changed in place (same file, rewritten
         # or regrown), so its offset no longer addresses the same records.
-        raise GovernanceError(
+        return _audit_log_refusal(GovernanceError(
             ErrorCode.STALE_CURSOR,
             details={"field": "cursor", "reason": "audit_log_rewritten"},
-        )
+        ), started)
     if not rows:
         return "No matching entries.\n" + _audit_page_trailer(
             0, None, True, undecodable=undecodable

@@ -12,14 +12,18 @@
   while discovery fails.
 - HAMCP-414: provider_routing.standard_ha_mcp_delegation follows the current
   delegated-read admission.
+- HAMCP-539: an oversize history redacts the configured secret path as a
+  history that fits does, and is sized and continued on the redacted rows.
 """
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
+import secrets
 import sys
 import unittest
 from unittest.mock import patch
@@ -44,6 +48,7 @@ from ha_mcp_engineering.device_configuration.contracts import (  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.health import HealthRegistry  # noqa: E402
 from ha_mcp_engineering.history_slices.contracts import HistorySlicesError  # noqa: E402
+from ha_mcp_engineering.identifiers import require_entity_id  # noqa: E402
 from ha_mcp_engineering.incident_logs.contracts import IncidentLogsError  # noqa: E402
 from ha_mcp_engineering.models.responses import dump_json  # noqa: E402
 from ha_mcp_engineering.providers.dispatch import CanonicalProviderDispatcher  # noqa: E402
@@ -60,6 +65,7 @@ from tests.test_hamcp164_core_gate_fail_closed import (  # noqa: E402
     gateway_for,
     tool_result,
 )
+from tests.test_hamcp288_secret_path_containment import WINDOW, url, views  # noqa: E402
 from tests.test_readonly_upstream_gateway import (  # noqa: E402
     SequencedDiscoveryTransport,
     catalog_tool,
@@ -187,6 +193,276 @@ class BoundedHistoryTests(unittest.TestCase):
         self.assertEqual(out["metadata"]["source_coverage"][0]["completeness"], "complete")
         self.assertEqual(out["data"], rows)
         self.assertNotIn("response_completeness", out)
+
+
+# HAMCP-539: today's output (base 0d322932, before HAMCP-539) of
+# _bounded_history("sensor.synthetic", [history_rows(5)]) with a response
+# limit of HISTORY_ENVELOPE_RESERVE + 200 (the oversize branch), and the
+# SHA-256 of its output for [history_rows(3000)] at 60 000.
+BASE_SMALL_OVERSIZE = (
+    '{"success": true, "operation": "get_history", "data": [[{"entity_id": "sensor.synthetic", '
+    '"state": "000000", "last_changed": "2026-11-16T00:00:00+00:00"}, {"entity_id": '
+    '"sensor.synthetic", "state": "000001", "last_changed": "2026-11-16T00:00:01+00:00"}]], '
+    '"warnings": ["History exceeded the response size limit: returned the first 2 of 5 states '
+    'as whole rows. Continue from metadata.cursor with get_history_slices."], "metadata": '
+    '{"completeness": "partial", "truncated": true, "has_more": true, "returned_states": 2, '
+    '"total_states": 5, "cursor": "2026-11-16T00:00:02+00:00", "continuation": {"tool": '
+    '"get_history_slices", "arguments": {"entity_id": "sensor.synthetic", "start": '
+    '"2026-11-16T00:00:02+00:00"}}}}'
+)
+BASE_FULL_OVERSIZE_SHA256 = "ebec85d39c2384c715b36e2df9fa73178ca4ed38ee2d0b8788b11f19d193295f"
+
+
+def compact_size(value) -> int:
+    return len(json.dumps(value, separators=(",", ":"), default=str))
+
+
+class BoundedHistorySecretPathTests(unittest.TestCase):
+    """HAMCP-539: both branches of the history bound redact the secret path alike.
+
+    The rows are redacted before they are sized, so the prefix, its cursor and
+    its continuation are those of the rows the reply carries, and the reply is
+    rendered through the redacting serializer. Synthetic canaries only.
+    """
+
+    LIMIT = 60_000
+    MARKER = _hamcp288_secret_paths.MARKER
+
+    def setUp(self):
+        self.use("private_SYNTH539" + secrets.token_urlsafe(12))
+        self.addCleanup(_hamcp288_secret_paths.reset)
+
+    def use(self, secret):
+        self.secret = secret
+        _hamcp288_secret_paths.configure(url(secret))
+
+    def bounded(self, data, *, limit=LIMIT, entity_id="sensor.synthetic"):
+        limited = replace(compatibility.SETTINGS, response_size_limit=limit)
+        with patch.object(compatibility, "SETTINGS", limited):
+            return compatibility._bounded_history(entity_id, data)
+
+    def served(self, data, *, entity_id="sensor.synthetic"):
+        limited = replace(compatibility.SETTINGS, response_size_limit=self.LIMIT)
+
+        async def run():
+            with patch.object(compatibility, "SETTINGS", limited):
+                return await CanonicalProviderDispatcher().execute(
+                    "get_history",
+                    lambda: compatibility._bounded_history(entity_id, data),
+                    arguments={"entity_id": entity_id, "hours": 24, "minimal": True},
+                    response_limit=self.LIMIT,
+                )
+
+        return asyncio.run(run())
+
+    def assert_no_leak(self, text):
+        # No eight-character run of the canary in any decoded view; the
+        # public ``private_`` prefix alone is not a run. Never prints it.
+        runs = {self.secret[index:index + WINDOW]
+                for index in range(len(self.secret) - WINDOW + 1)} - {"private_"}
+        self.assertFalse(any(run in view for view in views(text) for run in runs),
+                         "secret path canary leaked")
+
+    def rows(self, count, *, copies=1):
+        rows = history_rows(count)
+        for row in rows:
+            row["state"] += (" " + url(self.secret)) * copies
+        return rows
+
+    def redacted(self, rows):
+        return [{key: value.replace(self.secret, self.MARKER) for key, value in row.items()}
+                for row in rows]
+
+    def test_oversize_history_redacts_the_secret_path(self):
+        rows = self.rows(3000)
+        text = self.bounded([rows])
+        envelope = json.loads(text)
+        self.assertEqual(envelope["metadata"]["completeness"], "partial")
+        self.assert_no_leak(text)
+        returned = envelope["data"][0]
+        self.assertGreater(len(returned), 0)
+        for row in returned:
+            self.assertIn(self.MARKER, row["state"])
+            self.assertIn("http://local-ha-mcp:9583/", row["state"])
+        served = self.served([rows])
+        self.assert_no_leak(served)
+        self.assertIn(self.MARKER, json.loads(served)["data"][0][0]["state"])
+
+    def test_fitting_and_oversize_histories_redact_alike(self):
+        rows = self.rows(3000)
+        fitting = json.loads(self.bounded([rows[:5]]))
+        oversize = json.loads(self.bounded([rows]))
+        self.assertIsInstance(fitting, list)
+        self.assertEqual(set(oversize), {"success", "operation", "data", "warnings", "metadata"})
+        # The same rows, the same marker in the same place, the same keys.
+        self.assertEqual(oversize["data"][0][:5], fitting[0])
+        self.assertEqual(fitting, json.loads(dump_json([rows[:5]])))
+        self.assertEqual(fitting[0], self.redacted(rows[:5]))
+        for row in fitting[0] + oversize["data"][0]:
+            self.assertEqual(list(row), ["entity_id", "state", "last_changed"])
+            self.assertEqual(row["state"].count(self.MARKER), 1)
+
+    def test_prefix_and_continuation_are_those_of_the_redacted_rows(self):
+        # A long secret shortens each row when redacted, a short one lengthens
+        # it; either way the prefix is sized on the rows the reply carries.
+        cases = (("shorter", self.secret, 1), ("longer", "SYNTH539" + secrets.token_hex(2), 4))
+        budget = self.LIMIT - compatibility.HISTORY_ENVELOPE_RESERVE
+        for name, secret, copies in cases:
+            with self.subTest(redacted_rows=name):
+                self.use(secret)
+                rows = self.rows(3000, copies=copies)
+                expected = self.redacted(rows)
+                if name == "shorter":
+                    self.assertLess(compact_size(expected), compact_size(rows))
+                else:
+                    self.assertGreater(compact_size(expected), compact_size(rows))
+                envelope = json.loads(self.bounded([rows]))
+                metadata = envelope["metadata"]
+                returned = envelope["data"][0]
+                count = len(returned)
+                self.assertEqual(metadata["returned_states"], count)
+                self.assertEqual(metadata["total_states"], 3000)
+                # The largest prefix of the redacted rows that fits.
+                self.assertEqual(returned, expected[:count])
+                self.assertLessEqual(compact_size([expected[:count]]), budget)
+                self.assertGreater(compact_size([expected[:count + 1]]), budget)
+                following = expected[count]["last_changed"]
+                self.assertEqual(metadata["cursor"], following)
+                self.assertEqual(
+                    metadata["continuation"],
+                    {"tool": "get_history_slices",
+                     "arguments": {"entity_id": "sensor.synthetic", "start": following}},
+                )
+                # Reading on from the cursor returns every row exactly once.
+                rest = [row for row in expected if row["last_changed"] >= following]
+                times = [row["last_changed"] for row in returned + rest]
+                self.assertEqual(times, [row["last_changed"] for row in expected])
+                self.assertEqual(len(set(times)), 3000)
+                # Served: the dispatcher never has to cut the redacted reply.
+                served = json.loads(self.served([rows]))
+                self.assertNotIn("response_completeness", served)
+                self.assertEqual(served["data"], [returned])
+                self.assertEqual(
+                    served["metadata"]["source_coverage"][0]["completeness"], "partial")
+                self.assert_no_leak(json.dumps(served))
+
+    def test_history_without_a_secret_is_byte_for_byte_unchanged(self):
+        # No path configured, or one the history does not hold: both branches
+        # render exactly today's bytes.
+        fitting = [history_rows(5)]
+        small = self.bounded(fitting, limit=compatibility.HISTORY_ENVELOPE_RESERVE + 200)
+        full = self.bounded([history_rows(3000)])
+        self.assertEqual(small, BASE_SMALL_OVERSIZE)
+        self.assertEqual(hashlib.sha256(full.encode()).hexdigest(), BASE_FULL_OVERSIZE_SHA256)
+        configured_fit = self.bounded(fitting)
+        _hamcp288_secret_paths.reset()
+        self.assertEqual(self.bounded(fitting), dump_json(fitting))
+        self.assertEqual(self.bounded(fitting), configured_fit)
+        self.assertEqual(
+            self.bounded(fitting, limit=compatibility.HISTORY_ENVELOPE_RESERVE + 200),
+            BASE_SMALL_OVERSIZE,
+        )
+        self.assertEqual(
+            hashlib.sha256(self.bounded([history_rows(3000)]).encode()).hexdigest(),
+            BASE_FULL_OVERSIZE_SHA256,
+        )
+
+    def test_a_secret_split_at_the_size_cut_is_not_leaked(self):
+        # Each row ends with the head of the path and the next begins with
+        # its tail, so wherever the prefix ends the path straddles the cut.
+        head, tail = self.secret[:15], self.secret[15:]
+        rows = history_rows(3000)
+        for row in rows:
+            row["state"] = f"{tail}-{row['state']}-{head}"
+        text = self.bounded([rows])
+        envelope = json.loads(text)
+        self.assertEqual(envelope["metadata"]["completeness"], "partial")
+        self.assert_no_leak(text)
+        self.assert_no_leak(self.served([rows]))
+        last = envelope["data"][0][-1]["state"]
+        self.assertTrue(last.startswith(self.MARKER) and last.endswith(self.MARKER), last)
+
+    def test_the_cursor_row_holding_the_secret_is_redacted(self):
+        # The row the cursor is read from carries the path in its time.
+        rows = history_rows(3000)
+        for row in rows:
+            row["last_changed"] += " " + url(self.secret)
+        text = self.bounded([rows])
+        self.assert_no_leak(text)
+        metadata = json.loads(text)["metadata"]
+        expected = self.redacted(rows)[metadata["returned_states"]]["last_changed"]
+        self.assertIn(self.MARKER, metadata["cursor"])
+        self.assertEqual(metadata["cursor"], expected)
+        self.assertEqual(metadata["continuation"]["arguments"]["start"], expected)
+        self.assert_no_leak(self.served([rows]))
+
+    def test_every_string_of_the_oversize_reply_is_redacted(self):
+        # The reply also echoes the requested entity_id, which is not a row:
+        # a lowercase path is a valid object id, so the echo can carry it.
+        self.use("private_synth539" + secrets.token_hex(8))
+        entity_id = require_entity_id("sensor." + self.secret)
+        rows = history_rows(3000)
+        for row in rows:
+            row["entity_id"] = entity_id
+        text = self.bounded([rows], entity_id=entity_id)
+        self.assert_no_leak(text)
+        envelope = json.loads(text)
+        redacted_id = "sensor." + self.MARKER
+        self.assertEqual(envelope["metadata"]["continuation"]["arguments"]["entity_id"], redacted_id)
+        self.assertEqual({row["entity_id"] for row in envelope["data"][0]}, {redacted_id})
+        self.assert_no_leak(self.served([rows], entity_id=entity_id))
+
+    def test_the_rendered_text_is_screened_as_well(self):
+        # As dump_json does: a path that reaches the text past the per-value
+        # pass is still redacted in the reply, not only by the dispatcher.
+        rows = self.rows(3000)
+        with patch.object(_hamcp288_secret_paths, "redact_tree", lambda value: value):
+            text = self.bounded([rows])
+        self.assert_no_leak(text)
+        envelope = json.loads(text)
+        self.assertEqual(envelope["metadata"]["completeness"], "partial")
+        self.assertIn(self.MARKER, envelope["data"][0][0]["state"])
+
+    def test_redaction_reaches_only_as_far_as_the_budget(self):
+        # The secret path is configured in every deployment, so the cost of
+        # an oversize history follows the reply, never the whole window:
+        # each row is screened once when sized and once more in the reply.
+        rows = self.rows(30_000)
+        seen = []
+        redact = _hamcp288_secret_paths.redact
+
+        def counting(value):
+            seen.append(value)
+            return redact(value)
+
+        with patch.object(_hamcp288_secret_paths, "redact", counting):
+            text = self.bounded([rows])
+        envelope = json.loads(text)
+        returned = envelope["metadata"]["returned_states"]
+        self.assertLess(returned, 3_000)
+        per_row = 2 * len(rows[0])  # each key and each value
+        self.assertLessEqual(len(seen), 2 * per_row * (returned + 1) + 64)
+        self.assert_no_leak(text)
+
+    def test_the_fit_is_exact_at_the_budget(self):
+        # The row-by-row sum is the compact size of ``[rows]``: a history of
+        # exactly the budget is returned whole, and one more character keeps
+        # every row but the last.
+        budget = min(compatibility.MAX_CHARS, self.LIMIT) - compatibility.HISTORY_ENVELOPE_RESERVE
+
+        def size(value):
+            return len(json.dumps(value, separators=(",", ":")))
+
+        for count in (1, 2, 40):
+            with self.subTest(rows=count):
+                rows = history_rows(count)
+                rows[-1]["state"] += "x" * (budget - size([rows]))
+                self.assertEqual(size([rows]), budget)
+                self.assertEqual(json.loads(self.bounded([rows])), [rows])
+                rows[-1]["state"] += "x"
+                envelope = json.loads(self.bounded([rows]))
+                self.assertEqual(envelope["metadata"]["completeness"], "partial")
+                self.assertEqual(envelope["data"], [rows[:-1]])
 
 
 class DeviceConfigurationRefusalCodeTests(unittest.TestCase):
