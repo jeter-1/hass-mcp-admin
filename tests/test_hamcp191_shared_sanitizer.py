@@ -669,6 +669,10 @@ SANITIZER_SITES = {
     # then the reply at its one exit.
     ("statistics_read/service.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "analysis"),
     ("statistics_read/service.py", "_Cleaner.finish", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-547: the native get_state_runs read sanitizes the unit, then the
+    # reply at its one exit.
+    ("state_runs/service.py", "_sanitize_unit", "sanitize_untrusted_data"): (1, "analysis"),
+    ("state_runs/service.py", "_finish", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-231: the native get_thread_matter_topology free-text screen.
     ("thread_matter_topology.py", "_Screen.apply", "sanitize_untrusted_data"): (1, "identifier"),
     ("tools/compatibility.py", "get_error_log.action", "sanitize_untrusted_data"): (1, "logs"),

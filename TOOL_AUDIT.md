@@ -2,6 +2,31 @@
 
 Date: 2026-07-10
 
+## State runs (2.4.2-beta.16, HAMCP-547)
+
+`get_state_runs` is a native, read-only, Engineering-owned evidence tool:
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `state_runs_read_v1`
+  (trust profile `state-runs-v1`);
+- capability `history_slices` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_rest_read` and `core.basic_websocket_read` in the
+  HAMCP-164 Core gate.
+
+For one `entity_id`, a `start` and an `end` and a `match` (1 to 8
+`states`, or `below` or `above` a number), it returns the `top` (1 to 20,
+default 5) longest runs, the run count, the matched seconds and the
+coverage. States are matched on the server and never returned. `source`
+`history` (default) reads the recorder history in slices, up to 92 days
+and 24 Core reads; when the reads run out first, the answer is partial and
+a lower bound up to `coverage.to`, with no continuation token. `source`
+`statistics` reads hourly long-term statistics (`max`, `min`, `mean` or
+`change`) up to 416 days. A longer window is refused with the ceiling.
+`get_history_slices` and `get_statistics` are unchanged.
+
 ## Recorder statistics (2.4.2-beta.16, HAMCP-547)
 
 `get_statistics` is a native, read-only, Engineering-owned evidence tool:

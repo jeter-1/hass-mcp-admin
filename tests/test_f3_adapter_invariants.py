@@ -98,9 +98,9 @@ class F3AdapterIsolationTests(unittest.TestCase):
         # HAMCP-476: +1 read-only get_automation_run_counts.
         # HAMCP-501 W6: +1 read-only native ha_search.
         # HAMCP-519: +1 read-only get_helper_settings.
-        # HAMCP-547: +1 read-only get_statistics.
-        self.assertEqual(len(local_tools) - len(CAPABILITIES), 65)
-        self.assertEqual(len(local_tools), 90)
+        # HAMCP-547: +1 read-only get_statistics, +1 read-only get_state_runs.
+        self.assertEqual(len(local_tools) - len(CAPABILITIES), 66)
+        self.assertEqual(len(local_tools), 91)
         self.assertEqual(len(PLANNED_CAPABILITIES), 0)
         self.assertEqual(TASK_SCHEMA_VERSION, 1)
         self.assertEqual(

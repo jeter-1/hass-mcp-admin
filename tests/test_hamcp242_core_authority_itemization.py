@@ -269,6 +269,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_history_slices",
         "get_logbook",
         "get_recorder_settings",
+        "get_state_runs",  # HAMCP-547
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
     ],
@@ -282,6 +283,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_helper_settings",  # HAMCP-519
         "get_integration_inspection",
         "get_recorder_settings",
+        "get_state_runs",  # HAMCP-547
         "get_statistics",  # HAMCP-547
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
