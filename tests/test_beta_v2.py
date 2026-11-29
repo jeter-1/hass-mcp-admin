@@ -980,7 +980,7 @@ class BetaApplicationTests(unittest.TestCase):
                     "properties"
                 ]
             ),
-            {"limit"},
+            {"limit", "cursor"},  # HAMCP-528: + the PC-1 cursor
         )
         self.assertEqual(
             dashboard_descriptors["list_dashboards"]["inputSchema"][
@@ -1683,7 +1683,7 @@ class BetaApplicationTests(unittest.TestCase):
                 "cursor",
                 "page_size",
             },
-            "list_change_plans": {"status", "limit"},
+            "list_change_plans": {"status", "limit", "cursor"},  # + HAMCP-528
             "approve_change_plan": {"plan_id", "expected_plan_hash", "approval_note"},
             "apply_change_plan": {"plan_id", "expected_plan_hash"},
             "rollback_change": {"plan_id", "expected_plan_hash"},

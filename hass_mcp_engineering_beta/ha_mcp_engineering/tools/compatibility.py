@@ -89,6 +89,7 @@ LIST_AUTOMATIONS_CURSORS = CursorCodec("list_automations")
 LIST_DEVICES_CURSORS = CursorCodec("list_devices")
 LIST_ENTITY_REGISTRY_CURSORS = CursorCodec("list_entity_registry")
 SEARCH_ENTITIES_CURSORS = CursorCodec("search_entities")
+SEARCH_SERVICES_CURSORS = CursorCodec("search_services")
 ListCursor = Annotated[str, Field(strict=True, max_length=paging.MAX_CURSOR_CHARS)]
 LOGGER = get_logger("compatibility")
 
@@ -1051,15 +1052,24 @@ async def list_entity_registry(query: str = "", limit: int = 100, cursor: ListCu
 
 
 @mcp.tool()
-async def search_services(query: str, limit: int = 30) -> str:
+async def search_services(query: str, limit: int = 30, cursor: ListCursor = "") -> str:
     """Find services by substring match on 'domain.service', name, or
     description. Returns slim results (service, description, field names
     only) — use this for discovery, then list_services(domain) for full
-    field schemas. Much cheaper on context than list_services."""
-    services = await rest("GET", rest_path("/services"))
+    field schemas. Much cheaper on context than list_services.
+    Pages in service order: pass next_cursor back as cursor, with the same
+    query, while has_more is true. Each page reflects its own read; a changed
+    match set or a server restart refuses the cursor, so start again without
+    one. A row too large for any page is named in omitted_ids.
+    truncated is true when more pages remain or a row was omitted."""
     requested_limit = int(limit)
     effective_limit = max(1, min(requested_limit, 100))
     q = query.lower()
+    codec = SEARCH_SERVICES_CURSORS
+    fingerprint = codec.fingerprint({"query": q})
+    # Refused before the read (PC-1).
+    position = paging.open_cursor(codec, cursor, fingerprint)
+    services = await rest("GET", rest_path("/services"))
     out = []
     for dom in services:
         domain = dom.get("domain", "")
@@ -1076,27 +1086,31 @@ async def search_services(query: str, limit: int = 30) -> str:
                     "fields": sorted((meta.get("fields") or {}).keys()),
                 }
             )
-            if len(out) >= effective_limit:
-                return dump(
-                    {
-                        "count": len(out),
-                        "results": out,
-                        "requested_limit": requested_limit,
-                        "effective_limit": effective_limit,
-                        "maximum_limit": 100,
-                        "truncated": True,
-                    }
-                )
-    return dump(
-        {
-            "count": len(out),
-            "results": out,
+    # HAMCP-528 (PC-1): the whole match set in domain.service order, then one
+    # page of it, filled to the response limit less the envelope reserve.
+    out.sort(key=lambda row: row["service"])
+    digest = paging.set_digest(codec, [row["service"] for row in out])
+    offset = position.require_set(codec, digest, len(out))
+    reply = paging.fill_page(
+        out[offset : offset + effective_limit],
+        codec=codec,
+        query=fingerprint,
+        digest=digest,
+        offset=offset,
+        total=len(out),
+        row_key="results",
+        identity="service",
+        budget=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
+        extra={
             "requested_limit": requested_limit,
             "effective_limit": effective_limit,
             "maximum_limit": 100,
-            "truncated": False,
-        }
+        },
     )
+    # D6: true while pages remain or a row was omitted, so a match set of
+    # exactly ``limit`` rows is no longer reported as truncated.
+    reply["truncated"] = reply["has_more"] or bool(reply.get("omitted_ids"))
+    return dump(reply, limit=SETTINGS.response_size_limit)
 
 
 @mcp.tool()

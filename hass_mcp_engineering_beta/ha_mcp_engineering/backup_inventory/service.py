@@ -8,8 +8,10 @@ from datetime import datetime, timezone
 import time
 from typing import Any, Callable
 
+from .. import paging
 from ..errors import (
     AuthorizationError,
+    GovernanceError,
     HomeAssistantApiError,
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
@@ -23,6 +25,26 @@ from .projection import Projector, project_backups, project_config
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+# HAMCP-528: a continuation page keeps only these whole-read facts; the
+# summary, schedule, failures and signals are on the first page.
+LATER_PAGE_KEYS = (
+    "schema", "completeness", "omissions", "omission_reason_count", "redaction",
+    "sources", "observed_at",
+)
+# Room for the omission entry and count digits a page cut can add after the
+# page is measured.
+PAGE_SLACK_CHARS = 256
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"), default=str)
+
+
+def _backup_identity(backup: dict) -> str:
+    # The date as well as the id: a withheld-mode alias is per response.
+    return _compact([backup["backup_id"], backup["date"]])
 
 
 def _encryption_key(raw: Any, read_complete: bool) -> tuple[bool, str | None]:
@@ -105,10 +127,14 @@ class BackupInventoryService:
             raise c.BackupInventoryError("authority_unavailable")
         return raw
 
-    async def inventory(self, limit: int) -> dict:
-        limit = c.validate_arguments({"limit": limit})
+    async def inventory(self, limit: int, cursor: str = "") -> dict:
+        limit = c.validate_arguments({"limit": limit, "cursor": cursor})
         if current_caller_id() == "anonymous":
             raise c.BackupInventoryError("authority_unavailable")
+        codec = c.BACKUP_INVENTORY_CURSORS
+        fingerprint = codec.fingerprint({})
+        # Refused before any read (PC-1).
+        position = paging.open_cursor(codec, cursor, fingerprint)
         authority = self.authority()
         telemetry = current_telemetry()
         prior_error = telemetry.error_code if telemetry else None
@@ -132,17 +158,46 @@ class BackupInventoryService:
         for source in sources:
             if source["status"] != "complete":
                 projector.omit("source_unavailable:" + source["source_id"])
-        result = report.build(projector, now=now, limit=limit, config=config, info=info, sources=sources)
+        backups = info[0] if info is not None else []
+        total = len(backups)
+        digest = paging.set_digest(codec, [_backup_identity(b) for b in backups])
+        offset = position.require_set(codec, digest, total)
+        result = report.build(projector, now=now, limit=limit, offset=offset,
+                              config=config, info=info, sources=sources)
         result["observed_at"] = report.iso(now)
-        while result["backups"] and len(json.dumps(
-                result, separators=(",", ":"), default=str)) > c.RESPONSE_BUDGET:
-            # Each trimmed backup is an omission like any other: the ledger
-            # is rebuilt within its bound and the response measured again.
-            result["backups"].pop()
-            result["summary"]["listed_count"] -= 1
-            result["summary"]["more_backups_not_listed"] += 1
-            projector.omit("backups_not_listed_response_bytes")
-            report.finish(projector, result)
+        keys = list(result)
+        order = set(keys[:keys.index("backups")])
+        window = result.pop("backups")
+        if offset:
+            result = {key: result[key] for key in LATER_PAGE_KEYS}
+        try:
+            # Rows past the byte budget start the next page. A row too large
+            # for any page is named in omitted_ids and is an omission.
+            page = paging.fill_page(
+                window, codec=codec, query=fingerprint, digest=digest, offset=offset,
+                total=total, row_key="backups", identity="backup_id",
+                budget=c.RESPONSE_BUDGET - PAGE_SLACK_CHARS - len(_compact(result)),
+                legacy_count=False, legacy_truncated=False,
+            )
+            omitted = len(page.get("omitted_ids", ()))
+        except GovernanceError as exc:
+            if exc.details.get("reason") != "page_exceeds_response_limit":
+                raise
+            # Not even an empty page fits beside the report: list none, as
+            # before paging, and say so.
+            page = {"backups": [], "returned": 0, "total": total, "has_more": False,
+                    "next_cursor": None, "page_limit_reason": None}
+            omitted = len(window)
+        if omitted:
+            projector.omit("backups_not_listed_response_bytes", omitted)
+        # The page keys take the listing's place, so a first page keeps
+        # today's key order.
+        result = {**{key: value for key, value in result.items() if key in order},
+                  **page, **{key: value for key, value in result.items() if key not in order}}
+        if not offset:
+            result["summary"]["listed_count"] = page["returned"]
+            result["summary"]["more_backups_not_listed"] = total - page["returned"]
+        report.finish(projector, result)
         if telemetry:
             # A source failure inside a partial report is evidence in
             # ``sources``; it does not turn the response into a failure.
@@ -153,7 +208,7 @@ class BackupInventoryService:
                 provider="engineering", upstream_calls=0, fallback="none",
                 source_outcomes=[{"source_id": s["source_id"], "status": s["status"],
                                   "reason": s["reason"]} for s in sources],
-                backup_count=result["summary"]["backup_count"],
+                backup_count=total if info is not None else None,
             )
         return result
 
