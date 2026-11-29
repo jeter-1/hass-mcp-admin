@@ -1497,6 +1497,56 @@ path. Native search is the last bullet below.
     R1-F4 Low), one docs correction batch, verified by the architect; no
     Cursor r2.
 
+The `2.4.2-beta.16` recorder statistics read (HAMCP-547) adds one read-only
+native tool, `get_statistics`. It adds no permission, add-on option,
+client, Supervisor call, upstream route, fallback or write path. It adds
+three Core WebSocket read commands, held as literals in
+`statistics_read/contracts.py` only.
+
+- **Fixed reads.** `recorder/get_statistics_metadata` (always with a
+  non-empty `statistic_ids` list, since an empty list reads every id),
+  `recorder/statistics_during_period` (one statistic id per command, never
+  `units`) and `recorder/list_statistic_ids` (no `statistic_type`). Each is
+  one `command()` on the shared Core WebSocket client under `SINGLE_READ`:
+  one attempt, no redirect and a 1 MiB reply bound. The tool requires
+  `core.basic_websocket_read` in the HAMCP-164 Core gate. The route
+  generation, the observed Core version and the request's Core lease are
+  taken once and compared before and after every command; a change fails
+  the call as `provider_authority_changed`. There is no delegated read and
+  no fallback: the delegated `ha_get_history` is a separate tool and is
+  unchanged.
+- **No write reachable.** No statistics import, clear, adjust, change-unit,
+  update-metadata or validate command exists in the runtime tree; a test
+  pins that, and that the reader refuses any command outside the three.
+- **Bounds.** 1 to 8 ids, at most 10,000 planned rows per call (a longer
+  window is refused as `window_too_large`, stating only the ceiling and its
+  own planned rows), at most 2,500 planned rows per command and 9 commands
+  per page. An id that returns more rows than its plan fails the call.
+- **Strict projection.** A metadata entry must carry exactly the pinned
+  Core 2026.11.3 keys with their types; a row must carry exactly `start`,
+  `end` and the requested types the id has, with finite or null values.
+  A `5minute` or `hour` row must sit on the UTC grid, last one step and lie
+  inside its command's window. A day, week, month or year row must last at
+  least the shortest local period and is kept only when it overlaps
+  `[start, end)`, so a first row may start before `start`. Anything else fails the call as
+  `representation_invalid`. An oversize reply frame maps to
+  `core_read_failed` with detail `response_too_large`; aiohttp raises the
+  same error for a close or another non-text frame, so they share the
+  label.
+- **Sanitizer.** Names, units, the source, the unit class and inventory
+  ids pass the shared sanitizer before they are returned, and the whole
+  reply once more at its one exit; a redaction there fails the read. An
+  inventory id outside the tool's id grammar, or one the sanitizer
+  changed, is counted (`inventory_ids_withheld`), never shown.
+- **Paging.** The shared PC-1 cursor: at most 1,000 rows a page, bound to
+  the arguments and to the row set, which every page re-reads; a changed
+  set refuses the cursor.
+- **Read slots.** One `ReadSlots` instance (the history slices'
+  constants) is shared by `get_statistics` and the later `get_state_runs`
+  and is separate from the history slices' own. In this pool one read runs
+  per caller (three more may wait, for at most 10 s) and two run globally;
+  with the history slices' two, at most four long-window reads run at once.
+
 The `2.4.2-beta.15` helper settings read (HAMCP-519) adds one read-only
 native tool, `get_helper_settings`. It adds no permission, add-on option,
 client, Supervisor call, upstream route, fallback or write path, and no new

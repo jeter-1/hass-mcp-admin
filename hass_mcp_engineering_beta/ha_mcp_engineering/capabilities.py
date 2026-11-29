@@ -229,6 +229,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "history_slices_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "get_statistics", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "statistics_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_automation_run_counts", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1109,6 +1116,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_limited_redacted_or_upstream_failed",
         "security_justification": "One fixed Core GET /api/history/period per slice window under the tool's core.basic_rest_read lease, with Engineering-built absolute bounds for one entity, minimal_response, no_attributes and significant_changes_only=1; one attempt with a 1 MiB body bound; known secrets redacted by the reader's sanitizer plus the strict sanitizer at one exit; bounded read slots; no delegated route, write or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "history-slices-read-v1",
+    },
+    {
+        "tool": "get_statistics", "capability": "history_slices",
+        "required_semantics": "Long-term recorder statistics for 1-8 statistic ids over a half-open window in one of six periods (mean, min, max, sum, state, change in each id's display unit), at most 10,000 planned rows, PC-1 cursor pages of at most 1,000 rows; without ids, the statistic id inventory; partial with reasons for missing ids, types or rows; ha_get_history stays the raw state history read.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_ids_types_or_rows_missing_or_text_redacted",
+        "security_justification": "Three fixed Core WebSocket recorder reads (get_statistics_metadata, statistics_during_period one id per command, list_statistic_ids) under the tool's core.basic_websocket_read lease; Engineering-built UTC bounds; one attempt with a 1 MiB reply bound; at most 9 commands and 10,000 planned rows; strict representation checks; shared sanitizer on Core text plus one exit pass; bounded read slots; no import, adjust, clear, delegated route, write or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "statistics-read-v1",
     },
     {
         "tool": "get_automation_run_counts", "capability": "automation_run_counts",
