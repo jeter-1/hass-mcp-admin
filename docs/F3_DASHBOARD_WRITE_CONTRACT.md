@@ -161,7 +161,7 @@ has measured the exact total, `observed`.
 | `traversal_depth` | `compilation` | 48 | omitted |
 | `result_json_nodes` | `compilation` | 10,000 | omitted |
 | `result_json_depth` | `compilation` | 48 | omitted |
-| `result_config_bytes` | `compilation` | 40,000 | resulting bytes |
+| `result_config_bytes` | `compilation` | 55,000 | resulting bytes |
 | `config_growth_bytes` | `compilation` | 16,384 | growth bytes |
 
 `observed` is omitted where the bounded walk stops at the limit and the true
@@ -173,17 +173,20 @@ than 16 operations or a path longer than 1,024 characters. The compiler
 diagnostics are defense in depth for direct service callers. `traversal_depth`
 cannot be reached through validated input.
 
-Only this closed set of constraint and stage pairs is projected. All other
-failures keep their prior details, `{"reason": <code>}`. That includes
-malformed patches, an empty patch, missing paths, JSON bounds of the
-pre-read configuration (refused earlier as raw evidence), and the later
-planning bounds: semantic diff, risk analysis, approval projection, artifact
-and plan persistence. Capacity is unchanged.
+Only this closed set of constraint and stage pairs is projected, together with
+risk-analysis refusals, which name their rule and structural card path
+(HAMCP-337), and the pre-read, planning and artifact bounds in **Dashboard
+size ceiling and plan-store bounds (HAMCP-548)** below. All other failures
+keep their prior details, `{"reason": <code>}`. That includes malformed
+patches, an empty patch, missing paths, other raw-evidence refusals, and the
+other planning bounds: semantic diff, approval projection and plan
+persistence. HAMCP-143 did not change capacity.
 
 Every other bound remains: 16 operations; 8,192 bytes per value; 16,384 bytes
-for each of the patch, growth and semantic diff; 40,000 bytes for raw/result
-configuration; 131,072 bytes for complete approval projection; and 262,144 bytes
-for the artifact. Pointer and JSON depth/node bounds remain unchanged. An
+for each of the patch, growth and semantic diff; 55,000 bytes for raw/result
+configuration (40,000 before HAMCP-548); 131,072 bytes for complete approval
+projection; and 262,144 bytes for the artifact. Pointer and JSON depth/node
+bounds remain unchanged. An
 under-limit leaf count does not bypass another limit or execution check. Clients
 must not silently split or reorder a patch to evade these bounds.
 
@@ -198,6 +201,104 @@ Regression coverage includes the retained fixture through simulated approval,
 apply, duplicate suppression and exact restoration; 256-leaf approval/apply;
 257-and-larger safe refusal; and preservation of the existing bounds. Synthetic
 tests do not establish deployed acceptance or actual browser rendering.
+
+### Dashboard size ceiling and plan-store bounds (HAMCP-548)
+
+The raw and result configuration caps are both 55,000 bytes (2.12.0 decision
+sheet item A2, approved by Josh as relayed by the architect, 2026-11-28). The
+262,144-byte artifact bound is unchanged.
+
+What the cap guarantees: a dashboard the cap admits reads back under the
+default 60,000-byte MCP response, with about 1,300 bytes to spare over the
+largest read reply measured. Plan creation still refuses a result whose
+read-back would exceed the configured response limit (HAMCP-273), so a lower
+configured limit refuses by name before any write.
+
+What it does not guarantee: the plan artifact holds the pre-read
+configuration, the result and the risk evidence. On a dashboard at the cap
+that carries all 256 allowed action findings, one plan that replaces a lot of
+content can exceed the artifact bound. It is refused at plan time, by name,
+before any write, and the same change made as two plans goes through. Each of
+the two is approved on its own; a client still must not split a patch
+silently (see above). At the
+measured shapes (a sections view with its action cards four stacks deep, and
+a card view with them six stacks deep), a one-field edit stores for every
+kind of finding measured, and a pair of 6,000-byte replacements stores for
+every kind that leaves room for one. A single larger plan can be refused. How
+much fits depends on the kind of finding; there is no fixed worst kind. The
+kind with the largest findings measured (a 43-character action name) leaves
+room for less than a 6,000-byte pair under the cap, and the largest pair that
+fits stores: the cap binds first. Kinds with smaller findings leave more room,
+and the largest change that fits is refused, by the artifact bound or first
+by the 16,384-byte patch bound.
+
+A dashboard with more than 256 risk findings cannot be changed through
+Engineering at all, even to rename a view. It refuses by name
+(`risk_evidence_findings`) before any write. HAMCP-554 tracks a design so that
+unchanged findings stop blocking an unrelated edit.
+
+The artifact bounds are measured at plan time on the exact envelope the store
+writes, before any artifact exists. Each refuses with the public error
+`CONFIGURATION_VALIDATION_FAILED`, `details.reason =
+"dashboard_artifact_storage_error"`, and the observed size:
+
+| `constraint` | `stage` | `limit` | `observed` |
+| --- | --- | --- | --- |
+| `artifact_json_nodes` | `artifact` | 10,000 | artifact JSON nodes |
+| `artifact_json_depth` | `artifact` | 48 | artifact JSON depth |
+| `artifact_bytes` | `artifact` | 262,144 | canonical artifact bytes |
+
+When both JSON bounds are exceeded, the node bound is reported. Before
+HAMCP-548 these refused as `CHANGE_PLAN_STORAGE_ERROR`, a retryable storage
+error with no size, and a payload over the node bound escaped as an uncaught
+error while the plan hashed it. They are properties of the plan, so a retry
+cannot succeed; the public code is now the non-retryable
+`CONFIGURATION_VALIDATION_FAILED`. Any other failure while hashing still
+refuses as `CHANGE_PLAN_STORAGE_ERROR`, and the store keeps its own checks.
+
+When the planner's own JSON walk hits the node or depth bound, the refusal
+keeps `details.reason = "invalid_dashboard_patch"` and names `constraint`
+(`planning_json_nodes` or `planning_json_depth`), `stage` (`planning`) and
+`limit`. The planner does not measure the count, so `observed` is omitted, as
+everywhere in this contract, and `"observed_status":
+"not_measured_at_plan_time"` says so. Measuring it needs a planner change that
+is not part of HAMCP-548.
+
+The three pre-read bounds also refuse by name (approved by Josh as relayed by
+the architect, 2026-11-28). A dashboard read over one of them refuses before
+any plan exists, with the public error `CONFIGURATION_VALIDATION_FAILED`,
+`details.reason = "invalid_raw_dashboard_evidence"`, and the observed size:
+
+| `constraint` | `stage` | `limit` | `observed` |
+| --- | --- | --- | --- |
+| `raw_config_bytes` | `preread` | 55,000 | bytes of the canonical, ASCII-escaped configuration JSON (the form `config_hash` is computed over) |
+| `raw_json_nodes` | `preread` | 10,000 | configuration JSON nodes |
+| `raw_json_depth` | `preread` | 48 | configuration JSON depth |
+
+The node and depth counts are measured only after the bounded walk has
+refused, on the configuration the provider already returned, so a dashboard
+within the bounds is checked exactly as before. When both JSON bounds are
+exceeded, the node bound is reported. Before HAMCP-548 these refused as
+`{"reason": "invalid_raw_dashboard_evidence"}` with no size or limit. Every
+other raw-evidence refusal, including a configuration that is not exact JSON
+data (a non-finite number, a non-string key, a shared or cyclic container),
+keeps that unnamed form.
+
+As with HAMCP-143, reverting the cap does not establish that plans created
+under the larger cap work with an older binary, so binary downgrade alone is
+not a proven recovery procedure.
+
+Regression coverage (`tests/test_hamcp548_dashboard_ceiling.py`) includes both
+caps and the unchanged artifact bound; a dashboard at the cap planned through
+the reviewed provider at the default response limit; each artifact bound at,
+one over and one under its limit, with the observed value; the exact byte
+bound on non-ASCII text; the store's own unnamed refusal kept as defense in
+depth; the planning bounds without `observed`; every other dashboard error
+kind mapped as before; each pre-read bound at its limit and over it, with the
+observed value; the pre-read refusals that stay unnamed; and, at the stated
+shapes with all 256 findings, the one-field edit, the 6,000-byte pair, the
+change that goes through as two plans, the kind where the cap binds first,
+the kind the store refuses, and the 257-finding refusal.
 
 ## Canonical operational provider identity
 

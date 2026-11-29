@@ -4,17 +4,19 @@ from __future__ import annotations
 
 from datetime import datetime
 import hmac
-from typing import Final
+from typing import Any, Final
 
 from .constants import (
     CANONICAL_URL_PATH,
+    MAX_JSON_DEPTH,
+    MAX_JSON_NODES,
     MAX_RAW_CONFIG_BYTES,
     PROTOCOL_VERSION,
     RAW_EVIDENCE_MODEL,
     SUPPORTED_UPSTREAM_VERSIONS,
     UPSTREAM_CONFIG_HASH,
 )
-from .errors import RawEvidenceError
+from .errors import RawEvidenceError, json_bound_of
 from .identity import validate_operational_identity
 from .json_codec import clone_json, engineering_sha256, serialized_size, upstream_config_hash
 from .models import DashboardPreread, RawDashboardEvidence
@@ -51,6 +53,75 @@ EXPECTED_RELEASES: Final = {
         "ha_mcp_dashboard_read_v3",
     ),
 }
+
+
+# HAMCP-548: the three pre-read bounds a dashboard configuration can exceed,
+# each refused by name with the observed size and the limit.
+PREREAD_STAGE: Final = "preread"
+PREREAD_BOUND_CONSTRAINTS: Final = frozenset(
+    {"raw_config_bytes", "raw_json_nodes", "raw_json_depth"}
+)
+
+
+def is_preread_bound_refusal(exc: BaseException) -> bool:
+    """Return whether ``exc`` is a named pre-read bound refusal."""
+
+    return (
+        isinstance(exc, RawEvidenceError)
+        and exc.stage == PREREAD_STAGE
+        and exc.constraint in PREREAD_BOUND_CONSTRAINTS
+        and exc.observed is not None
+        and exc.limit is not None
+    )
+
+
+def _json_shape(value: Any) -> tuple[int, int] | None:
+    """``(nodes, deepest)`` counted as the shared JSON codec counts.
+
+    ``None`` when a container is reached twice (shared or cyclic): such a
+    value is not exact JSON data and stays an unnamed refusal.
+    """
+
+    seen: set[int] = set()
+    nodes = deepest = 0
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        nodes += 1
+        deepest = max(deepest, depth)
+        if isinstance(current, (list, dict)):
+            if id(current) in seen:
+                return None
+            seen.add(id(current))
+            items = current.values() if isinstance(current, dict) else current
+            stack.extend((item, depth + 1) for item in items)
+    return nodes, deepest
+
+
+def _json_bound_refusal(configuration: Any) -> RawEvidenceError | None:
+    """The node or depth bound ``configuration`` exceeds, named; nodes first."""
+
+    shape = _json_shape(configuration)
+    if shape is None:
+        return None
+    nodes, deepest = shape
+    if nodes > MAX_JSON_NODES:
+        return RawEvidenceError(
+            "Raw dashboard configuration exceeds the reviewed node bound",
+            constraint="raw_json_nodes",
+            observed=nodes,
+            limit=MAX_JSON_NODES,
+            stage=PREREAD_STAGE,
+        )
+    if deepest > MAX_JSON_DEPTH:
+        return RawEvidenceError(
+            "Raw dashboard configuration exceeds the reviewed depth bound",
+            constraint="raw_json_depth",
+            observed=deepest,
+            limit=MAX_JSON_DEPTH,
+            stage=PREREAD_STAGE,
+        )
+    return None
 
 
 def _require_timestamp(value: str) -> None:
@@ -125,6 +196,10 @@ def build_raw_dashboard_evidence(
         evidence_hash = engineering_sha256(preread.configuration)
         size = serialized_size(preread.configuration, ensure_ascii=True)
     except (TypeError, ValueError, OverflowError) as exc:
+        if json_bound_of(exc) is not None:
+            named = _json_bound_refusal(preread.configuration)
+            if named is not None:
+                raise named from exc
         raise RawEvidenceError("Dashboard configuration is not exact JSON data") from exc
     if not hmac.compare_digest(preread.config_hash, expected_upstream_hash):
         raise RawEvidenceError("Upstream config_hash does not match the raw configuration")
@@ -135,7 +210,13 @@ def build_raw_dashboard_evidence(
     ):
         raise RawEvidenceError("Dashboard operational identity baseline drifted")
     if size > MAX_RAW_CONFIG_BYTES:
-        raise RawEvidenceError("Raw dashboard configuration exceeds the reviewed bound")
+        raise RawEvidenceError(
+            "Raw dashboard configuration exceeds the reviewed bound",
+            constraint="raw_config_bytes",
+            observed=size,
+            limit=MAX_RAW_CONFIG_BYTES,
+            stage=PREREAD_STAGE,
+        )
 
     return RawDashboardEvidence(
         model=RAW_EVIDENCE_MODEL,

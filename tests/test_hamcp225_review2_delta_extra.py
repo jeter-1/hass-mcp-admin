@@ -21,7 +21,7 @@ class Mode(a.ServiceCase):
   self.core.add('r1')
   self.core.details['r1']={**a.header('r1'),'config':{'alias':'Token refresh'}}
   cap,_=await self.service.capture(automation_id='a1',run_id='r1')
-  page,_=await self.service.get(snapshot_id=cap['runs'][0]['snapshot_id'])
+  page,_=await self.service.get(snapshot_id=cap['runs'][0]['snapshot_id'],view='full')
   self.assertIn('Token refresh',json.dumps(page))
  async def test_default_mode_still_blocks_real_credentials(self):
   uri='mqtt'+':'+'//user:syntheticModeNeedle@host.invalid'
@@ -87,13 +87,15 @@ class ExtraCredentials(a.ServiceCase):
      self.assertTrue(any(call.args[0]==value for call in screen.call_args_list))
     self.assertTrue(partial)
     self.assertFalse(cross.store_holds(service.store.root,secret))
-    page,_=await service.get(snapshot_id=cap['runs'][0]['snapshot_id'])
-    self.assertFalse(cross.holds(page,secret))
+    for view in ('summary','full'):  # HAMCP-446
+     page,_=await service.get(snapshot_id=cap['runs'][0]['snapshot_id'],view=view)
+     self.assertFalse(cross.holds(page,secret))
     async def command(payload):return detail
-    with patch.object(a.compatibility,'ws_command',command),patch.object(a.compatibility,'HA_TOKEN',secret if number==5 else 'unrelatedSynthetic'):
-     output=json.loads(await a.compatibility.get_automation_trace('a1',run))
-    self.assertFalse(cross.holds(output,secret))
-    self.assertEqual(output['metadata']['completeness'],'partial')
+    for view in ('summary','full'):
+     with patch.object(a.compatibility,'ws_command',command),patch.object(a.compatibility,'HA_TOKEN',secret if number==5 else 'unrelatedSynthetic'):
+      output=json.loads(await a.compatibility.get_automation_trace('a1',run,view))
+     self.assertFalse(cross.holds(output,secret))
+     self.assertEqual(output['metadata']['completeness'],'partial')
 
 class Quarantine(a.ServiceCase):
  async def test_actual_twenty_stub_bound_and_expiry(self):

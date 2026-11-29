@@ -357,7 +357,10 @@ class TraceIdentityBoundaryTests(traces.ServiceCase):
                 captured, _ = await self.service.capture(automation_id="a1", run_id=run_id)
                 run = captured["runs"][0]
                 self.assertEqual((run["outcome"], run["completeness"]), ("captured", "partial"))
-                page, partial = await self.service.get(snapshot_id=run["snapshot_id"])
+                summary, partial = await self.service.get(snapshot_id=run["snapshot_id"])
+                self.assertTrue(partial)
+                self.assertNotIn(needle, json.dumps(summary))  # HAMCP-446: the default view
+                page, partial = await self.service.get(snapshot_id=run["snapshot_id"], view="full")
                 self.assertTrue(partial)
                 config = next(unit["value"] for unit in page["units"] if unit["kind"] == "config")
                 self.assertEqual((config["id"], config["alias"], config["entity_id"]),
@@ -375,10 +378,11 @@ class TraceIdentityBoundaryTests(traces.ServiceCase):
             with self.subTest(credential=label):
                 async def command(payload, value=value):
                     return identity_detail("r1", value)
-                with patch.object(traces.compatibility, "ws_command", command):
-                    envelope = json.loads(await traces.compatibility.get_automation_trace("a1", "r1"))
-                self.assertNotIn(needle, json.dumps(envelope))
-                self.assertEqual(envelope["metadata"]["completeness"], "partial")
+                for view in ("summary", "full"):  # HAMCP-446
+                    with patch.object(traces.compatibility, "ws_command", command):
+                        envelope = json.loads(await traces.compatibility.get_automation_trace("a1", "r1", view))
+                    self.assertNotIn(needle, json.dumps(envelope))
+                    self.assertEqual(envelope["metadata"]["completeness"], "partial")
 
 
 class LiveShapedReadTests(review1.Harness):

@@ -32,6 +32,7 @@ from ..trace_normalization import (
     trace_sanitization_partial,
 )
 from ..sanitization import ReferenceMarkerRegistry
+from .. import trace_path_summary
 from . import contracts as c
 from .store import StoreError, TraceSnapshotStore
 
@@ -879,8 +880,12 @@ class TraceSnapshotService:
     def _mac(self, value, caller):
         return hmac.new(self.secret, (value + ":" + caller).encode(), hashlib.sha256).hexdigest()
 
-    async def list(self, *, automation_id="", limit=20, cursor=""):
-        c.validate_list({"automation_id": automation_id, "limit": limit, "cursor": cursor})
+    async def list(self, *, automation_id="", limit=20, cursor="", include_path=False):
+        c.validate_list({"automation_id": automation_id, "limit": limit, "cursor": cursor,
+                         "include_path": include_path})
+        if include_path:
+            # HAMCP-446 (C-5): each row costs a record read, so the page is smaller.
+            limit = min(limit, c.PATH_LIST_LIMIT)
         caller = current_caller_id()
         after = None
         if cursor:
@@ -897,18 +902,48 @@ class TraceSnapshotService:
         if after is not None:
             entries = [e for e in entries if (e["captured_at_ms"], e["snapshot_id"]) < after]
         page, more = entries[:limit], len(entries) > limit
-        next_cursor = None
-        if more:
-            last = page[-1]
-            key = f"{last['captured_at_ms']}:{last['snapshot_id']}"
-            next_cursor = key + ":" + self._mac(f"list:{key}:{automation_id}", caller)
-        result = {
-            "snapshots": [self._public_entry(e) for e in page],
-            "next_cursor": next_cursor,
-            "store": self._usage(index),
-        }
-        return self._exit(result, False, audit={"returned_snapshots": len(page),
-                                                "continuation": bool(cursor)})
+        rows = [self._public_entry(e) for e in page]
+        if include_path:
+            paths = await self._run(self._paths, page)
+            rows = [{**row, **path} for row, path in zip(rows, paths)]
+        while True:
+            next_cursor = None
+            if more:
+                last = page[len(rows) - 1]
+                key = f"{last['captured_at_ms']}:{last['snapshot_id']}"
+                next_cursor = key + ":" + self._mac(f"list:{key}:{automation_id}", caller)
+            result = {
+                "snapshots": rows,
+                "next_cursor": next_cursor,
+                "store": self._usage(index),
+            }
+            # HAMCP-446 (C-5): a path page is trimmed from its end to the page
+            # bound; the cursor continues after the last row kept.
+            if not include_path or len(rows) <= 1 or len(c.canonical(result)) <= c.PAGE_BYTES:
+                break
+            rows = rows[:-1]
+            more = True
+        return self._exit(result, False, audit={"returned_snapshots": len(rows),
+                                                "continuation": bool(cursor),
+                                                "include_path": bool(include_path)})
+
+    def _paths(self, entries):
+        """Each entry's path digest from its own record, read and digest-checked."""
+
+        paths = []
+        with self.store.transaction():
+            for entry in entries:
+                record, damage = self.store.read_record(entry)
+                if damage is not None:
+                    # The damaged bytes are never parsed; only the fixed reason.
+                    paths.append({"path": None, "path_unavailable": damage["reason"]})
+                    continue
+                summary = trace_path_summary.summarize_record(
+                    record, snapshot_id=entry["snapshot_id"],
+                    captured_at=c.utc_text(entry["captured_at_ms"] / 1000),
+                    partial=entry["completeness"] == "partial")
+                paths.append({"path": trace_path_summary.path_digest(summary)})
+        return paths
 
     @staticmethod
     def _units(record):
@@ -959,10 +994,12 @@ class TraceSnapshotService:
             raise c.TraceSnapshotError("store_invalid")
         return entry, record
 
-    async def get(self, *, snapshot_id, cursor=""):
-        c.validate_get({"snapshot_id": snapshot_id, "cursor": cursor})
+    async def get(self, *, snapshot_id, cursor="", view=trace_path_summary.DEFAULT_VIEW):
+        c.validate_get({"snapshot_id": snapshot_id, "cursor": cursor, "view": view})
         caller = current_caller_id()
         entry, record = await self._run(self._read, snapshot_id, _ms(self.clock()))
+        if view == "summary":
+            return await self._get_summary(snapshot_id, cursor, caller, entry, record)
         page_index = 0
         if cursor:
             cursor_id, raw_page, mac = cursor.split(":")
@@ -991,6 +1028,40 @@ class TraceSnapshotService:
         }
         partial = entry["completeness"] == "partial" or bool(omitted)
         return self._exit(result, partial, audit={"snapshot_id": snapshot_id, "page": page_index},
+                          evidence=record.get("sanitization"))
+
+    async def _get_summary(self, snapshot_id, cursor, caller, entry, record):
+        """HAMCP-446 (C-4): the path summary of a held record, paged.
+
+        The cursor keeps the full view's text form, but its MAC covers
+        ``get:summary:``, so a cursor of one view never opens the other.
+        """
+
+        page_index = 0
+        if cursor:
+            cursor_id, raw_page, mac = cursor.split(":")
+            page_index = int(raw_page)
+            expected = self._mac(f"get:summary:{cursor_id}:{page_index}:{entry['sha256']}", caller)
+            if cursor_id != snapshot_id or page_index == 0 or not hmac.compare_digest(mac, expected):
+                raise c.TraceSnapshotError("invalid_cursor")
+        public = self._public_entry(entry)
+        partial = entry["completeness"] == "partial"
+        summary = await asyncio.to_thread(
+            trace_path_summary.summarize_record, record, snapshot_id=snapshot_id,
+            captured_at=public["captured_at"], partial=partial)
+
+        def cursor_for(index):
+            return f"{snapshot_id}:{index}:" + self._mac(
+                f"get:summary:{snapshot_id}:{index}:{entry['sha256']}", caller)
+
+        chosen = await asyncio.to_thread(
+            trace_path_summary.page, summary, page_index,
+            reserve=len(cursor_for(9999)), cursor_for=cursor_for)
+        if chosen is None:
+            raise c.TraceSnapshotError("invalid_cursor")
+        result = {"snapshot": public, "core": record.get("core"), "note": record.get("note"), **chosen}
+        return self._exit(result, partial, audit={"snapshot_id": snapshot_id, "page": page_index,
+                                                  "view": "summary"},
                           evidence=record.get("sanitization"))
 
     # ------------------------------------------------------------------
