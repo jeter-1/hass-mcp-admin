@@ -12,9 +12,10 @@ sanitized id, so the digest, the order and ``omitted_ids`` never carry text
 the sanitizer withheld. The rest of a row is projected and sanitized only for
 the page's window. Sanitizer counts are kept per helper, so redaction counts
 and their partial reasons describe only the rows the page returns. The
-``field_drift`` and ``options_truncated`` reasons are kept per helper too
-(HAMCP-543): a page carries them only for the rows it returns or names in
-``omitted_ids``.
+``field_drift`` and ``options_truncated`` reasons of a stored helper are kept
+per helper too (HAMCP-543): a page carries them only for the rows it returns
+or names in ``omitted_ids``. ``field_drift`` from the entity registry read is
+still request-wide.
 """
 
 from __future__ import annotations
@@ -180,9 +181,13 @@ async def report(
         raise c.HelperSettingsError("sources_unavailable")
     if unavailable:
         reasons.add("source_unavailable")
-    for result in (registry, *lists.values()):
+    if registry.status == core.PARTIAL:
+        reasons.update(registry.partial)
+    for result in lists.values():
         if result.status == core.PARTIAL:
-            reasons.update(result.partial)
+            # A list read checks only ``name``, which ``project`` flags on
+            # its own row; its ``field_drift`` is kept per helper below.
+            reasons.update(set(result.partial) - {"field_drift"})
     if registry.status == core.UNAVAILABLE:
         reasons.add("entity_registry_unavailable")
         index = None

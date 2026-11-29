@@ -658,6 +658,43 @@ class RowReasonPagingTests(Base):
         self.assertEqual([row["helper_key"] for row in pages[1]["helpers"]], ["input_select/synthetic_mode_cc"])
         self.assertReasonsFollowRows(pages, {"input_select/synthetic_mode_bb": set(self.ROW_REASONS)})
 
+    async def test_deferred_name_drift_row_reports_on_the_page_that_holds_it(self):
+        # The list read flags a non-string ``name`` too; that flag is the row's.
+        await self.assertDeferredRowKeepsItsReason(
+            {"id": "synthetic_mode_zz", "name": 7, "options": ["a"]}, "field_drift")
+        pages = await self.walk(limit=10, budget=2_500)
+        holding = [self.by_key(page) for page in pages if "input_select/synthetic_mode_zz" in self.shown(page)]
+        self.assertIn("name", holding[0]["input_select/synthetic_mode_zz"]["invalid_fields"])
+
+    async def test_name_drift_stays_on_its_own_page_in_either_order(self):
+        for drift_id, plain_id in (("synthetic_mode_bb", "synthetic_mode_aa"),
+                                   ("synthetic_mode_aa", "synthetic_mode_bb")):
+            with self.subTest(drift=drift_id):
+                self.set_rows("input_select", [{"id": plain_id, "name": "Plain", "options": ["a"]},
+                                               {"id": drift_id, "name": 7, "options": ["a"]}])
+                pages = await self.walk(limit=1)
+                self.assertEqual(len(pages), 2)
+                key = f"input_select/{drift_id}"
+                for page in pages:
+                    rows = self.by_key(page)
+                    if key in rows:
+                        self.assertEqual(rows[key]["invalid_fields"], ["name"])
+                        self.assertEqual(page["partial_reasons"], ["field_drift"])
+                    else:
+                        self.assertEqual((page["completeness"], page["partial_reasons"]), ("complete", []))
+                self.assertReasonsFollowRows(pages, {key: {"field_drift"}})
+
+    async def test_entity_registry_field_drift_is_still_request_wide(self):
+        # HAMCP-543 R1-F2: left request-wide; a registry row is not a helper row.
+        self.values["config/entity_registry/list"] = [
+            registry_row("input_select.synthetic_drift", "input_select", "synthetic_other", labels=5)]
+        self.set_rows("input_select", [{"id": "synthetic_mode_aa", "name": "Plain", "options": ["a"]},
+                                       {"id": "synthetic_mode_bb", "name": "Plain", "options": ["a"]}])
+        pages = await self.walk(limit=1)
+        self.assertEqual(len(pages), 2)
+        for page in pages:
+            self.assertIn("field_drift", page["partial_reasons"])
+
     async def test_rows_without_drift_or_truncation_raise_no_row_reason_on_any_page(self):
         self.set_rows("input_select", [*self.fillers(5),
                                        {"id": "synthetic_mode_zz", "name": "Plain", "options": ["a", "b"]}])
