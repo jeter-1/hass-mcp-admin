@@ -960,6 +960,18 @@ class PrereadUnnamedTests(unittest.TestCase):
                 config = board([{"type": "markdown", "content": value}])
                 self.assert_unnamed(self.refusal_of(config))
 
+    def test_a_non_json_value_before_the_node_bound_stays_unnamed(self):
+        # The codec reaches the non-finite number first, so its refusal is
+        # not a bound refusal, although the whole value is over the bound.
+        config = board(
+            [
+                {"type": "markdown", "content": float("nan")},
+                {"type": "custom:synthetic-grid", "cells": [0] * MAX_JSON_NODES},
+            ]
+        )
+        self.assertGreater(walk(config)[0], MAX_JSON_NODES)
+        self.assert_unnamed(self.refusal_of(config))
+
     def test_a_named_refusal_carries_only_fixed_tokens_and_counts(self):
         config = digits(MAX_JSON_NODES)
         refusal = self.refusal_of(config)
