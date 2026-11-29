@@ -139,8 +139,9 @@ FAILURE_EXECUTIONS = frozenset({
 OUTCOMES = ("captured", "already_captured", "trace_not_retained", "run_in_progress",
             "over_size_bound", "store_full", "read_failed", "failures_protected",
             "duplicate_condition_blocked")
-# HAMCP-546 (PR C, Q2): a watch capture of a failed_conditions run whose path
-# (outcome, last step and branches) the watch already holds is not stored
+# HAMCP-546 (PR C, Q2): on a watch with include_condition_failures, a capture
+# of a failed_conditions run without an error field whose path (outcome, last
+# step and branches) the watch already holds is not stored
 # (``duplicate_condition_blocked``). It is read, marked seen and counted
 # (``duplicate_condition_blocked_count``, runtime only); it is not an
 # uncaptured run. Executed and failure runs keep their rules.

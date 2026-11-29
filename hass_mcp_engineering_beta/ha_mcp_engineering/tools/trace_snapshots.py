@@ -154,9 +154,9 @@ async def set_automation_trace_watch(
     field; executed: every run except failed_conditions and not_triggered).
     include_condition_failures (add only, refused on another action; default
     false; a replacing add sets it again) also captures failed_conditions
-    runs in either mode; a
-    failed_conditions run whose path the watch already holds is not stored
-    and evicts nothing (duplicate_condition_blocked_count, runtime only).
+    runs in either mode; such a run without an error field whose path the
+    watch already holds is not stored and evicts nothing
+    (duplicate_condition_blocked_count, runtime only).
     Each watch keeps at most 20 snapshots; past that it evicts its own, one
     at a time: an unreadable record first, then the oldest snapshot whose
     path (outcome, last step and branches) is held more than once, then in

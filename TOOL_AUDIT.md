@@ -108,6 +108,38 @@ One best-effort `trace_watch_expiring` audit row is written per watch per
 term. Which rows were written is held in memory, so a restart can write a
 row again.
 
+## Condition-blocked watch capture (2.12.0 build, HAMCP-546 PR C)
+
+There is no new tool, route, permission or Home Assistant write; the catalog
+stays at 89 tools. The default modes are unchanged (Josh: "Ok for the trace
+snapshots", Q1 and Q2 as relayed).
+
+**`set_automation_trace_watch`**
+- New optional input `include_condition_failures` (strict boolean, default
+  false). It is an `add` input only: on `remove`, `list` or `renew` any
+  value other than false is refused as `invalid_arguments`, with no Core
+  call. A replacing `add` sets it again, as it sets the mode.
+- With it, the watch also captures `failed_conditions` runs in either mode.
+  `not_triggered` runs are never captured.
+- A captured `failed_conditions` run without an `error` field whose path
+  (outcome, last step and branches) the watch already holds is not stored
+  and evicts nothing: outcome `duplicate_condition_blocked`. Executed and
+  failure runs keep today's rules; the quota and eviction order are
+  unchanged.
+- Watch rows add `include_condition_failures` and the runtime-only
+  `duplicate_condition_blocked_count`; lapsed rows add
+  `include_condition_failures`; `counter_scopes` names the new count.
+- The audit row of an `add` records `include_condition_failures`.
+
+**Store.** The flag is kept in the watch sidecar as `condition_capture`
+(sorted watch IDs, at most 40). It is written only while not empty, under the
+slot model `trace-watch-sidecar-v2`; otherwise the slot is the exact v1 shape,
+so a store that never set the flag is written byte for byte as 2.11.0 wrote
+it. Shipped 2.11.0 treats a v2 slot as damage: a downgrade resets the sidecar
+state (priority, renewal and lapsed records, and the flag) and keeps every
+watch and snapshot readable. The fixture and its shipped-code verdicts are in
+`tests/fixtures/hamcp546_v2_11_0_trace_store_provenance.json`.
+
 ## Trace watch connection, skips and eviction (2.4.2-beta.15, HAMCP-431, HAMCP-524, HAMCP-389)
 
 No new tool, route, permission, option or Home Assistant write. The

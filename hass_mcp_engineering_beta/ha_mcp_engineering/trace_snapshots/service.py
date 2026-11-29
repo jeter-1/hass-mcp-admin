@@ -843,11 +843,14 @@ class TraceSnapshotService:
                     signature = record_signature(item.record, entry)
                     own = sorted((e for e in index["snapshots"] if e["watch_id"] == watch_id),
                                  key=capture_order)
-                    if entry["script_execution"] == "failed_conditions" and any(
-                            held is not None and held[0] == signature[0]
-                            for held in (self._held_signature(e, pending) for e in own)):
+                    if (entry["script_execution"] == "failed_conditions" and not signature[1]
+                            and self._conditions(index, watch_id) and any(
+                                held is not None and held[0] == signature[0]
+                                for held in (self._held_signature(e, pending) for e in own))):
                         # HAMCP-546 (PR C, Q2): a blocked run whose path the
                         # watch already holds is not stored and evicts nothing.
+                        # Only on a flagged watch, and never for a failure (an
+                        # error field): those keep today's rules.
                         outcomes[item.run_id] = "duplicate_condition_blocked"
                         continue
                     excess = max(0, len(own) - c.WATCH_QUOTA + 1)
