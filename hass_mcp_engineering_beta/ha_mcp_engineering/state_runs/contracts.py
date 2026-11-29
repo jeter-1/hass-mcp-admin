@@ -65,6 +65,7 @@ PARTIAL_REASONS = frozenset({
     "no_statistics_for_id",     # Core has no statistics metadata for the entity
     "type_not_available",       # the entity's statistics lack the statistic
     "missing_rows",             # hourly rows absent or null: gaps
+    "no_hour_in_window",        # no hour starts in the window: nothing read
     "redacted_by_policy",       # the shared sanitizer withheld the unit
     "truncated_text",           # the shared sanitizer shortened the unit
 })

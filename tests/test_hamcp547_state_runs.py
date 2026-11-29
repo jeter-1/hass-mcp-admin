@@ -300,15 +300,18 @@ class ArgumentTests(unittest.TestCase):
 
 class ReducerTests(unittest.TestCase):
     def test_reducer_matches_a_brute_force_oracle(self):
-        generator = random.Random(547)
         for trial in range(400):
+            # Each trial has its own fixed seed, named in the subTest, so one
+            # failing trial reproduces alone.
+            seed = 547_000 + trial
+            generator = random.Random(seed)
             segments, t = [], S
             for _ in range(generator.randint(0, 25)):
                 width = generator.randint(1, 6) * SECOND
                 segments.append((t, t + width, generator.choice((True, True, False, None))))
                 t += width
             top = generator.randint(1, 8)
-            with self.subTest(trial=trial):
+            with self.subTest(seed=seed, trial=trial):
                 longest, run_count, matched = service.reduce_runs(segments, top)
                 expected, expected_count, expected_matched = oracle_reduce(segments, top)
                 self.assertEqual([(us(run["start"].rstrip("Z")), us(run["end"].rstrip("Z")),
@@ -377,15 +380,16 @@ class HistoryOracle(Base):
 
 class HistoryTests(HistoryOracle):
     async def test_history_runs_match_an_unsliced_oracle_with_and_without_halving(self):
-        generator = random.Random(5470)
         for trial in range(24):
+            seed = 5_470_000 + trial
+            generator = random.Random(seed)
             self.history.rows, self.client.calls = [], []
             before = trial % 3 != 0
             self.fill(generator, S, S + 20 * DAY, before=before)
             self.client.refuse = (lambda span: span > 2 * DAY + MS) if trial % 2 else None
             states = generator.choice((["on"], ["on", "idle"], ["unavailable"]))
             req = history_request(S, S + 20 * DAY, match={"states": states}, top=20)
-            with self.subTest(trial=trial):
+            with self.subTest(seed=seed, trial=trial):
                 reply = await self.read(req)
                 self.assert_oracle(reply, req, states)
                 reasons = [reason["reason"] for reason in reply["partial_reasons"]]
@@ -432,6 +436,104 @@ class HistoryTests(HistoryOracle):
         self.history.add(seam - native_overlap(), "off")
         reply = await self.read(history_request(S, S + 10 * DAY))
         self.assertEqual(as_runs(reply), [(S, seam - native_overlap(), True, False)])
+
+    async def test_an_unaligned_start_slices_from_start_and_matches_the_unsliced_oracle(self):
+        # Slices step 7 days of UTC time from the requested start, never
+        # from a day boundary. Two starts: an odd minute and millisecond, and
+        # one given with a Chicago CDT offset 0.75 s before the 2026-11-01
+        # change to CST (07:00Z), ending on a CST offset. Rows sit on and
+        # around every seam.
+        overlap = native_overlap()
+        windows = (
+            (arg(S + 13 * 60 * SECOND + 7 * SECOND + 123 * MS), arg(S + 19 * DAY + 5 * HOUR + 41 * MS)),
+            ("2026-11-01T01:59:59.250-05:00", "2026-11-20T08:17:00.500-06:00"),
+        )
+        for window, (start_text, end_text) in enumerate(windows):
+            req = c.validate_arguments({"entity_id": ENTITY, "start": start_text, "end": end_text,
+                                        "match": {"states": ["on"]}, "top": 20}, now_ms=NOW_MS)
+            seams = [req.start_us + 7 * DAY, req.start_us + 14 * DAY]
+            for trial in range(6):
+                seed = 5_471_000 + 100 * window + trial
+                generator = random.Random(seed)
+                self.history.rows, self.client.calls = [], []
+                self.fill(generator, req.start_us, req.end_us, before=trial % 3 != 0)
+                # Each seam gets its own subset of edge rows; a seam with none
+                # in (low - 1 ms, low] takes the previous slice's state.
+                for seam in seams:
+                    for ts in (seam - overlap, seam - overlap // 2, seam, seam + MS):
+                        if generator.random() < 0.5:
+                            self.history.add(ts, "on")
+                # Consecutive rows always differ, so Core's collapsing hides none.
+                rows, last = [], None
+                for ts, state in sorted(self.history.rows):
+                    if state == last:
+                        state = generator.choice([other for other in ("on", "off", "idle") if other != last])
+                    rows.append((ts, state))
+                    last = state
+                self.history.rows[:] = rows
+                self.client.refuse = (lambda span: span > 2 * DAY + MS) if trial % 2 else None
+                with self.subTest(seed=seed, start=start_text, trial=trial):
+                    reply = await self.read(req)
+                    # The same runs, run count, matched time and row count as
+                    # the oracle that never slices: no gap and no double count.
+                    self.assert_oracle(reply, req, ["on"])
+                    # The accepted reads tile [start, end) end to end (a
+                    # refused read is retried, halved, from the same low).
+                    # Each is read from low - 1 ms, or the latest microsecond
+                    # before it with no row of the previous slice.
+                    refuse = self.client.refuse or (lambda span: False)
+                    read = [(low, high) for low, high in self.client.calls if not refuse(high - low)]
+                    lows = [req.start_us] + [high for _, high in read[:-1]]
+                    self.assertEqual(read[-1][1], req.end_us)
+                    self.assertEqual(read[0][0], req.start_us - overlap)
+                    stamped = {ts for ts, _ in rows}
+                    for (begin, _), low in zip(read[1:], lows[1:]):
+                        self.assertIn(low - overlap - begin, (0, 1))
+                        self.assertNotIn(begin, stamped)
+                    if not trial % 2:
+                        self.assertEqual(lows, [req.start_us] + seams)
+        self.assertEqual(req.start_us, us("2026-11-01T06:59:59.250"))
+
+    async def test_a_row_at_the_seam_request_start_is_never_hidden(self):
+        # A row stamped exactly at low - 1 ms that differs from the state
+        # before it: Core would leave it out and collapse the later rows
+        # against the older state, losing (a) a return to that state exactly
+        # at low and (b) the first later return to it.
+        overlap = native_overlap()
+        seam = S + 7 * DAY
+        cases = {
+            "back at low": [(S - HOUR, "off"), (seam - overlap, "on"), (seam, "off"), (seam + MS, "on")],
+            "back later": [(S - HOUR, "off"), (seam - overlap, "on"), (seam + HOUR, "off"), (seam + 2 * HOUR, "on")],
+        }
+        for label, history in cases.items():
+            with self.subTest(label):
+                self.history.rows, self.client.calls = [], []
+                for ts, state in history:
+                    self.history.add(ts, state)
+                req = history_request(S, S + 9 * DAY, match={"states": ["on"]}, top=20)
+                reply = await self.read(req)
+                self.assert_oracle(reply, req, ["on"])
+                self.assertEqual([low for low, _ in self.client.calls], [S - overlap, seam - overlap - 1])
+                self.assertEqual(reply["run_count"], 2)
+
+    async def test_a_row_at_the_window_request_start_stays_unseen(self):
+        # The disclosed residual, pinned so any change to it shows: the first
+        # slice has no previous slice, so a row stamped exactly at start - 1 ms
+        # is not seen. Core reports the older state there and collapses the
+        # return to it.
+        overlap = native_overlap()
+        for ts, state in ((S - HOUR, "off"), (S - overlap, "on"), (S + HOUR, "off"), (S + 2 * HOUR, "on")):
+            self.history.add(ts, state)
+        req = history_request(S, S + DAY, match={"states": ["on"]}, top=20)
+        reply = await self.read(req)
+        self.assertEqual([low for low, _ in self.client.calls], [S - overlap])
+        # The truth is "on" over [S, S + 1 h) and from S + 2 h; the reply has
+        # only the second run, with no partial reason.
+        expected = oracle_history(self.history.rows, req.start_us, req.end_us, {"on"})
+        self.assertEqual(expected["runs"], [(S, S + HOUR, True, False), (S + 2 * HOUR, S + DAY, False, True)])
+        self.assertEqual(as_runs(reply), [(S + 2 * HOUR, S + DAY, False, True)])
+        self.assertEqual((reply["run_count"], reply["matched_seconds"]), (1, 22 * 3600))
+        self.assertEqual(reply["partial_reasons"], [])
 
     async def test_halving_on_the_bare_refusal_stays_halved(self):
         self.history.add(S - HOUR, "on")
@@ -656,6 +758,21 @@ class StatisticsTests(Base):
         # The grid begins at the first whole hour; the last segment ends at end.
         self.assertEqual(as_runs(reply), [((start + HOUR_MS) * MS, (start + 2 * HOUR_MS + 60_000) * MS, True, True)])
         self.assertEqual(reply["coverage"]["from"], iso((start + HOUR_MS) * MS))
+
+    async def test_a_window_with_no_hour_start_is_partial_and_reads_no_rows(self):
+        # R1-001: an empty hourly grid is no answer, never a complete zero.
+        start = us("2026-11-20T10:00:00") // MS
+        self.values({start: 1.0, start + HOUR_MS: 1.0})
+        reply = await self.read(statistics_request(start + 10 * 60_000, start + 40 * 60_000, match={"below": 5}))
+        self.assertEqual(reply["partial_reasons"], [{"reason": "no_hour_in_window"}])
+        self.assertIn("no_hour_in_window", c.PARTIAL_REASONS)
+        self.assertEqual((reply["partial"], reply["completeness"], reply["run_count"]), (True, "partial", 0))
+        self.assertEqual((reply["coverage"]["from"], reply["coverage"]["to"], self.row_commands()), (None, None, []))
+        # One hour start in the window, its row present: complete.
+        self.stats.calls = []
+        reply = await self.read(statistics_request(start + 10 * 60_000, start + HOUR_MS + 10 * 60_000,
+                                                   match={"below": 5}))
+        self.assertEqual((reply["partial_reasons"], reply["completeness"], reply["run_count"]), ([], "complete", 1))
 
     async def test_unusable_statistics_are_partial_and_read_no_rows(self):
         start = us("2026-11-20T00:00:00") // MS

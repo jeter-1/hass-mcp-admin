@@ -2,9 +2,11 @@
 
 ``history`` scans slices ``[a, b)``, each the unchanged HAMCP-511 request
 from ``a - 1 ms`` (Core leaves a row stamped exactly at the requested start
-out of both the start state and the changes, so the overlap keeps it). The
-state in force at ``a`` is the last row at or before ``a``; the changes are
-the rows after ``a``. A slice starts at 7 days. Only the bare single-read
+out of both the start state and the changes, so the overlap keeps it). A
+later slice moves that start back, a microsecond at a time, off any row the
+previous slice saw, since Core also collapses the later rows against the
+older state it reports there. The state in force at ``a`` is the last row at
+or before ``a``; the changes are the rows after ``a``. A slice starts at 7 days. Only the bare single-read
 refusal (``native.SLICE_REFUSED``: an oversize body, and also a disconnect,
 a redirect or a Unicode error, which the transport reports the same way)
 halves it, down to 1 hour, and only after the lease and the route
@@ -165,8 +167,8 @@ class _History:
         if not self.reader.current():
             raise _fail("provider_authority_changed")
 
-    async def _slice(self, low: int, high: int):
-        """Rows for ``[low, high)`` or ``None`` when the read budget is spent."""
+    async def _slice(self, low: int, high: int, start: int):
+        """Rows for ``[low, high)``, read from ``start``, or ``None`` when the read budget is spent."""
 
         size = high - low
         while True:
@@ -174,8 +176,7 @@ class _History:
                 return None, high
             self._recheck()
             self.reads += 1
-            rows = await self.reader.read_slice(self.request.entity_id, format_us(low - OVERLAP_US),
-                                                format_us(high))
+            rows = await self.reader.read_slice(self.request.entity_id, format_us(start), format_us(high))
             if rows == history_native.SLICE_REFUSED:
                 # F2 (b): halve only on the bare refusal, with the lease and
                 # route generation unchanged.
@@ -198,9 +199,17 @@ class _History:
         gaps = rows = 0
         low, size = request.start_us, c.FIRST_SLICE_US
         budget_spent = False
-        carried = None  # the state in force at the end of the previous slice
+        seen: set = set()  # the row times of the previous slice
         while low < request.end_us:
-            got, high = await self._slice(low, min(low + size, request.end_us))
+            # Core leaves a row stamped exactly at the requested start out of
+            # both the start state and the changes, and collapses the later
+            # rows against the older state it reports there. The previous
+            # slice saw every row before low, so a later slice is read from
+            # the latest microsecond at or before low - 1 ms with no row.
+            start = low - OVERLAP_US
+            while start in seen:
+                start -= 1
+            got, high = await self._slice(low, min(low + size, request.end_us), start)
             if got is None:
                 budget_spent = True
                 break
@@ -213,13 +222,9 @@ class _History:
             pieces: list = []
             cursor, state = low, None
             if initial:
-                # Core stamps the state in force at the requested start
-                # (low - 1 ms) and leaves out a row stamped exactly there.
-                # The previous slice saw every row before low, so at a seam
-                # its last state is exact; rows in (low - 1 ms, low] are
-                # changes.
-                seam = [value for ts, value in initial if ts > low - OVERLAP_US]
-                state = seam[-1] if seam else carried if carried is not None else initial[-1][1]
+                # Core stamps the state in force at the requested start; with
+                # no row hidden there, the last row at or before low is exact.
+                state = initial[-1][1]
                 if not started and initial[-1][0] < low:
                     rows += 1
             for ts, value in changes:
@@ -240,7 +245,7 @@ class _History:
                     continue
                 started = True
                 segments.append((t0, t1, match(value)))
-            carried = state
+            seen = {ts for ts, _ in got}
             low = high
         reasons: list[dict] = []
         # Segments run to the end of the last slice read: the window end, or
@@ -278,6 +283,11 @@ class _Statistics:
         if statistic not in statistics_contracts.available_types(entry["mean_type"], entry["has_sum"]):
             return _Scan([], [{"reason": "type_not_available", "statistic": statistic}], None, None, 0, 0, unit)
         hour = statistics_contracts.HOUR_MS
+        first = -(-start_ms // hour) * hour
+        grid = range(first, end_ms, hour)
+        if not grid:
+            # No hour starts in [start, end): nothing to read, and no answer.
+            return _Scan([], [{"reason": "no_hour_in_window"}], None, None, 0, 0, unit)
         values: dict[int, Any] = {}
         for low, high in statistics_contracts.chunks(start_ms, end_ms, "hour"):
             for row_start, _, (value,) in await self.reader.rows(request.entity_id, low, high, "hour",
@@ -285,8 +295,6 @@ class _Statistics:
                 if row_start in values:
                     raise _fail("representation_invalid")
                 values[row_start] = value
-        first = -(-start_ms // hour) * hour
-        grid = range(first, end_ms, hour)
         if any(point not in grid for point in values):
             raise _fail("representation_invalid")
         match = matcher(request)
