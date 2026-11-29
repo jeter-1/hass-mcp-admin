@@ -499,23 +499,48 @@ def _bounded_history(entity_id: str, data: Any) -> str:
     complete. An oversize single-entity history now keeps whole rows only and
     says how many were withheld and where to continue. Any other shape keeps
     the generic bound, which the dispatcher reports as partial.
+
+    HAMCP-539: the configured secret path is redacted before the size bound
+    on both branches (HAMCP-288). Each row is redacted before it is sized, so
+    the prefix is sized, and its cursor taken, on the rows the reply carries.
+    Rows are redacted only as far as the budget reaches, so the cost follows
+    the reply, not the whole window.
     """
+    from .. import secret_paths
+
     budget = min(MAX_CHARS, SETTINGS.response_size_limit) - HISTORY_ENVELOPE_RESERVE
 
     def size(value):
         return len(json.dumps(value, separators=(",", ":"), default=str))
 
+    def render(value):
+        # The redaction dump_json applies (models/responses.py), with this
+        # reply's own separators: every string and key, then the text.
+        value = secret_paths.redact_tree(value)
+        output = json.dumps(value, default=str)
+        if secret_paths.contains(output):
+            try:
+                value = json.loads(secret_paths.redact(output))
+            except ValueError:
+                value = secret_paths.MARKER
+            output = json.dumps(value, default=str)
+        return output
+
     rows = data[0] if isinstance(data, list) and len(data) == 1 and isinstance(data[0], list) else None
-    if rows is None or size(data) <= budget:
+    if rows is None:
         return dump(data)
-    low, high = 0, len(rows)  # the largest prefix whose rows fit
-    while low < high:
-        middle = (low + high + 1) // 2
-        if size([rows[:middle]]) <= budget:
-            low = middle
-        else:
-            high = middle - 1
-    following = rows[low]
+    # The largest prefix whose redacted rows fit: ``[[a,b]]`` is four
+    # brackets and one comma between rows.
+    kept, used = [], len("[[]]")
+    for row in rows:
+        row = secret_paths.redact_tree(row)
+        used += size(row) + (1 if kept else 0)
+        if used > budget:
+            break
+        kept.append(row)
+    else:
+        return dump([kept])
+    low, following = len(kept), row
     cursor = following.get("last_changed") if isinstance(following, dict) else None
     cursor = cursor if isinstance(cursor, str) else None
     metadata = {
@@ -536,10 +561,9 @@ def _bounded_history(entity_id: str, data: Any) -> str:
         + ("Continue from metadata.cursor with get_history_slices." if cursor is not None
            else "Request fewer hours to read the rest.")
     )
-    return json.dumps(
-        {"success": True, "operation": "get_history", "data": [rows[:low]],
+    return render(
+        {"success": True, "operation": "get_history", "data": [kept],
          "warnings": [warning], "metadata": metadata},
-        default=str,
     )
 
 
