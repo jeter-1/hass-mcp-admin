@@ -387,7 +387,9 @@ class UnmappedOperationRefusalTests(unittest.IsolatedAsyncioTestCase):
         routed = (routes._F3_DASHBOARD_OPERATIONS
                   | routes._F3_TYPED_HELPER_OPERATIONS
                   | routes._F3_GOVERNED_CONFIGURATION_OPERATIONS
-                  | routes._F3_ENTITY_METADATA_OPERATIONS)
+                  | routes._F3_ENTITY_METADATA_OPERATIONS
+                  # HAMCP-346: the six storage-helper settings updates.
+                  | routes._F3_STORAGE_HELPER_CONFIGURATION_OPERATIONS)
         self.assertEqual(registered, set(routed))
         for cap, op in registered:
             prepared = SimpleNamespace(capability_id=cap, capability_identity=cap, operation=op)

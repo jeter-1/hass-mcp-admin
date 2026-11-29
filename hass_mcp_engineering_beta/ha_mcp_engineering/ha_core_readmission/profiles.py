@@ -1346,6 +1346,80 @@ CORE_CREATED_OBJECT_PROFILES = (
                      "session_fingerprint", "generation"),
     ),
 )
+# HAMCP-346 (Release 2.12.0): one additive runtime-only contract, dormant
+# until an owner-signed registry sequence references it exactly.  It is never
+# ``core.governed_configuration_operation``, whose signed evidence covered
+# only automation, script, input_boolean and input_number.  Like every
+# runtime-only contract it is never part of CORE_CAPABILITY_PROFILES, so no
+# probe fingerprint moves (design ``HAMCP_346_HELPER_EDITS`` section 5.3).
+STORAGE_HELPER_CONFIGURATION_TYPES: tuple[str, ...] = (
+    "counter",
+    "input_button",
+    "input_datetime",
+    "input_select",
+    "input_text",
+    "timer",
+)
+STORAGE_HELPER_CONFIGURATION_REQUESTS: tuple[str, ...] = tuple(
+    sorted(
+        f"websocket {helper_type}/{command}"
+        for helper_type in STORAGE_HELPER_CONFIGURATION_TYPES
+        for command in ("list", "update")
+    )
+)
+CORE_STORAGE_HELPER_CONFIGURATION_PROFILES = (
+    _contract(
+        "core.storage_collection_helper_configuration_operation",
+        CoreCapabilityClass.STORAGE_COLLECTION_HELPER_CONFIGURATION_OPERATION,
+        "compiled-core-storage-collection-helper-configuration-operation-v1",
+        (
+            "websocket_helper_storage_list",
+            "websocket_helper_update_by_object_id",
+            "helper_storage_item_exact_whole_item_readback",
+        ),
+        provider_boundary="direct_ha_api",
+        response_contract={
+            "requests": list(STORAGE_HELPER_CONFIGURATION_REQUESTS),
+            "target": "one_exact_existing_storage_collection_helper_item",
+            "resource_types": list(STORAGE_HELPER_CONFIGURATION_TYPES),
+            "identity_correspondence": {
+                "resource_target_domain": "equals_resource_type",
+                "object_id": "equals_storage_id_and_update_argument",
+                "renamed_entity_id": "fails_closed_as_not_found",
+                "duplicate_or_mismatched_item": "fails_closed",
+            },
+            "commands": {
+                helper_type: {
+                    "type": f"{helper_type}/update",
+                    "argument": f"{helper_type}_id",
+                }
+                for helper_type in STORAGE_HELPER_CONFIGURATION_TYPES
+            },
+            "payload": (
+                "whole_stored_item_without_id_closed_per_type_fields_every_"
+                "core_default_stated"
+            ),
+            "dispatch": "at_most_once_ws_helper_update_by_object_id",
+            "concurrency": "storage_item_fingerprint_rechecked_under_locks",
+            "readback": "exact_storage_list_item_id_dropped_no_coercion",
+            "reachability": {
+                "update": "create_configuration_plan_helper_update",
+                "undo": "rollback_change_reverse_update",
+            },
+            "never_sent": [
+                "every_listed_type_create",
+                "every_listed_type_delete",
+                "every_listed_type_reload",
+                "every_service_call",
+                "input_boolean/update",
+                "input_number/update",
+            ],
+            "recovery": "read_only_no_redispatch",
+        },
+        predispatch=("core_identity", "capability_contract", "target_fingerprint",
+                     "session_fingerprint", "generation"),
+    ),
+)
 CORE_RUNTIME_CAPABILITY_PROFILES = (
     CORE_CAPABILITY_PROFILES + CORE_TYPED_OPERATION_PROFILES + CORE_INTEGRATION_INSPECTION_PROFILES
     + CORE_AUTOMATION_BASELINE_PROFILES + CORE_ENTITY_METADATA_PROFILES
@@ -1358,6 +1432,7 @@ CORE_RUNTIME_CAPABILITY_PROFILES = (
     + CORE_DEVICE_CONFIGURATION_PROFILES
     + CORE_CREATED_OBJECT_PROFILES
     + CORE_THREAD_MATTER_TOPOLOGY_PROFILES
+    + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES
 )
 
 
@@ -1427,6 +1502,7 @@ __all__ = [
     "CORE_DEVICE_CONFIGURATION_PROFILES",
     "CORE_CREATED_OBJECT_PROFILES",
     "CORE_THREAD_MATTER_TOPOLOGY_PROFILES",
+    "CORE_STORAGE_HELPER_CONFIGURATION_PROFILES",
     "CORE_RUNTIME_CAPABILITY_PROFILES",
     "SUPPORTED_CORE_RELEASES",
     "compiled_exact_authority",

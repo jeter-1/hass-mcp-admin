@@ -1803,7 +1803,7 @@ def _validate_input_boolean(config: dict[str, Any]) -> list[str]:
     errors.extend(_validate_required_name(config, "input_boolean"))
     if "initial" in config and not isinstance(config["initial"], bool):
         errors.append("input_boolean initial must be a boolean")
-    errors.extend(_validate_optional_icon(config, "input_boolean"))
+    errors.extend(_validate_helper_icon(config, "input_boolean"))
     return errors
 
 
@@ -1822,6 +1822,9 @@ def _validate_input_number(config: dict[str, Any]) -> list[str]:
         errors.append("input_number min must be less than max")
     if _is_number(step) and step <= 0:
         errors.append("input_number step must be greater than zero")
+    elif _is_number(step) and step < 1e-9:
+        # Release 2.12.0 B1a: Core's step schema is Range(min=1e-9).
+        errors.append("input_number step must be at least 0.000000001")
     if (
         _is_number(minimum)
         and _is_number(maximum)
@@ -1829,7 +1832,9 @@ def _validate_input_number(config: dict[str, Any]) -> list[str]:
         and step > maximum - minimum
     ):
         errors.append("input_number step must not exceed its range")
-    if config.get("mode") not in _INPUT_NUMBER_MODES:
+    mode = config.get("mode")
+    # Release 2.12.0 B1a: a list or mapping mode is refused, not a TypeError.
+    if not isinstance(mode, str) or mode not in _INPUT_NUMBER_MODES:
         errors.append("input_number mode must be box or slider")
     if "initial" in config:
         initial = config["initial"]
@@ -1841,7 +1846,7 @@ def _validate_input_number(config: dict[str, Any]) -> list[str]:
             and not minimum <= initial <= maximum
         ):
             errors.append("input_number initial must be within min and max")
-    errors.extend(_validate_optional_icon(config, "input_number"))
+    errors.extend(_validate_helper_icon(config, "input_number"))
     errors.extend(
         _validate_optional_text(
             config,
@@ -2256,6 +2261,48 @@ def storage_helper_core_defaults(resource_type: str) -> dict[str, Any]:
     return dict(_STORAGE_HELPER_CORE_DEFAULTS[resource_type])
 
 
+STORAGE_HELPER_UNRECOGNIZED_FIELD_WARNING = (
+    "The stored item has a field Engineering does not recognize ({fields}). "
+    "Home Assistant replaces the whole item, so this update removes it, and "
+    "an undo of this plan cannot restore it."
+)
+STORAGE_HELPER_UNRECOGNIZED_FIELD_UNDO = (
+    "The captured item has a field Engineering does not recognize "
+    "({fields}). The source plan's update removed it from Home Assistant, "
+    "as that plan warned, so this undo cannot restore it."
+)
+_UNRECOGNIZED_FIELD_NAMES_SHOWN = 8
+_UNRECOGNIZED_FIELD_NAME_LENGTH = 64
+
+
+def storage_helper_unrecognized_fields(
+    resource_type: str, stored: Any
+) -> str | None:
+    """Name the stored fields a HAMCP-346 update cannot carry, or ``None``.
+
+    Only names are returned, never values, and they are bounded: at most
+    eight names of at most 64 characters, then a count of the rest.
+    """
+
+    if resource_type not in UPDATE_ONLY_HELPER_TYPES:
+        raise ValueError("resource_type is not a storage-helper update type")
+    if not isinstance(stored, dict):
+        return None
+    unknown = sorted(
+        str(field)
+        for field in set(stored) - _STORAGE_HELPER_FIELDS[resource_type]
+        if field != "id"
+    )
+    if not unknown:
+        return None
+    shown = [
+        name[:_UNRECOGNIZED_FIELD_NAME_LENGTH]
+        for name in unknown[:_UNRECOGNIZED_FIELD_NAMES_SHOWN]
+    ]
+    rest = len(unknown) - len(shown)
+    return ", ".join(shown) + (f", and {rest} more" if rest else "")
+
+
 def storage_helper_restore_proposal(
     resource_type: str, captured: dict[str, Any]
 ) -> tuple[dict[str, Any], list[str]]:
@@ -2354,6 +2401,40 @@ def storage_helper_stricter_findings(
             {"fields": list(fields), "rule": rule_id, "warning": text}
         )
     return errors, kept, warnings
+
+
+# Release 2.12.0 Q1 (Josh, "4. Warnings yes"): the name and icon warnings
+# above apply to these two types too, on create and update.
+NAME_ICON_WARNING_HELPER_TYPES = frozenset({"input_boolean", "input_number"})
+_NAME_ICON_WARNING_RULES = ("name_not_blank", "name_max_length", "icon_max_length")
+
+
+def helper_name_icon_warnings(
+    resource_type: str,
+    proposed: dict[str, Any],
+    stored: dict[str, Any] | None,
+) -> list[str]:
+    """Warn of a blank or over-long name or icon Core accepts (Q1).
+
+    For a proposal ``validate_resource`` accepted.  ``stored`` is the item
+    the plan read, or ``None`` for a create; a value carried from it
+    unchanged gives no warning.
+    """
+
+    if resource_type not in NAME_ICON_WARNING_HELPER_TYPES:
+        raise ValueError("resource_type has no name and icon warnings")
+    warnings: list[str] = []
+    for rule_id in _NAME_ICON_WARNING_RULES:
+        fields = STORAGE_HELPER_PLAN_WARNINGS[rule_id]["fields"]
+        if fields[0] not in proposed:
+            continue
+        text = _plan_warning_text(resource_type, rule_id, fields, proposed)
+        if text is None or (
+            stored is not None and _field_carried(fields[0], proposed, stored)
+        ):
+            continue
+        warnings.append(text)
+    return warnings
 
 
 def _stricter_rule_accepts(rule_id: str, proposed: dict[str, Any]) -> str:
@@ -2690,13 +2771,28 @@ def apply_keep_current_fields(
 def _validate_required_name(
     config: dict[str, Any], resource_type: str
 ) -> list[str]:
+    # Release 2.12.0 Q1: Core's own rule; a blank or over-long name is a
+    # plan warning (``helper_name_icon_warnings``), not a refusal.
     value = config.get("name")
-    if (
-        not isinstance(value, str)
-        or not value.strip()
-        or len(value) > 255
-    ):
+    if not isinstance(value, str) or not value:
         return [f"{resource_type} name must be a non-empty string"]
+    return []
+
+
+def _validate_helper_icon(
+    config: dict[str, Any], resource_type: str
+) -> list[str]:
+    """Core's own icon rule for input_boolean and input_number (Q1).
+
+    An over-long icon is a plan warning, not a refusal.  Scripts keep
+    ``_validate_optional_icon``.
+    """
+
+    if "icon" not in config:
+        return []
+    value = config["icon"]
+    if not isinstance(value, str) or ":" not in value:
+        return [f"{resource_type} icon must be a prefix:name string"]
     return []
 
 

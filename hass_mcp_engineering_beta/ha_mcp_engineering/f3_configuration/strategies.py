@@ -54,6 +54,13 @@ CAPABILITY_IDENTITIES = {
     ("input_boolean", "update"): "update_input_boolean_configuration",
     ("input_number", "create"): "create_input_number_configuration",
     ("input_number", "update"): "update_input_number_configuration",
+    # HAMCP-346: settings updates only; no create identity for these types.
+    ("counter", "update"): "update_counter_configuration",
+    ("input_button", "update"): "update_input_button_configuration",
+    ("input_datetime", "update"): "update_input_datetime_configuration",
+    ("input_select", "update"): "update_input_select_configuration",
+    ("input_text", "update"): "update_input_text_configuration",
+    ("timer", "update"): "update_timer_configuration",
     (
         ENTITY_METADATA_RESOURCE_TYPE,
         "update",
@@ -396,6 +403,61 @@ class InputNumberConfigurationStrategy(_HelperConfigurationStrategy):
         "step",
         "unit_of_measurement",
     )
+
+
+# HAMCP-346: storage-collection helpers edited by one whole-item update.  Each
+# field tuple is the type's closed stored field set in resources.py.
+class CounterConfigurationStrategy(_HelperConfigurationStrategy):
+    resource_type = "counter"
+    id_field = "counter_id"
+    configuration_fields = (
+        "icon",
+        "initial",
+        "maximum",
+        "minimum",
+        "name",
+        "restore",
+        "step",
+    )
+
+
+class InputButtonConfigurationStrategy(_HelperConfigurationStrategy):
+    resource_type = "input_button"
+    id_field = "input_button_id"
+    configuration_fields = ("icon", "name")
+
+
+class InputDatetimeConfigurationStrategy(_HelperConfigurationStrategy):
+    resource_type = "input_datetime"
+    id_field = "input_datetime_id"
+    configuration_fields = ("has_date", "has_time", "icon", "initial", "name")
+
+
+class InputSelectConfigurationStrategy(_HelperConfigurationStrategy):
+    resource_type = "input_select"
+    id_field = "input_select_id"
+    configuration_fields = ("icon", "initial", "name", "options")
+
+
+class InputTextConfigurationStrategy(_HelperConfigurationStrategy):
+    resource_type = "input_text"
+    id_field = "input_text_id"
+    configuration_fields = (
+        "icon",
+        "initial",
+        "max",
+        "min",
+        "mode",
+        "name",
+        "pattern",
+        "unit_of_measurement",
+    )
+
+
+class TimerConfigurationStrategy(_HelperConfigurationStrategy):
+    resource_type = "timer"
+    id_field = "timer_id"
+    configuration_fields = ("duration", "icon", "name", "restore")
 
 
 class EntityRegistryMetadataConfigurationStrategy(ConfigurationStrategy):
@@ -1118,6 +1180,12 @@ _STRATEGIES = {
     "script": ScriptConfigurationStrategy,
     "input_boolean": InputBooleanConfigurationStrategy,
     "input_number": InputNumberConfigurationStrategy,
+    "counter": CounterConfigurationStrategy,
+    "input_button": InputButtonConfigurationStrategy,
+    "input_datetime": InputDatetimeConfigurationStrategy,
+    "input_select": InputSelectConfigurationStrategy,
+    "input_text": InputTextConfigurationStrategy,
+    "timer": TimerConfigurationStrategy,
     ENTITY_METADATA_RESOURCE_TYPE: (
         EntityRegistryMetadataConfigurationStrategy
     ),

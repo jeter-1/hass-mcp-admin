@@ -41,6 +41,13 @@ CONFIGURATION_REGISTRATIONS = (
     ("update_input_boolean_configuration", "input_boolean", "update"),
     ("create_input_number_configuration", "input_number", "create"),
     ("update_input_number_configuration", "input_number", "update"),
+    # HAMCP-346: settings updates only; no create identity for these types.
+    ("update_counter_configuration", "counter", "update"),
+    ("update_input_button_configuration", "input_button", "update"),
+    ("update_input_datetime_configuration", "input_datetime", "update"),
+    ("update_input_select_configuration", "input_select", "update"),
+    ("update_input_text_configuration", "input_text", "update"),
+    ("update_timer_configuration", "timer", "update"),
 )
 
 # HAMCP-069A-1: the direct, code-owned entity registry metadata update.  It is
@@ -713,6 +720,9 @@ class ClosedAdapterRegistry:
                     "entity_registry_availability", "entity_assistant_exposure",
                     "label_registry_entry", "config_entry_helper_options",
                     "dashboard_metadata", "scene_configuration",
+                    # HAMCP-346 storage-collection helper settings updates.
+                    "counter", "input_button", "input_datetime", "input_text",
+                    "timer",
                 }
             ):
                 raise AdapterRegistryError("F3 route admission binding is invalid")

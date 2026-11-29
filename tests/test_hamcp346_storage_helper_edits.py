@@ -13,6 +13,8 @@ All fixtures are synthetic.  Nothing here reads Home Assistant.
 from __future__ import annotations
 
 import copy
+import dataclasses
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -37,12 +39,15 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantApiError,
 )
 from ha_mcp_engineering import approval_web  # noqa: E402
+from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.f3 import operational_models  # noqa: E402
 from ha_mcp_engineering.f3.contracts import LockMode, LockScope  # noqa: E402
 from ha_mcp_engineering.f3_configuration import locks as f3_locks  # noqa: E402
 from ha_mcp_engineering.f3_configuration import (  # noqa: E402
     strategies as f3_strategies,
 )
+from ha_mcp_engineering.f3_runtime import registry as f3_registry  # noqa: E402
+from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration  # noqa: E402
 from ha_mcp_engineering.governance import policy  # noqa: E402
 from ha_mcp_engineering.governance import resources  # noqa: E402
 from ha_mcp_engineering.governance import semantic_projection  # noqa: E402
@@ -53,6 +58,17 @@ from ha_mcp_engineering.governance.models import (  # noqa: E402
     RiskLevel,
 )
 from ha_mcp_engineering.governance.normalize import stable_hash  # noqa: E402
+from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+    STORAGE_HELPER_CONFIGURATION_PROFILE,
+    f3_requirements,
+)
+from ha_mcp_engineering.request_context import (  # noqa: E402
+    begin_request,
+    end_request,
+)
+from tests.core_authority_fakes import require_core_authority  # noqa: E402
+from tests.hamcp069a_entity_fixtures import _provider_identity  # noqa: E402
 from tests.test_dev14_configuration_plans import (  # noqa: E402
     ConfigurationPlanTestCase,
 )
@@ -348,9 +364,15 @@ PLAN_WARNED = {
 
 # Where the unchanged input_boolean and input_number validators differ from
 # Core.  These predate HAMCP-346 and are pinned so a change is noticed; the
-# accepted class A and B rows and the TypeError are defects, not decisions.
-INPUT_BOOLEAN_REFUSED_C = {"set/name/13", "set/name/27", "set/icon/27"}
-INPUT_NUMBER_ACCEPTED_A = {"set/step/31", "cross/28"}
+# accepted class B rows left below are defects, not decisions.
+# Release 2.12.0 Q1 (Josh, "4. Warnings yes") made a blank or over-long
+# name or icon (set/name/13, set/name/27, set/icon/27) a plan warning for
+# both types, as for the new types; ``NameIconWarningTests`` pins it.
+INPUT_BOOLEAN_REFUSED_C: set[str] = set()
+# Release 2.12.0 B1a closed the two older defects the table found: a step
+# below Core's 1e-9 (set/step/31, cross/28) was accepted, and a list or
+# mapping mode (set/mode/20 to 25) raised TypeError. Both are now refused.
+INPUT_NUMBER_ACCEPTED_A: set[str] = set()
 INPUT_NUMBER_ACCEPTED_B = set(
     _labels("set/min", 3, 4, 5, 6, 27)
     + _labels("set/max", 4, 6, 7, 8, 27, 29)
@@ -358,11 +380,8 @@ INPUT_NUMBER_ACCEPTED_B = set(
     + _labels("set/step", 4, 6, 27, 29)
     + _labels("cross", 6, 21, 23, 24, 25, 27)
 )
-INPUT_NUMBER_TYPE_ERROR = set(_labels("set/mode", 20, 21, 22, 23, 24, 25))
+INPUT_NUMBER_TYPE_ERROR: set[str] = set()
 INPUT_NUMBER_REFUSED_C = {
-    "set/name/13",
-    "set/name/27",
-    "set/icon/27",
     "set/max/26",
     "set/max/30",
     "set/max/31",
@@ -883,6 +902,40 @@ class ExistingTypeTests(unittest.TestCase):
             },
             self._differences("input_number", rows),
         )
+
+    def test_b1a_a_malformed_mode_and_a_tiny_step_are_refused(self) -> None:
+        base = _full("input_number")
+        mode_refusal = "input_number mode must be box or slider"
+        cases = (
+            (dict(base, mode=[]), [mode_refusal]),
+            (dict(base, mode=["slider"]), [mode_refusal]),
+            (dict(base, mode={}), [mode_refusal]),
+            (dict(base, mode={"slider": 1}), [mode_refusal]),
+            (dict(base, mode=1), [mode_refusal]),
+            (dict(base, mode="SLIDER"), [mode_refusal]),
+            (dict(base, mode="box"), []),
+            (dict(base, mode="slider"), []),
+            (
+                dict(base, step=1e-10),
+                ["input_number step must be at least 0.000000001"],
+            ),
+            (
+                dict(base, step=9.99e-10),
+                ["input_number step must be at least 0.000000001"],
+            ),
+            (dict(base, step=1e-9), []),
+            (dict(base, step=0), ["input_number step must be greater than zero"]),
+            (
+                dict(base, step=-1e-10),
+                ["input_number step must be greater than zero"],
+            ),
+        )
+        for proposal, expected in cases:
+            with self.subTest(mode=proposal["mode"], step=proposal.get("step")):
+                _, errors, _ = resources.validate_resource(
+                    "input_number", _target("input_number"), proposal
+                )
+                self.assertEqual(expected, errors)
 
     def test_input_number_device_class_rows_match_core_exactly(self) -> None:
         rows = [
@@ -3012,6 +3065,12 @@ UNBOUNDED_MARKER = "could not be bounded structurally"
 
 
 def _initial_line(kind: str) -> str:
+    if kind == "input_number":
+        # Release 2.12.0 B1b: input_number never applies a stored initial.
+        return (
+            "input_number initial is stored: Home Assistant does not apply it "
+            "and discards it at the next start."
+        )
     return (
         f"{kind} initial is stored: Home Assistant sets this value every time "
         "it starts and does not restore the previous state. Omit initial to "
@@ -3138,9 +3197,13 @@ DISCLOSURE_CASES: tuple[tuple[str, dict[str, Any], dict[str, Any], list[str]], .
     ),
     ("input_number", {}, {"max": 9.0, "min": 1.0, "step": 2.0}, []),
     ("input_number", {}, {"name": "Synthetic other", "mode": "box"}, []),
-    # Held for the owner: no start-value line for the two existing types.
-    ("input_number", {}, {"initial": 5.0}, []),
-    ("input_boolean", {}, {"initial": True}, []),
+    # Release 2.12.0 B1b (deliberate change): the two existing types now get
+    # the stored-initial line too.
+    ("input_number", {}, {"initial": 5.0}, ["initial"]),
+    ("input_number", {"initial": 5.0}, {}, []),
+    ("input_boolean", {}, {"initial": True}, ["initial"]),
+    ("input_boolean", {}, {"initial": False}, ["initial"]),
+    ("input_boolean", {"initial": True}, {}, []),
     ("input_boolean", {}, {"name": "Synthetic other"}, []),
 )
 
@@ -3176,7 +3239,7 @@ class DisclosureTests(unittest.TestCase):
     def test_another_resource_type_has_no_line(self) -> None:
         diff = {"changed_fields": [{"field": "duration"}, {"field": "minimum"}]}
         item = {"duration": "0:10:00", "initial": "synthetic", "restore": False}
-        for kind in ("script", "automation", "schedule", "", "input_boolean"):
+        for kind in ("script", "automation", "schedule", ""):
             with self.subTest(kind=kind):
                 self.assertEqual(
                     [],
@@ -3184,9 +3247,18 @@ class DisclosureTests(unittest.TestCase):
                         kind, diff, item, item
                     ),
                 )
+        # Release 2.12.0 B1b: input_boolean has only the stored-initial line.
+        self.assertEqual(
+            [_initial_line("input_boolean")],
+            governance_service.storage_helper_update_disclosures(
+                "input_boolean", diff, item, item
+            ),
+        )
 
     def test_every_line_is_fixed_text_without_a_value_or_an_entity_id(self) -> None:
-        fixed = set(DISCLOSURE.values()) | {_initial_line(kind) for kind in NEW_TYPES}
+        fixed = set(DISCLOSURE.values()) | {
+            _initial_line(kind) for kind in NEW_TYPES + EXISTING_TYPES
+        }
         values = {ITEM_ID, SYNTHETIC_SECRET_TEXT, "Synthetic", "0:10:00", "mdi:"}
         for kind, stored_changes, proposed_changes, _ in DISCLOSURE_CASES:
             stored = {"id": ITEM_ID, **_bare(kind, **stored_changes)}
@@ -3253,7 +3325,7 @@ class DisclosureWiringTests(ConfigurationPlanTestCase):
 
     async def test_an_input_number_unit_change_is_disclosed_and_hash_bound(self):
         line = DISCLOSURE["input_number_display_unit"]
-        stored = _full("input_number", name="Synthetic disclosure level")
+        stored = _bare("input_number", name="Synthetic disclosure level")
         proposed = dict(stored, unit_of_measurement="v")
 
         created, plan = await self.plan("input_number", self.TARGET, stored, proposed)
@@ -3293,7 +3365,7 @@ class DisclosureWiringTests(ConfigurationPlanTestCase):
         self.assertEqual(ErrorCode.POLICY_SNAPSHOT_MISMATCH, raised.exception.code)
 
     async def test_an_edit_with_no_named_effect_adds_no_line(self):
-        stored = _full("input_number", name="Synthetic disclosure level")
+        stored = _bare("input_number", name="Synthetic disclosure level")
         for suffix, proposed in (
             ("renamed", dict(stored, name="Synthetic disclosure level renamed")),
             ("narrowed", dict(stored, max=9.0)),
@@ -3313,6 +3385,37 @@ class DisclosureWiringTests(ConfigurationPlanTestCase):
 
         self.assertEqual([], plan.operations[0].risk.warnings)
         self.assertEqual([], plan.warnings)
+
+    async def test_b1b_a_stored_initial_is_disclosed_and_hash_bound(self):
+        # Release 2.12.0 B1b (deliberate change): the two existing types get
+        # the stored-initial line, bound into the plan like every other line.
+        for kind, target, proposed in (
+            (
+                "input_boolean",
+                self.FLAG,
+                {"name": "Synthetic disclosure flag", "initial": False},
+            ),
+            (
+                "input_number",
+                self.TARGET,
+                _full("input_number", name="Synthetic disclosure level"),
+            ),
+        ):
+            stored = {key: value for key, value in proposed.items() if key != "initial"}
+            with self.subTest(kind=kind):
+                created, plan = await self.plan(kind, target, stored, proposed)
+                line = _initial_line(kind)
+                self.assertEqual([line], plan.operations[0].risk.warnings)
+                self.assertEqual([f"update_helper: {line}"], plan.warnings)
+                subject = policy.policy_subject_payload(plan)
+                self.assertEqual([line], subject["operations"][0]["risk_warnings"])
+                self.assertEqual(created["plan_hash"], self.service.plan_hash(plan))
+                plan.operations[0].risk.warnings.clear()
+                with self.assertRaises(GovernanceError) as raised:
+                    self.service._require_policy_snapshot(plan)
+                self.assertEqual(
+                    ErrorCode.POLICY_SNAPSHOT_MISMATCH, raised.exception.code
+                )
 
     async def test_a_helper_creation_has_no_line(self):
         proposed = _full(
@@ -3360,8 +3463,8 @@ class PersistenceSafetyTests(ConfigurationPlanTestCase):
 
     A plan keeps the exact stored item, so a stored item the detector flags is
     refused after the one plan-time read.  Nothing is stored and nothing is
-    dispatched.  The same code path serves every helper type; the new types
-    reach it once the admission wiring lands.
+    dispatched.  The same code path serves every helper type; an admitted new
+    type reaches it as ``AdmittedRefusalTests`` shows.
     """
 
     TARGET = "input_boolean.synthetic_persistence_flag"
@@ -3435,8 +3538,8 @@ class PersistenceSafetyTests(ConfigurationPlanTestCase):
 class LockIdentityTests(unittest.TestCase):
     """Lock identity for the new helper types (design section 5.5).
 
-    These are pure calculations.  Nothing reaches them for a new type until
-    the admission wiring lands, which ``PlanGateTests`` pins.
+    These are pure calculations.  A new type reaches them only once Core
+    admits its profile, which ``UnadmittedPlanTests`` pins.
     """
 
     ITEM = "synthetic_lock_item"
@@ -3602,24 +3705,363 @@ class StrategyVocabularyTests(unittest.TestCase):
         )
 
 
-class PlanGateTests(unittest.TestCase):
-    """The new types are not plannable until the admission wiring lands.
+PROFILE = STORAGE_HELPER_CONFIGURATION_PROFILE
+GOVERNED = "core.governed_configuration_operation"
+GENERIC_ROLLBACK = ("core.dependency_helper_planning",)
+PENDING = "pending_signed_registry_admission"
+STALE = "core_capability_unavailable"
+# The harness's known secret.  It is synthetic and never stored by a fixture
+# unless a test means to see the persistence check refuse it.
+KNOWN_SECRET = "hamcp346-synthetic-known-secret"
+STORAGE_TYPES = NEW_TYPES + EXISTING_TYPES
+ALL_HELPER_TYPES = (
+    "helper_type must be one of: counter, input_boolean, input_button, "
+    "input_datetime, input_number, input_select, input_text, timer"
+)
 
-    The governance service keeps its own helper-type list.  Until the dormant
-    profile and its plan-time admission check are wired, the validators above
-    cannot be reached from ``create_configuration_plan``.
+# One ordinary edit per new type, with the lines its plan must show.
+EDITS = {
+    "timer": {"icon": "mdi:timer-outline"},
+    "counter": {"maximum": 20},
+    "input_button": {"icon": "mdi:gesture-tap-button"},
+    "input_datetime": {"initial": "2026-02-03 04:05:06"},
+    "input_select": {"options": ["alpha", "beta", "gamma", "delta"]},
+    "input_text": {"max": 30},
+}
+
+
+def _edit_lines(kind: str) -> list[str]:
+    return {
+        "timer": [],
+        "counter": [DISCLOSURE["counter_bounds"]],
+        "input_button": [],
+        "input_datetime": [_initial_line("input_datetime")],
+        "input_select": [_initial_line("input_select")],
+        "input_text": [DISCLOSURE["input_text_limits"], _initial_line("input_text")],
+    }[kind]
+
+
+def _pending(kind: str) -> dict[str, Any]:
+    return {
+        "reason": PENDING,
+        "reason_code": PENDING,
+        "resource_type": kind,
+        "core_capability": PROFILE,
+        "plan_created": False,
+        "provider_dispatch_occurred": False,
+    }
+
+
+def _lease(kind: str) -> tuple[tuple[str, ...], dict[str, str]]:
+    return ((PROFILE,), {"target_type": kind, "target_id": _target(kind)})
+
+
+class StorageHelperCore:
+    """Core admission double for the HAMCP-346 profile.
+
+    The ``tests/hamcp165_fixtures.py`` ``LabelAdmittingCore`` pattern: the new
+    profile is admitted only while it is in ``admitted``; a planning lease
+    for it is issued only for an exact target; every issued authority is
+    revalidated against the current admitted set, so ``withdraw`` retires a
+    lease already held.  Every other profile is admitted.  The real
+    ``CoreRuntime`` with a signed registry is not exercised here: no
+    owner-signed registry names the profile yet.
     """
 
-    def test_plan_creation_still_refuses_every_new_helper_type(self) -> None:
+    GATED = frozenset({PROFILE})
+
+    def __init__(self, admitted: Any = GATED) -> None:
+        self.admitted = set(admitted)
+        self.planning_leases: list[tuple[tuple[str, ...], Any]] = []
+        self.f3_leases: list[tuple[str, ...]] = []
+        self.route_queries: list[tuple[str, ...]] = []
+
+    def withdraw(self) -> None:
+        self.admitted.clear()
+
+    def admit(self) -> None:
+        self.admitted = set(self.GATED)
+
+    def _admits(self, requirements: Any) -> bool:
+        return set(requirements) & self.GATED <= self.admitted
+
+    async def reconcile_once(self, reason: str) -> None:
+        return None
+
+    def route_status(self, capability_ids: tuple[str, ...], **_: Any) -> dict[str, Any]:
+        self.route_queries.append(tuple(capability_ids))
+        return {"available": bool(capability_ids) and self._admits(capability_ids)}
+
+    def acquire(
+        self, capability_ids: tuple[str, ...], *, target: Any = None, **_: Any
+    ) -> Any:
+        self.planning_leases.append((tuple(capability_ids), copy.deepcopy(target)))
+        if not self._admits(capability_ids) or (
+            set(capability_ids) & self.GATED and target is None
+        ):
+            return None
+        return types.SimpleNamespace(requirements=tuple(capability_ids))
+
+    def acquire_f3(self, prepared: Any, plan_created_at: Any = None) -> Any:
+        requirements = f3_requirements(prepared)
+        self.f3_leases.append(requirements)
+        if not self._admits(requirements):
+            return None
+        return types.SimpleNamespace(requirements=requirements)
+
+    def consume(self, authority: Any) -> Any:
+        return ("commit",)
+
+    def revalidate(self, authority: Any, commits: Any) -> bool:
+        return self._admits(authority.requirements)
+
+    def release(self, authority: Any) -> bool:
+        return True
+
+    def finish(self, commits: Any) -> bool:
+        return True
+
+
+class SyntheticStorageHelperWebSocket:
+    """``{type}/list`` and ``{type}/update`` for the storage helper types.
+
+    An update replaces the stored item with ``{id} | message``, as Core's
+    ``_update_data`` does for a valid proposal (design section 2.1).  Fields
+    in ``coerce`` are written over the stored item, to stand in for Core
+    storing something other than the proposal.  Any other command fails the
+    test.
+    """
+
+    def __init__(self) -> None:
+        self.items: dict[str, list[dict[str, Any]]] = {
+            kind: [] for kind in STORAGE_TYPES
+        }
+        self.commands: list[dict[str, Any]] = []
+        self.coerce: dict[str, Any] = {}
+
+    def store(self, kind: str, item: dict[str, Any]) -> None:
+        self.items[kind] = [
+            stored for stored in self.items[kind] if stored.get("id") != item["id"]
+        ]
+        self.items[kind].append(copy.deepcopy(item))
+
+    def stored(self, kind: str, object_id: str = ITEM_ID) -> dict[str, Any] | None:
+        return next(
+            (
+                copy.deepcopy(item)
+                for item in self.items[kind]
+                if item.get("id") == object_id
+            ),
+            None,
+        )
+
+    def command_types(self) -> list[str]:
+        return [str(command.get("type")) for command in self.commands]
+
+    async def command(self, message: dict[str, Any]) -> Any:
+        require_core_authority(self, "WS", str(message.get("type")))
+        message = copy.deepcopy(message)
+        self.commands.append(copy.deepcopy(message))
+        kind, _, verb = str(message.get("type")).partition("/")
+        if kind in self.items and verb == "list" and set(message) == {"type"}:
+            return copy.deepcopy(self.items[kind])
+        if kind in self.items and verb == "update":
+            message.pop("type")
+            object_id = message.pop(f"{kind}_id", None)
+            for index, item in enumerate(self.items[kind]):
+                if item.get("id") == object_id:
+                    updated = {"id": object_id, **message, **copy.deepcopy(self.coerce)}
+                    self.items[kind][index] = updated
+                    return copy.deepcopy(updated)
+            raise HomeAssistantApiError(details={"provider_response_received": True})
+        raise AssertionError(f"unreviewed websocket command: {message.get('type')}")
+
+
+CONFIG_CHECK = ("POST", "/config/core/check_config")
+
+
+class ConfigCheckRest:
+    """REST answers only Home Assistant's configuration check.
+
+    A storage-helper edit inherits the helper strategies' configuration-check
+    gate (``requires_configuration_check``), as input_boolean does; its write
+    and readback use the websocket only.
+    """
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, str]] = []
+        self.validation_result: Any = {"result": "valid", "errors": None}
+
+    async def request(self, method: str, path: str, **_: Any) -> Any:
+        require_core_authority(self, method, str(path))
+        self.requests.append((method, str(path)))
+        if (method, str(path)) == CONFIG_CHECK:
+            return copy.deepcopy(self.validation_result)
+        raise AssertionError(f"unreviewed REST request: {method} {path}")
+
+
+class StorageHelperServiceTestCase(unittest.IsolatedAsyncioTestCase):
+    """Real service, F3 runtime, gateway and approval page; synthetic Core."""
+
+    core_admits = True
+
+    async def asyncSetUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.ws = SyntheticStorageHelperWebSocket()
+        self.rest = ConfigCheckRest()
+        self.gateway = resources.ConfigurationResourceGateway(
+            self.rest,  # type: ignore[arg-type]
+            self.ws,  # type: ignore[arg-type]
+        )
+        self.clock = [datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)]
+        self.repository = ChangePlanRepository(self.root / "plans")
+        self.audit_path = self.root / "audit.jsonl"
+        self.service = governance_service.ChangeGovernanceService(
+            self.repository,
+            self.gateway,
+            AuditLogger(str(self.audit_path), "hamcp346-synthetic-audit"),
+            now=lambda: self.clock[0],
+            sensitive_values=(KNOWN_SECRET,),
+        )
+        self.core = StorageHelperCore(
+            StorageHelperCore.GATED if self.core_admits else ()
+        )
+        self.runtime = F3RuntimeIntegration(
+            service=self.service,
+            storage_root=str(self.root / "plans"),
+            configuration_gateway=self.gateway,
+            backup_gateway=None,
+            lifecycle_gateway=None,
+            provider_identity_reader=_provider_identity,
+            retention_days=90,
+            core_runtime=self.core,
+        )
+        self.service.f3_runtime = self.runtime
+        await self.runtime.recover_once("startup")
+        self.assertEqual([], self.runtime.readiness_state()["faults"])
+        self.assertTrue(self.runtime.readiness_state()["execution_ready"])
+        self.telemetry, self.context = begin_request("hamcp346-request")
+        self.telemetry.caller_id = "hamcp346-mcp-caller"
+
+    async def asyncTearDown(self) -> None:
+        end_request(self.context)
+        self.temp.cleanup()
+
+    def store(self, kind: str, **changes: Any) -> dict[str, Any]:
+        item = _stored(kind, **changes)
+        self.ws.store(kind, item)
+        return item
+
+    def forget(self) -> None:
+        """Clear the recorders, so a test sees only what follows."""
+
+        self.ws.commands.clear()
+        self.rest.requests.clear()
+        self.core.planning_leases.clear()
+        self.core.f3_leases.clear()
+        self.core.route_queries.clear()
+
+    @staticmethod
+    def operation(kind: str, proposed: Any, **extra: Any) -> dict[str, Any]:
+        return {
+            "operation_id": "update_helper",
+            "resource_type": "helper",
+            "helper_type": kind,
+            "action": "update",
+            "target_id": _target(kind),
+            "depends_on": [],
+            "proposed_config": copy.deepcopy(proposed),
+            **extra,
+        }
+
+    async def plan(self, *operations: dict[str, Any]) -> dict[str, Any]:
+        return await self.service.create_configuration_plan(
+            title="Synthetic helper settings edit",
+            description="HAMCP-346 synthetic storage-helper fixture",
+            operations=list(operations),
+        )
+
+    async def approve(self, created: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        pending = self.service.approve(created["plan_id"], created["plan_hash"])
+        review, csrf = await self.service.issue_external_csrf(
+            created["plan_id"], pending["challenge_id"]
+        )
+        page = approval_web._render_review("", review, csrf)
+        granted = await self.service.decide_external_approval(
+            plan_id=created["plan_id"],
+            challenge_id=pending["challenge_id"],
+            expected_plan_hash=created["plan_hash"],
+            approval_kind=pending["approval_kind"],
+            approval_action=pending["approval_action"],
+            csrf_nonce=csrf,
+            decision="approve",
+            approver_principal="home_assistant_admin_ingress:hamcp346-reviewer",
+        )
+        self.assertEqual("approved", granted["status"], granted)
+        return review, page
+
+    async def apply(self, created: dict[str, Any]) -> dict[str, Any]:
+        return await self.service.apply(created["plan_id"], created["plan_hash"])
+
+    async def applied(self, kind: str, proposed: dict[str, Any]) -> dict[str, Any]:
+        created = await self.plan(self.operation(kind, proposed))
+        await self.approve(created)
+        result = await self.apply(created)
+        self.assertEqual("succeeded_verified", result["task_state"], result)
+        return created
+
+    async def undo_plan(self, created: dict[str, Any]) -> dict[str, Any]:
+        undo = await self.service.rollback_change(created["plan_id"])
+        self.assertEqual("rollback_plan_created", undo["status"], undo)
+        return {
+            "plan_id": undo["rollback_plan_id"],
+            "plan_hash": undo["plan_hash"],
+        }
+
+    def updates(self, kind: str) -> list[dict[str, Any]]:
+        return [
+            command
+            for command in self.ws.commands
+            if command.get("type") == f"{kind}/update"
+        ]
+
+    def assert_only_lists(self, kind: str, *, updates: int = 0) -> None:
+        """Every command was a bare list, except ``updates`` updates."""
+
+        self.assertEqual(updates, len(self.updates(kind)), self.ws.commands)
+        for command in self.ws.commands:
+            if command.get("type") != f"{kind}/update":
+                self.assertEqual({"type": f"{kind}/list"}, command)
+        for request in self.rest.requests:
+            self.assertEqual(CONFIG_CHECK, request)
+
+    def persisted_text(self) -> str:
+        paths = [path for path in (self.root / "plans").rglob("*") if path.is_file()]
+        return "\n".join(path.read_text(encoding="utf-8") for path in paths)
+
+    def audit_text(self) -> str:
+        if not self.audit_path.exists():
+            return ""
+        return self.audit_path.read_text(encoding="utf-8")
+
+
+class PlanGateTests(unittest.TestCase):
+    """The six types are plannable for update only, through one profile."""
+
+    def test_every_new_type_is_a_supported_helper_type(self) -> None:
         service = governance_service.ChangeGovernanceService
         self.assertEqual(
-            frozenset(EXISTING_TYPES), governance_service.SUPPORTED_HELPER_TYPES
+            frozenset(STORAGE_TYPES), governance_service.SUPPORTED_HELPER_TYPES
         )
         self.assertEqual(
             frozenset({"automation", "script", "helper"}),
             governance_service.SUPPORTED_CONFIGURATION_RESOURCES,
         )
-        for kind in NEW_TYPES:
+        for kind in STORAGE_TYPES:
+            self.assertEqual(kind, service._resolved_resource_type("helper", kind))
+        # Schedule is increment 2, and an unknown type names the closed list.
+        for kind in ("schedule", "input_unknown"):
             with self.subTest(kind=kind):
                 with self.assertRaises(GovernanceError) as raised:
                     service._resolved_resource_type("helper", kind)
@@ -3627,33 +4069,1107 @@ class PlanGateTests(unittest.TestCase):
                     ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
                 )
                 self.assertEqual(
-                    {
-                        "validation_errors": [
-                            "helper_type must be input_boolean or input_number"
-                        ]
-                    },
+                    {"validation_errors": [ALL_HELPER_TYPES]},
                     raised.exception.details,
                 )
-        for kind in EXISTING_TYPES:
-            self.assertEqual(kind, service._resolved_resource_type("helper", kind))
 
-    def test_the_execution_chain_has_no_identity_for_a_new_helper_type(
-        self,
-    ) -> None:
-        # A lock identity alone reaches nothing: no strategy, and so no
-        # capability identity, exists for a new type on either action.
+    def test_a_new_type_has_an_update_identity_and_no_create_identity(self) -> None:
         for kind in NEW_TYPES:
-            for action in ("create", "update"):
-                with self.subTest(kind=kind, action=action):
-                    self.assertNotIn(
-                        (kind, action), f3_strategies.CAPABILITY_IDENTITIES
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    f"update_{kind}_configuration",
+                    f3_strategies.CAPABILITY_IDENTITIES[(kind, "update")],
+                )
+                self.assertNotIn(
+                    (kind, "create"), f3_strategies.CAPABILITY_IDENTITIES
+                )
+                with self.assertRaises(ValueError) as raised:
+                    f3_strategies.strategy_for(kind, "create")
+                self.assertEqual(
+                    "configuration capability is not reviewed",
+                    str(raised.exception),
+                )
+
+    def test_each_update_identity_needs_only_the_new_profile(self) -> None:
+        for kind in NEW_TYPES:
+            identity = f"update_{kind}_configuration"
+            with self.subTest(kind=kind):
+                requirements = f3_requirements(
+                    types.SimpleNamespace(capability_id=identity, operation=identity)
+                )
+                self.assertIn(PROFILE, requirements)
+                self.assertNotIn(GOVERNED, requirements)
+        for kind in EXISTING_TYPES:
+            identity = f"update_{kind}_configuration"
+            with self.subTest(kind=kind):
+                requirements = f3_requirements(
+                    types.SimpleNamespace(capability_id=identity, operation=identity)
+                )
+                self.assertNotIn(PROFILE, requirements)
+
+
+
+# Computed from this branch's compiled contract.  A change to the contract
+# text moves it and must be re-reported for signing (HAMCP-552).
+PINNED_FINGERPRINT = (
+    "sha256:81c8d57987a316615f3b1dcab993df88431348cd43d4b4107ffb460d589b80f1"
+)
+
+
+class ProfileContractTests(unittest.TestCase):
+    """The new profile is runtime-only, dormant, and pinned in full."""
+
+    def test_profile_is_runtime_only_and_never_compiled_authority(self) -> None:
+        from ha_mcp_engineering.ha_core_readmission import profiles as core_profiles
+        from ha_mcp_engineering.ha_core_readmission.models import CoreCapabilityClass
+        from ha_mcp_engineering.ha_core_readmission.routes import (
+            F3_ENTRY_ADMISSION_PROFILES,
+        )
+
+        (profile,) = core_profiles.CORE_STORAGE_HELPER_CONFIGURATION_PROFILES
+        self.assertEqual(PROFILE, profile.capability_id)
+        self.assertEqual(
+            "core_storage_collection_helper_configuration_operation_v1",
+            profile.to_mapping()["profile_id"],
+        )
+        self.assertIs(
+            CoreCapabilityClass.STORAGE_COLLECTION_HELPER_CONFIGURATION_OPERATION,
+            profile.capability_class,
+        )
+        self.assertTrue(profile.capability_class.mutation_capable)
+        self.assertEqual(PINNED_FINGERPRINT, profile.contract_fingerprint)
+        self.assertIn(
+            PROFILE,
+            {p.capability_id for p in core_profiles.CORE_RUNTIME_CAPABILITY_PROFILES},
+        )
+        self.assertNotIn(
+            PROFILE, {p.capability_id for p in core_profiles.CORE_CAPABILITY_PROFILES}
+        )
+        self.assertIn(PROFILE, F3_ENTRY_ADMISSION_PROFILES)
+        # Never compiled exact authority on any supported Core: signing only.
+        for version, _commit, _digest in core_profiles.SUPPORTED_CORE_RELEASES:
+            with self.subTest(version=version):
+                self.assertNotIn(
+                    PROFILE,
+                    {
+                        item.capability_ids[0]
+                        for item in core_profiles.compiled_exact_authority(version)
+                    },
+                )
+
+    def test_no_existing_fingerprint_changes(self) -> None:
+        from ha_mcp_engineering.ha_core_readmission import profiles as core_profiles
+
+        others = [
+            p
+            for p in core_profiles.CORE_RUNTIME_CAPABILITY_PROFILES
+            if p.capability_id != PROFILE
+        ]
+        self.assertEqual(
+            len(core_profiles.CORE_RUNTIME_CAPABILITY_PROFILES) - 1, len(others)
+        )
+        self.assertNotIn(PINNED_FINGERPRINT, {p.contract_fingerprint for p in others})
+
+
+class ForwardAdapterTests(unittest.IsolatedAsyncioTestCase):
+    """A forward update has no executable rollback; undo is its own plan."""
+
+    async def test_a_forward_update_has_no_executable_rollback(self) -> None:
+        from tests import f3_configuration_fixtures as fixtures
+
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                gateway = fixtures.SyntheticConfigurationGateway()
+                adapter = fixtures.adapter_for(kind, "update", gateway)
+                with mock.patch.object(fixtures, "target_id", _target):
+                    proposal = fixtures.proposal_for(
+                        kind,
+                        "update",
+                        current_config=_stored(kind),
+                        proposed_config=_full(kind, **EDITS[kind]),
                     )
-                    with self.assertRaises(ValueError) as raised:
-                        f3_strategies.strategy_for(kind, action)
+                prepared = await adapter.prepare(proposal)
+                self.assertFalse(adapter.capabilities.rollback_supported)
+                self.assertFalse(prepared.rollback_available)
+                rollback = await adapter.prepare_rollback(
+                    prepared,
+                    expected_current_fingerprint=prepared.normalized_proposed_hash,
+                )
+                self.assertIsNone(rollback)
+                self.assertEqual(0, gateway.counters.dispatches)
+                self.assertEqual(0, gateway.counters.simulated_mutations)
+
+class UnadmittedPlanTests(StorageHelperServiceTestCase):
+    """Until a signed registry names the profile, nothing is read or stored."""
+
+    core_admits = False
+
+    async def test_every_new_type_refuses_pending_signed_registry_admission(self):
+        persisted = self.persisted_text()
+        for kind in NEW_TYPES:
+            self.store(kind)
+            proposals = (_full(kind, **EDITS[kind]), _full(kind))
+            for proposed in proposals:
+                with self.subTest(kind=kind, proposed=proposed):
+                    with self.assertRaises(GovernanceError) as raised:
+                        await self.plan(self.operation(kind, proposed))
                     self.assertEqual(
-                        "configuration resource type is not reviewed",
-                        str(raised.exception),
+                        ErrorCode.PROVIDER_UNAVAILABLE, raised.exception.code
                     )
+                    self.assertEqual(_pending(kind), raised.exception.details)
+        self.assertEqual([], self.ws.commands)
+        self.assertEqual([], self.core.planning_leases)
+        self.assertEqual([], self.core.f3_leases)
+        self.assertEqual([], self.rest.requests)
+        self.assertEqual([], self.repository.list())
+        self.assertEqual(persisted, self.persisted_text())
+
+    async def test_a_create_a_mixed_plan_and_a_bad_target_refuse_the_same_way(self):
+        # Admission is checked before the single-operation, create and target
+        # checks, so an unadmitted request learns nothing else.
+        self.store("timer")
+        self.store("input_boolean")
+        cases = (
+            [self.operation("timer", _full("timer"), action="create")],
+            [
+                self.operation("timer", _full("timer")),
+                dict(
+                    self.operation("input_boolean", _full("input_boolean")),
+                    operation_id="update_flag",
+                ),
+            ],
+            [self.operation("timer", _full("timer"), target_id="")],
+            [
+                self.operation("timer", _full("timer")),
+                dict(
+                    self.operation("counter", _full("counter")),
+                    operation_id="update_count",
+                ),
+            ],
+        )
+        for operations in cases:
+            with self.subTest(operations=operations):
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.plan(*operations)
+                self.assertEqual(
+                    ErrorCode.PROVIDER_UNAVAILABLE, raised.exception.code
+                )
+                self.assertEqual(PENDING, raised.exception.details["reason_code"])
+        self.assertEqual([], self.ws.commands)
+        self.assertEqual([], self.core.planning_leases)
+        self.assertEqual([], self.repository.list())
+
+    async def test_an_existing_type_is_still_plannable(self):
+        # The gate names only the new types.
+        self.store("input_boolean")
+        proposed = _full("input_boolean", icon="mdi:flag")
+
+        created = await self.plan(self.operation("input_boolean", proposed))
+
+        self.assertEqual(1, len(self.repository.list()))
+        self.assertTrue(created["plan_id"])
+        self.assert_only_lists("input_boolean")
+
+
+class AdmittedEditTests(StorageHelperServiceTestCase):
+    """Plan, approve, apply and exact readback, one update and nothing else."""
+
+    async def test_each_new_type_edit_applies_and_reads_back_exactly(self):
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                self.store(kind)
+                self.forget()
+                proposed = _full(kind, **EDITS[kind])
+
+                created = await self.plan(self.operation(kind, proposed))
+                self.assertEqual([_lease(kind)], self.core.planning_leases)
+                plan = self.service._load(created["plan_id"])
+                operation = plan.operations[0]
+                self.assertEqual(kind, operation.helper_type)
+                self.assertEqual("update", operation.action)
+                self.assertEqual(_edit_lines(kind), operation.risk.warnings)
+                # The plan-level list is the sorted, de-duplicated union.
+                self.assertEqual(
+                    sorted(f"update_helper: {line}" for line in _edit_lines(kind)),
+                    plan.warnings,
+                )
+
+                review, page = await self.approve(created)
+                self.assertEqual(plan.warnings, review["warnings"])
+                self.assertIn(APPROVE_BUTTON, page)
+                result = await self.apply(created)
+
+                self.assertEqual("succeeded_verified", result["task_state"], result)
+                self.assertEqual(
+                    [
+                        {
+                            "type": f"{kind}/update",
+                            f"{kind}_id": ITEM_ID,
+                            **proposed,
+                        }
+                    ],
+                    self.updates(kind),
+                )
+                self.assert_only_lists(kind, updates=1)
+                self.assertEqual({"id": ITEM_ID, **proposed}, self.ws.stored(kind))
+                self.assertTrue(self.core.f3_leases)
+                for requirements in self.core.f3_leases:
+                    self.assertIn(PROFILE, requirements)
+                    self.assertNotIn(GOVERNED, requirements)
+                self.assertEqual([_lease(kind)], self.core.planning_leases)
+
+    async def test_e034_a_timer_icon_only_edit_is_plannable_and_applies(self):
+        # Design E034: an icon-only edit of a timer keeps every other stored
+        # field, and shows no consequence line.
+        self.store("timer")
+        proposed = _full("timer", icon="mdi:timer-sand")
+
+        await self.applied("timer", proposed)
+
+        self.assertEqual({"id": ITEM_ID, **proposed}, self.ws.stored("timer"))
+        self.assert_only_lists("timer", updates=1)
+
+    async def test_clearing_initial_applies_for_three_types(self):
+        for kind in ("input_select", "input_text", "input_boolean"):
+            with self.subTest(kind=kind):
+                self.store(kind)
+                self.forget()
+                proposed = _bare(kind)
+
+                created = await self.applied(kind, proposed)
+
+                plan = self.service._load(created["plan_id"])
+                self.assertNotIn(
+                    _initial_line(kind), plan.operations[0].risk.warnings
+                )
+                self.assertEqual({"id": ITEM_ID, **proposed}, self.ws.stored(kind))
+                self.assertNotIn("initial", self.updates(kind)[0])
+                self.assert_only_lists(kind, updates=1)
+
+
+class UndoFlowTests(StorageHelperServiceTestCase):
+    """Undo restores the captured item, under the new profile's own lease."""
+
+    async def test_each_new_type_undo_restores_the_captured_item(self):
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                before = self.store(kind)
+                created = await self.applied(kind, _full(kind, **EDITS[kind]))
+                self.forget()
+
+                undo = await self.undo_plan(created)
+
+                undo_plan = self.service._load(undo["plan_id"])
+                restore = undo_plan.operations[0].proposed_config
+                self.assertNotIn("id", restore)
+                self.assertEqual(_full(kind), restore)
+                await self.approve(undo)
+                result = await self.apply(undo)
+                self.assertEqual("succeeded_verified", result["task_state"], result)
+                self.assertEqual(before, self.ws.stored(kind))
+                self.assertEqual(
+                    [{"type": f"{kind}/update", f"{kind}_id": ITEM_ID, **restore}],
+                    self.updates(kind),
+                )
+                self.assert_only_lists(kind, updates=1)
+
+    async def test_admitted_timer_undo_holds_exact_target_new_profile_lease(self):
+        self.store("timer")
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+        self.forget()
+
+        undo = await self.service.rollback_change(created["plan_id"])
+
+        self.assertEqual("rollback_plan_created", undo["status"])
+        self.assertEqual([_lease("timer")], self.core.planning_leases)
+        for requirements, _ in self.core.planning_leases:
+            self.assertNotIn(GENERIC_ROLLBACK[0], requirements)
+        restore = self.service._load(undo["rollback_plan_id"]).operations[0]
+        self.assertNotIn("id", restore.proposed_config)
+        self.assertEqual(_full("timer"), restore.proposed_config)
+        self.assertFalse(undo["provider_dispatch_occurred"])
+        self.assertEqual(0, len(self.updates("timer")))
+
+    async def test_unadmitted_timer_undo_refuses_before_list(self):
+        self.store("timer")
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+        plans = len(self.repository.list())
+        self.core.withdraw()
+        self.forget()
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service.rollback_change(created["plan_id"])
+
+        self.assertEqual(ErrorCode.PROVIDER_UNAVAILABLE, raised.exception.code)
+        self.assertEqual(PENDING, raised.exception.details["reason_code"])
+        self.assertEqual(_pending("timer"), raised.exception.details)
+        self.assertEqual([], self.ws.commands)
+        self.assertEqual([], self.core.planning_leases)
+        self.assertEqual(plans, len(self.repository.list()))
+
+    async def test_timer_undo_rechecks_its_lease_before_persisting(self):
+        self.store("timer")
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+        plans = len(self.repository.list())
+        self.forget()
+        read = self.service._read_configuration_resource
+
+        async def read_then_withdraw(*args: Any, **kwargs: Any) -> Any:
+            current = await read(*args, **kwargs)
+            self.core.withdraw()
+            return current
+
+        with mock.patch.object(
+            self.service, "_read_configuration_resource", read_then_withdraw
+        ):
+            with self.assertRaises(GovernanceError) as raised:
+                await self.service.rollback_change(created["plan_id"])
+
+        self.assertEqual(ErrorCode.PROVIDER_UNAVAILABLE, raised.exception.code)
+        self.assertEqual(STALE, raised.exception.details["reason_code"])
+        self.assertFalse(raised.exception.details["plan_created"])
+        self.assertEqual([_lease("timer")], self.core.planning_leases)
+        self.assertEqual([{"type": "timer/list"}], self.ws.commands)
+        self.assertEqual(plans, len(self.repository.list()))
+        self.assertEqual(0, len(self.updates("timer")))
+
+    async def test_existing_helper_undo_keeps_generic_lease(self):
+        before = self.store("input_boolean")
+        created = await self.applied(
+            "input_boolean", _full("input_boolean", icon="mdi:flag")
+        )
+        self.forget()
+
+        undo = await self.undo_plan(created)
+
+        self.assertEqual([(GENERIC_ROLLBACK, None)], self.core.planning_leases)
+        restore = self.service._load(undo["plan_id"]).operations[0]
+        self.assertNotIn("id", restore.proposed_config)
+        self.assertEqual(_full("input_boolean"), restore.proposed_config)
+        await self.approve(undo)
+        result = await self.apply(undo)
+        self.assertEqual("succeeded_verified", result["task_state"], result)
+        self.assertEqual(before, self.ws.stored("input_boolean"))
+
+
+UNREADABLE_DATETIME = "20260102T030405"
+OTHER_UNREADABLE_DATETIME = "20260203T040506"
+PERSISTENCE_REFUSAL = (
+    "The current resource contains prohibited sensitive data and cannot "
+    "be persisted in a configuration plan."
+)
+
+
+def _rule_line(kind: str, fields: str, note: str, rule: str) -> str:
+    return f"{kind} {fields}: {note} (rule {rule})."
+
+
+KEPT_NOTE = "kept as stored; outside Engineering's rule for new values"
+RESTORED_NOTE = (
+    "restored as previously stored; outside Engineering's rule for new values"
+)
+DATETIME_FIELDS = "has_date, has_time, initial"
+DATETIME_RULE = "input_datetime_initial_readable"
+
+
+class AdmittedRefusalTests(StorageHelperServiceTestCase):
+    """What an admitted Core still refuses, and how early."""
+
+    async def assert_refused(
+        self, operations: list[dict[str, Any]], errors: list[str]
+    ) -> GovernanceError:
+        with self.assertRaises(GovernanceError) as raised:
+            await self.plan(*operations)
+        self.assertEqual(
+            ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+        )
+        self.assertEqual(errors, raised.exception.details["validation_errors"])
+        self.assertEqual([], self.repository.list())
+        self.assertEqual(0, len(self.updates(operations[0]["helper_type"])))
+        return raised.exception
+
+    async def test_a_create_is_refused_before_any_read(self):
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                self.forget()
+                await self.assert_refused(
+                    [self.operation(kind, _full(kind), action="create")],
+                    [
+                        governance_service.STORAGE_HELPER_CREATE_ERROR.format(
+                            operation_id="update_helper", helper_type=kind
+                        )
+                    ],
+                )
+                self.assertEqual([], self.ws.commands)
+
+    async def test_a_second_operation_is_refused_before_any_read(self):
+        self.store("timer")
+        self.store("counter")
+        self.store("input_boolean")
+        single = governance_service.STORAGE_HELPER_SINGLE_OPERATION_ERROR
+        for other in ("input_boolean", "counter", "timer"):
+            # The error names the first, by name, of the plan's new types.
+            first = sorted({"timer", other} & set(NEW_TYPES))[0]
+            with self.subTest(other=other):
+                self.forget()
+                second = dict(
+                    self.operation(other, _full(other)),
+                    operation_id="update_second",
+                )
+                if other == "timer":
+                    second["target_id"] = "timer.synthetic_second"
+                await self.assert_refused(
+                    [self.operation("timer", _full("timer")), second],
+                    [single.format(helper_type=first)],
+                )
+                self.assertEqual([], self.ws.commands)
+
+    async def test_a_renamed_helper_fails_closed_after_one_list(self):
+        # J-7: the entity id names an item the store no longer lists.
+        self.ws.store("timer", {"id": "synthetic_renamed", **_full("timer")})
+
+        await self.assert_refused(
+            [self.operation("timer", _full("timer", **EDITS["timer"]))],
+            [governance_service.STORAGE_HELPER_NOT_FOUND_ERROR],
+        )
+
+        self.assertEqual([{"type": "timer/list"}], self.ws.commands)
+
+    async def test_a_stored_known_secret_refuses_the_plan_after_one_list(self):
+        # The harness configures this value as a known secret; it is synthetic.
+        self.store("timer", name=f"Synthetic timer {KNOWN_SECRET}")
+
+        refused = await self.assert_refused(
+            [self.operation("timer", _full("timer", **EDITS["timer"]))],
+            [PERSISTENCE_REFUSAL],
+        )
+
+        self.assertEqual([{"type": "timer/list"}], self.ws.commands)
+        self.assertNotIn(KNOWN_SECRET, self.persisted_text())
+        self.assertNotIn(KNOWN_SECRET, json.dumps(refused.details, sort_keys=True))
+
+    async def test_a_stricter_refusal_stops_the_plan_after_its_read(self):
+        self.store("timer")
+        proposed = _full("timer", duration="50000001:00:00")
+        errors, _, _ = resources.storage_helper_stricter_findings(
+            "timer", proposed, _stored("timer")
+        )
+        self.assertEqual(1, len(errors))
+
+        await self.assert_refused([self.operation("timer", proposed)], errors)
+
+        self.assertEqual([{"type": "timer/list"}], self.ws.commands)
+
+    async def test_a_warning_reaches_the_plan_after_the_disclosures(self):
+        self.store("timer")
+        proposed = _full("timer", duration="100000:00:00")
+
+        created = await self.plan(self.operation("timer", proposed))
+
+        operation = self.service._load(created["plan_id"]).operations[0]
+        self.assertEqual(
+            [
+                DISCLOSURE["timer_duration"],
+                "timer duration is about 11 years: once started, the timer "
+                "runs that long before it finishes.",
+            ],
+            operation.risk.warnings,
+        )
+
+
+class CarryOverTests(StorageHelperServiceTestCase):
+    """A stored value outside a stricter rule is kept, never re-judged."""
+
+    async def test_an_unreadable_stored_initial_is_kept_on_an_icon_edit(self):
+        self.store("input_datetime", initial=UNREADABLE_DATETIME)
+        proposed = _full(
+            "input_datetime", initial=UNREADABLE_DATETIME, icon="mdi:calendar-edit"
+        )
+
+        created = await self.applied("input_datetime", proposed)
+
+        operation = self.service._load(created["plan_id"]).operations[0]
+        self.assertEqual(
+            [
+                _initial_line("input_datetime"),
+                _rule_line(
+                    "input_datetime", DATETIME_FIELDS, KEPT_NOTE, DATETIME_RULE
+                ),
+            ],
+            operation.risk.warnings,
+        )
+        self.assertEqual(
+            {"id": ITEM_ID, **proposed}, self.ws.stored("input_datetime")
+        )
+
+    async def test_a_different_unreadable_initial_is_refused(self):
+        self.store("input_datetime", initial=UNREADABLE_DATETIME)
+        proposed = _full("input_datetime", initial=OTHER_UNREADABLE_DATETIME)
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.plan(self.operation("input_datetime", proposed))
+
+        self.assertEqual(
+            ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+        )
+        self.assertIn(
+            f"rule {DATETIME_RULE} for new values",
+            raised.exception.details["validation_errors"][0],
+        )
+        self.assertEqual([{"type": "input_datetime/list"}], self.ws.commands)
+        self.assertEqual([], self.repository.list())
+
+    async def test_a_long_stored_name_is_kept_without_a_warning(self):
+        long_name = "Synthetic timer " + "x" * 250
+        self.store("timer", name=long_name)
+        warning = (
+            "timer name is longer than 255 characters: it may not fit in "
+            "lists, pickers or the approval page."
+        )
+
+        kept = await self.plan(
+            self.operation("timer", _full("timer", name=long_name, icon="mdi:t"))
+        )
+        renamed = await self.plan(
+            dict(
+                self.operation("timer", _full("timer", name=long_name + "y")),
+            )
+        )
+
+        kept_warnings = self.service._load(kept["plan_id"]).operations[0]
+        self.assertEqual([], kept_warnings.risk.warnings)
+        renamed_warnings = self.service._load(renamed["plan_id"]).operations[0]
+        self.assertEqual([warning], renamed_warnings.risk.warnings)
+
+
+class UndoEdgeTests(StorageHelperServiceTestCase):
+    """C1, C2 and the undo refusals."""
+
+    async def test_undo_availability_reads_as_for_existing_helpers(self):
+        # The architect's live observation on input_boolean: unavailable
+        # before apply, available after.  The new types share that rule.
+        for kind in NEW_TYPES + EXISTING_TYPES:
+            with self.subTest(kind=kind):
+                self.store(kind)
+                self.forget()
+                edit = EDITS.get(kind, {"icon": "mdi:synthetic-edit"})
+                created = await self.plan(self.operation(kind, _full(kind, **edit)))
+                before = self.service._load(created["plan_id"]).rollback
+                self.assertEqual(
+                    (False, "unavailable_for_configuration_plan"),
+                    (before.available, before.status),
+                )
+                await self.approve(created)
+                result = await self.apply(created)
+                self.assertEqual("succeeded_verified", result["task_state"], result)
+
+                after = self.service._load(created["plan_id"]).rollback
+                self.assertEqual(
+                    (True, "available_pending_current_state_check"),
+                    (after.available, after.status),
+                )
+
+    async def test_c1_an_unreadable_initial_is_restored_with_its_note(self):
+        before = self.store("input_datetime", initial=UNREADABLE_DATETIME)
+        created = await self.applied(
+            "input_datetime", _full("input_datetime", **EDITS["input_datetime"])
+        )
+        self.forget()
+
+        undo = await self.undo_plan(created)
+
+        restore = self.service._load(undo["plan_id"]).operations[0]
+        self.assertEqual(UNREADABLE_DATETIME, restore.proposed_config["initial"])
+        self.assertEqual(
+            [
+                _initial_line("input_datetime"),
+                _rule_line(
+                    "input_datetime", DATETIME_FIELDS, RESTORED_NOTE, DATETIME_RULE
+                ),
+            ],
+            restore.risk.warnings,
+        )
+        await self.approve(undo)
+        result = await self.apply(undo)
+        self.assertEqual("succeeded_verified", result["task_state"], result)
+        self.assertEqual(before, self.ws.stored("input_datetime"))
+
+    async def test_c2_a_field_never_stored_is_restored_at_core_default(self):
+        before = self.store("timer")
+        del before["restore"]
+        self.ws.store("timer", before)
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+        self.forget()
+
+        undo = await self.undo_plan(created)
+
+        restore = self.service._load(undo["plan_id"]).operations[0]
+        self.assertFalse(restore.proposed_config["restore"])
+        self.assertEqual(
+            [
+                governance_service.STORAGE_HELPER_FILLED_DEFAULT_DISCLOSURE.format(
+                    helper_type="timer", field="restore"
+                )
+            ],
+            restore.risk.warnings,
+        )
+        await self.approve(undo)
+        result = await self.apply(undo)
+        self.assertEqual("succeeded_verified", result["task_state"], result)
+        self.assertEqual({**before, "restore": False}, self.ws.stored("timer"))
+
+    async def test_an_outside_edit_makes_the_undo_unavailable(self):
+        self.store("timer")
+        created = await self.applied("timer", _full("timer", **EDITS["timer"]))
+        plans = len(self.repository.list())
+        self.ws.store("timer", _stored("timer", name="Synthetic edited elsewhere"))
+        self.forget()
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service.rollback_change(created["plan_id"])
+
+        self.assertEqual(ErrorCode.ROLLBACK_NOT_AVAILABLE, raised.exception.code)
+        self.assertEqual(plans, len(self.repository.list()))
+        self.assertEqual([{"type": "timer/list"}], self.ws.commands)
+
+    async def test_an_unknown_captured_field_makes_the_undo_fail_closed(self):
+        # The edit replaces the whole item, as Core's own update does, so a
+        # stored field Engineering does not know is not kept, and the plan
+        # warned of that.  Its undo would send that field back, which Core's
+        # schema refuses, so the undo is refused after one read, names that
+        # cause and sends nothing.
+        self.store("input_button", synthetic_extra=1)
+        proposed = _full("input_button", icon="mdi:b")
+        created = await self.applied("input_button", proposed)
+        self.assertEqual({"id": ITEM_ID, **proposed}, self.ws.stored("input_button"))
+        plans = len(self.repository.list())
+        self.forget()
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service.rollback_change(created["plan_id"])
+
+        self.assertEqual(
+            ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+        )
+        self.assertEqual(
+            [
+                "input_button config contains unsupported fields: synthetic_extra",
+                resources.STORAGE_HELPER_UNRECOGNIZED_FIELD_UNDO.format(
+                    fields="synthetic_extra"
+                ),
+            ],
+            raised.exception.details["validation_errors"],
+        )
+        self.assertEqual([{"type": "input_button/list"}], self.ws.commands)
+        self.assertEqual(plans, len(self.repository.list()))
+        self.assertEqual({"id": ITEM_ID, **proposed}, self.ws.stored("input_button"))
+
+
+class UnrecognizedFieldTests(StorageHelperServiceTestCase):
+    """The architect's ruling: a stored field Engineering does not know.
+
+    Core replaces the whole item, so an update drops such a field.  The
+    plan names it, never its value, and its undo stays refused.
+    """
+
+    @staticmethod
+    def line(fields: str) -> str:
+        return resources.STORAGE_HELPER_UNRECOGNIZED_FIELD_WARNING.format(
+            fields=fields
+        )
+
+    async def test_the_forward_plan_names_the_field_it_removes(self):
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                self.store(
+                    kind, synthetic_extra=1, other_extra="synthetic-hidden-value"
+                )
+                self.forget()
+                proposed = _full(kind, **EDITS[kind])
+
+                created = await self.applied(kind, proposed)
+
+                plan = self.service._load(created["plan_id"])
+                warnings = plan.operations[0].risk.warnings
+                expected = self.line("other_extra, synthetic_extra")
+                self.assertEqual(1, warnings.count(expected))
+                self.assertIn(f"update_helper: {expected}", plan.warnings)
+                self.assertNotIn(
+                    "synthetic-hidden-value", "\n".join(plan.warnings)
+                )
+                self.assertEqual({"id": ITEM_ID, **proposed}, self.ws.stored(kind))
+                self.assert_only_lists(kind, updates=1)
+
+    async def test_an_ordinary_item_gives_no_such_warning(self):
+        prefix = self.line("").split("(", 1)[0]
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                self.store(kind)
+                self.forget()
+                created = await self.plan(
+                    self.operation(kind, _full(kind, **EDITS[kind]))
+                )
+                warnings = self.service._load(created["plan_id"]).warnings
+                self.assertEqual(
+                    [], [line for line in warnings if prefix in line]
+                )
+
+    def test_names_are_bounded_and_values_never_read(self):
+        stored = {f"extra_{index:02d}": object() for index in range(10)}
+        stored["id"] = ITEM_ID
+        stored["name"] = "Synthetic"
+        stored["x" * 100] = 1
+        self.assertEqual(
+            ", ".join(f"extra_{index:02d}" for index in range(8))
+            + ", and 3 more",
+            resources.storage_helper_unrecognized_fields("timer", stored),
+        )
+        self.assertEqual(
+            "x" * 64,
+            resources.storage_helper_unrecognized_fields(
+                "input_button", {"id": ITEM_ID, "x" * 100: 1}
+            ),
+        )
+        for kind in NEW_TYPES:
+            with self.subTest(kind=kind):
+                self.assertIsNone(
+                    resources.storage_helper_unrecognized_fields(
+                        kind, {"id": ITEM_ID, **_full(kind)}
+                    )
+                )
+                self.assertIsNone(
+                    resources.storage_helper_unrecognized_fields(kind, None)
+                )
+        for kind in EXISTING_TYPES + ("schedule",):
+            with self.subTest(kind=kind):
+                with self.assertRaises(ValueError):
+                    resources.storage_helper_unrecognized_fields(kind, {})
+
+
+class LeaseAndVerificationTests(StorageHelperServiceTestCase):
+    """Withdrawal after a read, apply after withdrawal, and readback."""
+
+    async def test_a_plan_rechecks_its_lease_before_persisting(self):
+        self.store("timer")
+        read = self.service._read_configuration_resource
+
+        async def read_then_withdraw(*args: Any, **kwargs: Any) -> Any:
+            current = await read(*args, **kwargs)
+            self.core.withdraw()
+            return current
+
+        with mock.patch.object(
+            self.service, "_read_configuration_resource", read_then_withdraw
+        ):
+            with self.assertRaises(GovernanceError) as raised:
+                await self.plan(self.operation("timer", _full("timer", icon="mdi:t")))
+
+        self.assertEqual(ErrorCode.PROVIDER_UNAVAILABLE, raised.exception.code)
+        self.assertEqual(STALE, raised.exception.details["reason_code"])
+        self.assertEqual([], self.repository.list())
+        self.assertEqual([{"type": "timer/list"}], self.ws.commands)
+
+    async def test_apply_after_withdrawal_sends_no_update(self):
+        self.store("timer")
+        created = await self.plan(self.operation("timer", _full("timer", icon="mdi:t")))
+        await self.approve(created)
+        self.core.withdraw()
+        self.forget()
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.apply(created)
+
+        self.assertEqual(ErrorCode.PROVIDER_UNAVAILABLE, raised.exception.code)
+        self.assertEqual(
+            {
+                "reason": PENDING,
+                "reason_code": PENDING,
+                "core_capability": PROFILE,
+                "execution_state_persisted": False,
+                "provider_dispatch_occurred": False,
+            },
+            raised.exception.details,
+        )
+        self.assertEqual([], self.ws.commands)
+        self.assertEqual([], self.rest.requests)
+        self.assertEqual(_stored("timer"), self.ws.stored("timer"))
+
+    async def test_a_readback_that_differs_fails_verification_once(self):
+        self.store("counter")
+        created = await self.plan(
+            self.operation("counter", _full("counter", **EDITS["counter"]))
+        )
+        await self.approve(created)
+        self.ws.coerce = {"step": 2}
+        self.forget()
+
+        result = await self.apply(created)
+        with self.assertRaises(GovernanceError) as raised:
+            await self.apply(created)
+
+        self.assertEqual("failed_post_dispatch", result["task_state"], result)
+        self.assertTrue(result["provider_dispatch_occurred"])
+        self.assertFalse(result["redispatch_performed"])
+        self.assertEqual(ErrorCode.DUPLICATE_APPLY_ATTEMPT, raised.exception.code)
+        self.assertEqual(
+            "failed_post_dispatch", raised.exception.details["task_state"]
+        )
+        self.assertEqual(1, len(self.updates("counter")))
+        self.assert_only_lists("counter", updates=1)
+
+
+class KeepCurrentFieldsFlowTests(StorageHelperServiceTestCase):
+    """J-5 end to end: the stored input_text initial is kept unseen."""
+
+    async def test_the_kept_initial_is_bound_but_never_shown(self):
+        self.store("input_text", initial=SYNTHETIC_SECRET_TEXT)
+        proposed = _bare("input_text", max=30)
+
+        created = await self.plan(
+            self.operation("input_text", proposed, keep_current_fields=["initial"])
+        )
+
+        plan = self.service._load(created["plan_id"])
+        operation = plan.operations[0]
+        self.assertEqual(
+            {**proposed, "initial": SYNTHETIC_SECRET_TEXT}, operation.proposed_config
+        )
+        review, page = await self.approve(created)
+        public = {
+            "created": created,
+            "plan": self.service.get_plan(created["plan_id"]),
+            "review": review,
+            "dry_run": plan.dry_run_results,
+        }
+        for name, value in public.items():
+            with self.subTest(surface=name):
+                self.assertNotIn(SYNTHETIC_SECRET_TEXT, json.dumps(value, default=str))
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, page)
+        self.assertIn(APPROVE_BUTTON, page)
+        result = await self.apply(created)
+        self.assertEqual("succeeded_verified", result["task_state"], result)
+        self.assertEqual(
+            {"id": ITEM_ID, **proposed, "initial": SYNTHETIC_SECRET_TEXT},
+            self.ws.stored("input_text"),
+        )
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, json.dumps(result, default=str))
+        self.assertTrue(self.audit_text())
+        self.assertNotIn(SYNTHETIC_SECRET_TEXT, self.audit_text())
+
+    async def test_malformed_requests_are_refused_before_any_read(self):
+        self.store("input_text", initial=SYNTHETIC_SECRET_TEXT)
+        self.store("timer")
+        unsupported = "keep_current_fields_unsupported"
+        cases = (
+            ("input_text", _full("input_text"), ["initial"],
+             "keep_current_field_conflict"),
+            ("input_text", _bare("input_text"), ["max"], unsupported),
+            ("input_text", _bare("input_text"), None, unsupported),
+            ("input_text", _bare("input_text"), "initial", unsupported),
+            ("input_text", _bare("input_text"), ["initial", "initial"], unsupported),
+            ("timer", _full("timer"), ["initial"], unsupported),
+        )
+        for kind, proposed, keep, reason in cases:
+            with self.subTest(kind=kind, keep=keep):
+                self.forget()
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.plan(
+                        self.operation(kind, proposed, keep_current_fields=keep)
+                    )
+                self.assertEqual(
+                    ErrorCode.CONFIGURATION_VALIDATION_FAILED, raised.exception.code
+                )
+                self.assertEqual(reason, raised.exception.details["reason_code"])
+                self.assertEqual([], self.ws.commands)
+                self.assertNotIn(
+                    SYNTHETIC_SECRET_TEXT,
+                    json.dumps(raised.exception.details, sort_keys=True),
+                )
+        self.assertEqual([], self.repository.list())
+
+    async def test_an_absent_initial_is_refused_after_the_read(self):
+        self.store("input_text", initial=None)
+        stored = self.ws.stored("input_text")
+        del stored["initial"]
+        self.ws.store("input_text", stored)
+        self.forget()
+
+        with self.assertRaises(GovernanceError) as raised:
+            await self.plan(
+                self.operation(
+                    "input_text", _bare("input_text"), keep_current_fields=["initial"]
+                )
+            )
+
+        self.assertEqual(
+            "keep_current_field_absent", raised.exception.details["reason_code"]
+        )
+        self.assertEqual([{"type": "input_text/list"}], self.ws.commands)
+        self.assertEqual([], self.repository.list())
+
+
+class RegistryAdmissionTests(StorageHelperServiceTestCase):
+    """Registration, target allowlist and adapter map agree for each type."""
+
+    async def test_each_new_type_is_registered_for_update_only(self):
+        entries = {
+            entry.capability_id: entry for entry in self.runtime.registry.entries
+        }
+        for kind in NEW_TYPES:
+            identity = f"update_{kind}_configuration"
+            with self.subTest(kind=kind):
+                self.assertEqual(kind, entries[identity].target_type)
+                self.assertEqual("update", entries[identity].action)
+                self.assertNotIn(f"create_{kind}_configuration", entries)
+                adapter = self.runtime._configuration_adapters[identity]
+                self.assertEqual(kind, adapter.strategy.resource_type)
+
+    async def test_a_missing_adapter_or_target_fails_the_registry_build(self):
+        adapters = dict(self.runtime._configuration_adapters)
+        for kind in NEW_TYPES:
+            identity = f"update_{kind}_configuration"
+            with self.subTest(kind=kind, missing="adapter"):
+                without = {
+                    key: value for key, value in adapters.items() if key != identity
+                }
+                with self.assertRaises(f3_registry.AdapterRegistryError) as raised:
+                    f3_registry.ClosedAdapterRegistry.build(
+                        configuration_adapters=without,
+                        operational_adapter=self.runtime.operational_adapter,
+                        dashboard_adapter=self.runtime.dashboard_adapter,
+                    )
+                self.assertEqual(
+                    "F3 route and adapter registry disagree", str(raised.exception)
+                )
+            with self.subTest(kind=kind, missing="target"):
+                entries = [
+                    dataclasses.replace(entry, target_type="schedule")
+                    if entry.capability_id == identity
+                    else entry
+                    for entry in self.runtime.registry.entries
+                ]
+                with self.assertRaises(f3_registry.AdapterRegistryError) as raised:
+                    f3_registry.ClosedAdapterRegistry(
+                        entries, self.runtime.registry._adapters
+                    )
+                self.assertEqual(
+                    "F3 route admission binding is invalid", str(raised.exception)
+                )
+
+
+class NameIconWarningTests(StorageHelperServiceTestCase):
+    """Release 2.12.0 Q1: toggles and number helpers warn, as the new types do.
+
+    Josh's "4. Warnings yes": a blank or over-long name or an over-long icon
+    is a hash-bound plan warning for input_boolean and input_number, not a
+    refusal.  Core's own rules still refuse, and scripts keep their bound.
+    """
+
+    LONG_NAME = "a" * 256
+    LONG_ICON = "mdi:" + "a" * 252
+
+    @staticmethod
+    def warning(kind: str, rule_id: str) -> str:
+        return resources.STORAGE_HELPER_PLAN_WARNINGS[rule_id]["warning"].format(
+            helper_type=kind, field=None
+        )
+
+    async def test_each_value_plans_with_its_warning_and_applies(self):
+        for kind in EXISTING_TYPES:
+            for changes, rule_id in (
+                ({"name": " \t"}, BLANK),
+                ({"name": self.LONG_NAME}, NAME_LEN),
+                ({"icon": self.LONG_ICON}, ICON_LEN),
+            ):
+                with self.subTest(kind=kind, rule=rule_id):
+                    self.store(kind)
+                    self.forget()
+                    proposed = _full(kind, **changes)
+
+                    created = await self.applied(kind, proposed)
+
+                    plan = self.service._load(created["plan_id"])
+                    warnings = plan.operations[0].risk.warnings
+                    self.assertEqual(1, warnings.count(self.warning(kind, rule_id)))
+                    self.assertIn(
+                        f"update_helper: {self.warning(kind, rule_id)}",
+                        plan.warnings,
+                    )
+                    self.assertEqual({"id": ITEM_ID, **proposed}, self.ws.stored(kind))
+                    self.assert_only_lists(kind, updates=1)
+
+    async def test_a_value_carried_from_the_stored_item_gives_no_warning(self):
+        for kind in EXISTING_TYPES:
+            with self.subTest(kind=kind):
+                self.store(kind, name=self.LONG_NAME, icon=self.LONG_ICON)
+                proposed = _full(
+                    kind, name=self.LONG_NAME, icon=self.LONG_ICON, initial=None
+                )
+                proposed.pop("initial")
+
+                created = await self.plan(self.operation(kind, proposed))
+
+                warnings = self.service._load(created["plan_id"]).operations[0]
+                for rule_id in (NAME_LEN, ICON_LEN):
+                    self.assertNotIn(
+                        self.warning(kind, rule_id), warnings.risk.warnings
+                    )
+
+    async def test_core_rules_still_refuse_before_any_update(self):
+        for kind in EXISTING_TYPES:
+            for changes, error in (
+                ({"name": ""}, f"{kind} name must be a non-empty string"),
+                ({"name": 7}, f"{kind} name must be a non-empty string"),
+                ({"icon": "mdi"}, f"{kind} icon must be a prefix:name string"),
+                ({"icon": 7}, f"{kind} icon must be a prefix:name string"),
+            ):
+                with self.subTest(kind=kind, changes=changes):
+                    self.store(kind)
+                    self.forget()
+                    with self.assertRaises(GovernanceError) as raised:
+                        await self.plan(
+                            self.operation(kind, _full(kind, **changes))
+                        )
+                    self.assertEqual(
+                        ErrorCode.CONFIGURATION_VALIDATION_FAILED,
+                        raised.exception.code,
+                    )
+                    self.assertIn(
+                        error, raised.exception.details["validation_errors"]
+                    )
+                    self.assertEqual([], self.updates(kind))
+        self.assertEqual([], self.repository.list())
+
+    def test_the_warning_function_covers_create_and_only_its_two_types(self):
+        for kind in EXISTING_TYPES:
+            with self.subTest(kind=kind):
+                proposed = _full(kind, name=" ", icon=self.LONG_ICON)
+                self.assertEqual(
+                    [self.warning(kind, BLANK), self.warning(kind, ICON_LEN)],
+                    resources.helper_name_icon_warnings(kind, proposed, None),
+                )
+                self.assertEqual(
+                    [],
+                    resources.helper_name_icon_warnings(
+                        kind, proposed, _stored(kind, name=" ", icon=self.LONG_ICON)
+                    ),
+                )
+                self.assertEqual(
+                    [], resources.helper_name_icon_warnings(kind, _full(kind), None)
+                )
+        for kind in NEW_TYPES + ("script", "automation"):
+            with self.subTest(kind=kind):
+                with self.assertRaises(ValueError):
+                    resources.helper_name_icon_warnings(kind, {}, None)
+
+    def test_a_script_icon_keeps_its_bound(self):
+        valid, errors, _ = resources.validate_resource(
+            "script",
+            "script.synthetic_script",
+            {"alias": "Synthetic", "sequence": [], "icon": self.LONG_ICON},
+        )
+        self.assertFalse(valid)
+        self.assertIn("script icon must be a bounded prefix:name string", errors)
 
 
 if __name__ == "__main__":

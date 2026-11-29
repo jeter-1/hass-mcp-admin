@@ -46,6 +46,13 @@ def proposal_from_configuration_operation(
         "script",
         "input_boolean",
         "input_number",
+        # HAMCP-346: storage-collection helper settings updates.
+        "counter",
+        "input_button",
+        "input_datetime",
+        "input_select",
+        "input_text",
+        "timer",
         "entity_registry_metadata",
         "entity_registry_availability",
         "entity_assistant_exposure",

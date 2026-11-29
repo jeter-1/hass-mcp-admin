@@ -107,6 +107,8 @@ IDENTIFIER_INPUTS: dict[str, tuple[str, ...]] = {
         "operations[].target_id",
         "operations[].helper_type",
         "operations[].depends_on",
+        # HAMCP-346 J-5: a closed selector list, screened like depends_on.
+        "operations[].keep_current_fields",
     ),
     "create_dashboard_update_plan": (
         "url_path",
@@ -186,8 +188,23 @@ class ConfigurationOperation(TypedDict):
     action: Literal["create", "update"]
     target_id: str
     proposed_config: dict[str, Any]
-    helper_type: NotRequired[Literal["input_boolean", "input_number"]]
+    helper_type: NotRequired[
+        Literal[
+            "input_boolean",
+            "input_number",
+            "counter",
+            "input_button",
+            "input_datetime",
+            "input_select",
+            "input_text",
+            "timer",
+        ]
+    ]
     depends_on: NotRequired[Annotated[list[str], Field(max_length=8)]]
+    # HAMCP-346 J-5: keep the stored input_text initial without sending it.
+    keep_current_fields: NotRequired[
+        Annotated[list[Literal["initial"]], Field(max_length=1)]
+    ]
 
 
 ConfigurationOperations = Annotated[
