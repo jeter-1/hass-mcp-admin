@@ -14,6 +14,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
+from ha_mcp_engineering.f3_dashboard.constants import (  # noqa: E402
+    MAX_RESULT_CONFIG_BYTES,
+)
 from ha_mcp_engineering.f3_dashboard.identity import (  # noqa: E402
     build_operational_identity,
     build_provider_authority,
@@ -284,8 +287,14 @@ def _patch_node_operations(nodes: int) -> list[dict[str, Any]]:
     ]
 
 
+def _result_bytes_base() -> dict[str, Any]:
+    # 1,000 bytes under the result cap: the change that crosses it stays under
+    # the value, patch and growth bounds.
+    return {PRIVATE_KEY: _padded_text(MAX_RESULT_CONFIG_BYTES - 1_000), "value": 0}
+
+
 def _result_bytes_case(target: int) -> list[dict[str, Any]]:
-    base = {PRIVATE_KEY: _padded_text(39_000), "value": 0}
+    base = _result_bytes_base()
     text = PRIVATE_TEXT
     result = dict(base, value=text)
     text += "x" * (target - _size(result, ensure_ascii=True))
@@ -375,10 +384,11 @@ def compiler_limit_cases() -> tuple[CompilerLimitCase, ...]:
             [_patch_op("deep_result", "add", "/" + "/".join([PRIVATE_KEY] * 10) + "/leaf", _nested(37))],
         ),
         CompilerLimitCase(
-            "result_config_bytes", "compilation", failed, 40_000, 40_001,
-            {PRIVATE_KEY: _padded_text(39_000), "value": 0},
-            _result_bytes_case(40_001),
-            _result_bytes_case(40_000),
+            "result_config_bytes", "compilation", failed,
+            MAX_RESULT_CONFIG_BYTES, MAX_RESULT_CONFIG_BYTES + 1,
+            _result_bytes_base(),
+            _result_bytes_case(MAX_RESULT_CONFIG_BYTES + 1),
+            _result_bytes_case(MAX_RESULT_CONFIG_BYTES),
         ),
         CompilerLimitCase(
             "config_growth_bytes", "compilation", failed, 16_384, 16_385,
