@@ -59,6 +59,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (
     f3_requirements,
 )
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRouteAuthority
+from ha_mcp_engineering.ha_mcp_readmission.registry import MAX_AUTHORITY_CHAIN_ENVELOPES
 
 
 KEYS = ("capability_id", "profile_id", "profile_version", "adapter_id", "contract_fingerprint")
@@ -673,11 +674,12 @@ class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
     def test_activated_identities_and_counts(self):
         health = self.runtime.registry.health()
         self.assertEqual(health["activated_capability_count"], len(self.entries))
-        self.assertEqual(len(self.entries), 29)
+        # HAMCP-346: + the six storage-collection helper settings updates.
+        self.assertEqual(len(self.entries), 35)
         # 22 configuration adapters (HAMCP-329/298 adds scene create and the
         # three created-object deletes), one shared operational adapter, one
-        # dashboard adapter.
-        self.assertEqual(health["registered_adapter_count"], 24)
+        # dashboard adapter.  HAMCP-346: + six update-only helper adapters.
+        self.assertEqual(health["registered_adapter_count"], 30)
 
     def test_activated_set_matches_compiled_profiles_with_justified_gaps(self):
         required = set()
@@ -704,11 +706,13 @@ class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
         self.assertLessEqual(never_f3, F3_ENTRY_ADMISSION_PROFILES)
         # HAMCP-329/298: gate F3 entries, but no signed entry binds them yet.
         dormant = {"core.scene_create_delete_operation",
-                   "core.created_helper_delete_operation"}
+                   "core.created_helper_delete_operation",
+                   # HAMCP-346: the storage-collection helper settings updates.
+                   "core.storage_collection_helper_configuration_operation"}
         self.assertLessEqual(dormant, F3_ENTRY_ADMISSION_PROFILES)
         self.assertLessEqual(F3_ENTRY_ADMISSION_PROFILES - never_f3, required)
         self.assertFalse(never_f3 & required)
-        # Their four F3 identities are registered and require them, so an
+        # Their F3 identities are registered and require them, so an
         # unsigned profile refuses each one at the Core lease boundary.
         self.assertLessEqual(dormant, required)
 
@@ -721,6 +725,12 @@ class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
         for entry in self.entries:
             withheld = operation_profiles(f3_identity(entry))
             with self.subTest(identity=entry.capability_id):
+                # HAMCP-346: each identity signs two envelopes into one chain;
+                # 35 identities would pass the 64-envelope journal bound, so a
+                # fresh signed chain starts before that bound, never past it.
+                if len(self.authority.chain) + 2 > MAX_AUTHORITY_CHAIN_ENVELOPES:
+                    self.authority = await signed_core(self)
+                    self.core = self.authority.core
                 await self.authority.admit(*withheld)
                 self.assertEqual(await self.attempt(entry, self.now()), (GENERIC, 0))
                 await self.authority.admit()
