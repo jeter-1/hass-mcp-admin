@@ -485,6 +485,7 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
         self.drop_at = None
         self.delay_at, self.delay = None, 0
         self.release_delay = None
+        self.hold_delete, self.released_in_delete = None, False
         self.entered = asyncio.Event()
         self.retire_after_call = False
         app = web.Application()
@@ -509,6 +510,12 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
     async def handle(self, request):
         if request.method != 'POST':
             self.calls.append(request.method)
+            if request.method == 'DELETE' and self.hold_delete is not None:
+                # HAMCP-568: deliver the held reply while the client's
+                # teardown waits on its session DELETE.
+                self.release_delay.set()
+                self.released_in_delete = True
+                await self.hold_delete.wait()
             return web.Response(status=204 if request.method == 'DELETE' else 405)
         message = await request.json()
         method = message['method']
@@ -648,7 +655,9 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_upstream_telemetry_balanced_after_cancellation(self):
         telemetry, token = begin_request()
         self.addCleanup(end_request, token)
-        self.delay_at, self.delay = 'tools/list', .1
+        # The peer holds the reply until the cancelled call has finished, so
+        # the cancel cannot meet the reply (HAMCP-568).
+        self.delay_at, self.release_delay = 'tools/list', asyncio.Event()
         task = asyncio.create_task(self.call())
         try:
             await asyncio.wait_for(self.entered.wait(), 2)
@@ -656,8 +665,11 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(telemetry.upstream_active_requests, 1)
         finally:
             task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 3)
+            try:
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 3)
+            finally:
+                self.release_delay.set()
         self.assertEqual(telemetry.upstream_request_count, 1)
         self.assertEqual(telemetry.upstream_active_requests, 0)
         self.assertEqual(telemetry.upstream_max_concurrent_requests, 1)
@@ -958,16 +970,84 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls.count('tools/call'), 1)
 
     async def test_cancelled_discovery_drains_worker_without_later_call(self):
-        self.delay_at, self.delay = 'tools/list', .1
+        # The reply stays held until the cancelled call has finished, so the
+        # cancel cannot meet the reply (HAMCP-568).
+        self.delay_at, self.release_delay = 'tools/list', asyncio.Event()
         task = asyncio.create_task(self.call())
-        await asyncio.wait_for(self.entered.wait(), 2)
-        task.cancel()
-        with self.assertRaises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 3)
+        try:
+            await asyncio.wait_for(self.entered.wait(), 2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 3)
+        finally:
+            self.release_delay.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         self.assertNotIn('tools/call', self.calls)
         before = list(self.calls)
         await asyncio.sleep(.1)
         self.assertEqual(self.calls, before)
+
+    async def cancel_at_discovery_reply(self):
+        """Return what a call cancelled during discovery raises when the held
+        tools/list reply reaches the client during its session teardown.
+
+        The peer releases that reply only from inside the client's session
+        DELETE and holds the DELETE open, so the reply always meets the closed
+        SDK read stream. No timing alignment is involved (HAMCP-568).
+        """
+        from datetime import timedelta
+        # A large real deadline, so no timeout can end the call first.
+        self.transport._timeout = timedelta(seconds=60)
+        self.delay_at, self.release_delay = 'tools/list', asyncio.Event()
+        self.hold_delete = asyncio.Event()
+        task = asyncio.create_task(self.call())
+        try:
+            async with asyncio.timeout(10):
+                await self.entered.wait()
+            task.cancel()
+            try:
+                async with asyncio.timeout(10):
+                    await task
+            except BaseException as error:  # noqa: BLE001 - the outcome is the result
+                return error
+            return None
+        finally:
+            self.hold_delete.set()
+            self.release_delay.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_cancel_at_discovery_reply_reaches_teardown_window(self):
+        from ha_mcp_engineering.clients.mcp import DashboardTransportError
+        telemetry, token = begin_request()
+        self.addCleanup(end_request, token)
+        outcome = await self.cancel_at_discovery_reply()
+        # The reply was released only inside the held DELETE.
+        self.assertEqual(self.calls, ['initialize', 'notifications/initialized',
+                                      'tools/list', 'DELETE'])
+        self.assertTrue(self.released_in_delete)
+        # Today the cancel comes back as HAMCP-568's internal_error; after the
+        # fix it is the caller's CancelledError. Nothing else is acceptable.
+        self.assertIsInstance(outcome, (asyncio.CancelledError, DashboardTransportError))
+        if isinstance(outcome, DashboardTransportError):
+            self.assertEqual(outcome.category, 'internal_error')
+        self.assertEqual(telemetry.upstream_request_count, 1)
+        self.assertEqual(telemetry.upstream_active_requests, 0)
+        self.assertNotIn('tools/call', self.calls)
+
+    @unittest.expectedFailure
+    async def test_cancel_at_discovery_reply_stays_cancellation(self):
+        """HAMCP-568, known defect: a caller cancel that meets the reply is
+        reported as an upstream internal_error transport failure.
+
+        Expected to fail until the class-wide fix in clients/ lands; remove the
+        decorator with that fix.
+        """
+        outcome = await self.cancel_at_discovery_reply()
+        self.assertIsInstance(outcome, asyncio.CancelledError)
 
     async def test_dns_cancellation_does_not_wait_for_worker_loop_shutdown(self):
         import socket
