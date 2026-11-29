@@ -182,6 +182,60 @@ Josh accepted this loss with disclosure, with no storage redesign (Q12,
 The fixture (four watches, no sidecar overflow) and its shipped-code verdicts
 are in `tests/fixtures/hamcp546_v2_11_0_trace_store_provenance.json`.
 
+## Changes without a new tool (2.4.2-beta.16)
+
+Apart from `get_statistics` and `get_state_runs` (above), the 2.4.2-beta.16
+items add no tool, permission or add-on option. The catalog is 117 tools: 91
+Engineering (66 native and 25 canonical) and 26 delegated reads, or 118 with
+the optional `ha_config_get_yaml` enabled (27 delegated). Helper settings
+(HAMCP-551) and trace watches (HAMCP-546) are in their sections above.
+
+- **Trace gets (HAMCP-446).** `get_automation_trace`, `get_script_trace`
+  and `get_trace_snapshot` add an optional `view` (`summary`, the default,
+  or `full`), and the two trace gets add an optional summary `cursor`, a
+  public input schema change. The default reply is a bounded summary with no
+  variable values, service data or configuration; `view="full"` is the
+  2.11.0 body byte for byte. `list_trace_snapshots` adds `include_path`, and
+  `list_automation_traces` rows add `trigger` and `not_triggered`. No new
+  Core read or route.
+- **List paging (HAMCP-528).** `search_services`,
+  `get_unregistered_entities`, `list_change_plans`, `get_backup_inventory`
+  and `list_dashboards` add an optional `cursor` input, a public input
+  schema change, and replies add `returned`, `total`, `has_more`,
+  `next_cursor` and `page_limit_reason`, with the shared PC-1 cursor. The
+  gateway refuses a present but invalid cursor on every tool with a
+  continuation cursor before dispatch ("Invalid cursor argument."), and
+  every such tool's audit record holds `<name>_present`, never the value.
+- **`get_audit_log` (HAMCP-535).** Argument refusals are structured
+  failures (`isError` false, `success` false, closed `error_code`,
+  `details.field` and `details.reason`) instead of tool errors, and the
+  audit record carries the closed code. The input schema is unchanged.
+- **`get_helper_settings` page reasons (HAMCP-543).** `field_drift` and
+  `options_truncated` follow the page's rows; request-wide reasons are
+  unchanged. No schema change.
+- **`get_history` oversize branch (HAMCP-539).** With a configured secret
+  path, an oversize reply redacts it like the other branches; without one
+  the reply is unchanged byte for byte.
+- **`dashboard_integrity_analysis` (HAMCP-444).** On Core 2026.11.0 and
+  2026.11.3 the default rules apply from a reviewed frontend profile, and
+  the header reports `frontend_commit` and `default_rules_applicable`. Other
+  Cores keep `source_gate_pending`. No new read.
+- **Governed dashboard plans (HAMCP-548).** The raw and resulting
+  configuration ceiling rises from 40,000 to 55,000 bytes; the artifact
+  bound is unchanged. The plan-store bounds refuse as
+  `CONFIGURATION_VALIDATION_FAILED` with `details.reason`
+  `dashboard_artifact_storage_error` instead of the retryable
+  `CHANGE_PLAN_STORAGE_ERROR`. No new write path.
+- **`create_configuration_plan` helper types (HAMCP-346 increment 1).**
+  `operations[].helper_type` accepts six more storage helper types and an
+  optional `keep_current_fields`, a public input schema change. Every plan
+  for a new type is refused with `pending_signed_registry_admission` until
+  the owner signs `core.storage_collection_helper_configuration_operation`;
+  the write path is dormant, with no fallback.
+- **`rollback_change` (HAMCP-563).** The undo plan builder is bound to the
+  verified fingerprint and refuses `CONFIGURATION_CONFLICT` before storing
+  a plan when the target changed between reads. No schema change.
+
 ## Trace watch connection, skips and eviction (2.4.2-beta.15, HAMCP-431, HAMCP-524, HAMCP-389)
 
 No new tool, route, permission, option or Home Assistant write. The
