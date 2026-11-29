@@ -1667,6 +1667,141 @@ class PredecessorSection(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.dependency, [])
 
 
+class Admitted:
+    """The committed journal's entry for one Core, except that its mapping carries ``capability``."""
+
+    def __init__(self, entry, capability):
+        self.entry, self.capability = entry, capability
+
+    def __getattr__(self, name):
+        return getattr(self.entry, name)
+
+    def to_mapping(self):
+        mapping = self.entry.to_mapping()
+        return {**mapping, "capabilities": [*mapping["capabilities"][:-1], {"capability_id": self.capability}]}
+
+
+class StorageInputs(unittest.TestCase):
+    """The storage lane's signing inputs: which journal, archive and Core image a receipt may use (Cursor HAMCP552-R1).
+
+    The committed production journal is read and verified read-only with the pinned key. The pinned Core
+    archives are not in the checkout, so a synthetic file stands in and only its hash is answered as the pin's.
+    """
+    GROUP = "storage_helper_configuration"
+    JOURNAL = lane.ROOT / "upstream-trust/ha-core-release-registry.json"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.archive, self.journal = self.root / "core.tar.gz", self.root / "journal.json"
+        self.archive.write_bytes(b"synthetic archive")
+        self.journal.write_bytes(self.JOURNAL.read_bytes() + b"\n")
+
+    def pin(self, version):
+        """Answer the synthetic archive's hash as the version's pinned archive hash; every other file is hashed."""
+        from core_lane_bindings import provenance_name
+        pinned = read_json(lane.ROOT / "tests/fixtures" / provenance_name(version))["source_archive_sha256"]
+        real = lane.sha256
+        return patch.object(lane, "sha256", side_effect=lambda path: pinned if Path(path) == self.archive else real(path))
+
+    def inputs(self, version, journal=None):
+        with patch.object(lane, "source_manifest", return_value={"profile_paths": 18}) as sources:
+            try:
+                return lane.inputs(self.GROUP, self.JOURNAL if journal is None else journal, self.archive, version)
+            finally:
+                self.sources = sources
+
+    def test_the_committed_journal_is_each_cores_listed_predecessor(self):
+        capability = lane.LANES[self.GROUP][0]
+        for version in ("2026.11.0", "2026.11.3"):
+            with self.subTest(version=version), self.pin(version):
+                entry, reference, sources = self.inputs(version)
+                self.assertEqual((entry["version"], len(entry["capabilities"]), sources),
+                                 (version, 38, {"profile_paths": 18}))
+                self.assertNotIn(capability, {p["capability_id"] for p in entry["capabilities"]})
+                self.assertEqual(reference["contract_fingerprint"], lane.LANES[self.GROUP][1])
+                self.sources.assert_called_once()
+                self.assertEqual(self.sources.call_args.kwargs, {"anchor": version})
+
+    def test_a_wrong_archive_or_journal_file_refuses_before_the_archive_is_read(self):
+        for version in ("2026.11.0", "2026.11.3"):
+            with self.subTest(version=version, changed="archive"):
+                with self.assertRaisesRegex(lane.Refusal, "input_hash_mismatch"):
+                    self.inputs(version)
+                self.sources.assert_not_called()
+            with self.subTest(version=version, changed="journal"), self.pin(version):
+                with self.assertRaisesRegex(lane.Refusal, "input_hash_mismatch"):
+                    self.inputs(version, journal=self.journal)
+                self.sources.assert_not_called()
+
+    def test_a_predecessor_the_journal_disagrees_with_refuses(self):
+        import prepare_core_release_registry as prepare
+        parse = prepare.parse_journal
+        capability = lane.LANES[self.GROUP][0]
+        for version in ("2026.11.0", "2026.11.3"):
+            journal_sha256, sequence, count = lane.PREDECESSORS[(self.GROUP, version)]
+            for reason, listed in (("input_hash_mismatch", ("0" * 64, sequence, count)),
+                                   ("predecessor_sequence_mismatch", (journal_sha256, sequence + 1, count)),
+                                   ("predecessor_sequence_mismatch", (journal_sha256, sequence - 1, count)),
+                                   ("predecessor_capabilities_mismatch", (journal_sha256, sequence, count - 1)),
+                                   ("predecessor_capabilities_mismatch", (journal_sha256, sequence, count + 1))):
+                with self.subTest(version=version, listed=listed), self.pin(version), \
+                        patch.dict(lane.PREDECESSORS, {(self.GROUP, version): listed}):
+                    with self.assertRaisesRegex(lane.Refusal, reason):
+                        self.inputs(version)
+
+            def admitted(raw, public, version=version):
+                parsed = parse(raw, public)
+                entries = [Admitted(e, capability) if e.version == version else e for e in parsed.accepted.entries]
+                return SimpleNamespace(accepted=SimpleNamespace(sequence=parsed.accepted.sequence, entries=entries))
+            with self.subTest(version=version, predecessor="already carries the capability"), self.pin(version), \
+                    patch.object(prepare, "parse_journal", side_effect=admitted):
+                with self.assertRaisesRegex(lane.Refusal, "predecessor_capabilities_mismatch"):
+                    self.inputs(version)
+
+    def test_an_unlisted_lane_and_core_pair_is_refused(self):
+        self.assertEqual(lane.CORES, ("2026.11.0", "2026.11.3"))
+        for group, version in (("scene_create_delete", "2026.11.3"), ("created_helper_delete", "2026.11.3"),
+                               (self.GROUP, "2026.7.2"), (self.GROUP, "2026.11.1")):
+            with self.subTest(group=group, version=version):
+                with self.assertRaisesRegex(lane.Refusal, "lane_core_unreviewed"):
+                    lane.predecessor(group, version)
+                with patch.object(lane, "read_json") as read:
+                    with self.assertRaisesRegex(lane.Refusal, "lane_core_unreviewed"):
+                        lane.inputs(group, self.JOURNAL, self.archive, version)
+                    read.assert_not_called()
+        for (group, version), listed in lane.PREDECESSORS.items():
+            with self.subTest(group=group, version=version):
+                self.assertEqual(lane.predecessor(group, version), listed)
+
+    def test_each_core_runs_its_own_reviewed_image(self):
+        digests = set()
+        for version in ("2026.11.0", "2026.11.3"):
+            with self.subTest(version=version):
+                core, fixture = lane.images(version)
+                digest = lane.REVIEWED_CORE_BINDINGS[version].image_index_digest
+                self.assertEqual(core, "ghcr.io/home-assistant/home-assistant:%s@%s" % (version, digest))
+                self.assertEqual(fixture, lane.host.FIXTURE_IMAGE)
+                digests.add(digest)
+        self.assertEqual(len(digests), 2)
+
+    def test_ci_mode_refuses_another_core_before_admission(self):
+        argv = ["--lane", self.GROUP, "--mode", "ci", "--pull", "digest", "--source-archive", "archive",
+                "--run-dir", "run"]
+        with patch.object(lane.LANE_HOST, "ci_admission", side_effect=Reached) as admission, \
+                patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            with self.assertRaises(SystemExit) as caught:
+                lane.main([*argv, "--core", "2026.11.3"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("--core is local mode only", stderr.getvalue())
+            admission.assert_not_called()
+            # Control: the default Core goes on to CI admission.
+            with self.assertRaises(Reached):
+                lane.main(argv)
+            admission.assert_called_once()
+
+
 class Orchestration(unittest.TestCase):
     GROUP = "created_helper_delete"
 
