@@ -28,8 +28,9 @@ merged at 2817c92a, the final release head. Release pull request #572
 carried 2817c92a to `main`, merged as 75088872 on 2026-11-29. It was
 published the same day: tag `v2.4.2-beta.16`, image digest
 `sha256:ce9a8fc7724fd52d55ae4abd0661c1b9191cb1c9542d353f13527e201e011c24`
-(acceptance, section 3). Deploying it is Josh's separate decision; the
-installed read-only acceptance (acceptance, section 4) has not run.
+(acceptance, section 3). Josh deployed it, and accepted the installed
+release on 2026-11-29 after the installed read-only acceptance (acceptance,
+section 4), PASS WITH NOTES.
 
 ## Before you upgrade
 

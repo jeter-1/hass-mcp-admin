@@ -4,8 +4,8 @@
 2.4.2-beta.16. It follows 2.4.2-beta.15 (the 2.11.0 build, HAMCP-526,
 #549). Its content landed through item pull requests into the
 `release/2.12.0` integration branch, and release pull request #572 carried
-it to `main`. Sections 1 to 3 are recorded below. Section 4, the installed
-read-only acceptance, waits for Josh's separate deploy decision.
+it to `main`. Sections 1 to 4 are recorded below. Josh deployed it and
+accepted the installed release on 2026-11-29 (section 4).
 
 See also the release notes:
 [`V2_4_2_BETA16_RELEASE_NOTES.md`](V2_4_2_BETA16_RELEASE_NOTES.md).
@@ -24,8 +24,8 @@ at eaa79b1d, and item pull requests carry no version change of their own
 (#552).
 
 The release is materialized in all three version authorities, with no staged
-declaration left. It was published on 2026-11-29 (section 3). Deploying it
-is Josh's separate decision (section 4). `release/2.12.0` merges
+declaration left. It was published on 2026-11-29 (section 3), then
+deployed and accepted the same day (section 4). `release/2.12.0` merges
 `main` at ca0f8bdc in #568 (merged at cb67bcf0), which brings #551 (the
 2.4.2-beta.15 installed acceptance and catalog corrections).
 
@@ -206,7 +206,7 @@ head-bound workflow. **Done.**
 - The publication watchdog, run 46314040393 (`success`, started by the
   publish run), found `main` at 75088872 advertising 2.4.2-beta.16 with
   every platform present.
-- Deploying it is Josh's separate decision (section 4).
+- Deploying it was Josh's separate decision (section 4).
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
@@ -214,7 +214,7 @@ This stage runs only after Josh separately authorizes deploying this
 release. Josh approves each step, and the final release pull request states
 which steps are reads.
 
-**Pending.** It waits for Josh's deploy decision. Nothing here has run.
+**Ran on 2026-11-29.** The result is recorded at the end of this section.
 
 1. **Identity.** `server_info` and `get_server_health` report:
    - `2.4.2-beta.16`;
@@ -288,6 +288,97 @@ which steps are reads.
 
 PASS needs every check. If a step fails, record the response in the release
 task. Whether to roll back is Josh's decision.
+
+### Result: accepted by Josh
+
+HA Admin ran this stage on 2026-11-29 and reported at 17:50 CST, after Josh
+deployed the release (first start at about 17:39 CST). It ran from a private
+read block whose reads are numbered differently from the steps above; the
+results below are grouped by step. The values are HA Admin's report as the
+architect relayed it, with the architect's check. The architect holds the
+full report, and the author of this record did not observe the values. Only
+closed fields and counts are recorded here.
+
+- **Before the first start.** All three recovery copies came before the
+  first start:
+  - an audit export from 2.4.2-beta.15, 16:06-16:08 CST, 224 records,
+    complete;
+  - a Home Assistant backup at 17:27:46 CST. Core labels it partial, not
+    the full backup the Rollback below assumes: it holds the Home Assistant
+    configuration and database, all 15 add-ons (Engineering included) and
+    `ssl`, but not `media` or `share`. The architect reads it as sufficient
+    for an Engineering rollback, since it holds everything Engineering
+    writes, and the VM snapshot covers the rest;
+  - a VM snapshot at 16:12:33 CST, from the Proxmox admin agent's report
+    (HA Admin did not see it).
+- **Identity and catalog (steps 1 and 3).** Passed. The running process is
+  bound to 75088872, build time 2026-11-29T21:40:18Z, not dirty. The
+  catalog listed 118 tools, 91 Engineering and 27 delegated, with the
+  optional `ha_config_get_yaml` enabled. The Core authority withheld the
+  new helper profile (`core.storage_collection_helper_configuration_operation`)
+  with `positive_authority_missing`, as expected before signing.
+- **Item checks (step 2).**
+  - **HAMCP-547, statistics.** The inventory and a one-statistic read
+    passed.
+  - **HAMCP-547, state runs (live parity, Q6 a).** Passed. `get_state_runs`
+    and the runs worked out from `get_history_slices` agreed: 109 runs,
+    2055 matched seconds, and the same five longest runs. Both tools take
+    times to the millisecond only, so an exact hit on a stored change with
+    sub-millisecond digits is not possible. At the nearest millisecond both
+    tools were correct in the three seam cases: a run starting on the
+    `get_state_runs` seam, a change on a `get_history_slices` seam, and
+    the HAMCP-565 first-slice case.
+  - **HAMCP-446.** The summary view, the full view and both refusals
+    passed.
+  - **HAMCP-551.** Helper settings passed, and every stored initial matched
+    the recorded expectations.
+  - **HAMCP-528.** Paging passed. The audit records passed: a string cursor
+    refused at decode carries `cursor_present` true, and a refusal at schema
+    validation has the shared rejected shape.
+  - **HAMCP-535.** `summary=true` with a cursor returned the structured
+    refusal; passed.
+  - **HAMCP-444.** Passed: the default rules apply on Core 2026.11.3.
+  - **Dashboard sizes.** Three of six storage dashboards were read; all
+    passed.
+  - **HAMCP-346, dormant.** Passed: the helper edit plan request was
+    refused before signing, as this step expects.
+  - **Startup and lifecycle (health).** Passed.
+- **Not established live.**
+  - HAMCP-546: the trace-watch steps were skipped, so the lifetime, the
+    lapse notice and `trace_watches.watch_notice` were not checked live.
+  - HAMCP-548: the 55,000-byte cap step was skipped; it creates a plan and
+    is not a read.
+  - HAMCP-528: this client cannot send a non-string cursor, so the "Invalid
+    cursor argument." refusal was not sent live.
+  - HAMCP-535: this client cannot send `summary="yes"`, so that refusal was
+    not sent live.
+  - The sizes of the other three storage dashboards.
+- **Follow-ups (outside acceptance).** These go to next-release triage as
+  register rows or notes:
+  - HAMCP-570 (Low): `get_history_slices` refuses a microsecond timestamp
+    with `details.exception_type` `"ValueError"`, an internal class name in
+    a client reply. The shared error mapping does this for every tool.
+  - HAMCP-565: because the tools take millisecond times only, the
+    first-slice residual needs a stored row with zero sub-millisecond
+    digits exactly 1 ms before the window start. That is rarer than first
+    stated.
+  - `governance.f3.manual_review_count` is 1. HA Admin's follow-up read
+    listed two historical manual-review tasks: a configuration plan from
+    2026-09-27 (`f3_sequence_incomplete`) and a dashboard plan from
+    2026-10-31 (`dispatched_task_has_no_readback_reconciler`). Josh
+    acknowledged both as historical on 2026-11-03 (relayed). Neither was
+    written by this release. `active_conflict_hold_count` and
+    `nonterminal_execution_count` are 0, so no hold is live. The count
+    covers F3 execution records only; why it is 1 against two listed tasks
+    was not resolved.
+  - `list_change_plans` still cannot show four older plans
+    (`policy_snapshot_mismatch`), as before this release.
+- **Reviewer family.** HA Admin, the architect and the author of this
+  record are all Claude models. No reviewer from another model family
+  observed the installed run, and the architect did not re-read it live.
+- **Result.** PASS WITH NOTES, with no FAIL (the architect's check).
+  Accepted by Josh on 2026-11-29 at 18:06 CST: he answered "1 yes" to the
+  architect's question "Accept 2.12.0?"; the architect relayed it.
 
 ## Rollback
 
