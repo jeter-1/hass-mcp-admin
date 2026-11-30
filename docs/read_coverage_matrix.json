@@ -8,8 +8,8 @@
  "notes": [
   "Deployed Home Assistant Core and ha-mcp versions cannot be determined from source. Every admission statement here is conditional on the observed versions (ADR-021).",
   "The signed Core registry is disabled by default (ha_core_release_registry_enabled: false in hass_mcp_engineering_beta/config.yaml). Runtime-only Core profiles admit nothing until it is enabled and a signed envelope covers the observed Core release; the deployed option value is unknown from source.",
-  "Signed registry sequence 15 carries three exact Core releases, and sequences 16 to 19 carry them unchanged. 2026.10.0: 22 profiles, including core.entity_registry_metadata_operation. 2026.10.1: 26, adding core.configuration_delete_operation, core.entity_registry_availability_operation, core.entity_assistant_exposure_operation and core.label_registry_operation (first signed for 2026.10.1 in sequence 13; sequences 14 and 15 carry them, and add 2026.10.3). 2026.10.3: all 31, adding core.config_entry_helper_options_operation, core.typed_input_select_option_operation, core.script_trace_read, core.dashboard_metadata_operation and core.scene_configuration_operation (sequence 15). Runtime enablement and current Core authority still apply to every one. Each exact Core release, including each patch release, needs its own signed entry. A row that cites sequence 15 describes these 2026.10.x entries, and its 'only' ranges over them; sequence 16 also signs the same 31 profiles for Core 2026.11.0, and sequence 19 for Core 2026.11.3 (next note). Per-source version-coverage gaps are not repeated.",
-  "Sequence 19 (sha256 d30648e42eec2ea8e2306ebc17971f3ec766ff1f5de82db5e90653fb97b06fb1, generated 2026-11-25) is the journal tip in upstream-trust/ha-core-release-registry.json (HAMCP-462). It signs Core 2026.11.3 with the same 38 profiles as Core 2026.11.0, and carries the 2026.11.0 entry unchanged. For 2026.11.0: sequence 16 signed the same 31 as 2026.10.3, sequence 17 added core.typed_helper_value_operation, and sequence 18 added core.marketplace_read, core.security_metadata_read, core.device_configuration_entity_operation, core.scene_create_delete_operation, core.created_helper_delete_operation and core.thread_matter_topology_read. Tests and the pull-request acceptance path read this in-repo journal; the runtime fetches the registry from the registry branch (CORE_REGISTRY_URL in ha_core_readmission/registry.py), so the deployed registry state is unknown from source.",
+  "Signed registry sequence 15 carries three exact Core releases, and sequences 16 to 20 carry them unchanged. 2026.10.0: 22 profiles, including core.entity_registry_metadata_operation. 2026.10.1: 26, adding core.configuration_delete_operation, core.entity_registry_availability_operation, core.entity_assistant_exposure_operation and core.label_registry_operation (first signed for 2026.10.1 in sequence 13; sequences 14 and 15 carry them, and add 2026.10.3). 2026.10.3: all 31, adding core.config_entry_helper_options_operation, core.typed_input_select_option_operation, core.script_trace_read, core.dashboard_metadata_operation and core.scene_configuration_operation (sequence 15). Runtime enablement and current Core authority still apply to every one. Each exact Core release, including each patch release, needs its own signed entry. A row that cites sequence 15 describes these 2026.10.x entries, and its 'only' ranges over them; sequence 16 also signs the same 31 profiles for Core 2026.11.0, and sequence 19 for Core 2026.11.3 (next note). Per-source version-coverage gaps are not repeated.",
+  "Sequence 20 (sha256 3571e7c5cec4c013791ecd66bcda5ccde7088d38456a8ee8564e3680eb628172, generated 2026-11-30) is the journal tip in upstream-trust/ha-core-release-registry.json (HAMCP-549). It extends Core 2026.11.3 from 38 to 39 profiles, adding core.storage_collection_helper_configuration_operation (HAMCP-346), and carries every other entry unchanged. Sequence 19 (sha256 d30648e42eec2ea8e2306ebc17971f3ec766ff1f5de82db5e90653fb97b06fb1, generated 2026-11-25; HAMCP-462) signed Core 2026.11.3 with the same 38 profiles as Core 2026.11.0. For 2026.11.0: sequence 16 signed the same 31 as 2026.10.3, sequence 17 added core.typed_helper_value_operation, and sequence 18 added core.marketplace_read, core.security_metadata_read, core.device_configuration_entity_operation, core.scene_create_delete_operation, core.created_helper_delete_operation and core.thread_matter_topology_read. Tests and the pull-request acceptance path read this in-repo journal; the runtime fetches the registry from the registry branch (CORE_REGISTRY_URL in ha_core_readmission/registry.py), so the deployed registry state is unknown from source.",
   "core.scene_configuration_operation is already in sequence 15 for Core 2026.10.3. Text that says it awaits sequence 16 (for example the comment in governance/scene_configuration.py) is stale.",
   "On ha-mcp 9.2.0, the only reviewed release, add-on restart, Home Assistant restart and reload are admitted and backup creation stays held (HAMCP-401, HAMCP-381). The rows for 7.14.1 to 9.1.2, including 8.6.0 (formerly on HOLD, HAMCP-156), are retired (HAMCP-437) and refuse as unknown versions.",
   "ha-mcp tools classified mixed_or_requires_wrapper without an adapter (ha_get_logs, ha_manage_backup, ha_manage_energy_prefs, ha_manage_updates) are unreachable and appear only in gaps.",
@@ -1981,7 +1981,7 @@
    "name": "input_select helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Storage definition readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; the state write selects an existing option, and set_options is never sent; the dormant HAMCP-346 settings update (pending signed registry admission) replaces the stored item.",
+   "completeness_reason": "Storage definition readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; the state write selects an existing option, and set_options is never sent; the dormant HAMCP-346 settings update (signed seq 20 for Core 2026.11.3 only) replaces the stored item.",
    "read_paths": [
     {
      "tool": "ha_config_list_helpers",
@@ -2127,7 +2127,7 @@
       "update"
      ],
      "policy": "governed_configuration_operation strategies: immutable plan, exact-hash external approval, one whole-item {type}/update of one exact existing storage item, exact read-back; no create, no delete, no reload",
-     "admission": "signed:core.storage_collection_helper_configuration_operation (runtime-only, dormant: no signed registry sequence names it, so every plan refuses pending_signed_registry_admission)",
+     "admission": "signed:core.storage_collection_helper_configuration_operation (runtime-only, dormant-until-signed; signed in registry seq 20 for Core 2026.11.3 only, so a plan on any other Core release refuses pending_signed_registry_admission; deployed registry state unknown)",
      "detail": "HAMCP-346: operations[].resource_type=helper, helper_type in input_select; action update only, one operation per plan. A renamed helper fails closed as not found. Rollback is the separately approved reverse update through rollback_change; a stored field Engineering does not recognize is named in a plan warning and makes that undo refuse. (Researched for: input_select.)",
      "refs": [
       {
@@ -2277,7 +2277,7 @@
    "name": "Other storage-collection helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "input_text, input_datetime and input_button storage definitions readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; counter, timer and schedule through the delegated helper list only; the only configuration write is the dormant HAMCP-346 settings update of counter, input_button, input_datetime, input_text and timer (pending signed registry admission); schedule has none. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
+   "completeness_reason": "input_text, input_datetime and input_button storage definitions readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; counter, timer and schedule through the delegated helper list only; the only configuration write is the dormant HAMCP-346 settings update of counter, input_button, input_datetime, input_text and timer (signed seq 20 for Core 2026.11.3 only); schedule has none. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
    "read_paths": [
     {
      "tool": "ha_config_list_helpers",
@@ -2387,7 +2387,7 @@
       "update"
      ],
      "policy": "governed_configuration_operation strategies: immutable plan, exact-hash external approval, one whole-item {type}/update of one exact existing storage item, exact read-back; no create, no delete, no reload",
-     "admission": "signed:core.storage_collection_helper_configuration_operation (runtime-only, dormant: no signed registry sequence names it, so every plan refuses pending_signed_registry_admission)",
+     "admission": "signed:core.storage_collection_helper_configuration_operation (runtime-only, dormant-until-signed; signed in registry seq 20 for Core 2026.11.3 only, so a plan on any other Core release refuses pending_signed_registry_admission; deployed registry state unknown)",
      "detail": "HAMCP-346: operations[].resource_type=helper, helper_type in counter, input_button, input_datetime, input_text, timer; action update only, one operation per plan. A renamed helper fails closed as not found. Rollback is the separately approved reverse update through rollback_change; a stored field Engineering does not recognize is named in a plan warning and makes that undo refuse. (Researched for: counter, input_button, input_datetime, input_text, timer.)",
      "refs": [
       {
@@ -6524,7 +6524,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
+   "governed_update": "dormant (HAMCP-346; signed seq 20 for Core 2026.11.3 only)",
    "governed_delete": "none",
    "state_write": "select option plan; control_helper select_option",
    "gaps": [
@@ -6543,7 +6543,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
+   "governed_update": "dormant (HAMCP-346; signed seq 20 for Core 2026.11.3 only)",
    "governed_delete": "none",
    "state_write": "control_helper set_value",
    "gaps": [
@@ -6561,7 +6561,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
+   "governed_update": "dormant (HAMCP-346; signed seq 20 for Core 2026.11.3 only)",
    "governed_delete": "none",
    "state_write": "control_helper set_datetime",
    "gaps": [
@@ -6579,7 +6579,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
+   "governed_update": "dormant (HAMCP-346; signed seq 20 for Core 2026.11.3 only)",
    "governed_delete": "none",
    "state_write": "control_helper press",
    "gaps": [
@@ -6597,7 +6597,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
+   "governed_update": "dormant (HAMCP-346; signed seq 20 for Core 2026.11.3 only)",
    "governed_delete": "none",
    "state_write": "control_helper increment/decrement/reset/set_value",
    "gaps": [
@@ -6615,7 +6615,7 @@
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
-   "governed_update": "dormant (HAMCP-346; pending signed registry admission)",
+   "governed_update": "dormant (HAMCP-346; signed seq 20 for Core 2026.11.3 only)",
    "governed_delete": "none",
    "state_write": "control_helper start/pause/cancel/finish",
    "gaps": [
@@ -7576,7 +7576,7 @@
     "helpers_input_select",
     "helpers_storage_other"
    ],
-   "note": "Runtime-only: needs signed Core registry admission for the observed Core release; no registry sequence names it yet. HAMCP-346 settings updates of counter, input_button, input_datetime, input_select, input_text and timer, planned through create_configuration_plan."
+   "note": "Runtime-only: needs signed Core registry admission for the observed Core release; signed in registry sequence 20 for Core 2026.11.3 only (HAMCP-549). HAMCP-346 settings updates of counter, input_button, input_datetime, input_select, input_text and timer, planned through create_configuration_plan."
   }
  },
  "reader_purpose_index": {

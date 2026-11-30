@@ -41,6 +41,9 @@ ANCHOR = "2026.11.3"
 PREDECESSOR = "2026.11.0"
 RUN = {"GITHUB_RUN_ID": "489", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": "a" * 40}
 JOURNAL = ROOT / "upstream-trust/ha-core-release-registry.json"
+# HAMCP-549: the exact sequence-19 journal (registry@a6c1606e), the tip these assembly cases were
+# written against; sequence 20 extends the signed 2026.11.3 entry, so a 38-reference add over it refuses.
+SEQUENCE_19 = ROOT / "docs/evidence/hamcp549/previous-seq19-journal.json"
 CORE_SOURCES = ROOT / "docs/evidence/hamcp315/core-sources"
 # The exact 2026.11.3 archive, when a local run has it (ignored scratch; never committed).
 REAL_ARCHIVE = ROOT / ".artifacts/core-2026.11.3.tar.gz"
@@ -85,11 +88,12 @@ def signed_versions(journal):
 
 
 def at_sequence_18(raw):
-    """HAMCP-462: sequence 19 signed 2026.11.3. Prepare cases for the unsigned 2026.11.3 anchor
-    read the same verified journal with its sequence-18 envelope accepted, as HAMCP-489 saw it."""
+    """HAMCP-462: sequence 19 signed 2026.11.3 (HAMCP-549: sequence 20 extends it). Prepare cases
+    for the unsigned 2026.11.3 anchor read the same verified journal with its sequence-18 envelope
+    accepted, as HAMCP-489 saw it."""
     value, key = REAL_JOURNAL(raw)
-    assert [x.sequence for x in value.envelopes[-2:]] == [18, 19]
-    return replace(value, envelopes=value.envelopes[:-1]), key
+    assert [x.sequence for x in value.envelopes[:18]] == list(range(1, 19))
+    return replace(value, envelopes=value.envelopes[:18]), key
 
 
 def main_ctx(**changes):
@@ -525,8 +529,8 @@ class Prepare(unittest.TestCase):
             self.run_prepare()
         self.assertFalse((self.last / "release.json").exists())
 
-    def test_at_the_sequence_19_tip_2026_11_3_is_published_and_prepare_runs_nothing(self):
-        # HAMCP-462: the committed journal itself, unmasked, signs 2026.11.3.
+    def test_at_the_committed_tip_2026_11_3_is_published_and_prepare_runs_nothing(self):
+        # HAMCP-462/HAMCP-549: the committed journal itself, unmasked, signs 2026.11.3.
         self.assertEqual(max(signed_versions(w.journal(JOURNAL.read_bytes())[0]), key=e.version_key), ANCHOR)
         directory = scratch(self) / "prepared"
         tag = {"tag_name": ANCHOR, "published_at": "2026-11-20T00:00:00Z"}
@@ -556,11 +560,11 @@ class Prepare(unittest.TestCase):
         self.assertEqual((out["refused"], out["run"], out["release"]), ("true", "false", "2026.11.99"))
 
 
-def assembly(test, value, state, baseline=PREDECESSOR, base=None):
+def assembly(test, value, state, baseline=PREDECESSOR, base=None, predecessor=SEQUENCE_19):
     """D8's producer layout for one main context, every group passing."""
     base = scratch(test) if base is None else base
     prepared = base / "prepared"; receipts = base / "receipts"; prepared.mkdir(); receipts.mkdir()
-    (prepared / "predecessor.json").write_bytes(JOURNAL.read_bytes())
+    (prepared / "predecessor.json").write_bytes(predecessor.read_bytes())
     w.write(prepared / "baseline.json", signed(baseline))
     w.write(prepared / "state.json", state)
     context_path = base / "context.json"; context_path.write_bytes(e.canonical(value)); sha = e.digest(context_path.read_bytes())
@@ -601,6 +605,21 @@ class Assemble(unittest.TestCase):
         self.assertEqual(target["entry_id"], "ha-core-2026.11.3-reviewed-v1")
         self.assertEqual(e.canonical(next(x for x in envelope["entries"] if x["version"] == PREDECESSOR)),
                          e.canonical(signed(PREDECESSOR)))
+
+    def test_the_sequence_19_fixture_is_the_exact_prefix_of_the_committed_tip(self):
+        raw = SEQUENCE_19.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         "d30648e42eec2ea8e2306ebc17971f3ec766ff1f5de82db5e90653fb97b06fb1")
+        old, tip = REAL_JOURNAL(raw)[0], REAL_JOURNAL(JOURNAL.read_bytes())[0]
+        self.assertEqual((old.accepted.sequence, tip.accepted.sequence), (19, 20))
+        self.assertEqual(json.loads(JOURNAL.read_bytes())["envelopes"][:19], json.loads(raw)["envelopes"])
+
+    def test_over_the_sequence_20_tip_the_38_reference_add_refuses(self):
+        # Sequence 20 holds 39 references for 2026.11.3; the unchanged add never drops one.
+        base = scratch(self)
+        with self.assertRaises(subprocess.CalledProcessError):
+            assembly(self, main_ctx(), self.PRODUCTION, base=base, predecessor=JOURNAL)
+        self.assertFalse((base / "receipts/candidate/core-candidate.json").exists())
 
     def test_a_renewal_keeps_its_entry_id(self):
         candidate = assembly(self, renewal_ctx(), {**self.PRODUCTION, "acceptance": True})

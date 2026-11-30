@@ -1689,14 +1689,21 @@ class StorageInputs(unittest.TestCase):
     """
     GROUP = "storage_helper_configuration"
     JOURNAL = lane.ROOT / "upstream-trust/ha-core-release-registry.json"
+    # HAMCP-549: sequence 20 signed the profile for 2026.11.3, so that pair's listed predecessor is
+    # the exact sequence-19 journal; 2026.11.0's is the committed sequence-20 tip.
+    SEQUENCE_19 = lane.ROOT / "docs/evidence/hamcp549/previous-seq19-journal.json"
+    JOURNALS = {"2026.11.0": JOURNAL, "2026.11.3": SEQUENCE_19}
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.archive, self.journal = self.root / "core.tar.gz", self.root / "journal.json"
+        self.archive = self.root / "core.tar.gz"
         self.archive.write_bytes(b"synthetic archive")
-        self.journal.write_bytes(self.JOURNAL.read_bytes() + b"\n")
+        self.changed = {}
+        for version, journal in self.JOURNALS.items():
+            self.changed[version] = self.root / ("journal-%s.json" % version)
+            self.changed[version].write_bytes(journal.read_bytes() + b"\n")
 
     def pin(self, version):
         """Answer the synthetic archive's hash as the version's pinned archive hash; every other file is hashed."""
@@ -1708,7 +1715,8 @@ class StorageInputs(unittest.TestCase):
     def inputs(self, version, journal=None):
         with patch.object(lane, "source_manifest", return_value={"profile_paths": 18}) as sources:
             try:
-                return lane.inputs(self.GROUP, self.JOURNAL if journal is None else journal, self.archive, version)
+                return lane.inputs(self.GROUP, self.JOURNALS[version] if journal is None else journal, self.archive,
+                                   version)
             finally:
                 self.sources = sources
 
@@ -1732,8 +1740,20 @@ class StorageInputs(unittest.TestCase):
                 self.sources.assert_not_called()
             with self.subTest(version=version, changed="journal"), self.pin(version):
                 with self.assertRaisesRegex(lane.Refusal, "input_hash_mismatch"):
-                    self.inputs(version, journal=self.journal)
+                    self.inputs(version, journal=self.changed[version])
                 self.sources.assert_not_called()
+
+    def test_the_2026_11_3_pair_refuses_the_sequence_20_tip_that_signed_it(self):
+        capability = lane.LANES[self.GROUP][0]
+        with self.pin("2026.11.3"):
+            with self.assertRaisesRegex(lane.Refusal, "input_hash_mismatch"):
+                self.inputs("2026.11.3", journal=self.JOURNAL)
+            self.sources.assert_not_called()
+            # Listing the tip itself still refuses: its 2026.11.3 entry already carries the capability.
+            with patch.dict(lane.PREDECESSORS, {(self.GROUP, "2026.11.3"): (
+                    lane.PREDECESSORS[(self.GROUP, "2026.11.0")][0], 20, 39)}):
+                with self.assertRaisesRegex(lane.Refusal, "predecessor_capabilities_mismatch"):
+                    self.inputs("2026.11.3", journal=self.JOURNAL)
 
     def test_a_predecessor_the_journal_disagrees_with_refuses(self):
         import prepare_core_release_registry as prepare
