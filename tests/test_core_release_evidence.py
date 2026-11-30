@@ -110,7 +110,7 @@ class RefusalLifecycle(unittest.TestCase):
 
     def prepare_case(self, directory, *, missing=False, error=None, prior=None, event='schedule', requested=None):
         import core_evidence_workflow as w
-        # HAMCP-437/HAMCP-462: the signed predecessor is the seq-19 tip 2026.11.3; the fake
+        # HAMCP-437/HAMCP-462/HAMCP-549: the signed predecessor is 2026.11.3 at the sequence-20 tip; the fake
         # newer release sits above it.
         before=e.read_json(ROOT/'docs/evidence/hamcp315/core-sources/2026.11.3.json')
         # Synthetic workflow fixture covers the current expanded inventory;

@@ -281,8 +281,9 @@ class DormantProfileTests(unittest.TestCase):
         # signed envelope has ever carried it. Sequence 15 retains these references.
         # HAMCP-437: sequences 16-18 retain them and add 2026.11.0.
         # HAMCP-462: sequence 19 retains them and adds 2026.11.3.
+        # HAMCP-549: sequence 20 retains them and extends 2026.11.3 only.
         (profile,) = CORE_ENTITY_METADATA_PROFILES
-        self.assertEqual(registry["envelopes"][-1]["sequence"], 19)
+        self.assertEqual(registry["envelopes"][-1]["sequence"], 20)
         self.assertEqual(
             sorted(e["version"] for e in entries),
             ["2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3"],
@@ -327,7 +328,8 @@ class DormantProfileTests(unittest.TestCase):
                     for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0")
                 ),
                 *(
-                    (19, version)
+                    (sequence, version)
+                    for sequence in (19, 20)
                     for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3")
                 ),
             },

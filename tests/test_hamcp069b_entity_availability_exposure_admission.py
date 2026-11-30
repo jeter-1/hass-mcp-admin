@@ -213,15 +213,16 @@ class DormantProfileTests(unittest.TestCase):
             },
         )
 
-    def test_signed_sequences_13_through_19_reference_them_exactly(self):
+    def test_signed_sequences_13_through_20_reference_them_exactly(self):
         # HAMCP-222: sequence 13 extends 2026.10.1, sequence 14 adds
         # 2026.10.3; sequence 15 retains both references unchanged.
         # HAMCP-437: sequences 16-18 retain them and add 2026.11.0.
         # HAMCP-462: sequence 19 retains them and adds 2026.11.3.
+        # HAMCP-549: sequence 20 retains them and extends 2026.11.3 only.
         registry = json.loads(
             (ROOT / "upstream-trust/ha-core-release-registry.json").read_text()
         )
-        self.assertEqual(registry["envelopes"][-1]["sequence"], 19)
+        self.assertEqual(registry["envelopes"][-1]["sequence"], 20)
         profiles = {
             profile.capability_id: profile.to_mapping()
             for profile in CORE_ENTITY_AVAILABILITY_EXPOSURE_PROFILES
@@ -248,7 +249,11 @@ class DormantProfileTests(unittest.TestCase):
                         for sequence in (16, 17, 18)
                         for version in ("2026.10.1", "2026.10.3", "2026.11.0")
                     ),
-                    *((19, version) for version in ("2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3")),
+                    *(
+                        (sequence, version)
+                        for sequence in (19, 20)
+                        for version in ("2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3")
+                    ),
                 )
                 for capability in (AVAILABILITY, EXPOSURE)
             },

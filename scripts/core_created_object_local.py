@@ -62,11 +62,14 @@ LANES = {
 # Local mode's signed predecessor of each (group, Core) pair: the production
 # journal's sha256, its sequence and that entry's capability count. A pair not
 # listed is refused. The HAMCP-552 profile is signed once per entry (HAMCP-346 Q13).
+# HAMCP-549: sequence 20 signed it for 2026.11.3 over sequence 19, so 2026.11.0's
+# predecessor is now sequence 20; the 2026.11.3 row is the sequence-19 history its
+# committed receipt was produced against (docs/evidence/hamcp549/previous-seq19-journal.json).
 PREDECESSORS = {
     ("scene_create_delete", VERSION): (JOURNAL_SHA256, 17, 32),
     ("created_helper_delete", VERSION): (JOURNAL_SHA256, 17, 32),
     ("storage_helper_configuration", "2026.11.0"): (
-        "d30648e42eec2ea8e2306ebc17971f3ec766ff1f5de82db5e90653fb97b06fb1", 19, 38),
+        "3571e7c5cec4c013791ecd66bcda5ccde7088d38456a8ee8564e3680eb628172", 20, 38),
     ("storage_helper_configuration", "2026.11.3"): (
         "d30648e42eec2ea8e2306ebc17971f3ec766ff1f5de82db5e90653fb97b06fb1", 19, 38),
 }

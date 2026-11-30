@@ -48,9 +48,12 @@ def refs_of(entry, group):
     return [r for r in entry['capabilities'] if r['capability_id'] in wanted]
 
 
-# HAMCP-552: the storage helper group is mapped before its first signing round, so no signed
-# entry holds it yet and the CI proof refuses it under rule 1 until that round lands.
+# HAMCP-552: the storage helper group was mapped before its first signing round. HAMCP-549:
+# sequence 20 signs it for 2026.11.3 only, so the 2026.11.0 baseline still lacks it and the CI
+# proof over that baseline refuses it under rule 1 until its own round lands.
 UNSIGNED = ('storage_helper_configuration',)
+# The signed entries that hold each UNSIGNED group.
+HOLDERS = {'storage_helper_configuration': {'2026.11.3'}}
 
 
 def signed_groups():
@@ -61,14 +64,19 @@ class Transition(unittest.TestCase):
     def setUp(self):
         self.b = signed_entry()
 
-    def test_the_unsigned_groups_are_exactly_those_no_signed_entry_holds(self):
+    def test_the_unsigned_groups_are_exactly_those_the_2026_11_0_baseline_lacks(self):
         ids = {r['capability_id'] for r in self.b['capabilities']}
         self.assertEqual([g for g in e.LANE_GROUPS if not set(e.groups()[g]) <= ids], list(UNSIGNED))
         signed, _ = w.journal(JOURNAL.read_bytes())
-        for entry in signed.accepted.entries:
-            held = {r['capability_id'] for r in entry.to_mapping()['capabilities']}
-            for group in UNSIGNED:
-                self.assertFalse(set(e.groups()[group]) & held, (entry.version, group))
+        for group in UNSIGNED:
+            holders = set()
+            for entry in signed.accepted.entries:
+                held = {r['capability_id'] for r in entry.to_mapping()['capabilities']}
+                if set(e.groups()[group]) <= held:
+                    holders.add(entry.version)
+                else:
+                    self.assertFalse(set(e.groups()[group]) & held, (entry.version, group))
+            self.assertEqual(holders, HOLDERS[group], group)
 
     def test_an_unsigned_group_refuses_before_and_after_its_compiled_references(self):
         for group in UNSIGNED:
