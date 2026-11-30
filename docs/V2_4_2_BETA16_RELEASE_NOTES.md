@@ -1,11 +1,10 @@
 # Engineering 2.4.2-beta.16 release notes
 
-**Status: all items landed; not yet released.** Engineering 2.4.2-beta.16
-is the 2.12.0 build. It builds on 2.4.2-beta.15 (the 2.11.0 build,
-HAMCP-526, #549). Its content landed through item pull requests into the
-`release/2.12.0` integration branch, and these notes describe what landed
-(HAMCP-569). The final release pull request binds the Evidence tier log of
-the final release head. Nothing is published or deployed.
+**Status: released.** Engineering 2.4.2-beta.16 is the 2.12.0 build. It
+builds on 2.4.2-beta.15 (the 2.11.0 build, HAMCP-526, #549). Its content
+landed through item pull requests into the `release/2.12.0` integration
+branch, and these notes describe what landed (HAMCP-569). Release pull
+request #572 carried it to `main`.
 
 Josh approved the 2.12.0 decision sheet on 2026-11-28 and opening the release
 at this version the same day.
@@ -23,8 +22,15 @@ merges `main` at ca0f8bdc into the release branch, so it carries #551 (the
 TOOL_AUDIT catalog counts (IR-2120-001) with a doc-pin test. #568 changes
 docs and one test only, with no runtime change. #569 (HAMCP-552, the signing
 lane for the new helper profile) merged after it at c777db54; it changes
-lane scripts, CI mappings and tests only, with no runtime change. Nothing
-is published or deployed.
+lane scripts, CI mappings and tests only, with no runtime change. #571
+(HAMCP-568, tests only) merged at 95162cf7, and the release docs (#570)
+merged at 2817c92a, the final release head. Release pull request #572
+carried 2817c92a to `main`, merged as 75088872 on 2026-11-29. It was
+published the same day: tag `v2.4.2-beta.16`, image digest
+`sha256:ce9a8fc7724fd52d55ae4abd0661c1b9191cb1c9542d353f13527e201e011c24`
+(acceptance, section 3). Josh deployed it, and accepted the installed
+release on 2026-11-29 after the installed read-only acceptance (acceptance,
+section 4), PASS WITH NOTES.
 
 ## Before you upgrade
 
@@ -433,14 +439,24 @@ are the six `<kind>/update` commands.
 - HAMCP-554: unchanged dashboard risk findings no longer blocking an edit (a
   2.13 design).
 - Planned for 2.13.0: HAMCP-565 (the first-slice exposure in
-  `get_history_slices`), HAMCP-568 (the shard-10 dashboard transport test
-  flake) and HAMCP-540 (the audit-contents class).
+  `get_history_slices`), the HAMCP-568 runtime fix (a cancellation reported
+  as an upstream `internal_error`; see Known limitations) and HAMCP-540 (the
+  audit-contents class).
 
 ## Evidence
 
-**Pending.** The final release pull request binds each landed item's merged
-head, merge commit and head CI run, and the single Evidence tier log of the
-final release head.
+**Passed.** Release pull request #572 binds each landed item's merged head,
+merge commit and head CI run (acceptance, section 1). The Evidence tier
+passed on the final release head 2817c92a (base `main` ca0f8bdc),
+2026-11-29 14:01-14:56 CST: 15,800 tests run once and 21 skipped, in 11
+shards, and every other step passed. `validation.json` sha256
+`8f0405c5c32a93b3eb387468ec106d6b914a82f4d64ab980447b2edec0d2102d`. Release
+CI passed on the same head (CI run 46304565205 and full-tier run
+46305812609, Core evidence run 46304565234, Policy locks runs 46304565343
+and 46309514936; acceptance, section 2). The readiness sweep was ready, 3
+of 3, with Core evidence from #572's own run (acceptance, section 1). The
+exact-version gates (F2) are covered by the version-gate lint in the
+Evidence run and in CI (acceptance, section 1).
 
 ## Tool catalog
 
