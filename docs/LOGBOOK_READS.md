@@ -77,9 +77,10 @@ unchanged from v1.1.2.
   10 matched IDs, without a logbook request. A malformed state inventory fails
   closed. Current matches reflect current state, not historical names.
 - HAMCP-577 (Josh, Q18 a): a `name` read sends Core no `entity` parameter. The
-  reader keeps a row whose `entity_id` is one of the 0-10 current matches, or
-  whose own `name` (a string) contains the stripped, case-folded needle, so a
-  row with no entity, or one renamed since, still matches by its line name.
+  reader keeps a row whose `entity_id` (a string) is one of the 0-10 current
+  matches, or whose own `name` (a string) contains the stripped, case-folded
+  needle, so a row with no entity, or one renamed since, still matches by its
+  line name.
   Zero current matches still read the window and match by line name. The 1 MiB
   and 10,000-record caps apply to the whole window before this filter, so a
   busy window can refuse with `logbook_response_limit_exceeded` even when few

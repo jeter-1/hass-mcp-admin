@@ -294,9 +294,12 @@ def project_window(text, context, response_limit, secrets):
 
 
 def _name_rows(records, needle, entity_ids):
-    """HAMCP-577: rows for a resolved entity or whose own name contains ``needle``."""
+    """HAMCP-577: rows for a resolved entity or whose own name contains ``needle``.
+
+    A non-string ``entity_id`` is not an entity match; its line name still counts.
+    """
     return [record for record in records
-            if record.get("entity_id") in entity_ids
+            if (type(record.get("entity_id")) is str and record["entity_id"] in entity_ids)
             or (type(record.get("name")) is str and needle in record["name"].casefold())]
 
 

@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from tests.test_logbook_bounds import (
     NOW, Clock, StatesClient, at, compatibility, logbook, state,
 )
-from ha_mcp_engineering.errors import ErrorCode, InvalidRequestError
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError, InvalidRequestError
 
 NEEDLE = " Synthetic Gizmo "
 STATES = [state("light.synthetic_gizmo_lamp", friendly_name="Synthetic Gizmo lamp"),
@@ -52,11 +52,20 @@ SHAPES = (
     ({"name": 7, "entity_id": "light.synthetic_gizmo_lamp"}, True),
     ({"name": "synthetic gizmo", "entity_id": 7}, True),
     ({"name": "synthetic", "entity_id": None}, False),                  # partial needle only
+    # A non-string entity_id is not an entity match, even holding a matched id;
+    # the line name still counts (Cursor r1 HAMCP577-R1-02).
+    ({"name": "Synthetic gizmo motion", "entity_id": ["light.synthetic_gizmo_lamp"]}, True),
+    ({"name": "Other", "entity_id": ["switch.synthetic_fan"]}, False),
+    ({"name": "Other", "entity_id": {"id": "switch.synthetic_fan"}}, False),
 )
 
 
 def rows():
     return [line(i, **fields) for i, (fields, _) in enumerate(SHAPES)]
+
+
+def entity_match(fields):
+    return type(fields.get("entity_id")) is str and fields["entity_id"] in MATCHED
 
 
 def kept(records):
@@ -87,7 +96,7 @@ class NameFilterClassTests(NameFilterCase):
             result = json.loads(await self.read(client, name=NEEDLE))
             with self.subTest(matched=matched):
                 expected = [r for r, (fields, keep) in zip(records, SHAPES)
-                            if keep and (matched or fields.get("entity_id") not in MATCHED
+                            if keep and (matched or not entity_match(fields)
                                          or "gizmo" in str(fields.get("name", "")).casefold())]
                 self.assertEqual(result["entries"], expected)
                 self.assertEqual((result["returned"], result["omitted"], result["truncated"]),
@@ -244,6 +253,27 @@ class NameFilterProjectionTests(NameFilterCase):
         result = json.loads(raw)
         self.assertEqual(result["returned"], 1)
         self.assertNotIn("synthetic-password", raw)
+
+    async def test_record_cap_applies_to_the_whole_window_before_the_filter(self):
+        # Cursor r1 HAMCP577-R1-01: one matching row in a window over the cap
+        # still refuses; filtering first would return it as a complete result.
+        # Filler rows carry one field so the window stays under the 50,000-item cap.
+        match = line(0, name="Synthetic gizmo motion")
+        for total, refused in ((10001, True), (10000, False)):
+            records = [{"when": at(minutes=30)}] * (total - 1) + [match]
+            client = StatesClient([], records)
+            with self.subTest(total=total):
+                if refused:
+                    with self.assertRaises(GovernanceError) as caught:
+                        await self.read(client, name=NEEDLE)
+                    self.assertEqual(caught.exception.code, ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED)
+                    self.assertEqual((caught.exception.details["reason"], caught.exception.details["limit"]),
+                                     ("record_count", logbook.MAX_RECORDS))
+                    self.assertEqual(logbook.MAX_RECORDS, 10000)
+                else:
+                    result = json.loads(await self.read(client, name=NEEDLE))
+                    self.assertEqual((result["entries"], result["returned"], result["omitted"],
+                                      result["truncated"]), ([match], 1, 0, False))
 
     def test_project_window_without_a_row_filter_is_unchanged(self):
         from tests.test_logbook_bounds import window_context
