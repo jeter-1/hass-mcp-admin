@@ -3,7 +3,8 @@
 The matrix must change whenever the tool catalog, the reader purposes, the
 compiled Core profiles or the provider registry change, and every item of
 those inventories must be mapped to a data source (or explicitly marked as
-reading none). Citations must still resolve to their anchors.
+reading none). Each citation names a file and an anchor that occurs exactly
+once in it, never a line number (HAMCP-567).
 """
 
 from __future__ import annotations
@@ -135,17 +136,19 @@ class ReadCoverageMatrixGuardTests(unittest.TestCase):
         source_ids = [s["id"] for s in self.matrix["sources"]]
         self.assertEqual(len(source_ids), len(set(source_ids)), "duplicate source id")
 
-    def test_citations_resolve_to_their_anchors(self):
+    def test_every_citation_resolves_to_exactly_one_place(self):
         for owner, ref in inventory.iter_refs(self.matrix):
-            with self.subTest(owner=owner, path=ref["path"], anchor=ref["anchor"]):
-                target = inventory.REPO / ref["path"]
-                self.assertTrue(target.is_file(), f"cited file is missing: {ref['path']}")
-                lines = target.read_text(encoding="utf-8").splitlines()
-                self.assertTrue(1 <= ref["line"] <= len(lines))
-                self.assertTrue(
-                    any(ref["anchor"] in line for line in lines),
-                    f"anchor no longer in {ref['path']}: {ref['anchor']!r}",
-                )
+            with self.subTest(owner=owner, path=ref.get("path"), anchor=ref.get("anchor")):
+                self.assertIsNone(inventory.citation_error(ref))
+
+    def test_citations_carry_no_line_number(self):
+        # HAMCP-567: a stored line was refit on every --write and made unrelated PRs conflict.
+        for owner, ref in inventory.iter_refs(self.matrix):
+            with self.subTest(owner=owner, path=ref["path"]):
+                self.assertEqual(sorted(ref), sorted(inventory.CITATION_KEYS))
+        self.assertNotRegex(
+            inventory.render_markdown_block(self.matrix), r"`[\w.-]+\.(py|json|ya?ml):\d+`"
+        )
 
     def test_generated_markdown_matches_the_matrix(self):
         text = inventory.MATRIX_MD.read_text(encoding="utf-8")
@@ -161,6 +164,78 @@ class ReadCoverageMatrixGuardTests(unittest.TestCase):
         cited = set(GAP_TOKEN.findall(inventory.READINESS_MD.read_text(encoding="utf-8")))
         self.assertTrue(cited)
         self.assertEqual(sorted(cited - known), [])
+
+
+class CitationResolutionTests(unittest.TestCase):
+    """Negative coverage: a citation must name one place, never a line number."""
+
+    PATH = "tests/read_coverage_inventory.py"
+
+    def test_anchor_hits_counts_every_occurrence(self):
+        lines = ["alpha = 1", "beta = alpha", "gamma = 2", "alpha = 3"]
+        self.assertEqual(inventory.anchor_hits(lines, "alpha"), [1, 2, 4])
+        self.assertEqual(inventory.anchor_hits(lines, "alpha = 3"), [4])
+        self.assertEqual(inventory.anchor_hits(lines, "delta"), [])
+
+    def test_two_line_anchor_pins_a_repeated_line(self):
+        lines = ["x = (", "    'repeated',", "    'first',", ")", "y = (", "    'repeated',", "    'second',"]
+        self.assertEqual(inventory.anchor_hits(lines, "'repeated',"), [2, 6])
+        self.assertEqual(inventory.anchor_hits(lines, "'repeated',\n'second',"), [6])
+        self.assertEqual(inventory.anchor_hits(lines, "'repeated',\n'third',"), [])
+        self.assertEqual(inventory.anchor_hits(lines[:6], "'repeated',\n'second',"), [])
+
+    def test_unique_anchor_is_accepted(self):
+        self.assertIsNone(inventory.citation_error({"path": self.PATH, "anchor": "def citation_error("}))
+
+    def test_line_key_is_refused(self):
+        error = inventory.citation_error({"path": self.PATH, "anchor": "def citation_error(", "line": 1})
+        self.assertIn("citation keys must be exactly", error)
+
+    def test_missing_anchor_key_is_refused(self):
+        self.assertIn("citation keys must be exactly", inventory.citation_error({"path": self.PATH}))
+
+    def test_ambiguous_anchor_is_refused(self):
+        error = inventory.citation_error({"path": self.PATH, "anchor": "def "})
+        self.assertRegex(error, r"anchor matches \d+ places \(needs exactly 1\)")
+
+    def test_absent_anchor_is_refused(self):
+        error = inventory.citation_error({"path": self.PATH, "anchor": "synthetic-anchor-" + "absent"})
+        self.assertIn("anchor matches 0 places", error)
+
+    def test_empty_or_blank_fragment_is_refused(self):
+        for anchor in ("", "   ", "def citation_error(\n", 7):
+            with self.subTest(anchor=anchor):
+                error = inventory.citation_error({"path": self.PATH, "anchor": anchor})
+                self.assertIn("anchor must be non-empty text", error)
+
+    def test_missing_file_is_refused(self):
+        error = inventory.citation_error({"path": "tests/synthetic_missing_file.py", "anchor": "x"})
+        self.assertIn("cited file is missing", error)
+
+    def test_write_refuses_an_unresolved_citation_and_writes_nothing(self):
+        matrix = inventory.load_matrix()
+        ref = next(ref for _, ref in inventory.iter_refs(matrix))
+        ref["line"] = 1
+        with patch.object(inventory, "load_matrix", return_value=matrix), \
+                patch.object(inventory, "inventory_record", return_value=matrix["inventory"]) as record, \
+                patch.object(Path, "write_text") as write_text:
+            with self.assertRaises(SystemExit) as raised:
+                inventory.write()
+        self.assertIn("citation keys must be exactly", str(raised.exception))
+        record.assert_not_called()
+        write_text.assert_not_called()
+
+    def test_rendered_citation_names_file_and_anchor(self):
+        item = {"refs": [
+            {"path": "a/b/module.py", "anchor": "ONE | two"},
+            {"path": "a/b/module.py", "anchor": "first\nsecond"},
+            {"path": "a/b/module.py", "anchor": "No ``tick`` here"},
+        ]}
+        self.assertEqual(
+            inventory._refs(item),
+            "`module.py` `ONE \\| two`<br>`module.py` `first ⏎ second`"
+            "<br>`module.py` ``` No ``tick`` here ```",
+        )
 
 
 class ReadCoverageDriftDetectionTests(unittest.TestCase):
