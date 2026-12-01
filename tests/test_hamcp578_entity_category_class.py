@@ -19,11 +19,16 @@ synthetic.
 from __future__ import annotations
 
 import json
+from pathlib import Path
+import sys
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from ha_mcp_engineering.tools import compatibility
-from ha_mcp_engineering.tools.registry import get_registered_server
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+
+from ha_mcp_engineering.tools import compatibility  # noqa: E402
+from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
 ROW_KEYS = ("entity_id", "name", "platform", "device_id", "area_id", "disabled_by", "hidden_by",
             "entity_category")
