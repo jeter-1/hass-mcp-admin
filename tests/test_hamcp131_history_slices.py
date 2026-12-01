@@ -168,10 +168,12 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[1]["requested_from"], "2026-10-19T05:59:59.999000+00:00")
         self.assertEqual(page["provider"]["route"], "direct_ha_api")
         self.assertEqual(page["provider"]["fallback"], "none")
-        self.assertEqual(page["upstream_calls"], 2)
-        # Engineering built every bound: one entity, absolute, 1 ms overlap.
+        self.assertEqual(page["upstream_calls"], 3)
+        # Engineering built every bound: one entity, absolute, 1 ms overlap,
+        # after the HAMCP-565 detector read of the window start itself.
         self.assertEqual([(call["start_time"], call["end_time"]) for call in self.recorder.calls],
-                         [("2026-10-18T23:59:59.999000+00:00", "2026-10-19T06:00:00.000000+00:00"),
+                         [("2026-10-19T00:00:00.000000+00:00", "2026-10-19T00:00:00.000001+00:00"),
+                          ("2026-10-18T23:59:59.999000+00:00", "2026-10-19T06:00:00.000000+00:00"),
                           ("2026-10-19T05:59:59.999000+00:00", "2026-10-19T12:00:00.000000+00:00")])
 
     async def test_window_edges_start_inclusive_end_exclusive(self):
@@ -295,16 +297,17 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["upstream_calls"], c.MAX_UPSTREAM_CALLS)
         self.assertIn("upstream_call_limit", first["omissions"])
         self.assertTrue(first["truncated"])
-        self.assertEqual(first["coverage"]["complete_until"]["at"], "2026-10-15T00:00:00.000Z")
+        # The first page's HAMCP-565 detector read leaves 11 slice reads.
+        self.assertEqual(first["coverage"]["complete_until"]["at"], "2026-10-14T18:00:00.000Z")
         pages = [first]
         while pages[-1]["next_cursor"]:
             pages.append(await self.read(start=start, end=end, limit=100, cursor=pages[-1]["next_cursor"]))
         self.assertEqual(states(pages), [(us("2026-10-18T23:00:00"), "late")])
-        # 28 slice reads plus the cumulative re-verification of every slice
-        # already returned, one call each (review M1): 12 on the second page
-        # and 24 on the third.
-        self.assertEqual([page["verification_calls"] for page in pages], [0, 12, 24])
-        self.assertEqual(sum(page["upstream_calls"] for page in pages), 28 + 36)
+        # The detector read and 28 slice reads plus the cumulative
+        # re-verification of every slice already returned, one call each
+        # (review M1): 11 on the second page and 23 on the third.
+        self.assertEqual([page["verification_calls"] for page in pages], [0, 11, 23])
+        self.assertEqual(sum(page["upstream_calls"] for page in pages), 1 + 28 + 34)
 
     async def test_defaulted_end_is_fixed_by_the_cursor(self):
         self.recorder.add(us("2026-10-19T10:00:00"), "a")
@@ -412,8 +415,9 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
         # the reader returns the whole cached window, so one verification
         # read covers the current slice's prefix, however long.
         self.assertEqual([page["verification_calls"] for page in pages], [0, 1, 1])
-        # The verification and the scan of one window share one Core read.
-        self.assertEqual([page["upstream_calls"] for page in pages[:2]], [1, 1])
+        # The verification and the scan of one window share one Core read;
+        # the first page adds the HAMCP-565 detector read.
+        self.assertEqual([page["upstream_calls"] for page in pages[:2]], [2, 1])
         self.assertEqual(states(pages), oracle(self.recorder, S0, S2))
         self.assertTrue(pages[-1]["complete"])
 
@@ -553,7 +557,8 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
         self.recorder.add(at("07:00:00"), "b")
 
         def purge(index):
-            if index == 1:
+            # Call 0 is the HAMCP-565 detector read, 1 reads slice 0.
+            if index == 2:
                 self.recorder.rows = [row for row in self.recorder.rows if row[0] != at("01:00:00")]
         self.reader.before_call = purge
         page = await self.read(end=END, limit=10)
@@ -572,7 +577,8 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
             await self.read(end=END, limit=2, cursor=first["next_cursor"])
         self.assertEqual((raised.exception.code, raised.exception.details["reason"]),
                          (ErrorCode.STALE_CURSOR, "provider_contract_changed"))
-        self.assertEqual(len(self.recorder.calls), 1)
+        # The first page's detector and slice read; nothing after the change.
+        self.assertEqual(len(self.recorder.calls), 2)
 
     async def test_cursor_integrity_query_binding_and_expiry(self):
         self.seed()
@@ -605,7 +611,8 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upstream_failure_is_partial_and_resumable(self):
         self.seed()
-        self.reader.fail_at = {1}
+        # Call 0 is the HAMCP-565 detector read, 1 reads slice 0, 2 slice 1.
+        self.reader.fail_at = {2}
         first = await self.read(end=END, limit=50)
         self.assertEqual(len(first["states"]), 3)
         self.assertIn("core_read_timeout", first["omissions"])
@@ -640,7 +647,9 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
             return body
 
         def full_later_row(body):
-            body[0][1] = core_row(ENTITY, us("2026-10-19T01:00:00"), body[0][1]["state"], full=True)
+            # The HAMCP-565 detector read has one row and stays pinned.
+            if len(body[0]) > 1:
+                body[0][1] = core_row(ENTITY, us("2026-10-19T01:00:00"), body[0][1]["state"], full=True)
             return body
 
         def changed_differs(body):

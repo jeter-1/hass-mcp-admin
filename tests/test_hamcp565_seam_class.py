@@ -9,8 +9,12 @@ every later seam, every run of states ending at that instant (lengths 1, 2,
 that cuts a run across pages, against a global-collapse oracle. Then the
 cursor fields that carry the back-off, forged one at a time.
 
-The first slice's start (state_at_window_start) is HAMCP-565's separate
-first-slice part; these cases keep pre-window rows away from it.
+The first slice (Q14 option A): the first page reads the state Core reports
+at the window start itself ([start, start + 1 us)); only when slice 0's
+derived start state disagrees with it is slice 0 read again from
+start - 1 ms - 1 us. The same class of runs ending at start - 1 ms, the
+detector request, the re-read count, the slice-0 cursor, and the fail-closed
+cases.
 
 Synthetic data only.
 """
@@ -24,7 +28,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
-from history_slices_sim import FakeReader, Recorder, us  # noqa: E402
+from history_slices_sim import FakeReader, Recorder, core_row, us  # noqa: E402
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.history_slices import contracts as c  # noqa: E402
@@ -64,6 +68,13 @@ def seam_rows(seam: int, length: int, pattern: str, *, gap: int = 0) -> list[tup
     """A run of ``length`` states in consecutive microseconds ending ``gap`` before seam - 1 ms."""
 
     last = seam - c.OVERLAP_US - gap
+    return [(last - length + 1 + index, PATTERNS[pattern][index]) for index in range(length)]
+
+
+def first_rows(length: int, pattern: str, *, gap: int = 0) -> list[tuple[int, str]]:
+    """A run of ``length`` states in consecutive microseconds ending ``gap`` before start - 1 ms."""
+
+    last = START - c.OVERLAP_US - gap
     return [(last - length + 1 + index, PATTERNS[pattern][index]) for index in range(length)]
 
 
@@ -155,8 +166,9 @@ class SeamClassTests(SeamCase):
         self.assertEqual(requested, [c.format_us(START - c.OVERLAP_US),
                                      c.format_us(SEAMS[0] - c.OVERLAP_US - 1),
                                      c.format_us(SEAMS[1] - c.OVERLAP_US)])
+        # The first request is the window-start detector read.
         starts = [call["start_time"] for call in self.recorder.calls]
-        self.assertEqual(starts, requested)
+        self.assertEqual(starts, [c.format_us(START)] + requested)
 
     async def test_a_collapsed_state_at_the_instant_needs_no_back_off(self):
         # The last state of slice 0 equals the one before it, so Core never
@@ -231,7 +243,6 @@ class SeamCursorTests(SeamCase):
         await self.refused(self.forged(self.later, b=-1), bad)
         await self.refused(self.forged(self.later, b=True), bad)
         await self.refused(self.forged(self.later, b=None), bad)
-        await self.refused(self.forged(self.later, k=0, g=[], b=1), bad)  # slice 0 is never backed off
         without = dict(self.later["p"])
         without.pop("b")
         await self.refused({**self.later, "p": without}, bad)
@@ -241,11 +252,142 @@ class SeamCursorTests(SeamCase):
     async def test_forged_finished_slice_rows_are_refused(self):
         bad = "integrity_or_format_invalid"
         first, second = self.latest["p"]["g"]
-        for rows in ([first[:4], second], [first, second[:4]], [[*first[:4], 1], second],
+        for rows in ([first[:4], second], [first, second[:4]],
                      [first, [*second[:4], 2]], [first, [*second[:4], -1]], [first, [*second[:4], True]],
                      [first, [*second, 0]]):
             with self.subTest(rows=rows):
                 await self.refused(self.forged(self.latest, g=rows), bad)
+
+
+class FirstSliceTests(SeamCase):
+    """Q14 option A: the detector read and the one slice-0 re-read."""
+
+    MISMATCH = history(first_rows(2, "alternating"))
+
+    def starts(self) -> list[str]:
+        return [call["start_time"] for call in self.recorder.calls]
+
+    async def test_every_run_ending_at_the_first_slices_last_millisecond_is_exact(self):
+        for length in (1, 2, 3, 5):
+            for pattern in PATTERNS:
+                for gap in (0, 1, -1):
+                    await self.assert_exact(history(first_rows(length, pattern, gap=gap)),
+                                            f"first-len{length}-{pattern}-gap{gap}")
+        await self.assert_exact(history(first_rows(2, "alternating"), [(START, "s")]), "first-at-start")
+        instant = START - c.OVERLAP_US
+        await self.assert_exact(history([(instant - 1, "a"), (instant, "b"), (instant, "c")]), "first-dup-at")
+        await self.assert_exact(history([(instant - 1, "a"), (instant - 1, "b"), (instant, "c")]),
+                                "first-dup-before")
+        await self.assert_exact(history(first_rows(2, "alternating"), seam_rows(SEAMS[0], 2, "repeated")),
+                                "first-and-seam")
+
+    async def test_the_detector_request_is_the_window_start_microsecond(self):
+        self.make(history())
+        page = await self.read()
+        first = self.recorder.calls[0]
+        self.assertEqual((first["entity_id"], first["start_time"], first["end_time"]),
+                         (ENTITY, c.format_us(START), c.format_us(START + 1)))
+        self.assertEqual(page["state_at_window_start"], {"since": None, "state": "z"})
+
+    async def test_slice_0_is_read_again_only_when_it_disagrees(self):
+        plain = [c.format_us(START), c.format_us(START - c.OVERLAP_US)] + [
+            c.format_us(seam - c.OVERLAP_US) for seam in SEAMS]
+        # No state at start - 1 ms, or one that collapses into the state
+        # before it: one extra request, the detector.
+        for rows in (history(), history(first_rows(2, "alternating", gap=1)),
+                     history([(START - c.OVERLAP_US - 1, "q"), (START - c.OVERLAP_US, "q")])):
+            self.make(rows)
+            page = await self.read()
+            self.assertEqual(self.starts(), plain)
+            self.assertEqual(page["upstream_calls"], 4)
+            self.assertEqual(page["coverage"]["slices"][0]["requested_from"], c.format_us(START - c.OVERLAP_US))
+        # A changed state exactly at start - 1 ms: slice 0 once more, backed off.
+        self.make(self.MISMATCH)
+        page = await self.read()
+        backed_off = c.format_us(START - c.OVERLAP_US - 1)
+        self.assertEqual(self.starts(), plain[:2] + [backed_off] + plain[2:])
+        self.assertEqual(page["upstream_calls"], 5)
+        self.assertEqual(page["coverage"]["slices"][0]["requested_from"], backed_off)
+        self.assertEqual(page["state_at_window_start"], {"since": c.format_us(START - c.OVERLAP_US), "state": "b"})
+        self.assertTrue(page["complete"])
+
+    async def test_a_backed_off_synthetic_start_state_has_no_since(self):
+        # The hidden row at start - 1 ms - 1 us differs; the row at
+        # start - 1 ms repeats the state before both, so Core collapses it
+        # and reports only the prevailing state at the backed-off start.
+        self.make(history([(START - c.OVERLAP_US - 1, "a"), (START - c.OVERLAP_US, "z")]))
+        page = await self.read()
+        self.assertEqual(page["coverage"]["slices"][0]["requested_from"], c.format_us(START - c.OVERLAP_US - 1))
+        self.assertEqual(page["state_at_window_start"], {"since": None, "state": "z"})
+
+    async def test_slice_0_carries_its_back_off_in_the_cursor(self):
+        # Two more states in slice 0, so limit 1 stops inside it.
+        self.make(self.MISMATCH + [(START + 120 * 10**6, "v"), (START + 180 * 10**6, "u")])
+        backed_off = c.format_us(START - c.OVERLAP_US - 1)
+        page = await self.read(limit=1)
+        current = self.codec.decode(page["next_cursor"])["p"]
+        self.assertEqual((current["k"], current["b"]), (0, 1))
+        # The continuation verifies slice 0 from the backed-off start, with
+        # no new detector read, and resumes.
+        before = len(self.recorder.calls)
+        page = await self.read(limit=1, cursor=page["next_cursor"])
+        self.assertEqual(self.starts()[before], backed_off)
+        self.assertNotIn(c.format_us(START), self.starts()[before:])
+        self.assertEqual(page["omissions"], ["states_limit_reached"])
+        cursor = page["next_cursor"]
+        while True:
+            position = self.codec.decode(cursor)["p"]
+            if position["k"] >= 1:
+                break
+            page = await self.read(limit=1, cursor=cursor)
+            cursor = page["next_cursor"]
+        self.assertEqual(position["g"][0][4], 1)
+        before = len(self.recorder.calls)
+        page = await self.read(limit=1, cursor=cursor)
+        self.assertEqual(self.starts()[before], backed_off)
+        self.assertEqual(page["omissions"], [] if page["next_cursor"] is None else ["states_limit_reached"])
+
+    async def test_disagreement_after_the_re_read_fails_closed(self):
+        self.make(self.MISMATCH)
+
+        def move(index: int) -> None:
+            if index == 2:  # the re-read: a new state inside the overlap
+                self.recorder.add(START - c.OVERLAP_US // 2, "c")
+
+        self.reader.before_call = move
+        page = await self.read()
+        self.assertEqual(len(self.recorder.calls), 3)
+        self.assertIn("continuity_broken", page["omissions"])
+        self.assertIsNone(page["state_at_window_start"])
+        self.assertIsNone(page["next_cursor"])
+        self.assertFalse(page["complete"])
+
+    async def test_a_failed_detector_read_fails_the_page(self):
+        self.make(history())
+        self.reader.fail_at = {0}
+        page = await self.read()
+        self.assertEqual(len(self.recorder.calls), 1)
+        self.assertEqual(page["completeness"], "failed")
+        self.assertIsNone(page["state_at_window_start"])
+        self.assertEqual(page["states"], [])
+        self.assertIsNotNone(page["next_cursor"])
+
+    async def test_an_invalid_detector_body_is_refused(self):
+        bodies = {
+            "two rows": [[core_row(ENTITY, START, "a", full=True), core_row(ENTITY, START, "b", full=True)]],
+            "after the start": [[core_row(ENTITY, START + 1, "a", full=True)]],
+            "before the start": [[core_row(ENTITY, START - 1, "a", full=True)]],
+        }
+        for label, body in bodies.items():
+            with self.subTest(body=label):
+                self.make(history())
+                self.reader.transform = lambda result, body=body: body if len(self.recorder.calls) == 1 else result
+                page = await self.read()
+                self.assertEqual(len(self.recorder.calls), 1)
+                self.assertIn("representation_invalid", page["omissions"])
+                self.assertIsNone(page["state_at_window_start"])
+                self.assertIsNone(page["next_cursor"])
+
 
 if __name__ == "__main__":
     unittest.main()
