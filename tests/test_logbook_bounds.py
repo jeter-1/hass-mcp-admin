@@ -782,7 +782,7 @@ class WindowReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.calls[0][3], False)
         ids = ["light.kitchen_odd", "light.synthetic_a", "light.synthetic_b", "switch.kitchen_fan"]
         _, query = self.logbook_call(client)
-        self.assertEqual(query["entity"], [",".join(ids)])
+        self.assertNotIn("entity", query)  # HAMCP-577: the reader filters rows.
         self.assertEqual(result["filter"], {"kind": "name", "entity_ids": ids, "name": " kitchen ",
                                             "match_basis": logbook.NAME_MATCH_BASIS, "matched_count": 4})
         self.assertIn("name_resolved_from_current_states", result["completeness_notes"])
@@ -793,7 +793,8 @@ class WindowReadTests(unittest.IsolatedAsyncioTestCase):
         result = json.loads(await self.read(client, name="synthetic"))
         self.assertEqual(len(client.calls), 2)
         _, query = self.logbook_call(client)
-        self.assertEqual(query["entity"][0].split(","), sorted(s["entity_id"] for s in states))
+        self.assertNotIn("entity", query)
+        self.assertEqual(result["filter"]["entity_ids"], sorted(s["entity_id"] for s in states))
         self.assertEqual(result["filter"]["matched_count"], 10)
 
     async def assert_name_refusal(self, states, reason, count):
@@ -807,9 +808,8 @@ class WindowReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.exception.details["match_count"], count)
         return error.exception.details
 
-    async def test_zero_too_many_and_over_bound_matches_refuse_before_logbook(self):
-        await self.assert_name_refusal([state("light.other")], "name_matched_no_entity", 0)
-        await self.assert_name_refusal([], "name_matched_no_entity", 0)
+    async def test_too_many_and_over_bound_matches_refuse_before_logbook(self):
+        # HAMCP-577: zero matches reads (tests/test_hamcp577_logbook_name_class.py).
         states = [state(f"light.synthetic_{i:02}") for i in range(11)]
         details = await self.assert_name_refusal(states, "name_matched_too_many", 11)
         self.assertEqual(details["matched_entity_ids"], sorted(s["entity_id"] for s in states)[:10])
@@ -1030,11 +1030,11 @@ class WindowRegisteredTests(unittest.IsolatedAsyncioTestCase):
         result = await self.call(client, name="porch")
         self.assertTrue(result["success"])
         self.assertEqual(result["data"]["filter"]["entity_ids"], ["light.synthetic"])
-        client = StatesClient([state("light.synthetic")])
-        result = await self.call(client, name="porch")
+        client = StatesClient([state(f"light.synthetic_gizmo_{i:02}") for i in range(11)])
+        result = await self.call(client, name="gizmo")
         self.assertFalse(result["success"])
         self.assertEqual(result["error_code"], ErrorCode.INVALID_REQUEST.value)
-        self.assertIn("name_matched_no_entity", json.dumps(result))
+        self.assertIn("name_matched_too_many", json.dumps(result))
         self.assertEqual(len(client.calls), 1)
         start = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
         for kwargs in ({"hours": 6, "start_time": start}, {"entity_id": "light.a", "name": "porch"},

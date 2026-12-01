@@ -70,12 +70,21 @@ unchanged from v1.1.2.
   (1-100 characters, not blank).
 - `name` is resolved inside the logbook slot with one current-state read: a
   case-insensitive substring of the entity ID or `friendly_name`, the same
-  basis as `search_entities`. Matches are sorted. Zero matches, more than 10,
-  or a joined list over 512 characters refuse with `invalid_request` and a
-  safe `details.reason` (`name_matched_no_entity`, `name_matched_too_many`,
+  basis as `search_entities`. Matches are sorted. More than 10 matches, or a
+  joined list over 512 characters, refuse with `invalid_request` and a safe
+  `details.reason` (`name_matched_too_many`,
   `name_matches_exceed_filter_bound`) plus `match_count`, and at most the first
   10 matched IDs, without a logbook request. A malformed state inventory fails
-  closed. Names reflect current state, not historical names.
+  closed. Current matches reflect current state, not historical names.
+- HAMCP-577 (Josh, Q18 a): a `name` read sends Core no `entity` parameter. The
+  reader keeps a row whose `entity_id` is one of the 0-10 current matches, or
+  whose own `name` (a string) contains the stripped, case-folded needle, so a
+  row with no entity, or one renamed since, still matches by its line name.
+  Zero current matches still read the window and match by line name. The 1 MiB
+  and 10,000-record caps apply to the whole window before this filter, so a
+  busy window can refuse with `logbook_response_limit_exceeded` even when few
+  rows match; narrow the window. Truncation, `omitted` and `continuation` count
+  kept rows only.
 
 Every windowed result is one object: `entries`, `truncated`, `returned`,
 `omitted`, `requested_interval`, `effective_interval` (`start`, `end`,
@@ -96,12 +105,14 @@ nulls with a `reason` (`omitted_when_unavailable` or
 `omitted_when_outside_interval`); narrow the window or filter instead.
 
 `completeness_notes` always include `recorder_retention_not_checked` and
-`core_exclusions_not_observed`, plus `name_resolved_from_current_states` in
+`core_exclusions_not_observed`, plus `name_resolved_from_current_states`,
+`name_matches_line_names` and `name_filter_bounds_apply_to_whole_window` in
 name mode and `continuous_entities_produce_no_rows` when a selected entity is a
 counter, image or proximity entity or a sensor with a unit or state class.
 
 The window and filter use the same single guarded `GET /api/logbook/{start}`
-route and `end_time`/`entity` parameters as before; the name lookup uses the
+route and `end_time`/`entity` parameters as before (name mode omits
+`entity`); the name lookup uses the
 existing `GET /api/states` read. No new Core route, write or fallback exists.
 
 Sanitization occurs before retained records are returned. No log bodies or raw

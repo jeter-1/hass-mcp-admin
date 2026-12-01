@@ -41,7 +41,11 @@ TIMESTAMP = re.compile(
 CONTINUATION_MARGIN = timedelta(microseconds=1)
 # Core records no logbook rows for these domains (Core ``logbook`` const).
 CONTINUOUS_DOMAINS = frozenset({"counter", "image", "proximity"})
-NAME_MATCH_BASIS = "casefold_substring_of_current_entity_id_or_friendly_name"
+# HAMCP-577 (Josh, Q18 a): a name keeps a row whose entity_id is a current
+# match or whose own ``name`` contains the needle; Core gets no entity filter.
+NAME_MATCH_BASIS = "casefold_substring_of_current_entity_id_or_friendly_name_or_line_name"
+NAME_NOTES = ("name_resolved_from_current_states", "name_matches_line_names",
+              "name_filter_bounds_apply_to_whole_window")
 NARROW_WINDOW = ("Narrow start_time/end_time or the entity filter (entity_ids or name); "
                  "continuation names the next window.")
 BASE_NOTES = ("recorder_retention_not_checked", "core_exclusions_not_observed")
@@ -257,6 +261,8 @@ def project_window(text, context, response_limit, secrets):
     omitted row, so no ordering promise is needed; overlap is disclosed.
     """
     records = _decode(text)
+    if context.get("row_filter") is not None:
+        records = _name_rows(records, *context["row_filter"])
     budget = logbook_data_limit(response_limit)
     selected, sizes, size = _fit(records, budget, secrets)
     minima = _omitted_minima(records)
@@ -285,6 +291,13 @@ def project_window(text, context, response_limit, secrets):
             raise limit_error("response_bytes", budget)
         size -= sizes.pop() + (len(selected) > 1)
         selected.pop()
+
+
+def _name_rows(records, needle, entity_ids):
+    """HAMCP-577: rows for a resolved entity or whose own name contains ``needle``."""
+    return [record for record in records
+            if record.get("entity_id") in entity_ids
+            or (type(record.get("name")) is str and needle in record["name"].casefold())]
 
 
 def _timestamp(value, field):
@@ -398,12 +411,16 @@ def _states_error():
         details={"endpoint_category": "states_inventory", "status": "malformed_response"})
 
 
+def selection_needle(name):
+    return name.strip().casefold()
+
+
 async def resolve_name(client, name):
     """Current-state matches for ``name`` (parity with ``search_entities``)."""
     states = await client.request("GET", rest_path("/states"))
     if not isinstance(states, list):
         raise _states_error()
-    needle, matches = name.strip().casefold(), {}
+    needle, matches = selection_needle(name), {}
     for item in states:
         if not isinstance(item, dict):
             continue
@@ -417,10 +434,7 @@ async def resolve_name(client, name):
         if needle in entity_id.casefold() or needle in friendly.casefold():
             matches[entity_id] = attributes
     ids = sorted(matches)
-    if not ids:
-        raise InvalidRequestError(
-            "name matched no current entity.",
-            details={"reason": "name_matched_no_entity", "match_count": 0})
+    # HAMCP-577: zero current matches still reads and matches line names.
     if len(ids) > MAX_FILTER_ENTITIES or len(",".join(ids)) > MAX_FILTER_CHARS:
         reason = ("name_matched_too_many" if len(ids) > MAX_FILTER_ENTITIES
                   else "name_matches_exceed_filter_bound")
@@ -481,27 +495,28 @@ class LogbookReader:
         worker = None
         try:
             # The slot covers the name's states read and the one logbook GET.
-            notes, attributes = list(BASE_NOTES), {}
+            notes, attributes, row_filter = list(BASE_NOTES), {}, None
             if selection["kind"] == "name":
                 ids, attributes = await resolve_name(client, selection["name"])
                 echoed = sanitize_untrusted_data(selection["name"], known_secrets=secrets)
                 selection = {"kind": "name", "entity_ids": ids,
                              "name": None if echoed.failed_closed else echoed.value,
                              "match_basis": NAME_MATCH_BASIS, "matched_count": len(ids)}
-                notes.append("name_resolved_from_current_states")
+                notes.extend(NAME_NOTES)
+                row_filter = (selection_needle(name), frozenset(ids))
             else:
                 selection = {**selection, "name": None, "match_basis": None, "matched_count": None}
             if _continuous(selection["entity_ids"], attributes):
                 notes.append("continuous_entities_produce_no_rows")
             query = [("end_time", window["effective_interval"]["end"])]
-            if selection["entity_ids"]:
+            if selection["entity_ids"] and row_filter is None:
                 query.append(("entity", ",".join(selection["entity_ids"])))
             path = rest_path(
                 "/logbook/{}", window["effective_interval"]["start"], kinds=("timestamp",), query=query
             )
             context = {"window": window, "requested_interval": window["requested_interval"],
                        "effective_interval": window["effective_interval"],
-                       "filter": selection, "completeness_notes": notes}
+                       "filter": selection, "completeness_notes": notes, "row_filter": row_filter}
             text = await client.request("GET", path, raw=True, logbook_read=True)
             worker = asyncio.create_task(
                 asyncio.to_thread(project_window, text, context, response_limit, secrets))

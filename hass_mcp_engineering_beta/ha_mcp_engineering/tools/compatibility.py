@@ -591,11 +591,14 @@ async def get_logbook(
     the past. Without start_time the window is hours back from end_time; with
     start_time, hours must stay at its default 12 and is ignored. A future
     end_time is clamped to now. Filter with at most one of entity_id,
-    entity_ids (1-10 IDs) or name (1-100 characters, case-insensitive substring
-    of a current entity_id or friendly_name resolving to 1-10 entities; 0 or
-    more than 10 matches is refused with no logbook read). Any of these returns
-    one object with effective_interval, filter, completeness_notes and, when
-    truncated, a continuation window that may overlap returned rows."""
+    entity_ids (1-10 IDs) or name (1-100 characters, a case-insensitive
+    substring). A name keeps a row whose entity_id is a current entity whose
+    entity_id or friendly_name contains it, or whose own name contains it, so
+    rows with no entity match too (HAMCP-577). Core is read without an entity
+    filter, so the size caps apply to the whole window before the name filter;
+    more than 10 entity matches is refused with no logbook read. Any of these
+    returns one object with effective_interval, filter, completeness_notes and,
+    when truncated, a continuation window that may overlap returned rows."""
     return await LOGBOOK.read(
         REST_CLIENT, hours=hours, entity_id=entity_id,
         response_limit=SETTINGS.response_size_limit,
