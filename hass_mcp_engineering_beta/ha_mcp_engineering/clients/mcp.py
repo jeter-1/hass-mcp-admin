@@ -404,10 +404,12 @@ class McpDashboardTransport:
                 raise binding.unfinished_error()
             return result
         except BaseException as exc:
-            if isinstance(exc, asyncio.CancelledError):
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
+            if _caller_cancel_requested():
+                # The caller's own cancellation propagates whatever its
+                # shape (HAMCP-568).
+                if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
                     raise
+                raise asyncio.CancelledError() from None
             if binding.latched:
                 raise binding.latched_error() from None
             if isinstance(exc, DashboardTransportError):
@@ -569,6 +571,23 @@ def validate_dashboard_write_arguments(arguments: dict[str, Any]) -> None:
         )
     ):
         raise DashboardTransportError("prohibited_argument")
+
+
+def _caller_cancel_requested() -> bool:
+    """Whether the running task has an outstanding cancel request (HAMCP-568).
+
+    SDK task-group teardown can deliver a caller's cancellation as an
+    exception group of transport errors, so the exception's shape cannot say
+    whose cancel it was; the task's request count can. asyncio.timeout and
+    the pinned anyio's cancel scopes withdraw their own requests on exit, so
+    a deadline that ended the exchange is not counted.
+    """
+
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    return task is not None and task.cancelling() > 0
 
 
 def _iter_exceptions(exc: BaseException):
