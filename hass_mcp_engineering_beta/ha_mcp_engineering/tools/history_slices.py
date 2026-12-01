@@ -26,9 +26,9 @@ async def get_history_slices(
     start/end: ISO 8601 with offset, end exclusive and defaulting to now;
     the window is at most 7 days and is read in fixed 6-hour slices with
     sanitized Home Assistant Core history reads (significant changes only,
-    no attributes, ascending); the page that checks slice 0 also reads the
-    state Core reports at the window start, and reads slice 0 once more
-    when the two disagree. limit:
+    no attributes, ascending); until slice 0 has been checked, each page
+    also reads the state Core reports at the window start, and reads
+    slice 0 once more when the two disagree. limit:
     1-100 states per page; pass next_cursor with the same arguments to
     continue (cursors are signed and expire after an hour). Each page
     re-checks the last state it read and the state at each slice start, so a

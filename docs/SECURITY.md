@@ -1753,8 +1753,8 @@ WebSocket commands `lovelace/dashboards/list` and `lovelace/config`
 longer dispatches the delegated `ha_get_history` tool, which stays a
 delegated read, and no limit is raised.
 
-- **Native history read (HAMCP-511).** `get_history_slices` reads one fixed
-  native Core request per slice (see the HAMCP-131 bullet below). The
+- **Native history read (HAMCP-511).** `get_history_slices` reads each slice
+  with one fixed native Core request form (see the HAMCP-131 bullet below). The
   reader sanitizes each state before it is truncated or digested, with the
   same known secrets the gateway used. It no longer dispatches the
   delegated `ha_get_history` tool, which stays a delegated read; the gateway
@@ -1856,8 +1856,8 @@ Neither adds a permission, add-on option, role, fallback or write path.
   is truncated or digested, with the same known-secret set the gateway used.
   Each call first holds a read slot (per caller 1 running and 3 waiting, 2
   running globally, 10 s wait, then the shared `READ_BUSY` 409; HAMCP-527,
-  HAMCP-513). The page that checks slice 0 also reads `[start, start + 1 µs)`
-  in the same form for the state at the window start and, when the two
+  HAMCP-513). Until slice 0 has been checked, each page also reads
+  `[start, start + 1 µs)` in the same form for the state at the window start and, when the two
   disagree, reads slice 0 once more; a second disagreement fails closed with
   no start state (HAMCP-565). It no longer dispatches the delegated `ha_get_history` tool,
   which stays a delegated read; the gateway `history_reader` and the

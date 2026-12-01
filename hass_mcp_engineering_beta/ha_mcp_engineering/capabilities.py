@@ -1153,7 +1153,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_limited_redacted_or_upstream_failed",
-        "security_justification": "Fixed Core GET /api/history/period reads per slice window, plus, on the page that checks slice 0, one same-form read of the state at the window start and at most one re-read of slice 0 when the two disagree, under the tool's core.basic_rest_read lease, with Engineering-built absolute bounds for one entity, minimal_response, no_attributes and significant_changes_only=1; one attempt per read with a 1 MiB body bound; known secrets redacted by the reader's sanitizer plus the strict sanitizer at one exit; bounded read slots; no delegated route, write or fallback.",
+        "security_justification": "Fixed Core GET /api/history/period reads per slice window, plus, on each page until slice 0 is checked, one same-form read of the state at the window start and at most one re-read of slice 0 when the two disagree, under the tool's core.basic_rest_read lease, with Engineering-built absolute bounds for one entity, minimal_response, no_attributes and significant_changes_only=1; one attempt per read with a 1 MiB body bound; known secrets redacted by the reader's sanitizer plus the strict sanitizer at one exit; bounded read slots; no delegated route, write or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "history-slices-read-v1",
     },
     {
