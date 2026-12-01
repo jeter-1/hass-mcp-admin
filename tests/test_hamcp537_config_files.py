@@ -629,24 +629,35 @@ def check_root_probe_refusals(m):
 
 def check_dir_secrets_name(m):
     # A directory include named like a secrets file is refused by its
-    # written name, before realpath, even when it is a plain file.
-    with tree({
-        "cfg/configuration.yaml": "automation: !include_dir_merge_list secrets.yaml\n" + ONE.replace("automation:", "automation other:"),
-        "cfg/secrets.yaml": "demo_pw: synthetic-not-a-secret\n",
-    }) as root:
-        resolved: list[str] = []
-        real_realpath = os.path.realpath
+    # normalized written name, before realpath, even when it is a plain file;
+    # both secrets basenames, any case, with navigation or a trailing separator.
+    secret_names = {"secrets.yaml", "secrets.yml"}
+    for argument in (
+        "secrets.yaml", "secrets.yaml/", "secrets.yaml/.", "./secrets.yaml", "foo/../secrets.yaml",
+        "sub/secrets.yaml", "Secrets.YAML", "secrets.yml", "secrets.yml/", "./secrets.yml",
+    ):
+        with tree({
+            "cfg/configuration.yaml": f"automation: !include_dir_merge_list {argument}\n"
+            + ONE.replace("automation:", "automation other:"),
+            "cfg/secrets.yaml": "demo_pw: synthetic-not-a-secret\n",
+            "cfg/secrets.yml": "demo_pw: synthetic-not-a-secret\n",
+            "cfg/foo/.keep.yaml": "",
+            "cfg/sub/secrets.yaml": "demo_pw: synthetic-not-a-secret\n",
+        }) as root:
+            resolved: list[str] = []
+            real_realpath = os.path.realpath
 
-        def spy(path, *args, **kwargs):
-            resolved.append(str(path))
-            return real_realpath(path, *args, **kwargs)
+            def spy(path, *args, **kwargs):
+                resolved.append(str(path))
+                return real_realpath(path, *args, **kwargs)
 
-        with mock.patch.object(m.os.path, "realpath", side_effect=spy):
-            result = run(m, root)
-    assert not [path for path in resolved if path.endswith("secrets.yaml")], resolved
-    assert result.outcome == "read", result
-    assert skipped(result) == {"secrets_name": 1}, skipped(result)
-    assert set(by_alias(result)) == {"One"}, by_alias(result)
+            with mock.patch.object(m.os.path, "realpath", side_effect=spy):
+                result = run(m, root)
+        reached = [path for path in resolved if os.path.basename(os.path.normpath(path)).lower() in secret_names]
+        assert not reached, (argument, reached)
+        assert result.outcome == "read", (argument, result)
+        assert skipped(result) == {"secrets_name": 1}, (argument, skipped(result))
+        assert set(by_alias(result)) == {"One"}, (argument, by_alias(result))
 
 
 def check_package_schema_parity(m):
@@ -1257,6 +1268,8 @@ MUTANTS = (
     ("probe_admit", '            resolved = _admit(\n                ctx, os.path.join(base, ROOT_FILE), ROOT_FILE, (), "config", real, _WALK_EXTS\n            )\n', "            resolved = os.path.realpath(os.path.join(base, ROOT_FILE))\n", "check_root_probe_refusals"),
     ("probe_next_base", "        except _Skip:\n            continue\n", '        except _Skip:\n            raise _SourceFailed("mount_unavailable")\n', "check_root_probe_refusals"),
     ("dir_secrets_name", "    if os.path.basename(os.path.normpath(location)).lower() in SECRETS_BASENAMES:\n", "    if False:\n", "check_dir_secrets_name"),
+    ("dir_secrets_normpath", "    if os.path.basename(os.path.normpath(location)).lower() in SECRETS_BASENAMES:\n", "    if os.path.basename(location).lower() in SECRETS_BASENAMES:\n", "check_dir_secrets_name"),
+    ("dir_secrets_yml", "    if os.path.basename(os.path.normpath(location)).lower() in SECRETS_BASENAMES:\n", '    if os.path.basename(os.path.normpath(location)).lower() == "secrets.yaml":\n', "check_dir_secrets_name"),
     ("packages_value_kind", "        type(value) not in (dict, list) for value in packages.values()\n    ):\n        return\n", "        type(value) not in (dict, list) for value in packages.values()\n    ):\n        pass\n", "check_package_schema_parity"),
     ("package_list_kind", "        if type(package) is not dict or isinstance(name, _REFS + (IncludeRef, SkippedRef)):\n", "        if isinstance(name, _REFS + (IncludeRef, SkippedRef)):\n", "check_package_schema_parity"),
     ("package_component_kind", "            for value in package.values()\n        ):\n            continue\n", "            for value in package.values()\n        ):\n            pass\n", "check_package_schema_parity"),
