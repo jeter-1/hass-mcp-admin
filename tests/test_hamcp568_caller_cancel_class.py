@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineeri
 from ha_mcp_engineering.clients import mcp as mcp_module
 from ha_mcp_engineering.clients import upstream_read as upstream_module
 from ha_mcp_engineering.clients.dashboard_analysis import CollectionBudget
+from ha_mcp_engineering.clients.ha_mcp_endpoint import NoRedirectBinding
 from ha_mcp_engineering.clients.mcp import DashboardTransportError, McpDashboardTransport
 from ha_mcp_engineering.clients.upstream_read import McpReadGatewayTransport
 
@@ -51,14 +52,20 @@ class Window:
     mode "asyncio"/"anyio": a deadline inside the exchange ends it and
     withdraws its own cancel request on exit.
     mode "immediate": raise the group with no cancel at all.
+
+    on_enter, when given, runs as the window opens (for example, to latch
+    the exchange's redirect refusal).
     """
 
-    def __init__(self, mode="caller"):
+    def __init__(self, mode="caller", on_enter=None):
         self.entered = asyncio.Event()
         self.mode = mode
+        self.on_enter = on_enter
 
     @contextlib.asynccontextmanager
     async def __call__(self, *args, **kwargs):
+        if self.on_enter is not None:
+            self.on_enter()
         self.entered.set()
         if self.mode == "immediate":
             raise teardown_group()
@@ -78,6 +85,21 @@ class Window:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
             raise teardown_group() from None
+
+
+@contextlib.contextmanager
+def recorded_bindings():
+    """Record every NoRedirectBinding the exchange creates."""
+
+    made = []
+    original = NoRedirectBinding.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        made.append(self)
+
+    with patch.object(NoRedirectBinding, "__init__", init):
+        yield made
 
 
 class Exchange:
@@ -183,6 +205,30 @@ class CallerCancelClassTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(exchange=exchange.name):
                 outcome = await self.outcome(exchange, Window("immediate"), cancel=False)
                 self.assertIsInstance(outcome, DashboardTransportError)
+
+    async def latched_outcome(self, exchange, mode, *, cancel):
+        """The exchange's redirect refusal is latched as the window opens."""
+
+        with recorded_bindings() as made:
+            outcome = await self.outcome(exchange, Window(mode, on_enter=lambda: made[-1].refuse_redirect()),
+                                         cancel=cancel)
+        self.assertEqual(len(made), 1)
+        self.assertTrue(made[0].latched)
+        return outcome
+
+    async def test_caller_cancel_is_ahead_of_a_latched_refusal(self):
+        for exchange in EXCHANGES:
+            with self.subTest(exchange=exchange.name):
+                outcome = await self.latched_outcome(exchange, "caller", cancel=True)
+                self.assertIsInstance(outcome, asyncio.CancelledError)
+
+    async def test_a_latched_refusal_is_ahead_of_an_exchange_deadline(self):
+        # Control for the test above: with no caller cancel, the latch wins.
+        for exchange in EXCHANGES:
+            with self.subTest(exchange=exchange.name):
+                outcome = await self.latched_outcome(exchange, "asyncio", cancel=False)
+                self.assertIsInstance(outcome, DashboardTransportError)
+                self.assertEqual(outcome.category, "upstream_redirect_refused")
 
 
 class CallerCancelMutantTests(unittest.IsolatedAsyncioTestCase):
