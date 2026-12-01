@@ -8,8 +8,9 @@ a build, a branch, a pull request, a version change, a release, a deployment or 
   corrections found when the design was rechecked against the 2.13.0 base. Where section 0.1 and r2 differ, section
   0.1 holds.
 - **r2 is kept as written,** from "Changes in r2" to the end, except that its first status paragraph is replaced by
-  this one. Its file and line cites stay pinned to `7d440d17` (r2's basis), so they still name exact source. This
-  pull request is r2's Cursor review (D-9), the review r2 has not had yet.
+  this one, and except for the in-place corrections from the Cursor r1 review that section 0.2 lists (sections
+  4.3, 7.4, 9.1 and 10.1). Its file and line cites stay pinned to `7d440d17` (r2's basis), so they still name exact
+  source. This pull request is r2's Cursor review (D-9), the review r2 has not had yet.
 - **Protected files.** Section 6.6's list is still proposed. Section 0.1 item 2 corrects it. No file on it is
   approved; each needs Josh's named OK, by file name.
 
@@ -38,7 +39,7 @@ path and its reason codes are as section 1 describes. Line drift at `3cbbda7f`:
    parity golden and has nothing to do with search. The search goldens are:
    - `D:evidence/hamcp501/f1/body-match-golden.json`, with 228 scores: automation 76, helper 76 and flow 76. It has
      no script or scene cases.
-   - `D:evidence/hamcp481/component-scoring-golden.json`, for the scorer. That golden does not change.
+   - `D:evidence/hamcp481/fixtures/component-scoring-golden.json`, for the scorer. That golden does not change.
 
    Options:
    - Features-first: new HAMCP-537 goldens cover automation, script **and** scene. The f1 golden's bytes stay
@@ -109,11 +110,12 @@ path and its reason codes are as section 1 describes. Line drift at `3cbbda7f`:
    - Cautious: no cache, as r2 says.
 
    Recommendation: no cache in PR 2; PR 2's evidence measures the cost.
-7. **Pre-build evidence (10.3).** Both items have now run:
+7. **Pre-build evidence (10.3).** One of the two items has run:
    - The architect arranged a count-only shape read of the live configuration tree, approved by Josh. The architect
-     reports it within the 6.3 bounds. Its counts stay in the private record and are not copied into this public
-     repository.
-   - The mount proof has not been rechecked for this revision.
+     reports it within the 6.3 bounds. Its counts stay in the architect's private record and are not copied into
+     this public repository.
+   - The mount proof (one live `get_blueprint` success) was not run or rechecked for this revision. This design
+     does not claim it. The runtime root probe (3.1) stays either way.
 8. **`known_secrets` (4.2).** The widening can be done, following the precedent at
    `E:history_slices/native.py:269-273`. Nothing conflicts with it.
 9. **Flow helpers.** For the record, flow helpers stay on the ha-mcp sub-call (8.2). Moving `ha_search` fully off
@@ -132,6 +134,22 @@ path and its reason codes are as section 1 describes. Line drift at `3cbbda7f`:
 **Reviewers stay as D-9 sets them.** This docs pull request is reviewed by Cursor. PR 1, the unwired loader, is
 reviewed by Cursor. PR 2, the swap, gets one Codex round. The validation tier is unchanged, except that sub-PRs into
 `release/2.13.0` run the Fast checks and CI under the release-base exception.
+
+## 0.2 Corrections from the Cursor r1 review
+
+The Cursor r1 review of this pull request (head `1d0617b7`) found one safety-spec gap and three stale sentences.
+The author checked both findings against source at `3cbbda7f` and applied them in place. These are the only
+changes to r2's text.
+
+- **F-1, rule K key form (4.3, 9.1).** The configuration read keeps each path key in its canonical form,
+  `context_key(key)`: percent-decoded, NFKC and casefolded (`E:providers/upstream_yaml_reader.py:978-985`, used at
+  `:1151` and `:1795`). `is_credential_key` and `is_connection_key` expect that form (`:475-490`). On the raw key
+  text they miss `Password`, `PIN`, `CODE`, `Passcode`, `URL`, `DbUrl`, `pass%77ord` and full-width `Password`; on
+  the canonical form they hold all of them. The author ran this check on the locked environment (Python 3.12). Rule K
+  and the reference-name rule now use the read's canonical path keys. This aligns search with what the read already
+  withholds: it withholds nothing the read shows.
+- **F-2, stale text.** The 0.1 item 1 golden path gains `fixtures/`. Item 7 no longer says both pre-build items ran.
+  Sections 7.4 and 10.1 no longer schedule the hamcp511 golden regeneration that item 1 withdraws.
 
 ---
 
@@ -894,14 +912,14 @@ written (`E:providers/upstream_yaml_reader.py:139-141, 1314-1322`). Search follo
   `!secret` or `default_redacted` gains no match from references. The flag is not kept because a constant key on
   every reference would match every item that uses one.
 - **When the name is shown.** All three conditions hold; otherwise the leaf is withheld (`None`):
-  1. **Key position.** No credential key (rule K's key set) and no connection key (`is_connection_key`,
-     `E:providers/upstream_yaml_reader.py:488-490`) is on the path, or the first such key is the reference's own
-     holding key and the reference is that key's scalar value. This is the read's rule: under a credential key it
-     mints a reference only when `first_credential == len(cpath) - 1` and the value is a string, and otherwise
-     withholds the value (`:1119-1131`). A list or mapping under a credential or connection key is withheld whole
-     (`:1136-1165`), and list items inherit the holding key's path, so a reference inside a list under
-     `password:` is withheld. Rule K's key set contains `is_credential_key`'s, so this condition is never looser
-     than the read's.
+  1. **Key position.** Over the read's canonical path keys (rule K, r3), no credential key (rule K's key set) and
+     no connection key (`is_connection_key`, `E:providers/upstream_yaml_reader.py:488-490`) is on the path, or the
+     first such key is the reference's own holding key and the reference is that key's scalar value. This is the
+     read's rule: under a credential key it mints a reference only when `first_credential == len(cpath) - 1` and the
+     value is a string, and otherwise withholds the value (`:1119-1131`). A list or mapping under a credential or
+     connection key is withheld whole (`:1136-1165`), and list items inherit the holding key's path, so a reference
+     inside a list under `password:` is withheld. Rule K's key set contains `is_credential_key`'s, so this condition
+     is never looser than the read's.
   2. **Name shape.** The name matches `SECRET_REFERENCE_NAME` (`[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`) or
      `ENV_VAR_REFERENCE_NAME` (`[A-Za-z_][A-Za-z0-9_]{0,127}`) (`E:sanitization.py:243-244`), as the read requires
      (`E:providers/upstream_yaml_reader.py:574-578, 1018-1030`). A name of any other shape is withheld; the read
@@ -922,9 +940,17 @@ written (`E:providers/upstream_yaml_reader.py:139-141, 1314-1322`). Search follo
 The principle is: **search never confirms what a configuration read would withhold.** The corpus filter and the
 configuration-read redaction are one rule.
 
+- **The path is the read's canonical path (r3, 0.2 F-1).** Each path key is held as the read holds it:
+  `context_key(str(key))` (`E:providers/upstream_yaml_reader.py:978-985`), that is percent-decoded, NFKC and
+  casefolded, and casefolded alone when decoding is refused. Every key predicate below runs on that form, never on
+  the key as written. `is_credential_key` and `is_connection_key` take it directly, as the read does (`:1119-1121`,
+  `:1135`). `key_category` takes `normalize_key` (`E:sanitization.py:458`) of it, with the normalized keys above it,
+  as the read's `key_scoped` rule does (`:745-752`). So `Password:`, `PIN:`, `URL:` and `pass%77ord:` are the
+  credential or connection keys the read treats them as. The mapping-key screen below is the exception: it screens
+  the key text as written, as the read does (`:1141-1150`).
 - **The first build (D-6: not gated on HAMCP-536).** The filter uses:
   - the reviewed key predicates, `is_credential_key` (`E:providers/upstream_yaml_reader.py:475`) and
-    `sanitization.key_category` (`E:sanitization.py:464`), on every key of the path, together with the bare
+    `sanitization.key_category` (`E:sanitization.py:464`), on every canonical key of the path, together with the bare
     `code`/`pin`/`passcode` keys from the first build (the HAMCP-545 class; no condition on HAMCP-545 shipping).
     `is_credential_key` already holds all three through `_YAML_EXACT_KEYS`
     (`E:providers/upstream_yaml_reader.py:454-458`); HAMCP-545 is the gap in `key_category`. Rule K names them
@@ -1320,7 +1346,8 @@ Score differences arise only where the corpus differs (the rows above). The diff
 - `D:evidence/hamcp501/f1/body-match-golden.json` and its generator pin the A'+ and scrub behavior. They are kept for
   the helper bucket. The automation, script and scene cases move to the new HAMCP-537 goldens, with a provenance
   note.
-- `T:generate_hamcp511_parity_goldens.py` goldens are regenerated. Every changed entry is annotated with its 7.3 row.
+- ~~`T:generate_hamcp511_parity_goldens.py` goldens are regenerated.~~ Withdrawn in r3 (0.1 item 1): that generator
+  makes the history-slices goldens, which this design does not touch.
 
 ---
 
@@ -1464,9 +1491,17 @@ Score differences arise only where the corpus differs (the rows above). The diff
   - `!env_var SYNTHETIC_VAR synthetic_default`: the name is matched; the default and the words `default_redacted`
     match nothing, and no flag exists in the corpus.
   - a query for `secret` or `!secret` gains no match from references.
+  - Non-canonical keys (r3, 0.2 F-1), each required to match the configuration read of the same fragment:
+    `Password: !secret synthetic_pw` (the name is matched, as under `password`); `pass%77ord: !secret synthetic_pw`
+    (the same, through percent-decoding); `PIN: "2468"` (withheld); `URL: {x: synthetic_value}` (withheld, a
+    mapping under a connection key).
 - **Rule K:**
   - markers as keys;
   - credential keys (including the bare `code`, `pin` and `passcode`) at every depth, and credential shapes;
+  - the same keys written in other forms (r3, 0.2 F-1): upper and mixed case (`PIN`, `CODE`, `Passcode`,
+    `Password`), percent-encoded (`pass%77ord`) and full-width, and connection keys such as `URL` and `DbUrl`. A
+    property test over generated spellings of every key in rule K's key set requires `_withheld` to agree with the
+    configuration read of the same fragment;
   - a dict, list or non-string scalar under a connection key: withheld;
   - a string leaf that contains a synthetic known-secret value (the widened tuple, 4.2): withheld whole;
   - a mapping key that fails the key screen: its whole mapping is withheld;
@@ -1590,8 +1625,9 @@ Two PRs on the 2.12 release branch.
   - Native records, mapping, scenes from states, codes and description;
   - retirement (net source shrinks by about 300 to 400 lines);
   - the differential generator and goldens;
-  - the AST invariant update;
-  - the hamcp511 golden regeneration.
+  - the AST invariant update.
+
+  (r3: the hamcp511 golden regeneration r2 listed here is withdrawn; 0.1 item 1.)
 
   About 500 source lines and 1,000 test and evidence lines. Reviewer: Codex, one round, high effort, read-only, with
   `config_files.py` in scope in full (D-9).
