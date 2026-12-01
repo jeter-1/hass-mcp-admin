@@ -465,7 +465,7 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
         # One verification read covers a slice however large its recorded
         # total, so a forged total is not a cost bound: it fails closed as a
         # continuity break against the re-read slice.
-        forged_total = {"g": [[0, 0, 5000, payload["p"]["g"][0][3]]]}
+        forged_total = {"g": [[0, 0, 5000, *payload["p"]["g"][0][3:]]]}
         cursor = self.service.codec.encode({**payload, "p": {**payload["p"], **forged_total}})
         with self.assertRaises(GovernanceError) as raised:
             await self.read(end=END, limit=4, cursor=cursor)
@@ -473,13 +473,16 @@ class HistorySliceTests(unittest.IsolatedAsyncioTestCase):
 
     def test_the_largest_cumulative_cursor_fits_the_cursor_bound(self):
         # 28 slices in 7 days: the evidence of 27 finished slices, each at
-        # the largest offset, still fits MAX_CURSOR_CHARS.
+        # the largest offset and with the request back-off (HAMCP-565),
+        # still fits MAX_CURSOR_CHARS.
         self.assertEqual(c.slice_count(0, c.MAX_SPAN_SECONDS * 1_000_000), 28)
         digest = "f" * 32
         position = service_module.Position(27, 1_000_000, digest, digest, digest, 100, True, 0, digest,
-                                           tuple((i, 0, 1_000_000, digest) for i in range(27)))
-        cursor = self.service.codec.encode({"v": 1, "q": digest, "e": 10**17, "r": digest,
-                                            "p": position.payload()})
+                                           ((0, 0, 1_000_000, digest, 0),
+                                            *((i, 0, 1_000_000, digest, 1) for i in range(1, 27))),
+                                           1)
+        cursor = self.service.codec.encode({"v": service_module.CURSOR_VERSION, "q": digest, "e": 10**17,
+                                            "r": digest, "p": position.payload()})
         self.assertLessEqual(len(cursor), c.MAX_CURSOR_CHARS)
 
     async def test_pre_slice_states_spanning_reads_are_neither_repeated_nor_skipped(self):

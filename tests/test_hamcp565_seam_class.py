@@ -1,0 +1,251 @@
+"""HAMCP-565: a state exactly 1 ms before a later slice's start is not lost. Offline.
+
+Core 2026.11.3 lists a row exactly at the requested start in neither its
+start state nor its changes (see ``history_slices_sim``). Each later slice
+is requested from its start - 1 ms, so a slice whose previous slice ends
+with a state exactly there read the wrong state before it. The class:
+every later seam, every run of states ending at that instant (lengths 1, 2,
+3 and 5, alternating and repeated, duplicate timestamps), every page limit
+that cuts a run across pages, against a global-collapse oracle. Then the
+cursor fields that carry the back-off, forged one at a time.
+
+The first slice's start (state_at_window_start) is HAMCP-565's separate
+first-slice part; these cases keep pre-window rows away from it.
+
+Synthetic data only.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
+
+from history_slices_sim import FakeReader, Recorder, us  # noqa: E402
+
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.history_slices import contracts as c  # noqa: E402
+from ha_mcp_engineering.history_slices import service as service_module  # noqa: E402
+from ha_mcp_engineering.history_slices.service import HistorySliceService  # noqa: E402
+from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
+from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+
+
+ENTITY = "sensor.synthetic_seam_565"
+START_TEXT, END_TEXT = "2026-10-19T00:00:00Z", "2026-10-19T18:00:00Z"
+START, END = us("2026-10-19T00:00:00"), us("2026-10-19T18:00:00")
+SLICE_US = c.SLICE_SECONDS * 1_000_000
+SEAMS = (START + SLICE_US, START + 2 * SLICE_US)
+NOW_MS = us("2026-10-20T00:00:00") // 1000
+LIMITS = (1, 2, 3, c.DEFAULT_LIMIT)
+# State patterns for a run: alternating (every row a change) and repeated
+# (some rows collapse into the state before them).
+PATTERNS = {"alternating": ("a", "b", "a", "b", "a"), "repeated": ("a", "a", "b", "b", "c")}
+
+
+def oracle(rows: list[tuple[int, str]]) -> tuple[str | None, list[tuple[int, str]]]:
+    """The window's true start state and changes: one global collapse of every row."""
+
+    rows = sorted(rows, key=lambda row: row[0])  # stable, like the recorder
+    before = [state for ts_us, state in rows if ts_us < START]
+    current = before[-1] if before else None
+    start_state, changes = current, []
+    for ts_us, state in rows:
+        if START <= ts_us < END and state != current:
+            changes.append((ts_us, state))
+            current = state
+    return start_state, changes
+
+
+def seam_rows(seam: int, length: int, pattern: str, *, gap: int = 0) -> list[tuple[int, str]]:
+    """A run of ``length`` states in consecutive microseconds ending ``gap`` before seam - 1 ms."""
+
+    last = seam - c.OVERLAP_US - gap
+    return [(last - length + 1 + index, PATTERNS[pattern][index]) for index in range(length)]
+
+
+def history(*runs: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    rows = [(START - 3600 * 10**6, "z"), (START + 60 * 10**6, "y")]
+    for run in runs:
+        rows.extend(run)
+    # One state just inside each later slice and one in its middle.
+    for seam in SEAMS:
+        rows.extend(((seam + 5 * 10**6, "x"), (seam + 3600 * 10**6, "w")))
+    return rows
+
+
+class SeamCase(unittest.IsolatedAsyncioTestCase):
+    def make(self, rows: list[tuple[int, str]]) -> None:
+        self.recorder = Recorder(entity_id=ENTITY)
+        for ts_us, state in rows:
+            self.recorder.add(ts_us, state)
+        self.reader = FakeReader(self.recorder)
+        self.codec = CursorCodec("history_slices", key=b"s" * 32, clock=lambda: NOW_MS / 1000)
+        self.service = HistorySliceService(self.reader, codec=self.codec, clock=lambda: NOW_MS)
+
+    def tearDown(self):
+        self.assertEqual(self.reader.violations, [])
+
+    async def read(self, **arguments) -> dict:
+        arguments = {"entity_id": ENTITY, "start": START_TEXT, "end": END_TEXT, **arguments}
+        telemetry, token = begin_request()
+        telemetry.caller_id = "synthetic_seam_caller"
+        telemetry.core_dispatch_authorizer = self.reader.current
+        try:
+            return await self.service.read(arguments)
+        finally:
+            end_request(token)
+
+    async def read_all(self, limit: int) -> tuple[dict, list[tuple[int, str]], list[dict]]:
+        pages = [await self.read(limit=limit)]
+        while pages[-1]["next_cursor"] is not None:
+            self.assertLess(len(pages), 200)
+            pages.append(await self.read(limit=limit, cursor=pages[-1]["next_cursor"]))
+        states = [(us(row["at"].removesuffix("+00:00")), row["state"]) for page in pages for row in page["states"]]
+        return pages[0], states, pages
+
+    async def assert_exact(self, rows: list[tuple[int, str]], label: str) -> None:
+        start_state, changes = oracle(rows)
+        for limit in LIMITS:
+            with self.subTest(case=label, limit=limit):
+                self.make(rows)
+                first, states, pages = await self.read_all(limit)
+                self.assertEqual(first["state_at_window_start"]["state"], start_state)
+                self.assertEqual(states, changes)
+                for page in pages:
+                    self.assertTrue(set(page["omissions"]) <= {"states_limit_reached"}, page["omissions"])
+                self.assertTrue(pages[-1]["complete"])
+
+
+class SeamClassTests(SeamCase):
+    async def test_every_run_ending_at_a_later_seams_last_millisecond_is_exact(self):
+        for seam_index, seam in enumerate(SEAMS):
+            for length in (1, 2, 3, 5):
+                for pattern in PATTERNS:
+                    await self.assert_exact(history(seam_rows(seam, length, pattern)),
+                                            f"seam{seam_index + 1}-len{length}-{pattern}")
+
+    async def test_runs_at_both_seams_at_once_are_exact(self):
+        for length in (1, 2, 5):
+            rows = history(seam_rows(SEAMS[0], length, "alternating"), seam_rows(SEAMS[1], length, "repeated"))
+            await self.assert_exact(rows, f"both-len{length}")
+
+    async def test_runs_ending_just_before_or_after_the_instant_are_exact(self):
+        for seam in SEAMS:
+            # Ending 1 µs before seam - 1 ms: the request start state.
+            await self.assert_exact(history(seam_rows(seam, 3, "alternating", gap=1)), "gap1")
+            # Ending 1 µs after it: inside the request.
+            await self.assert_exact(history(seam_rows(seam, 3, "alternating", gap=-1)), "gap-1")
+            # A state exactly at the seam itself.
+            await self.assert_exact(history(seam_rows(seam, 2, "alternating"), [(seam, "s")]), "at-seam")
+
+    async def test_duplicate_timestamps_at_the_instant_are_exact(self):
+        for seam in SEAMS:
+            instant = seam - c.OVERLAP_US
+            await self.assert_exact(history([(instant - 1, "a"), (instant, "b"), (instant, "c")]), "dup-at")
+            await self.assert_exact(history([(instant - 1, "a"), (instant - 1, "b"), (instant, "c")]), "dup-before")
+
+    async def test_the_back_off_is_reported_and_only_where_needed(self):
+        self.make(history(seam_rows(SEAMS[0], 2, "alternating"), seam_rows(SEAMS[1], 2, "alternating", gap=1)))
+        page = await self.read()
+        requested = [row["requested_from"] for row in page["coverage"]["slices"]]
+        self.assertEqual(requested, [c.format_us(START - c.OVERLAP_US),
+                                     c.format_us(SEAMS[0] - c.OVERLAP_US - 1),
+                                     c.format_us(SEAMS[1] - c.OVERLAP_US)])
+        starts = [call["start_time"] for call in self.recorder.calls]
+        self.assertEqual(starts, requested)
+
+    async def test_a_collapsed_state_at_the_instant_needs_no_back_off(self):
+        # The last state of slice 0 equals the one before it, so Core never
+        # lists it; the hidden row carries the state already read.
+        self.make(history([(SEAMS[0] - c.OVERLAP_US - 1, "q"), (SEAMS[0] - c.OVERLAP_US, "q")]))
+        page = await self.read()
+        self.assertEqual(page["coverage"]["slices"][1]["requested_from"], c.format_us(SEAMS[0] - c.OVERLAP_US))
+        self.assertEqual(oracle(self.recorder.rows)[1], [(us(row["at"].removesuffix("+00:00")), row["state"])
+                                                        for row in page["states"]])
+
+    async def test_continuation_verification_rereads_the_backed_off_window(self):
+        self.make(history(seam_rows(SEAMS[0], 2, "alternating")))
+        backed_off = c.format_us(SEAMS[0] - c.OVERLAP_US - 1)
+        cursor = None
+        positions = []
+        for _ in range(4):
+            before = len(self.recorder.calls)
+            page = await self.read(limit=2, **({"cursor": cursor} if cursor else {}))
+            if cursor is not None and positions[-1]["k"] >= 1 and (positions[-1]["o"] or positions[-1]["k"] > 1):
+                # The page re-read slice 1 to verify it: from the same
+                # backed-off start as its scan.
+                self.assertIn(backed_off, [call["start_time"] for call in self.recorder.calls[before:]])
+            self.assertEqual(page["omissions"], [] if page["next_cursor"] is None else ["states_limit_reached"])
+            cursor = page["next_cursor"]
+            if cursor is None:
+                break
+            positions.append(self.codec.decode(cursor)["p"])
+        # Slice 1 is backed off while current (b) and once finished (g).
+        self.assertEqual([(p["k"], p["b"], [row[4] for row in p["g"]]) for p in positions[1:3]],
+                         [(1, 1, [0]), (2, 0, [0, 1])])
+
+
+class SeamCursorTests(SeamCase):
+    LATER = history(seam_rows(SEAMS[0], 2, "alternating"))
+
+    async def asyncSetUp(self):
+        # Page 2 stops inside slice 1, read backed off (b = 1); page 3 stops
+        # in slice 2 with slice 1 finished and backed off (g row b = 1).
+        self.make(self.LATER)
+        page = await self.read(limit=2)
+        page = await self.read(limit=2, cursor=page["next_cursor"])
+        self.later = self.codec.decode(page["next_cursor"])
+        self.assertEqual((self.later["p"]["k"], self.later["p"]["b"]), (1, 1))
+        self.assertEqual(len(self.later["p"]["g"][0]), 5)
+        page = await self.read(limit=2, cursor=page["next_cursor"])
+        self.latest = self.codec.decode(page["next_cursor"])
+        self.assertEqual([row[4] for row in self.latest["p"]["g"]], [0, 1])
+
+    async def refused(self, payload: dict, reason: str) -> None:
+        before = len(self.recorder.calls)
+        with self.assertRaises(GovernanceError) as raised:
+            await self.read(limit=3, cursor=self.codec.encode(payload))
+        self.assertEqual(raised.exception.code, ErrorCode.INVALID_CURSOR)
+        self.assertEqual(raised.exception.details["reason"], reason)
+        self.assertEqual(len(self.recorder.calls), before)
+
+    def forged(self, base: dict, **changes) -> dict:
+        return {**base, "p": {**base["p"], **changes}}
+
+    async def test_the_genuine_cursors_resume(self):
+        for payload in (self.later, self.latest):
+            self.make(self.LATER)
+            page = await self.read(limit=2, cursor=self.codec.encode(payload))
+            self.assertEqual(page["omissions"], [] if page["next_cursor"] is None else ["states_limit_reached"])
+
+    async def test_a_version_1_cursor_is_refused(self):
+        await self.refused({**self.later, "v": 1}, "query_mismatch")
+
+    async def test_forged_back_off_fields_are_refused(self):
+        bad = "integrity_or_format_invalid"
+        await self.refused(self.forged(self.later, b=2), bad)
+        await self.refused(self.forged(self.later, b=-1), bad)
+        await self.refused(self.forged(self.later, b=True), bad)
+        await self.refused(self.forged(self.later, b=None), bad)
+        await self.refused(self.forged(self.later, k=0, g=[], b=1), bad)  # slice 0 is never backed off
+        without = dict(self.later["p"])
+        without.pop("b")
+        await self.refused({**self.later, "p": without}, bad)
+        # The in-slice flag never travels in a cursor.
+        await self.refused(self.forged(self.later, e=0), bad)
+
+    async def test_forged_finished_slice_rows_are_refused(self):
+        bad = "integrity_or_format_invalid"
+        first, second = self.latest["p"]["g"]
+        for rows in ([first[:4], second], [first, second[:4]], [[*first[:4], 1], second],
+                     [first, [*second[:4], 2]], [first, [*second[:4], -1]], [first, [*second[:4], True]],
+                     [first, [*second, 0]]):
+            with self.subTest(rows=rows):
+                await self.refused(self.forged(self.latest, g=rows), bad)
+
+if __name__ == "__main__":
+    unittest.main()

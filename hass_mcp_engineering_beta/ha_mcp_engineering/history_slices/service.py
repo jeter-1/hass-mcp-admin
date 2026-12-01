@@ -50,6 +50,9 @@ LIMITATIONS = (
     "updates are omitted for it too. An excluded or purged entity reads as no states.",
     "state_at_window_start is null when the recorder holds no state older than the window start "
     "(retention edge, a new entity, or no access); that is not evidence the entity had no state.",
+    "Core lists a state recorded exactly at a requested start in neither its start state nor its "
+    "changes, so a later slice whose previous slice ends with a state exactly 1 ms before its start "
+    "is requested from 1 microsecond earlier (coverage.slices[].requested_from).",
     "state_at_window_start.since is null when the recorder reports only the prevailing state: it "
     "reports that state at the requested start, not at the time the state began.",
     "A continuation is refused as stale when earlier history changed between pages (purge, a late "
@@ -91,14 +94,27 @@ class Position:
     # the evidence always starts at the read's first entry.
     f: int = 0
     h: str | None = None
-    g: tuple[tuple[int, int, int, str], ...] = ()
+    g: tuple[tuple[int, int, int, str, int], ...] = ()
+    # HAMCP-565: Core lists a row exactly at the requested start in neither
+    # its start state nor its changes. That hides the state before slice k
+    # only when it is the last state of slice k-1, so slice k is requested
+    # from its start - 1 ms - b, with b = 1 when slice k-1's last state is
+    # exactly at that instant (e = 1 while the last consumed in-window state
+    # of this slice is at its end - 1 ms), else 0. Finished slices keep
+    # their b in g, so verification re-reads the same window. e is not in
+    # the cursor: a cursor always stops before an unread state of this
+    # slice inside it, and reading that state sets e again.
+    b: int = 0
+    e: int = 0
 
     def payload(self) -> dict:
         return {"k": self.k, "o": self.o, "a": self.a, "s": self.s, "x": self.x, "m": self.m,
-                "c": int(self.checked), "f": self.f, "h": self.h, "g": [list(row) for row in self.g]}
+                "c": int(self.checked), "f": self.f, "h": self.h, "g": [list(row) for row in self.g],
+                "b": self.b}
 
     def copy(self) -> "Position":
-        return Position(self.k, self.o, self.a, self.s, self.x, self.m, self.checked, self.f, self.h, self.g)
+        return Position(self.k, self.o, self.a, self.s, self.x, self.m, self.checked, self.f, self.h, self.g,
+                        self.b, self.e)
 
 
 @dataclass
@@ -107,6 +123,7 @@ class SliceRow:
     start_us: int
     end_us: int
     offset_from: int
+    back: int = 0
     offset_to: int = 0
     upstream_total: int | None = None
     entries_before_slice: int | None = None
@@ -273,7 +290,7 @@ class HistorySliceService:
 
     def _resume(self, args: dict, reader) -> Position:
         payload = self.codec.decode(args["cursor"])
-        if payload.get("v") != 1 or payload.get("q") != self._query_fingerprint(args):
+        if payload.get("v") != CURSOR_VERSION or payload.get("q") != self._query_fingerprint(args):
             raise c.cursor_error(False, "query_mismatch")
         end_us = payload.get("e")
         if type(end_us) is not int:
@@ -290,8 +307,8 @@ class HistorySliceService:
         digest = lambda value: value is None or (type(value) is str and len(value) == 32)  # noqa: E731
         if (
             type(position) is not dict
-            or set(position) != {"k", "o", "a", "s", "x", "m", "c", "f", "h", "g"}
-            or any(type(position[key]) is not int for key in ("k", "o", "m", "c", "f"))
+            or set(position) != {"k", "o", "a", "s", "x", "m", "c", "f", "h", "g", "b"}
+            or any(type(position[key]) is not int for key in ("k", "o", "m", "c", "f", "b"))
             or not 0 <= position["k"] < c.slice_count(args["start_us"], args["end_us"])
             or not 0 <= position["o"] <= 1_000_000 or not 0 <= position["m"] <= position["o"]
             or position["c"] not in (0, 1)
@@ -299,6 +316,7 @@ class HistorySliceService:
             or (position["o"] > 0) != (position["a"] is not None)
             or (position["o"] > 0) != (position["h"] is not None)
             or position["f"] != 0
+            or position["b"] not in (0, 1) or (position["k"] == 0 and position["b"])
             or not self._valid_ranges(position["g"], position["k"])
         ):
             raise c.cursor_error(False, "integrity_or_format_invalid")
@@ -306,7 +324,7 @@ class HistorySliceService:
             raise c.cursor_error(True, "provider_contract_changed")
         resumed = Position(position["k"], position["o"], position["a"], position["s"], position["x"],
                            position["m"], bool(position["c"]), position["f"], position["h"],
-                           tuple(tuple(row) for row in position["g"]))
+                           tuple(tuple(row) for row in position["g"]), position["b"])
         if verification_calls(resumed) > c.MAX_VERIFY_CALLS:
             raise c.cursor_error(False, "integrity_or_format_invalid")
         return resumed
@@ -318,9 +336,10 @@ class HistorySliceService:
         if type(ranges) is not list or len(ranges) != current:
             return False
         for index, row in enumerate(ranges):
-            if (type(row) is not list or len(row) != 4 or any(type(value) is not int for value in row[:3])
+            if (type(row) is not list or len(row) != 5 or any(type(value) is not int for value in row[:3])
                     or row[0] != index or row[1] != 0 or not 0 <= row[2] <= 1_000_000
-                    or type(row[3]) is not str or len(row[3]) != 32):
+                    or type(row[3]) is not str or len(row[3]) != 32
+                    or type(row[4]) is not int or row[4] not in (0, 1) or (index == 0 and row[4])):
                 return False
         return True
 
@@ -384,10 +403,11 @@ class HistorySliceService:
         read failure reason or None.
         """
 
-        ranges = [(index, offset_from, total, total, chained) for index, offset_from, total, chained in position.g]
+        ranges = [(index, offset_from, total, total, chained, back)
+                  for index, offset_from, total, chained, back in position.g]
         if position.o > 0:
-            ranges.append((position.k, position.f, position.o, None, position.h))
-        for index, offset_from, offset_to, total, chained in ranges:
+            ranges.append((position.k, position.f, position.o, None, position.h, position.b))
+        for index, offset_from, offset_to, total, chained, back in ranges:
             digest, offset = None, offset_from
             while True:
                 if scan.verify_calls >= c.MAX_VERIFY_CALLS:
@@ -396,7 +416,7 @@ class HistorySliceService:
                     return "provider_authority_changed"
                 limit = max(1, offset_to - offset)
                 scan.verify_calls += 1
-                parsed = await self._fetch(args, reader, index, offset, limit)
+                parsed = await self._fetch(args, reader, index, offset, limit, back)
                 if type(parsed) is str:
                     return parsed
                 states, upstream_total, _ = parsed
@@ -413,11 +433,11 @@ class HistorySliceService:
         return None
 
     @staticmethod
-    async def _fetch(args: dict, reader, index: int, offset: int, limit: int):
-        """The only Core read: slice ``index`` requested as [S - 1 ms, E)."""
+    async def _fetch(args: dict, reader, index: int, offset: int, limit: int, back: int):
+        """The only Core read: slice ``index`` requested as [S - 1 ms - back, E)."""
 
         lower, upper = c.slice_bounds(args["start_us"], args["end_us"], index)
-        return _checked(await reader.read(args["entity_id"], c.format_us(lower - c.OVERLAP_US),
+        return _checked(await reader.read(args["entity_id"], c.format_us(lower - c.OVERLAP_US - back),
                                           c.format_us(upper), offset, limit))
 
     async def _call(self, scan: Scan, args: dict, reader, position: Position) -> str | None:
@@ -432,7 +452,7 @@ class HistorySliceService:
         if not reader.current():
             return "provider_authority_changed"
         scan.calls += 1
-        parsed = await self._fetch(args, reader, position.k, request_offset, request_limit)
+        parsed = await self._fetch(args, reader, position.k, request_offset, request_limit, position.b)
         if type(parsed) is str:
             return parsed
         states, total, gateway_partial = parsed
@@ -444,7 +464,7 @@ class HistorySliceService:
             # The whole page is checked before any state is consumed.
             return "representation_invalid"
         if not scan.rows or scan.rows[-1].index != position.k:
-            scan.rows.append(SliceRow(position.k, start_us, end_us, offset_from=position.o))
+            scan.rows.append(SliceRow(position.k, start_us, end_us, offset_from=position.o, back=position.b))
         row = scan.rows[-1]
         row.upstream_total = total
         row.gateway_partial = row.gateway_partial or gateway_partial
@@ -476,6 +496,7 @@ class HistorySliceService:
             position.h = self._chain(position.h, position.a)
             position.s = self._state_digest(state)
             if ts_us >= start_us:
+                position.e = int(ts_us == end_us - c.OVERLAP_US)
                 row.returned += 1
                 scan.emitted.append((ts_us, state, position.k, position.copy()))
         row.offset_to = position.o
@@ -490,10 +511,12 @@ class HistorySliceService:
             # Every finished slice, including one without states, is
             # returned history (its states, its start state and the claim
             # that it holds nothing more); every later page re-verifies it.
-            position.g = (*position.g, (position.k, position.f, position.o, self._slice_digest(position.h)))
+            position.g = (*position.g, (position.k, position.f, position.o, self._slice_digest(position.h),
+                                        position.b))
             position.k += 1
             position.o, position.a, position.m, position.f, position.h = 0, None, 0, 0, None
             position.x, position.checked = position.s, False
+            position.b, position.e = position.e, 0
         return None
 
     def _check_slice_start(self, position: Position, scan: Scan) -> None:
@@ -543,7 +566,7 @@ class HistorySliceService:
             next_cursor = None
             if has_more:
                 next_cursor = registry.register_output(self.codec.encode({
-                    "v": 1, "q": self._query_fingerprint(args), "e": args["end_us"],
+                    "v": CURSOR_VERSION, "q": self._query_fingerprint(args), "e": args["end_us"],
                     "r": self._contract_digest(reader), "p": next_position.payload(),
                 }), self.known_secrets)
             states_out = [{"at": c.format_us(ts_us), "state": _truncate_state(state), "slice": index}
@@ -641,7 +664,7 @@ class HistorySliceService:
         returned = sum(1 for _, _, index, _ in kept if index == row.index)
         return {
             "slice": row.index, "start": c.format_public(row.start_us), "end": c.format_public(row.end_us),
-            "requested_from": c.format_us(row.start_us - c.OVERLAP_US),
+            "requested_from": c.format_us(row.start_us - c.OVERLAP_US - row.back),
             "offset_from": row.offset_from, "offset_to": row.offset_to,
             "upstream_total": row.upstream_total,
             "entries_before_slice": row.entries_before_slice,
@@ -649,6 +672,12 @@ class HistorySliceService:
             "finished": row.finished and returned == row.returned,
             "gateway_redacted_or_truncated": row.gateway_partial,
         }
+
+
+# HAMCP-565: version 2 adds the request back-off (b and a fifth element on
+# every finished slice). Cursor keys are per process, so no version 1
+# cursor reaches a version 2 reader.
+CURSOR_VERSION = 2
 
 
 def verification_calls(position: Position) -> int:
