@@ -5,12 +5,17 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from dataclasses import asdict, replace
+import hashlib
+import json
 import time
 from typing import Any
 
 from ..clients.paths import rest_path
 from ..dependency.bounded_sources import bounded_source_entries
+from ..dependency.global_sources import GlobalBoundedTerminal
 from ..dependency.models import SOURCE_TYPES
+from ..dependency.script_sources import _GAPS as SCRIPT_GAPS
+from ..dependency.service import partition_findings
 from ..providers import (
     EngineeringEvidenceProvider,
     EvidenceRequest,
@@ -30,13 +35,18 @@ MAX_INDEX_REFERENCES = 10_000
 MAX_DYNAMIC_REFERENCES = 1_000
 # HAMCP-267: scene, group and dashboard references from the diagnostic
 # partition (``snapshot.global_sources``), bounded apart from the snapshot cap.
+# HAMCP-482: YAML template references share that partition and its cap.
 MAX_PARTITION_REFERENCES = 10_000
-PARTITION_SOURCE_TYPES = ("scene", "group", "dashboard")
-# HAMCP-264: YAML template references are read for the dependency and impact
-# analyses only; this analysis does not consume them.
-TEMPLATE_NOT_CONSUMED_WARNING = (
-    "Template references (HAMCP-264) are read for entity_dependency_analysis and "
-    "change_impact_analysis only; configuration integrity analysis does not consume them."
+PARTITION_SOURCE_TYPES = ("scene", "group", "template", "dashboard")
+# HAMCP-482: script references (loaded, stored and YAML-only scripts, and the
+# calls a script makes) and script dynamic references have their own budgets,
+# so script volume never displaces automation evidence, nor the reverse.
+MAX_SCRIPT_REFERENCES = 10_000
+MAX_SCRIPT_DYNAMIC_REFERENCES = 1_000
+SCRIPT_REFERENCE_LIMIT = "integrity_script_reference_limit"
+SCRIPT_DYNAMIC_REFERENCE_LIMIT = "integrity_script_dynamic_reference_limit"
+NO_SCRIPT_DIAGNOSTIC_WARNING = (
+    "No admitted script reader; loaded and stored scripts were not read."
 )
 
 
@@ -192,66 +202,155 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         markers = ReferenceMarkerRegistry(
             inherits=getattr(snapshot, "sanitizer_registry", None)
         )
-
+        known_secrets = (self.secret, self.ha_token)
         screened_text_count = states_text + registry_text
-        for finding in snapshot.findings[:MAX_INDEX_REFERENCES]:
-            source_type = _effective_source_type(asdict(finding))
-            if source_type not in requested:
-                continue
+
+        def admit(record, source_type, output):
+            """Screen and sanitize one record into ``output`` (HAMCP-226)."""
+
+            nonlocal screened_text_count
             screened, withheld_ids, withheld_text = screen_fields(
-                asdict(finding),
+                record,
                 identifier_keys=REFERENCE_IDENTIFIER_KEYS,
                 text_keys=REFERENCE_TEXT_KEYS,
-                known_secrets=(self.secret, self.ha_token),
+                known_secrets=known_secrets,
             )
             if withheld_ids:
                 # A withheld identity cannot be named or grouped; the source
                 # is reported as a coverage failure instead (HAMCP-226).
                 sanitation_failures[source_type] += 1
-                continue
+                return
             screened_text_count += len(withheld_text)
             safe = sanitize_untrusted_data(
                 screened,
-                known_secrets=(self.secret, self.ha_token),
+                known_secrets=known_secrets,
                 max_string=500,
                 registry=markers,
             )
             if safe.failed_closed or not isinstance(safe.value, dict):
                 sanitation_failures[source_type] += 1
+                return
+            output.append(safe.value)
+
+        # HAMCP-267 and HAMCP-482: read each diagnostic partition once; its
+        # findings, rows, calls, terminals and identity all come from this one
+        # visible view (authority rechecked). A withdrawn script view carries
+        # no findings, dynamics, calls or obligations.
+        global_sources = getattr(snapshot, "global_sources", None)
+        visible_globals = (
+            global_sources.visible() if global_sources is not None else None
+        )
+        script_diagnostics = getattr(snapshot, "script_diagnostics", None)
+        visible_scripts = (
+            script_diagnostics.visible() if script_diagnostics is not None else None
+        )
+        call_findings = (
+            visible_scripts.call_findings if visible_scripts is not None else ()
+        )
+        # HAMCP-482: a call finding replaces any copy at the same path
+        # (``entity_dependency_analysis`` precedence).
+        call_keys = {_finding_key(item) for item in call_findings}
+
+        replaced = {}
+        sources = {}
+        for finding in snapshot.findings[:MAX_INDEX_REFERENCES]:
+            source_type = _effective_source_type(asdict(finding))
+            sources.setdefault((finding.source_type, finding.source_id), finding)
+            if _finding_key(finding) in call_keys:
+                replaced[_finding_key(finding)] = finding
                 continue
-            exact_references.append(safe.value)
+            if source_type in requested:
+                admit(asdict(finding), source_type, exact_references)
+        # HAMCP-482: an automation's call to a script is an automation
+        # reference to a script entity; it never uses the script budget. It
+        # carries its caller's source name and state, so an enabled
+        # automation's severity does not change: from the replaced copy at its
+        # path, else another finding of the same source in this index, else
+        # the caller's current state (Cursor r1 HAMCP482-R1-01).
+        for finding in sorted(
+            (item for item in call_findings if item.source_type != "script"),
+            key=lambda item: item.evidence_id,
+        ):
+            record = asdict(finding)
+            source_type = _effective_source_type(record)
+            if source_type not in requested:
+                continue
+            original = replaced.get(_finding_key(finding)) or sources.get(
+                (finding.source_type, finding.source_id)
+            )
+            if original is not None:
+                record["source_name"] = original.source_name
+                record["source_state"] = original.source_state
+            else:
+                record["source_state"] = (
+                    current_states.get(finding.source_entity_id or "") or {}
+                ).get("state")
+            admit(record, source_type, exact_references)
 
         for item in snapshot.dynamic_references[:MAX_DYNAMIC_REFERENCES]:
             if item.source_type not in requested:
                 outside_dynamic_count += 1
                 continue
-            screened, withheld_ids, withheld_text = screen_fields(
-                asdict(item),
-                identifier_keys=REFERENCE_IDENTIFIER_KEYS,
-                text_keys=REFERENCE_TEXT_KEYS,
-                known_secrets=(self.secret, self.ha_token),
-            )
-            if withheld_ids:
-                sanitation_failures[item.source_type] += 1
-                continue
-            screened_text_count += len(withheld_text)
-            safe = sanitize_untrusted_data(
-                screened,
-                known_secrets=(self.secret, self.ha_token),
-                max_string=500,
-                registry=markers,
-            )
-            if safe.failed_closed or not isinstance(safe.value, dict):
-                sanitation_failures[item.source_type] += 1
-                continue
-            dynamic_references.append(safe.value)
+            admit(asdict(item), item.source_type, dynamic_references)
 
-        # HAMCP-267: read the partition once; its findings, rows, terminals and
-        # identity all come from this one visible view (authority rechecked).
-        global_sources = getattr(snapshot, "global_sources", None)
-        visible_globals = (
-            global_sources.visible() if global_sources is not None else None
+        script_dropped: Counter = Counter()
+        script_terminals = []
+        yaml_scripts = tuple(
+            item
+            for item in partition_findings(visible_globals, visible_scripts)
+            if item.source_type == "script"
         )
+        if visible_scripts is not None or visible_globals is not None:
+            # HAMCP-482: the script family is the script's own calls first,
+            # then its other findings and the YAML-only scripts; precedence
+            # and deduplication come before the script budget.
+            ordered = (
+                *sorted(
+                    (item for item in call_findings if item.source_type == "script"),
+                    key=lambda item: item.evidence_id,
+                ),
+                *sorted(
+                    (
+                        item
+                        for item in (
+                            *(visible_scripts.findings if visible_scripts is not None else ()),
+                            *yaml_scripts,
+                        )
+                        if _finding_key(item) not in call_keys
+                    ),
+                    key=lambda item: item.evidence_id,
+                ),
+            )
+            seen: set[str] = set()
+            family = []
+            for item in ordered:
+                if item.evidence_id not in seen:
+                    seen.add(item.evidence_id)
+                    family.append(item)
+            if "script" in requested:
+                for finding in family[MAX_SCRIPT_REFERENCES:]:
+                    script_dropped[SCRIPT_REFERENCE_LIMIT] += 1
+                    script_terminals.append(_script_terminal(finding, SCRIPT_REFERENCE_LIMIT))
+                for finding in family[:MAX_SCRIPT_REFERENCES]:
+                    record = asdict(finding)
+                    # A script entity's on/off is not consumer enablement, so
+                    # it must not raise a finding's severity.
+                    record["source_state"] = None
+                    admit(record, "script", exact_references)
+        script_dynamics = (
+            visible_scripts.dynamic_references if visible_scripts is not None else ()
+        )
+        if "script" not in requested:
+            outside_dynamic_count += len(script_dynamics)
+        else:
+            for item in script_dynamics[MAX_SCRIPT_DYNAMIC_REFERENCES:]:
+                script_dropped[SCRIPT_DYNAMIC_REFERENCE_LIMIT] += 1
+                script_terminals.append(_script_terminal(item, SCRIPT_DYNAMIC_REFERENCE_LIMIT))
+            for item in script_dynamics[:MAX_SCRIPT_DYNAMIC_REFERENCES]:
+                record = asdict(item)
+                record["source_state"] = None
+                admit(record, "script", dynamic_references)
+
         partition_dropped: Counter = Counter()
         if visible_globals is not None:
             candidates = sorted(
@@ -272,26 +371,11 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 # A group's "on" or a scene's timestamp is not consumer
                 # enablement, so it must not raise a finding's severity.
                 record["source_state"] = None
-                screened, withheld_ids, withheld_text = screen_fields(
-                    record,
-                    identifier_keys=REFERENCE_IDENTIFIER_KEYS,
-                    text_keys=REFERENCE_TEXT_KEYS,
-                    known_secrets=(self.secret, self.ha_token),
-                )
-                if withheld_ids:
-                    sanitation_failures[finding.source_type] += 1
-                    continue
-                screened_text_count += len(withheld_text)
-                safe = sanitize_untrusted_data(
-                    screened,
-                    known_secrets=(self.secret, self.ha_token),
-                    max_string=500,
-                    registry=markers,
-                )
-                if safe.failed_closed or not isinstance(safe.value, dict):
-                    sanitation_failures[finding.source_type] += 1
-                    continue
-                exact_references.append(safe.value)
+                admit(record, finding.source_type, exact_references)
+
+        script_row = _script_coverage(
+            visible_scripts, visible_globals, yaml_scripts, script_dropped
+        )
 
         coverage = [
             _inventory_coverage(
@@ -323,17 +407,17 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 rebuilt=rebuilt,
                 partition=visible_globals,
                 partition_dropped=partition_dropped,
+                script_row=script_row,
             )
         )
 
         # HAMCP-226: name each requested-scope source that hit a bound.
-        scripts = getattr(snapshot, "script_diagnostics", None)
         bounded = bounded_source_entries(
             (
                 *getattr(snapshot, "obligations", ()),
                 *(
-                    getattr(scripts.visible(), "bounded_obligations", ())
-                    if scripts is not None
+                    visible_scripts.bounded_obligations
+                    if visible_scripts is not None
                     else ()
                 ),
                 *(
@@ -341,9 +425,14 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                     if visible_globals is not None
                     else ()
                 ),
+                *script_terminals,
             ),
-            known_secrets=(self.secret, self.ha_token),
+            known_secrets=known_secrets,
             source_types=requested,
+        )
+        bounded = replace(
+            bounded,
+            entries=tuple(_script_bound(entry) for entry in bounded.entries),
         )
 
         return IntegrityEvidenceBundle(
@@ -378,16 +467,16 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
             screened_text_count=screened_text_count,
             bounded_sources=bounded,
             orphan_scope_complete=set(requested) == set(SOURCE_TYPES),
-            diagnostic_fingerprint=(
-                visible_globals.fingerprint if visible_globals is not None else ""
-            ),
+            diagnostic_fingerprint=_fold_identity(visible_globals, visible_scripts),
             incomplete_inbound_sources=tuple(
                 item.source_type
                 for item in coverage
-                if item.source_type in PARTITION_SOURCE_TYPES
-                and item.requested
-                and visible_globals is not None
+                if item.requested
                 and item.completeness != "complete"
+                and (
+                    (item.source_type in PARTITION_SOURCE_TYPES and visible_globals is not None)
+                    or (item.source_type == "script" and script_row is not None)
+                )
             ),
         )
 
@@ -494,6 +583,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         rebuilt,
         partition=None,
         partition_dropped=None,
+        script_row=None,
     ):
         by_source = {item.source_type: item for item in source_items}
         if partition is not None:
@@ -506,14 +596,9 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                     if (row := partition.coverage_for(source_type)) is not None
                 }
             )
-            if (template := partition.coverage_for("template")) is not None:
-                # Never the partition's own row: it describes evidence this
-                # analysis does not use, so template stays not_supported.
-                by_source["template"] = replace(
-                    template, provider="none", completeness="unavailable",
-                    evidence_count=0, failed_item_count=0,
-                    warnings=[TEMPLATE_NOT_CONSUMED_WARNING],
-                )
+        if script_row is not None:
+            # HAMCP-482: the derived script row replaces the snapshot's.
+            by_source["script"] = script_row
         partition_dropped = partition_dropped or {}
         output = []
         for source_type in SOURCE_TYPES:
@@ -540,6 +625,12 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                     if completeness == "failed"
                     else item.failed_item_count
                 )
+                warnings.extend(item.warnings)
+            elif source_type == "script" and script_row is not None:
+                # Derived as ``partial`` or ``failed`` by ``_script_coverage``.
+                completeness = item.completeness
+                provider = item.provider
+                failed = item.failed_item_count
                 warnings.extend(item.warnings)
             elif item is None:
                 completeness = "not_supported"
@@ -638,12 +729,115 @@ def _inventory_coverage(
 
 
 def _diagnostic_identity(index) -> str:
-    """HAMCP-267: the visible partition fingerprint of the committed index."""
+    """HAMCP-267: the visible diagnostic identity of the committed index.
 
-    global_sources = getattr(
-        getattr(index, "snapshot", None), "global_sources", None
+    HAMCP-482: the visible script diagnostic is folded in, so a cursor or
+    commit refuses when only script evidence changed.
+    """
+
+    snapshot = getattr(index, "snapshot", None)
+    global_sources = getattr(snapshot, "global_sources", None)
+    scripts = getattr(snapshot, "script_diagnostics", None)
+    return _fold_identity(
+        global_sources.visible() if global_sources is not None else None,
+        scripts.visible() if scripts is not None else None,
     )
-    return global_sources.visible().fingerprint if global_sources is not None else ""
+
+
+def _fold_identity(global_sources, scripts) -> str:
+    """The partition fingerprint, extended by the script fingerprint if any."""
+
+    base = global_sources.fingerprint if global_sources is not None else ""
+    if scripts is None:
+        return base
+    return hashlib.sha256(
+        json.dumps([base, scripts.fingerprint], separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _finding_key(item) -> tuple[str, str, str, str]:
+    """HAMCP-482: the ``entity_dependency_analysis`` call precedence key."""
+
+    return (item.source_type, item.source_id, item.config_path, item.target_entity_id)
+
+
+def _script_terminal(item, reason_code: str) -> GlobalBoundedTerminal:
+    """A script source past an integrity script budget, for ``bounded_sources``."""
+
+    return GlobalBoundedTerminal(
+        "script", item.source_id, item.source_entity_id, reason_code
+    )
+
+
+def _script_bound(entry: dict[str, Any]) -> dict[str, Any]:
+    """Name the integrity script budget an entry overran (read, not restated)."""
+
+    names = {
+        SCRIPT_REFERENCE_LIMIT: "MAX_SCRIPT_REFERENCES",
+        SCRIPT_DYNAMIC_REFERENCE_LIMIT: "MAX_SCRIPT_DYNAMIC_REFERENCES",
+    }
+    name = names.get(entry.get("reason_code"))
+    if name is None:
+        return entry
+    return {**entry, "bound": name, "bound_value": int(globals()[name])}
+
+
+def _script_coverage(scripts, global_sources, yaml_scripts, dropped):
+    """HAMCP-482: the script row from the visible diagnostic and YAML scripts.
+
+    ``partial`` while any authorized script evidence remains, including a
+    YAML script read with no entity reference; ``failed`` when the diagnostic
+    is unavailable and no YAML script was read. Never ``unavailable``: the public enum has no such value.
+    ``None`` when neither source exists, which keeps the snapshot row.
+    """
+
+    diagnostic = scripts.coverage if scripts is not None else None
+    yaml_row = (
+        global_sources.coverage_for("script") if global_sources is not None else None
+    )
+    if diagnostic is None and yaml_row is None:
+        return None
+    readable = ("complete", "partial")
+    diagnostic_ok = diagnostic is not None and diagnostic.completeness in readable
+    # Cursor r1 HAMCP482-R1-02: a YAML script read contributes even when it
+    # has no entity reference (a device or area target is not resolved).
+    yaml_read = (
+        (global_sources.profile.get("yaml") or {}).get("script_sources", 0)
+        if global_sources is not None
+        else 0
+    )
+    yaml_ok = (
+        yaml_row is not None
+        and yaml_row.completeness in readable
+        and yaml_row.provider != "none"
+        and (bool(yaml_scripts) or yaml_read > 0)
+    )
+    providers = [
+        *(diagnostic.provider.split("+") if diagnostic_ok else ()),
+        *((yaml_row.provider,) if yaml_ok else ()),
+    ]
+    provider = "+".join(name for name in dict.fromkeys(providers) if name != "none")
+    failed = sum(
+        row.failed_item_count for row in (diagnostic, yaml_row) if row is not None
+    )
+    gaps = list(diagnostic.warnings) if diagnostic is not None else [
+        *SCRIPT_GAPS, NO_SCRIPT_DIAGNOSTIC_WARNING
+    ]
+    usable = diagnostic_ok or yaml_ok
+    return replace(
+        diagnostic if diagnostic is not None else yaml_row,
+        source_type="script",
+        provider=provider or "none",
+        provider_capability="script_configuration",
+        completeness="partial" if usable else "failed",
+        failed_item_count=failed if usable else max(1, failed),
+        warnings=[
+            *(f"{reason}: {count}" for reason, count in sorted(dropped.items())),
+            *gaps[: len(SCRIPT_GAPS)],
+            *(yaml_row.warnings if yaml_row is not None else ()),
+            *gaps[len(SCRIPT_GAPS):],
+        ],
+    )
 
 
 def _effective_source_type(item: dict[str, Any]) -> str:
