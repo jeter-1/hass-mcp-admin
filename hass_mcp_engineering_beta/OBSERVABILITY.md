@@ -871,9 +871,10 @@ transport equivalents; MCP mappings describe the closest JSON-RPC category.
 
 Unexpected exception messages are not returned. The safe response contains a
 closed error name and the catalog message; internal details remain in
-correlated, redacted application logs. The error name is one of Engineering's
-own reviewed `EngineeringServerError` subclass names (a closed set pinned by
-test), or `InvalidRequest` or `InternalError` for any other exception.
+correlated, redacted application logs. The error name is the name of an
+exception class defined under `ha_mcp_engineering` (a closed set pinned by
+test), or `InvalidRequest` or `InternalError` for a builtin or third-party
+exception.
 Client-facing `failure_category` and `error_category` values, and the audit
 health `last_error_category`, are closed snake_case categories (an Engineering
 error code or category, `timeout`, `io_error`, `invalid_request`, or

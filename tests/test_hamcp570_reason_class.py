@@ -415,7 +415,11 @@ def engineering_exception_classes():
             if child not in found:
                 found.add(child)
                 pending.append(child)
-    return {cls for cls in found if cls.__module__.startswith("ha_mcp_engineering.")}
+    # A synthetic class made by a test (module ha_mcp_engineering.synthetic_570)
+    # can outlive that test until garbage collection; only a loaded module's
+    # classes are the package's.
+    return {cls for cls in found
+            if cls.__module__.startswith("ha_mcp_engineering.") and cls.__module__ in sys.modules}
 
 
 def engineering_error_classes():
@@ -523,6 +527,13 @@ class ClientErrorNameClassTests(unittest.TestCase):
                 unlisted = type("SyntheticUnlistedFailure570", (base,),
                                 {"__module__": "ha_mcp_engineering.synthetic_570"})("synthetic detail 570")
                 self.assertEqual(errors.client_error_name(unlisted), label)
+
+    def test_a_live_synthetic_class_is_not_counted_as_the_package_s(self):
+        # Held alive, as an earlier test's class can be until garbage collection.
+        synthetic = type("SyntheticUnlistedFailure570", (RuntimeError,),
+                         {"__module__": "ha_mcp_engineering.synthetic_570"})
+        self.assertNotIn(synthetic, engineering_exception_classes())
+        self.assertEqual({cls.__name__ for cls in engineering_exception_classes()}, set(errors.CLIENT_ERROR_NAMES))
 
     def test_an_unlisted_engineering_error_falls_back_to_the_base_name(self):
         class SyntheticUnreviewedError(errors.EngineeringServerError):
