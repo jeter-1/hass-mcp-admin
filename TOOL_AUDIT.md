@@ -2,6 +2,38 @@
 
 Date: 2026-07-10
 
+## Stuck watch snapshots (2.13.0 build, HAMCP-389)
+
+There is no new tool, route, permission or Home Assistant write (Josh, B6:
+"Approved as recommended"). One public input is added and one Engineering-local
+deletion becomes reachable.
+
+**`set_automation_trace_watch`**
+- New optional input `drop_snapshots` (strict boolean, default false). It is a
+  `remove` input only: sending it on `add`, `list` or `renew`, false included,
+  is refused as `invalid_arguments`, with no Core call.
+- `remove` with `drop_snapshots: true` also deletes that watch's own held
+  snapshots (origin `trace_watch`, its watch ID) from Engineering's store, in
+  the same store transaction. Manual snapshots, other watches' snapshots and
+  Home Assistant data are never touched; no Core frame is sent. The reply adds
+  `dropped_snapshot_count` on every `remove`.
+- The required `remove` audit row adds `drop_snapshots` and
+  `dropped_snapshot_ids` (sorted). It is written before the commit; when it
+  cannot be written, nothing is removed or deleted. Record files are unlinked
+  only after the index no longer names them.
+- Without the flag, `remove` keeps the snapshots until the 90-day retention,
+  as before. A lapsed watch cannot be removed; renew it, then remove it with
+  the flag.
+- Watch rows add `oldest_held_at` (the capture time of the oldest held
+  snapshot, from the index), the runtime-only `recent_protected_count` (runs
+  refused as `failures_protected` in the last hour) and `stuck` (at quota and
+  `recent_protected_count` above 0). `counter_scopes` names the new count.
+- Server health adds `stuck` (at most 10 watches, the most refusals first) and
+  `stuck_count`, refreshed at the next store transaction.
+
+**Store.** Unchanged: no new stored key, sidecar field or slot model. The new
+counts are held in memory and reset on restart.
+
 ## State runs (2.4.2-beta.16, HAMCP-547)
 
 `get_state_runs` is a native, read-only, Engineering-owned evidence tool:

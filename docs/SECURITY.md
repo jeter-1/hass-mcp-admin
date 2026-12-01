@@ -959,6 +959,20 @@ delegated provider or fallback.
 
   The ring size, its source, the unreadable count, the notice and the
   counter scopes are runtime only; the stored watch keys are unchanged.
+- **Dropping a watch's snapshots (HAMCP-389).** `remove` with
+  `drop_snapshots: true` is a newly reachable deletion, limited to
+  Engineering's own trace store (Josh, B6: "Approved as recommended"). It
+  deletes only the snapshots whose origin is `trace_watch` and whose watch ID
+  is the removed watch's, in the same locked store transaction as the remove;
+  manual snapshots, other watches' snapshots and every Home Assistant value
+  are out of reach, and no Core frame is sent. The flag defaults to false and
+  is refused on every other action, false included, before any Core call. The
+  required, caller-attributed remove audit row lists the deleted snapshot IDs
+  and precedes the commit: if it cannot be written nothing is removed or
+  deleted. Files go only after the committed index stops naming them, and the
+  orphan sweep would delete them anyway. A watch is `stuck` when it holds its
+  whole quota and refused a run as `failures_protected` in the last hour;
+  the row and server health say so (runtime only). Nothing new is stored.
 
 The `2.4.1-beta.33` configuration-definition slice (HAMCP-132 slice 2) adds
 the read-only `get_configuration_definitions` tool. It adds no permission,
