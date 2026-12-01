@@ -253,7 +253,8 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "ha_search", "category": "discovery",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+        "provider": "engineering",
+        "data_providers": ["direct_ha_api", "upstream_read_gateway", "mounted_configuration"],
         "fallback": "none", "policy": "native_search_read_v1", "direct_write_allowed": False,
     },
     {

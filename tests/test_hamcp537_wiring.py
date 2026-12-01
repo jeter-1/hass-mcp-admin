@@ -100,6 +100,11 @@ class DeclarationTests(unittest.TestCase):
         self.assertEqual(search_module.DATA_PROVIDERS,
                          ("direct_ha_api", "upstream_read_gateway", "mounted_configuration"))
         self.assertEqual(search_module.CONFIG_BODIES, "files_as_saved")
+        # Q24 a: the catalog row names the same closed providers as the reply.
+        from ha_mcp_engineering.capabilities import BETA_NATIVE_CAPABILITIES
+        entry = next(item for item in BETA_NATIVE_CAPABILITIES if item["tool"] == "ha_search")
+        self.assertEqual((entry["data_providers"], entry["fallback"]),
+                         (list(search_module.DATA_PROVIDERS), "none"))
         self.assertNotIn(search_module.CONFIG_BODIES, reply_module.WARNING_CODES.values())
         self.assertIn("read from the configuration files as saved", search_module.DESCRIPTION)
         self.assertIn("!secret or !env_var", search_module.DESCRIPTION)

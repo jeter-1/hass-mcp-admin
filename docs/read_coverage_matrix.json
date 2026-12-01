@@ -6956,7 +6956,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "92205a28eed54384b77544f970b0b7cb4ad01b4bdc58157d21d4f276e942cf4f",
+   "fingerprint": "6aecb5b44ef8d2c65e2d416d8388093a528c8aff53aa7cfb40d4850e8f988525",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7125,7 +7125,7 @@
     "native:get_thread_matter_topology": "fa2b26ee9e4f780e",
     "native:get_trace_snapshot": "f0a0ea0a51834d97",
     "native:get_unregistered_entities": "0900bfb5774b2aa4",
-    "native:ha_search": "d160593481303fc3",
+    "native:ha_search": "08aba51fa207ceff",
     "native:handoff_generation": "01d8285c81515dd3",
     "native:incident_correlation": "967ad9c01aee32bb",
     "native:inspect_governance_record": "1ab18bfa64e9988d",
