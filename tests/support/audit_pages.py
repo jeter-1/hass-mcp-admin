@@ -10,6 +10,10 @@ AUDIT_EMPTY_MESSAGES = frozenset({"No audit log yet.", "No matching entries."})
 _TRAILER_FIELDS = {"returned", "next_cursor", "complete"}
 _OPTIONAL_TRAILER_FIELDS = {"omitted_oversized", "skipped_undecodable"}
 _MAX_CURSOR_CHARS = 512
+# HAMCP-555: a walk's last page discloses that rotation deleted any older
+# generation when a rotated file is kept.
+_RETENTION_FIELD = "retention"
+_RETENTION_VALUE = "older_generations_deleted"
 
 
 def split_audit_page(rendered):
@@ -27,7 +31,9 @@ def split_audit_page(rendered):
         raise AssertionError(f"last line is not a _page trailer: {trailer!r}")
     page = value["_page"]
     fields = set(page)
-    if not _TRAILER_FIELDS <= fields <= _TRAILER_FIELDS | _OPTIONAL_TRAILER_FIELDS:
+    if not _TRAILER_FIELDS <= fields <= (
+        _TRAILER_FIELDS | _OPTIONAL_TRAILER_FIELDS | {_RETENTION_FIELD}
+    ):
         raise AssertionError(f"unexpected _page fields: {sorted(fields)}")
     if (
         type(page["returned"]) is not int
@@ -45,6 +51,10 @@ def split_audit_page(rendered):
             raise AssertionError(f"malformed {field}: {page!r}")
     if page["complete"] != (page["next_cursor"] is None):
         raise AssertionError(f"complete and next_cursor disagree: {page!r}")
+    if _RETENTION_FIELD in page and (
+        page[_RETENTION_FIELD] != _RETENTION_VALUE or not page["complete"]
+    ):
+        raise AssertionError(f"malformed {_RETENTION_FIELD}: {page!r}")
     for line in body.splitlines():
         if line.startswith('{"_page"'):
             raise AssertionError("more than one _page trailer")
