@@ -14,9 +14,10 @@ The class check, both ways:
   upstream-trust/evidence/, at the path pinned in ELSEWHERE, or it is listed in
   ABSENT. Each list must stay exact, so a stale entry fails too.
 
-Four files (2026.11.0 sequences 15-19 and 2026.11.3 sequence 18) were copied
-byte for byte from the published ``registry`` branch at
-6c6c74aa9777145856e9a6617e53579b894977ca. ABSENT holds the one evidence hash
+Four files were copied byte for byte: three for 2026.11.0 (first referenced at
+journal sequences 16, 17 and 18; the sequence-18 file stays current through 20)
+and one for 2026.11.3 (sequence 19). They came from the published
+``registry`` branch at 6c6c74aa9777145856e9a6617e53579b894977ca. ABSENT holds the one evidence hash
 that no branch of the repository holds.
 
 Offline: no Docker, network, Home Assistant, registry branch or key.
