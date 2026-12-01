@@ -298,6 +298,37 @@ class RotationRaceTests(_RotationCase):
         self.assertEqual(self.walked(pages), [2, 3, 4, 5])
         self.assertEqual(pages[-1][2]["retention"], RETENTION)
 
+    async def test_a_rotation_after_either_open_never_pairs_one_file_with_itself(self):
+        # The rotation lands after the first or the second open, whichever
+        # name that open used. Opened in the other order, a rotation after
+        # the first open moves the opened current file to .1, the .1 open
+        # finds it again and the pair check passes: one file read twice.
+        for position in (1, 2):
+            for summary in (False, True):
+                with self.subTest(position=position, summary=summary):
+                    self.put(self.rotated, range(0, 2))
+                    self.put(self.path, range(2, 4))
+                    real = compatibility._audit_open_or_none
+                    opened = []
+
+                    def open_then_rotate(path):
+                        handle = real(path)
+                        opened.append(path)
+                        if len(opened) == position:
+                            self.rotate(range(4, 6))
+                        return handle
+
+                    with patch.object(compatibility, "_audit_open_or_none", side_effect=open_then_rotate):
+                        if summary:
+                            rendered = await compatibility.get_audit_log(summary=True)
+                            counted = json.loads(rendered)[compatibility.AUDIT_SUMMARY_KEY]
+                            self.assertEqual(counted["records"], 4)
+                            self.assertEqual(counted["first_timestamp"], json.loads(_line(2))["timestamp"])
+                        else:
+                            self.assertEqual(self.walked(await self.walk()), [2, 3, 4, 5])
+                    # The first attempt's pair was refused, so it opened again.
+                    self.assertGreaterEqual(len(opened), 4)
+
     async def test_a_rotation_racing_every_attempt_is_read_busy(self):
         self.put(self.rotated, range(2))
         self.put(self.path, range(2, 4))
