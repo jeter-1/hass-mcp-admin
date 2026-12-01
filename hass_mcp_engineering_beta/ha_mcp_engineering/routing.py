@@ -335,7 +335,7 @@ _TRACE_SNAPSHOT_FIELDS = {
     "get_trace_snapshot": frozenset({"snapshot_id", "cursor", "view"}),
     "set_automation_trace_watch": frozenset({"action", "automation_id", "mode", "duration_hours",
                                              "priority", "displace", "include_lapsed",
-                                             "include_condition_failures"}),
+                                             "include_condition_failures", "drop_snapshots"}),
 }
 
 

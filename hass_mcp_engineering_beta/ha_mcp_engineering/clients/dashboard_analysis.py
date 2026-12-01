@@ -159,8 +159,12 @@ class InventoryPeer:
         except UnicodeError:
             raise c.AnalysisError("malformed_response") from None
         self.budget.charge(len(raw))
-        result = await c.worker(c.parse, raw, maximum=maximum,
-                                depth=4 if auth else c.INVENTORY_DEPTH + 1)
+        if auth:
+            result = await c.worker(c.parse, raw, maximum=maximum, depth=4)
+        else:
+            # HAMCP-307: the registry list keeps only its projected keys.
+            result = await c.worker(c.parse_inventory, raw, "registry", maximum=maximum,
+                                    depth=c.INVENTORY_DEPTH + 1)
         if type(result) is not dict:
             raise c.AnalysisError("malformed_response")
         return result
@@ -218,7 +222,10 @@ class InventoryPeer:
                     if size > c.INVENTORY_BYTES:
                         raise c.AnalysisError("response_limit")
                     chunks.append(chunk)
-                return await c.worker(c.parse, b"".join(chunks))
+                raw = b"".join(chunks)
+                chunks.clear()
+                # HAMCP-307: the state list keeps only its projected keys.
+                return await c.worker(c.parse_inventory, raw, "states")
 
     async def read(self, kind):
         if kind not in {"states", "registry"} or kind in self.reads:
@@ -416,7 +423,8 @@ async def _bounded_mcp_read(transport, arguments, capability_validator, *, autho
     from .mcp import (DashboardTransportError, McpDashboardHandshake, McpDashboardRead,
                       REQUIRED_DASHBOARD_TOOL, MAX_UPSTREAM_CONTENT_CHARS,
                       MAX_TOOL_CATALOG_PAGES, MAX_TOOL_CATALOG_SIZE,
-                      _classified_transport_error, _iter_exceptions)
+                      _caller_cancel_requested, _classified_transport_error,
+                      _iter_exceptions)
     from .ha_mcp_endpoint import (NoRedirectBinding, endpoint_snapshot,
                                   ha_mcp_no_redirect_client_factory,
                                   require_selector_agreement)
@@ -507,10 +515,13 @@ async def _bounded_mcp_read(transport, arguments, capability_validator, *, autho
             if time.monotonic() >= deadline:
                 raise DashboardTransportError("timeout")
     except BaseException as error:
-        own_cancel = (isinstance(error, asyncio.CancelledError)
-                      and asyncio.current_task() is not None
-                      and asyncio.current_task().cancelling())
-        if binding.latched and not own_cancel:
+        if _caller_cancel_requested():
+            # The caller's own cancellation propagates whatever its shape,
+            # ahead of the latch and any leaf (HAMCP-568).
+            if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, SystemExit)):
+                raise
+            raise asyncio.CancelledError() from None
+        if binding.latched:
             raise DashboardTransportError("upstream_redirect_refused",
                                           retryable=False) from None
         # SDK task groups must not demote an authority/limit failure into a

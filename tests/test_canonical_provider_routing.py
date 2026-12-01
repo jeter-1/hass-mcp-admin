@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,11 +198,14 @@ class CanonicalRoutingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_get_entity_uses_exact_direct_read_policy(self):
         entity = {"entity_id": "sensor.example", "state": "on", "attributes": {"unit": "safe"}}
-        with patch.object(compatibility, "rest", new=AsyncMock(return_value=entity)) as direct:
+        # HAMCP-541 Q19(a): the state read, then one read-only GET /config for the zone.
+        direct = AsyncMock(side_effect=[entity, {"time_zone": "UTC"}])
+        with patch.object(compatibility, "rest", new=direct):
             payload = json.loads(await compatibility.get_entity("sensor.example"))
         self.assertTrue(payload["success"])
         self.assertEqual(payload["data"], entity)
-        direct.assert_awaited_once_with("GET", "/states/sensor.example")
+        self.assertEqual(payload["metadata"]["home_assistant_timezone"], "UTC")
+        self.assertEqual(direct.await_args_list, [call("GET", "/states/sensor.example"), call("GET", "/config")])
         self._assert_capability_truth(payload, "exact_entity_state_read")
 
     async def test_get_entity_rejects_noncanonical_path_input(self):
@@ -262,6 +265,7 @@ class CanonicalRoutingTests(unittest.IsolatedAsyncioTestCase):
         rest = AsyncMock(
             side_effect=[
                 {"entity_id": "sensor.example", "state": "on", "attributes": {}},
+                {"time_zone": "UTC"},
                 [{"entity_id": "sensor.example", "state": "on", "attributes": {}}],
                 catalog,
                 catalog,

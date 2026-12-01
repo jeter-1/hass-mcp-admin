@@ -327,7 +327,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_history_slices": {
         "policy_id": "history_slices_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "one fixed GET /api/history/period per slice window (one entity, Engineering-built absolute bounds, minimal_response, no_attributes, significant_changes_only=1, one attempt, 1 MiB body) under the tool's core.basic_rest_read lease; reader-side sanitizer; bounded offset paging; one running and three waiting reads per caller, two running globally, 10 s wait",
+        "scope": "fixed GET /api/history/period reads per slice window (one entity, Engineering-built absolute bounds, minimal_response, no_attributes, significant_changes_only=1, one attempt each, 1 MiB body), plus, on each page until slice 0 is checked, one read of the state at the window start ([start, start + 1 us)) and at most one re-read of slice 0 when the two disagree, under the tool's core.basic_rest_read lease; reader-side sanitizer; bounded offset paging; one running and three waiting reads per caller, two running globally, 10 s wait",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_statistics": {
@@ -494,7 +494,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "exact_entity_state_read",
         "capability": ProviderCapability.CURRENT_ENTITY_STATE.value,
         "access": "read",
-        "justification": "Exact state and attributes require entity-ID REST lookup.",
+        "justification": "Exact state and attributes require entity-ID REST lookup; one read-only GET /config supplies Home Assistant's time zone for the local-time copies.",
     },
     "search_entities": {
         "policy_id": "bounded_entity_state_search",
@@ -512,7 +512,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "exact_automation_config_read",
         "capability": ProviderCapability.AUTOMATION_CONFIG.value,
         "access": "read",
-        "justification": "Exact automation configuration requires the read-only automation config endpoint.",
+        "justification": "Exact automation configuration requires the read-only automation config endpoint, or for an automation entity_id the read-only automation/config WebSocket command followed by that endpoint for the id it returns.",
     },
     "list_devices": {
         "policy_id": "bounded_device_registry_read",

@@ -959,6 +959,20 @@ delegated provider or fallback.
 
   The ring size, its source, the unreadable count, the notice and the
   counter scopes are runtime only; the stored watch keys are unchanged.
+- **Dropping a watch's snapshots (HAMCP-389).** `remove` with
+  `drop_snapshots: true` is a newly reachable deletion, limited to
+  Engineering's own trace store (Josh, B6: "Approved as recommended"). It
+  deletes only the snapshots whose origin is `trace_watch` and whose watch ID
+  is the removed watch's, in the same locked store transaction as the remove;
+  manual snapshots, other watches' snapshots and every Home Assistant value
+  are out of reach, and no Core frame is sent. The flag defaults to false and
+  is refused on every other action, false included, before any Core call. The
+  required, caller-attributed remove audit row lists the deleted snapshot IDs
+  and precedes the commit: if it cannot be written nothing is removed or
+  deleted. Files go only after the committed index stops naming them, and the
+  orphan sweep would delete them anyway. A watch is `stuck` when it holds its
+  whole quota and refused a run as `failures_protected` in the last hour;
+  the row and server health say so (runtime only). Nothing new is stored.
 
 The `2.4.1-beta.33` configuration-definition slice (HAMCP-132 slice 2) adds
 the read-only `get_configuration_definitions` tool. It adds no permission,
@@ -1746,15 +1760,15 @@ timers and counters (HAMCP-551), trace watches (HAMCP-546) and cursor audit
 
 The other `2.4.2-beta.15` items add no tool, permission, add-on option, HTTP
 client, Supervisor call, upstream route, fallback or write path. Two of them
-read Core natively: `get_history_slices` sends one fixed Core REST request per
-slice (HAMCP-511, below), and native search reads dashboards with the Core
+read Core natively: `get_history_slices` reads each slice with one fixed Core
+REST request form (HAMCP-511, below), and native search reads dashboards with the Core
 WebSocket commands `lovelace/dashboards/list` and `lovelace/config`
 (HAMCP-447, in the native search block above). `get_history_slices` no
 longer dispatches the delegated `ha_get_history` tool, which stays a
 delegated read, and no limit is raised.
 
-- **Native history read (HAMCP-511).** `get_history_slices` reads one fixed
-  native Core request per slice (see the HAMCP-131 bullet below). The
+- **Native history read (HAMCP-511).** `get_history_slices` reads each slice
+  with one fixed native Core request form (see the HAMCP-131 bullet below). The
   reader sanitizes each state before it is truncated or digested, with the
   same known secrets the gateway used. It no longer dispatches the
   delegated `ha_get_history` tool, which stays a delegated read; the gateway
@@ -1845,8 +1859,8 @@ Neither adds a permission, add-on option, role, fallback or write path.
   or credential exists. Requests carry the Supervisor token only to the fixed
   Supervisor host. Per-call request, byte and deadline ceilings bound the
   download.
-- **`get_history_slices`** reads one fixed native Home Assistant Core request
-  per slice, `GET /api/history/period/<start>` with one validated
+- **`get_history_slices`** reads each slice with one fixed native Home
+  Assistant Core request form, `GET /api/history/period/<start>` with one validated
   `filter_entity_id`, an absolute UTC `end_time`, `minimal_response`,
   `no_attributes` and `significant_changes_only=1` (HAMCP-511, Core
   2026.11.3). Engineering builds every argument through `rest_path`; the
@@ -1856,7 +1870,10 @@ Neither adds a permission, add-on option, role, fallback or write path.
   is truncated or digested, with the same known-secret set the gateway used.
   Each call first holds a read slot (per caller 1 running and 3 waiting, 2
   running globally, 10 s wait, then the shared `READ_BUSY` 409; HAMCP-527,
-  HAMCP-513). It no longer dispatches the delegated `ha_get_history` tool,
+  HAMCP-513). Until slice 0 has been checked, each page also reads
+  `[start, start + 1 µs)` in the same form for the state at the window start and, when the two
+  disagree, reads slice 0 once more; a second disagreement fails closed with
+  no start state (HAMCP-565). It no longer dispatches the delegated `ha_get_history` tool,
   which stays a delegated read; the gateway `history_reader` and the
   `history_slice_read` audit event are removed, and there is no delegated or
   direct fallback.

@@ -6,6 +6,7 @@ import json
 import math
 import re
 
+from ..dashboard_analysis.contracts import lexical_within
 from ..errors import ErrorCode, GovernanceError
 from .models import FINGERPRINT_MODEL, FINGERPRINT_SERIALIZATION
 from .validation import NUMBER_SERIALIZATION, LEGACY_EXCLUDED_FIELDS
@@ -25,13 +26,27 @@ COMMANDS = {
 FENCE_READS = ("principal", "entries", "devices", "states", "registry")
 MAX_RECORDS = 1000
 MAX_INVENTORY = 20_000
-FRAME_BYTES = 4 * 1024 * 1024
+# HAMCP-307: an inventory frame is decoded by ``parse_inventory``, which keeps
+# only the projected keys, so 10,000 states or registry rows fit.
+FRAME_BYTES = 16 * 1024 * 1024
 AUTH_BYTES = 65_536
 CONFIG_BYTES = 262_144
 TOTAL_BYTES = 32 * 1024 * 1024
 MAX_NODES = 100_000
 MAX_DEPTH = 64
 STRING_BYTES = 16_384
+# HAMCP-307: lexical elements ('[', '{' and ',' outside strings) one inventory
+# frame may hold, refused before JSON allocates.
+INVENTORY_ELEMENTS = 1_000_000
+# HAMCP-307: per inventory kind, the key that marks a row and the row keys the
+# projector reads. Any other object keeps the envelope keys; every other value
+# is dropped as it is decoded.
+INVENTORY_KEYS = {
+    "devices": ("identifiers", frozenset({"id", "identifiers", "config_entry_id", "parent_device_id"})),
+    "states": ("entity_id", frozenset({"entity_id", "state", "attributes", "id"})),
+    "registry": ("entity_id", frozenset({"entity_id", "unique_id", "platform", "disabled_by"})),
+}
+INVENTORY_ENVELOPE_KEYS = frozenset({"id", "type", "success", "result", "error"})
 COLLECTION_SECONDS = 45
 READ_SECONDS = 5
 CONCURRENCY = 4
@@ -225,6 +240,48 @@ def parse(raw):
         if not math.isfinite(parsed):
             invalid(value)
         return parsed
+    try:
+        return bounded(json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid, parse_float=finite))
+    except (ValueError, UnicodeError, RecursionError, OverflowError):
+        raise CaptureError("malformed_response") from None
+
+
+def parse_inventory(raw, kind):
+    """HAMCP-307: decode one inventory frame, keeping only the projected keys.
+
+    The byte cap and the lexical depth and element bounds apply before JSON
+    allocates. Duplicate keys and nonfinite numbers are refused in every
+    object, kept or dropped; ``bounded`` then checks what is kept.
+    """
+    if kind not in INVENTORY_KEYS:
+        raise CaptureError("invalid_arguments")
+    if type(raw) is not bytes or len(raw) > FRAME_BYTES:
+        raise CaptureError("response_limit")
+    # A container ``bounded`` admits at MAX_DEPTH opens one lexical level more.
+    if not lexical_within(raw, depth=MAX_DEPTH + 1, elements=INVENTORY_ELEMENTS):
+        raise CaptureError("structural_limit")
+    marker, row_keys = INVENTORY_KEYS[kind]
+
+    def pairs(items):
+        seen, kept = set(), {}
+        keep = row_keys if any(key == marker for key, _ in items) else INVENTORY_ENVELOPE_KEYS
+        for key, value in items:
+            if key in seen:
+                raise CaptureError("malformed_response")
+            seen.add(key)
+            if key in keep:
+                kept[key] = value
+        return kept
+
+    def invalid(_):
+        raise CaptureError("malformed_response")
+
+    def finite(value):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            invalid(value)
+        return parsed
+
     try:
         return bounded(json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid, parse_float=finite))
     except (ValueError, UnicodeError, RecursionError, OverflowError):

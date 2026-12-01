@@ -221,9 +221,9 @@ def format_utc(value: int) -> str:
     return f"{text}.{millis:03d}Z" if millis else f"{text}Z"
 
 
-def _instant(value: Any) -> int:
+def _instant(value: Any, *, round_up: bool = False) -> int:
     try:
-        return parse_timestamp_ms(value)
+        return parse_timestamp_ms(value, round_up=round_up)
     except ValueError:
         raise StatisticsReadError("invalid_arguments") from None
 
@@ -270,7 +270,7 @@ def validate_arguments(arguments: Any, *, now_ms: int | None = None) -> Statisti
                 or len(set(types)) != len(types)):
             raise StatisticsReadError("invalid_arguments")
         selected, explicit = tuple(name for name in TYPES if name in types), True
-    start_ms, end_ms = _instant(given["start"]), _instant(given["end"])
+    start_ms, end_ms = _instant(given["start"]), _instant(given["end"], round_up=True)
     if now_ms is None:
         now_ms = int(time.time() * 1000)
     if start_ms < 0 or end_ms <= start_ms or end_ms > now_ms + MAX_FUTURE_SKEW_SECONDS * 1000:

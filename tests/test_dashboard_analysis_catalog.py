@@ -148,6 +148,12 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_helper_settings",  # + HAMCP-519
                           "get_statistics",  # + HAMCP-547
                           "get_state_runs"})  # + HAMCP-547
+        # HAMCP-541 is undone first: it is newer than every other change to its two tools.
+        from hamcp541_descriptor_changes import without_hamcp541_descriptor_changes  # + HAMCP-541
+        current = without_hamcp541_descriptor_changes(self, current)
+        # HAMCP-578 is undone next: it is newer than every other change to its two tools.
+        from hamcp578_descriptor_changes import without_hamcp578_descriptor_changes  # + HAMCP-578
+        current = without_hamcp578_descriptor_changes(self, current)
         # HAMCP-546 is undone before HAMCP-446: its HAMCP-446 text is 446's 2.12.0 text.
         from hamcp546_descriptor_changes import without_hamcp546_descriptor_changes  # + HAMCP-546
         current = without_hamcp546_descriptor_changes(self, current)
@@ -643,10 +649,11 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
 
     async def _full_assembled_path(self):
         # Maximum native wire bytes and entry count; the largest dashboard
-        # that still fits the shared 10 MiB collection budget beside the
-        # reviewed 9.2.0 catalog (about 290 KB of tools/list), with both
-        # admission/hash passes real. HAMCP-437: the 7.13.0 one-tool catalog
-        # left room for a dashboard just below its 2 MiB envelope.
+        # that still fits the shared collection budget beside the reviewed
+        # 9.2.0 catalog (about 290 KB of tools/list), with both admission/hash
+        # passes real. HAMCP-437: the 7.13.0 one-tool catalog left room for a
+        # dashboard just below its 2 MiB envelope. HAMCP-307: the budget is
+        # 36 MiB and each inventory read is 16 MiB.
         values = [{"entity_id": f"sensor.sample{i}", "state": "unknown"}
                   for i in range(c.INVENTORY_ENTRIES)]
         raw = c.canonical(values)

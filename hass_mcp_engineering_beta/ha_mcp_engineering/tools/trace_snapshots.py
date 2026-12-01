@@ -128,6 +128,7 @@ async def set_automation_trace_watch(
     displace: Annotated[bool, Field(strict=True)] = False,
     include_lapsed: Annotated[bool, Field(strict=True)] = False,
     include_condition_failures: Annotated[bool, Field(strict=True)] = False,
+    drop_snapshots: Annotated[bool, Field(strict=True)] = False,
 ) -> str:
     """Add, remove, renew or list watched automations whose new runs are captured automatically.
 
@@ -183,13 +184,25 @@ async def set_automation_trace_watch(
     trace_read_deferred) over the last hour, last_skipped_at and
     last_skip_reason, and recent_evicted_count over the last hour, with
     churning true at 20 or more (server health names churning watches).
+    oldest_held_at is the capture time of the watch's oldest held snapshot.
+    recent_protected_count counts runs refused as failures_protected in the
+    last hour (runtime only); a watch at its quota with any is stuck (health
+    names stuck watches): its snapshots stay until the 90-day retention
+    unless a new failure replaces one. drop_snapshots (remove only, refused
+    on another action; default false) also deletes that watch's own held
+    snapshots from Engineering's store; manual snapshots, other watches'
+    snapshots and Home Assistant data are never touched. The audit row lists
+    the deleted snapshot IDs and the reply gives dropped_snapshot_count.
+    Without it remove keeps them until retention. A lapsed watch's snapshots
+    are dropped by renewing it and then removing it with drop_snapshots.
     """
     return await _respond(
         "set_automation_trace_watch", "Returned the automation trace watch list.",
         lambda service: service.watch(action=action, automation_id=automation_id, mode=mode,
                                       duration_hours=duration_hours, priority=priority,
                                       displace=displace, include_lapsed=include_lapsed,
-                                      include_condition_failures=include_condition_failures),
+                                      include_condition_failures=include_condition_failures,
+                                      drop_snapshots=drop_snapshots),
         [], _PARTIAL_LIST)
 
 

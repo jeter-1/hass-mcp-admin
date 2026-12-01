@@ -6,7 +6,7 @@ import inspect
 import time
 from typing import Any, Awaitable, Callable
 
-from .errors import map_exception
+from .errors import client_error_name, map_exception
 from .models import FailureResponse, SuccessResponse, Timing
 from .request_context import current_request_id, current_telemetry
 
@@ -114,7 +114,7 @@ async def run_structured(
             failure_metadata.setdefault("source_coverage", [coverage])
         response = FailureResponse(
             operation=operation,
-            error=type(exc).__name__,
+            error=client_error_name(exc),
             error_code=code.value,
             message=message,
             details=details,

@@ -511,6 +511,22 @@ class RC1PublicContractTests(unittest.TestCase):
                 if name != "search_entities"
             },
         }
+        # HAMCP-541 Q19(a): the two justifications name the reads Josh admitted
+        # (GET /config; the automation/config WebSocket read). Policy id,
+        # capability and access are unchanged; the Beta 26 text is restored here.
+        for name, beta26_text, admitted in (
+            ("get_entity", "Exact state and attributes require entity-ID REST lookup.", "GET /config"),
+            (
+                "get_automation_config",
+                "Exact automation configuration requires the read-only automation config endpoint.",
+                "read-only automation/config WebSocket command",
+            ),
+        ):
+            policy = baseline_direct_policy["policies"][name]
+            self.assertTrue(policy["justification"].startswith(beta26_text[:-1]), name)
+            self.assertIn(admitted, policy["justification"], name)
+            self.assertEqual(policy["access"], "read", name)
+            policy["justification"] = beta26_text
         self.assertEqual(
             canonical_sha256(baseline_classifications),
             BETA26_CLASSIFICATION_SHA256,

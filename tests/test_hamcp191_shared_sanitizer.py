@@ -632,9 +632,10 @@ SANITIZER_SITES = {
     ("integration_inspection/projection.py", "Projector.identifier", "sanitize_untrusted_data"): (1, "identifier"),
     ("integrity/provider.py", "DirectHaIntegrityProvider._current_states", "sanitize_untrusted_data"): (1, "analysis"),
     ("integrity/provider.py", "DirectHaIntegrityProvider._entity_registry", "sanitize_untrusted_data"): (1, "analysis"),
-    # HAMCP-267: the third collect site sanitizes partition (scene, group,
-    # dashboard) references with the same keys, secrets, bound and registry.
-    ("integrity/provider.py", "DirectHaIntegrityProvider.collect", "sanitize_untrusted_data"): (3, "analysis"),
+    # HAMCP-267 and HAMCP-482: one nested ``admit`` sanitizes every collected
+    # reference (snapshot, partition, script and template) with the same keys,
+    # secrets, bound and registry; it replaced the three HAMCP-267 sites.
+    ("integrity/provider.py", "DirectHaIntegrityProvider.collect.admit", "sanitize_untrusted_data"): (1, "analysis"),
     ("logging_config.py", "JsonFormatter.format", "sanitize_untrusted_data"): (1, "audit"),
     ("logging_config.py", "log_event", "sanitize_untrusted_data"): (1, "audit"),
     ("logging_config.py", "redact_data", "sanitize_untrusted_data"): (1, "audit"),

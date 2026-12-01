@@ -649,18 +649,21 @@ class BatchCommitTests(WatchCase):
         """No unreadable eviction; counts reconcile; files match the index.
 
         ``overlap`` names this poll's captures that a later capture in the
-        same poll evicts by the C4 rules: only those are stored and evicted.
+        same poll evicts by the C4 rules. HAMCP-566: the audit row lists
+        those once, as evicted only, and counts them.
         """
 
         row = await self.row()
         self.assertEqual(row["unreadable_evicted_count"], 0)
         self.assertEqual(row["captured_count"] - row["evicted_count"], len(self.held()))
         runs = {e["snapshot_id"]: e["run_id"] for e in self.index()["snapshots"]}
-        both = set()
+        kept, same_poll = set(), 0
         for audit in (r for r in self.audit.rows if r["event"] == "trace_watch_capture"):
-            both |= set(audit["snapshot_ids"]) & set(audit["evicted_snapshot_ids"])
-        self.assertEqual(len(both), len(overlap))
-        self.assertFalse(both & set(runs))
+            self.assertFalse(set(audit["snapshot_ids"]) & set(audit["evicted_snapshot_ids"]))
+            kept |= set(audit["snapshot_ids"])
+            same_poll += audit.get("same_poll_store_evict_count", 0)
+        self.assertEqual(same_poll, len(overlap))
+        self.assertLessEqual(set(runs), kept)
         records = self.root / c.MODEL / "records"
         self.assertEqual({p.stem for p in records.glob("*.json")},
                          {e["snapshot_id"] for e in self.index()["snapshots"]})
@@ -759,14 +762,17 @@ class CounterTests(WatchCase):
         self.assertEqual({key: row[key] for key in c.COUNTER_SCOPES}, {
             "captured_count": 6, "evicted_count": 3, "unreadable_evicted_count": 1,
             "snapshots_held": 3, "uncaptured_runs": 1,
-            "duplicate_condition_blocked_count": 0})
+            "duplicate_condition_blocked_count": 0,
+            # HAMCP-389: runtime only; r3's refusal was before the restart.
+            "recent_protected_count": 0})
         self.assertEqual(row["captured_count"] - row["evicted_count"], row["snapshots_held"])
         value, _ = await self.service.watch(action="list")
         self.assertEqual(value["counter_scopes"], c.COUNTER_SCOPES)
         self.assertEqual(set(c.COUNTER_SCOPES), {"captured_count", "evicted_count",
                                                  "unreadable_evicted_count", "snapshots_held",
                                                  "uncaptured_runs",
-                                                 "duplicate_condition_blocked_count"})
+                                                 "duplicate_condition_blocked_count",
+                                                 "recent_protected_count"})
 
     async def test_no_extra_core_frames(self):
         with patch.object(c, "WATCH_QUOTA", 2):

@@ -152,11 +152,12 @@ capture at every stage; it is never reduced to an unreadable record.
 |---|---:|
 | Retained baseline records | 1,000 |
 | Rows per global inventory input | 20,000 |
-| WebSocket frame / REST state response | 4 MiB |
+| WebSocket frame / REST state response | 16 MiB |
 | Accepted authentication payload | 64 KiB |
 | Each configuration response | 256 KiB |
 | Total transport bytes | 32 MiB |
 | JSON values / nesting / string bytes | 100,000 / 64 / 16 KiB |
+| Lexical elements per inventory frame (HAMCP-307) | 1,000,000 |
 | Collection / individual read deadlines | 45 s / 5 s |
 | Concurrent configuration reads | 4 |
 | Application reads, including auth | At most 1,011 |
@@ -183,7 +184,26 @@ pure worker computation and closes transport before returning. There is no detac
 capture job, retry, redirect, fallback or automatic refresh. Parsing, projection,
 hashing, validation and page fitting run outside the event loop. The accepted auth
 payload bound is checked before JSON decoding; the connection's wire-frame ceiling
-remains 4 MiB.
+is 16 MiB.
+
+HAMCP-307: the devices, states and entity-registry inventory reads are decoded
+by a projecting decoder. Before decoding it checks the byte bound, a lexical
+depth of 65 (one more than the value nesting bound, since a container at depth
+64 opens one more level) and 1,000,000 elements. While decoding it refuses
+duplicate keys and nonfinite numbers in every value, and keeps only the row
+keys the capture projects (devices: `id`, `identifiers`, `config_entry_id`,
+`parent_device_id`; states: `entity_id`, `state`, `attributes`, `id`;
+registry: `entity_id`, `unique_id`, `platform`, `disabled_by`). Any other
+object keeps only the envelope keys (`id`, `type`, `success`, `result`,
+`error`); for a state's `attributes` that is the `id` the capture reads. The 100,000-value, nesting and string-byte bounds then apply
+to the retained values only, so a 10,000-entity house fits; before HAMCP-307 an
+inventory of about 4,000 or more rows failed closed. Every other read keeps the
+full-document decoder. The 32 MiB transport total is unchanged, and it now
+binds first in a large house: with synthetic Core-shaped rows, 10,000
+entities and 2,500 devices take about 26.5 MiB of inventory reads over both
+fences, 5,000 devices about 29.8 MiB, and 10,000 devices about 36.4 MiB, which
+exceeds the total, so that capture fails closed with `response_limit`.
+Configuration reads share what remains.
 
 **Owner decision (Josh, 2026-10-29): replaces "Unexpected/control frames are
 refused, not automatically ponged".** (That rule came from the original beta.14
