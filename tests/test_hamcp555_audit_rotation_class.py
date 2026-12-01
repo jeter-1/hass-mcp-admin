@@ -39,6 +39,11 @@ def _line(index: int, pad: int = 120) -> bytes:
     return (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
 
 
+def _cursor_fields(cursor: str) -> dict:
+    payload = cursor.split(".", 1)[0]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
 class _RotationCase(_AuditLogCase):
     @property
     def rotated(self) -> Path:
@@ -68,6 +73,49 @@ class _RotationCase(_AuditLogCase):
         failure = json.loads(await compatibility.get_audit_log(**arguments))
         self.assertIs(failure["success"], False)
         return failure
+
+    def kept_rows(self) -> int:
+        """Rows on disk in both generations, a partial trailing row included."""
+
+        return sum(
+            path.read_bytes().count(b"\n") + 1 for path in (self.path, self.rotated) if path.exists()
+        )
+
+    async def walk(self, *, lines: int = 500, event: str = "", cursor: str = "",
+                   max_pages: int | None = None):
+        """Every page of one walk, newest first, as ``(rendered, rows, page)``.
+
+        The walk must end within one page per row on disk plus three
+        (handover and trailer-only pages). Each next cursor must move strictly
+        back through its file, or into a file the walk has not left: no
+        generation hands over to itself or to a file already walked.
+        """
+
+        if max_pages is None:
+            max_pages = self.kept_rows() + 3
+        pages = []
+        left: list[str] = []
+        file = before = None
+        if cursor:
+            fields = _cursor_fields(cursor)
+            file, before = fields["file"], fields["before"]
+        for _ in range(max_pages):
+            rendered = await compatibility.get_audit_log(lines=lines, event=event, cursor=cursor)
+            rows = audit_page_rows(rendered)
+            _, page = split_audit_page(rendered)
+            pages.append((rendered, rows, page))
+            if page["complete"]:
+                return pages
+            cursor = page["next_cursor"]
+            fields = _cursor_fields(cursor)
+            if fields["file"] == file:
+                self.assertLess(fields["before"], before, "a cursor did not move back")
+            else:
+                self.assertNotIn(fields["file"], left, "a walk returned to a file it left")
+                if file is not None:
+                    left.append(file)
+            file, before = fields["file"], fields["before"]
+        self.fail(f"walk did not complete within {max_pages} pages")
 
     def walked(self, pages) -> list[int]:
         return [row["index"] for _, rows, _ in reversed(pages) for row in rows]
@@ -239,9 +287,8 @@ class CursorAcrossRotationTests(_RotationCase):
         self.assertEqual(after[0], before[0])
         self.assertEqual(after[1]["next_cursor"] is None, before[1]["next_cursor"] is None)
         pages = [(None, after[0], after[1])]
-        while not pages[-1][2]["complete"]:
-            rows, page, _ = await self.page(cursor=pages[-1][2]["next_cursor"])
-            pages.append((None, rows, page))
+        if not after[1]["complete"]:
+            pages += await self.walk(cursor=after[1]["next_cursor"])
         indexes = self.walked(pages)
         self.assertEqual(indexes, list(range(indexes[0], indexes[0] + len(indexes))))
         self.assertEqual(indexes[0], 0)
@@ -365,6 +412,66 @@ class RotationRaceTests(_RotationCase):
             rows, page, _ = await self.page()
         self.assertEqual([row["index"] for row in rows], [2, 3])
         self.assertEqual(len(calls), compatibility.AUDIT_OPEN_ATTEMPTS)
+
+
+class WalkBoundTests(_RotationCase):
+    """Every walk ends with no next cursor within its page bound."""
+
+    async def test_every_generation_shape_ends_within_the_bound(self):
+        for rotated_shape in ("missing", "empty", "rows", "partial"):
+            for current_shape in ("missing", "empty", "rows"):
+                for lines in (1, 3, 500):
+                    for event in ("", "auth_failure"):
+                        with self.subTest(rotated=rotated_shape, current=current_shape,
+                                          lines=lines, event=event):
+                            for path in (self.path, self.rotated):
+                                if path.exists():
+                                    path.unlink()
+                            if rotated_shape != "missing":
+                                self.put(self.rotated,
+                                         range(0, 5) if rotated_shape != "empty" else [],
+                                         partial=rotated_shape == "partial")
+                            if current_shape != "missing":
+                                self.put(self.path, range(5, 9) if current_shape == "rows" else [])
+                            bound = self.kept_rows() + 3
+                            pages = await self.walk(lines=lines, event=event)
+                            self.assertLessEqual(len(pages), bound)
+                            self.assertTrue(pages[-1][2]["complete"])
+                            self.assertIsNone(pages[-1][2]["next_cursor"])
+
+    async def test_a_walk_continued_after_a_rotation_ends_in_the_rotated_file(self):
+        for lines in (1, 7, 500):
+            with self.subTest(lines=lines):
+                for path in (self.path, self.rotated):
+                    if path.exists():
+                        path.unlink()
+                self.limit(4_096)
+                self.put(self.path, range(100))
+                _, page, _ = await self.page(lines=lines)
+                self.rotate(range(100, 110))
+                pages = await self.walk(lines=lines, cursor=page["next_cursor"])
+                self.assertIsNone(pages[-1][2]["next_cursor"])
+                self.assertEqual(pages[-1][2]["retention"], RETENTION)
+                self.assertEqual(self.walked(pages)[0], 0)
+
+    async def test_the_walk_refuses_a_rotated_file_handing_over_to_itself(self):
+        self.put(self.rotated, range(2))
+        self.put(self.path, [])
+        rendered = await compatibility.get_audit_log(lines=500)
+        self.assertFalse(split_audit_page(rendered)[1]["complete"])
+
+        async def handover_again(**arguments):
+            return rendered
+
+        with patch.object(compatibility, "get_audit_log", side_effect=handover_again):
+            with self.assertRaisesRegex(AssertionError, "did not move back"):
+                await self.walk()
+
+    async def test_the_walk_refuses_a_walk_past_its_bound(self):
+        self.put(self.rotated, range(2))
+        self.put(self.path, range(2, 4))
+        with self.assertRaisesRegex(AssertionError, "within 1 pages"):
+            await self.walk(max_pages=1)
 
 
 class SummaryTests(_RotationCase):
