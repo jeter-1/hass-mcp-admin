@@ -97,13 +97,14 @@ class EntityCategoryRowTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GetEntityUnchangedTests(unittest.IsolatedAsyncioTestCase):
-    async def test_get_entity_reads_only_the_state(self):
+    async def test_get_entity_reads_no_registry(self):
+        # HAMCP-541 Q19(a) adds one GET /config for the zone; still no registry read.
         state = {"entity_id": "sensor.synthetic_00", "state": "1", "attributes": {"friendly_name": "Synthetic 0"}}
-        rest = AsyncMock(return_value=state)
+        rest = AsyncMock(side_effect=[state, {"time_zone": "UTC"}])
         command = AsyncMock(side_effect=AssertionError("no registry read"))
         with patch.object(compatibility, "rest", new=rest), patch.object(compatibility, "ws_command", new=command):
             payload = json.loads(await compatibility.get_entity("sensor.synthetic_00"))
-        rest.assert_awaited_once()
+        self.assertEqual([str(call.args[1]) for call in rest.await_args_list], ["/states/sensor.synthetic_00", "/config"])
         command.assert_not_awaited()
         self.assertEqual(payload["data"], state)
         self.assertNotIn("entity_category", payload["data"])

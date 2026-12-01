@@ -371,7 +371,7 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "list_devices": ("core.direct_device_registry_read",),
     "list_entity_registry": ("core.non_device_registry_read",),
     "search_entities": ("core.direct_entity_state_read",),
-    "get_entity": ("core.direct_entity_state_read",),
+    "get_entity": ("core.direct_entity_state_read", "core.basic_rest_read"),
     "search_services": ("core.state_service_discovery",),
     "list_services": ("core.state_service_discovery",),
     "list_areas": ("core.non_device_registry_read",),

@@ -330,13 +330,18 @@ class Rc2dev8RawPrevalidationTests(unittest.TestCase):
             self.assertEqual(METRICS.provider_requests, provider_requests)
 
     def test_successful_ha_backed_read_is_audited_as_success(self):
+        # HAMCP-541 Q19(a): the state read, then one GET /config for the zone.
+        paths = []
+
         async def fake_request(method, path, body=None, raw=False):
-            self.assertEqual((method, path), ("GET", "/states/sensor.synthetic"))
+            paths.append((method, str(path)))
             telemetry = current_telemetry()
             started = time.perf_counter()
             telemetry.begin_ha_attempt(started)
-            telemetry.endpoint_categories.add("states")
+            telemetry.endpoint_categories.add("config" if str(path) == "/config" else "states")
             telemetry.finish_ha_attempt(time.perf_counter())
+            if str(path) == "/config":
+                return {"time_zone": "UTC"}
             return {
                 "entity_id": "sensor.synthetic",
                 "state": "ready",
@@ -357,12 +362,14 @@ class Rc2dev8RawPrevalidationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(mcp["result"]["isError"])
         rendered = json.loads(mcp["result"]["content"][0]["text"])
-        self.assertEqual(rendered["timing"]["home_assistant_request_count"], 1)
-        request_spy.assert_awaited_once()
+        self.assertEqual(rendered["timing"]["home_assistant_request_count"], 2)
+        self.assertEqual(request_spy.await_count, 2)
+        self.assertEqual(paths, [("GET", "/states/sensor.synthetic"), ("GET", "/config")])
+        self.assertEqual(rendered["metadata"]["home_assistant_timezone"], "UTC")
         audit = self.audit_record(request_id)
         self.assertEqual(audit["result_status"], "success")
         self.assertIsNone(audit["error_code"])
-        self.assertEqual(audit["ha_endpoint_categories"], ["states"])
+        self.assertEqual(audit["ha_endpoint_categories"], ["config", "states"])
 
     def test_handler_internal_error_is_audited_as_failure(self):
         request_id = "rc2dev8-handler-internal-error"

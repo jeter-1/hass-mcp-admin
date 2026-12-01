@@ -1421,7 +1421,8 @@ class BetaApplicationTests(unittest.TestCase):
     def test_exact_entity_direct_provider_routes_via_real_mcp(self):
         request_id = "direct-provider-integration-123"
         entity = {"entity_id": "sensor.facilitated", "state": "ready", "attributes": {}}
-        with patch.object(compatibility, "rest", new=AsyncMock(return_value=entity)) as direct:
+        # HAMCP-541 Q19(a): the state read, then one GET /config for the zone.
+        with patch.object(compatibility, "rest", new=AsyncMock(side_effect=[entity, {"time_zone": "UTC"}])) as direct:
             response, call = self.rpc(
                 "tools/call",
                 {"name": "get_entity", "arguments": {"entity_id": "sensor.facilitated"}},
@@ -1434,7 +1435,10 @@ class BetaApplicationTests(unittest.TestCase):
         self.assertEqual(payload["metadata"]["routing"]["provider"], "direct_ha_api")
         self.assertEqual(payload["metadata"]["routing"]["classification"], "transitional_direct")
         self.assertEqual(payload["request_id"], request_id)
-        direct.assert_awaited_once_with("GET", "/states/sensor.facilitated")
+        self.assertEqual(
+            [(awaited.args[0], str(awaited.args[1])) for awaited in direct.await_args_list],
+            [("GET", "/states/sensor.facilitated"), ("GET", "/config")],
+        )
 
     def test_entity_search_routes_direct_via_real_mcp_when_standard_is_unavailable(self):
         request_id = "direct-search-provider-integration-123"
