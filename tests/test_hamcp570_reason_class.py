@@ -21,6 +21,7 @@ import builtins
 from datetime import datetime, timedelta, timezone
 import importlib
 import json
+import os
 from pathlib import Path
 import pkgutil
 import random
@@ -584,11 +585,16 @@ class ClientFacingSiteTests(unittest.IsolatedAsyncioTestCase):
 
     def test_the_audit_health_category_is_closed_and_the_log_keeps_the_class(self):
         with tempfile.TemporaryDirectory() as folder:
-            logger = AuditLogger(folder, "synthetic-secret-570")
+            # The log path is a directory inside the scratch folder, so the
+            # writer's sibling "<path>.lock" stays inside it too.
+            target = os.path.join(folder, "audit-target-570")
+            os.mkdir(target)
+            logger = AuditLogger(target, "synthetic-secret-570")
             with self.assertLogs(logger.logger, level="ERROR") as logs:
                 self.assertFalse(logger.write({"event": "synthetic_event_570"}))
             self.assertEqual(logger.state()["last_error_category"], errors.IO_ERROR_CATEGORY)
             self.assertEqual(logs.records[0].safe_context["error_type"], "IsADirectoryError")
+        self.assertFalse(os.path.exists(folder + ".lock"))
 
     def test_the_dependency_index_keeps_only_snake_case_categories(self):
         def fault(base, category):
