@@ -83,6 +83,11 @@ class Core:
         self.paths.append(str(path))
         if str(path) == "/config":
             if self.config_error is not None:
+                # As clients/rest.py does, a Home Assistant error is recorded
+                # on the request telemetry before it is raised.
+                code = getattr(self.config_error, "code", None)
+                if code is not None:
+                    current_telemetry().error_code = code.value
                 raise self.config_error
             return deepcopy(self.config)
         if self.entity_error is not None:
@@ -165,6 +170,19 @@ class GetEntityLocalTimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["data"]["last_changed_local"], "synthetic-core-value")
         self.assertEqual(list(reply["data"]).count("last_changed_local"), 1)
         self.assertEqual(reply["data"]["last_updated_local"], ha_mcp_local(state()["last_updated"], ZONE_PLUS_3))
+        self.assertEqual(list(reply["data"])[-1], "last_changed_local")
+
+    async def test_cores_own_local_key_wins_wherever_core_places_it(self):
+        base = state()
+        entity = {"last_changed_local": "synthetic-core-value", **base}
+        reply, _ = await get_entity(Core(entity, config={"time_zone": ZONE_PLUS_3}))
+        self.assertEqual(reply["data"]["last_changed_local"], "synthetic-core-value")
+        expected = ["last_changed_local"]
+        for key in base:
+            expected.append(key)
+            if key in ("last_updated", "last_reported"):
+                expected.append(f"{key}_local")
+        self.assertEqual(list(reply["data"]), expected)
 
     async def test_without_a_usable_zone_the_reply_is_the_plain_state(self):
         cases = {
