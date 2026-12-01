@@ -311,6 +311,99 @@ class ScriptIntakeTests(Harness):
         self.assertNotIn("source_enabled", dynamic)
 
 
+def planted(item, name, **changes):
+    """A synthetic copy of ``item`` with its own identity."""
+    return replace(item, source_id=f"synthetic_{name}", evidence_id=f"ev_synthetic_{name}", **changes)
+
+
+class ScriptFamilyTests(Harness):
+    """The script family's order, precedence, deduplication, cap and scope."""
+
+    async def setup_family(self, *, findings=(), calls=(), dynamics=None):
+        await self.setup_home(documents=NO_SCRIPT_DOCUMENTS)
+        visible = self.index.snapshot.script_diagnostics.visible()
+        [self.finding] = [item for item in visible.findings if item.target_entity_id == MISSING_UI]
+        [self.call] = [item for item in visible.call_findings if item.source_type == "script"]
+        self.dynamics = visible.dynamic_references
+        changes = {"findings": tuple(findings(self) if callable(findings) else findings),
+                   "call_findings": tuple(calls(self) if callable(calls) else calls)}
+        if dynamics is not None:
+            changes["dynamic_references"] = tuple(dynamics(self))
+        self.replace_scripts(**changes)
+
+    def target(self, name):
+        return f"light.synthetic_missing_{name}"
+
+    def gap(self, name, **changes):
+        return planted(self.finding, name, target_entity_id=self.target(name), **changes)
+
+    def script_call(self, name):
+        return planted(self.call, name)
+
+    def limit(self, data):
+        return [item for item in rows(data)["script"]["warnings"]
+                if item.startswith("integrity_script_reference_limit:")]
+
+    async def test_the_lowest_script_call_is_kept_first(self):
+        await self.setup_family(calls=lambda case: (case.script_call("call_b"), case.script_call("call_a")),
+                                findings=lambda case: (case.gap("aa_gap"),))
+        with patch.object(integrity_provider, "MAX_SCRIPT_REFERENCES", 1):
+            data = (await self.integrity()).data
+        self.assertEqual([item["source_id"] for item in of(data, "script", "missing_entity_reference")],
+                         ["synthetic_call_a"])
+        self.assertEqual(sorted(item["source_id"] for item in bounded(data, "integrity_script_reference_limit")),
+                         ["synthetic_aa_gap", "synthetic_call_b"])
+
+    async def test_a_script_call_replaces_a_copy_at_its_path(self):
+        await self.setup_family(calls=lambda case: (case.call,),
+                                findings=lambda case: (replace(case.call, evidence_id="ev_synthetic_copy"),))
+        data = (await self.integrity()).data
+        [found] = of(data, "script", "missing_entity_reference")
+        self.assertEqual(found["evidence_references"], [self.call.evidence_id])
+        self.assertFalse(self.limit(data))
+
+    async def test_a_repeated_evidence_id_is_admitted_once(self):
+        await self.setup_family(findings=lambda case: (case.gap("a"), case.gap("a"), case.gap("b")))
+        with patch.object(integrity_provider, "MAX_SCRIPT_REFERENCES", 2):
+            data = (await self.integrity()).data
+        self.assertEqual(targets(data, "script"), [self.target("a"), self.target("b")])
+        self.assertFalse(self.limit(data))
+        self.assertFalse(bounded(data, "integrity_script_reference_limit"))
+
+    async def test_one_over_the_cap_drops_exactly_one(self):
+        await self.setup_family(findings=lambda case: (case.gap("a"), case.gap("b"), case.gap("c")))
+        with patch.object(integrity_provider, "MAX_SCRIPT_REFERENCES", 2):
+            data = (await self.integrity()).data
+        self.assertEqual(targets(data, "script"), [self.target("a"), self.target("b")])
+        self.assertEqual(self.limit(data), ["integrity_script_reference_limit: 1"])
+        [entry] = bounded(data, "integrity_script_reference_limit")
+        self.assertEqual(entry["source_id"], "synthetic_c")
+
+    async def test_a_script_finding_state_is_cleared(self):
+        await self.setup_family(findings=lambda case: (case.gap("on", source_state="on"),))
+        data = (await self.integrity()).data
+        [found] = of(data, "script", "missing_entity_reference")
+        self.assertEqual(found["severity"], "medium")
+        self.assertNotIn("source_enabled", found)
+
+    async def test_an_unrequested_script_source_adds_no_finding(self):
+        await self.setup_family(findings=lambda case: (case.gap("a"),), calls=lambda case: (case.call,))
+        data = (await self.integrity(source_types=[item for item in ALL_SOURCES if item != "script"])).data
+        self.assertFalse(of(data, "script"))
+        self.assertNotIn("script", data["findings_by_source_type"])
+
+    async def test_unrequested_script_dynamics_are_counted_outside_the_scope(self):
+        others = [item for item in ALL_SOURCES if item != "script"]
+        await self.setup_family()
+        before = (await self.integrity(source_types=others)).data["dynamic_reference_summary"]
+        planted_dynamics = (*self.dynamics, *(planted(self.dynamics[0], f"dynamic_{n}") for n in range(3)))
+        self.replace_scripts(dynamic_references=planted_dynamics)
+        after = (await self.integrity(source_types=others)).data["dynamic_reference_summary"]
+        self.assertEqual(after["outside_requested_scope_count"] - before["outside_requested_scope_count"], 3)
+        self.assertEqual(after["unresolved_in_requested_scope_count"],
+                         before["unresolved_in_requested_scope_count"])
+
+
 class SeverityTests(Harness):
     async def test_a_script_entity_state_never_sets_severity(self):
         findings = {}
