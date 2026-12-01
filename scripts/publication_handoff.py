@@ -292,6 +292,18 @@ JOB_READ_DELAYS = (5, 10, 15, 20, 30)
 JOB_FIELD = re.compile(r"[a-z_]{1,32}")
 JOB_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MERGE_JOB = "merge-authorized-head"
+# The release-transition predicate reads only these (HAMCP-572 shares them with
+# the producer's skip rather than keeping a parallel list): verify() compares
+# the version parsed from VERSION_SOURCE and refuses a staged STAGED_RELEASE.
+VERSION_SOURCE = "hass_mcp_engineering_beta/config.yaml"
+STAGED_RELEASE = ".release/next-version"
+# HAMCP-572: an owner-merged PR whose Ready-time base was overtaken on main
+# cannot bind an exact receipt. With no release transition it records this one
+# closed skip, which never carries publication authority.
+SKIP_REASON = "moved_base_no_release_transition"
+SKIP_FIELDS = frozenset({"schema", "repository", "pr_number", "base_sha", "head_sha", "merge_sha",
+                         "merge_parent_sha", "workflow_sha", "ready_event_id", "source_run_id",
+                         "source_run_attempt", "source_event", "skip_reason"})
 
 
 def sha(value):
@@ -418,28 +430,64 @@ def ready_before_merge(events, merge, expected_id):
                     for item in events[matching[0] + 1:]), "post_merge_lifecycle_changed")
 
 
+def descends(ancestor, descendant, run_git):
+    return run_git("merge-base", ancestor, descendant) == ancestor
+
+
+def merge_first_parent(merge, run_git):
+    parents = run_git("show", "-s", "--format=%P", merge).split()
+    require(len(parents) == 2, "merge_parents_mismatch")
+    return sha(parents[0])
+
+
+def release_inputs_unchanged(parent, merge, run_git):
+    """Stdlib-only producer check, stricter than verify()'s version comparison:
+    the exact file that comparison parses is byte-identical and neither commit
+    stages a release. A config edit that keeps the version still refuses here."""
+    return (run_git("rev-parse", f"{parent}:{VERSION_SOURCE}")
+            == run_git("rev-parse", f"{merge}:{VERSION_SOURCE}")
+            and not any(run_git("ls-tree", "--name-only", ref, "--", STAGED_RELEASE)
+                        for ref in (parent, merge)))
+
+
 def produce(env, ready, api=bounded_read_api, run_git=git):
     require(env.get("GITHUB_REPOSITORY") == REPOSITORY, "wrong_repository")
     require(env.get("GITHUB_ACTOR") == OWNER and env.get("GITHUB_TRIGGERING_ACTOR") == OWNER,
             "wrong_owner")
     base, head = sha(env.get("AUTHORIZED_BASE_SHA")), sha(env.get("AUTHORIZED_HEAD_SHA"))
-    require(env.get("GITHUB_WORKFLOW_SHA") == base, "producer_workflow_base_mismatch")
+    workflow = env.get("GITHUB_WORKFLOW_SHA")
+    moved = workflow != base
+    if moved:
+        # HAMCP-572: main moved after the PR's recorded base, so the workflow
+        # ran from a later main. It must still descend from the checked-out base.
+        require(isinstance(workflow, str) and re.fullmatch(r"[0-9a-f]{40}", workflow) is not None
+                and descends(base, workflow, run_git), "producer_workflow_base_mismatch")
     require(run_git("rev-parse", "HEAD") == base, "untrusted_producer_checkout")
     require(env.get("GITHUB_EVENT_NAME") in {"pull_request_target", "issue_comment"}, "wrong_event")
     pr = positive_id(int(env["PR_NUMBER"]))
     value = api(f"{PREFIX}/pulls/{pr}")
     merge = sha(value.get("merge_commit_sha"))
-    merged_pr(pr, base, head, merge, api, run_git)
+    parent = base
+    if moved:
+        parent = merge_first_parent(merge, run_git)
+        require(descends(workflow, parent, run_git), "producer_workflow_base_mismatch")
+    merged_pr(pr, parent, head, merge, api, run_git)
     ready_id = positive_id(ready.get("event_id"))
     ready_before_merge(timeline(pr, api), merge, ready_id)
-    return {
+    identity = {
         "schema": 1, "repository": REPOSITORY, "pr_number": pr,
         "base_sha": base, "head_sha": head, "merge_sha": merge,
         "ready_event_id": ready_id,
         "source_run_id": positive_id(int(env["GITHUB_RUN_ID"])),
         "source_run_attempt": positive_id(int(env["GITHUB_RUN_ATTEMPT"])),
-        "source_event": env["GITHUB_EVENT_NAME"], "source_workflow_sha": base,
+        "source_event": env["GITHUB_EVENT_NAME"],
     }
+    if not moved:
+        return {**identity, "source_workflow_sha": base}
+    # A release transition keeps exact binding: on a moved base it refuses.
+    require(release_inputs_unchanged(parent, merge, run_git), "skip_on_release_transition")
+    return {**identity, "merge_parent_sha": parent, "workflow_sha": workflow,
+            "skip_reason": SKIP_REASON}
 
 
 def unpack(raw, digest):
@@ -465,6 +513,21 @@ def check_receipt(value, run_id, attempt):
             and positive_id(value["source_run_attempt"]) == attempt, "receipt_identity")
     for field in ("base_sha", "head_sha", "merge_sha"):
         sha(value[field])
+    for field in ("pr_number", "ready_event_id"):
+        positive_id(value[field])
+    require(value["source_event"] in {"pull_request_target", "issue_comment"}, "receipt_event")
+
+
+def check_skip(value, run_id, attempt):
+    require(isinstance(value, dict) and set(value) == SKIP_FIELDS, "receipt_shape")
+    require(type(value["schema"]) is int and value["schema"] == 1
+            and value["repository"] == REPOSITORY
+            and value["skip_reason"] == SKIP_REASON
+            and positive_id(value["source_run_id"]) == run_id
+            and positive_id(value["source_run_attempt"]) == attempt, "receipt_identity")
+    for field in ("base_sha", "head_sha", "merge_sha", "merge_parent_sha", "workflow_sha"):
+        sha(value[field])
+    require(value["workflow_sha"] != value["base_sha"], "receipt_identity")
     for field in ("pr_number", "ready_event_id"):
         positive_id(value[field])
     require(value["source_event"] in {"pull_request_target", "issue_comment"}, "receipt_event")
@@ -592,21 +655,32 @@ def verify(run_id, attempt, authority, api=read_api, run_git=git, *, version_of,
             and 0 < artifact["size_in_bytes"] <= BOUND
             and artifact.get("workflow_run", {}).get("id") == run_id, "artifact_identity")
     value = unpack(api(f"{PREFIX}/actions/artifacts/{artifact_id}/zip", binary=True), artifact.get("digest"))
-    check_receipt(value, run_id, attempt)
+    skip = isinstance(value, dict) and set(value) == SKIP_FIELDS
+    (check_skip if skip else check_receipt)(value, run_id, attempt)
     base, head, merge = (value[key] for key in ("base_sha", "head_sha", "merge_sha"))
+    # The workflow ran from the recorded base, or (skip) from a later main.
+    workflow = value["workflow_sha"] if skip else base
+    parent = value["merge_parent_sha"] if skip else base
     require(value["source_event"] == run["event"], "source_event_mismatch")
-    require(run.get("head_sha") == (head if run["event"] == "pull_request_target" else base),
+    require(run.get("head_sha") == (head if run["event"] == "pull_request_target" else workflow),
             "source_commit_mismatch")
-    merged_pr(value["pr_number"], base, head, merge, api, run_git)
+    if skip:
+        require(descends(base, workflow, run_git) and descends(workflow, parent, run_git),
+                "producer_workflow_base_mismatch")
+    merged_pr(value["pr_number"], parent, head, merge, api, run_git)
     ready_before_merge(timeline(value["pr_number"], api), merge, value["ready_event_id"])
     guard(merge, authority, run_git)
     current = api(route)
     require(all(current.get(key) == run.get(key) for key in (
         "id", "workflow_id", "path", "head_sha", "run_attempt", "event", "status", "conclusion",
         "actor", "triggering_actor", "repository", "head_repository")), "source_run_changed")
-    require(not run_git("ls-tree", "--name-only", base, "--", ".release/next-version"),
+    require(not run_git("ls-tree", "--name-only", parent, "--", STAGED_RELEASE),
             "unmaterialized_release")
-    previous_version, current_version = version_of(base, run_git), version_of(merge, run_git)
+    previous_version, current_version = version_of(parent, run_git), version_of(merge, run_git)
+    if skip:
+        # A skip never transfers publication authority, whatever it claims.
+        require(previous_version == current_version, "skip_on_release_transition")
+        return {"release_action": "none"}
     if previous_version == current_version:
         # Authenticated maintenance, including policy edits, has no publication
         # authority to transfer. Never emit a binding on this no-op path.
@@ -632,7 +706,7 @@ def guard(release, authority, run_git=git):
             "release_not_retained")
     require(not run_git("diff", "--name-only", release, authority, "--", "hass_mcp_engineering_beta",
                         ".release"), "release_authority_drift")
-    require(not run_git("ls-tree", "--name-only", authority, "--", ".release/next-version"),
+    require(not run_git("ls-tree", "--name-only", authority, "--", STAGED_RELEASE),
             "unmaterialized_release")
 
 
@@ -650,6 +724,9 @@ def main():
             ready = json.loads(args.ready.read_text(), object_pairs_hook=unique_keys)
             result = produce(os.environ, ready)
             args.output.write_text(json.dumps(result, sort_keys=True) + "\n")
+            if "skip_reason" in result:
+                print("Publication handoff skipped: " + result["skip_reason"]
+                      + "; this record carries no publication authority.")
         else:
             guard(args.release, args.authority)
             result = {"status": "verified"}
