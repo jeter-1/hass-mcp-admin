@@ -212,8 +212,9 @@ calls. The response is one line, with no `_page` trailer:
   from the audit files, so it survives a restart as they do; a rotation
   deletes the oldest generation, and its records leave the summary. `scope`
   (`retained_audit_files`) says so. `retention` appears exactly when
-  `audit.jsonl.1` exists, as on a walk's last page. The two files are opened as
-  one pair, and a rotation racing the opens is refused as on a page.
+  `audit.jsonl.1` exists and is a different file from `audit.jsonl`, as on a
+  walk's last page. The two files are opened as one pair, and a rotation racing
+  the opens is refused as on a page.
 - `event` still filters: only matching records are counted, and
   `event_filter` names the filter (`null` for none). `lines` is ignored.
 - `records` counts the matching records. `first_timestamp` and

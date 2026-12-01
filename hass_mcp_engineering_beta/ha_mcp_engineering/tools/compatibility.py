@@ -1636,7 +1636,8 @@ def _audit_page(
     continues after one rotation moves that file to ``.1``; after a second
     rotation deletes it, the cursor is stale. ``complete`` is true only when
     the walk has covered every generation still kept; when a rotated file
-    exists the trailer discloses that generations older than it were deleted.
+    exists and is not the current file, the trailer discloses that
+    generations older than it were deleted.
     """
 
     # One fstat per file: its size is the snapshot a page reads up to.
