@@ -917,7 +917,12 @@ class TraceSnapshotService:
                 return outcomes, [], [], []
             if audit is not None and (stored or evicted):
                 # Written before the commit; a failed row stores nothing.
-                self._write_audit(audit([item.entry["snapshot_id"] for item in stored], evicted))
+                # HAMCP-566: a capture that a later capture of this same
+                # commit evicts is listed once, as evicted, never as kept.
+                gone_now = set(evicted)
+                kept = [item.entry["snapshot_id"] for item in stored
+                        if item.entry["snapshot_id"] not in gone_now]
+                self._write_audit(audit(kept, evicted, len(stored) - len(kept)))
             written = []
             try:
                 for item in stored:
@@ -1921,14 +1926,18 @@ class TraceSnapshotService:
             row["baseline_done"] = True
             row["last_poll_at_ms"] = _ms(self.clock())
 
-        def audit(snapshot_ids, evicted):
-            return {
+        def audit(snapshot_ids, evicted, same_poll):
+            row = {
                 "event": "trace_watch_capture", "tool_name": "set_automation_trace_watch",
                 "request_id": current_request_id(), "result_status": "captured",
                 "caller_id": watch["caller_id"], "watch_id": watch_id,
                 "automation_id": automation_id, "snapshot_ids": snapshot_ids,
                 "evicted_snapshot_ids": evicted,
             }
+            if same_poll:
+                # HAMCP-566: how many of evicted_snapshot_ids this poll stored.
+                row["same_poll_store_evict_count"] = same_poll
+            return row
 
         # Checked again inside the store lock, immediately before writing:
         # the commit may have waited behind another store operation while

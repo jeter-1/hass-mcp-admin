@@ -130,11 +130,18 @@ or 32 KiB, whichever is smaller; successful pages never use lossy response fitti
 
 Collection is bounded to 30 seconds and each evidence read to 10 seconds or the
 remaining collection budget. Dashboard payloads are at most 2 MiB, each native
-inventory 4 MiB, aggregate wire evidence 10 MiB, and auth messages 64 KiB. Stricter
+inventory 16 MiB, aggregate wire evidence 36 MiB, and auth messages 64 KiB. Stricter
 existing limits still apply. Catalog discovery is capped at 20 pages and 500
 descriptors. JSON bytes and lexical depth are checked before decoding, duplicate
 keys and nonfinite values refuse, and inventories have 10,000-entry / depth-16 /
-100,000-node ceilings. Scanning stops at 10,000 examined nodes, depth 32, 512 unique
+100,000-node ceilings. HAMCP-307: an inventory read (the entity registry and
+`GET /api/states`) is also refused before decoding above 1,000,000 lexical
+elements, and its decoder keeps only `entity_id` plus `disabled_by` or `state`
+from each row and the envelope keys around it. The 100,000-node ceiling counts
+those retained keys and values, so a full 10,000-entry inventory fits; dropped
+values are still checked for duplicate keys, nonfinite numbers and depth. An
+envelope object that itself carries `entity_id` loses its other keys and fails
+closed. Scanning stops at 10,000 examined nodes, depth 32, 512 unique
 references or 1,024 retained items; pointers/IDs are bounded to 256 characters.
 
 Pure admission, decoding, hashes, projections, scanning, fitting and serialization
