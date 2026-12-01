@@ -311,13 +311,14 @@ class AuditLogRefusalServedPathTests(unittest.TestCase):
 
     def test_a_cursor_the_log_no_longer_matches_is_a_structured_failure(self):
         stale = {"field": "cursor", "reason": "audit_log_rotated"}
-        # 5. The log is gone: one stat, never opened.
+        # 5. The log is gone: HAMCP-555 opens the two generations (both
+        # missing) and reads no row.
         self.write(_record(index) for index in range(6))
         cursor = self.cursor()
         self.log.unlink()
         self.refused(
             {"lines": 5, "cursor": cursor}, ErrorCode.STALE_CURSOR, stale,
-            reads={"exists": True},
+            reads={"open": True},
         )
         # 6. The log was replaced or truncated: opened and stat'd, no row read.
         self.write(_record(index) for index in range(6))
@@ -328,14 +329,14 @@ class AuditLogRefusalServedPathTests(unittest.TestCase):
         os.replace(replacement, self.log)
         self.refused(
             {"lines": 5, "cursor": cursor}, ErrorCode.STALE_CURSOR, stale,
-            reads={"exists": True, "open": True},
+            reads={"open": True},
         )
         cursor = self.cursor()
         with _REAL_OPEN(self.log, "r+", encoding="utf-8") as stream:
             stream.truncate(10)
         self.refused(
             {"lines": 5, "cursor": cursor}, ErrorCode.STALE_CURSOR, stale,
-            reads={"exists": True, "open": True},
+            reads={"open": True},
         )
         # 7. The same file rewritten in place with rows of the same length:
         # the rows before the offset are read for the integrity check, and
@@ -348,7 +349,7 @@ class AuditLogRefusalServedPathTests(unittest.TestCase):
         self.refused(
             {"lines": 5, "cursor": cursor}, ErrorCode.STALE_CURSOR,
             {"field": "cursor", "reason": "audit_log_rewritten"},
-            reads={"exists": True, "open": True, "parse": True},
+            reads={"open": True, "parse": True},
         )
 
     def test_success_on_the_served_path_is_unchanged(self):
