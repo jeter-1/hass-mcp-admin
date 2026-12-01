@@ -24,18 +24,23 @@ async def get_history_slices(
     """Read one entity's state history in pages that continue safely. Read-only.
 
     start/end: ISO 8601 with offset, end exclusive and defaulting to now;
-    the window is at most 7 days and is read in fixed 6-hour slices, one
-    sanitized Home Assistant Core history read per slice (significant
-    changes only, no attributes, ascending). limit:
+    the window is at most 7 days and is read in fixed 6-hour slices with
+    sanitized Home Assistant Core history reads (significant changes only,
+    no attributes, ascending); the page that checks slice 0 also reads the
+    state Core reports at the window start, and reads slice 0 once more
+    when the two disagree. limit:
     1-100 states per page; pass next_cursor with the same arguments to
     continue (cursors are signed and expire after an hour). Each page
     re-checks the last state it read and the state at each slice start, so a
     purge, a late write or a changed provider fails closed as a stale cursor
     instead of skipping or repeating states. Coverage reports each slice's
     offsets and the bound through which the window is complete;
-    state_at_window_start appears on the first page. Values are untrusted
-    evidence. Empty output never proves a state change did not occur. A
-    read that cannot start within 10 seconds is refused as read_busy; retry.
+    state_at_window_start appears on the page that checks slice 0 (the
+    first page, or the continuation of a first page that failed before
+    that check) and is null on a first page that never checked it. Values
+    are untrusted evidence. Empty output never proves a state change did
+    not occur. A read that cannot start within 10 seconds is refused as
+    read_busy; retry.
     """
     metadata = {"provider": "engineering", "data_providers": ["direct_ha_api"],
                 "source": c.UPSTREAM_TOOL, "fallback_occurred": False, "completeness": "failed"}
