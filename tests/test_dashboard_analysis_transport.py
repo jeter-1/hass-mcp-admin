@@ -1021,7 +1021,6 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(task, return_exceptions=True)
 
     async def test_cancel_at_discovery_reply_reaches_teardown_window(self):
-        from ha_mcp_engineering.clients.mcp import DashboardTransportError
         telemetry, token = begin_request()
         self.addCleanup(end_request, token)
         outcome = await self.cancel_at_discovery_reply()
@@ -1029,22 +1028,16 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, ['initialize', 'notifications/initialized',
                                       'tools/list', 'DELETE'])
         self.assertTrue(self.released_in_delete)
-        # Today the cancel comes back as HAMCP-568's internal_error; after the
-        # fix it is the caller's CancelledError. Nothing else is acceptable.
-        self.assertIsInstance(outcome, (asyncio.CancelledError, DashboardTransportError))
-        if isinstance(outcome, DashboardTransportError):
-            self.assertEqual(outcome.category, 'internal_error')
+        # The caller's cancel stays a cancellation, never internal_error.
+        self.assertIsInstance(outcome, asyncio.CancelledError)
         self.assertEqual(telemetry.upstream_request_count, 1)
         self.assertEqual(telemetry.upstream_active_requests, 0)
         self.assertNotIn('tools/call', self.calls)
 
-    @unittest.expectedFailure
     async def test_cancel_at_discovery_reply_stays_cancellation(self):
-        """HAMCP-568, known defect: a caller cancel that meets the reply is
-        reported as an upstream internal_error transport failure.
-
-        Expected to fail until the class-wide fix in clients/ lands; remove the
-        decorator with that fix.
+        """HAMCP-568: a caller cancel that meets the reply in the SDK's
+        teardown surfaces as the caller's CancelledError, not as an upstream
+        internal_error transport failure (class: tests/test_hamcp568_caller_cancel_class.py).
         """
         outcome = await self.cancel_at_discovery_reply()
         self.assertIsInstance(outcome, asyncio.CancelledError)
