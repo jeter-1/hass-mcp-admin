@@ -470,11 +470,17 @@ class CursorRefusalTests(_AuditLogCase):
 
     async def test_rotation_truncation_and_removal_make_a_cursor_stale(self):
         cursor = await self._cursor()
-        with self.subTest(case="rotated"):
-            rotated = self.path.with_name("audit.jsonl.new")
-            _write(rotated, (_record(i) for i in range(400)))
-            os.replace(self.path, str(self.path) + ".1")
-            os.replace(rotated, self.path)
+        with self.subTest(case="rotated twice"):
+            # HAMCP-555: one rotation moves the cursor's file to .1 and the
+            # walk continues there; a second rotation deletes it.
+            for generation in range(2):
+                rotated = self.path.with_name("audit.jsonl.new")
+                _write(rotated, (_record(i) for i in range(400)))
+                os.replace(self.path, str(self.path) + ".1")
+                os.replace(rotated, self.path)
+                if generation == 0:
+                    rendered = await compatibility.get_audit_log(lines=500, cursor=cursor)
+                    self.assertTrue(audit_page_rows(rendered))
             await self.assert_refused(ErrorCode.STALE_CURSOR, lines=500, cursor=cursor)
         cursor = await self._cursor()
         with self.subTest(case="rotated twice onto a reused inode"):

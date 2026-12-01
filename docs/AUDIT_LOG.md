@@ -70,6 +70,30 @@ newline-terminated rows inside the file size captured when it opens the log. A
 last row still being written, or one completed after that point, is left out
 and returned by a later walk.
 
+### Rotation (HAMCP-555)
+
+The writer rotates the log at 5 MiB: `audit.jsonl` becomes `audit.jsonl.1`,
+replacing (deleting) the previous `audit.jsonl.1`. Two generations are kept,
+and a walk covers both:
+
+- A walk reads the current file, newest first, then the rotated one. When the
+  current file has no older matching record and `audit.jsonl.1` exists, the
+  page's `next_cursor` starts the rotated file and `complete` is false. If
+  the current file holds no matching record, that page has no message line,
+  only the trailer (`"returned": 0`). A page reads one file.
+- `complete` is true only when every kept generation was covered. When
+  `audit.jsonl.1` exists, that last trailer adds
+  `"retention": "older_generations_deleted"`: any generation older than
+  `audit.jsonl.1` was deleted by rotation and cannot be read. The key is
+  absent when no rotated file exists.
+- A cursor names its file by identity, so a walk continues across one
+  rotation: the file it was walking is now `audit.jsonl.1`. A second rotation
+  deletes that file, and the cursor is then `stale_cursor`.
+- The two files are opened as one pair, rotated first. If a rotation falls
+  between the two opens, the pair is reopened; after three such races the
+  call is refused with `read_busy` (`details`: `field` `audit_log`,
+  `reason` `audit_log_rotating`). It is retryable and reads no record.
+
 The cursor is opaque and signed (HMAC-SHA256 with a key generated per process).
 It carries a format version, a byte offset into the log, a truncated SHA-256 of
 the log file's identity (device and inode), a truncated SHA-256 of the `event`
@@ -81,9 +105,9 @@ log is read:
 
 - a malformed, tampered or overlong cursor, or one signed by another process
   (for example, after a restart), is refused with `invalid_cursor`;
-- a different `event` filter, a rotated or removed log (rotation replaces the
-  file at 5 MiB), a log shorter than the cursor's offset, or a log whose bytes
-  before the offset changed is refused with
+- a different `event` filter, a log file deleted since the cursor was issued
+  (by a second rotation, or removed), a log shorter than the cursor's offset,
+  or a log whose bytes before the offset changed is refused with
   `stale_cursor`. The last check covers a log rewritten in place and a second
   rotation whose new file reuses the freed inode, since the file identity alone
   can repeat. Appending to the log does not make a cursor stale. Start a new
@@ -99,8 +123,8 @@ closed `error_code` and `details` naming the `field` and `reason`. The MCP
 result's `isError` is false, as for other structured refusals.
 
 Redaction is unchanged: records are redacted when written, and the reader
-returns them as written. The reader reads only the current log, not the
-rotated `audit.jsonl.1`.
+returns them as written. The reader reads the current log and the rotated
+`audit.jsonl.1`, never an older generation (HAMCP-555).
 
 A `get_audit_log` call's own audit record stores `lines`, `event` and
 `cursor_present` (a boolean), as the other cursor tools do. A refused call
@@ -166,22 +190,26 @@ arbitrary service data, or unbounded Home Assistant payloads.
 ## Summary (HAMCP-518)
 
 `summary=true` returns one bounded JSON object instead of a page: counts for
-the whole current audit file, so a client need not walk every page to count
+both kept audit files (HAMCP-555), so a client need not walk every page to count
 calls. The response is one line, with no `_page` trailer:
 
 ```json
-{"_summary": {"scope": "current_audit_file", "event_filter": null, "records": 6,
+{"_summary": {"scope": "retained_audit_files", "event_filter": null, "records": 6,
   "first_timestamp": "...", "last_timestamp": "...",
   "events": {"tool_call": 4, "auth_failure": 1, "rate_limited": 1}, "events_omitted": 0,
   "tools": [{"tool": "ha_get_state", "calls": 3, "result_status": {"success": 2, "error": 1}}],
   "tools_total": 2, "tools_omitted": 1, "calls_omitted": 1,
-  "untracked_tool_calls": 0, "skipped_undecodable": 0, "skipped_unparsed": 0}}
+  "untracked_tool_calls": 0, "skipped_undecodable": 0, "skipped_unparsed": 0,
+  "retention": "older_generations_deleted"}}
 ```
 
-- It reads the same whole-row snapshot a page reads, in one pass, and writes
-  nothing. It is derived from the audit file, so it survives a restart as the
-  file does; rotation (at 5 MiB) starts it again from the new file. `scope`
-  says so. The rotated `audit.jsonl.1` is not read.
+- It reads the same whole-row snapshot a page reads, in one pass over
+  `audit.jsonl.1` and then `audit.jsonl`, and writes nothing. It is derived
+  from the audit files, so it survives a restart as they do; a rotation
+  deletes the oldest generation, and its records leave the summary. `scope`
+  (`retained_audit_files`) says so. `retention` appears exactly when
+  `audit.jsonl.1` exists, as on a walk's last page. The two files are opened as
+  one pair, and a rotation racing the opens is refused as on a page.
 - `event` still filters: only matching records are counted, and
   `event_filter` names the filter (`null` for none). `lines` is ignored.
 - `records` counts the matching records. `first_timestamp` and
