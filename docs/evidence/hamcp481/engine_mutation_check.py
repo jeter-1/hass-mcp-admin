@@ -41,6 +41,19 @@ trigger, the spans, the alignment, the call bound and the full-page rule.
 The per-type size's mutants (page_rows_any_type, page_sizes_not_derived and
 page_arguments_one_size) went with it.
 
+HAMCP-537 (2.13.0): automations and scripts are read from the mounted
+configuration files and scenes from the states and the registry, so the
+automation, script and scene sub-calls went, and with their rows the
+mutants nullable_widened, entity_rows_unchecked,
+entity_id_grammar_unchecked and entity_id_prefix_unchecked (the guards are
+gone: a helper row has no nullable key and its entity id is not checked as
+strict). script_id_unfilled, scene_id_unfilled, scene_id_registry_unused
+and references_default_dropped are re-anchored to the native records;
+graph_script_id_unfilled and graph_scene_id_registry_unused cover the
+graph-only records. row_kind_unchecked and helper_type_optional are
+re-anchored to the helper-only row check. The wiring's own mutants are in
+``docs/evidence/hamcp537/wiring_mutation_check.py``.
+
 HAMCP-522 (2.11.0 Lane B1): the area modes draw their candidates from the
 state rows, and ``state_rows`` keeps no set of malformed ids. So
 hidden_area_member_listed drops ``kept()`` from the area candidates,
@@ -180,15 +193,24 @@ MUTANTS = {
     "upstream_partial_unreported": ("configs", "if outcome.upstream_partial:", "if False:"),
     # HAMCP-501 W6 S1: the per-type incomplete code and the entity-row ids.
     "subcall_incomplete_unreported": ("configs", "    elif outcome.status == subcalls.INCOMPLETE:", "    elif False:"),
+    # HAMCP-537: the script and scene ids of the native records.
     "script_id_unfilled": (
-        "configs", '    if search_type == "script" and record.get("script_id") is None:\n'
-                   '        record["script_id"] = slug\n    elif', "    if"),
+        "configs", 'extra = {"script_id": unique_id or entity_id.removeprefix("script.")}',
+        'extra = {"script_id": unique_id}'),
+    "graph_script_id_unfilled": (
+        "configs", '                record["script_id"] = entity_id.removeprefix("script.")\n', ""),
     "scene_id_unfilled": (
-        "configs", '    elif search_type == "scene" and record.get("scene_id") is None:\n', "    elif False:\n"),
+        "configs", "            if type(scene_config_id) is str:\n                # The component",
+        "            if False:\n                # The component"),
     "scene_id_registry_unused": (
-        "configs", '        record["scene_id"] = slug_map.get(slug) or slug\n    # The component',
-        '        record["scene_id"] = slug\n    # The component'),
-    "references_default_dropped": ("configs", '    record.setdefault("match_in_references", False)\n', ""),
+        "configs", "        scene_id = slug_map.get(slug) or slug\n        body = None",
+        "        scene_id = slug\n        body = None"),
+    "graph_scene_id_registry_unused": (
+        "configs", '                record["scene_id"] = slug_map.get(slug) or slug\n',
+        '                record["scene_id"] = slug\n'),
+    "references_default_dropped": (
+        "configs", '"match_in_name": scored[1], "match_in_config": scored[2],\n            "match_in_references": False}',
+        '"match_in_name": scored[1], "match_in_config": scored[2]}'),
     "config_order_reversed": (
         "configs", 'tagged.sort(key=lambda item: -item[1]["score"])', 'tagged.sort(key=lambda item: item[1]["score"])'),
     # subcalls.py: the page and row shapes and the scan stops.
@@ -202,16 +224,10 @@ MUTANTS = {
         "subcalls", '"helper": frozenset({"entity_id", "entry_id", "helper_type", "name",',
         '"helper": frozenset({"entity_id", "entry_id", "helper_type", "name", "friendly_name",'),
     "row_score_unchecked": ("subcalls", "    if type(score) is not int:\n        return False\n", ""),
-    "row_kind_unchecked": ("subcalls", "        if type(value) is not _ROW_KINDS[key]:", "        if False:"),
-    "helper_type_optional": ("subcalls", 'return search_type != "helper" or "helper_type" in row', "return True"),
-    # HAMCP-501 W6 S1: the entity-type rows and the repeated-row stop.
-    "nullable_widened": ("subcalls", "(value is None and key in _NULLABLE)", "value is None"),
-    "entity_rows_unchecked": (
-        "subcalls", "    if search_type in ENTITY_TYPES:\n        entity_id", "    if False:\n        entity_id"),
-    "entity_id_grammar_unchecked": (
-        "subcalls", "                and STRICT_ENTITY_ID.fullmatch(entity_id) is not None\n", ""),
-    "entity_id_prefix_unchecked": (
-        "subcalls", '\n                and entity_id.startswith(f"{search_type}."))', ")"),
+    "row_kind_unchecked": (
+        "subcalls", '        if key != "score" and type(value) is not _ROW_KINDS[key]:', "        if False:"),
+    "helper_type_optional": ("subcalls", '    return "helper_type" in row\n', "    return True\n"),
+    # HAMCP-501 W6 S1: the repeated-row stop.
     "page_repeat_allowed": (
         "subcalls", "if len(set(page_ids)) != len(page_ids) or not seen.isdisjoint(page_ids):",
         "if not seen.isdisjoint(page_ids):"),
