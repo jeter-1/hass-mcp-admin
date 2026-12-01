@@ -14,8 +14,9 @@ exception rule, the labels read rule or a sub-call row rule.
 The suite's AST reachability tests parse the files on disk, so a mutant does
 not reach them; every mutant in ``MUTANTS`` is killed by a behavior test.
 ``EQUIVALENT`` holds an edit that changes no observable outcome, with the
-reason; it is run and reported, not required to fail. It is empty: its one
-edit, the configuration-body time budget, went with the body reads.
+reason; it is run and reported, not required to fail. HAMCP-501 W6 S1
+emptied it (the configuration-body time budget went with the body reads);
+HAMCP-537 adds row_keys_any_type (below).
 
 HAMCP-447 (2.11.0 Lane B2): dashboards are searched natively
 (``search/dashboards.py``), so the dashboard sub-call's mutants went with it:
@@ -51,7 +52,12 @@ strict). script_id_unfilled, scene_id_unfilled, scene_id_registry_unused
 and references_default_dropped are re-anchored to the native records;
 graph_script_id_unfilled and graph_scene_id_registry_unused cover the
 graph-only records. row_kind_unchecked and helper_type_optional are
-re-anchored to the helper-only row check. The wiring's own mutants are in
+re-anchored to the helper-only row check. With the helper the one sub-call
+type, row_keys_any_type is equivalent: the helper's row keys are every
+admitted key. The helper scan's repeated-row guards (page_repeat_allowed,
+scan_repeat_allowed, seen_not_updated) are killed by a helper scan test,
+since the automation scan test that killed them went with its sub-call.
+The wiring's own mutants are in
 ``docs/evidence/hamcp537/wiring_mutation_check.py``.
 
 HAMCP-522 (2.11.0 Lane B1): the area modes draw their candidates from the
@@ -219,8 +225,6 @@ MUTANTS = {
         "subcalls", "if type(row) is not dict or not set(row) <= _ROW_KEYS[search_type]:",
         "if type(row) is not dict:"),
     # HAMCP-501 W6 S1: every type's row keys are its own.
-    "row_keys_any_type": (
-        "subcalls", "not set(row) <= _ROW_KEYS[search_type]:", 'not set(row) <= set(_ROW_KINDS) | {"score"}:'),
     "helper_row_keys_widened": (
         "subcalls", '"helper": frozenset({"entity_id", "entry_id", "helper_type", "name",',
         '"helper": frozenset({"entity_id", "entry_id", "helper_type", "name", "friendly_name",'),
@@ -317,9 +321,15 @@ MUTANTS = {
         "reply", "if check.redacted_field_count or check.truncated_field_count or check.value != reply:",
         "if check.redacted_field_count or check.truncated_field_count:"),
 }
-# Run and reported, but not required to fail a test. Empty since HAMCP-501
-# W6 S1 (see the module docstring).
-EQUIVALENT: dict = {}
+# Run and reported, but not required to fail a test (see the module
+# docstring).
+EQUIVALENT: dict = {
+    # HAMCP-537: the helper is the one sub-call type, and its row keys are
+    # every admitted key (a test pins it), so the per-type keys and the
+    # admitted keys are one set.
+    "row_keys_any_type": (
+        "subcalls", "not set(row) <= _ROW_KEYS[search_type]:", 'not set(row) <= set(_ROW_KINDS) | {"score"}:'),
+}
 
 
 class _Mutant(importlib.abc.MetaPathFinder, importlib.abc.Loader):

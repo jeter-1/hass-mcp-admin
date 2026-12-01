@@ -670,6 +670,21 @@ class LadderTests(unittest.IsolatedAsyncioTestCase):
             outcome = await self.scan(read)
         self.assertEqual((outcome.status, len(outcome.rows), len(self.calls)), (subcalls.INCOMPLETE, 5, 8))
 
+    async def test_a_repeated_row_ends_the_scan_incomplete(self):
+        # An entity id seen twice in one scan, in one page or across pages:
+        # the upstream order moved under the scan. The rows already held are
+        # kept; the repeated page adds none.
+        rows = [self.row(index) for index in range(FIRST)]
+        for label, pages, held in (
+                ("one page", [page([rows[0], rows[1], rows[0]], total=3)], ()),
+                ("across pages", [page(rows, has_more=True, total=FIRST + 1),
+                                  page([rows[0]], total=FIRST + 1)], tuple(rows))):
+            with self.subTest(label=label):
+                reader = AsyncMock(side_effect=pages)
+                outcome = await self.scan(reader)
+                self.assertEqual((outcome.status, outcome.rows, outcome.pages),
+                                 (subcalls.INCOMPLETE, held, len(pages)))
+
     async def test_the_deadline_spans_the_step_downs(self):
         rows, read = self.reader(400, fits={160: 1})
         clock = iter([0.0, 0.0, 0.0, 0.0, 61.0])
@@ -1621,6 +1636,11 @@ class NativeBodyTests(World):
         self.drop_registry("scene.other")
         result = await self.go(query="other scene", search_types=["scene"])
         self.assertEqual(ids(result, "scenes", "scene_id"), [("scene.other", "other")])
+        # A Home Assistant scene's state id is its id, with no registry row.
+        self.values["states"].append(st("scene.created", "unknown", "Created scene",
+                                        id="created_uid", entity_id=["light.hall"]))
+        result = await self.go(query="created scene", search_types=["scene"])
+        self.assertEqual(ids(result, "scenes", "scene_id"), [("scene.created", "created_uid")])
         # A script id: the registry's unique id (the file key), else the slug.
         result = await self.go(query="wake", search_types=["script"])
         self.assertEqual(ids(result, "scripts", "script_id"), [("script.wake", "wake")])
@@ -1937,6 +1957,21 @@ class GraphTests(World):
                     result = await self.go(query="light.kitchen")
                 self.assertEqual(reasons_of(result)[("not_searched", "config", "graph_unavailable")], None)
                 self.assertEqual(result["scripts"], [])
+
+    async def test_a_graph_only_scene_takes_its_registry_id(self):
+        # A scene the graph names but no corpus matches: its id is the
+        # registry's unique id, else its slug.
+        with patch.dict(RELATED, {"light.kitchen": {"scene": ["scene.other"]}}):
+            result = await self.go(query="light.kitchen", search_types=["scene"])
+            other = [(r["scene_id"], r["match_in_config"], r["match_in_references"])
+                     for r in result["scenes"] if r["entity_id"] == "scene.other"]
+            self.assertEqual(other, [("hue_other", False, True)])
+            self.values["config/entity_registry/list"] = [
+                row for row in self.values["config/entity_registry/list"]
+                if row["entity_id"] != "scene.other"]
+            result = await self.go(query="light.kitchen", search_types=["scene"])
+            other = [r["scene_id"] for r in result["scenes"] if r["entity_id"] == "scene.other"]
+            self.assertEqual(other, ["other"])
 
     async def test_a_non_ascii_entity_id_query_is_never_sent(self):
         result = await self.go(query="light.k٣")
