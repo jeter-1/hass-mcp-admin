@@ -41,7 +41,7 @@ def archive(value, name="publication-handoff.json"):
     return output.getvalue()
 
 
-class HandoffTests(unittest.TestCase):
+class HandoffFixture(unittest.TestCase):
     def setUp(self):
         self.receipt = {
             "schema": 1, "repository": handoff.REPOSITORY, "pr_number": 5,
@@ -135,6 +135,8 @@ class HandoffTests(unittest.TestCase):
         return handoff_verify.verify(7, 1, MERGE, self.api, self.git,
                                      sleep=self.sleeps.append, log=self.logs.append)
 
+
+class HandoffTests(HandoffFixture):
     def test_owner_ready_merge_round_trip_identifies_actual_merge_commit(self):
         env = {"GITHUB_REPOSITORY": handoff.REPOSITORY, "GITHUB_ACTOR": "jeter-1",
                "GITHUB_TRIGGERING_ACTOR": "jeter-1", "AUTHORIZED_BASE_SHA": BASE,
@@ -145,6 +147,10 @@ class HandoffTests(unittest.TestCase):
             result = handoff.produce(env, {"event_id": 10}, self.api, self.git)
             handoff.guard(MERGE, MERGE, self.git)
         self.assertEqual(result, self.receipt)
+        # The PR head descends from the base but is not main: the moved-base
+        # path still refuses because the merge's first parent does not descend from it.
+        self.git_data[("merge-base", BASE, HEAD)] = BASE
+        self.git_data[("merge-base", HEAD, BASE)] = BASE
         with self.assertRaises(ValueError):
             handoff.produce({**env, "GITHUB_WORKFLOW_SHA": HEAD}, {"event_id": 10}, self.api, self.git)
         self.assertEqual(self.verify(), {"release_action": "inspect", "release_sha": MERGE,
@@ -436,7 +442,12 @@ class HandoffTests(unittest.TestCase):
         # HAMCP-204: write jobs import publication_handoff; the locked YAML
         # reader is reachable only through the detect-release entry point.
         self.assertFalse(hasattr(handoff, "config_version"))
-        self.assertNotIn("yaml", (ROOT / "scripts/publication_handoff.py").read_text())
+        # HAMCP-572: the one permitted "yaml" text is the VERSION_SOURCE data
+        # path shared with the verifier; no code may name or load a YAML module.
+        text = (ROOT / "scripts/publication_handoff.py").read_text()
+        self.assertEqual(text.count("yaml"), 1)
+        self.assertEqual(handoff.VERSION_SOURCE, "hass_mcp_engineering_beta/config.yaml")
+        self.assertIn('VERSION_SOURCE = "hass_mcp_engineering_beta/config.yaml"\n', text)
         with self.assertRaises(TypeError):
             handoff.verify(7, 1, MERGE, self.api, self.git)
         with patch.object(sys, "argv", ["publication_handoff.py", "verify"]), \
@@ -469,6 +480,252 @@ class HandoffTests(unittest.TestCase):
             handoff.merged_pr(5, base, head, merge, self.api, git)
             with self.assertRaises(ValueError):
                 handoff.merged_pr(5, head, base, merge, self.api, git)
+
+
+WORKFLOW, PARENT = "e" * 40, "f" * 40
+CONFIG = handoff.VERSION_SOURCE
+STAGED = handoff.STAGED_RELEASE
+
+
+class MovedBaseSkipTests(HandoffFixture):
+    """HAMCP-572: main moved after the PR's recorded base. The producer records
+    one closed skip when there is no release transition; it never publishes."""
+
+    def setUp(self):
+        super().setUp()
+        # BASE -> WORKFLOW (main at Ready) -> PARENT (main at merge) -> MERGE.
+        self.git_data.update({
+            ("merge-base", BASE, WORKFLOW): BASE,
+            ("merge-base", WORKFLOW, PARENT): WORKFLOW,
+            # The PR head is never on main's line from WORKFLOW.
+            ("merge-base", WORKFLOW, HEAD): BASE,
+            ("show", "-s", "--format=%P", PARENT): WORKFLOW,
+            ("show", "-s", "--format=%P", MERGE): f"{PARENT} {HEAD}",
+            ("merge-tree", "--write-tree", PARENT, HEAD): TREE,
+            ("rev-parse", f"{PARENT}:{CONFIG}"): "1" * 40,
+            ("rev-parse", f"{MERGE}:{CONFIG}"): "1" * 40,
+            ("ls-tree", "--name-only", PARENT, "--", STAGED): "",
+            ("show", f"{PARENT}:{CONFIG}"): 'version: "2.3.0"',
+            ("show", f"{MERGE}:{CONFIG}"): 'version: "2.3.0"',
+        })
+        self.env = {"GITHUB_REPOSITORY": handoff.REPOSITORY, "GITHUB_ACTOR": "jeter-1",
+                    "GITHUB_TRIGGERING_ACTOR": "jeter-1", "AUTHORIZED_BASE_SHA": BASE,
+                    "AUTHORIZED_HEAD_SHA": HEAD, "PR_NUMBER": "5", "GITHUB_RUN_ID": "7",
+                    "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_NAME": "pull_request_target",
+                    "GITHUB_WORKFLOW_SHA": WORKFLOW}
+        self.skip = {
+            "schema": 1, "repository": handoff.REPOSITORY, "pr_number": 5,
+            "base_sha": BASE, "head_sha": HEAD, "merge_sha": MERGE,
+            "merge_parent_sha": PARENT, "workflow_sha": WORKFLOW, "ready_event_id": 10,
+            "source_run_id": 7, "source_run_attempt": 1,
+            "source_event": "pull_request_target", "skip_reason": handoff.SKIP_REASON,
+        }
+        self.bind_artifact(archive(self.skip))
+
+    def produce(self, **env):
+        return handoff.produce({**self.env, **env}, {"event_id": 10}, self.api, self.git)
+
+    def assert_refused(self, category, call):
+        with self.assertRaises(handoff.Refusal) as refused:
+            call()
+        self.assertEqual(str(refused.exception), category)
+
+    def test_moved_base_without_release_transition_records_closed_skip(self):
+        with patch.dict(sys.modules, {"yaml": None}):
+            result = self.produce()
+        self.assertEqual(result, self.skip)
+        self.assertEqual(set(result), handoff.SKIP_FIELDS)
+        self.assertNotIn("source_workflow_sha", result)
+        self.assertEqual(self.verify(), {"release_action": "none"})
+
+    def test_cli_names_the_skip_and_writes_the_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ready, output = Path(directory, "ready.json"), Path(directory, "out.json")
+            ready.write_text('{"event_id": 10}')
+            printed = io.StringIO()
+            with patch.object(sys, "argv", ["publication_handoff.py", "produce", "--ready", str(ready),
+                                            "--output", str(output)]), \
+                    patch.object(handoff, "produce", return_value=self.skip), \
+                    patch("sys.stdout", printed):
+                handoff.main()
+            self.assertEqual(json.loads(output.read_text()), self.skip)
+        self.assertIn("Publication handoff skipped: " + handoff.SKIP_REASON, printed.getvalue())
+        self.assertIn("no publication authority", printed.getvalue())
+
+    def test_moved_base_with_a_release_transition_refuses(self):
+        for key, value in (
+            (("rev-parse", f"{MERGE}:{CONFIG}"), "2" * 40),
+            (("rev-parse", f"{PARENT}:{CONFIG}"), "2" * 40),
+            (("ls-tree", "--name-only", MERGE, "--", STAGED), STAGED),
+            (("ls-tree", "--name-only", PARENT, "--", STAGED), STAGED),
+        ):
+            with self.subTest(key=key):
+                old = self.git_data[key]
+                self.git_data[key] = value
+                self.assert_refused("skip_on_release_transition", self.produce)
+                self.git_data[key] = old
+
+    def test_non_descendant_or_malformed_workflow_sha_refuses(self):
+        for key, value in ((("merge-base", BASE, WORKFLOW), "9" * 40),
+                           (("merge-base", WORKFLOW, PARENT), PARENT)):
+            with self.subTest(key=key):
+                old = self.git_data[key]
+                self.git_data[key] = value
+                self.assert_refused("producer_workflow_base_mismatch", self.produce)
+                self.git_data[key] = old
+        for bad in (None, "", "E" * 40, WORKFLOW[:39], WORKFLOW + "0"):
+            with self.subTest(workflow=bad):
+                env = {**self.env, "GITHUB_WORKFLOW_SHA": bad}
+                if bad is None:
+                    del env["GITHUB_WORKFLOW_SHA"]
+                with self.assertRaises(handoff.Refusal) as refused:
+                    handoff.produce(env, {"event_id": 10}, self.api, self.git)
+                self.assertEqual(str(refused.exception), "producer_workflow_base_mismatch")
+
+    def test_untrusted_checkout_or_event_still_refuses_on_a_moved_base(self):
+        self.git_data[("rev-parse", "HEAD")] = WORKFLOW
+        self.assert_refused("untrusted_producer_checkout", self.produce)
+        self.git_data[("rev-parse", "HEAD")] = BASE
+        self.assert_refused("wrong_event", lambda: self.produce(GITHUB_EVENT_NAME="push"))
+
+    def test_parents_must_be_the_main_tip_and_the_exact_head(self):
+        other = "9" * 40
+        self.git_data[("merge-base", WORKFLOW, other)] = WORKFLOW
+        self.git_data[("merge-tree", "--write-tree", other, HEAD)] = TREE
+        for parents in (PARENT, f"{PARENT} {HEAD} {other}", f"{HEAD} {PARENT}",
+                        f"{PARENT} {other}", f"{other} {PARENT}", ""):
+            with self.subTest(parents=parents):
+                self.git_data[("show", "-s", "--format=%P", MERGE)] = parents
+                with self.assertRaises(ValueError):
+                    self.produce()
+        self.git_data[("show", "-s", "--format=%P", MERGE)] = f"{PARENT} {HEAD}"
+        self.git_data[("merge-tree", "--write-tree", PARENT, HEAD)] = "9" * 40
+        self.assert_refused("merge_tree_mismatch", self.produce)
+
+    def test_moved_base_still_requires_owner_ready_before_merge_and_exact_pr(self):
+        for field, value in (("merged", False), ("draft", True), ("merge_commit_sha", PARENT)):
+            with self.subTest(field=field):
+                old = self.pr[field]
+                self.pr[field] = value
+                with self.assertRaises(ValueError):
+                    self.produce()
+                self.pr[field] = old
+        self.pr["head"]["sha"] = PARENT
+        with self.assertRaises(ValueError):
+            self.produce()
+        self.pr["head"]["sha"] = HEAD
+        self.events[1]["actor"] = {"login": "someone-else"}
+        with self.assertRaises(ValueError):
+            self.produce()
+
+    def test_skip_record_on_a_release_transition_refuses_in_verify(self):
+        self.git_data[("show", f"{MERGE}:{CONFIG}")] = 'version: "2.3.1"'
+        self.assert_refused("skip_on_release_transition", self.verify)
+
+    def test_skip_record_with_staged_release_parent_refuses_in_verify(self):
+        self.git_data[("ls-tree", "--name-only", PARENT, "--", STAGED)] = STAGED
+        self.assert_refused("unmaterialized_release", self.verify)
+
+    def test_skip_record_identity_is_closed(self):
+        for change in ({"skip_reason": "other"}, {"workflow_sha": BASE}, {"schema": 2},
+                       {"source_run_id": 8}, {"merge_parent_sha": "not-a-sha"},
+                       {"source_event": "push"}, {"repository": "other/repo"}):
+            with self.subTest(change=change):
+                self.bind_artifact(archive({**self.skip, **change}))
+                with self.assertRaises(ValueError):
+                    self.verify()
+        extra = {**self.skip, "release_sha": MERGE}
+        missing = {key: value for key, value in self.skip.items() if key != "workflow_sha"}
+        for value in (extra, missing, {**self.receipt, "skip_reason": handoff.SKIP_REASON}):
+            with self.subTest(keys=sorted(value)):
+                self.bind_artifact(archive(value))
+                self.assert_refused("receipt_shape", self.verify)
+
+    def test_skip_verify_rebinds_run_commit_and_ancestry(self):
+        self.run["head_sha"] = PARENT
+        self.job["head_sha"] = PARENT
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.run.update(event="issue_comment", head_sha=WORKFLOW)
+        self.job["head_sha"] = WORKFLOW
+        self.bind_artifact(archive({**self.skip, "source_event": "issue_comment"}))
+        self.assertEqual(self.verify(), {"release_action": "none"})
+        for key, value in ((("merge-base", BASE, WORKFLOW), "9" * 40),
+                           (("merge-base", WORKFLOW, PARENT), PARENT)):
+            with self.subTest(key=key):
+                old = self.git_data[key]
+                self.git_data[key] = value
+                self.assert_refused("producer_workflow_base_mismatch", self.verify)
+                self.git_data[key] = old
+
+    def test_no_skip_record_ever_yields_publication(self):
+        """Property: across every combination of version change, staged
+        release, policy drift and event, a skip-shaped record either refuses or
+        returns release_action none. It never returns a binding."""
+        policy_key = ("rev-parse", f"{BASE}:{handoff.PRODUCER}")
+        outcomes = set()
+        for version in ('version: "2.3.0"', 'version: "2.3.1"', 'version: "9.9.9"'):
+            for staged in ("", STAGED):
+                for policy in (self.git_data[policy_key], "changed policy"):
+                    for event in ("pull_request_target", "issue_comment"):
+                        with self.subTest(version=version, staged=staged, policy=policy, event=event):
+                            self.git_data[("show", f"{MERGE}:{CONFIG}")] = version
+                            self.git_data[("ls-tree", "--name-only", PARENT, "--", STAGED)] = staged
+                            self.git_data[policy_key] = policy
+                            run_head = HEAD if event == "pull_request_target" else WORKFLOW
+                            self.run.update(event=event, head_sha=run_head)
+                            self.job["head_sha"] = run_head
+                            self.bind_artifact(archive({**self.skip, "source_event": event}))
+                            try:
+                                result = self.verify()
+                            except ValueError:
+                                outcomes.add("refused")
+                                continue
+                            self.assertEqual(result, {"release_action": "none"})
+                            outcomes.add("none")
+        self.assertEqual(outcomes, {"refused", "none"})
+
+    def test_skip_branch_mutant_that_drops_the_version_guard_is_caught(self):
+        """Mutant: if verify returned none before comparing versions, a skip on
+        a release transition would silently pass. The guard test above kills it;
+        this pins that the guard is the one deciding."""
+        self.git_data[("show", f"{MERGE}:{CONFIG}")] = 'version: "2.3.1"'
+        calls = []
+
+        def version_of(ref, run_git):
+            calls.append(ref)
+            return handoff_verify.config_version(ref, run_git)
+
+        with self.assertRaises(handoff.Refusal) as refused:
+            handoff.verify(7, 1, MERGE, self.api, self.git, version_of=version_of,
+                           sleep=self.sleeps.append, log=self.logs.append)
+        self.assertEqual(str(refused.exception), "skip_on_release_transition")
+        self.assertEqual(calls, [PARENT, MERGE])
+
+    def test_release_transition_paths_are_one_shared_definition(self):
+        # The producer's skip and verify()'s version decision read the same
+        # constants; no second literal list of release-authority paths exists.
+        for name in ("publication_handoff.py", "publication_handoff_verify.py"):
+            text = (ROOT / "scripts" / name).read_text()
+            with self.subTest(script=name):
+                self.assertEqual(text.count("hass_mcp_engineering_beta/config.yaml"),
+                                 1 if name == "publication_handoff.py" else 0)
+                self.assertEqual(text.count(".release/next-version"),
+                                 1 if name == "publication_handoff.py" else 0)
+        self.git_data[("show", f"{BASE}:{CONFIG}")] = 'version: "2.3.0"'
+        seen = []
+        handoff_verify.config_version(BASE, lambda *args: seen.append(args) or 'version: "1"')
+        self.assertEqual(seen, [("show", f"{BASE}:{CONFIG}")])
+
+    def test_unmoved_base_keeps_the_exact_receipt(self):
+        self.git_data[("show", "-s", "--format=%P", MERGE)] = f"{BASE} {HEAD}"
+        result = self.produce(GITHUB_WORKFLOW_SHA=BASE)
+        self.assertEqual(result, self.receipt)
+        # A moved-base merge never satisfies the exact receipt's parent check.
+        self.git_data[("show", "-s", "--format=%P", MERGE)] = f"{PARENT} {HEAD}"
+        self.assert_refused("merge_parents_mismatch", lambda: self.produce(GITHUB_WORKFLOW_SHA=BASE))
+        self.assertIn("source_workflow_sha", result)
+        self.assertNotIn("skip_reason", result)
 
 
 class TimelinePaginationTests(unittest.TestCase):
