@@ -22,7 +22,7 @@ def config_version(ref, run_git):
     locked parser is imported only by this read-only verifier: the handoff,
     receipt and claim modules that write jobs run remain stdlib (HAMCP-204).
     """
-    text = run_git("show", f"{sha(ref)}:hass_mcp_engineering_beta/config.yaml")
+    text = run_git("show", f"{sha(ref)}:{handoff.VERSION_SOURCE}")
     require(len(text.encode("utf-8")) <= 65_536, "release_version_unavailable")
     try:
         import yaml
