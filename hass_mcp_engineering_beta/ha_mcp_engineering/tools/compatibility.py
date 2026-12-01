@@ -1316,6 +1316,9 @@ def _audit_prefix_digest(mac: Any) -> str:
 AUDIT_ROTATED_SUFFIX = ".1"
 AUDIT_OPEN_ATTEMPTS = 3
 AUDIT_RETENTION_DISCLOSURE = "older_generations_deleted"
+AUDIT_ROTATING_MESSAGE = (
+    "The audit log rotated while it was being opened. Retry the call."
+)
 
 
 def _audit_identity_at(path: str) -> str | None:
@@ -1337,8 +1340,10 @@ def _open_audit_generations(path: str) -> tuple[Any, Any]:
 
     The rotated file is opened first, then the current one; the pair holds
     only if the rotated name still names the file opened first, so no
-    rotation fell between the opens. Raises ``READ_BUSY`` when rotations keep
-    racing the opens.
+    rotation fell between the opens. When both names are the same file (a
+    hard link or a symlink; the writer never makes one), the rotated handle
+    is dropped so no record is read twice. Raises ``READ_BUSY`` when
+    rotations keep racing the opens.
     """
 
     for _ in range(AUDIT_OPEN_ATTEMPTS):
@@ -1346,12 +1351,20 @@ def _open_audit_generations(path: str) -> tuple[Any, Any]:
         current = _audit_open_or_none(path)
         held = None if rotated is None else _audit_file_identity(os.fstat(rotated.fileno()))
         if _audit_identity_at(path + AUDIT_ROTATED_SUFFIX) == held:
+            if (
+                current is not None
+                and held is not None
+                and _audit_file_identity(os.fstat(current.fileno())) == held
+            ):
+                rotated.close()
+                return current, None
             return current, rotated
         for handle in (current, rotated):
             if handle is not None:
                 handle.close()
     raise GovernanceError(
         ErrorCode.READ_BUSY,
+        AUDIT_ROTATING_MESSAGE,
         details={"field": "audit_log", "reason": "audit_log_rotating"},
     )
 
@@ -1456,9 +1469,10 @@ def _audit_page_trailer(
     return json.dumps({AUDIT_PAGE_TRAILER_KEY: page}) + "\n"
 
 
-# HAMCP-518: a summary is derived from the current audit file in one pass and
-# writes nothing, so it survives a restart exactly as the file does. Every
-# name it reports and every map it builds is bounded. To fit the response
+# HAMCP-518, HAMCP-555: a summary is derived from the retained audit files
+# (the rotated ``.1``, then the current file) in one pass and writes nothing,
+# so it survives a restart exactly as the files do. Every name it reports and
+# every map it builds is bounded. To fit the response
 # limit it drops whole tools, then folds named events into ``other``, counting
 # both. What is left (the fixed keys, ``event_filter``, the two timestamps and
 # one ``other`` count) is under 1 KiB, the smallest allowed limit.

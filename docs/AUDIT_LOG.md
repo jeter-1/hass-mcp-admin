@@ -92,7 +92,11 @@ and a walk covers both:
 - The two files are opened as one pair, rotated first. If a rotation falls
   between the two opens, the pair is reopened; after three such races the
   call is refused with `read_busy` (`details`: `field` `audit_log`,
-  `reason` `audit_log_rotating`). It is retryable and reads no record.
+  `reason` `audit_log_rotating`; the message says the log rotated while it
+  was being opened). It is retryable and reads no record.
+- If both names are the same file (a hard link or a symlink; the writer never
+  makes one), it is read once, as the current file only: no record twice,
+  no `retention`.
 
 The cursor is opaque and signed (HMAC-SHA256 with a key generated per process).
 It carries a format version, a byte offset into the log, a truncated SHA-256 of

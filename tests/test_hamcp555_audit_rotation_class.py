@@ -395,6 +395,10 @@ class RotationRaceTests(_RotationCase):
                 self.assertEqual(failure["error_code"], ErrorCode.READ_BUSY.value)
                 self.assertEqual(failure["details"], busy)
                 self.assertIs(failure["retryable"], True)
+                # The sentence names the rotation, not a busy read slot
+                # (Cursor r1 HAMCP555-R1-2).
+                self.assertEqual(failure["message"],
+                                 "The audit log rotated while it was being opened. Retry the call.")
                 self.assertEqual(len(opened), 2 * compatibility.AUDIT_OPEN_ATTEMPTS)
                 self.assertNotIn("record-content-marker", json.dumps(failure))
 
@@ -519,6 +523,50 @@ class SummaryTests(_RotationCase):
             name: sum(1 for entry in entries if EVENTS[entry % len(EVENTS)] == name)
             for name in EVENTS if any(EVENTS[entry % len(EVENTS)] == name for entry in entries)
         })
+
+
+class SameFileTests(_RotationCase):
+    """Both names are one file: each record is read once (Cursor r1 HAMCP555-R1-1).
+
+    The writer never makes this layout; a hard link or a symlink can.
+    """
+
+    def link(self, how: str) -> None:
+        if how == "hardlink":
+            os.link(self.path, self.rotated)
+        else:
+            os.symlink(self.path.name, self.rotated)
+
+    async def test_a_walk_reads_each_record_once(self):
+        for how in ("hardlink", "symlink"):
+            with self.subTest(how=how):
+                self.put(self.path, range(6))
+                self.link(how)
+                pages = await self.walk(lines=2)
+                self.assertEqual(self.walked(pages), list(range(6)))
+                self.assertNotIn("retention", pages[-1][2])
+                self.rotated.unlink()
+
+    async def test_a_summary_counts_each_record_once(self):
+        for how in ("hardlink", "symlink"):
+            with self.subTest(how=how):
+                self.put(self.path, range(4))
+                self.link(how)
+                rendered = await compatibility.get_audit_log(summary=True)
+                summary = json.loads(rendered)[compatibility.AUDIT_SUMMARY_KEY]
+                self.assertEqual(summary["records"], 4)
+                self.assertNotIn("retention", summary)
+                self.rotated.unlink()
+
+    async def test_only_the_current_handle_stays_open(self):
+        self.put(self.path, range(2))
+        os.link(self.path, self.rotated)
+        current, rotated = compatibility._open_audit_generations(str(self.path))
+        try:
+            self.assertIsNone(rotated)
+            self.assertEqual(current.name, str(self.path))
+        finally:
+            current.close()
 
 
 class TrailerOracleTests(unittest.TestCase):
