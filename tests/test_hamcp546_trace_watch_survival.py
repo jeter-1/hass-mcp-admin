@@ -762,14 +762,17 @@ class CounterTests(WatchCase):
         self.assertEqual({key: row[key] for key in c.COUNTER_SCOPES}, {
             "captured_count": 6, "evicted_count": 3, "unreadable_evicted_count": 1,
             "snapshots_held": 3, "uncaptured_runs": 1,
-            "duplicate_condition_blocked_count": 0})
+            "duplicate_condition_blocked_count": 0,
+            # HAMCP-389: runtime only; r3's refusal was before the restart.
+            "recent_protected_count": 0})
         self.assertEqual(row["captured_count"] - row["evicted_count"], row["snapshots_held"])
         value, _ = await self.service.watch(action="list")
         self.assertEqual(value["counter_scopes"], c.COUNTER_SCOPES)
         self.assertEqual(set(c.COUNTER_SCOPES), {"captured_count", "evicted_count",
                                                  "unreadable_evicted_count", "snapshots_held",
                                                  "uncaptured_runs",
-                                                 "duplicate_condition_blocked_count"})
+                                                 "duplicate_condition_blocked_count",
+                                                 "recent_protected_count"})
 
     async def test_no_extra_core_frames(self):
         with patch.object(c, "WATCH_QUOTA", 2):
