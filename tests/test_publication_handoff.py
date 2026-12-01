@@ -702,6 +702,54 @@ class MovedBaseSkipTests(HandoffFixture):
         self.assertEqual(str(refused.exception), "skip_on_release_transition")
         self.assertEqual(calls, [PARENT, MERGE])
 
+    def test_real_git_moved_base_ancestry_and_release_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.run(["git", "-C", directory, *args], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            def commit(path, text, message):
+                Path(directory, path).parent.mkdir(parents=True, exist_ok=True)
+                Path(directory, path).write_text(text)
+                git("add", ".")
+                git("commit", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            git("init", "-b", "main")
+            git("config", "user.name", "Synthetic fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            base = commit(CONFIG, 'version: "2.3.0"\n', "base")
+            workflow = commit("docs/a.md", "a\n", "main moves")
+            parent = commit("docs/b.md", "b\n", "main moves again")
+            git("switch", "-c", "feature", base)
+            head = commit("docs/c.md", "c\n", "head")
+            git("switch", "main")
+            git("merge", "--no-ff", "feature", "-m", "merge")
+            merge = git("rev-parse", "HEAD")
+            self.assertTrue(handoff.descends(base, workflow, git))
+            self.assertTrue(handoff.descends(workflow, parent, git))
+            self.assertFalse(handoff.descends(head, parent, git))
+            self.assertFalse(handoff.descends(workflow, head, git))
+            self.assertEqual(handoff.merge_first_parent(merge, git), parent)
+            self.assertTrue(handoff.release_inputs_unchanged(parent, merge, git))
+            self.pr["head"]["sha"] = head
+            self.pr["merge_commit_sha"] = merge
+            handoff.merged_pr(5, parent, head, merge, self.api, git)
+            with self.assertRaises(ValueError):
+                handoff.merged_pr(5, base, head, merge, self.api, git)
+            with self.assertRaises(handoff.Refusal):
+                handoff.merge_first_parent(parent, git)
+            git("switch", "-c", "release", base)
+            release_head = commit(CONFIG, 'version: "2.3.1"\n', "release")
+            git("switch", "main")
+            git("merge", "--no-ff", "release", "-m", "release merge")
+            release_merge = git("rev-parse", "HEAD")
+            self.assertFalse(handoff.release_inputs_unchanged(merge, release_merge, git))
+            git("switch", "-c", "staged", merge)
+            staged = commit(STAGED, "2.3.1\n", "stage")
+            self.assertFalse(handoff.release_inputs_unchanged(merge, staged, git))
+            self.assertNotEqual(release_head, staged)
+
     def test_release_transition_paths_are_one_shared_definition(self):
         # The producer's skip and verify()'s version decision read the same
         # constants; no second literal list of release-authority paths exists.
