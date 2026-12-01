@@ -1,27 +1,72 @@
 # Changelog
 
-## 2.4.2-beta.17 - 2.13.0 build, in progress (HAMCP-573)
+## 2.4.2-beta.17 - 2.13.0 build, all items landed (HAMCP-573)
 
-Builds on 2.4.2-beta.16 (2.12.0 build, HAMCP-549, #572). In progress: items
-land through reviewed pull requests into `release/2.13.0`, and the final
-release pull request completes this entry.
+Builds on 2.4.2-beta.16 (2.12.0 build, HAMCP-549, #572). Every item pull
+request into `release/2.13.0` has merged; nothing is published or
+deployed. The final release pull request binds the Evidence tier log of the
+final release head.
 
 - Version materialized on `release/2.13.0`, created from `main` at 3cbbda7f,
   so item pull requests carry no version change. The release transition is
-  from 2.4.2-beta.16 to 2.4.2-beta.17.
-- Landed: read-coverage matrix code citations by file and unique anchor
-  instead of line numbers (HAMCP-567, #576).
-- Landed through `main`: a closed publication skip record for a merge whose
-  base moved with no release transition (HAMCP-572). Merged to `main` by #578
-  (877824fb) and brought into `release/2.13.0` by #579 (02d35df2).
-- Planned (decision sheet approved 2026-11-30): native secret-safe
-  automation, script and scene bodies for search (HAMCP-537), integrity
-  analysis of scripts and templates (HAMCP-482), dashboard integrity analysis
-  of large registries (HAMCP-307), first native parity pairs (HAMCP-541),
-  and fixes HAMCP-568, 565, 570, 566, 571, 555, 389, 577 and 578. None has
-  landed yet.
-- New in-progress `V2_4_2_BETA17` release notes and acceptance contract.
-- Rollback: pending; stated by the final release pull request.
+  from 2.4.2-beta.16 to 2.4.2-beta.17 (HAMCP-573, #580).
+- Landed: `ha_search` matches automation and script bodies natively from
+  the configuration files as saved, on the add-on's read-only configuration
+  mount, and scenes from Core states and the registry; the ha-mcp
+  automation, script and scene sub-calls are no longer called, with no
+  fallback. `!secret` and `!env_var` names are matchable, their values never
+  are; numeric body values are searchable again. New closed codes
+  `body_source_failed`, `body_not_read` and the warning
+  `config_files_differ`; the `*_subcall_incomplete` reasons no longer occur.
+  Blueprint instances whose visibility depends on a withheld value, or
+  whose blueprint carries a withheld visibility declaration, are refused as
+  `blueprint_refused` (HAMCP-537, #577 design, #588 reader, #593 wiring).
+- Landed: client-facing `FailureResponse.error` is a closed set of
+  Engineering class names, `InvalidRequest` or `InternalError`; failure
+  categories are snake_case; details carry `reason` instead of
+  `exception_type`; timestamps accept up to six fraction digits (HAMCP-570,
+  #586, #590).
+- Landed: `get_entity` local-time copies and `home_assistant_timezone`;
+  `get_automation_config` by entity_id, in the structured envelope, with a
+  marked cut for an oversized configuration (HAMCP-541, #595); the
+  field-parity matrix for pairs 1 and 2 (HAMCP-541, #587, tests only).
+- Landed: `set_automation_trace_watch` `remove` with `drop_snapshots: true`
+  deletes that watch's own held snapshots (Engineering-local only,
+  audited); watch rows and health flag stuck watches (HAMCP-389, #596).
+- Landed: `configuration_integrity_analysis` checks scripts and YAML
+  template entities for missing entities (HAMCP-482, #585).
+- Landed: dashboard integrity analysis and automation baseline capture
+  handle 10,000-entry inventories through projected reads (HAMCP-307,
+  #581).
+- Landed: `get_audit_log` reads past one rotation, with the summary `scope`
+  `retained_audit_files` and a `read_busy` `audit_log_rotating` refusal
+  (HAMCP-555, #591).
+- Landed: `get_logbook(name=...)` also matches rows by their own line name;
+  the `name_matched_no_entity` refusal no longer occurs (HAMCP-577, #592).
+- Landed: `entity_category` on `list_entity_registry` rows (HAMCP-578,
+  #594).
+- Landed fixes: history slices keep a state exactly 1 ms before a slice
+  start, with version 2 cursors (HAMCP-565, #583) and descriptions that
+  state the extra reads (HAMCP-583, #589); a caller's cancellation is no
+  longer an upstream `internal_error` (HAMCP-568, #582); a snapshot stored
+  and evicted in one poll is listed once in the capture audit (HAMCP-566,
+  #584).
+- Landed, tests and CI only: read-coverage citations by file and unique
+  anchor (HAMCP-567, #576); committed Core evidence pinned to the journal
+  (HAMCP-571, #584); a closed publication skip for a moved-base merge with
+  no release transition (HAMCP-572, merged to `main` by #578 (877824fb) and
+  brought into `release/2.13.0` by #579 (02d35df2)).
+- The catalog is unchanged: 117 tools, or 118 with the optional
+  `ha_config_get_yaml`: 91 Engineering and 26 delegated, or 27.
+- Not in this release, as in the release notes: HAMCP-445, 530, 430, 487
+  and the Class B native reads (2.14); HAMCP-579, 576, 584 and 585 (2.14
+  rows); HAMCP-580 (unscheduled); the held items HAMCP-544, 538, 540 and
+  529.
+- `V2_4_2_BETA17` release notes and acceptance contract completed, except
+  the Evidence binding and the acceptance stages 1 to 3, which the final
+  release pull request completes (HAMCP-573).
+- Rollback: restore the pre-deploy full Home Assistant backup or VM
+  snapshot, which returns 2.4.2-beta.16; no in-place downgrade.
 
 ## 2.4.2-beta.16 - 2.12.0 build, all items landed (HAMCP-549, HAMCP-569)
 
