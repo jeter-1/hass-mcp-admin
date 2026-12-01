@@ -530,6 +530,45 @@ class ClientFacingSiteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(dependency_index._failure_category(fault(RuntimeError, category)),
                                  ErrorCode.INTERNAL_SERVER_ERROR.value)
 
+    def test_every_failure_reply_error_is_a_closed_name(self):
+        """Class sweep: in every ``FailureResponse(...)`` of the package,
+        ``error=`` is a string literal, a plain name, or a
+        ``client_error_name(...)`` call, and never reads ``__name__`` or
+        ``__class__``. Failure helpers that take the exception as a parameter
+        (outside any ``except`` handler) are covered here, not by the
+        handler sweep below. The plain names today (``error``,
+        ``refusal_error`` in routing.py) are bound only to string literals."""
+
+        bad, mapped, total = [], 0, 0
+        for path in sorted(PACKAGE.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                func = getattr(node, "func", None)
+                if not (isinstance(node, ast.Call)
+                        and (getattr(func, "id", None) or getattr(func, "attr", None)) == "FailureResponse"):
+                    continue
+                total += 1
+                value = next((k.value for k in node.keywords if k.arg == "error"), None)
+                where = f"{path.relative_to(PACKAGE).as_posix()}:{node.lineno}"
+                if value is None:
+                    bad.append(f"{where} no error=")
+                    continue
+                reads_class = any(isinstance(n, ast.Attribute) and n.attr in ("__name__", "__class__")
+                                  for n in ast.walk(value))
+                closed = ((isinstance(value, ast.Constant) and isinstance(value.value, str))
+                          or isinstance(value, ast.Name)
+                          or (isinstance(value, ast.Call)
+                              and getattr(value.func, "id", None) == "client_error_name"))
+                if reads_class or not closed:
+                    bad.append(f"{where} {ast.unparse(value)}")
+                elif isinstance(value, ast.Call):
+                    mapped += 1
+        self.assertEqual(bad, [])
+        # Not vacuous: the sweep reached the mapped call sites (tool
+        # framework, provider dispatch, analysis, compatibility, dashboard).
+        self.assertGreaterEqual(mapped, 11)
+        self.assertGreaterEqual(total, 30)
+
     def test_no_caught_exception_class_name_leaves_a_log_call(self):
         """Class sweep: inside every ``except ... as name`` handler of the
         package, ``type(name).__name__`` or ``name.__class__.__name__`` is read
