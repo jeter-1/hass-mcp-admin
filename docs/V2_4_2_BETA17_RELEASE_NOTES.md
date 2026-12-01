@@ -25,7 +25,7 @@ each landed item's behavior from the landed source.
 | Item | Scope | State |
 | --- | --- | --- |
 | HAMCP-567 | Read-coverage matrix cites code by file and unique anchor, not line | landed (#576) |
-| HAMCP-572 | Closed publication skip for a merge whose base moved with no release transition | merged to `main` (#578) |
+| HAMCP-572 | Closed publication skip for a merge whose base moved with no release transition | landed (#578 to `main`, #579 into `release/2.13.0`) |
 | HAMCP-537 | Native secret-safe automation, script and scene bodies for search | not landed |
 | HAMCP-482 | Configuration integrity analysis of scripts and templates | not landed |
 | HAMCP-307 | Dashboard integrity analysis of large registries | not landed |

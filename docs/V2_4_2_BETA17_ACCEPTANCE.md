@@ -35,16 +35,16 @@ It authorizes none of the later stages.
 ## Items
 
 Each item is reviewed in its own pull request into `release/2.13.0`, except
-HAMCP-572, which was reviewed and merged into `main` and reaches this branch
-through a merge of `main`. An item that has not landed is not part of this
-release, and this contract makes no claim about its behavior. Landed items
-are listed by their pull request; the final release pull request binds their
-evidence.
+HAMCP-572, which was reviewed and merged into `main` by #578 (877824fb) and
+reached `release/2.13.0` when #579 (02d35df2) merged `main` into it. An item
+that has not landed is not part of this release, and this contract makes no
+claim about its behavior. Landed items are listed by their pull request; the
+final release pull request binds their evidence.
 
 | Item | Scope | State |
 | --- | --- | --- |
 | HAMCP-567 | Read-coverage code citations by file and unique anchor | landed (#576) |
-| HAMCP-572 | Publication skip for a moved-base merge with no release transition | merged to `main` (#578) |
+| HAMCP-572 | Publication skip for a moved-base merge with no release transition | landed (#578 to `main`, #579 into `release/2.13.0`) |
 | HAMCP-537 | Native secret-safe configuration bodies for search | not landed |
 | HAMCP-482 | Integrity analysis of scripts and templates | not landed |
 | HAMCP-307 | Dashboard integrity analysis of large registries | not landed |

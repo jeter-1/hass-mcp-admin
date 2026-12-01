@@ -11,9 +11,9 @@ release pull request completes this entry.
   from 2.4.2-beta.16 to 2.4.2-beta.17.
 - Landed: read-coverage matrix code citations by file and unique anchor
   instead of line numbers (HAMCP-567, #576).
-- Merged to `main`, carried into this branch by a merge of `main`: a closed
-  publication skip record for a merge whose base moved with no release
-  transition (HAMCP-572, #578).
+- Landed through `main`: a closed publication skip record for a merge whose
+  base moved with no release transition (HAMCP-572). Merged to `main` by #578
+  (877824fb) and brought into `release/2.13.0` by #579 (02d35df2).
 - Planned (decision sheet approved 2026-11-30): native secret-safe
   automation, script and scene bodies for search (HAMCP-537), integrity
   analysis of scripts and templates (HAMCP-482), dashboard integrity analysis
