@@ -532,6 +532,19 @@ class WithdrawalTests(Harness):
                 # No device or area target is resolved.
                 self.assertFalse(of(data, "script"))
 
+    async def test_a_counted_yaml_script_without_yaml_authority_is_failed(self):
+        # Cursor r2 HAMCP482-R2-01: a retired YAML route keeps its count and
+        # provider in the profile; the unreadable row must not lend them.
+        await self.setup_home(documents=DEVICE_ONLY_DOCUMENTS, script_reader=False)
+        snapshot = self.index.snapshot
+        self.assertGreaterEqual(snapshot.global_sources.profile["yaml"]["script_sources"], 1)
+        self.index.snapshot = replace(snapshot, global_sources=replace(
+            snapshot.global_sources, yaml_authority_current=lambda: False))
+        data = (await self.integrity()).data
+        row = rows(data)["script"]
+        self.assertEqual((row["completeness"], row["provider"]), ("failed", "none"))
+        self.assertFalse(of(data, "script"))
+
     async def test_the_script_row_is_never_unavailable(self):
         scenarios = {
             "read": {},
