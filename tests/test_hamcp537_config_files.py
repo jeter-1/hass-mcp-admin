@@ -757,11 +757,22 @@ def check_dir_walk(m):
     assert skipped(result) == {}, skipped(result)
 
 
+class _Records(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
 def check_internal(m):
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
+    records = _Records()
     logger = logging.getLogger(m.__name__)
     logger.addHandler(handler)
+    logger.addHandler(records)
     try:
         with tree({"cfg/configuration.yaml": ONE}) as root, mock.patch.object(
             m, "_per_platform", side_effect=RuntimeError("SYNTHETIC-LEAK-TEXT /cfg/path")
@@ -769,10 +780,17 @@ def check_internal(m):
             result = run(m, root)
     finally:
         logger.removeHandler(handler)
+        logger.removeHandler(records)
     assert (result.outcome, result.cause) == ("source_failed", "internal"), result
     logged = stream.getvalue()
-    assert "RuntimeError" in logged and "internal" in logged, logged
-    assert "SYNTHETIC-LEAK-TEXT" not in logged and "/cfg/path" not in logged
+    assert "internal" in logged, logged
+    # HAMCP-570: the class name reaches the log only as log_event context.
+    failed = [r for r in records.records if getattr(r, "event", None) == "config_bodies_read_failed"]
+    assert len(failed) == 1, records.records
+    assert failed[0].safe_context == {"error_type": "RuntimeError"}, failed[0].safe_context
+    for record in records.records:
+        text = " ".join(map(str, (record.getMessage(), record.args, getattr(record, "safe_context", None))))
+        assert "SYNTHETIC-LEAK-TEXT" not in text and "/cfg/path" not in text, text
 
 
 def corpus_check(m, value, expected, cpath=()):
@@ -1239,7 +1257,8 @@ MUTANTS = (
     ("search_nodes_walk", '        if ctx.nodes > MAX_SEARCH_NODES:\n            raise _SourceFailed("search_nodes")\n', "", "check_search_nodes_walk"),
     ("deadline", "        if self.clock() - self.start > DEADLINE_SECONDS:\n", "        if False:\n", "check_deadline"),
     ("search_items", "    if total > MAX_ITEMS:\n", "    if False:\n", "check_search_items"),
-    ("internal_log", '"Configuration bodies read failed unexpectedly: %s", type(exc).__name__', '"Configuration bodies read failed unexpectedly: %s", exc', "check_internal"),
+    ("internal_log", 'context={"error_type": type(exc).__name__}', 'context={"error_type": str(exc)}', "check_internal"),
+    ("internal_log_type", 'context={"error_type": type(exc).__name__}', "context={}", "check_internal"),
     ("package_merge", "                except (AttributeError, TypeError, RecursionError):\n                    raise _SourceFailed(\"package_merge\") from None\n", "                except (AttributeError, TypeError, RecursionError):\n                    pass\n", "check_package_merge"),
     ("package_names", "        if not _SLUG.fullmatch(str(name)):\n            continue\n", "", "check_package_names"),
     ("walk_secrets_skip", "            if basename == _SECRET_YAML:\n                continue\n", "", "check_dir_walk"),
