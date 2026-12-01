@@ -21,6 +21,8 @@ from __future__ import annotations
 import asyncio
 from functools import partial
 
+from ..errors import client_error_category
+
 MAX_LISTED = 20
 MAX_TEMPLATE_EXAMPLES = 3
 MAX_NAME = 80
@@ -87,7 +89,7 @@ async def read_helper_dependency_evidence(entity_id: str) -> dict:
             evidence = await HelperDependencyRiskService(index, binding_builder=capture).assess(
                 entity_id, refresh=True, fenced=False)
     except Exception as exc:
-        return {"available": False, "failure_category": type(exc).__name__[:64]}
+        return {"available": False, "failure_category": client_error_category(exc)}
     binding = evidence.get("binding") if isinstance(evidence, dict) else None
     provenance = evidence.get("provenance") if isinstance(evidence, dict) else None
     failure = _unestablished(binding, provenance, model)

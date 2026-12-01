@@ -450,7 +450,8 @@ class ErrorTaxonomyTests(unittest.TestCase):
         code, _, retryable, details = map_exception(ValueError("unsafe details"))
         self.assertEqual(code, ErrorCode.INVALID_REQUEST)
         self.assertFalse(retryable)
-        self.assertEqual(details["exception_type"], "ValueError")
+        # HAMCP-570: a closed reason, never the Python class name.
+        self.assertEqual(details, {"reason": "invalid_arguments"})
         self.assertNotIn("unsafe details", json.dumps(details))
 
     def test_home_assistant_timeout_mapping(self):

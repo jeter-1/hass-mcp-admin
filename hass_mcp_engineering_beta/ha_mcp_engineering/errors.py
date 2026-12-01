@@ -152,7 +152,7 @@ class ErrorDefinition:
     http_status: int
     mcp_mapping: str
     safe_detail_fields: tuple[str, ...] = (
-        "exception_type",
+        "reason",
         "operation",
         "resource_id",
         "status",
@@ -334,7 +334,7 @@ ERROR_CATALOG: dict[ErrorCode, ErrorDefinition] = {
         503,
         "internal_error",
         safe_detail_fields=(
-            "exception_type",
+            "reason",
             "operation",
             "resource_id",
             "status",
@@ -361,7 +361,7 @@ ERROR_CATALOG: dict[ErrorCode, ErrorDefinition] = {
         503,
         "internal_error",
         safe_detail_fields=(
-            "exception_type",
+            "reason",
             "operation",
             "resource_id",
             "status",
@@ -757,17 +757,24 @@ def error_definition(code: ErrorCode | str) -> ErrorDefinition:
     return ERROR_CATALOG[ErrorCode(code)]
 
 
+# HAMCP-570: a client reply carries a closed reason, never a Python class
+# name; the class stays in the audit and log records.
+UNMAPPED_EXCEPTION_REASONS = frozenset({"invalid_json", "invalid_arguments", "unclassified"})
+
+
 def map_exception(exc: Exception) -> tuple[ErrorCode, str, bool, dict[str, Any]]:
     if isinstance(exc, EngineeringServerError):
         return exc.code, exc.safe_message, exc.retryable, dict(exc.details)
     if isinstance(exc, (ValueError, TypeError, json_error_types())):
         definition = ERROR_CATALOG[ErrorCode.INVALID_REQUEST]
+        # JSONDecodeError subclasses ValueError, so it is tested first.
+        reason = "invalid_json" if isinstance(exc, json_error_types()) else "invalid_arguments"
         return ErrorCode.INVALID_REQUEST, definition.message, definition.retryable, {
-            "exception_type": type(exc).__name__
+            "reason": reason
         }
     definition = ERROR_CATALOG[ErrorCode.INTERNAL_SERVER_ERROR]
     return ErrorCode.INTERNAL_SERVER_ERROR, definition.message, definition.retryable, {
-        "exception_type": type(exc).__name__
+        "reason": "unclassified"
     }
 
 
@@ -775,3 +782,228 @@ def json_error_types():
     import json
 
     return json.JSONDecodeError
+
+
+# HAMCP-570 (Q16 option 1, extended by Q20 A): FailureResponse.error names
+# only exception classes Engineering itself defines, under ha_mcp_engineering:
+# the EngineeringServerError family and every other class. A builtin or
+# third-party class maps to a closed label. tests/test_hamcp570_reason_class.py
+# pins this set to the classes the package defines.
+CLIENT_ERROR_NAMES = frozenset({
+    "EngineeringServerError",
+    # EngineeringServerError subclasses.
+    "AnalysisError",
+    "AuthenticationError",
+    "AuthorizationError",
+    "AutomationNotFoundError",
+    "BackupInventoryError",
+    "CaptureError",
+    "ConfigurationDefinitionsError",
+    "ConfigurationError",
+    "ConfigurationMutationCompletedUnexpectedlyError",
+    "ConfigurationMutationNotDispatchedError",
+    "CoreReadError",
+    "DashboardProviderError",
+    "DeviceConfigurationRefusal",
+    "EntityMetadataUpdateErrorResult",
+    "EntityNotFoundError",
+    "EntityReconciliationError",
+    "FanRefusal",
+    "GovernanceError",
+    "HelperOptionsSubmitUncertain",
+    "HelperRefusal",
+    "HelperSettingsError",
+    "HistorySlicesError",
+    "HomeAssistantApiError",
+    "HomeAssistantTimeoutError",
+    "HomeAssistantUnavailableError",
+    "IncidentLogsError",
+    "InspectionError",
+    "InvalidRequestError",
+    "MarketplaceError",
+    "PowerRefusal",
+    "RecorderSettingsError",
+    "ScriptTraceError",
+    "SearchError",
+    "SecurityMetadataError",
+    "StateRunsError",
+    "StatisticsReadError",
+    "TopologyError",
+    "TraceSnapshotError",
+    "UnsafeRequestPathError",
+    # Every other Engineering exception class (Q20 A).
+    "AcknowledgementPersistenceUncertain",
+    "AcknowledgementStorageError",
+    "AdapterContractViolation",
+    "AdapterRegistryError",
+    "ApprovalProjectionError",
+    "ArtifactStorageError",
+    "AtomicityGateError",
+    "AutomationVerificationNormalizationError",
+    "AvailabilityExposureContractError",
+    "BaselineValidationError",
+    "BeforeDispatchFailure",
+    "BlindRedispatchProhibited",
+    "CatalogValidationFailure",
+    "ChangePlanStorageError",
+    "CompatibilityFamilyError",
+    "CompatibilityModelError",
+    "CompositeDeviceCompatibilityError",
+    "ConfigurationDeleteProviderError",
+    "ConfigurationDeleteRefusal",
+    "ContractValidationError",
+    "CoreReadmissionError",
+    "DashboardFoundationError",
+    "DashboardMetadataContractError",
+    "DashboardMetadataRefusal",
+    "DashboardTransportError",
+    "Deferred",
+    "DependencyFenceError",
+    "Discontinuity",
+    "DispatchAuthorityRefused",
+    "DuplicateExecutionActive",
+    "DurableLockError",
+    "EntityMetadataEvidenceUnavailable",
+    "EntityMetadataProviderError",
+    "EntityMetadataRefusal",
+    "EntityMetadataStateError",
+    "EnvelopeKeyWithheld",
+    "ExecutionClaimLost",
+    "ExecutionRecordCorrupt",
+    "ExecutionStorageError",
+    "ExecutionTaskStorageError",
+    "FilterValueInvalid",
+    "FlowLedgerError",
+    "HaMcpAuthorityError",
+    "HeldFlowRefused",
+    "HelperOptionsContractError",
+    "HelperOptionsProviderError",
+    "HelperOptionsRefusal",
+    "HelperStateGatewayError",
+    "HistoryTimeOffsetRequired",
+    "IdentityMismatch",
+    "InputSelectGatewayError",
+    "InputSelectOptionRefusal",
+    "Invalid",
+    "JournalError",
+    "JournalShapeError",
+    "KnownUpstreamCompatibilityError",
+    "LabelRegistryContractError",
+    "LifecycleGatewayError",
+    "LockConflict",
+    "LockLeaseExpired",
+    "LockOwnershipError",
+    "LockRecordCorrupt",
+    "LockStorageError",
+    "LockWaitCancelled",
+    "LockWaitTimeout",
+    "McpSdkCompatibilityError",
+    "ObservationRefused",
+    "OperationExecutorError",
+    "OperationalAdapterError",
+    "OperationalBackupProviderError",
+    "OperationalGatewayError",
+    "OperationalLifecycleProviderError",
+    "OptionalBindingError",
+    "PageFailure",
+    "PageTooLarge",
+    "PatchCompilationError",
+    "PatchValidationError",
+    "PlanContentRefused",
+    "PlanHealthSnapshotSuperseded",
+    "PlanningError",
+    "PlatformResourceNotFound",
+    "PreIntentRetryRequired",
+    "PredispatchAuthorityRefused",
+    "PreparedOperationInvalid",
+    "ProofRefused",
+    "ProviderAdmissionError",
+    "ProviderAuthorityUnavailableError",
+    "RawEvidenceError",
+    "ReadTierUnavailable",
+    "ReceiptBusy",
+    "ReceiptStorageError",
+    "RegistryValidationError",
+    "ReleaseRegistryOperationalError",
+    "ReverificationRefused",
+    "RiskAnalysisError",
+    "RouteOnlySecretPathError",
+    "SceneConfigurationContractError",
+    "SceneConfigurationRefusal",
+    "SearchSubcallPageFailure",
+    "SearchSubcallPageTooLarge",
+    "SectionRefused",
+    "SelfAddonIdentityError",
+    "SemanticDiffError",
+    "SemanticProjectionError",
+    "SeparatorOnlySecretPathError",
+    "SimulatedProcessLoss",
+    "StaticToolTargetRefused",
+    "StatsCapExceeded",
+    "StoreError",
+    "TaskHealthSnapshotSuperseded",
+    "TimeBasisMismatch",
+    "TimeZoneUnavailable",
+    "UnrecordedLockAuthorityError",
+    "UpstreamEndpointRefused",
+    "UpstreamToolPolicyError",
+    "VerificationError",
+    "YamlReadRefusal",
+    "_AnalysisLimit",
+    "_Bound",
+    "_ConfirmationRequired",
+    "_Drift",
+    "_DuplicateJsonMember",
+    "_EncodingRefused",
+    "_EntryUnreadable",
+    "_GatewayFailure",
+    "_HeldSessionEnded",
+    "_Invalid",
+    "_ItemNotRead",
+    "_NonFiniteJsonConstant",
+    "_ParseRefused",
+    "_Reread",
+    "_Skip",
+    "_SourceFailed",
+    "_Unbounded",
+    "_Undefined",
+})
+# A listed name counts only for a class defined in this package.
+_ENGINEERING_MODULE_PREFIX = "ha_mcp_engineering."
+INVALID_REQUEST_LABEL = "InvalidRequest"
+INTERNAL_ERROR_LABEL = "InternalError"
+# Closed snake_case categories for a class outside EngineeringServerError; an
+# EngineeringServerError reports its ErrorCode value.
+TIMEOUT_CATEGORY = "timeout"
+IO_ERROR_CATEGORY = "io_error"
+
+
+def client_error_name(exc: BaseException) -> str:
+    """The closed FailureResponse.error value for ``exc``."""
+
+    cls = type(exc)
+    if cls.__name__ in CLIENT_ERROR_NAMES and cls.__module__.startswith(_ENGINEERING_MODULE_PREFIX):
+        return cls.__name__
+    if isinstance(exc, EngineeringServerError):
+        return "EngineeringServerError"
+    if isinstance(exc, (ValueError, TypeError)):
+        return INVALID_REQUEST_LABEL
+    return INTERNAL_ERROR_LABEL
+
+
+def client_error_category(exc: BaseException) -> str:
+    """The closed snake_case failure_category / error_category for ``exc``."""
+
+    if isinstance(exc, EngineeringServerError):
+        code = getattr(exc, "code", None)
+        if isinstance(code, ErrorCode):
+            return code.value
+        return ErrorCode.INTERNAL_SERVER_ERROR.value
+    # TimeoutError subclasses OSError, so it is tested first.
+    if isinstance(exc, TimeoutError):
+        return TIMEOUT_CATEGORY
+    if isinstance(exc, OSError):
+        return IO_ERROR_CATEGORY
+    if isinstance(exc, (ValueError, TypeError)):
+        return ErrorCode.INVALID_REQUEST.value
+    return ErrorCode.INTERNAL_SERVER_ERROR.value

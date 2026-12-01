@@ -135,9 +135,9 @@ def _threshold(value: Any) -> float:
     return float(value)
 
 
-def _instant_us(value: Any) -> int:
+def _instant_us(value: Any, *, round_up: bool = False) -> int:
     try:
-        return parse_timestamp_ms(value) * 1000
+        return parse_timestamp_ms(value, round_up=round_up) * 1000
     except ValueError:
         raise StateRunsError("invalid_arguments") from None
 
@@ -197,7 +197,7 @@ def validate_arguments(arguments: Any, *, now_ms: int | None = None) -> StateRun
         if type(statistic) is not str or statistic not in STATISTICS:
             raise StateRunsError("invalid_arguments")
 
-    start_us, end_us = _instant_us(given["start"]), _instant_us(given["end"])
+    start_us, end_us = _instant_us(given["start"]), _instant_us(given["end"], round_up=True)
     if now_ms is None:
         now_ms = int(time.time() * 1000)
     if start_us < 0 or end_us <= start_us or end_us > (now_ms + MAX_FUTURE_SKEW_SECONDS * 1000) * 1000:

@@ -1181,7 +1181,7 @@ class OperationalBackupLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"], "applied")
         self.assertGreater(self.service.audit.write_failures, 0)
         self.assertEqual(
-            self.service.audit.last_error, "IsADirectoryError"
+            self.service.audit.last_error, "io_error"
         )
         self.assertEqual(
             self.repository.get(plan["plan_id"]).status,

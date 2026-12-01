@@ -1352,7 +1352,7 @@ class HelperStateHealthAttributionTests(unittest.TestCase):
         self.assertEqual(provider["health"], "degraded")
         self.assertEqual(
             provider["last_failure_category"],
-            "helper_state_health_snapshot_failed:RuntimeError",
+            "helper_state_health_snapshot_failed:internal_server_error",
         )
         self.assertEqual(operation["provider_availability"], "unavailable")
 
