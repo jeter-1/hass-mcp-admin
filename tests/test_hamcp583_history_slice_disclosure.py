@@ -111,7 +111,8 @@ class SliceZeroReadDisclosureTests(unittest.TestCase):
         stale = ("one sanitized Home Assistant Core history read per slice",
                  "One fixed Core GET /api/history/period per slice window",
                  "one fixed GET /api/history/period per slice window",
-                 "native Core request per slice")
+                 "native Core request per slice",
+                 "Core REST request per slice")
         security = flat((ROOT / "docs" / "SECURITY.md").read_text(encoding="utf-8"))
         for name, text in (("tool description", docstring()), ("SECURITY.md", security),
                            ("route scope", route_scope()), ("security_justification", security_justification())):

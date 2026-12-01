@@ -1746,8 +1746,8 @@ timers and counters (HAMCP-551), trace watches (HAMCP-546) and cursor audit
 
 The other `2.4.2-beta.15` items add no tool, permission, add-on option, HTTP
 client, Supervisor call, upstream route, fallback or write path. Two of them
-read Core natively: `get_history_slices` sends one fixed Core REST request per
-slice (HAMCP-511, below), and native search reads dashboards with the Core
+read Core natively: `get_history_slices` reads each slice with one fixed Core
+REST request form (HAMCP-511, below), and native search reads dashboards with the Core
 WebSocket commands `lovelace/dashboards/list` and `lovelace/config`
 (HAMCP-447, in the native search block above). `get_history_slices` no
 longer dispatches the delegated `ha_get_history` tool, which stays a
