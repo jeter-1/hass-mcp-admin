@@ -341,6 +341,21 @@ class ValidationTests(DropCase):
                 self.assertEqual(result["timing"]["home_assistant_request_count"], 0)
         self.assertEqual(self.core.sent, [])
 
+    async def test_the_tool_passes_the_flag_to_the_service(self):
+        await self.mixed_store()
+        own = [e["snapshot_id"] for e in self.entries(origin="trace_watch", automation_id="a1")]
+        kept = [e["snapshot_id"] for e in self.index()["snapshots"] if e["snapshot_id"] not in own]
+        tool = tool_module.registered_tools()["set_automation_trace_watch"]
+        runtime = type("Runtime", (), {"require": lambda _self: self.service})()
+        with patch.object(tool_module, "TRACE_SNAPSHOTS", runtime):
+            result = json.loads(await tool.run({"action": "remove", "automation_id": "a1", FLAG: True}))
+        self.assertIs(result["success"], True, result)
+        self.assertEqual(result["data"]["dropped_snapshot_count"], 2)
+        self.assertEqual([e["snapshot_id"] for e in self.index()["snapshots"]], kept)
+        self.assertEqual(self.files(), sorted(kept))
+        row = self.remove_rows()[-1]
+        self.assertEqual((row[FLAG], row["dropped_snapshot_ids"]), (True, sorted(own)))
+
     def test_the_routing_allowlist_and_audit_parameters(self):
         self.assertIn(FLAG, _TRACE_SNAPSHOT_FIELDS["set_automation_trace_watch"])
         for tool_name, fields in _TRACE_SNAPSHOT_FIELDS.items():
