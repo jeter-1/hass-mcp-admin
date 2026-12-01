@@ -1353,13 +1353,13 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "configuration_integrity_analysis",
         "capability": "configuration_integrity_analysis",
-        "required_semantics": "Bounded evidence-backed global detection of missing references, disabled or registry-only targets, orphan registry candidates, and unresolved dynamic references.",
+        "required_semantics": "Bounded evidence-backed global detection of missing references, disabled or registry-only targets, orphan registry candidates, and unresolved dynamic references across automations, loaded, stored and YAML scripts, YAML templates, scenes, groups and dashboards.",
         "standard_ha_mcp_coverage": "unavailable",
         "direct_ha_coverage": "bounded_read_sources",
         "selected_provider": "engineering",
         "completeness": "complete_or_explicitly_incomplete",
         "fallback_policy": "none",
-        "security_justification": "Read-only Engineering orchestration over one bounded state inventory, entity-registry inventory, and the shared dependency index.",
+        "security_justification": "Read-only Engineering orchestration over one bounded state inventory, entity-registry inventory, and the shared dependency index with its script and reference-store diagnostics; no options flow is opened.",
     },
     {
         "tool": "change_impact_analysis",

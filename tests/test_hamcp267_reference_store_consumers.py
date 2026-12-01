@@ -308,9 +308,10 @@ class PickupTests(Harness):
         })
         self.assertTrue(any("Dashboards read: 1 of 1 listed" in item for item in matrix["dashboard"]["warnings"]))
         self.assertTrue(any("loaded membership" in item for item in matrix["scene"]["warnings"]))
+        # HAMCP-482: no YAML reader here, so the template row fails closed.
         self.assertEqual((matrix["template"]["provider"], matrix["template"]["completeness"]),
-                         ("none", "not_supported"))
-        self.assertTrue(any("HAMCP-264" in item for item in matrix["template"]["warnings"]))
+                         ("none", "failed"))
+        self.assertGreaterEqual(matrix["template"]["failed_items"], 1)
         # Membership evidence keeps its "loaded state attributes" summary.
         summaries = [item["summary"] for item in output.data["evidence_references"]
                      if item.get("source_type") == "group"]
@@ -498,7 +499,12 @@ class IncompleteSourceTests(Harness):
         self.assertTrue(any("incompletely read sources: dashboard" in item for item in output.warnings))
         await self.setup_home()
         output = await self.integrity(include_orphan_candidates=True)
-        self.assertFalse(any("incompletely read sources" in item for item in output.warnings))
+        # HAMCP-482: scripts (partial by design) and templates (no YAML reader
+        # here) still qualify candidates; the complete dashboard read does not.
+        qualifier = [item for item in output.warnings if "incompletely read sources" in item]
+        self.assertEqual(qualifier, [
+            "Orphan registry candidates may include entities referenced by incompletely read "
+            "sources: script, template."])
 
 
 class SourceFilterTests(Harness):
