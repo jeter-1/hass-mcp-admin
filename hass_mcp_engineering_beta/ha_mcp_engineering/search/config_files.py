@@ -93,7 +93,8 @@ Changes from the source:
   whole configuration; recursive aliases are ``alias_cycle``; there is no
   pure-Python retry after a C loader error;
 - the composer refuses more than one document, an unknown alias, a duplicate
-  anchor and nesting at 512 levels, and counts every node;
+  anchor and nesting at 512 levels, and counts every node, including each
+  merged mapping before the merge list grows;
 - as in Core, a package value that is not a mapping or a list drops every
   package (``_PACKAGES_CONFIG_SCHEMA`` in ``core_config.py``, then
   ``packages = {}``), and a package that is a list, or that has a component
@@ -112,7 +113,9 @@ Changes from the source:
   ``alias_cycle`` refuses the item (``blueprint_refused``), as do an
   ``!env_var`` in blueprint metadata, a ``!secret`` or ``!env_var`` as an
   instance's path or input key, and one as a visibility condition's field
-  value; ``selector`` and ``source_url`` are not validated and
+  value, as does a visibility condition that reads an input value rule K
+  does not show as written (its outcome would disclose a predicate on the
+  withheld value); ``selector`` and ``source_url`` are not validated and
   ``min_version`` is not compared;
 - each item's body is the substituted configuration Core would run, but each
   blueprint default and instance input is withheld first at its written path
@@ -519,8 +522,12 @@ class _BodiesLoaderMixin:
             key_node, value_node = node.value[index]
             if key_node.tag == _MERGE_TAG:
                 del node.value[index]
+                # Each merged mapping is charged before the merge list grows,
+                # so a repeated alias meets the node budget and the deadline
+                # (compose ticks) while it expands.
                 if isinstance(value_node, MappingNode):
                     self.flatten_mapping(value_node, _depth + 1)
+                    self.bodies_ctx.compose(len(value_node.value))
                     merge.extend(value_node.value)
                 elif isinstance(value_node, SequenceNode):
                     submerge = []
@@ -528,6 +535,7 @@ class _BodiesLoaderMixin:
                         if not isinstance(subnode, MappingNode):
                             raise _ParseRefused()
                         self.flatten_mapping(subnode, _depth + 1)
+                        self.bodies_ctx.compose(len(subnode.value))
                         submerge.append(subnode.value)
                     submerge.reverse()
                     for value in submerge:
@@ -540,7 +548,6 @@ class _BodiesLoaderMixin:
             else:
                 index += 1
         if merge:
-            self.bodies_ctx.compose(len(merge))
             node.value = merge + node.value
 
 
@@ -1490,9 +1497,13 @@ def _combine_visible(*options: Any) -> Any:
     return conditions
 
 
-def _evaluate_condition(condition: dict[str, Any], data: dict[Any, Any]) -> bool:
+def _evaluate_condition(
+    condition: dict[str, Any], data: dict[Any, Any], withheld: Callable[[str], bool]
+) -> bool:
     actual = data.get(condition["field"])
     if type(actual) in _REFS:
+        raise _ItemNotRead("blueprint_refused")
+    if condition["field"] in data and withheld(condition["field"]):
         raise _ItemNotRead("blueprint_refused")
     operator = condition.get("operator", "eq")
     if operator == "eq":
@@ -1508,23 +1519,27 @@ def _evaluate_condition(condition: dict[str, Any], data: dict[Any, Any]) -> bool
     return actual in (None, "")
 
 
-def _is_field_visible(visible: Any, data: dict[Any, Any]) -> bool:
+def _is_field_visible(
+    visible: Any, data: dict[Any, Any], withheld: Callable[[str], bool]
+) -> bool:
     if visible is True:
         return True
     if visible is False:
         return False
     conditions = visible if isinstance(visible, list) else [visible]
-    return all(_evaluate_condition(condition, data) for condition in conditions)
+    return all(_evaluate_condition(condition, data, withheld) for condition in conditions)
 
 
-def _get_hidden_fields(visible_by_field: dict[str, Any], data: dict[Any, Any]) -> set[str]:
+def _get_hidden_fields(
+    visible_by_field: dict[str, Any], data: dict[Any, Any], withheld: Callable[[str], bool]
+) -> set[str]:
     values = dict(data)
     hidden: set[str] = set()
     changed = True
     while changed:
         changed = False
         for name, visible in visible_by_field.items():
-            if name not in hidden and not _is_field_visible(visible, values):
+            if name not in hidden and not _is_field_visible(visible, values, withheld):
                 hidden.add(name)
                 values.pop(name, None)
                 changed = True
@@ -1756,7 +1771,40 @@ def _instance(
         if name not in values and isinstance(spec, dict) and "default" in spec:
             values[name] = spec["default"]
             sources[name] = "default"
-    for name in _get_hidden_fields(blueprint.visibility, values):
+    item_tree: list[Any] = []
+
+    def filtered_value(name: str) -> Any:
+        source = sources[name]
+        if source == "instance":
+            if not item_tree:
+                item_tree.append(_walk(rule, _Budget(ctx), item, base, _PREFILTER))
+            return _dig(item_tree[0], ("use_blueprint", "input", name))
+        if source == "default":
+            return _dig(blueprint.prefiltered(ctx, rule), blueprint.default_paths[name])
+        return None
+
+    checked: dict[str, bool] = {}
+
+    def withheld(name: str) -> bool:
+        # Rule K does not show this value as written: a visibility condition
+        # that reads it would disclose a predicate on it, so the item is
+        # refused instead. The prefiltered tree keeps each scalar as written,
+        # so the value is also shown (corpus mode) at its written path.
+        if name not in checked:
+            prefiltered = filtered_value(name)
+            if sources[name] == "instance":
+                path = base + tuple(
+                    rule.context(key) for key in ("use_blueprint", "input", name)
+                )
+            else:
+                path = tuple(rule.context(str(key)) for key in blueprint.default_paths[name])
+            checked[name] = (
+                prefiltered != values[name]
+                or _walk(rule, _Budget(ctx), prefiltered, path, _CORPUS) != values[name]
+            )
+        return checked[name]
+
+    for name in _get_hidden_fields(blueprint.visibility, values, withheld):
         spec = blueprint.inputs.get(name)
         if isinstance(spec, dict):
             values[name] = spec.get("default")
@@ -1774,19 +1822,7 @@ def _instance(
     raw.pop("use_blueprint")
     raw.pop("blueprint")
 
-    filtered_values: dict[Any, Any] = {}
-    item_tree = None
-    for name, source in sources.items():
-        if source == "instance":
-            if item_tree is None:
-                item_tree = _walk(rule, _Budget(ctx), item, base, _PREFILTER)
-            filtered_values[name] = _dig(item_tree, ("use_blueprint", "input", name))
-        elif source == "default":
-            filtered_values[name] = _dig(
-                blueprint.prefiltered(ctx, rule), blueprint.default_paths[name]
-            )
-        else:
-            filtered_values[name] = None
+    filtered_values = {name: filtered_value(name) for name in sources}
     filtered = {**_substitute(_Budget(ctx), blueprint.data, filtered_values), **instance}
     filtered.pop("use_blueprint")
     filtered.pop("blueprint")
