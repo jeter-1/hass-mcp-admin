@@ -56,6 +56,8 @@ from ha_mcp_engineering.statistics_read import contracts as statistics_contracts
 from ha_mcp_engineering.tool_framework import run_structured  # noqa: E402
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
+# A fixed-offset synthetic zone (UTC-7, no DST), not any real household's.
+SYNTHETIC_ZONE = "Etc/GMT+7"
 parse = incident_contracts.parse_timestamp_ms
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 CLOSED_REASONS = {"invalid_json", "invalid_arguments", "unclassified"}
@@ -230,7 +232,7 @@ class ContractClassTests(unittest.TestCase):
 
 class IncidentLogWindowTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.sim = SupervisorSim(incident_tests.SUPERVISOR_TOKEN, render="utc", zone="America/Chicago")
+        self.sim = SupervisorSim(incident_tests.SUPERVISOR_TOKEN, render="utc", zone=SYNTHETIC_ZONE)
         self.runner, self.url = await start_sim(self.sim)
         self.addAsyncCleanup(self.runner.cleanup)
         transport = JournalTransport(token_source=lambda: incident_tests.SUPERVISOR_TOKEN, timeout_seconds=2.0,
@@ -238,8 +240,8 @@ class IncidentLogWindowTests(unittest.IsolatedAsyncioTestCase):
         codec = CursorCodec("incident_logs", key=b"k" * 32, clock=lambda: incident_tests.NOW / 1000)
         self.service = IncidentLogService(
             transport, known_secrets=(incident_tests.HA_TOKEN, incident_tests.ACCESS_SECRET), codec=codec,
-            clock=lambda: incident_tests.NOW, zone_source=lambda: "America/Chicago",
-            addon_zone_source=lambda: "America/Chicago", journal_reader=journald_off_reader())
+            clock=lambda: incident_tests.NOW, zone_source=lambda: SYNTHETIC_ZONE,
+            addon_zone_source=lambda: SYNTHETIC_ZONE, journal_reader=journald_off_reader())
 
     async def test_reply_echoes_and_reads_the_effective_window(self):
         incident_tests.fill(self.sim.journal(incident_tests.CORE), "2026-10-19T11:59:59.998", 6, 1, "core")
