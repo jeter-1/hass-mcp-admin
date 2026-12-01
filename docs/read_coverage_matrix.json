@@ -101,7 +101,7 @@
      "purpose_binding": "loaded_automation_entities-v1 (ANALYTICAL_PROVIDER_POLICIES)",
      "admission": "native (ENGINEERING_NATIVE); core.automation_baseline_metadata_read + basic_rest_read + basic_websocket_read + non_device_registry_read + direct_device_registry_read + automation_configuration_read",
      "completeness": "partial",
-     "detail": "Captures loaded automation entities and per-automation stored config via GET /config/automation/config/{verified_configuration_id}; evidence snapshot, not a general reader.",
+     "detail": "Captures loaded automation entities and per-automation stored config via GET /config/automation/config/{verified_configuration_id}; evidence snapshot, not a general reader. HAMCP-307: device, state and entity-registry inventory reads are bounded to 16 MiB each and decoded keeping only the projected keys, so a 10,000-entity house fits per read; the 32 MiB transport total still covers both fences and can refuse a capture with many devices (response_limit).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -2847,7 +2847,7 @@
      "purpose_binding": "ANALYTICAL_PROVIDER_POLICIES dashboard-integrity-v1",
      "admission": "native; signed:core.dashboard_configuration_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) plus core.basic_rest_read, core.non_device_registry_read",
      "completeness": "partial",
-     "detail": "Reads the dashboard through a separate larger budget (DASHBOARD_BYTES = 2 MiB, 32 KiB pages) so it can analyze dashboards that get_dashboard_config cannot return; output is findings, not the config body. Fails to a response_limit reason when the upstream response is too large.",
+     "detail": "Reads the dashboard through a separate larger budget (DASHBOARD_BYTES = 2 MiB, 32 KiB pages) so it can analyze dashboards that get_dashboard_config cannot return; output is findings, not the config body. Fails to a response_limit reason when the upstream response is too large. HAMCP-307: the entity registry and GET /api/states inventory reads are each bounded to 16 MiB (36 MiB in total) and decoded keeping only entity_id plus disabled_by or state, so a 10,000-entry inventory fits; before, a registry of about 2,000 to 2,400 rows failed with structural_limit.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
