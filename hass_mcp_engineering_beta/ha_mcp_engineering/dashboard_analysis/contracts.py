@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import re
+from itertools import accumulate
 
 from ..clients.ha_mcp_endpoint import OPERATOR_MESSAGES as _ENDPOINT_OPERATOR_MESSAGES
 from ..errors import ErrorCode, GovernanceError
@@ -15,12 +16,25 @@ MODEL = "dashboard-integrity-v1"
 REQUIREMENTS = ("core.dashboard_configuration_read", "core.basic_rest_read",
                 "core.non_device_registry_read")
 DASHBOARD_BYTES = 2 * 1024 * 1024
-INVENTORY_BYTES = 4 * 1024 * 1024
-TOTAL_BYTES = 10 * 1024 * 1024
+# HAMCP-307: an inventory read is decoded by ``parse_inventory``, which keeps
+# only the projected keys, so a 10,000-entry registry or state list fits. The
+# collection total covers the dashboard and both inventory reads.
+INVENTORY_BYTES = 16 * 1024 * 1024
+TOTAL_BYTES = 36 * 1024 * 1024
 AUTH_BYTES = 65_536
 INVENTORY_ENTRIES = 10_000
 INVENTORY_NODES = 100_000
 INVENTORY_DEPTH = 16
+# HAMCP-307: lexical elements ('[', '{' and ',' outside strings) one inventory
+# read may hold. Refused before JSON allocates, so the transient decode stays
+# below what the 4 MiB cap allowed; 10,000 realistic states are about 520,000.
+INVENTORY_ELEMENTS = 1_000_000
+# HAMCP-307: the keys an inventory decode keeps. An object with an ``entity_id``
+# is a row and keeps its kind's row keys; any other object keeps the envelope
+# keys the registry read checks. Every other value is dropped as it is decoded.
+INVENTORY_ROW_KEYS = {"registry": frozenset({"entity_id", "disabled_by"}),
+                      "states": frozenset({"entity_id", "state"})}
+INVENTORY_ENVELOPE_KEYS = frozenset({"id", "type", "success", "result", "error", "code"})
 SCAN_NODES = 10_000
 SCAN_DEPTH = 32
 UNIQUE_REFERENCES = 512
@@ -158,6 +172,103 @@ def parse(raw, *, maximum=INVENTORY_BYTES, depth=INVENTORY_DEPTH, nodes=INVENTOR
     except (ValueError, UnicodeError, RecursionError, OverflowError):
         raise AnalysisError("malformed_response") from None
 
+
+
+# HAMCP-307: the lexical scan of ``parse_inventory``. It is the state machine
+# of ``parse`` run as bounded regular-expression windows, so no window holds
+# the interpreter for long and a 16 MiB read scans in C, not byte by byte.
+_LEXICAL_WINDOW = 65_536
+_OUTSIDE = re.compile(rb'(?:[^"]++|"[^"\\]*+(?:\\.[^"\\]*+)*+")*+', re.DOTALL)
+_INSIDE = re.compile(rb'[^"\\]*+(?:\\.[^"\\]*+)*+', re.DOTALL)
+_STRING = re.compile(rb'"[^"\\]*+(?:\\.[^"\\]*+)*+"', re.DOTALL)
+_LEVELS = bytes.maketrans(b"[]{}", b"\x01\xff\x01\xff")
+_NOT_BRACKET = bytes(byte for byte in range(256) if byte not in b"[]{}")
+_NOT_ELEMENT = bytes(byte for byte in range(256) if byte not in b"[{,")
+
+
+def lexical_within(raw, *, depth, elements):
+    """Whether nesting and element count outside strings stay within bounds.
+
+    An escape consumes the next byte and an unterminated string runs to the
+    end, exactly as in ``parse``; malformed JSON is left to the decoder.
+    """
+    nesting = peak = count = position = 0
+    size, quoted = len(raw), False
+    while position < size:
+        end = min(position + _LEXICAL_WINDOW, size)
+        if quoted:
+            position = _INSIDE.match(raw, position, end).end()
+            if position < end:
+                # A closing quote, or an escape whose byte is in the next window.
+                quoted = raw[position] != 34
+                position += 1 if not quoted else 2
+            continue
+        stop = _OUTSIDE.match(raw, position, end).end()
+        plain = _STRING.sub(b"", raw[position:stop])
+        count += len(plain.translate(None, _NOT_ELEMENT))
+        brackets = plain.translate(_LEVELS, _NOT_BRACKET)
+        if brackets:
+            peak = max(peak, max(accumulate(memoryview(brackets).cast("b"), initial=nesting)))
+            nesting += len(brackets) - 2 * brackets.count(255)
+        if count > elements or peak > depth:
+            return False
+        position = stop
+        if position < end:
+            quoted, position = True, position + 1
+    return True
+
+
+def parse_inventory(raw, kind, *, maximum=INVENTORY_BYTES, depth=INVENTORY_DEPTH,
+                    elements=INVENTORY_ELEMENTS, nodes=INVENTORY_NODES):
+    """HAMCP-307: decode one inventory read, keeping only the projected keys.
+
+    The byte cap and the lexical depth and element bounds apply before JSON
+    allocates. Duplicate keys and nonfinite numbers are refused in every
+    object, kept or dropped. The node bound, keys included, counts what is kept.
+    """
+    if kind not in INVENTORY_ROW_KEYS:
+        raise AnalysisError("invalid_arguments")
+    if type(raw) is not bytes or len(raw) > maximum:
+        raise AnalysisError("response_limit")
+    if not lexical_within(raw, depth=depth, elements=elements):
+        raise AnalysisError("structural_limit")
+    row_keys = INVENTORY_ROW_KEYS[kind]
+
+    def pairs(items):
+        seen, kept = set(), {}
+        keep = row_keys if any(key == "entity_id" for key, _ in items) else INVENTORY_ENVELOPE_KEYS
+        for key, value in items:
+            if key in seen:
+                raise AnalysisError("malformed_response")
+            seen.add(key)
+            if key in keep:
+                kept[key] = value
+        return kept
+
+    def invalid(_):
+        raise AnalysisError("malformed_response")
+
+    def finite(value):
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            invalid(value)
+        return parsed
+
+    try:
+        value = json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid, parse_float=finite)
+    except (ValueError, UnicodeError, RecursionError, OverflowError):
+        raise AnalysisError("malformed_response") from None
+    stack, count = [value], 0
+    while stack:
+        item = stack.pop()
+        count += 1 + (len(item) if type(item) is dict else 0)
+        if count > nodes:
+            raise AnalysisError("structural_limit")
+        if type(item) in (dict, list):
+            if len(item) + len(stack) + count > nodes:
+                raise AnalysisError("structural_limit")
+            stack.extend(item.values() if type(item) is dict else item)
+    return value
 
 async def worker(function, *args, **kwargs):
     """Drain finite detached work before releasing its capacity on cancellation."""
