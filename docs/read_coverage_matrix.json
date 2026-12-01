@@ -53,7 +53,7 @@
      "purpose_binding": "exact_automation_config_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native (DIRECT_HA_TOOL_EXCEPTIONS); core.automation_configuration_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
      "completeness": "partial",
-     "detail": "GET /config/automation/config/{id} for one validated id: full stored UI-managed automation config. YAML-defined automations (no storage id) have no such config route. UNCERTAIN: the compatibility function returns via dump_json without visible redaction; check the response sanitizer before claiming secrets are screened. Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
+     "detail": "GET /config/automation/config/{id} for one validated id: full stored UI-managed automation config. YAML-defined automations (no storage id) have no such config route. An automation entity_id (automation.*) instead sends the read-only automation/config WebSocket command, which returns the config Home Assistant has loaded: it covers YAML automations without an id, can lag a just-saved edit until reload, and returns a blueprint automation expanded without use_blueprint (read it by storage id for the stored body). UNCERTAIN: the compatibility function returns via dump_json without visible redaction; check the response sanitizer before claiming secrets are screened. Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4045,7 +4045,7 @@
      "purpose_binding": "exact_entity_state_read",
      "admission": "transitional_direct exception; signed:core.direct_entity_state_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "complete",
-     "detail": "Full state and all attributes for one entity; passes response_size_limit (60_000) so very large attribute sets fail rather than truncate (inference).",
+     "detail": "Full state and all attributes for one entity; passes response_size_limit (60_000) so very large attribute sets fail rather than truncate (inference). One read-only GET /config supplies Home Assistant's time zone for local-time copies of last_changed, last_reported and last_updated (fail-soft: without it the copies are absent and metadata.home_assistant_timezone is null).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -7221,7 +7221,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "c26001fba50239afcba59a8a88f1ac76f3c28888219d412f9e0b6c4a05b37de6",
+   "fingerprint": "dc94bce5df7b110216acbb82c9ad85e4fa19f02c7228db1027c817fbd34a63eb",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7250,10 +7250,10 @@
     "analytical_policy:list_script_traces": "91923db13fc390cc",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
-    "direct_read_policy:get_automation_config": "2ca5712468430f3d",
+    "direct_read_policy:get_automation_config": "27cf5654578c208c",
     "direct_read_policy:get_automation_trace": "17a90349cbb0f4bf",
     "direct_read_policy:get_blueprint": "35d70c30aa58878f",
-    "direct_read_policy:get_entity": "dccfc57d4ca53b61",
+    "direct_read_policy:get_entity": "5a71fc8ee4f1b92a",
     "direct_read_policy:get_error_log": "0eb69919635b7a06",
     "direct_read_policy:get_history": "7abc3b4eaef83530",
     "direct_read_policy:get_logbook": "4cd7657306a4e9b2",

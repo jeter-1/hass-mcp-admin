@@ -494,7 +494,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "exact_entity_state_read",
         "capability": ProviderCapability.CURRENT_ENTITY_STATE.value,
         "access": "read",
-        "justification": "Exact state and attributes require entity-ID REST lookup.",
+        "justification": "Exact state and attributes require entity-ID REST lookup; one read-only GET /config supplies Home Assistant's time zone for the local-time copies.",
     },
     "search_entities": {
         "policy_id": "bounded_entity_state_search",
@@ -512,7 +512,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "exact_automation_config_read",
         "capability": ProviderCapability.AUTOMATION_CONFIG.value,
         "access": "read",
-        "justification": "Exact automation configuration requires the read-only automation config endpoint.",
+        "justification": "Exact automation configuration requires the read-only automation config endpoint, or the read-only automation/config WebSocket command for an automation entity_id.",
     },
     "list_devices": {
         "policy_id": "bounded_device_registry_read",

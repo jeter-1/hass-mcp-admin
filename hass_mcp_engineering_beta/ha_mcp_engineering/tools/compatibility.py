@@ -32,13 +32,15 @@ from ..capabilities import (
 )
 from ..clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
 from ..clients.logbook import LOGBOOK
-from ..clients.paths import Route, rest_path
+from ..clients.paths import Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings
 from ..health import HEALTH
 from ..identifiers import require_automation_config_id, require_entity_id
 from ..incident_logs.cursor import CursorCodec
+from ..incident_logs.timebasis import load_zone
 from ..dependency import DEPENDENCY_ANALYSIS
 from ..errors import (
+    AutomationNotFoundError,
     ErrorCode,
     GovernanceError,
     HomeAssistantApiError,
@@ -384,21 +386,83 @@ async def get_server_health(
 # ----- Visibility & debugging ----------------------------------------------
 
 
+# HAMCP-541 Q19(a): the state's UTC timestamps that gain a local-time copy.
+_LOCAL_TIME_KEYS = ("last_changed", "last_updated", "last_reported")
+
+
+async def _home_assistant_zone():
+    """Core's configured time zone, or None when it cannot be established.
+
+    A failed or unusable ``/config`` read never fails the caller's read and is
+    not recorded as its error; the zone is never guessed as UTC.
+    """
+    telemetry = current_telemetry()
+    error_code = telemetry.error_code if telemetry else None
+    try:
+        config = await rest("GET", rest_path("/config"))
+        return load_zone(config.get("time_zone") if isinstance(config, Mapping) else None)
+    except Exception:
+        if telemetry:
+            telemetry.error_code = error_code
+        return None
+
+
+def _local_time(value: Any, zone) -> Optional[str]:
+    """ha-mcp 9.2.0's conversion: a naive value is UTC; anything else unparseable gets None."""
+    if type(value) is not str:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(zone.tz).isoformat()
+    except (ValueError, OverflowError):
+        return None
+
+
+def _with_local_times(state: Mapping, zone) -> dict:
+    """The state with ``<key>_local`` placed right after each UTC timestamp.
+
+    The UTC values are unchanged. A key Core already sends wins over a copy.
+    """
+    out = {}
+    for key, value in state.items():
+        out[key] = value
+        if key in _LOCAL_TIME_KEYS and f"{key}_local" not in state:
+            local = _local_time(value, zone)
+            if local is not None:
+                out[f"{key}_local"] = local
+    return out
+
+
 @mcp.tool()
 async def get_entity(entity_id: str) -> str:
     """Get full current state and all attributes for one entity.
-    The state has no entity_category; list_entity_registry returns it."""
+    The state has no entity_category; list_entity_registry returns it.
+    last_changed, last_updated and last_reported stay in UTC as Core sends
+    them; next to each is a copy in Home Assistant's local time
+    (last_changed_local and so on), and metadata.home_assistant_timezone
+    names the zone. When the zone cannot be read, the copies are absent and
+    home_assistant_timezone is null."""
     normalized_entity_id = require_entity_id(
         entity_id.strip().lower() if isinstance(entity_id, str) else entity_id
     )
+    metadata = {"resource_type": "entity", "resource_id": normalized_entity_id}
+
+    async def action():
+        entity = await rest(
+            "GET",
+            rest_path("/states/{}", normalized_entity_id, kinds=("entity_id",)),
+        )
+        zone = await _home_assistant_zone() if isinstance(entity, Mapping) else None
+        metadata["home_assistant_timezone"] = zone.name if zone else None
+        return _with_local_times(entity, zone) if zone else entity
+
     return await run_structured(
         "get_entity",
         "Returned the requested Home Assistant entity state.",
-        lambda: rest(
-            "GET",
-            rest_path("/states/{}", normalized_entity_id, kinds=("entity_id",)),
-        ),
-        metadata={"resource_type": "entity", "resource_id": normalized_entity_id},
+        action,
+        metadata=metadata,
         response_limit=SETTINGS.response_size_limit,
     )
 
@@ -958,15 +1022,55 @@ async def list_automations(query: str = "", limit: int = 100, cursor: ListCursor
     )
 
 
+# HAMCP-541 Q19(a): the entity form; the same grammar the WebSocket client
+# admits for ``automation/config``. Storage IDs never contain a dot.
+_AUTOMATION_ENTITY_ID = re.compile(r"automation\.[a-z0-9_]{1,245}\Z", re.ASCII)
+
+
 @mcp.tool()
 async def get_automation_config(automation_id: str) -> str:
     """Full YAML-equivalent config (triggers/conditions/actions) of an
-    automation, by internal id. If the result contains 'use_blueprint', the
+    automation, by internal id or by entity_id (automation.<object_id>).
+    An internal id reads the stored config file. An entity_id reads the
+    config Home Assistant has loaded, which also covers YAML automations
+    without an id and can briefly lag a just-saved edit until it reloads.
+    By entity_id, a blueprint automation comes back expanded with its
+    blueprint's logic and without 'use_blueprint'; read it by internal id
+    (the result's id) for the stored config. metadata.automation_id echoes
+    the identifier passed. If the result contains 'use_blueprint', the
     actual logic lives in the blueprint — read it with get_blueprint before
     reasoning about behavior."""
-    require_automation_config_id(automation_id)
-    return dump(
-        await rest("GET", rest_path("/config/automation/config/{}", automation_id))
+    if type(automation_id) is str and "." in automation_id:
+        if not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
+            raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
+        entity_id = automation_id
+    else:
+        require_automation_config_id(automation_id)
+        entity_id = None
+
+    async def action():
+        if entity_id is None:
+            return await rest("GET", rest_path("/config/automation/config/{}", automation_id))
+        try:
+            result = await ws_command({"type": "automation/config", "entity_id": entity_id})
+        except HomeAssistantApiError as exc:
+            if exc.details.get("status") == 404:
+                raise AutomationNotFoundError(details=exc.details) from None
+            raise
+        config = result.get("config") if isinstance(result, Mapping) else None
+        if not isinstance(config, Mapping):
+            raise HomeAssistantApiError(
+                details={"method": "WEBSOCKET", "endpoint_category": "automation/config",
+                         "status": "malformed_response"}
+            )
+        return config
+
+    return await run_structured(
+        "get_automation_config",
+        "Returned the requested automation configuration.",
+        action,
+        metadata={"automation_id": automation_id},
+        response_limit=SETTINGS.response_size_limit,
     )
 
 

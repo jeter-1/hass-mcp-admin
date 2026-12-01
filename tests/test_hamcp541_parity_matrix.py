@@ -6,8 +6,8 @@ Pair 1 is ``ha_get_state`` (ha-mcp 9.2.0, delegated) against ``get_entity``
 retirement: it records, on synthetic fixtures, what each delegated tool serves
 and where the native tool serves the same thing.
 
-Each output row is (delegated path under the reply's ``data``, native path under
-the native reply's ``data`` or None, status):
+Each output row is (delegated path under the reply's ``data``, native path from
+the native reply's root, ``data...`` or ``metadata...``, or None, status):
 
 - ``parity``: the native tool serves the same value from the same synthetic
   Core record;
@@ -21,14 +21,24 @@ The completeness tests fail when a delegated reply or input schema grows a
 field without a row, so the matrix cannot go stale silently. Open containers
 (``attributes``, ``config``, ``categories``, list values) count as one field.
 Synthetic values only.
+
+HAMCP-541 Q19(a) b″ moved three gaps to parity: ``get_entity`` names Home
+Assistant's zone (``metadata.home_assistant_timezone``) and serves each
+per-record timestamp in local time as ``<key>_local`` next to Core's UTC value;
+``get_automation_config`` accepts an automation entity_id and echoes it as
+``metadata.automation_id``. The local copy has its own name: ha-mcp converts
+``last_changed`` in place, native keeps Core's UTC ``last_changed`` and adds
+``last_changed_local``, so the delegated field maps to the native copy.
 """
 
 from copy import deepcopy
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import AsyncMock, patch
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
@@ -36,7 +46,11 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 import test_hamcp319_parity_config as cfg  # noqa: E402
 import test_hamcp319_parity_entities as ent  # noqa: E402
 
-from ha_mcp_engineering.errors import AutomationNotFoundError, EntityNotFoundError  # noqa: E402
+from ha_mcp_engineering.errors import (  # noqa: E402
+    AutomationNotFoundError,
+    EntityNotFoundError,
+    HomeAssistantApiError,
+)
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
@@ -45,19 +59,19 @@ PARITY, GAP, ACCEPTED = "parity", "gap", "accepted"
 COUNTS = ("fields_withheld", "fields_dropped_by_policy", "upstream_warnings_replaced")
 OPEN = {"attributes", "data.attributes", "data.states", "config", "entity.categories"}
 
-# Pair 1, single entity: delegated ``data`` path -> native ``data`` path.
+# Pair 1, single entity: delegated ``data`` path -> native path from the root.
 STATE_SINGLE = {
-    "data.attributes": ("attributes", PARITY),
-    "data.context.id": ("context.id", PARITY),
-    "data.context.parent_id": ("context.parent_id", PARITY),
-    "data.context.user_id": ("context.user_id", PARITY),
-    "data.entity_id": ("entity_id", PARITY),
-    "data.state": ("state", PARITY),
-    # Equal on a UTC fixture only; see PER_RECORD_LOCAL_TIME.
-    "data.last_changed": ("last_changed", PARITY),
-    "data.last_reported": ("last_reported", PARITY),
-    "data.last_updated": ("last_updated", PARITY),
-    "metadata.home_assistant_timezone": (None, GAP),
+    "data.attributes": ("data.attributes", PARITY),
+    "data.context.id": ("data.context.id", PARITY),
+    "data.context.parent_id": ("data.context.parent_id", PARITY),
+    "data.context.user_id": ("data.context.user_id", PARITY),
+    "data.entity_id": ("data.entity_id", PARITY),
+    "data.state": ("data.state", PARITY),
+    # ha-mcp's in-place local time is native's local copy, in every zone.
+    "data.last_changed": ("data.last_changed_local", PARITY),
+    "data.last_reported": ("data.last_reported_local", PARITY),
+    "data.last_updated": ("data.last_updated_local", PARITY),
+    "metadata.home_assistant_timezone": ("metadata.home_assistant_timezone", PARITY),
     "metadata.note": (None, GAP),
     "metadata.timestamp_format": (None, GAP),
     **{count: (None, ACCEPTED) for count in COUNTS},
@@ -74,10 +88,13 @@ STATE_BULK = {
     "metadata.timestamp_format": (None, GAP),
     **{count: (None, ACCEPTED) for count in COUNTS},
 }
-# Pair 2: the native reply's ``data`` is the Core document itself ("").
+# Native ``data`` fields no delegated field maps to: Core's UTC strings, kept.
+NATIVE_ONLY_SINGLE = {"data.last_changed", "data.last_reported", "data.last_updated"}
+# Pair 2: the native reply's ``data`` is the Core document itself. The
+# automation_id echo is parity on entity_id input; see STORAGE_ID_ECHO.
 AUTOMATION = {
-    "config": ("", PARITY),
-    "automation_id": (None, GAP),
+    "config": ("data", PARITY),
+    "automation_id": ("metadata.automation_id", PARITY),
     "config_hash": (None, GAP),
     "entity.entity_id": (None, GAP),
     "entity.unique_id": (None, GAP),
@@ -102,20 +119,21 @@ STATE_INPUTS = {
 }
 AUTOMATION_INPUTS = {
     ("identifier", "storage_id"): PARITY,
-    ("identifier", "entity_id"): GAP,
+    ("identifier", "entity_id"): PARITY,
 }
 
 # Behaviour gaps the reply shape alone does not show. Each is pinned below.
-PER_RECORD_LOCAL_TIME = "per_record_timestamps_in_ha_local_time"
 CATEGORY_IN_CONFIG = "registry_category_injected_into_config"
+STORAGE_ID_ECHO = "automation_id_resolved_from_a_storage_id"
+BLUEPRINT_BY_ENTITY_ID = "stored_blueprint_body_by_entity_id"
 
 VERDICT = "GAPS"
 PAIR_1_GAPS = sorted({
-    "bulk_read", "fields_filter", "attribute_keys_filter", "timezone_metadata", PER_RECORD_LOCAL_TIME,
+    "bulk_read", "fields_filter", "attribute_keys_filter", "timezone_metadata",
 })
 PAIR_2_GAPS = sorted({
-    "entity_id_resolution", "automation_id_echo", "config_hash", "entity_row", "validation",
-    "references", CATEGORY_IN_CONFIG,
+    "config_hash", "entity_row", "validation", "references", CATEGORY_IN_CONFIG, STORAGE_ID_ECHO,
+    BLUEPRINT_BY_ENTITY_ID,
 })
 # Which matrix rows each named gap covers, so the list and the rows agree.
 GAP_ROWS = {
@@ -124,10 +142,7 @@ GAP_ROWS = {
     "fields_filter": [("in", "state", ("fields", "any"))],
     "attribute_keys_filter": [("in", "state", ("attribute_keys", "any"))],
     "timezone_metadata": [("out", "single", f"metadata.{key}")
-                          for key in ("home_assistant_timezone", "note", "timestamp_format")],
-    PER_RECORD_LOCAL_TIME: [],
-    "entity_id_resolution": [("in", "automation", ("identifier", "entity_id"))],
-    "automation_id_echo": [("out", "automation", "automation_id")],
+                          for key in ("note", "timestamp_format")],
     "config_hash": [("out", "automation", "config_hash")],
     "entity_row": [("out", "automation", f"entity.{key}")
                    for key in ("entity_id", "unique_id", "platform", "categories")],
@@ -135,6 +150,8 @@ GAP_ROWS = {
     "references": [("out", "automation", f"references.{key}")
                    for key in ("entities", "devices", "areas")],
     CATEGORY_IN_CONFIG: [],
+    STORAGE_ID_ECHO: [],
+    BLUEPRINT_BY_ENTITY_ID: [],
 }
 
 
@@ -162,20 +179,48 @@ def has(value, path):
     return True
 
 
+def datetime_local(value, zone):
+    """ha-mcp 9.2.0's in-place conversion, restated (fixtures here are aware)."""
+    return datetime.fromisoformat(value).astimezone(ZoneInfo(zone)).isoformat()
+
+
 def native_parameters(name):
     tools = {tool.name: tool for tool in registered_tools(get_registered_server()).values()}
     return tools[name].parameters
 
 
-async def native(call, *, core=None, error=None):
-    """A native read with Core's REST reply (or failure) faked; returns the reply."""
-    mock = AsyncMock(return_value=deepcopy(core)) if error is None else AsyncMock(side_effect=error)
+async def native(call, *, core=None, error=None, time_zone="UTC", ws=None, ws_error=None):
+    """A native read with Core faked; returns the reply and the REST mock.
+
+    REST serves ``core`` (or raises ``error``) on the read route and
+    ``{"time_zone": time_zone}`` on ``/config``. The WebSocket serves
+    ``{"config": ws}`` (or raises ``ws_error``) and is ``rest.ws``.
+    """
+    async def read(method, path, *args, **kwargs):
+        if str(path) == "/config":
+            return {"time_zone": time_zone}
+        if error is not None:
+            raise error
+        return deepcopy(core)
+
+    rest = AsyncMock(side_effect=read)
+    if ws_error is not None:
+        rest.ws = AsyncMock(side_effect=ws_error)
+    elif ws is not None:
+        rest.ws = AsyncMock(return_value={"config": deepcopy(ws)})
+    else:
+        rest.ws = AsyncMock(side_effect=AssertionError("no WebSocket read expected"))
     _, token = begin_request("synthetic-hamcp541")
     try:
-        with patch.object(compatibility, "rest", new=mock):
-            return json.loads(await call()), mock
+        with patch.object(compatibility, "rest", new=rest), \
+                patch.object(compatibility, "ws_command", new=rest.ws):
+            return json.loads(await call()), rest
     finally:
         end_request(token)
+
+
+def rest_paths(rest):
+    return [str(call.args[1]) for call in rest.await_args_list]
 
 
 class MatrixShapeTests(unittest.TestCase):
@@ -203,7 +248,7 @@ class MatrixShapeTests(unittest.TestCase):
                 status = value[1] if side == "out" else value
                 if status == GAP:
                     gap_rows.add((side, table_name, key))
-        # The bulk reply's timezone rows are the same gap as the single reply's.
+        # The bulk reply's metadata rows are part of bulk_read.
         bulk_metadata = {row for row in gap_rows if row[:2] == ("out", "bulk") and row[2].startswith("metadata.")}
         self.assertEqual(set(named) | bulk_metadata, gap_rows)
         self.assertEqual(sorted(GAP_ROWS), sorted(PAIR_1_GAPS + PAIR_2_GAPS))
@@ -223,11 +268,11 @@ class MatrixShapeTests(unittest.TestCase):
     def test_verdict_is_gaps_with_the_exact_list(self):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual(PAIR_1_GAPS, [
-            "attribute_keys_filter", "bulk_read", "fields_filter", PER_RECORD_LOCAL_TIME, "timezone_metadata",
+            "attribute_keys_filter", "bulk_read", "fields_filter", "timezone_metadata",
         ])
         self.assertEqual(PAIR_2_GAPS, [
-            "automation_id_echo", "config_hash", "entity_id_resolution", "entity_row", "references",
-            CATEGORY_IN_CONFIG, "validation",
+            STORAGE_ID_ECHO, "config_hash", "entity_row", "references", CATEGORY_IN_CONFIG,
+            BLUEPRINT_BY_ENTITY_ID, "validation",
         ])
 
 
@@ -254,17 +299,19 @@ class Pair1StateTests(ent.ParityBase):
 
     async def test_parity_rows_serve_equal_values(self):
         delegated = await self.delegated({"entity_id": "light.synthetic_lamp"}, self.SINGLE)
+        zone = delegated["data"]["metadata"]["home_assistant_timezone"]
         reply, rest = await native(lambda: compatibility.get_entity("light.synthetic_lamp"),
-                                   core=self.SINGLE["data"])
+                                   core=self.SINGLE["data"], time_zone=zone)
         self.assertTrue(reply["success"], reply)
-        rest.assert_awaited_once()
+        self.assertEqual(rest_paths(rest), ["/states/light.synthetic_lamp", "/config"])
         for path, (native_path, status) in STATE_SINGLE.items():
             with self.subTest(path=path):
                 if status == PARITY:
-                    self.assertEqual(at(reply["data"], native_path), at(delegated["data"], path))
-        # Native serves nothing beyond the parity rows: no native-only field.
-        parity_paths = {native_path for native_path, status in STATE_SINGLE.values() if status == PARITY}
-        self.assertEqual(leaves(reply["data"]), parity_paths)
+                    self.assertEqual(at(reply, native_path), at(delegated["data"], path))
+        # Native data serves the parity rows and the named native-only fields, nothing else.
+        parity_data = {native_path for native_path, status in STATE_SINGLE.values()
+                       if status == PARITY and native_path.startswith("data.")}
+        self.assertEqual(leaves(reply["data"], "data"), parity_data | NATIVE_ONLY_SINGLE)
 
     async def test_gap_rows_are_absent_from_native(self):
         reply, _ = await native(lambda: compatibility.get_entity("light.synthetic_lamp"),
@@ -305,19 +352,23 @@ class Pair1StateTests(ent.ParityBase):
         self.assertEqual(reply["error_code"], delegated["error_code"])
         self.assertFalse(reply["success"])
 
-    async def test_per_record_timestamps_gap(self):
+    async def test_per_record_local_time_is_served_as_a_copy_in_any_zone(self):
         # ha-mcp 9.2.0 converts per-record timestamps to Home Assistant's local
-        # time (response_helpers._wrap_with_timezone) and says so in the note.
-        # Native returns Core's UTC strings unchanged, with no timezone field.
-        self.assertIn(PER_RECORD_LOCAL_TIME, PAIR_1_GAPS)
+        # time in place (response_helpers._wrap_with_timezone) and says so in
+        # the note. Native keeps Core's UTC value and serves the same local
+        # value as ``<key>_local``, off a non-UTC zone too.
         delegated = await self.delegated({"entity_id": "light.synthetic_lamp"}, self.SINGLE)
         self.assertIn("converted to", delegated["data"]["metadata"]["note"])
         self.assertIn("last_changed", delegated["data"]["metadata"]["note"])
         core = deepcopy(self.SINGLE["data"])
         core["last_changed"] = "2026-11-01T12:00:00.123456+00:00"
-        reply, _ = await native(lambda: compatibility.get_entity("light.synthetic_lamp"), core=core)
+        reply, _ = await native(lambda: compatibility.get_entity("light.synthetic_lamp"),
+                                core=core, time_zone="Etc/GMT-3")
         self.assertEqual(reply["data"]["last_changed"], core["last_changed"])
-        self.assertNotIn("timezone", json.dumps(reply["metadata"]))
+        self.assertEqual(reply["data"]["last_changed_local"], "2026-11-01T15:00:00.123456+03:00")
+        self.assertEqual(reply["data"]["last_changed_local"],
+                         datetime_local(core["last_changed"], "Etc/GMT-3"))
+        self.assertEqual(reply["metadata"]["home_assistant_timezone"], "Etc/GMT-3")
 
 
 class Pair2AutomationTests(cfg._Base):
@@ -334,16 +385,23 @@ class Pair2AutomationTests(cfg._Base):
         self.assertEqual(leaves(result["data"]), set(AUTOMATION))
 
     async def test_parity_rows_serve_equal_values(self):
-        delegated, structured = await self.delegated()
-        storage_id = structured["config"]["id"]
-        reply, rest = await native(lambda: compatibility.get_automation_config(storage_id),
-                                   core=structured["config"])
+        # The same input the delegated fixture was captured with: the entity_id.
+        arguments, structured = self.fixture("row_1_automation")
+        delegated, _ = await self.delegated()
+        reply, rest = await native(lambda: compatibility.get_automation_config(arguments["identifier"]),
+                                   ws=structured["config"])
         self.assertTrue(reply["success"], reply)
-        rest.assert_awaited_once()
+        rest.assert_not_awaited()
+        rest.ws.assert_awaited_once_with({"type": "automation/config", "entity_id": arguments["identifier"]})
         for path, (native_path, status) in AUTOMATION.items():
             with self.subTest(path=path):
                 if status == PARITY:
-                    self.assertEqual(at(reply["data"], native_path), at(delegated["data"], path))
+                    self.assertEqual(at(reply, native_path), at(delegated["data"], path))
+        # By storage id the body is the same stored document.
+        stored, rest = await native(lambda: compatibility.get_automation_config(structured["config"]["id"]),
+                                    core=structured["config"])
+        rest.assert_awaited_once()
+        self.assertEqual(stored["data"], delegated["data"]["config"])
 
     async def test_gap_rows_are_absent_from_native(self):
         _, structured = await self.delegated()
@@ -362,27 +420,65 @@ class Pair2AutomationTests(cfg._Base):
         self.assertIn("unique_id", tool.parameters["properties"]["identifier"]["description"])
         self.assertEqual(set(native_parameters("get_automation_config")["properties"]), {"automation_id"})
 
-    async def test_storage_id_is_parity_and_entity_id_is_a_gap(self):
+    async def test_both_identifier_forms_are_parity(self):
         _, structured = await self.delegated()
-        accepted, rest = await native(lambda: compatibility.get_automation_config("synthetic_matrix"),
-                                      core=structured["config"])
-        self.assertTrue(accepted["success"], accepted)
-        rest.assert_awaited_once()
-        refused, rest = await native(lambda: compatibility.get_automation_config("automation.synthetic_matrix"),
-                                     core=structured["config"])
-        self.assertFalse(refused["success"])
-        self.assertEqual(refused["error_code"], "invalid_request")
-        self.assertEqual(refused["details"]["reason"], "invalid_identifier")
+        by_storage_id, rest = await native(lambda: compatibility.get_automation_config("synthetic_matrix"),
+                                           core=structured["config"])
+        self.assertTrue(by_storage_id["success"], by_storage_id)
+        self.assertEqual(rest_paths(rest), ["/config/automation/config/synthetic_matrix"])
+        rest.ws.assert_not_awaited()
+        by_entity_id, rest = await native(lambda: compatibility.get_automation_config("automation.synthetic_matrix"),
+                                          ws=structured["config"])
+        self.assertTrue(by_entity_id["success"], by_entity_id)
         rest.assert_not_awaited()
+        rest.ws.assert_awaited_once_with({"type": "automation/config", "entity_id": "automation.synthetic_matrix"})
+        self.assertEqual(by_entity_id["data"], by_storage_id["data"])
         self.assertEqual(AUTOMATION_INPUTS[("identifier", "storage_id")], PARITY)
-        self.assertEqual(AUTOMATION_INPUTS[("identifier", "entity_id")], GAP)
+        self.assertEqual(AUTOMATION_INPUTS[("identifier", "entity_id")], PARITY)
+
+    async def test_storage_id_echo_gap(self):
+        # ha-mcp 9.2.0 resolves a storage id to its entity_id for automation_id
+        # (tools_config_automations: ``target.entity_id or entity_id``). Native
+        # echoes the identifier passed; the storage id to entity_id lookup is
+        # out of scope.
+        self.assertIn(STORAGE_ID_ECHO, PAIR_2_GAPS)
+        _, structured = await self.delegated()
+        reply, _ = await native(lambda: compatibility.get_automation_config("synthetic_matrix"),
+                                core=structured["config"])
+        self.assertEqual(reply["metadata"]["automation_id"], "synthetic_matrix")
+
+    async def test_stored_blueprint_body_by_entity_id_gap(self):
+        # ha-mcp 9.2.0 always returns the REST stored body, which keeps
+        # use_blueprint. Core 2026.11.3's automation/config WebSocket reply is
+        # the loaded raw_config: for a blueprint automation, the substituted
+        # blueprint without use_blueprint (automation/config.py,
+        # blueprint/models.py async_substitute). Native by entity_id serves
+        # that reply; by storage id it serves the stored body.
+        self.assertIn(BLUEPRINT_BY_ENTITY_ID, PAIR_2_GAPS)
+        stored = {"id": "synthetic_blueprint", "alias": "Synthetic blueprint instance",
+                  "use_blueprint": {"path": "synthetic/motion.yaml", "input": {"target": "light.synthetic"}}}
+        expanded = {"id": "synthetic_blueprint", "alias": "Synthetic blueprint instance", "mode": "single",
+                    "triggers": [], "conditions": [],
+                    "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.synthetic"}}]}
+        by_entity_id, _ = await native(
+            lambda: compatibility.get_automation_config("automation.synthetic_blueprint"), ws=expanded)
+        by_storage_id, _ = await native(
+            lambda: compatibility.get_automation_config("synthetic_blueprint"), core=stored)
+        self.assertNotIn("use_blueprint", by_entity_id["data"])
+        self.assertEqual(by_storage_id["data"]["use_blueprint"], stored["use_blueprint"])
 
     async def test_missing_automation_error_is_parity(self):
         entry = self.fixtures["errors"]["row_1_missing_automation"]
         delegated = await self.call(entry["tool"], entry["arguments"], cfg.error(entry["error"]))
+        self.assertEqual(delegated["error_code"], "automation_not_found")
+        # The same entity_id input, through Core's WebSocket not-found.
+        reply, _ = await native(
+            lambda: compatibility.get_automation_config(entry["arguments"]["identifier"]),
+            ws_error=HomeAssistantApiError(details={"method": "WEBSOCKET", "status": 404}))
+        self.assertEqual(reply["error_code"], delegated["error_code"])
+        self.assertFalse(reply["success"])
         reply, _ = await native(lambda: compatibility.get_automation_config("synthetic_absent"),
                                 error=AutomationNotFoundError())
-        self.assertEqual(delegated["error_code"], "automation_not_found")
         self.assertEqual(reply["error_code"], delegated["error_code"])
         self.assertFalse(reply["success"])
 
