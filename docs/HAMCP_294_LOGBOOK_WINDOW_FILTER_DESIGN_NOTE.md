@@ -70,7 +70,7 @@ Binding decisions:
   (`providers/dispatch.py:255-262`). Envelope sizing: `models/responses.py:164-206`, `296-300`, `402-404`.
 - Missing: an explicit start, an end other than now, more than one entity, a name filter, a continuation point,
   and any statement of what a complete result does not cover. `docs/LOGBOOK_READS.md` states "no offset/start-time
-  cursor". Coverage gap RCG-077 (raise caps or paginate) is separate (`docs/read_coverage_matrix.json:5213`).
+  cursor". Coverage gap RCG-077 (raise caps or paginate) is separate (`docs/read_coverage_matrix.json` `"id": "RCG-077"`).
 
 Core facts (`2026.11.0`):
 - REST `LogbookView` (`rest_api.py:35-112`): `/api/logbook/{datetime}` start; `end_time` query (`79-86`); `entity`
