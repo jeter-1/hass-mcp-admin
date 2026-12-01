@@ -1,8 +1,9 @@
-"""HAMCP-537 PR 1: automation and script bodies from the configuration files.
+"""HAMCP-537: automation and script bodies from the configuration files.
 
-``search/config_files.py`` is not wired yet; these tests exercise it directly
-over disposable synthetic configuration trees (no live Home Assistant, no
-network, no production data). Every value is synthetic.
+PR 2 wires ``search/config_files.py`` into ``ha_search``
+(``tests/test_hamcp537_wiring.py`` covers the wiring); these tests exercise
+the read directly over disposable synthetic configuration trees (no live
+Home Assistant, no network, no production data). Every value is synthetic.
 
 - ``OracleTests``: a property test over generated value trees. Wherever the
   corpus shows a value, the configuration read's own redactor (``_L4``, the
@@ -1640,14 +1641,30 @@ class SourceGuardTests(unittest.TestCase):
         self.assertFalse({"open", "eval", "exec", "compile", "__import__"} & names)
         self.assertLessEqual(imports, {"__future__", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
 
-    def test_module_is_not_wired(self):
+    def test_module_is_wired_only_into_search(self):
+        # PR 2 (HAMCP-537) wires the read into ha_search: the tool binds
+        # read_bodies with its secrets, the engine calls it, and configs maps
+        # its result. Nothing else imports the module or names read_bodies.
         engineering = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
-        users = [
-            path.relative_to(engineering).as_posix()
-            for path in engineering.rglob("*.py")
-            if path != MODULE_PATH and "config_files" in path.read_text()
-        ]
-        self.assertEqual(users, [])
+        importers, callers = set(), set()
+        for path in engineering.rglob("*.py"):
+            if path == MODULE_PATH:
+                continue
+            relative = path.relative_to(engineering).as_posix()
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.ImportFrom) and (
+                        (node.module or "").endswith("config_files")
+                        or any(alias.name == "config_files" for alias in node.names)):
+                    importers.add(relative)
+                elif isinstance(node, ast.Import) and any(
+                        alias.name.endswith("config_files") for alias in node.names):
+                    importers.add(relative)
+                elif isinstance(node, (ast.Attribute, ast.Name)) and (
+                        getattr(node, "attr", None) == "read_bodies"
+                        or getattr(node, "id", None) == "read_bodies"):
+                    callers.add(relative)
+        self.assertEqual(importers, {"search/configs.py", "search/engine.py", "tools/search.py"})
+        self.assertEqual(callers, {"tools/search.py"})
 
     def test_closed_causes(self):
         source = MODULE_PATH.read_text()

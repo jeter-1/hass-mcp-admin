@@ -3,9 +3,8 @@
 Codex r1 F1 (High): ha-mcp 9.2.0 scores a numeric body leaf without the
 secret scrub, and its automation, script and scene pages carry no
 degraded-scrub flag. The guarded code is the A'+ trigger
-(``body_match_unsafe``), the helper probe and page scrub states
-(``probe_scrub``, ``worst_scrub`` and the scan's scrub, in
-``search/subcalls.py``), the body codes and the name-only rescore
+(``body_match_unsafe``), the page scrub states (``worst_scrub`` and the
+scan's scrub, in ``search/subcalls.py``), the body codes and the name-only rescore
 (``search/configs.py``), the reply's reason codes (``search/reply.py``), the
 raw page classifier (``page_scrub_state`` in
 ``providers/upstream_reads_9_2_keys.py``) and the gateway's scrub capture
@@ -17,6 +16,12 @@ runs ``tests/test_hamcp501_w6_f1_body_matching.py`` and
 ``tests/test_hamcp501_search_subcall_readers.py``, both under both
 descriptors. The suites stop at their first failing test, which the report
 names; the mutant is killed when one test fails.
+
+HAMCP-537: automation and script bodies come from the mounted configuration
+files and scenes from the states and the registry, so the automation, script
+and scene sub-calls and the helper probe are retired, and the rule guards the
+helper bucket only. Their mutants are gone with the code they edited; the
+tests assert that no route page or probe is read.
 
 HAMCP-520 (2.11.0 Lane B1): the name-only rescore calls ``scoring.name_tier``
 (``search/scoring.py``), so the name-tier threshold mutant edits that module.
@@ -88,49 +93,10 @@ MUTANTS = {
     "page_scrub_unchecked": (
         "subcalls", "        and type(page.scrub) is str\n        and page.scrub in SCRUB_STATES\n", ""),
     "helper_not_a_body_type": (
-        "subcalls", 'BODY_TYPES = ("automation", "script", "scene", "helper")',
-        'BODY_TYPES = ("automation", "script", "scene")'),
-    # Cursor r2 R2-F1: each other body type dropped alone.
-    "automation_not_a_body_type": (
-        "subcalls", 'BODY_TYPES = ("automation", "script", "scene", "helper")',
-        'BODY_TYPES = ("script", "scene", "helper")'),
-    "script_not_a_body_type": (
-        "subcalls", 'BODY_TYPES = ("automation", "script", "scene", "helper")',
-        'BODY_TYPES = ("automation", "scene", "helper")'),
-    "scene_not_a_body_type": (
-        "subcalls", 'BODY_TYPES = ("automation", "script", "scene", "helper")',
-        'BODY_TYPES = ("automation", "script", "helper")'),
-    # The helper probe.
-    "probe_no_reader_clean": (
-        "subcalls", "    if reader is None:\n        return SCRUB_UNVERIFIED\n",
-        "    if reader is None:\n        return SCRUB_CLEAN\n"),
-    "probe_failure_clean": (
-        "subcalls", "    except Exception:\n        return SCRUB_UNVERIFIED\n",
-        "    except Exception:\n        return SCRUB_CLEAN\n"),
-    "probe_invalid_page_clean": (
-        "subcalls", '_page_valid("helper", page, PROBE_SIZE) else SCRUB_UNVERIFIED',
-        '_page_valid("helper", page, PROBE_SIZE) else SCRUB_CLEAN'),
-    "probe_wrong_type": (
-        "subcalls", 'arguments = page_arguments("helper", query, exact_match, 0, PROBE_SIZE)',
-        'arguments = page_arguments("automation", query, exact_match, 0, PROBE_SIZE)'),
-    "probes_not_read": (
-        "configs", "    probed = not unsafe_query and any(", "    probed = False and any("),
-    "probe_skips_script": (
-        "configs", "any(t in types for t in subcalls.ENTITY_TYPES)",
-        'any(t in types for t in ("automation", "scene"))'),
-    "probe_skips_scene": (
-        "configs", "any(t in types for t in subcalls.ENTITY_TYPES)",
-        'any(t in types for t in ("automation", "script"))'),
-    "probe_before_skipped": (
-        "configs", "    probes = []\n    if probed:\n", "    probes = []\n    if False:\n"),
-    "probe_after_skipped": (
-        "configs", "        outcomes[search_type] = outcome\n    if probed:\n",
-        "        outcomes[search_type] = outcome\n    if False:\n"),
-    "probes_ignored": (
-        "configs", "        *probes, *(outcome.scrub", "        *(outcome.scrub"),
+        "subcalls", 'BODY_TYPES = ("helper",)', "BODY_TYPES = ()"),
     "page_scrubs_ignored": (
-        "configs", "        *probes, *(outcome.scrub for search_type, outcome in outcomes.items()\n"
-        "                   if search_type in subcalls.BODY_TYPES)))", "        *probes))"),
+        "configs", "request.exact_match),\n                          outcome.scrub)",
+        "request.exact_match),\n                          subcalls.SCRUB_CLEAN)"),
     # The body codes.
     "numeric_code_skipped": (
         "configs", '    if unsafe_query:\n        return "body_numeric_query"\n', ""),
@@ -138,13 +104,11 @@ MUTANTS = {
         "configs", '    if scrub == subcalls.SCRUB_DEGRADED:\n        return "body_scrub_degraded"\n', ""),
     "unverified_code_skipped": (
         "configs", '    if scrub != subcalls.SCRUB_CLEAN:\n        return "body_scrub_unverified"\n', ""),
-    "code_on_every_type": (
-        "configs", "        if (code is not None and search_type in subcalls.BODY_TYPES\n",
-        "        if (code is not None\n"),
     "not_admitted_coded": (
-        "configs", "\n                and outcome.status != subcalls.NOT_ADMITTED):", "):"),
+        "configs", "        if code is not None and outcome.status != subcalls.NOT_ADMITTED:\n",
+        "        if code is not None:\n"),
     "code_reason_not_added": (
-        "configs", '            reasons.add("not_searched", search_type, code, None)\n', ""),
+        "configs", '            reasons.add("not_searched", "helper", code, None)\n', ""),
     "unverified_code_unlisted": (
         "reply", '"body_numeric_query", "body_scrub_degraded", "body_scrub_unverified",',
         '"body_numeric_query", "body_scrub_degraded",'),
@@ -163,7 +127,7 @@ MUTANTS = {
     "name_tier_fuzzy_threshold_lowered": (
         "scoring", "\nFUZZY_THRESHOLD = 70\n", "\nFUZZY_THRESHOLD = 60\n"),
     "page_withheld_kept_under_code": (
-        "configs", "            withheld = _kept_withheld(search_type, rows)\n", ""),
+        "configs", '            withheld = _kept_withheld("helper", rows)\n', ""),
     "flow_withheld_without_flow_row": (
         "configs", '    if search_type == "helper" and any("entity_id" not in row for row in rows):',
         '    if search_type == "helper":'),

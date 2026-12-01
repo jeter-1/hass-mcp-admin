@@ -108,13 +108,22 @@ WARNING_AMBIGUOUS_FLOOR = (
     "area_filter matches more than one floor by close spelling, so no area was selected; "
     "pass an exact floor or area name or ID."
 )
-WARNINGS = (WARNING_ENTITY_SKIPPED, WARNING_CONFIG_SKIPPED, WARNING_AMBIGUOUS_FLOOR)
+# HAMCP-537 (design section 5, D-5 L-2): file items that map to no loaded
+# automation or script entity.
+WARNING_CONFIG_FILES_DIFFER = (
+    "Some automations or scripts in the configuration files have no loaded entity, so they "
+    "are not in these results. They may not have been reloaded yet, or Home Assistant may "
+    "not have loaded them (for example, a duplicate id)."
+)
+WARNINGS = (WARNING_ENTITY_SKIPPED, WARNING_CONFIG_SKIPPED, WARNING_AMBIGUOUS_FLOOR,
+            WARNING_CONFIG_FILES_DIFFER)
 # HAMCP-523: each warning's closed code, served as ``metadata.warning_codes``
 # (the key the delegated route served). The text stays in ``warnings``.
 WARNING_CODES = {
     WARNING_ENTITY_SKIPPED: "entity_search_skipped",
     WARNING_CONFIG_SKIPPED: "config_search_skipped",
     WARNING_AMBIGUOUS_FLOOR: "ambiguous_floor_match",
+    WARNING_CONFIG_FILES_DIFFER: "config_files_differ",
 }
 
 
@@ -134,12 +143,13 @@ REASON_CODES = {
         "read_failed", "upstream_partial", "graph_unavailable",
         # HAMCP-447: a YAML dashboard is never read.
         "yaml_dashboards_skipped",
-        # HAMCP-501 W6 F1: a sub-call bucket's route body match withheld.
+        # HAMCP-501 W6 F1: the helper sub-call's route body match withheld.
         "body_numeric_query", "body_scrub_degraded", "body_scrub_unverified",
+        # HAMCP-537 (design section 3.10): automation, script and scene rows
+        # matched by name only, every row of the type or a counted few.
+        "body_source_failed", "body_not_read",
     }),
     "source_unavailable": frozenset({
-        "automation_subcall_incomplete", "script_subcall_incomplete",
-        "scene_subcall_incomplete",
         "helper_subcall_incomplete", "subcall_not_admitted",
         "malformed_state_row", "area_registry", "floor_registry", "label_registry",
         "device_registry", "entity_aliases",

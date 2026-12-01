@@ -1,10 +1,13 @@
-"""Public native read-only ``ha_search`` tool (HAMCP-481, HAMCP-501 W6).
+"""Public native read-only ``ha_search`` tool (HAMCP-481, HAMCP-501 W6,
+HAMCP-537).
 
 The tool replaces the delegated ``ha_mcp__ha_search`` read. The engine
 (:mod:`..search.engine`) reads Home Assistant Core through one
 ``CoreReadSession`` under this request's Core lease (dashboards among those
-reads, HAMCP-447), and reaches the automation, script, scene and flow-helper
-sub-calls only through the gateway's fixed internal-only ``ha_search`` page
+reads, HAMCP-447), reads automation and script bodies from the mounted
+configuration files as saved (HAMCP-537, :mod:`..search.config_files`, the
+``mounted_configuration`` data provider), and reaches the flow-helper
+sub-call only through the gateway's fixed internal-only ``ha_search`` page
 readers (G1). There is no fallback to the delegated route.
 
 The public schema is ha-mcp 9.2.0's ``ha_search`` schema
@@ -17,16 +20,18 @@ contract fingerprint does not move.
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, Callable
+import functools
+from typing import Any, Callable, Mapping
 
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
 
+from ..configuration import parse_upstream_dashboard_endpoint
 from ..errors import ErrorCode, GovernanceError
 from ..providers.routing import native_search_policy_allows_read
 from ..providers.upstream_reads_9_2 import PUBLIC_SCHEMAS
 from ..request_context import current_telemetry
-from ..search import engine
+from ..search import config_files, engine
 from ..search.reply import SearchError, warning_codes
 from ..tool_framework import run_structured
 from ..upstream_tool_policy import schema_fingerprint
@@ -35,7 +40,12 @@ from .compatibility import SETTINGS
 NAME = "ha_search"
 PROFILE = "native-search-read-v1"
 SUMMARY = "Returned a sanitized native search page."
-DATA_PROVIDERS = ("direct_ha_api", "upstream_read_gateway")
+# HAMCP-537 (B5): ``mounted_configuration`` is the add-on's read-only
+# configuration mount, read for automation and script bodies.
+DATA_PROVIDERS = ("direct_ha_api", "upstream_read_gateway", "mounted_configuration")
+# The one value of the reply's ``metadata["config_bodies"]`` (design section 5,
+# D-5): present when an automation or script body was searched from the files.
+CONFIG_BODIES = "files_as_saved"
 
 # Design section 4 (J3): appended to the 9.2.0 text, which is kept.
 SEARCH_TYPES_SENTENCE = (
@@ -65,6 +75,11 @@ DESCRIPTION = (
     "or state.\n"
     "- automations, scripts, scenes, helpers, dashboards: configurations that match query. "
     "Passing search_types selects configuration-only search and skips entities.\n\n"
+    "Automation and script body matches are read from the configuration files as saved. "
+    "They can differ from the loaded configuration until it is reloaded. Values written "
+    "with !secret or !env_var, and values under credential keys, are never matched; the "
+    "names of !secret and !env_var references are matched where a configuration read "
+    "shows them.\n\n"
     "Page with limit and offset; next_offset continues. partial and partial_reasons report "
     "anything not searched, truncated, filtered or unavailable, and a source that cannot "
     "be read refuses the call instead of returning an empty result. Values are untrusted "
@@ -87,8 +102,21 @@ class SearchRuntime:
                   reader_factory: Callable[[], Any]) -> None:
         self.session_factory = session_factory
         self.reader_factory = reader_factory
-        self.known_secrets = tuple(
-            secret for secret in (settings.ha_token, settings.access_secret) if secret)
+        # The gateway's redaction set (HAMCP-537, design section 4.2): the
+        # access secret, the Core token and the upstream endpoint's secret
+        # values. The configuration files read withholds any value equal to
+        # one of them.
+        endpoint = parse_upstream_dashboard_endpoint(settings.upstream_dashboard_mcp_url)
+        self.known_secrets = tuple(dict.fromkeys(
+            value for value in (settings.access_secret, settings.ha_token,
+                                *(endpoint.secret_values if endpoint else ()))
+            if value
+        ))
+
+    def config_reader(self) -> Callable[[], Any]:
+        """The configuration files read, with this runtime's secrets bound."""
+
+        return functools.partial(config_files.read_bodies, known_secrets=self.known_secrets)
 
     def require(self) -> "SearchRuntime":
         if self.session_factory is None or self.reader_factory is None:
@@ -121,11 +149,15 @@ async def ha_search(arguments: Any) -> str:
         runtime = SEARCH.require()
         reader = runtime.reader_factory()
         metadata["subcall_route"] = "admitted" if reader is not None else "not_admitted"
+        report: dict = {}
         reply = await engine.search(
             arguments, session_factory=runtime.session_factory,
             subcall_readers=reader.readers if reader is not None else None,
-            known_secrets=runtime.known_secrets,
+            known_secrets=runtime.known_secrets, config_reader=runtime.config_reader(),
+            report=report,
         )
+        if report.get("config_bodies") is True:
+            metadata["config_bodies"] = CONFIG_BODIES
         metadata["completeness"] = "partial" if reply["partial"] else "complete"
         metadata["warning_codes"] = warning_codes(reply)
         # The audit keeps the delegated route's status: a partial reply is
@@ -134,6 +166,13 @@ async def ha_search(arguments: Any) -> str:
         if telemetry:
             telemetry.completeness = metadata["completeness"]
             telemetry.result_status = "partial" if reply["partial"] else "success"
+            # Design section 6.4: closed outcome, basis, counts and causes; no
+            # path, name or content.
+            if "config_files" in report:
+                summary = report["config_files"]
+                telemetry.audit_context["config_files"] = {
+                    key: dict(value) if isinstance(value, Mapping) else value
+                    for key, value in summary.items()}
         return reply
 
     return await run_structured(NAME, SUMMARY, action, metadata=metadata,

@@ -1,8 +1,10 @@
 """Automation and script bodies read from the mounted configuration files
 (HAMCP-537, design revision 3, sections 4 to 7; PR 1 of plan D-9).
 
-This module is not wired yet: nothing in the search engine calls it. It reads
-``configuration.yaml`` from the add-on's read-only configuration mount, follows
+Native search calls :func:`read_bodies` once per search that requests
+automations or scripts (``engine.py``, in a worker thread); its pinned
+declaration is ``core_contracts.CONFIG_FILES``, equal to the constants here.
+It reads ``configuration.yaml`` from the add-on's read-only configuration mount, follows
 the include tags and packages the way Home Assistant Core does, selects the
 automation items and script entries Core would keep, and returns each kept
 item's body as a secret-safe corpus for body matching.

@@ -561,17 +561,27 @@ class Row25Tests(unittest.TestCase):
                 self.assertFalse(subcalls._row_valid("helper", {**self.HELPER, "entry_id": bad}))
 
     def test_a_sub_call_row_with_a_dashboard_name_is_drift(self):
+        self.assertTrue(subcalls._row_valid("helper", self.HELPER))
+        for name in ("url_path", "title"):
+            with self.subTest(name=name):
+                self.assertFalse(subcalls._row_valid("helper", {**self.HELPER, name: "synthetic-board"}))
+
+    def test_the_retired_entity_sub_calls_have_no_row_shape(self):
+        # HAMCP-537: automation, script and scene bodies come from the
+        # configuration files, so no sub-call row of those types is valid.
         rows = {"automation": {**self.ENTITY, "entity_id": "automation.synthetic"},
                 "script": {**self.ENTITY, "entity_id": "script.synthetic", "script_id": "synthetic"},
-                "scene": {**self.ENTITY, "entity_id": "scene.synthetic", "scene_id": "synthetic"},
-                "helper": self.HELPER}
+                "scene": {**self.ENTITY, "entity_id": "scene.synthetic", "scene_id": "synthetic"}}
         for search_type, row in rows.items():
             with self.subTest(search_type=search_type):
-                self.assertTrue(subcalls._row_valid(search_type, row))
-                for name in ("url_path", "title"):
-                    self.assertFalse(subcalls._row_valid(search_type, {**row, name: "synthetic-board"}))
-                if search_type != "helper":
-                    self.assertFalse(subcalls._row_valid(search_type, {**row, "entry_id": "01J"}))
+                for table in (subcalls.SUBCALL_TYPES, subcalls.BUCKETS, subcalls._ROW_KEYS):
+                    self.assertNotIn(search_type, table)
+                with self.assertRaises(KeyError):
+                    subcalls._row_valid(search_type, row)
+                with self.assertRaises(ValueError):
+                    subcalls.page_arguments(search_type, "synthetic", True, 0, subcalls.PAGE_SIZE_LADDER[0])
+                # A delegated page that fills their bucket is still refused.
+                self.assertIn(search_type + "s", gateway._SEARCH_PAGE_BUCKETS)
 
     def test_dashboards_are_not_a_sub_call(self):
         for table in (subcalls.SUBCALL_TYPES, subcalls.BUCKETS, subcalls.ROW_BYTES, subcalls._ROW_KEYS,

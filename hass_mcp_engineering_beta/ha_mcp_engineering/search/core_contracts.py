@@ -62,6 +62,13 @@ relies on:
   ``url_path`` it reads the ``lovelace`` dashboard when one is listed, else
   the default (``lovelace/websocket.py``). A YAML dashboard's configuration
   load resolves ``!secret``, so native search never reads one.
+
+HAMCP-537 (2.13.0, design revision 3 section 6.1, decision D-8): automation
+and script bodies are read from the add-on's read-only configuration mount,
+not from Core. ``CONFIG_FILES`` below is that one internal mounted source,
+pinned beside the Core reads: it is not a Core read, takes no Core lease and
+adds no Core requirement. ``config_files.py`` holds the same values and a
+test pins the two equal.
 """
 
 from __future__ import annotations
@@ -159,6 +166,33 @@ READS = MappingProxyType({
                  argument=URL_PATH),
     )
 })
+
+
+
+@dataclass(frozen=True, slots=True)
+class MountedSource:
+    """One internal read-only mounted source (HAMCP-537, design section 6.1):
+    the mount bases in probe order with their audit basis, the entry file,
+    the roles a tree file may have, and the bounds (design section 6.3)."""
+
+    name: str
+    bases: tuple
+    entry_file: str
+    roles: tuple
+    bounds: MappingProxyType
+
+
+CONFIG_FILES = MountedSource(
+    "config_files",
+    (("/homeassistant", "mount_homeassistant"), ("/config", "mount_config")),
+    "configuration.yaml",
+    ("automation", "script", "package", "blueprint"),
+    MappingProxyType({
+        "file_bytes": 4 * 1024 * 1024, "search_bytes": 8 * 1024 * 1024, "files": 1_000,
+        "include_depth": 8, "item_nodes": 20_000, "search_nodes": 1_000_000,
+        "items": MAX_ITEMS, "deadline_seconds": 10.0,
+    }),
+)
 
 # Reads dispatched as pipelined ``command_batch`` calls, one payload per item.
 BATCH_READS = frozenset({"search_related", "dashboard_config"})

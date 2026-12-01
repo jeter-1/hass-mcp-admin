@@ -394,7 +394,19 @@ or write path. The native search row is the last one below.
     four Core profiles (`core.basic_rest_read`,
     `core.basic_websocket_read`, `core.non_device_registry_read`,
     `core.direct_device_registry_read`). No automation, script or scene
-    configuration is read (S1).
+    configuration is read through Core (S1).
+  - Automation and script bodies (HAMCP-537, 2.13.0): read from the
+    read-only configuration mount as saved (`search/config_files.py`,
+    `core_contracts.CONFIG_FILES`): `configuration.yaml` and its includes,
+    packages and blueprints, once per search, with no Core API call.
+    `secrets.yaml` is never opened and `!secret` and `!env_var` are never
+    resolved, so a secret's name can match and its value never can. Each
+    body is tied to its loaded entity through the entity registry, scored
+    (numeric values included), then dropped; `metadata.config_bodies` is
+    `files_as_saved`. A failed read leaves those rows name-only
+    (`not_searched` `body_source_failed`); a file item with no loaded entity
+    raises the `config_files_differ` warning. Scenes are matched from their
+    Core state attributes. Neither has a fallback.
   - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
     `search_types` asks for them. The engine reads
     `lovelace/dashboards/list` and each chosen storage dashboard's
@@ -404,15 +416,15 @@ or write path. The native search row is the last one below.
     (`not_searched` `yaml_dashboards_skipped`). A record carries
     `url_path`, `title`, the score and the match flags, never a body. A
     flow-helper record carries its `entry_id`.
-  - Sub-calls: the automation, script, scene and flow-helper
-    buckets come from fixed pages of the delegated `ha_search`, which is
+  - Sub-calls: the flow-helper bucket (only, since HAMCP-537) comes
+    from fixed pages of the delegated `ha_search`, which is
     internal-only (never listed, no `ha_mcp__ha_search`) and keeps its own
     Core requirement, `core.delegated_device_effective_area`. Pages are 150
     rows and step down to 30, 6 and 1 only when a page is too large; a scan
     stops at 20,000 rows, 300 page calls per bucket or 60 seconds. Without
-    ha-mcp admitted those buckets are `subcall_not_admitted`.
+    ha-mcp admitted that bucket is `subcall_not_admitted`.
   - A numeric-like query, or a helper probe that does not show a clean
-    scrub, withholds body matching for the body buckets
+    scrub, withholds body matching for the helper bucket
     (`body_numeric_query`, `body_scrub_degraded`, `body_scrub_unverified`).
     The pages are still read, and their rows are matched by name only, so
     `not_searched` there means the bodies were not matched (HAMCP-525).

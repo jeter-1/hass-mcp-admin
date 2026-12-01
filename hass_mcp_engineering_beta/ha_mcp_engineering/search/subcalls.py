@@ -1,24 +1,23 @@
-"""The configuration sub-calls of native ``ha_search`` (HAMCP-481 W3, design
-sections 2.4 to 2.6; HAMCP-501 W6 S1).
+"""The configuration sub-call of native ``ha_search`` (HAMCP-481 W3, design
+sections 2.4 to 2.6; HAMCP-501 W6 S1; HAMCP-537).
 
-Automations, scripts, scenes and flow helpers come from the delegated
-ha-mcp route; dashboards are native (HAMCP-447, :mod:`.dashboards`).
-Under S1 = b+ (approved by Josh as relayed by the architect, 2026-11-26),
-automation, script and scene body matching is the
-route's own: on the component route ha-mcp scrubs resolved ``!secret`` values
-before it scores a body, and on the legacy route a secret-bearing file fails
-that item closed (a name-only row, and the page is ``partial``). Native search
-reads no automation, script or scene body itself.
+Flow helpers come from the delegated ha-mcp route; storage helpers and
+dashboards are native (:mod:`.configs`, HAMCP-447 :mod:`.dashboards`). Since
+HAMCP-537 automations, scripts and scenes are native too: their bodies come
+from the mounted configuration files (:mod:`.config_files`) and the states,
+and no automation, script or scene page is sent (design section 8.1). The
+helper sub-call's body matching is the route's own: ha-mcp scrubs resolved
+``!secret`` values before it scores a body.
 
 Each page also carries its scrub state (HAMCP-501 W6 F1): whether it shows
 that its bodies were matched scrubbed. ha-mcp 9.2.0's scrub leaves a numeric
 body leaf in the match corpus, and a degraded scrub leaves every leaf in it,
 so the caller keeps a body match only for a query outside
-:func:`body_match_unsafe` and a scan whose pages, and the helper probes
-(:func:`probe_scrub`) that bracket it, are ``clean``.
+:func:`body_match_unsafe` and a scan whose pages are ``clean``. A helper page
+reads the scrub with its degraded flag, so no probe is needed.
 
 This module does not reach that route itself: the caller injects one page
-reader per sub-call type, wired to the admitted internal-only delegated
+reader for the sub-call type, wired to the admitted internal-only delegated
 ``ha_search`` route, whose Row 25 projection every page passes through. An
 absent reader means ha-mcp is not admitted, and no page is sent.
 
@@ -36,7 +35,6 @@ import time
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 
-from ..entity_ids import STRICT_ENTITY_ID
 from . import core_contracts as c
 from . import scoring
 
@@ -45,16 +43,11 @@ SCAN_DEADLINE_SECONDS = 60.0
 # The row bound of one scan (``MAX_CORE_PROBE_ITEMS``, design section 6.3).
 MAX_SCAN_ROWS = c.MAX_ITEMS
 
-SUBCALL_TYPES = ("automation", "script", "scene", "helper")
-BUCKETS = {
-    "automation": "automations", "script": "scripts", "scene": "scenes",
-    "helper": "helpers",
-}
+# HAMCP-537: helper only; automation, script and scene search is native.
+SUBCALL_TYPES = ("helper",)
+BUCKETS = {"helper": "helpers"}
 # Native serves these helper types; their sub-call rows are dropped.
 STORAGE_HELPER_TYPES = frozenset(c.INPUT_DOMAINS)
-# The types whose every row names its entity: ``entity_id`` is required, is a
-# strict entity id of the type's own domain, and occurs once in a scan.
-ENTITY_TYPES = ("automation", "script", "scene")
 
 # The page-size ladder (design section 2.6; HAMCP-501 W6 S1, an architect
 # decision). A scan reads pages of the first size. A page that fails only
@@ -83,38 +76,23 @@ PAGE_BUDGET_BYTES = 60_000 - 8_000 - 13_000 - 2_000
 # The escaped bytes of each type's largest Row 25 row (``_ROW_KEYS``), with
 # its comma, rounded up to ten: every name or id string at
 # ``reply.RECORD_STRING_MAX`` (256) four-byte characters, 12 bytes each when
-# escaped, a 255-character entity id (four-byte for a helper, whose entity id
-# is not checked as strict), a 21-character score (9.2.0's are at most 100)
-# and every flag false. A test pins each figure. A page of a type's largest
-# rows fits at ``PAGE_BUDGET_BYTES // ROW_BYTES`` rows (10 automation, 5
-# script, 5 scene or 2 helper rows; a helper row's ``entry_id`` since
-# HAMCP-447). The largest ladder size within that is 6 automation, 1 script,
-# 1 scene or 1 helper row; the budget is conservative, so a scan of such
-# rows steps down until a page fits, at that size or a larger one. One such
-# row fits a page of one.
-ROW_BYTES = MappingProxyType({
-    "automation": 3_470, "script": 6_560, "scene": 6_560, "helper": 12_440,
-})
+# escaped, a 255-character four-byte entity id (a helper's entity id is not
+# checked as strict), a 21-character score (9.2.0's are at most 100) and every
+# flag false. A test pins the figure. A page of the largest rows fits at
+# ``PAGE_BUDGET_BYTES // ROW_BYTES`` rows (2 helper rows; a helper row's
+# ``entry_id`` since HAMCP-447). The largest ladder size within that is 1
+# row; the budget is conservative, so a scan of such rows steps down until a
+# page fits, at that size or a larger one. One such row fits a page of one.
+ROW_BYTES = MappingProxyType({"helper": 12_440})
 
-# Row 25 admitted configuration-record keys and their kinds.
+# Row 25 admitted helper-record keys and their kinds.
 _ROW_KINDS = {
-    "entity_id": str, "friendly_name": str, "script_id": str, "scene_id": str,
-    "helper_type": str, "name": str, "match_in_name": bool, "match_in_config": bool,
-    "match_in_references": bool, "entry_id": str,
+    "entity_id": str, "helper_type": str, "name": str, "match_in_name": bool,
+    "match_in_config": bool, "match_in_references": bool, "entry_id": str,
 }
-# ha-mcp 9.2.0's component route sets these from the item's unique id or
-# configuration ``id``, which may be absent (``search_config.py``
-# ``_extract_config``): ``None`` is a valid value, filled natively.
-_NULLABLE = frozenset({"script_id", "scene_id"})
-# The keys a row of each type may carry; any other admitted key is drift. The
-# row bounds above hold for these keys only.
+# The keys a row of the type may carry; any other admitted key is drift. The
+# row bound above holds for these keys only.
 _ROW_KEYS = MappingProxyType({
-    "automation": frozenset({"entity_id", "friendly_name", "score", "match_in_name",
-                             "match_in_config", "match_in_references"}),
-    "script": frozenset({"entity_id", "script_id", "friendly_name", "score", "match_in_name",
-                         "match_in_config", "match_in_references"}),
-    "scene": frozenset({"entity_id", "scene_id", "friendly_name", "score", "match_in_name",
-                        "match_in_config", "match_in_references"}),
     # A 9.2.0 storage-helper or flow-helper row: Row 25 withholds a storage
     # helper's config and a flow helper's ``options_withheld``, and admits a
     # flow helper's ``entry_id`` (HAMCP-447).
@@ -135,11 +113,7 @@ SCRUB_STATES = (SCRUB_CLEAN, SCRUB_DEGRADED, SCRUB_UNVERIFIED)
 _SCRUB_ORDER = MappingProxyType({SCRUB_CLEAN: 0, SCRUB_UNVERIFIED: 1, SCRUB_DEGRADED: 2})
 # The sub-calls whose rows the route matched by body against the scrubbed
 # corpus: a dashboard is not on ha-mcp's scrub surface (disclosed).
-BODY_TYPES = ("automation", "script", "scene", "helper")
-# A probe is one helper page of one row: only a helper search reads the scrub
-# with its degraded flag (``search.py`` ``_search_prep``).
-PROBE_SIZE = 1
-PROBE_TIMEOUT_SECONDS = 15.0
+BODY_TYPES = ("helper",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,16 +191,9 @@ def _row_valid(search_type: str, row: Any) -> bool:
     if type(score) is not int:
         return False
     for key, value in row.items():
-        if key == "score" or (value is None and key in _NULLABLE):
-            continue
-        if type(value) is not _ROW_KINDS[key]:
+        if key != "score" and type(value) is not _ROW_KINDS[key]:
             return False
-    if search_type in ENTITY_TYPES:
-        entity_id = row.get("entity_id")
-        return (type(entity_id) is str
-                and STRICT_ENTITY_ID.fullmatch(entity_id) is not None
-                and entity_id.startswith(f"{search_type}."))
-    return search_type != "helper" or "helper_type" in row
+    return "helper_type" in row
 
 
 def _page_valid(search_type: str, page: Any, size: int) -> bool:
@@ -328,11 +295,8 @@ async def scan(
         withheld |= page.withheld_names
         worst = worst_scrub(worst, page.scrub)
         scanned += len(page.rows)
-        if search_type == "helper":
-            rows.extend(dict(row) for row in page.rows
-                        if row["helper_type"] not in STORAGE_HELPER_TYPES)
-        else:
-            rows.extend(dict(row) for row in page.rows)
+        rows.extend(dict(row) for row in page.rows
+                    if row["helper_type"] not in STORAGE_HELPER_TYPES)
         if not page.has_more:
             return finished(COMPLETE)
         # The page is full (``_page_valid``), so the next starts after it.
@@ -354,29 +318,6 @@ def worst_scrub(*states: str) -> str:
         if _SCRUB_ORDER[state] > _SCRUB_ORDER[worst]:
             worst = state
     return worst
-
-
-async def probe_scrub(reader: PageReader | None, *, query: str, exact_match: bool,
-                      timeout_seconds: float = PROBE_TIMEOUT_SECONDS) -> str:
-    """The scrub state of one helper probe page (HAMCP-501 W6 F1).
-
-    ha-mcp 9.2.0 reports a degraded scrub only on a helper search, and loads
-    its secrets for each call, so the caller reads one probe before and one
-    after the automation, script and scene scans (the race between them is
-    disclosed). The probe's rows are never used. No reader, a failed, timed
-    out or invalid page is unverified.
-    """
-
-    if reader is None:
-        return SCRUB_UNVERIFIED
-    arguments = page_arguments("helper", query, exact_match, 0, PROBE_SIZE)
-    try:
-        page = await asyncio.wait_for(reader(arguments), timeout=timeout_seconds)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        return SCRUB_UNVERIFIED
-    return page.scrub if _page_valid("helper", page, PROBE_SIZE) else SCRUB_UNVERIFIED
 
 
 # The A'+ trigger (decided by Josh as relayed by the architect, 2026-11-26).
