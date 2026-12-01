@@ -159,6 +159,8 @@ COUNTER_SCOPES = {
     "uncaptured_runs": "matching runs not stored (refused, unreadable or failed reads), lifetime",
     "duplicate_condition_blocked_count": ("failed_conditions runs not stored because the watch "
                                           "held their path; since Engineering started"),
+    "recent_protected_count": ("matching runs refused as failures_protected in the last hour; "
+                               "since Engineering started"),
 }
 
 # HAMCP-524 (release 2.11.0 Lane C GO, 2026-11-27): why a watch poll was
@@ -175,6 +177,10 @@ RECENT_EVENTS = 256
 # the recent window is churning; a snapshot it holds may be gone within the
 # hour. Health names such watches.
 CHURN_EVICTIONS = WATCH_QUOTA
+# HAMCP-389 (Josh, B6): a watch that holds its whole quota and refused a run
+# as ``failures_protected`` inside the recent window is stuck: its snapshots
+# are kept until the 90-day retention unless a new failure replaces one.
+# Health names such watches; ``remove`` with ``drop_snapshots`` clears them.
 
 RUN_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 # Caller attribution (a 12-hex caller hash, "anonymous" or "trace_watch").
@@ -282,7 +288,8 @@ def validate_get(arguments):
 
 def validate_watch(arguments):
     _closed(arguments, {"action", "automation_id", "mode", "duration_hours", "priority",
-                        "displace", "include_lapsed", "include_condition_failures"})
+                        "displace", "include_lapsed", "include_condition_failures",
+                        "drop_snapshots"})
     action = arguments.get("action")
     if type(action) is not str or action not in WATCH_ACTIONS:
         raise TraceSnapshotError("invalid_arguments")
@@ -298,8 +305,13 @@ def validate_watch(arguments):
         raise TraceSnapshotError("invalid_arguments")
     _strict_bool(arguments.get("displace", False))
     _strict_bool(arguments.get("include_condition_failures", False))
+    _strict_bool(arguments.get("drop_snapshots", False))
     include_lapsed = _strict_bool(arguments.get("include_lapsed", False))
     present = set(arguments) - {"action"}
+    # HAMCP-389 (Josh, B6): drop_snapshots is a remove input only; sent on
+    # another action, false included, it is refused rather than ignored.
+    if action != "remove" and "drop_snapshots" in present:
+        raise TraceSnapshotError("invalid_arguments")
     if action == "list":
         if automation_id != "" or present:
             raise TraceSnapshotError("invalid_arguments")
@@ -316,7 +328,7 @@ def validate_watch(arguments):
                 raise TraceSnapshotError("invalid_arguments")
         return
     _automation_id(automation_id)
-    if action == "remove" and present - {"automation_id"}:
+    if action == "remove" and present - {"automation_id", "drop_snapshots"}:
         raise TraceSnapshotError("invalid_arguments")
     if action == "add" and "include_lapsed" in present:
         raise TraceSnapshotError("invalid_arguments")
