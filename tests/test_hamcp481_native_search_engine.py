@@ -17,6 +17,7 @@ import itertools
 import json
 from pathlib import Path
 import sys
+import threading
 import time
 from types import MappingProxyType, SimpleNamespace
 import unittest
@@ -1212,6 +1213,18 @@ class SourceFailureTests(World):
         next(row for row in rows if row["entity_id"] == "input_boolean.guest_mode")["name"] = 7
         await self.assertSource("entity_registry", {"query": "guest", "search_types": ["helper"]})
 
+    async def test_an_invalid_registry_original_name_fails_closed(self):
+        # HAMCP-537 (3.9): an automation, script or scene name is the
+        # registry's ``original_name``; a drifted one is not scored.
+        rows = self.values["config/entity_registry/list"]
+        for entity_id, search_type in (("automation.morning", "automation"), ("script.wake", "script"),
+                                       ("scene.movie", "scene")):
+            with self.subTest(search_type=search_type):
+                row = next(row for row in rows if row["entity_id"] == entity_id)
+                saved, row["original_name"] = row["original_name"], 7
+                await self.assertSource("entity_registry", {"query": "synthetic", "search_types": [search_type]})
+                row["original_name"] = saved
+
     async def test_authority_and_declared_reads(self):
         self.authorized = False
         await self.assertSource("core_authority")
@@ -1680,6 +1693,111 @@ class NativeBodyTests(World):
         result = await self.go(query="sunset", search_types=["automation"])
         self.assertEqual(result["automations"], [])
         self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 1})
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 1})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+
+    async def test_an_entity_named_by_two_items_has_no_body(self):
+        # An entity named by two items keeps its name match only (3.9);
+        # neither item's body is its own.
+        self.state("automation.porch_lights")["attributes"]["id"] = "1700000000003"
+        porch = BODIES["automation.porch_lights"]
+        self.files = self.tree(automations=[BODIES["automation.morning"], porch,
+                                            {**porch, "id": "1700000000003", "triggers": []}])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 1})
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 3})
+        # A script key by the registry and another by its slug, likewise.
+        for row in self.values["config/entity_registry/list"]:
+            if row["entity_id"] == "script.wake":
+                row["unique_id"] = "wake_up"
+        self.files = self.tree(scripts={"wake_up": BODIES["script.wake"], "wake": {"sequence": []}})
+        result = await self.go(query="switch.fan", search_types=["script"])
+        self.assertEqual(result["scripts"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "script", "body_not_read"): 1})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+
+    async def test_an_item_that_was_not_read_ties_no_body(self):
+        # An include the reader skipped leaves the item unread: its entity
+        # is name-only and counted, never matched on a partial body.
+        porch = ('- id: "1700000000002"\n  alias: Porch lights\n'
+                 '  triggers:\n  - trigger: sun\n    event: sunset\n'
+                 '  actions: !include synthetic_missing_actions.yaml\n')
+        self.files = self.tree(automations=dump([BODIES["automation.morning"]]) + porch)
+        result = await self.go(query="porch", search_types=["automation"])
+        self.assertEqual([(r["entity_id"], r["match_in_name"], r["match_in_config"])
+                          for r in result["automations"]], [("automation.porch_lights", True, False)])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 1})
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 2})
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+
+    async def test_a_shared_name_or_id_attribute_ties_nothing(self):
+        porch = {key: value for key, value in BODIES["automation.porch_lights"].items() if key != "id"}
+        self.drop_registry("automation.porch_lights")
+        # Two id-less loaded entities share the item's alias: neither is tied.
+        del self.state("automation.porch_lights")["attributes"]["id"]
+        self.values["states"].append(st("automation.porch_copy", "on", "Porch lights"))
+        self.files = self.tree(automations=[BODIES["automation.morning"], porch])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 2})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+        # Two loaded entities share the item's ``id`` attribute: neither is
+        # tied, and the item is disclosed.
+        self.state("automation.porch_lights")["attributes"]["id"] = "1700000000002"
+        self.state("automation.porch_copy")["attributes"]["id"] = "1700000000002"
+        self.files = None
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 2})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped", "config_files_differ"])
+
+    async def test_a_registry_row_ties_only_its_own_platform_and_loaded_entities(self):
+        # Another platform's row with the same unique id ties nothing; the
+        # item maps as if the row were absent.
+        self.values["config/entity_registry/list"] += [
+            entity_row("script.synthetic_other", platform="script", unique_id="1700000000002"),
+            entity_row("automation.synthetic_other", platform="automation", unique_id="wake")]
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual([r["entity_id"] for r in result["automations"]], ["automation.porch_lights"])
+        result = await self.go(query="switch.fan", search_types=["script"])
+        self.assertEqual([r["entity_id"] for r in result["scripts"]], ["script.wake"])
+        self.assertEqual(reasons_of(result), {})
+        # A registry entity with no state (disabled) is not loaded: its item
+        # is not counted as mapped and not disclosed as differing.
+        self.values["states"] = [row for row in self.values["states"]
+                                 if row["entity_id"] != "automation.porch_lights"]
+        result = await self.go(query="routine", search_types=["automation"])
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 1})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+
+    async def test_a_withheld_script_key_is_neither_tied_nor_disclosed(self):
+        # Rule K withholds a key equal to a known secret: the item cannot be
+        # tied, and its key is never named, even as a differing item.
+        hidden = "synthetic_hidden_key_537"
+        self.secrets = (hidden,)
+        self.files = self.tree(scripts={"wake": BODIES["script.wake"],
+                                        hidden: {"alias": "Hidden", "sequence": []}})
+        result = await self.go(query="wake", search_types=["script"])
+        self.assertEqual([r["entity_id"] for r in result["scripts"]], ["script.wake"])
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"script": 1})
+        self.assertNotIn(hidden, json.dumps(result))
+
+    async def test_the_files_are_read_off_the_event_loop(self):
+        loop_thread = threading.get_ident()
+        threads = []
+        tree = config_tree(self.bodies)
+
+        def reader():
+            threads.append(threading.get_ident())
+            return tree.read(())
+
+        self.files = reader
+        await self.go(query="routine", search_types=["automation"])
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], loop_thread)
 
     async def test_a_failed_files_read_is_name_only_and_disclosed(self):
         types = ["automation", "script", "scene"]
