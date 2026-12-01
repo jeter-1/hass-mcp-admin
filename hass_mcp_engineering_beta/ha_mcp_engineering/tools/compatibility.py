@@ -38,7 +38,14 @@ from ..health import HEALTH
 from ..identifiers import require_automation_config_id, require_entity_id
 from ..incident_logs.cursor import CursorCodec
 from ..dependency import DEPENDENCY_ANALYSIS
-from ..errors import ErrorCode, GovernanceError, HomeAssistantApiError, map_exception
+from ..errors import (
+    ErrorCode,
+    GovernanceError,
+    HomeAssistantApiError,
+    client_error_category,
+    client_error_name,
+    map_exception,
+)
 from ..logging_config import get_logger
 from ..mcp_server import create_mcp_server
 from ..models.responses import FailureResponse, dump_json
@@ -208,7 +215,7 @@ async def server_info(check_ha: bool = True) -> str:
                     "checked": True,
                     "status": "unavailable",
                     "latency_ms": round((time.monotonic() - started) * 1000, 1),
-                    "error_category": type(exc).__name__,
+                    "error_category": client_error_category(exc),
                 }
         return build_server_metadata(
             ha_url=HA_URL, runtime_mode=runtime_mode, ha_connection=connection
@@ -325,8 +332,8 @@ async def get_server_health(
                     {
                         "status": "unavailable",
                         "rest_status": "unavailable",
-                        "error_category": type(exc).__name__,
-                        "rest_error_category": type(exc).__name__,
+                        "error_category": client_error_category(exc),
+                        "rest_error_category": client_error_category(exc),
                     }
                 )
             try:
@@ -337,7 +344,7 @@ async def get_server_health(
                 connection["websocket_status"] = "connected"
             except Exception as exc:
                 connection["websocket_status"] = "unavailable"
-                connection["websocket_error_category"] = type(exc).__name__
+                connection["websocket_error_category"] = client_error_category(exc)
         upstream_health = UPSTREAM_DASHBOARD.health_snapshot()
         if (
             check_ha
@@ -1785,7 +1792,7 @@ def _audit_log_refusal(refusal: GovernanceError, started: float) -> str:
         telemetry.error_code = code.value
     return FailureResponse(
         operation="get_audit_log",
-        error=type(refusal).__name__,
+        error=client_error_name(refusal),
         error_code=code.value,
         message=message,
         details=details,

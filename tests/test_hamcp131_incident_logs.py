@@ -206,7 +206,8 @@ class IncidentLogTests(unittest.IsolatedAsyncioTestCase):
             {"sources": ["core"], "start": "2026-10-19T06:00:00Z", "end": "2026-10-19T12:00:00.001Z"},
             {"sources": ["core"], "start": "2026-10-19T12:00:00Z", "end": "2026-10-19T12:00:00Z"},
             {"sources": ["core"], "start": "2026-10-19T12:00:00"},
-            {"sources": ["core"], "start": "2026-10-19T12:00:00.0001Z"},
+            # HAMCP-570: microseconds are accepted; a seventh digit is not.
+            {"sources": ["core"], "start": "2026-10-19T12:00:00.0000001Z"},
             {"sources": ["core"], "start": "2026-10-19T13:00:00Z", "end": "2026-10-19T13:40:00Z"},
             {"sources": ["core"] * 2, "start": "2026-10-19T12:00:00Z"},
             {"sources": ["core", "supervisor", "host", "addon:self", "addon:a"], "start": "2026-10-19T12:00:00Z"},

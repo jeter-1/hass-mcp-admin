@@ -7,6 +7,7 @@ from typing import Any
 
 from ..dependency.bounded_sources import bounded_source_entries
 from ..dependency.extraction import expand_state_rejections_exclude
+from ..errors import client_error_category
 from ..untrusted_text import screen_envelope
 from ..dependency.index import DependencyIndex
 from ..dependency.models import (
@@ -2269,7 +2270,7 @@ class HelperDependencyRiskService:
                 "provenance": {
                     "provider": "dependency_index",
                     "completeness": "failed",
-                    "failure_category": type(exc).__name__[:64],
+                    "failure_category": client_error_category(exc),
                     "fallback": "none",
                     "fallback_occurred": False,
                 },

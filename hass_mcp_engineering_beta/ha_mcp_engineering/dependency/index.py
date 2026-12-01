@@ -9,9 +9,11 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import re
 import time
 from typing import Any
 
+from ..errors import client_error_category
 from ..observability import METRICS
 from ..sanitization import ReferenceMarkerRegistry
 from .authority import BUILD_TIMEOUT_SECONDS
@@ -102,11 +104,16 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+_CATEGORY = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
 def _failure_category(exc: BaseException) -> str:
+    # HAMCP-570: an Engineering snake_case category, else a closed category;
+    # never a Python class name.
     value = getattr(exc, "category", None)
-    if isinstance(value, str) and value:
-        return value[:64]
-    return type(exc).__name__[:64]
+    if isinstance(value, str) and _CATEGORY.fullmatch(value):
+        return value
+    return client_error_category(exc)
 
 
 class DependencyIndex:
