@@ -59,6 +59,11 @@ class DashboardInventoryTests(unittest.TestCase):
             c.parse_inventory(raw, kind, **kwargs)
         return found.exception.reason
 
+    def test_approved_ceilings_are_pinned(self):
+        self.assertEqual(c.INVENTORY_BYTES, 16_777_216)
+        self.assertEqual(c.TOTAL_BYTES, 37_748_736)
+        self.assertEqual(c.INVENTORY_ELEMENTS, 1_000_000)
+
     def test_full_registry_rows_project_through_ten_thousand(self):
         for size in SIZES:
             with self.subTest(size=size):
@@ -212,6 +217,11 @@ class AuditInventoryTests(unittest.TestCase):
     def full(self, kind, value):
         with patch.object(a, "MAX_NODES", 10 ** 9):
             return Projector().project(kind, value)
+
+    def test_approved_ceilings_are_pinned(self):
+        self.assertEqual(a.FRAME_BYTES, 16_777_216)
+        self.assertEqual(a.TOTAL_BYTES, 33_554_432)
+        self.assertEqual(a.INVENTORY_ELEMENTS, 1_000_000)
 
     def test_full_rows_project_through_ten_thousand(self):
         for size in SIZES:
