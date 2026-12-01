@@ -12,9 +12,10 @@ the native reply's ``data`` or None, status):
 - ``parity``: the native tool serves the same value from the same synthetic
   Core record;
 - ``gap``: the native tool does not serve it, or refuses the input;
-- ``decide``: an Engineering reply field with no Core value behind it (the
-  gateway projection counts, a constant echo). Whether a native twin must carry
-  it is a ruling, not a gap.
+- ``accepted``: an Engineering reply field with no Core value behind it (the
+  gateway projection counts, pair 2's ``success`` and ``action`` echoes). Josh
+  accepted these as gaps on 2026-11-30 (2.13.0 Q19(c)): native does not carry
+  them.
 
 The completeness tests fail when a delegated reply or input schema grows a
 field without a row, so the matrix cannot go stale silently. Open containers
@@ -40,7 +41,7 @@ from ha_mcp_engineering.request_context import begin_request, end_request  # noq
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
-PARITY, GAP, DECIDE = "parity", "gap", "decide"
+PARITY, GAP, ACCEPTED = "parity", "gap", "accepted"
 COUNTS = ("fields_withheld", "fields_dropped_by_policy", "upstream_warnings_replaced")
 OPEN = {"attributes", "data.attributes", "data.states", "config", "entity.categories"}
 
@@ -59,7 +60,7 @@ STATE_SINGLE = {
     "metadata.home_assistant_timezone": (None, GAP),
     "metadata.note": (None, GAP),
     "metadata.timestamp_format": (None, GAP),
-    **{count: (None, DECIDE) for count in COUNTS},
+    **{count: (None, ACCEPTED) for count in COUNTS},
 }
 # Pair 1, a list of entities: native refuses the list, so every field is a gap.
 STATE_BULK = {
@@ -71,7 +72,7 @@ STATE_BULK = {
     "metadata.home_assistant_timezone": (None, GAP),
     "metadata.note": (None, GAP),
     "metadata.timestamp_format": (None, GAP),
-    **{count: (None, DECIDE) for count in COUNTS},
+    **{count: (None, ACCEPTED) for count in COUNTS},
 }
 # Pair 2: the native reply's ``data`` is the Core document itself ("").
 AUTOMATION = {
@@ -86,9 +87,9 @@ AUTOMATION = {
     "references.entities": (None, GAP),
     "references.devices": (None, GAP),
     "references.areas": (None, GAP),
-    "success": (None, DECIDE),
-    "action": (None, DECIDE),
-    **{count: (None, DECIDE) for count in COUNTS},
+    "success": (None, ACCEPTED),
+    "action": (None, ACCEPTED),
+    **{count: (None, ACCEPTED) for count in COUNTS},
 }
 
 # Inputs: (delegated property, form) -> status. A gap is a form native refuses
@@ -183,7 +184,7 @@ class MatrixShapeTests(unittest.TestCase):
     def test_statuses_are_closed(self):
         for table in (STATE_SINGLE, STATE_BULK, AUTOMATION):
             for path, (native_path, status) in table.items():
-                self.assertIn(status, (PARITY, GAP, DECIDE), path)
+                self.assertIn(status, (PARITY, GAP, ACCEPTED), path)
                 self.assertEqual(native_path is not None, status == PARITY, path)
         for table in (STATE_INPUTS, AUTOMATION_INPUTS):
             self.assertLessEqual(set(table.values()), {PARITY, GAP})
@@ -206,6 +207,18 @@ class MatrixShapeTests(unittest.TestCase):
         bulk_metadata = {row for row in gap_rows if row[:2] == ("out", "bulk") and row[2].startswith("metadata.")}
         self.assertEqual(set(named) | bulk_metadata, gap_rows)
         self.assertEqual(sorted(GAP_ROWS), sorted(PAIR_1_GAPS + PAIR_2_GAPS))
+
+    def test_accepted_rows_are_exactly_the_q19c_set(self):
+        # Q19(c): the projection counts on every reply, and pair 2's success and
+        # action echoes. Nothing else may be accepted without a new ruling.
+        accepted = {
+            (name, path)
+            for name, table in (("single", STATE_SINGLE), ("bulk", STATE_BULK), ("automation", AUTOMATION))
+            for path, (_, status) in table.items() if status == ACCEPTED
+        }
+        expected = {(name, count) for name in ("single", "bulk", "automation") for count in COUNTS}
+        expected |= {("automation", "success"), ("automation", "action")}
+        self.assertEqual(accepted, expected)
 
     def test_verdict_is_gaps_with_the_exact_list(self):
         self.assertEqual(VERDICT, "GAPS")
