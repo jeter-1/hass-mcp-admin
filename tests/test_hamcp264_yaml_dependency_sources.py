@@ -16,7 +16,7 @@ tests prove, through the real reviewed YAML reader route of
 * UI template helpers are counted, never read, and keep the row partial;
 * template and YAML script references appear in entity_dependency_analysis,
   change_impact_analysis and the plan disclosure;
-* configuration_integrity_analysis keeps its template row ``not_supported``.
+* configuration_integrity_analysis reports the partition's template row (HAMCP-482).
 
 Every value is synthetic. No live dependency is used.
 """
@@ -541,14 +541,13 @@ class ConsumerTests(YamlGatewayCase):
         self.assertEqual(unwired.fingerprint, self.snapshot.fingerprint)
         self.assertNotEqual(unwired.global_sources.fingerprint, self.snapshot.global_sources.fingerprint)
 
-    async def test_integrity_template_row_stays_not_supported(self):
-        self.assertNotIn("template", integrity_provider.PARTITION_SOURCE_TYPES)
+    async def test_integrity_template_row_reports_the_partition_row(self):
+        # HAMCP-482 (D2-C): integrity consumes the YAML template references
+        # through the shared partition; scripts take their own derived row.
+        self.assertIn("template", integrity_provider.PARTITION_SOURCE_TYPES)
         self.assertNotIn("script", integrity_provider.PARTITION_SOURCE_TYPES)
-        self.assertIn("HAMCP-264", integrity_provider.TEMPLATE_NOT_CONSUMED_WARNING)
+        self.assertFalse(hasattr(integrity_provider, "TEMPLATE_NOT_CONSUMED_WARNING"))
         self.assertEqual(PARTITION_SOURCE_TYPES[-1], "script")
-        # HAMCP-358 (10): the analysis itself, with the reader wired. The
-        # partition holds a partial template row with evidence; integrity
-        # analysis must report its own not_supported row, never that one.
         own = self.snapshot.global_sources.visible().coverage_for("template")
         self.assertEqual((own.completeness, own.provider), ("partial", "upstream_read_gateway"))
         self.assertGreater(own.evidence_count, 0)
@@ -558,12 +557,12 @@ class ConsumerTests(YamlGatewayCase):
         output = await service.analyze(source_types=ALL_SOURCES, detail_level="evidence", limit=100)
         row = coverage_row(output.data["source_coverage_matrix"], "template")
         self.assertTrue(row["requested"])
-        self.assertEqual(row["completeness"], "not_supported")
-        self.assertEqual(row["provider"], "none")
-        self.assertEqual(row["warnings"], [integrity_provider.TEMPLATE_NOT_CONSUMED_WARNING])
-        self.assertEqual((row["items_examined"], row["failed_items"]), (0, 0))
+        self.assertEqual((row["completeness"], row["provider"]), ("partial", "upstream_read_gateway"))
+        self.assertEqual(row["warnings"], own.warnings[:10])
+        self.assertEqual(row["items_examined"], sum(
+            item.source_type == "template" for item in self.snapshot.global_sources.visible().findings))
+        self.assertGreater(row["items_examined"], 0)
         self.assertFalse(row["assessment_complete"])
-        self.assertFalse([item for item in output.data["findings"] if item.get("source_type") == "template"])
 
 
 class BoundTests(unittest.IsolatedAsyncioTestCase):

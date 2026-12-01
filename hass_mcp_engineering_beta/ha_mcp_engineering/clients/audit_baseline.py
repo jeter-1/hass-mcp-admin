@@ -126,7 +126,7 @@ class BaselinePeer:
                 raise c.CaptureError("protocol_error")
             raise c.CaptureError("unexpected_frame")
 
-    async def receive(self, maximum):
+    async def receive(self, maximum, kind=None):
         frame = await self.frame()
         try:
             raw = frame.data.encode("utf-8")
@@ -135,7 +135,9 @@ class BaselinePeer:
         self.charge(len(raw))
         if len(raw) > maximum:
             raise c.CaptureError("response_limit")
-        result = await c.worker(c.parse, raw)
+        # HAMCP-307: an inventory list keeps only its projected keys.
+        result = await c.worker(*((c.parse_inventory, raw, kind) if kind in c.INVENTORY_KEYS
+                                  else (c.parse, raw)))
         if type(result) is not dict:
             raise c.CaptureError("malformed_response")
         return result
@@ -167,7 +169,7 @@ class BaselinePeer:
         self.commands += 1
         async with self.attempt(kind):
             await self.websocket.send_json({"id": self.commands, **c.COMMANDS[kind]})
-            message = await self.receive(c.FRAME_BYTES)
+            message = await self.receive(c.FRAME_BYTES, kind)
             if (message.get("type") != "result" or type(message.get("id")) is not int
                     or message["id"] != self.commands or type(message.get("success")) is not bool):
                 raise c.CaptureError("malformed_response")
@@ -212,8 +214,11 @@ class BaselinePeer:
                     if size > maximum:
                         raise c.CaptureError("response_limit")
                     body.append(chunk)
-                result = await c.worker(c.parse, b"".join(body))
-                return result
+                raw = b"".join(body)
+                body.clear()
+                # HAMCP-307: the state list keeps only its projected keys.
+                return await c.worker(*((c.parse_inventory, raw, category) if category == "states"
+                                        else (c.parse, raw)))
 
     async def close(self):
         try:
