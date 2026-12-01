@@ -5003,7 +5003,7 @@
      "purpose_binding": "history_slices_read_v1",
      "admission": "native; core.basic_rest_read compiled-active (NativeHistoryReader, core-rest-history-period-v1)",
      "completeness": "partial",
-     "detail": "REST /history/period per 6 h slice; single entity, up to 7 days, limit 1..100, max 12 Core reads for new slices (on the page that checks slice 0 these include one read of the window-start state and at most one slice-0 re-read, HAMCP-565) plus up to 40 verification reads on a continued page (52 per page), 1 MiB body, one attempt, bounded read slots, cursor TTL 3600 s.",
+     "detail": "REST /history/period per 6 h slice; single entity, up to 7 days, limit 1..100, max 12 Core reads for new slices plus up to 40 verification reads on a continued page (52 per page); on the page that checks slice 0 the 12 include one read of the window-start state and at most one slice-0 re-read (HAMCP-565); 1 MiB body, one attempt, bounded read slots, cursor TTL 3600 s.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/history_slices/contracts.py",
