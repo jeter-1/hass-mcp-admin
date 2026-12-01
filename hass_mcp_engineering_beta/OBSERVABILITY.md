@@ -881,7 +881,7 @@ error code or category, `timeout`, `io_error`, `invalid_request`, or
 exception class name.
 
 Taxonomy definitions allow only safe diagnostic field categories:
-`exception_type`, `operation`, `resource_id`, `status`, and
+`reason`, `operation`, `resource_id`, `status`, and
 `endpoint_category`. Individual mappings may return a subset.
 
 Provider source coverage uses a separate stable failure taxonomy. A request rejected
