@@ -35,6 +35,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantApiError,
     HomeAssistantUnavailableError,
 )
+from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.providers.routing import direct_ha_policy_for_tool  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
@@ -223,10 +224,17 @@ AUTOMATION_DOC = {
     "id": "1700000000001", "alias": "Synthetic Q19a", "description": "",
     "mode": "single", "triggers": [], "conditions": [], "actions": [],
 }
+# The stored document under AUTOMATION_DOC's id, distinguishable from the loaded one.
+STORED_DOC = dict(AUTOMATION_DOC, description="Synthetic stored")
+STORED_PATH = "/config/automation/config/1700000000001"
 
 
 def ws_reply(config=AUTOMATION_DOC):
     return AsyncMock(return_value={"config": deepcopy(config)})
+
+
+def stored_reply(body=STORED_DOC):
+    return AsyncMock(return_value=deepcopy(body))
 
 
 def automation(automation_id, core=None, ws=None):
@@ -234,28 +242,85 @@ def automation(automation_id, core=None, ws=None):
 
 
 class GetAutomationConfigEntityIdTests(unittest.IsolatedAsyncioTestCase):
-    async def test_an_entity_id_reads_the_websocket_config(self):
-        ws = ws_reply()
-        reply, _ = await automation("automation.synthetic_q19a", ws=ws)
+    async def test_an_entity_id_with_an_id_returns_the_stored_config(self):
+        ws, rest = ws_reply(), stored_reply()
+        reply, telemetry = await automation("automation.synthetic_q19a", core=rest, ws=ws)
         self.assertTrue(reply["success"], reply)
         ws.assert_awaited_once_with({"type": "automation/config", "entity_id": "automation.synthetic_q19a"})
-        self.assertEqual(reply["data"], AUTOMATION_DOC)
+        rest.assert_awaited_once_with("GET", STORED_PATH)
+        self.assertEqual(reply["data"], STORED_DOC)
         self.assertEqual(reply["metadata"]["automation_id"], "automation.synthetic_q19a")
+        self.assertEqual(reply["metadata"]["config_source"], "stored")
+        self.assertIsNone(telemetry.error_code)
 
     async def test_a_storage_id_keeps_the_rest_read(self):
-        rest = AsyncMock(return_value=deepcopy(AUTOMATION_DOC))
+        rest = stored_reply(AUTOMATION_DOC)
         reply, _ = await automation("1700000000001", core=rest)
         self.assertTrue(reply["success"], reply)
-        rest.assert_awaited_once_with("GET", "/config/automation/config/1700000000001")
+        rest.assert_awaited_once_with("GET", STORED_PATH)
         self.assertEqual(reply["data"], AUTOMATION_DOC)
         # The echo is the identifier passed; a storage ID is not resolved.
         self.assertEqual(reply["metadata"]["automation_id"], "1700000000001")
+        self.assertEqual(reply["metadata"]["config_source"], "stored")
 
-    async def test_a_yaml_automation_without_an_id_is_served(self):
+    async def test_a_yaml_automation_without_an_id_is_served_as_loaded(self):
         doc = {key: value for key, value in AUTOMATION_DOC.items() if key != "id"}
         reply, _ = await automation("automation.synthetic_yaml", ws=ws_reply(doc))
         self.assertTrue(reply["success"], reply)
         self.assertEqual(reply["data"], doc)
+        self.assertEqual(reply["metadata"]["config_source"], "loaded")
+
+    async def test_an_id_that_is_not_a_valid_internal_id_is_served_as_loaded_without_a_stored_read(self):
+        # The default REST fake fails any call: no stored read is attempted.
+        for config_id in (1700000000001, None, "", "synthetic/../x", "synthetic id", "a" * 257, ["synthetic"], {"id": "x"}):
+            with self.subTest(config_id=config_id):
+                doc = dict(AUTOMATION_DOC, id=config_id)
+                reply, _ = await automation("automation.synthetic_q19a", ws=ws_reply(doc))
+                self.assertTrue(reply["success"], reply)
+                self.assertEqual(reply["data"], doc)
+                self.assertEqual(reply["metadata"]["config_source"], "loaded")
+
+    async def test_the_longest_valid_id_reads_the_stored_config(self):
+        config_id = "aZ09_:-" + "a" * 249
+        rest = stored_reply()
+        reply, _ = await automation("automation.synthetic_q19a", core=rest, ws=ws_reply(dict(AUTOMATION_DOC, id=config_id)))
+        self.assertTrue(reply["success"], reply)
+        # rest_path percent-encodes the id, as on the storage-id path.
+        rest.assert_awaited_once_with("GET", "/config/automation/config/aZ09_%3A-" + "a" * 249)
+        self.assertEqual(reply["metadata"]["config_source"], "stored")
+
+    async def test_no_stored_config_under_the_id_serves_the_loaded_config(self):
+        # The REST client reports a 404 on an automation route as
+        # AutomationNotFoundError and records automation_not_found on the
+        # request telemetry; the fallback serves the loaded config and puts
+        # the telemetry error code back.
+        async def not_found(method, path):
+            current_telemetry().error_code = "automation_not_found"
+            raise AutomationNotFoundError()
+
+        rest = AsyncMock(side_effect=not_found)
+        reply, telemetry = await automation("automation.synthetic_q19a", core=rest, ws=ws_reply())
+        self.assertTrue(reply["success"], reply)
+        rest.assert_awaited_once_with("GET", STORED_PATH)
+        self.assertEqual(reply["data"], AUTOMATION_DOC)
+        self.assertEqual(reply["metadata"]["config_source"], "loaded")
+        self.assertIsNone(telemetry.error_code)
+
+    async def test_any_other_stored_read_failure_fails_the_call(self):
+        cases = (
+            (HomeAssistantApiError(details={"method": "GET", "status": 500}), "home_assistant_api_error"),
+            (HomeAssistantApiError(details={"method": "GET", "status": 404}), "home_assistant_api_error"),
+            (HomeAssistantUnavailableError(), "home_assistant_unavailable"),
+            (EntityNotFoundError(), "entity_not_found"),
+        )
+        for error, code in cases:
+            with self.subTest(code=code, details=error.details):
+                rest = AsyncMock(side_effect=error)
+                reply, telemetry = await automation("automation.synthetic_q19a", core=rest, ws=ws_reply())
+                self.assertFalse(reply["success"])
+                self.assertEqual(reply["error_code"], code)
+                self.assertNotIn("data", reply)
+                self.assertEqual(telemetry.error_code, code)
 
     async def test_cores_not_found_is_automation_not_found(self):
         ws = AsyncMock(side_effect=HomeAssistantApiError(details={
@@ -286,22 +351,38 @@ class GetAutomationConfigEntityIdTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(reply["success"])
                 self.assertEqual(reply["error_code"], "home_assistant_api_error")
 
-    async def test_a_blueprint_automation_by_entity_id_is_served_as_core_loaded_it(self):
+    async def test_a_blueprint_automation_by_entity_id_keeps_use_blueprint(self):
         # Core 2026.11.3 automation/config.py: a blueprint automation's
         # raw_config is the substituted blueprint (blueprint/models.py
-        # async_substitute pops use_blueprint). Native serves that reply as is
-        # and does not reach for the stored document: a disclosed parity gap.
+        # async_substitute pops use_blueprint). The stored document under the
+        # same id still names the blueprint, and that is what is returned.
         expanded = {
             "id": "1700000000002", "alias": "Synthetic blueprint instance", "mode": "single",
             "triggers": [{"trigger": "state", "entity_id": "binary_sensor.synthetic_q19a"}],
             "conditions": [], "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.synthetic"}}],
         }
-        ws = ws_reply(expanded)
-        reply, _ = await automation("automation.synthetic_blueprint", ws=ws)
+        stored = {
+            "id": "1700000000002", "alias": "Synthetic blueprint instance",
+            "use_blueprint": {"path": "synthetic/motion_light.yaml",
+                              "input": {"motion_entity": "binary_sensor.synthetic_q19a"}},
+        }
+        ws, rest = ws_reply(expanded), stored_reply(stored)
+        reply, _ = await automation("automation.synthetic_blueprint", core=rest, ws=ws)
+        self.assertTrue(reply["success"], reply)
+        rest.assert_awaited_once_with("GET", "/config/automation/config/1700000000002")
+        self.assertEqual(reply["data"], stored)
+        self.assertIn("use_blueprint", reply["data"])
+        self.assertEqual(reply["metadata"]["config_source"], "stored")
+
+    async def test_a_blueprint_automation_without_a_stored_config_comes_back_expanded(self):
+        expanded = {"id": "1700000000002", "alias": "Synthetic blueprint instance", "mode": "single",
+                    "triggers": [], "conditions": [], "actions": []}
+        rest = AsyncMock(side_effect=AutomationNotFoundError())
+        reply, _ = await automation("automation.synthetic_blueprint", core=rest, ws=ws_reply(expanded))
         self.assertTrue(reply["success"], reply)
         self.assertEqual(reply["data"], expanded)
         self.assertNotIn("use_blueprint", reply["data"])
-        ws.assert_awaited_once()
+        self.assertEqual(reply["metadata"]["config_source"], "loaded")
 
     async def test_a_config_core_could_not_keep_is_an_api_error_not_an_empty_success(self):
         # Core replies {"config": None} when raw_config stayed None.
@@ -332,7 +413,7 @@ class GetAutomationConfigEntityIdTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_longest_entity_id_is_accepted(self):
         value = "automation." + "a" * 245
         ws = ws_reply()
-        reply, _ = await automation(value, ws=ws)
+        reply, _ = await automation(value, core=stored_reply(), ws=ws)
         self.assertTrue(reply["success"], reply)
         ws.assert_awaited_once_with({"type": "automation/config", "entity_id": value})
 
@@ -353,13 +434,23 @@ class DescriptionAndPolicyTests(unittest.IsolatedAsyncioTestCase):
         description = self.tools["get_automation_config"]
         self.assertIn("automation.<object_id>", description)
         self.assertIn("use_blueprint", description)
-        self.assertIn("By entity_id, a blueprint automation comes back expanded", description)
+        self.assertIn("metadata.config_source", description)
+        self.assertIn("'stored' or 'loaded'", description)
+        self.assertIn("a blueprint automation keeps its 'use_blueprint'", description)
 
     def test_the_direct_policies_name_the_extra_reads(self):
         self.assertIn("GET /config", direct_ha_policy_for_tool("get_entity")["justification"])
         self.assertIn("automation/config", direct_ha_policy_for_tool("get_automation_config")["justification"])
         self.assertEqual(direct_ha_policy_for_tool("get_entity")["access"], "read")
         self.assertEqual(direct_ha_policy_for_tool("get_automation_config")["access"], "read")
+
+    def test_the_core_requirements_name_the_extra_reads(self):
+        # Q26 a: GET /config is a basic REST read; Q27 b's stored read is the
+        # automation config endpoint the storage-id path already used.
+        self.assertEqual(static_tool_requirements("get_entity"),
+                         ("core.basic_rest_read", "core.direct_entity_state_read"))
+        self.assertEqual(static_tool_requirements("get_automation_config"),
+                         ("core.automation_configuration_read",))
 
 
 if __name__ == "__main__":

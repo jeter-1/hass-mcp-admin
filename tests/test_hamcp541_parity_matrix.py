@@ -29,6 +29,14 @@ per-record timestamp in local time as ``<key>_local`` next to Core's UTC value;
 ``metadata.automation_id``. The local copy has its own name: ha-mcp converts
 ``last_changed`` in place, native keeps Core's UTC ``last_changed`` and adds
 ``last_changed_local``, so the delegated field maps to the native copy.
+
+HAMCP-541 Q27 b: by entity_id, native reads the loaded config over the
+WebSocket and then the stored body under its id, and returns the stored body
+(``metadata.config_source`` ``stored``), as ha-mcp does: a blueprint automation
+keeps ``use_blueprint``. Where nothing is stored under the id (a YAML
+automation), or the loaded config has no valid id, ha-mcp reports the
+automation not found and native returns the loaded config (``config_source``
+``loaded``): the remaining pair-2 behaviour gap, LOADED_WHEN_NOT_STORED.
 """
 
 from copy import deepcopy
@@ -90,6 +98,8 @@ STATE_BULK = {
 }
 # Native ``data`` fields no delegated field maps to: Core's UTC strings, kept.
 NATIVE_ONLY_SINGLE = {"data.last_changed", "data.last_reported", "data.last_updated"}
+# Native reply fields no delegated field maps to: which body was returned (Q27 b).
+NATIVE_ONLY_AUTOMATION = {"metadata.config_source"}
 # Pair 2: the native reply's ``data`` is the Core document itself. The
 # automation_id echo is parity on entity_id input; see STORAGE_ID_ECHO.
 AUTOMATION = {
@@ -125,7 +135,7 @@ AUTOMATION_INPUTS = {
 # Behaviour gaps the reply shape alone does not show. Each is pinned below.
 CATEGORY_IN_CONFIG = "registry_category_injected_into_config"
 STORAGE_ID_ECHO = "automation_id_resolved_from_a_storage_id"
-BLUEPRINT_BY_ENTITY_ID = "stored_blueprint_body_by_entity_id"
+LOADED_WHEN_NOT_STORED = "loaded_config_served_when_nothing_is_stored"
 
 VERDICT = "GAPS"
 PAIR_1_GAPS = sorted({
@@ -133,7 +143,7 @@ PAIR_1_GAPS = sorted({
 })
 PAIR_2_GAPS = sorted({
     "config_hash", "entity_row", "validation", "references", CATEGORY_IN_CONFIG, STORAGE_ID_ECHO,
-    BLUEPRINT_BY_ENTITY_ID,
+    LOADED_WHEN_NOT_STORED,
 })
 # Which matrix rows each named gap covers, so the list and the rows agree.
 GAP_ROWS = {
@@ -151,7 +161,7 @@ GAP_ROWS = {
                    for key in ("entities", "devices", "areas")],
     CATEGORY_IN_CONFIG: [],
     STORAGE_ID_ECHO: [],
-    BLUEPRINT_BY_ENTITY_ID: [],
+    LOADED_WHEN_NOT_STORED: [],
 }
 
 
@@ -271,8 +281,8 @@ class MatrixShapeTests(unittest.TestCase):
             "attribute_keys_filter", "bulk_read", "fields_filter", "timezone_metadata",
         ])
         self.assertEqual(PAIR_2_GAPS, [
-            STORAGE_ID_ECHO, "config_hash", "entity_row", "references", CATEGORY_IN_CONFIG,
-            BLUEPRINT_BY_ENTITY_ID, "validation",
+            STORAGE_ID_ECHO, "config_hash", "entity_row", LOADED_WHEN_NOT_STORED, "references",
+            CATEGORY_IN_CONFIG, "validation",
         ])
 
 
@@ -389,14 +399,18 @@ class Pair2AutomationTests(cfg._Base):
         arguments, structured = self.fixture("row_1_automation")
         delegated, _ = await self.delegated()
         reply, rest = await native(lambda: compatibility.get_automation_config(arguments["identifier"]),
-                                   ws=structured["config"])
+                                   ws=structured["config"], core=structured["config"])
         self.assertTrue(reply["success"], reply)
-        rest.assert_not_awaited()
         rest.ws.assert_awaited_once_with({"type": "automation/config", "entity_id": arguments["identifier"]})
+        self.assertEqual(rest_paths(rest), ["/config/automation/config/" + structured["config"]["id"]])
         for path, (native_path, status) in AUTOMATION.items():
             with self.subTest(path=path):
                 if status == PARITY:
                     self.assertEqual(at(reply, native_path), at(delegated["data"], path))
+        # The native-only fields: no delegated field carries them.
+        for path in NATIVE_ONLY_AUTOMATION:
+            self.assertFalse(has(delegated["data"], path.rsplit(".", 1)[-1]), path)
+        self.assertEqual(reply["metadata"]["config_source"], "stored")
         # By storage id the body is the same stored document.
         stored, rest = await native(lambda: compatibility.get_automation_config(structured["config"]["id"]),
                                     core=structured["config"])
@@ -428,10 +442,11 @@ class Pair2AutomationTests(cfg._Base):
         self.assertEqual(rest_paths(rest), ["/config/automation/config/synthetic_matrix"])
         rest.ws.assert_not_awaited()
         by_entity_id, rest = await native(lambda: compatibility.get_automation_config("automation.synthetic_matrix"),
-                                          ws=structured["config"])
+                                          ws=structured["config"], core=structured["config"])
         self.assertTrue(by_entity_id["success"], by_entity_id)
-        rest.assert_not_awaited()
         rest.ws.assert_awaited_once_with({"type": "automation/config", "entity_id": "automation.synthetic_matrix"})
+        # Then the stored body under the id the loaded config carries.
+        self.assertEqual(rest_paths(rest), ["/config/automation/config/" + structured["config"]["id"]])
         self.assertEqual(by_entity_id["data"], by_storage_id["data"])
         self.assertEqual(AUTOMATION_INPUTS[("identifier", "storage_id")], PARITY)
         self.assertEqual(AUTOMATION_INPUTS[("identifier", "entity_id")], PARITY)
@@ -447,25 +462,49 @@ class Pair2AutomationTests(cfg._Base):
                                 core=structured["config"])
         self.assertEqual(reply["metadata"]["automation_id"], "synthetic_matrix")
 
-    async def test_stored_blueprint_body_by_entity_id_gap(self):
+    async def test_a_blueprint_automation_by_entity_id_is_parity(self):
         # ha-mcp 9.2.0 always returns the REST stored body, which keeps
         # use_blueprint. Core 2026.11.3's automation/config WebSocket reply is
         # the loaded raw_config: for a blueprint automation, the substituted
         # blueprint without use_blueprint (automation/config.py,
-        # blueprint/models.py async_substitute). Native by entity_id serves
-        # that reply; by storage id it serves the stored body.
-        self.assertIn(BLUEPRINT_BY_ENTITY_ID, PAIR_2_GAPS)
+        # blueprint/models.py async_substitute). Native by entity_id then
+        # reads the stored body under the loaded id and returns it (Q27 b).
         stored = {"id": "synthetic_blueprint", "alias": "Synthetic blueprint instance",
                   "use_blueprint": {"path": "synthetic/motion.yaml", "input": {"target": "light.synthetic"}}}
         expanded = {"id": "synthetic_blueprint", "alias": "Synthetic blueprint instance", "mode": "single",
                     "triggers": [], "conditions": [],
                     "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.synthetic"}}]}
-        by_entity_id, _ = await native(
-            lambda: compatibility.get_automation_config("automation.synthetic_blueprint"), ws=expanded)
+        by_entity_id, rest = await native(
+            lambda: compatibility.get_automation_config("automation.synthetic_blueprint"), ws=expanded, core=stored)
         by_storage_id, _ = await native(
             lambda: compatibility.get_automation_config("synthetic_blueprint"), core=stored)
-        self.assertNotIn("use_blueprint", by_entity_id["data"])
-        self.assertEqual(by_storage_id["data"]["use_blueprint"], stored["use_blueprint"])
+        self.assertEqual(rest_paths(rest), ["/config/automation/config/synthetic_blueprint"])
+        self.assertEqual(by_entity_id["data"], stored)
+        self.assertEqual(by_entity_id["data"], by_storage_id["data"])
+        self.assertEqual(by_entity_id["metadata"]["config_source"], "stored")
+
+    async def test_loaded_config_when_nothing_is_stored_gap(self):
+        # ha-mcp 9.2.0 resolves the entity_id to its config id and raises
+        # automation not found when nothing is stored there
+        # (_get_automation_config_internal, _read_stored returns None on 404).
+        # Native returns the config Home Assistant loaded instead: a YAML
+        # automation is served, and a blueprint automation comes back expanded.
+        self.assertIn(LOADED_WHEN_NOT_STORED, PAIR_2_GAPS)
+        expanded = {"id": "synthetic_blueprint", "alias": "Synthetic blueprint instance", "mode": "single",
+                    "triggers": [], "conditions": [], "actions": []}
+        reply, rest = await native(
+            lambda: compatibility.get_automation_config("automation.synthetic_blueprint"),
+            ws=expanded, error=AutomationNotFoundError())
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(rest_paths(rest), ["/config/automation/config/synthetic_blueprint"])
+        self.assertEqual(reply["data"], expanded)
+        self.assertEqual(reply["metadata"]["config_source"], "loaded")
+        yaml = {"alias": "Synthetic YAML automation", "triggers": [], "conditions": [], "actions": []}
+        reply, rest = await native(lambda: compatibility.get_automation_config("automation.synthetic_yaml"), ws=yaml)
+        self.assertTrue(reply["success"], reply)
+        rest.assert_not_awaited()
+        self.assertEqual(reply["data"], yaml)
+        self.assertEqual(reply["metadata"]["config_source"], "loaded")
 
     async def test_missing_automation_error_is_parity(self):
         entry = self.fixtures["errors"]["row_1_missing_automation"]

@@ -53,7 +53,7 @@
      "purpose_binding": "exact_automation_config_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native (DIRECT_HA_TOOL_EXCEPTIONS); core.automation_configuration_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
      "completeness": "partial",
-     "detail": "GET /config/automation/config/{id} for one validated id: full stored UI-managed automation config. YAML-defined automations (no storage id) have no such config route. An automation entity_id (automation.*) instead sends the read-only automation/config WebSocket command, which returns the config Home Assistant has loaded: it covers YAML automations without an id, can lag a just-saved edit until reload, and returns a blueprint automation expanded without use_blueprint (read it by storage id for the stored body). UNCERTAIN: the compatibility function returns via dump_json without visible redaction; check the response sanitizer before claiming secrets are screened. Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
+     "detail": "GET /config/automation/config/{id} for one validated id: full stored UI-managed automation config. YAML-defined automations (no storage id) have no such config route. An automation entity_id (automation.*) first sends the read-only automation/config WebSocket command for the config Home Assistant has loaded, then, when that carries a valid id, the same GET /config/automation/config/{id} for the stored body, which is returned (a blueprint automation keeps use_blueprint). When the loaded config has no valid id, or that read is not found (a YAML automation), the loaded config is returned instead: it can lag a just-saved edit until reload and returns a blueprint automation expanded without use_blueprint. Any other failure of the stored read fails the call. metadata.config_source names the body returned: stored or loaded. UNCERTAIN: the compatibility function returns via dump_json without visible redaction; check the response sanitizer before claiming secrets are screened. Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7221,7 +7221,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "dc94bce5df7b110216acbb82c9ad85e4fa19f02c7228db1027c817fbd34a63eb",
+   "fingerprint": "7af4902fa6bb82e421facf1d68c56273f51d4066b3ec5fc7da539c43d3c90de2",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7250,7 +7250,7 @@
     "analytical_policy:list_script_traces": "91923db13fc390cc",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
-    "direct_read_policy:get_automation_config": "27cf5654578c208c",
+    "direct_read_policy:get_automation_config": "5e16eaf0928110b0",
     "direct_read_policy:get_automation_trace": "17a90349cbb0f4bf",
     "direct_read_policy:get_blueprint": "35d70c30aa58878f",
     "direct_read_policy:get_entity": "5a71fc8ee4f1b92a",

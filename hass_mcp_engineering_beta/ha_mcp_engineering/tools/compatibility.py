@@ -35,7 +35,7 @@ from ..clients.logbook import LOGBOOK
 from ..clients.paths import Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings
 from ..health import HEALTH
-from ..identifiers import require_automation_config_id, require_entity_id
+from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
 from ..incident_logs.cursor import CursorCodec
 from ..incident_logs.timebasis import load_zone
 from ..dependency import DEPENDENCY_ANALYSIS
@@ -1031,15 +1031,18 @@ _AUTOMATION_ENTITY_ID = re.compile(r"automation\.[a-z0-9_]{1,245}\Z", re.ASCII)
 async def get_automation_config(automation_id: str) -> str:
     """Full YAML-equivalent config (triggers/conditions/actions) of an
     automation, by internal id or by entity_id (automation.<object_id>).
-    An internal id reads the stored config file. An entity_id reads the
-    config Home Assistant has loaded, which also covers YAML automations
-    without an id and can briefly lag a just-saved edit until it reloads.
-    By entity_id, a blueprint automation comes back expanded with its
-    blueprint's logic and without 'use_blueprint'; read it by internal id
-    (the result's id) for the stored config. metadata.automation_id echoes
-    the identifier passed. If the result contains 'use_blueprint', the
-    actual logic lives in the blueprint — read it with get_blueprint before
-    reasoning about behavior."""
+    An internal id reads the stored config file. An entity_id takes two
+    reads: first the config Home Assistant has loaded, then, when that
+    carries an id, the stored config under that id, which is returned (a
+    blueprint automation keeps its 'use_blueprint'). When the loaded config
+    has no id (or one that is not a valid internal id), or no stored config
+    exists under it (a YAML automation), the loaded config is returned: a
+    blueprint automation then comes back expanded without 'use_blueprint',
+    and a just-saved edit can briefly lag until Home Assistant reloads.
+    metadata.config_source says which was returned: 'stored' or 'loaded'.
+    metadata.automation_id echoes the identifier passed. If the result
+    contains 'use_blueprint', the actual logic lives in the blueprint — read
+    it with get_blueprint before reasoning about behavior."""
     if type(automation_id) is str and "." in automation_id:
         if not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
             raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
@@ -1047,10 +1050,13 @@ async def get_automation_config(automation_id: str) -> str:
     else:
         require_automation_config_id(automation_id)
         entity_id = None
+    metadata = {"automation_id": automation_id}
 
     async def action():
         if entity_id is None:
-            return await rest("GET", rest_path("/config/automation/config/{}", automation_id))
+            body = await rest("GET", rest_path("/config/automation/config/{}", automation_id))
+            metadata["config_source"] = "stored"
+            return body
         try:
             result = await ws_command({"type": "automation/config", "entity_id": entity_id})
         except HomeAssistantApiError as exc:
@@ -1063,13 +1069,29 @@ async def get_automation_config(automation_id: str) -> str:
                 details={"method": "WEBSOCKET", "endpoint_category": "automation/config",
                          "status": "malformed_response"}
             )
-        return config
+        config_id = config.get("id")
+        if type(config_id) is not str or not AUTOMATION_CONFIG_ID_PATTERN.fullmatch(config_id):
+            metadata["config_source"] = "loaded"
+            return config
+        # No stored config under the id (a YAML automation) serves the loaded
+        # config; any other failure of the stored read fails the call.
+        telemetry = current_telemetry()
+        error_code = telemetry.error_code if telemetry else None
+        try:
+            body = await rest("GET", rest_path("/config/automation/config/{}", config_id))
+        except AutomationNotFoundError:
+            if telemetry:
+                telemetry.error_code = error_code
+            metadata["config_source"] = "loaded"
+            return config
+        metadata["config_source"] = "stored"
+        return body
 
     return await run_structured(
         "get_automation_config",
         "Returned the requested automation configuration.",
         action,
-        metadata={"automation_id": automation_id},
+        metadata=metadata,
         response_limit=SETTINGS.response_size_limit,
     )
 
