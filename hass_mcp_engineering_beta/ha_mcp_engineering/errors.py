@@ -959,9 +959,14 @@ CLIENT_ERROR_NAMES = frozenset({
     "_GatewayFailure",
     "_HeldSessionEnded",
     "_Invalid",
+    "_ItemNotRead",
     "_NonFiniteJsonConstant",
+    "_ParseRefused",
     "_Reread",
+    "_Skip",
+    "_SourceFailed",
     "_Unbounded",
+    "_Undefined",
 })
 # A listed name counts only for a class defined in this package.
 _ENGINEERING_MODULE_PREFIX = "ha_mcp_engineering."
