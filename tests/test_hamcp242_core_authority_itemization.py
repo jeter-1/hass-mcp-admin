@@ -276,6 +276,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "dashboard_integrity_analysis",
         "get_automation_run_counts",  # HAMCP-476
         "get_configuration_definitions",
+        "get_entity",  # HAMCP-541 (Q26 a): GET /config for the time zone
         "get_history",
         "get_history_slices",
         "get_logbook",

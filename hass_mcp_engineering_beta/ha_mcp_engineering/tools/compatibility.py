@@ -32,13 +32,15 @@ from ..capabilities import (
 )
 from ..clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
 from ..clients.logbook import LOGBOOK
-from ..clients.paths import Route, rest_path
+from ..clients.paths import Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings
 from ..health import HEALTH
-from ..identifiers import require_automation_config_id, require_entity_id
+from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
 from ..incident_logs.cursor import CursorCodec
+from ..incident_logs.timebasis import load_zone
 from ..dependency import DEPENDENCY_ANALYSIS
 from ..errors import (
+    AutomationNotFoundError,
     ErrorCode,
     GovernanceError,
     HomeAssistantApiError,
@@ -384,20 +386,83 @@ async def get_server_health(
 # ----- Visibility & debugging ----------------------------------------------
 
 
+# HAMCP-541 Q19(a): the state's UTC timestamps that gain a local-time copy.
+_LOCAL_TIME_KEYS = ("last_changed", "last_updated", "last_reported")
+
+
+async def _home_assistant_zone():
+    """Core's configured time zone, or None when it cannot be established.
+
+    A failed or unusable ``/config`` read never fails the caller's read and is
+    not recorded as its error; the zone is never guessed as UTC.
+    """
+    telemetry = current_telemetry()
+    error_code = telemetry.error_code if telemetry else None
+    try:
+        config = await rest("GET", rest_path("/config"))
+        return load_zone(config.get("time_zone") if isinstance(config, Mapping) else None)
+    except Exception:
+        if telemetry:
+            telemetry.error_code = error_code
+        return None
+
+
+def _local_time(value: Any, zone) -> Optional[str]:
+    """ha-mcp 9.2.0's conversion: a naive value is UTC; anything else unparseable gets None."""
+    if type(value) is not str:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(zone.tz).isoformat()
+    except (ValueError, OverflowError):
+        return None
+
+
+def _with_local_times(state: Mapping, zone) -> dict:
+    """The state with ``<key>_local`` placed right after each UTC timestamp.
+
+    The UTC values are unchanged. A key Core already sends wins over a copy.
+    """
+    out = {}
+    for key, value in state.items():
+        out[key] = value
+        if key in _LOCAL_TIME_KEYS and f"{key}_local" not in state:
+            local = _local_time(value, zone)
+            if local is not None:
+                out[f"{key}_local"] = local
+    return out
+
+
 @mcp.tool()
 async def get_entity(entity_id: str) -> str:
-    """Get full current state and all attributes for one entity."""
+    """Get full current state and all attributes for one entity.
+    The state has no entity_category; list_entity_registry returns it.
+    last_changed, last_updated and last_reported stay in UTC as Core sends
+    them; next to each is a copy in Home Assistant's local time
+    (last_changed_local and so on), and metadata.home_assistant_timezone
+    names the zone. When the zone cannot be read, the copies are absent and
+    home_assistant_timezone is null."""
     normalized_entity_id = require_entity_id(
         entity_id.strip().lower() if isinstance(entity_id, str) else entity_id
     )
+    metadata = {"resource_type": "entity", "resource_id": normalized_entity_id}
+
+    async def action():
+        entity = await rest(
+            "GET",
+            rest_path("/states/{}", normalized_entity_id, kinds=("entity_id",)),
+        )
+        zone = await _home_assistant_zone() if isinstance(entity, Mapping) else None
+        metadata["home_assistant_timezone"] = zone.name if zone else None
+        return _with_local_times(entity, zone) if zone else entity
+
     return await run_structured(
         "get_entity",
         "Returned the requested Home Assistant entity state.",
-        lambda: rest(
-            "GET",
-            rest_path("/states/{}", normalized_entity_id, kinds=("entity_id",)),
-        ),
-        metadata={"resource_type": "entity", "resource_id": normalized_entity_id},
+        action,
+        metadata=metadata,
         response_limit=SETTINGS.response_size_limit,
     )
 
@@ -598,11 +663,14 @@ async def get_logbook(
     the past. Without start_time the window is hours back from end_time; with
     start_time, hours must stay at its default 12 and is ignored. A future
     end_time is clamped to now. Filter with at most one of entity_id,
-    entity_ids (1-10 IDs) or name (1-100 characters, case-insensitive substring
-    of a current entity_id or friendly_name resolving to 1-10 entities; 0 or
-    more than 10 matches is refused with no logbook read). Any of these returns
-    one object with effective_interval, filter, completeness_notes and, when
-    truncated, a continuation window that may overlap returned rows."""
+    entity_ids (1-10 IDs) or name (1-100 characters, a case-insensitive
+    substring). A name keeps a row whose entity_id is a current entity whose
+    entity_id or friendly_name contains it, or whose own name contains it, so
+    rows with no entity match too (HAMCP-577). Core is read without an entity
+    filter, so the size caps apply to the whole window before the name filter;
+    more than 10 entity matches is refused with no logbook read. Any of these
+    returns one object with effective_interval, filter, completeness_notes and,
+    when truncated, a continuation window that may overlap returned rows."""
     return await LOGBOOK.read(
         REST_CLIENT, hours=hours, entity_id=entity_id,
         response_limit=SETTINGS.response_size_limit,
@@ -957,15 +1025,141 @@ async def list_automations(query: str = "", limit: int = 100, cursor: ListCursor
     )
 
 
+# HAMCP-541 Q19(a): the entity form; the same grammar the WebSocket client
+# admits for ``automation/config``. Storage IDs never contain a dot.
+_AUTOMATION_ENTITY_ID = re.compile(r"automation\.[a-z0-9_]{1,245}\Z", re.ASCII)
+
+
 @mcp.tool()
 async def get_automation_config(automation_id: str) -> str:
     """Full YAML-equivalent config (triggers/conditions/actions) of an
-    automation, by internal id. If the result contains 'use_blueprint', the
-    actual logic lives in the blueprint — read it with get_blueprint before
-    reasoning about behavior."""
-    require_automation_config_id(automation_id)
-    return dump(
-        await rest("GET", rest_path("/config/automation/config/{}", automation_id))
+    automation, by internal id or by entity_id (automation.<object_id>).
+    An internal id reads the stored config file. An entity_id takes two
+    reads: first the config Home Assistant has loaded, then, when that
+    carries an id, the stored config under that id, which is returned (a
+    blueprint automation keeps its 'use_blueprint'). When the loaded config
+    has no id (or one that is not a valid internal id), or no stored config
+    exists under it (a YAML automation), the loaded config is returned: a
+    blueprint automation then comes back expanded without 'use_blueprint',
+    and a just-saved edit can briefly lag until Home Assistant reloads.
+    metadata.config_source says which was returned: 'stored' or 'loaded'.
+    metadata.automation_id echoes the identifier passed. If the result
+    contains 'use_blueprint', the actual logic lives in the blueprint — read
+    it with get_blueprint before reasoning about behavior."""
+    if type(automation_id) is str and "." in automation_id:
+        if not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
+            raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
+        entity_id = automation_id
+    else:
+        require_automation_config_id(automation_id)
+        entity_id = None
+    metadata = {"automation_id": automation_id}
+
+    async def action():
+        if entity_id is None:
+            body = await rest("GET", rest_path("/config/automation/config/{}", automation_id))
+            metadata["config_source"] = "stored"
+            return body
+        try:
+            result = await ws_command({"type": "automation/config", "entity_id": entity_id})
+        except HomeAssistantApiError as exc:
+            if exc.details.get("status") == 404:
+                raise AutomationNotFoundError(details=exc.details) from None
+            raise
+        config = result.get("config") if isinstance(result, Mapping) else None
+        if not isinstance(config, Mapping):
+            raise HomeAssistantApiError(
+                details={"method": "WEBSOCKET", "endpoint_category": "automation/config",
+                         "status": "malformed_response"}
+            )
+        config_id = config.get("id")
+        if type(config_id) is not str or not AUTOMATION_CONFIG_ID_PATTERN.fullmatch(config_id):
+            metadata["config_source"] = "loaded"
+            return config
+        # No stored config under the id (a YAML automation) serves the loaded
+        # config; any other failure of the stored read fails the call.
+        telemetry = current_telemetry()
+        error_code = telemetry.error_code if telemetry else None
+        try:
+            body = await rest("GET", rest_path("/config/automation/config/{}", config_id))
+        except AutomationNotFoundError:
+            if telemetry:
+                telemetry.error_code = error_code
+            metadata["config_source"] = "loaded"
+            return config
+        metadata["config_source"] = "stored"
+        return body
+
+    read = {}
+
+    async def returned():
+        read["body"] = await action()
+        return read["body"]
+
+    reply = await run_structured(
+        "get_automation_config",
+        "Returned the requested automation configuration.",
+        returned,
+        metadata=metadata,
+        response_limit=SETTINGS.response_size_limit,
+    )
+    if "body" not in read:
+        return reply
+    return await _bound_automation_config(reply, read["body"], automation_id)
+
+
+# Room left in the reply for the routing metadata the dispatcher adds around a
+# cut configuration, so its own size bound does not remove the configuration.
+_DISPATCH_METADATA_RESERVE = 4_096
+
+
+def _cut_only_data(cut: dict) -> bool:
+    paths = cut.get("omitted_paths") if "omitted_paths" in cut else [cut.get("list_path")]
+    return (cut.get("omitted_paths_complete", True) is True and bool(paths)
+            and all(type(path) is str and (path == "/data" or path.startswith("/data/"))
+                    for path in paths))
+
+
+async def _bound_automation_config(reply: str, body: Any, automation_id: str) -> str:
+    """HAMCP541-R1-H1: a configuration too large for the reply is cut and marked.
+
+    The envelope bound marks only the envelope, which the dispatcher unwraps:
+    it removes ``data`` whole, or keeps the first rows of its largest list, and
+    the public reply would read as a complete read. The configuration is
+    bounded on its own instead, as ``dump`` did before this tool returned a
+    structured envelope: its own ``response_completeness`` marks what was cut,
+    and the dispatcher reports the read partial. A reply that still cannot
+    carry the cut configuration fails the call.
+    """
+    limit = SETTINGS.response_size_limit
+    envelope = json.loads(reply)
+    cut = envelope.pop("response_completeness", None)
+    if envelope.get("success") is not True or not isinstance(cut, dict):
+        return reply
+    if _cut_only_data(cut):
+        envelope["data"] = None
+        budget = limit - len(dump(envelope, limit=limit)) - _DISPATCH_METADATA_RESERVE
+        bounded = json.loads(dump(body, limit=budget)) if budget >= 2 else None
+        # The budget cuts any configuration the reply could not carry; the
+        # check on the rendered reply below refuses whatever still does not fit.
+        if isinstance(bounded, dict):
+            envelope["data"] = bounded
+            if not set(bounded) - {"response_completeness"}:
+                # Nothing of the configuration is left to have a source.
+                envelope["metadata"].pop("config_source", None)
+            rendered = dump(envelope, limit=limit)
+            if "response_completeness" not in json.loads(rendered):
+                return rendered
+
+    async def refuse():
+        raise GovernanceError(ErrorCode.INTERNAL_INVARIANT_VIOLATION)
+
+    return await run_structured(
+        "get_automation_config",
+        "Returned the requested automation configuration.",
+        refuse,
+        metadata={"automation_id": automation_id},
+        response_limit=limit,
     )
 
 
@@ -1130,6 +1324,8 @@ async def list_entity_registry(query: str = "", limit: int = 100, cursor: ListCu
     """The entity registry: platform, device_id, area, disabled/hidden
     status. This is where stale entity references and orphaned entities
     show up. Optional substring filter on entity_id/name.
+    Each row also has entity_category as Core sends it: null, config or
+    diagnostic.
     Returns at most limit rows; total counts every match and truncated is
     true when more matched than were returned.
     Pages in entity_id order: pass next_cursor back as cursor, with the same
@@ -1159,6 +1355,7 @@ async def list_entity_registry(query: str = "", limit: int = 100, cursor: ListCu
                 "area_id": e.get("area_id"),
                 "disabled_by": e.get("disabled_by"),
                 "hidden_by": e.get("hidden_by"),
+                "entity_category": e.get("entity_category"),
             }
         )
     return _list_page(
@@ -1308,6 +1505,82 @@ def _audit_prefix_digest(mac: Any) -> str:
     return mac.hexdigest()[:32]
 
 
+# HAMCP-555: the writer (audit.py) keeps one rotated generation,
+# ``<path>.1``; a rotation deletes the one before it. A walk covers both
+# files, newest first, and a summary counts both. The two are opened as one
+# consistent pair: a rotation between the two opens is detected and the pair
+# reopened.
+AUDIT_ROTATED_SUFFIX = ".1"
+AUDIT_OPEN_ATTEMPTS = 3
+AUDIT_RETENTION_DISCLOSURE = "older_generations_deleted"
+AUDIT_ROTATING_MESSAGE = (
+    "The audit log rotated while it was being opened. Retry the call."
+)
+
+
+def _audit_identity_at(path: str) -> str | None:
+    try:
+        return _audit_file_identity(os.stat(path))
+    except FileNotFoundError:
+        return None
+
+
+def _audit_open_or_none(path: str) -> Any:
+    try:
+        return open(path, "rb")
+    except FileNotFoundError:
+        return None
+
+
+def _open_audit_generations(path: str) -> tuple[Any, Any]:
+    """Open (current, rotated) audit files as one pair; either may be ``None``.
+
+    The rotated file is opened first, then the current one; the pair holds
+    only if the rotated name still names the file opened first, so no
+    rotation fell between the opens. When both names are the same file (a
+    hard link or a symlink; the writer never makes one), the rotated handle
+    is dropped so no record is read twice. Raises ``READ_BUSY`` when
+    rotations keep racing the opens.
+    """
+
+    for _ in range(AUDIT_OPEN_ATTEMPTS):
+        rotated = _audit_open_or_none(path + AUDIT_ROTATED_SUFFIX)
+        current = _audit_open_or_none(path)
+        held = None if rotated is None else _audit_file_identity(os.fstat(rotated.fileno()))
+        if _audit_identity_at(path + AUDIT_ROTATED_SUFFIX) == held:
+            if (
+                current is not None
+                and held is not None
+                and _audit_file_identity(os.fstat(current.fileno())) == held
+            ):
+                rotated.close()
+                return current, None
+            return current, rotated
+        for handle in (current, rotated):
+            if handle is not None:
+                handle.close()
+    raise GovernanceError(
+        ErrorCode.READ_BUSY,
+        AUDIT_ROTATING_MESSAGE,
+        details={"field": "audit_log", "reason": "audit_log_rotating"},
+    )
+
+
+def _audit_whole_rows(handle: Any) -> tuple[int, Any]:
+    """The end of the last whole row and the keyed digest of the bytes before it."""
+
+    end = os.fstat(handle.fileno()).st_size
+    mac = hmac.new(_AUDIT_CURSOR_KEY, digestmod=hashlib.sha256)
+    offset = 0
+    handle.seek(0)
+    for raw in handle:
+        if offset + len(raw) > end or not raw.endswith(b"\n"):
+            break
+        offset += len(raw)
+        mac.update(raw)
+    return offset, mac
+
+
 def _encode_audit_cursor(*, file: str, event: str, before: int, prefix: str) -> str:
     payload = json.dumps(
         {
@@ -1375,12 +1648,17 @@ def _audit_page_trailer(
     complete: bool,
     oversized: int = 0,
     undecodable: int = 0,
+    retention: bool = False,
 ) -> str:
     page: dict[str, Any] = {
         "returned": returned,
         "next_cursor": next_cursor,
         "complete": complete,
     }
+    if retention:
+        # HAMCP-555: complete covers every generation still kept; any
+        # generation older than the rotated file was deleted by rotation.
+        page["retention"] = AUDIT_RETENTION_DISCLOSURE
     if oversized:
         page["omitted_oversized"] = oversized
     if undecodable:
@@ -1388,9 +1666,10 @@ def _audit_page_trailer(
     return json.dumps({AUDIT_PAGE_TRAILER_KEY: page}) + "\n"
 
 
-# HAMCP-518: a summary is derived from the current audit file in one pass and
-# writes nothing, so it survives a restart exactly as the file does. Every
-# name it reports and every map it builds is bounded. To fit the response
+# HAMCP-518, HAMCP-555: a summary is derived from the retained audit files
+# (the rotated ``.1``, then the current file) in one pass and writes nothing,
+# so it survives a restart exactly as the files do. Every name it reports and
+# every map it builds is bounded. To fit the response
 # limit it drops whole tools, then folds named events into ``other``, counting
 # both. What is left (the fixed keys, ``event_filter``, the two timestamps and
 # one ``other`` count) is under 1 KiB, the smallest allowed limit.
@@ -1434,7 +1713,7 @@ def _audit_summary_bounded(value: str | None, limit: int) -> str | None:
 def _audit_summary(event: str) -> str:
     path = os.environ.get("AUDIT_PATH", "/data/audit.jsonl")
     summary: dict[str, Any] = {
-        "scope": "current_audit_file",
+        "scope": "retained_audit_files",
         "event_filter": _audit_summary_bounded(event or None, MAX_AUDIT_SUMMARY_NAME_CHARS),
         "records": 0,
         "first_timestamp": None,
@@ -1450,8 +1729,15 @@ def _audit_summary(event: str) -> str:
         "skipped_unparsed": 0,
     }
     tools: dict[str, dict[str, Any]] = {}
-    if os.path.exists(path):
-        with open(path, "rb") as f:
+    # HAMCP-555: the rotated file, then the current one, so the timestamps
+    # run oldest first.
+    current, rotated = _open_audit_generations(path)
+    if rotated is not None:
+        summary["retention"] = AUDIT_RETENTION_DISCLOSURE
+    try:
+        for f in (rotated, current):
+            if f is None:
+                continue
             # The same whole-row snapshot a page reads: a row still being
             # written, or completed past the snapshot, is not counted.
             end = os.fstat(f.fileno()).st_size
@@ -1495,6 +1781,10 @@ def _audit_summary(event: str) -> str:
                     _audit_summary_name(record.get("result_status")),
                     MAX_AUDIT_SUMMARY_STATUSES,
                 )
+    finally:
+        for handle in (current, rotated):
+            if handle is not None:
+                handle.close()
     for key in ("first_timestamp", "last_timestamp"):
         summary[key] = _audit_summary_bounded(summary[key], 64)
     ranked = sorted(tools.values(), key=lambda item: (-item["calls"], item["tool"]))
@@ -1520,6 +1810,183 @@ def _audit_summary(event: str) -> str:
             kept -= 1
         else:
             kept_events -= 1
+
+
+def _audit_stale(reason: str) -> GovernanceError:
+    return GovernanceError(
+        ErrorCode.STALE_CURSOR, details={"field": "cursor", "reason": reason}
+    )
+
+
+def _audit_page(
+    current: Any,
+    rotated: Any,
+    claim: dict[str, Any] | None,
+    event: str,
+    event_binding: str,
+    lines: int,
+) -> str:
+    """One page of one generation, newest rows first; raises on a stale cursor.
+
+    HAMCP-555: a walk reads the current file, then the rotated one. A cursor
+    names its file by identity, so a cursor into the current file still
+    continues after one rotation moves that file to ``.1``; after a second
+    rotation deletes it, the cursor is stale. ``complete`` is true only when
+    the walk has covered every generation still kept; when a rotated file
+    exists and is not the current file, the trailer discloses that
+    generations older than it were deleted.
+    """
+
+    # One fstat per file: its size is the snapshot a page reads up to.
+    stats = {
+        id(handle): os.fstat(handle.fileno())
+        for handle in (current, rotated)
+        if handle is not None
+    }
+    identities = {key: _audit_file_identity(stat) for key, stat in stats.items()}
+    if claim is None:
+        target = current if current is not None else rotated
+        if target is None:
+            return "No audit log yet.\n" + _audit_page_trailer(0, None, True)
+    else:
+        target = next(
+            (
+                handle
+                for handle in (current, rotated)
+                if handle is not None and identities[id(handle)] == claim["file"]
+            ),
+            None,
+        )
+        if target is None:
+            # Rotation deleted the file the cursor was walking, so its
+            # offsets no longer address the records it was walking.
+            raise _audit_stale("audit_log_rotated")
+    retention = rotated is not None
+    successor_cursor: list[str | None] = []
+
+    def successor() -> str | None:
+        # The cursor that starts the rotated generation once the current one
+        # is exhausted; None when the walk ends here.
+        if not successor_cursor:
+            value = None
+            if target is current and rotated is not None:
+                rotated_end, rotated_mac = _audit_whole_rows(rotated)
+                if rotated_end:
+                    value = _encode_audit_cursor(
+                        file=identities[id(rotated)],
+                        event=event_binding,
+                        before=rotated_end,
+                        prefix=_audit_prefix_digest(rotated_mac),
+                    )
+            successor_cursor.append(value)
+        return successor_cursor[0]
+
+    effective_lines = max(1, min(int(lines), 500))
+    from collections import deque
+
+    # Each kept row is (line start offset, verbatim line text, keyed digest
+    # state of every byte before the row, count of non-UTF-8 rows before it).
+    # A page reports the non-UTF-8 rows inside the byte range it covers, so a
+    # walk counts each one once, and the count is a subtraction, not a rescan.
+    rows: deque[tuple[int, str, Any, int]] = deque(maxlen=effective_lines)
+    undecodable = 0
+    matched = 0
+    prefix_mac = hmac.new(_AUDIT_CURSOR_KEY, digestmod=hashlib.sha256)
+    stat = stats[id(target)]
+    identity = identities[id(target)]
+    if claim is not None and claim["before"] > stat.st_size:
+        raise _audit_stale("audit_log_rotated")
+    end = claim["before"] if claim is not None else stat.st_size
+    offset = 0
+    target.seek(0)
+    for raw in target:
+        start = offset
+        # Only whole rows inside the snapshot count. A row still being
+        # written, or completed past the snapshot, is left for a later
+        # walk.
+        if start + len(raw) > end or not raw.endswith(b"\n"):
+            break
+        offset += len(raw)
+        state = prefix_mac.copy()
+        prefix_mac.update(raw)
+        try:
+            row = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            undecodable += 1
+            continue
+        record = _parsed_audit_record(row)
+        if record is None:
+            continue
+        if event and not audit_record_matches_event(record, event):
+            continue
+        matched += 1
+        rows.append((start, row, state, undecodable))
+    if claim is not None and (
+        offset != end
+        or not hmac.compare_digest(_audit_prefix_digest(prefix_mac), claim["prefix"])
+    ):
+        # The bytes before the cursor changed in place (same file, rewritten
+        # or regrown), so its offset no longer addresses the same records.
+        raise _audit_stale("audit_log_rewritten")
+    if not rows:
+        if successor() is not None:
+            return _audit_page_trailer(0, successor(), False, undecodable=undecodable)
+        return "No matching entries.\n" + _audit_page_trailer(
+            0, None, True, undecodable=undecodable, retention=retention
+        )
+    page = list(rows)
+    budget = SETTINGS.response_size_limit
+    sizes = [len(row.encode("utf-8")) for _, row, _, _ in page]
+    # Keep the newest rows that fit with the trailer; the cursor resumes at
+    # the oldest returned row, or at the rotated generation when this one
+    # has no older rows.
+    kept = len(page)
+    total = sum(sizes)
+    while kept:
+        older = matched > kept
+        next_cursor = (
+            _encode_audit_cursor(
+                file=identity,
+                event=event_binding,
+                before=page[-kept][0],
+                prefix=_audit_prefix_digest(page[-kept][2]),
+            )
+            if older
+            else successor()
+        )
+        trailer = _audit_page_trailer(
+            kept,
+            next_cursor,
+            next_cursor is None,
+            undecodable=undecodable - (page[-kept][3] if older else 0),
+            retention=retention and next_cursor is None,
+        )
+        if total + len(trailer.encode("utf-8")) <= budget:
+            return "".join(row for _, row, _, _ in page[-kept:]) + trailer
+        total -= sizes[-kept]
+        kept -= 1
+    # The newest row alone exceeds the limit. It is skipped, never cut, and
+    # the cursor moves past it so a walk still makes progress.
+    newest_start, _, newest_prefix, newest_skipped_before = page[-1]
+    older = matched > 1
+    next_cursor = (
+        _encode_audit_cursor(
+            file=identity,
+            event=event_binding,
+            before=newest_start,
+            prefix=_audit_prefix_digest(newest_prefix),
+        )
+        if older
+        else successor()
+    )
+    return _audit_page_trailer(
+        0,
+        next_cursor,
+        next_cursor is None,
+        oversized=1,
+        undecodable=undecodable - (newest_skipped_before if older else 0),
+        retention=retention and next_cursor is None,
+    )
 
 
 def _audit_log_refusal(refusal: GovernanceError, started: float) -> str:
@@ -1576,7 +2043,10 @@ async def get_audit_log(
                 ErrorCode.VALIDATION_FAILURE,
                 details={"field": "cursor", "reason": "not_allowed_with_summary"},
             ), started)
-        return _audit_summary(event)
+        try:
+            return _audit_summary(event)
+        except GovernanceError as refusal:
+            return _audit_log_refusal(refusal, started)
     try:
         claim = _decode_audit_cursor(cursor) if cursor else None
     except GovernanceError as refusal:
@@ -1588,115 +2058,15 @@ async def get_audit_log(
             details={"field": "cursor", "reason": "query_changed"},
         ), started)
     path = os.environ.get("AUDIT_PATH", "/data/audit.jsonl")
-    if not os.path.exists(path):
-        if claim is not None:
-            return _audit_log_refusal(GovernanceError(
-                ErrorCode.STALE_CURSOR,
-                details={"field": "cursor", "reason": "audit_log_rotated"},
-            ), started)
-        return "No audit log yet.\n" + _audit_page_trailer(0, None, True)
-    effective_lines = max(1, min(int(lines), 500))
-    from collections import deque
-
-    # Each kept row is (line start offset, verbatim line text, keyed digest
-    # state of every byte before the row, count of non-UTF-8 rows before it).
-    # A page reports the non-UTF-8 rows inside the byte range it covers, so a
-    # walk counts each one once, and the count is a subtraction, not a rescan.
-    rows: deque[tuple[int, str, Any, int]] = deque(maxlen=effective_lines)
-    undecodable = 0
-    matched = 0
-    prefix_mac = hmac.new(_AUDIT_CURSOR_KEY, digestmod=hashlib.sha256)
-    with open(path, "rb") as f:
-        stat = os.fstat(f.fileno())
-        identity = _audit_file_identity(stat)
-        if claim is not None and (
-            claim["file"] != identity or claim["before"] > stat.st_size
-        ):
-            # Rotation replaces the file, so a cursor's offsets no longer
-            # address the records it was walking.
-            return _audit_log_refusal(GovernanceError(
-                ErrorCode.STALE_CURSOR,
-                details={"field": "cursor", "reason": "audit_log_rotated"},
-            ), started)
-        end = claim["before"] if claim is not None else stat.st_size
-        offset = 0
-        for raw in f:
-            start = offset
-            # Only whole rows inside the snapshot count. A row still being
-            # written, or completed past the snapshot, is left for a later
-            # walk.
-            if start + len(raw) > end or not raw.endswith(b"\n"):
-                break
-            offset += len(raw)
-            state = prefix_mac.copy()
-            prefix_mac.update(raw)
-            try:
-                row = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                undecodable += 1
-                continue
-            record = _parsed_audit_record(row)
-            if record is None:
-                continue
-            if event and not audit_record_matches_event(record, event):
-                continue
-            matched += 1
-            rows.append((start, row, state, undecodable))
-    if claim is not None and (
-        offset != end
-        or not hmac.compare_digest(_audit_prefix_digest(prefix_mac), claim["prefix"])
-    ):
-        # The bytes before the cursor changed in place (same file, rewritten
-        # or regrown), so its offset no longer addresses the same records.
-        return _audit_log_refusal(GovernanceError(
-            ErrorCode.STALE_CURSOR,
-            details={"field": "cursor", "reason": "audit_log_rewritten"},
-        ), started)
-    if not rows:
-        return "No matching entries.\n" + _audit_page_trailer(
-            0, None, True, undecodable=undecodable
-        )
-    page = list(rows)
-    budget = SETTINGS.response_size_limit
-    sizes = [len(row.encode("utf-8")) for _, row, _, _ in page]
-    # Keep the newest rows that fit with the trailer; the cursor resumes at
-    # the oldest returned row.
-    kept = len(page)
-    total = sum(sizes)
-    while kept:
-        older = matched > kept
-        trailer = _audit_page_trailer(
-            kept,
-            _encode_audit_cursor(
-                file=identity,
-                event=event_binding,
-                before=page[-kept][0],
-                prefix=_audit_prefix_digest(page[-kept][2]),
-            )
-            if older
-            else None,
-            not older,
-            undecodable=undecodable - (page[-kept][3] if older else 0),
-        )
-        if total + len(trailer.encode("utf-8")) <= budget:
-            return "".join(row for _, row, _, _ in page[-kept:]) + trailer
-        total -= sizes[-kept]
-        kept -= 1
-    # The newest row alone exceeds the limit. It is skipped, never cut, and
-    # the cursor moves past it so a walk still makes progress.
-    newest_start, _, newest_prefix, newest_skipped_before = page[-1]
-    older = matched > 1
-    return _audit_page_trailer(
-        0,
-        _encode_audit_cursor(
-            file=identity,
-            event=event_binding,
-            before=newest_start,
-            prefix=_audit_prefix_digest(newest_prefix),
-        )
-        if older
-        else None,
-        not older,
-        oversized=1,
-        undecodable=undecodable - (newest_skipped_before if older else 0),
-    )
+    try:
+        current, rotated = _open_audit_generations(path)
+    except GovernanceError as refusal:
+        return _audit_log_refusal(refusal, started)
+    try:
+        return _audit_page(current, rotated, claim, event, event_binding, lines)
+    except GovernanceError as refusal:
+        return _audit_log_refusal(refusal, started)
+    finally:
+        for handle in (current, rotated):
+            if handle is not None:
+                handle.close()
