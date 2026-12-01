@@ -152,7 +152,7 @@ class ErrorDefinition:
     http_status: int
     mcp_mapping: str
     safe_detail_fields: tuple[str, ...] = (
-        "exception_type",
+        "reason",
         "operation",
         "resource_id",
         "status",
@@ -334,7 +334,7 @@ ERROR_CATALOG: dict[ErrorCode, ErrorDefinition] = {
         503,
         "internal_error",
         safe_detail_fields=(
-            "exception_type",
+            "reason",
             "operation",
             "resource_id",
             "status",
@@ -361,7 +361,7 @@ ERROR_CATALOG: dict[ErrorCode, ErrorDefinition] = {
         503,
         "internal_error",
         safe_detail_fields=(
-            "exception_type",
+            "reason",
             "operation",
             "resource_id",
             "status",
@@ -757,17 +757,24 @@ def error_definition(code: ErrorCode | str) -> ErrorDefinition:
     return ERROR_CATALOG[ErrorCode(code)]
 
 
+# HAMCP-570: a client reply carries a closed reason, never a Python class
+# name; the class stays in the audit and log records.
+UNMAPPED_EXCEPTION_REASONS = frozenset({"invalid_json", "invalid_arguments", "unclassified"})
+
+
 def map_exception(exc: Exception) -> tuple[ErrorCode, str, bool, dict[str, Any]]:
     if isinstance(exc, EngineeringServerError):
         return exc.code, exc.safe_message, exc.retryable, dict(exc.details)
     if isinstance(exc, (ValueError, TypeError, json_error_types())):
         definition = ERROR_CATALOG[ErrorCode.INVALID_REQUEST]
+        # JSONDecodeError subclasses ValueError, so it is tested first.
+        reason = "invalid_json" if isinstance(exc, json_error_types()) else "invalid_arguments"
         return ErrorCode.INVALID_REQUEST, definition.message, definition.retryable, {
-            "exception_type": type(exc).__name__
+            "reason": reason
         }
     definition = ERROR_CATALOG[ErrorCode.INTERNAL_SERVER_ERROR]
     return ErrorCode.INTERNAL_SERVER_ERROR, definition.message, definition.retryable, {
-        "exception_type": type(exc).__name__
+        "reason": "unclassified"
     }
 
 
