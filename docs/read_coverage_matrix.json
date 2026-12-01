@@ -101,7 +101,7 @@
      "purpose_binding": "loaded_automation_entities-v1 (ANALYTICAL_PROVIDER_POLICIES)",
      "admission": "native (ENGINEERING_NATIVE); core.automation_baseline_metadata_read + basic_rest_read + basic_websocket_read + non_device_registry_read + direct_device_registry_read + automation_configuration_read",
      "completeness": "partial",
-     "detail": "Captures loaded automation entities and per-automation stored config via GET /config/automation/config/{verified_configuration_id}; evidence snapshot, not a general reader.",
+     "detail": "Captures loaded automation entities and per-automation stored config via GET /config/automation/config/{verified_configuration_id}; evidence snapshot, not a general reader. HAMCP-307: device, state and entity-registry inventory reads are bounded to 16 MiB each and decoded keeping only the projected keys, so a 10,000-entity house fits per read; the 32 MiB transport total still covers both fences and can refuse a capture with many devices (response_limit).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -368,7 +368,7 @@
      "purpose_binding": "script_sources LOADED_SCRIPT_SOURCE loaded_websocket (script/config + search/related)",
      "admission": "native; core.basic_websocket_read",
      "completeness": "partial",
-     "detail": "Scripts read from loaded WebSocket config only for script entities present in state and not unavailable; MAX_SCRIPT_SOURCES=1000 and SCRIPT_SCAN_SECONDS=60 bound it.",
+     "detail": "Scripts read from loaded WebSocket config only for script entities present in state and not unavailable; MAX_SCRIPT_SOURCES=1000 and SCRIPT_SCAN_SECONDS=60 bound it. configuration_integrity_analysis consumes the visible diagnostic (HAMCP-482) within MAX_SCRIPT_REFERENCES=10000 and MAX_SCRIPT_DYNAMIC_REFERENCES=1000; withdrawn provider authority withholds it.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/script_sources.py",
@@ -408,7 +408,7 @@
      "purpose_binding": "YAML_READER_PURPOSES dependency_index (dependency_index_yaml_read) [yaml_reader:dependency_index, gateway_reader:yaml_config_reader]",
      "admission": "upstream:ha_config_get_yaml (same admission as the special adapter); application.py wires the dependency provider's yaml_reader_factory to yaml_config_reader(purpose=dependency_index) with the shared audit; without an admitted catalog the rows are unavailable with yaml_reader_not_admitted",
      "completeness": "partial",
-     "detail": "YAML scripts under script: in configuration.yaml and inline packages, keyed by object id, join entity_dependency_analysis (a loaded-script diagnostic analysis of the same script wins), change_impact_analysis and plan disclosures as the partition's script row. No script-call graph edges. scripts.yaml is not followed.",
+     "detail": "YAML scripts under script: in configuration.yaml and inline packages, keyed by object id, join entity_dependency_analysis and configuration_integrity_analysis (a loaded-script diagnostic analysis of the same script wins; HAMCP-482), change_impact_analysis and plan disclosures as the partition's script row. No script-call graph edges. scripts.yaml is not followed.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
@@ -1203,7 +1203,7 @@
      "purpose_binding": "YAML_READER_PURPOSES dependency_index (dependency_index_yaml_read) [yaml_reader:dependency_index, gateway_reader:yaml_config_reader]",
      "admission": "upstream:ha_config_get_yaml (same admission as the special adapter); application.py wires the dependency provider's yaml_reader_factory to yaml_config_reader(purpose=dependency_index) with the shared audit; without an admitted catalog the rows are unavailable with yaml_reader_not_admitted",
      "completeness": "partial",
-     "detail": "Reads the fixed configuration.yaml paths template, script and homeassistant.packages (homeassistant only to classify packages). Template entities in configuration.yaml and inline packages feed entity_dependency_analysis, change_impact_analysis and plan disclosures through the HAMCP-227 diagnostic partition. At most partial: labeled keys, includes and package directories are not read; UI template helpers are counted, never read; !secret/!env_var markers are replaced before extraction. configuration_integrity_analysis does not consume them.",
+     "detail": "Reads the fixed configuration.yaml paths template, script and homeassistant.packages (homeassistant only to classify packages). Template entities in configuration.yaml and inline packages feed entity_dependency_analysis, change_impact_analysis, configuration_integrity_analysis (HAMCP-482, within the 10,000-reference partition budget; dynamic expressions stay a template_dynamic_reference_unresolved count) and plan disclosures through the HAMCP-227 diagnostic partition. At most partial: labeled keys, includes and package directories are not read; UI template helpers are counted, never read; !secret/!env_var markers are replaced before extraction.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
@@ -2847,7 +2847,7 @@
      "purpose_binding": "ANALYTICAL_PROVIDER_POLICIES dashboard-integrity-v1",
      "admission": "native; signed:core.dashboard_configuration_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) plus core.basic_rest_read, core.non_device_registry_read",
      "completeness": "partial",
-     "detail": "Reads the dashboard through a separate larger budget (DASHBOARD_BYTES = 2 MiB, 32 KiB pages) so it can analyze dashboards that get_dashboard_config cannot return; output is findings, not the config body. Fails to a response_limit reason when the upstream response is too large.",
+     "detail": "Reads the dashboard through a separate larger budget (DASHBOARD_BYTES = 2 MiB, 32 KiB pages) so it can analyze dashboards that get_dashboard_config cannot return; output is findings, not the config body. Fails to a response_limit reason when the upstream response is too large. HAMCP-307: the entity registry and GET /api/states inventory reads are each bounded to 16 MiB (36 MiB in total) and decoded keeping only entity_id plus disabled_by or state, so a 10,000-entry inventory fits; before, a registry of about 2,000 to 2,400 rows failed with structural_limit.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -7221,7 +7221,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "df2271a6d1bd3f85ba5a05391ba37c0acda84df5bcaba6aab9be33552469cb1b",
+   "fingerprint": "547108b42906efad12a53c38ca9a7c18a8f9834c4cb6c8449ed8ee5f37d8760a",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7271,7 +7271,7 @@
     "provider_matrix:capture_automation_trace": "ee3f4bee0445a088",
     "provider_matrix:change_impact_analysis": "53d3639a1a62f082",
     "provider_matrix:compare_automation_baselines": "86e8c20eabd39f36",
-    "provider_matrix:configuration_integrity_analysis": "402caf050426dd74",
+    "provider_matrix:configuration_integrity_analysis": "59d92cd85ba3771e",
     "provider_matrix:control_device_configuration": "2072d7fe4b9f2191",
     "provider_matrix:control_fan": "38ad08c3181fbe0a",
     "provider_matrix:control_helper": "1fe7658d73bda4fe",

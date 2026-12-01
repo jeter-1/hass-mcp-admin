@@ -159,8 +159,12 @@ class InventoryPeer:
         except UnicodeError:
             raise c.AnalysisError("malformed_response") from None
         self.budget.charge(len(raw))
-        result = await c.worker(c.parse, raw, maximum=maximum,
-                                depth=4 if auth else c.INVENTORY_DEPTH + 1)
+        if auth:
+            result = await c.worker(c.parse, raw, maximum=maximum, depth=4)
+        else:
+            # HAMCP-307: the registry list keeps only its projected keys.
+            result = await c.worker(c.parse_inventory, raw, "registry", maximum=maximum,
+                                    depth=c.INVENTORY_DEPTH + 1)
         if type(result) is not dict:
             raise c.AnalysisError("malformed_response")
         return result
@@ -218,7 +222,10 @@ class InventoryPeer:
                     if size > c.INVENTORY_BYTES:
                         raise c.AnalysisError("response_limit")
                     chunks.append(chunk)
-                return await c.worker(c.parse, b"".join(chunks))
+                raw = b"".join(chunks)
+                chunks.clear()
+                # HAMCP-307: the state list keeps only its projected keys.
+                return await c.worker(c.parse_inventory, raw, "states")
 
     async def read(self, kind):
         if kind not in {"states", "registry"} or kind in self.reads:
