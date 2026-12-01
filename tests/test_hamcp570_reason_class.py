@@ -401,20 +401,28 @@ CLOSED_CATEGORIES = {code.value for code in ErrorCode} | {errors.TIMEOUT_CATEGOR
 CLOSED_LABELS = {errors.INVALID_REQUEST_LABEL, errors.INTERNAL_ERROR_LABEL}
 
 
-def engineering_error_classes():
-    """Every EngineeringServerError subclass the package defines."""
+def engineering_exception_classes():
+    """Every exception class the package defines, imported module by module:
+    the EngineeringServerError family and every other class (Q20 A)."""
 
     import ha_mcp_engineering
 
     for module in pkgutil.walk_packages(ha_mcp_engineering.__path__, "ha_mcp_engineering."):
         importlib.import_module(module.name)
-    found, pending = set(), [errors.EngineeringServerError]
+    found, pending = set(), [BaseException]
     while pending:
         for child in pending.pop().__subclasses__():
-            if child.__module__.startswith("ha_mcp_engineering.") and child not in found:
+            if child not in found:
                 found.add(child)
                 pending.append(child)
-    return found
+    return {cls for cls in found if cls.__module__.startswith("ha_mcp_engineering.")}
+
+
+def engineering_error_classes():
+    """The EngineeringServerError subclasses among them."""
+
+    return {cls for cls in engineering_exception_classes()
+            if issubclass(cls, errors.EngineeringServerError) and cls is not errors.EngineeringServerError}
 
 
 def builtin_exception_classes():
@@ -432,14 +440,20 @@ def bare(cls):
 
 
 class ClientErrorNameClassTests(unittest.TestCase):
-    """Q16 option 1: FailureResponse.error and the client categories are closed."""
+    """Q16 option 1 with Q20 A: FailureResponse.error names every exception
+    class Engineering defines; only builtin and third-party classes map to a
+    closed label. The client categories are closed."""
 
-    def test_the_closed_name_set_is_exactly_the_package_engineering_errors(self):
-        classes = engineering_error_classes()
-        names = [cls.__name__ for cls in classes]
-        self.assertEqual(len(names), len(set(names)), "two Engineering errors share a name")
-        self.assertEqual(set(names) | {"EngineeringServerError"}, set(errors.CLIENT_ERROR_NAMES))
+    def test_the_closed_name_set_is_exactly_the_package_exception_classes(self):
+        classes = engineering_exception_classes()
+        # Not vacuous: both families are present (40 and 130 names today).
+        self.assertGreaterEqual(len(engineering_error_classes()), 39)
+        self.assertGreaterEqual(len({cls for cls in classes
+                                     if not issubclass(cls, errors.EngineeringServerError)}), 130)
+        # A new Engineering exception class fails here until it is listed.
+        self.assertEqual({cls.__name__ for cls in classes}, set(errors.CLIENT_ERROR_NAMES))
         self.assertFalse(CLOSED_LABELS & errors.CLIENT_ERROR_NAMES)
+        self.assertFalse({cls.__name__ for cls in builtin_exception_classes()} & errors.CLIENT_ERROR_NAMES)
 
     def test_every_engineering_error_keeps_its_name_and_reports_its_code(self):
         for cls in sorted(engineering_error_classes() | {errors.EngineeringServerError},
@@ -452,6 +466,19 @@ class ClientErrorNameClassTests(unittest.TestCase):
                 code = getattr(cls, "code", None)
                 if isinstance(code, ErrorCode):
                     self.assertEqual(category, code.value)
+
+    def test_every_other_engineering_exception_keeps_its_name_and_a_closed_category(self):
+        others = sorted((cls for cls in engineering_exception_classes()
+                         if not issubclass(cls, errors.EngineeringServerError)),
+                        key=lambda cls: (cls.__name__, cls.__module__))
+        for cls in others:
+            with self.subTest(cls=f"{cls.__module__}.{cls.__name__}"):
+                exc = bare(cls)
+                self.assertEqual(errors.client_error_name(exc), cls.__name__)
+                # Q20 is about the name only: the category stays closed.
+                category = errors.client_error_category(exc)
+                self.assertIn(category, CLOSED_CATEGORIES)
+                self.assertNotEqual(category, cls.__name__)
 
     def test_every_builtin_exception_maps_to_a_closed_label_and_category(self):
         for cls in builtin_exception_classes():
@@ -482,6 +509,20 @@ class ClientErrorNameClassTests(unittest.TestCase):
                 self.assertEqual(errors.client_error_category(foreign), ErrorCode.INTERNAL_SERVER_ERROR.value)
                 looks_invalid = type(name, (ValueError,), {})("synthetic detail 570")
                 self.assertEqual(errors.client_error_name(looks_invalid), errors.INVALID_REQUEST_LABEL)
+                # A subclass defined outside the package keeps no listed name.
+                outside = type(name, (errors.EngineeringServerError,), {})(ErrorCode.READ_BUSY)
+                self.assertEqual(errors.client_error_name(outside), "EngineeringServerError")
+                for module in ("tests.synthetic_570", "ha_mcp_engineering_lookalike", "x.ha_mcp_engineering.y"):
+                    with self.subTest(module=module):
+                        moved = type(name, (RuntimeError,), {"__module__": module})("synthetic detail 570")
+                        self.assertEqual(errors.client_error_name(moved), errors.INTERNAL_ERROR_LABEL)
+
+    def test_an_unlisted_engineering_class_outside_the_family_maps_to_a_label(self):
+        for base, label in ((RuntimeError, errors.INTERNAL_ERROR_LABEL), (ValueError, errors.INVALID_REQUEST_LABEL)):
+            with self.subTest(base=base.__name__):
+                unlisted = type("SyntheticUnlistedFailure570", (base,),
+                                {"__module__": "ha_mcp_engineering.synthetic_570"})("synthetic detail 570")
+                self.assertEqual(errors.client_error_name(unlisted), label)
 
     def test_an_unlisted_engineering_error_falls_back_to_the_base_name(self):
         class SyntheticUnreviewedError(errors.EngineeringServerError):
@@ -509,6 +550,26 @@ class ClientFacingSiteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(reply["error"], CLOSED_LABELS | errors.CLIENT_ERROR_NAMES)
                 if not issubclass(cls, errors.EngineeringServerError):
                     self.assertNotEqual(reply["error"], cls.__name__)
+
+    async def test_every_engineering_exception_reaches_the_reply_by_name(self):
+        """Q20 A at the reply boundary: each Engineering class outside the
+        EngineeringServerError family that ``except Exception`` sees keeps
+        its own name in FailureResponse.error. (A bare EngineeringServerError
+        lacks the attributes its mapping reads; that family is covered above
+        and by GovernanceError in the previous test.)"""
+
+        classes = sorted((cls for cls in engineering_exception_classes()
+                          if issubclass(cls, Exception) and not issubclass(cls, errors.EngineeringServerError)),
+                         key=lambda cls: (cls.__name__, cls.__module__))
+        self.assertGreaterEqual(len(classes), 130)
+        for cls in classes:
+            async def action(exc=bare(cls)):
+                raise exc
+
+            with self.subTest(cls=f"{cls.__module__}.{cls.__name__}"):
+                reply = json.loads(await run_structured("synthetic_operation_570", "", action))
+                self.assertFalse(reply["success"])
+                self.assertEqual(reply["error"], cls.__name__)
 
     def test_the_audit_health_category_is_closed_and_the_log_keeps_the_class(self):
         with tempfile.TemporaryDirectory() as folder:

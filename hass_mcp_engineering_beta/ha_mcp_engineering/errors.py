@@ -784,12 +784,14 @@ def json_error_types():
     return json.JSONDecodeError
 
 
-# HAMCP-570 (Q16 option 1): FailureResponse.error names only Engineering's own
-# reviewed EngineeringServerError classes; any other class maps to a closed
-# label. tests/test_hamcp570_reason_class.py pins this set to the subclasses
-# the package defines.
+# HAMCP-570 (Q16 option 1, extended by Q20 A): FailureResponse.error names
+# only exception classes Engineering itself defines, under ha_mcp_engineering:
+# the EngineeringServerError family and every other class. A builtin or
+# third-party class maps to a closed label. tests/test_hamcp570_reason_class.py
+# pins this set to the classes the package defines.
 CLIENT_ERROR_NAMES = frozenset({
     "EngineeringServerError",
+    # EngineeringServerError subclasses.
     "AnalysisError",
     "AuthenticationError",
     "AuthorizationError",
@@ -829,7 +831,140 @@ CLIENT_ERROR_NAMES = frozenset({
     "TopologyError",
     "TraceSnapshotError",
     "UnsafeRequestPathError",
+    # Every other Engineering exception class (Q20 A).
+    "AcknowledgementPersistenceUncertain",
+    "AcknowledgementStorageError",
+    "AdapterContractViolation",
+    "AdapterRegistryError",
+    "ApprovalProjectionError",
+    "ArtifactStorageError",
+    "AtomicityGateError",
+    "AutomationVerificationNormalizationError",
+    "AvailabilityExposureContractError",
+    "BaselineValidationError",
+    "BeforeDispatchFailure",
+    "BlindRedispatchProhibited",
+    "CatalogValidationFailure",
+    "ChangePlanStorageError",
+    "CompatibilityFamilyError",
+    "CompatibilityModelError",
+    "CompositeDeviceCompatibilityError",
+    "ConfigurationDeleteProviderError",
+    "ConfigurationDeleteRefusal",
+    "ContractValidationError",
+    "CoreReadmissionError",
+    "DashboardFoundationError",
+    "DashboardMetadataContractError",
+    "DashboardMetadataRefusal",
+    "DashboardTransportError",
+    "Deferred",
+    "DependencyFenceError",
+    "Discontinuity",
+    "DispatchAuthorityRefused",
+    "DuplicateExecutionActive",
+    "DurableLockError",
+    "EntityMetadataEvidenceUnavailable",
+    "EntityMetadataProviderError",
+    "EntityMetadataRefusal",
+    "EntityMetadataStateError",
+    "EnvelopeKeyWithheld",
+    "ExecutionClaimLost",
+    "ExecutionRecordCorrupt",
+    "ExecutionStorageError",
+    "ExecutionTaskStorageError",
+    "FilterValueInvalid",
+    "FlowLedgerError",
+    "HaMcpAuthorityError",
+    "HeldFlowRefused",
+    "HelperOptionsContractError",
+    "HelperOptionsProviderError",
+    "HelperOptionsRefusal",
+    "HelperStateGatewayError",
+    "HistoryTimeOffsetRequired",
+    "IdentityMismatch",
+    "InputSelectGatewayError",
+    "InputSelectOptionRefusal",
+    "Invalid",
+    "JournalError",
+    "JournalShapeError",
+    "KnownUpstreamCompatibilityError",
+    "LabelRegistryContractError",
+    "LifecycleGatewayError",
+    "LockConflict",
+    "LockLeaseExpired",
+    "LockOwnershipError",
+    "LockRecordCorrupt",
+    "LockStorageError",
+    "LockWaitCancelled",
+    "LockWaitTimeout",
+    "McpSdkCompatibilityError",
+    "ObservationRefused",
+    "OperationExecutorError",
+    "OperationalAdapterError",
+    "OperationalBackupProviderError",
+    "OperationalGatewayError",
+    "OperationalLifecycleProviderError",
+    "OptionalBindingError",
+    "PageFailure",
+    "PageTooLarge",
+    "PatchCompilationError",
+    "PatchValidationError",
+    "PlanContentRefused",
+    "PlanHealthSnapshotSuperseded",
+    "PlanningError",
+    "PlatformResourceNotFound",
+    "PreIntentRetryRequired",
+    "PredispatchAuthorityRefused",
+    "PreparedOperationInvalid",
+    "ProofRefused",
+    "ProviderAdmissionError",
+    "ProviderAuthorityUnavailableError",
+    "RawEvidenceError",
+    "ReadTierUnavailable",
+    "ReceiptBusy",
+    "ReceiptStorageError",
+    "RegistryValidationError",
+    "ReleaseRegistryOperationalError",
+    "ReverificationRefused",
+    "RiskAnalysisError",
+    "RouteOnlySecretPathError",
+    "SceneConfigurationContractError",
+    "SceneConfigurationRefusal",
+    "SearchSubcallPageFailure",
+    "SearchSubcallPageTooLarge",
+    "SectionRefused",
+    "SelfAddonIdentityError",
+    "SemanticDiffError",
+    "SemanticProjectionError",
+    "SeparatorOnlySecretPathError",
+    "SimulatedProcessLoss",
+    "StaticToolTargetRefused",
+    "StatsCapExceeded",
+    "StoreError",
+    "TaskHealthSnapshotSuperseded",
+    "TimeBasisMismatch",
+    "TimeZoneUnavailable",
+    "UnrecordedLockAuthorityError",
+    "UpstreamEndpointRefused",
+    "UpstreamToolPolicyError",
+    "VerificationError",
+    "YamlReadRefusal",
+    "_AnalysisLimit",
+    "_Bound",
+    "_ConfirmationRequired",
+    "_Drift",
+    "_DuplicateJsonMember",
+    "_EncodingRefused",
+    "_EntryUnreadable",
+    "_GatewayFailure",
+    "_HeldSessionEnded",
+    "_Invalid",
+    "_NonFiniteJsonConstant",
+    "_Reread",
+    "_Unbounded",
 })
+# A listed name counts only for a class defined in this package.
+_ENGINEERING_MODULE_PREFIX = "ha_mcp_engineering."
 INVALID_REQUEST_LABEL = "InvalidRequest"
 INTERNAL_ERROR_LABEL = "InternalError"
 # Closed snake_case categories for a class outside EngineeringServerError; an
@@ -841,9 +976,11 @@ IO_ERROR_CATEGORY = "io_error"
 def client_error_name(exc: BaseException) -> str:
     """The closed FailureResponse.error value for ``exc``."""
 
+    cls = type(exc)
+    if cls.__name__ in CLIENT_ERROR_NAMES and cls.__module__.startswith(_ENGINEERING_MODULE_PREFIX):
+        return cls.__name__
     if isinstance(exc, EngineeringServerError):
-        name = type(exc).__name__
-        return name if name in CLIENT_ERROR_NAMES else "EngineeringServerError"
+        return "EngineeringServerError"
     if isinstance(exc, (ValueError, TypeError)):
         return INVALID_REQUEST_LABEL
     return INTERNAL_ERROR_LABEL
