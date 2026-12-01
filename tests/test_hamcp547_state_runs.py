@@ -76,7 +76,7 @@ def iso(value_us: int) -> str:
 
 
 def arg(value_us: int) -> str:
-    """An argument timestamp: the shared parser takes at most milliseconds."""
+    """An argument timestamp in whole milliseconds (HAMCP-570: finer times are normalized)."""
 
     return format_ms(value_us // MS)
 
@@ -260,7 +260,7 @@ class ArgumentTests(unittest.TestCase):
             {**base, "statistic": "max"}, {**base, "source": "statistics"},
             {**base, "source": "statistics", "match": {"below": 1}, "statistic": "sum"},
             {**base, "start": "2026-08-01"}, {**base, "end": arg(S)}, {**base, "start": arg(S + 2 * DAY)},
-            {**base, "start": "2026-08-01T00:00:00.000001Z"},
+            {**base, "start": "2026-08-01T00:00:00.0000001Z"},
             {**base, "end": "2027-11-28T00:00:00Z"}, {**base, "start": "1969-12-31T00:00:00Z"},
         ]
         for arguments in cases:

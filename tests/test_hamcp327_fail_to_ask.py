@@ -385,7 +385,7 @@ class UnestablishedEvidenceTests(Hamcp327Base):
         def unavailable():
             raise RuntimeError("synthetic-private-runtime-text")
         self.runtime.require = unavailable
-        request = await self.assert_unavailable(GUEST, "RuntimeError")
+        request = await self.assert_unavailable(GUEST, "internal_server_error")
         self.assertNotIn("synthetic-private-runtime-text", json.dumps(request_summary(self.telemetry)))
 
     async def test_index_failure_asks(self):
@@ -393,7 +393,7 @@ class UnestablishedEvidenceTests(Hamcp327Base):
         async def failing(*args, **kwargs):
             raise OSError("synthetic-private-index-text")
         with patch.object(index, "get", failing):
-            await self.assert_unavailable(GUEST, "OSError")
+            await self.assert_unavailable(GUEST, "io_error")
 
     async def test_unadmitted_home_assistant_version_asks(self):
         self.use_index(index_for(*self.shapes, version="2020.1.0"))
@@ -411,7 +411,7 @@ class UnestablishedEvidenceTests(Hamcp327Base):
         def broken(snapshot, **kwargs):
             raise ValueError("synthetic-private-builder-text")
         with patch.object(safety_module, "_builder", lambda domain: (broken, None)):
-            await self.assert_unavailable(GUEST, "ValueError")
+            await self.assert_unavailable(GUEST, "invalid_request")
 
     async def test_incomplete_execution_contract_without_codes_asks(self):
         builder, model = safety_module._builder("input_boolean")
@@ -423,7 +423,7 @@ class UnestablishedEvidenceTests(Hamcp327Base):
 
     async def test_acknowledged_call_proceeds_and_is_attributed(self):
         self.runtime.require = lambda: (_ for _ in ()).throw(RuntimeError("synthetic"))
-        request = await self.assert_unavailable(ACCEPTANCE, "RuntimeError")
+        request = await self.assert_unavailable(ACCEPTANCE, "internal_server_error")
         result = await self.call(request.model_copy(update={"acknowledge_safety_critical": True}))
         self.assertEqual(result["status"], "succeeded_verified", result)
         self.assertEqual(result["safety"]["evidence"], "unavailable")
@@ -487,7 +487,7 @@ class FailurePreservationTests(Hamcp327Base):
         safety = result["safety"]
         self.assertEqual((safety.get("evaluated"), safety.get("reason"), safety.get("evidence"),
                           safety.get("failure_category")),
-                         (False, "value_already_current", "unavailable", "RuntimeError"))
+                         (False, "value_already_current", "unavailable", "internal_server_error"))
         self.assertEqual({key: safety[key] for key in NO_CONSUMERS}, NO_CONSUMERS)
         self.assertNotIn("synthetic-private-reader-text", json.dumps(result))
         self.assertEqual(request_summary(self.telemetry)["safety_gate"], "not_evaluated_value_already_current")
@@ -574,7 +574,7 @@ class ResultDisclosureTests(Hamcp327Base):
                          {key: first[key] for key in ("task_id", "provider_attempt_count")})
         safety = again["safety"]
         self.assertEqual((safety.get("reason"), safety.get("evidence"), safety.get("failure_category")),
-                         ("reconciliation_of_existing_task", "unavailable", "RuntimeError"))
+                         ("reconciliation_of_existing_task", "unavailable", "internal_server_error"))
         self.assertEqual({key: safety[key] for key in NO_CONSUMERS}, NO_CONSUMERS)
         self.assertEqual(len(self.dispatches()), 1)
         self.settled()

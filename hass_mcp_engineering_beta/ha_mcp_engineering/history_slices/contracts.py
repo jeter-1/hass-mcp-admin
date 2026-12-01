@@ -147,7 +147,7 @@ def validate_arguments(arguments: Any, *, now_ms: int | None = None) -> dict[str
         if now_ms is None:
             now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         end = arguments.get("end")
-        end_us = now_ms * 1000 if end is None else parse_timestamp_ms(end) * 1000
+        end_us = now_ms * 1000 if end is None else parse_timestamp_ms(end, round_up=True) * 1000
         if not (end is None and arguments.get("cursor") is not None):
             check_span(start_us, end_us)
         if end_us > (now_ms + MAX_FUTURE_SKEW_SECONDS * 1000) * 1000:

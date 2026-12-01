@@ -8,7 +8,7 @@ import json
 import time
 from typing import Any, Awaitable, Callable
 
-from ..errors import ErrorCode, GovernanceError, map_exception
+from ..errors import ErrorCode, GovernanceError, client_error_name, map_exception
 from ..capabilities import capability_for_tool
 from ..models import FailureResponse, SuccessResponse
 from ..models.responses import dump_json_with_truncation
@@ -178,7 +178,7 @@ class CanonicalProviderDispatcher:
             metadata = _routing_metadata(tool_name, decision.route, provider_result, provider_id=provider_id)
             return FailureResponse(
                 operation=tool_name,
-                error=type(exc).__name__,
+                error=client_error_name(exc),
                 error_code=code.value,
                 message=message,
                 details=details,

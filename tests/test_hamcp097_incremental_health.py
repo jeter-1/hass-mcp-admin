@@ -902,7 +902,8 @@ class HistoricalValidationTests(
             await self.service.start_historical_validation()
         state = self.service._historical_validation
         self.assertEqual(state["state"], "failed")
-        self.assertEqual(state["failure_category"], "RuntimeError")
+        # HAMCP-570: a closed category, never the exception class name.
+        self.assertEqual(state["failure_category"], "internal_server_error")
         self.assertIsNotNone(state["elapsed_ms"])
         summary = await self.service.async_health_summary()
         self.assertEqual(summary["historical_validation"]["state"], "failed")
