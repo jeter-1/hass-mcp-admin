@@ -3335,7 +3335,7 @@
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_entity_registry_read",
      "admission": "transitional_direct exception; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Slim projection only: entity_id, name, platform, device_id, area_id, disabled_by, hidden_by; substring filter and caller limit (default 100, no validated maximum in the function). Omits labels, categories, aliases, icon, entity_category, config_entry_id, unique_id. Not listed in CAPABILITY_PROVIDER_MATRIX. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
+     "detail": "Slim projection only: entity_id, name, platform, device_id, area_id, disabled_by, hidden_by, entity_category (HAMCP-578); substring filter and caller limit (default 100, no validated maximum in the function). Omits labels, categories, aliases, icon, config_entry_id, unique_id. Not listed in CAPABILITY_PROVIDER_MATRIX. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -3455,9 +3455,9 @@
    "gaps": [
     {
      "id": "RCG-053",
-     "missing": "Entity registry list richness (labels/categories/aliases/entity_category) in bulk",
+     "missing": "Entity registry list richness (labels/categories/aliases) in bulk",
      "requirement_type": "feature_work",
-     "requirement": "list_entity_registry projects only 7 fields; bulk label/category/alias inventory needs a wider bounded projection or a delegated paged read.",
+     "requirement": "list_entity_registry projects only 8 fields (entity_category added by HAMCP-578); bulk label/category/alias inventory needs a wider bounded projection or a delegated paged read.",
      "register": [],
      "refs": [
       {
