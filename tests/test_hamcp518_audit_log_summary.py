@@ -73,8 +73,13 @@ class _SummaryCase(unittest.IsolatedAsyncioTestCase):
         value = json.loads(rendered)
         self.assertEqual(set(value), {compatibility.AUDIT_SUMMARY_KEY})
         summary = value[compatibility.AUDIT_SUMMARY_KEY]
-        self.assertEqual(set(summary), SUMMARY_FIELDS)
-        self.assertEqual(summary["scope"], "current_audit_file")
+        # HAMCP-555: retention appears only when a rotated file is kept.
+        self.assertEqual(set(summary) - {"retention"}, SUMMARY_FIELDS)
+        self.assertEqual(summary.get("retention", "older_generations_deleted"), "older_generations_deleted")
+        self.assertEqual(
+            "retention" in summary, self.path.with_name("audit.jsonl.1").exists()
+        )
+        self.assertEqual(summary["scope"], "retained_audit_files")
         self.assertLessEqual(len(rendered.encode("utf-8")), compatibility.SETTINGS.response_size_limit)
         return rendered, summary
 
@@ -133,15 +138,22 @@ class SummaryCountTests(_SummaryCase):
         self.assertIsNone(summary["first_timestamp"])
         self.assertIsNone(summary["last_timestamp"])
 
-    async def test_rotation_resets_the_summary_to_the_current_file(self):
+    async def test_rotation_keeps_the_rotated_file_in_the_summary(self):
+        # HAMCP-555: the summary counts the rotated file and the current one.
         _write(self.path, [_call("ha_get_state", minute=minute) for minute in range(5)])
         _, before = await self.summary()
         self.assertEqual(before["records"], 5)
+        self.assertNotIn("retention", before)
         self.path.replace(self.path.with_name("audit.jsonl.1"))
         _write(self.path, [_call("get_audit_log", minute=30)])
         _, after = await self.summary()
-        self.assertEqual(after["records"], 1)
-        self.assertEqual(after["tools"], [{"tool": "get_audit_log", "calls": 1, "result_status": {"success": 1}}])
+        self.assertEqual(after["records"], 6)
+        self.assertEqual(after["retention"], "older_generations_deleted")
+        self.assertEqual(after["tools"], [
+            {"tool": "ha_get_state", "calls": 5, "result_status": {"success": 5}},
+            {"tool": "get_audit_log", "calls": 1, "result_status": {"success": 1}},
+        ])
+        self.assertEqual(after["first_timestamp"], before["first_timestamp"])
 
     async def test_undecodable_unparsed_and_partial_rows_are_counted_or_left(self):
         with self.path.open("wb") as stream:
