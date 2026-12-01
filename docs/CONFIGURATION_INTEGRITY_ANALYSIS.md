@@ -165,10 +165,12 @@ Unsupported requested sources prevent a complete assessment. Unsupported but
 unrequested sources do not make a deliberately scoped assessment partial.
 
 The current dependency provider supports automation and bounded blueprint
-evidence. Script, scene, group, template, dashboard, static YAML, packages,
-custom-integration configuration, external systems, and runtime history are
-reported honestly when unsupported. The server never turns absent evidence
-from an unsupported source into a clean conclusion.
+evidence. Scripts and templates come from the index's script diagnostic and
+reference partition (HAMCP-482); scenes, groups and dashboards from the
+partition (HAMCP-267). Included YAML files, custom-integration
+configuration, external systems, and runtime history are reported honestly
+when unsupported. The server never turns absent evidence from an unsupported
+source into a clean conclusion.
 
 ### Scene, group and dashboard references (HAMCP-267)
 
@@ -185,9 +187,7 @@ raises a finding's severity: an `on` group is not an enabled consumer.
   `partial` stays partial with its counted warnings, and `unavailable`
   becomes `failed` with its reason (for example
   `dashboard_scan_budget_exhausted: 1`, a list failure, or a missing
-  reader). Template stays `not_supported`: the YAML template and script
-  references read for HAMCP-264 feed the dependency and impact analyses
-  only, and this analysis does not consume them.
+  reader). Templates join the partition as described under HAMCP-482.
 - When dashboard provider authority changes, cached dashboard evidence is
   withheld and the dashboard row is `failed`; the cached reader is not
   re-read.
@@ -198,14 +198,63 @@ raises a finding's severity: an `on` group is not an enabled consumer.
   requested partition source is incomplete, the response warns that orphan
   candidates may include entities that source references.
 - `source_types` scoping applies: an excluded source contributes nothing.
-- A cursor is bound to the partition's visible fingerprint. A partition
+- A cursor is bound to the partition's visible fingerprint, folded with the
+  visible script fingerprint (HAMCP-482). A partition or script evidence
   change, an authority change or a failed identity read makes a
-  continuation `STALE_CURSOR` (`diagnostic_evidence_changed`).
+  continuation `STALE_CURSOR` (`diagnostic_evidence_changed`); the same
+  change between collection and snapshot commit refuses the page
+  (`ANALYSIS_UNAVAILABLE`, `index_changed_before_snapshot_commit`).
 - When no partition exists (an older snapshot), the rows stay
   `not_supported` as before.
 
-The partition is outside the snapshot fingerprint and the helper obligation
-ledger, so none of this changes a governance binding.
+The partition and the script diagnostic are outside the snapshot fingerprint
+and the helper obligation ledger, so none of this changes a governance
+binding.
+
+### Script and template references (HAMCP-482)
+
+Script references come from the script diagnostic the dependency index build
+already read (`snapshot.script_diagnostics`, HAMCP-212) and from YAML-only
+scripts in the partition (HAMCP-264). Template references are the YAML
+template entities in the partition. The analysis reads each diagnostic once
+through its authority check and makes no request of its own; it opens no
+options flow and sends no write.
+
+- **Each script once.** A loaded or stored read is authoritative for its
+  script; a YAML copy of the same script is skipped. A YAML-only script is
+  added once. A literal script invocation (`script.turn_on` with a target,
+  or `script.<key>` for a known script) replaces any other copy at the same
+  source, path and target, as in `entity_dependency_analysis`.
+- **Own budgets.** At most 10,000 script references
+  (`MAX_SCRIPT_REFERENCES`, after deduplication, script invocations first)
+  and 1,000 script dynamic references (`MAX_SCRIPT_DYNAMIC_REFERENCES`) are
+  evaluated. Overflow is counted on the script row as
+  `integrity_script_reference_limit: N` or
+  `integrity_script_dynamic_reference_limit: N`, makes it partial, and names
+  each dropped script in `bounded_sources` with the bound and its value. An
+  automation's invocation of a script is an automation reference and does
+  not use the script budget; it keeps the automation's name and state, so
+  its severity does not change. Templates share the 10,000-reference
+  partition budget with scenes, groups and dashboards.
+- **Severity.** A script entity's `on` or `off` is not consumer enablement,
+  and a template entity has no consumer state, so neither raises or lowers
+  a finding: their missing references are medium, without `source_enabled`.
+- **Coverage.** The script row is `partial` while any script evidence was
+  read; its warnings name what is not read (blueprint bodies, dynamic
+  invocations and the like). When script provider authority changes, loaded
+  and stored script evidence is withheld and YAML-only scripts, including
+  YAML copies of withheld scripts, remain; the row stays `partial` while
+  they contribute and is `failed` otherwise. It is never reported as
+  unavailable.
+- **Dynamic references.** A script template is an
+  `unresolved_dynamic_reference` with no invented target. A YAML template's
+  dynamic expression stays a count on the template row
+  (`template_dynamic_reference_unresolved: N`) and is not itemized.
+- **Orphans.** A script or template reference clears an orphan candidate.
+  While the script or template row is incomplete, the orphan warning names
+  it among the incompletely read sources.
+- **Not checked.** Whether a called service exists, and device or area
+  targets, are not checked by this analysis.
 
 ## Entity-reference classification
 
@@ -297,8 +346,9 @@ never invents a target entity ID.
 - Info: an `unknown` target referenced by a disabled consumer; otherwise
   reserved for useful non-defect relationships.
 
-Repeated paths do not increase severity. Final assessments are
-`review_required`, `no_confirmed_integrity_findings`, or
+Script and template references are medium at most: neither carries consumer
+enablement (HAMCP-482). Repeated paths do not increase severity. Final
+assessments are `review_required`, `no_confirmed_integrity_findings`, or
 `assessment_incomplete`. The tool deliberately avoids “safe” and “clean”.
 
 ## Deduplication and result counters
