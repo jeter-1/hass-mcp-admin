@@ -1222,6 +1222,200 @@ def check_blueprint_visibility_withheld(m):
         assert outcomes == [(None, "blueprint_refused")] * 2, (mint, outcomes)
 
 
+# Q29 c: a visibility declaration (a section's or an input's ``visible``, a
+# boolean, a condition or a condition's operand) that rule K does not show as
+# written refuses the item, whether or not it decides a substitution. The
+# instance stays fixed; only the declaration varies.
+CLOSED = "closed-SYNTHETIC"
+INSTANCE_MESSAGE = "instance-message-SYNTHETIC"
+HIDDEN_DEFAULT = "hidden-default-SYNTHETIC"
+DECL_INSTANCE = {"target_one": "binary_sensor.demo_motion", "mode_gate": OPEN, "message_in": INSTANCE_MESSAGE}
+DECL_BODY = """
+triggers:
+  - trigger: state
+    entity_id: !input target_one
+actions:
+  - action: notify.demo
+    data:
+      message: !input message_in
+"""
+
+
+def decl_gate(value):
+    return {"field": "mode_gate", "value": value}
+
+
+def decl_inputs(section="grouped", section_visible=UNSET, input_visible=UNSET, extra_inputs=None):
+    """The blueprint's ``input`` mapping as written (also the oracle's probe)."""
+
+    message = {"default": HIDDEN_DEFAULT}
+    if input_visible is not UNSET:
+        message["visible"] = input_visible
+    sec = {"name": "Section"}
+    if section_visible is not UNSET:
+        sec["visible"] = section_visible
+    sec["input"] = {"message_in": message}
+    return {
+        "target_one": {"name": "Target"}, "mode_gate": {"name": "Mode"},
+        **(extra_inputs or {}), section: sec,
+    }
+
+
+def decl_run(m, inputs_yaml, *, extra=None, packaged=False):
+    """The Decl item, as (corpus, not_read), for a blueprint ``input`` given as YAML."""
+
+    bp_text = (
+        "blueprint:\n  name: Decl\n  domain: automation\n  input:\n"
+        + textwrap.indent(inputs_yaml.strip("\n"), "    ") + "\n" + DECL_BODY
+    )
+    item = (
+        "  - alias: Decl\n    use_blueprint:\n      path: demo/bp.yaml\n"
+        f"      input: {json.dumps(DECL_INSTANCE)}\n"
+    )
+    instance = (
+        "homeassistant:\n  packages:\n    pkg_one:\n      automation:\n" + textwrap.indent(item, "    ")
+        if packaged else "automation:\n" + item
+    )
+    with blueprint_tree(instance, bp_text=bp_text, extra=extra) as root:
+        result = run(m, root)
+    body = by_alias(result)["Decl"]
+    return body.corpus, body.not_read
+
+
+def decl_body(m, **kwargs):
+    return decl_run(m, json.dumps(decl_inputs(**kwargs)))
+
+
+def shown_as_written(inputs, *path):
+    """The oracle shows the declaration at ``path`` exactly as written."""
+
+    written = inputs
+    for key in path:
+        written = written[key]
+    return oracle_dig({"blueprint": {"input": inputs}}, "blueprint", "input", *path) == written
+
+
+def message_of(outcome):
+    corpus, not_read = outcome
+    assert not_read is None, outcome
+    return corpus["actions"][0]["data"]["message"]
+
+
+# (name, declaration variants, decl_body kwargs per variant, the declaration's
+# path under blueprint.input). Before Q29 c the variants' outcomes differed.
+DECLARATION_WITHHELD = (
+    ("credential section condition", (decl_gate(OPEN), decl_gate(CLOSED)),
+     lambda v: {"section": "password", "section_visible": v}, ("password", "visible")),
+    ("credential section boolean", (True, False),
+     lambda v: {"section": "password", "section_visible": v}, ("password", "visible")),
+    ("input condition under a credential section", (decl_gate(OPEN), decl_gate(CLOSED)),
+     lambda v: {"section": "password", "input_visible": v}, ("password", "input", "message_in", "visible")),
+    ("input boolean under a credential section", (True, False),
+     lambda v: {"section": "api_key", "input_visible": v}, ("api_key", "input", "message_in", "visible")),
+    # A credential-keyed top-level input's own declaration hides it, which
+    # then decides a public input's exists-condition over it.
+    ("credential input declaration, chained", (decl_gate(OPEN), decl_gate(CLOSED)),
+     lambda v: {
+         "extra_inputs": {"api_key": {"default": "plain-key-SYNTHETIC", "visible": v}},
+         "input_visible": {"field": "api_key", "operator": "exists"},
+     }, ("api_key", "visible")),
+    # A sibling input key the screen refuses withholds the whole input
+    # mapping, so a public section's declaration under it is withheld too.
+    ("public section under a withheld input mapping", (decl_gate(OPEN), decl_gate(CLOSED)),
+     lambda v: {"section_visible": v, "extra_inputs": {"!secret": {"default": "plain-default-SYNTHETIC"}}},
+     ("grouped", "visible")),
+)
+
+
+def check_blueprint_declaration_withheld(m):
+    for name, variants, make, path in DECLARATION_WITHHELD:
+        for variant in variants:
+            assert not shown_as_written(decl_inputs(**make(variant)), *path), (name, "premise", variant)
+        outcomes = [decl_body(m, **make(variant)) for variant in variants]
+        assert outcomes == [(None, "blueprint_refused")] * len(variants), (name, outcomes)
+
+
+def check_blueprint_declaration_operand(m):
+    # Under a public section: a known-secret literal and quoted mint strings
+    # as a condition's operand are not shown as written (a mint string is
+    # shown only as its reference name), so the item is refused.
+    for value in (KNOWN, f"open-SYNTHETIC {KNOWN}", "!secret demo_pw", "!env_var DEMO_VAR"):
+        for kwargs in ({"section_visible": decl_gate(value)}, {"input_visible": [decl_gate(OPEN), decl_gate(value)]}):
+            outcome = decl_body(m, **kwargs)
+            assert outcome == (None, "blueprint_refused"), (value, kwargs, outcome)
+
+
+DECL_ALIAS = """
+target_one: {{name: Target}}
+mode_gate: {{name: Mode}}
+grouped:
+  name: Public
+  visible: &shared {{field: mode_gate, value: {value}}}
+  input:
+    note_in: {{default: plain-default-SYNTHETIC}}
+password:
+  name: Section
+  visible: *shared
+  input:
+    message_in: {{default: {hidden}}}
+"""
+DECL_INCLUDE = """
+target_one: {name: Target}
+mode_gate: {name: Mode}
+password:
+  name: Section
+  visible: !include gate.yaml
+  input:
+    message_in: {default: hidden-default-SYNTHETIC}
+"""
+
+
+def check_blueprint_declaration_shapes(m):
+    # The same withheld section declaration reached through an alias of a
+    # public anchor, through an !include, and from an instance in a package.
+    for value in (OPEN, CLOSED):
+        outcomes = [
+            decl_run(m, DECL_ALIAS.format(value=json.dumps(value), hidden=json.dumps(HIDDEN_DEFAULT))),
+            decl_run(m, DECL_INCLUDE, extra={
+                "cfg/blueprints/automation/demo/gate.yaml": json.dumps(decl_gate(value)) + "\n",
+            }),
+            decl_run(m, json.dumps(decl_inputs(section="password", section_visible=decl_gate(value))), packaged=True),
+        ]
+        assert outcomes == [(None, "blueprint_refused")] * 3, (value, outcomes)
+    # The public anchor itself still decides its own section (and the
+    # packaged instance is read) when no withheld declaration is present.
+    shown = decl_run(m, json.dumps(decl_inputs(section_visible=decl_gate(OPEN))), packaged=True)
+    assert message_of(shown) == INSTANCE_MESSAGE, shown
+
+
+def check_blueprint_declaration_public(m):
+    # Public section and input declarations keep Core's visibility.
+    for section_visible, expected in ((decl_gate(OPEN), INSTANCE_MESSAGE), (decl_gate(CLOSED), HIDDEN_DEFAULT),
+                                      (True, INSTANCE_MESSAGE), (False, HIDDEN_DEFAULT),
+                                      ([decl_gate(OPEN), decl_gate(OPEN)], INSTANCE_MESSAGE),
+                                      ([decl_gate(OPEN), decl_gate(CLOSED)], HIDDEN_DEFAULT)):
+        outcome = decl_body(m, section_visible=section_visible)
+        assert message_of(outcome) == expected, (section_visible, outcome)
+    for input_visible, expected in ((decl_gate(OPEN), INSTANCE_MESSAGE), (decl_gate(CLOSED), HIDDEN_DEFAULT),
+                                    (False, HIDDEN_DEFAULT)):
+        outcome = decl_body(m, input_visible=input_visible)
+        assert message_of(outcome) == expected, (input_visible, outcome)
+    # A public top-level input's declaration keeps Core's visibility.
+    for visible, expected in ((decl_gate(OPEN), INSTANCE_MESSAGE), (decl_gate(CLOSED), HIDDEN_DEFAULT)):
+        outcome = decl_body(
+            m,
+            extra_inputs={"note_in": {"default": "plain-default-SYNTHETIC", "visible": visible}},
+            input_visible={"field": "note_in", "operator": "exists"},
+        )
+        assert message_of(outcome) == expected, (visible, outcome)
+    # Over-refusal guards: a credential-keyed section, or a credential-keyed
+    # input, with no declaration is read.
+    outcome = decl_body(m, section="password")
+    assert message_of(outcome) == INSTANCE_MESSAGE, outcome
+    outcome = decl_body(m, extra_inputs={"api_key": {"default": "plain-key-SYNTHETIC"}})
+    assert message_of(outcome) == INSTANCE_MESSAGE, outcome
+
+
 def check_blueprint_refused_path(m):
     with blueprint_tree("""
         automation:
@@ -1444,6 +1638,12 @@ MUTANTS = (
     ("visibility_in_data", '    if condition["field"] in data and withheld(condition["field"]):\n', '    if withheld(condition["field"]):\n', "check_blueprint_visibility_public"),
     ("visibility_over_refusal", "    for name in _get_hidden_fields(blueprint.visibility, values, withheld):\n", '    if any(withheld(n) for n in values):\n        raise _ItemNotRead("blueprint_refused")\n    for name in _get_hidden_fields(blueprint.visibility, values, withheld):\n', "check_blueprint_success"),
     ("visibility_refuse_all", '    if condition["field"] in data and withheld(condition["field"]):\n', "    if True:\n", "check_blueprint_visibility_public"),
+    ("declaration_guard", "    if blueprint.declarations and blueprint.declaration_withheld(ctx, rule):\n", "    if False:\n", "check_blueprint_declaration_withheld"),
+    ("declaration_refuse_all", "    if blueprint.declarations and blueprint.declaration_withheld(ctx, rule):\n", "    if blueprint.declarations:\n", "check_blueprint_declaration_public"),
+    ("declaration_sections", '            if value and "visible" in value:\n                self.declarations.append(("blueprint", "input", key, "visible"))\n', "", "check_blueprint_declaration_withheld"),
+    ("declaration_inputs", '                    if item and "visible" in item:\n', "                    if False:\n", "check_blueprint_declaration_withheld"),
+    ("declaration_prefilter", "                    _dig(prefiltered, path),\n", "                    _dig(self.data, path),\n", "check_blueprint_declaration_withheld"),
+    ("declaration_shown", "            self._declaration_withheld = any(\n                _walk(\n                    rule,\n                    _Budget(ctx),\n                    _dig(prefiltered, path),\n                    tuple(rule.context(str(key)) for key in path),\n                    _CORPUS,\n                )\n", "            self._declaration_withheld = any(\n                _dig(prefiltered, path)\n", "check_blueprint_declaration_operand"),
     ("blueprint_precedence", "    raw = {**processed, **instance}\n", "    raw = {**instance, **processed}\n", "check_blueprint_precedence"),
     ("blueprint_refused_path", '        if any(type(key) in _REFS for key in use) or type(use.get("path")) in _REFS:\n', "        if False:\n", "check_blueprint_refused_path"),
     ("blueprint_refused_include", "    if causes:\n        return _REFUSED\n", "", "check_blueprint_refused_include"),
@@ -1475,6 +1675,13 @@ EQUIVALENT = {
         "path-dependent decision is in it; the second walk only adds how a kept "
         "scalar is shown (a mint string as a name), which then differs from the "
         "value as written at any path",
+    ),
+    "declaration_path": (
+        "                    tuple(rule.context(str(key)) for key in path),\n", "                    (),\n",
+        "the declaration is walked as prefiltered, from the file's root, so "
+        "each path-dependent withholding is already in it; the corpus walk only "
+        "adds how a kept scalar is shown (a mint string as a name), which then "
+        "differs from the declaration as written at any path",
     ),
     "o_nofollow": (
         "os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC", "os.O_RDONLY | os.O_CLOEXEC",
@@ -1677,6 +1884,27 @@ def oracle_dig(value, *keys):
     return node
 
 
+def random_declaration(rng: random.Random):
+    roll = rng.random()
+    if roll < 0.3:
+        return UNSET
+    if roll < 0.45:
+        return rng.choice([True, False])
+    values = [OPEN] * 4 + [CLOSED] * 2 + STR_PLAIN + STR_SENSITIVE
+    if roll < 0.85:
+        return decl_gate(rng.choice(values))
+    return [decl_gate(rng.choice(values)) for _ in range(rng.randint(1, 2))]
+
+
+def core_visible(declaration) -> bool:
+    if declaration is UNSET or declaration is True:
+        return True
+    if declaration is False:
+        return False
+    conditions = declaration if isinstance(declaration, list) else [declaration]
+    return all(condition["value"] == OPEN for condition in conditions)
+
+
 class OracleTests(unittest.TestCase):
     def test_corpus_never_shows_what_the_reader_withholds(self):
         rng = random.Random(537)
@@ -1735,6 +1963,41 @@ class OracleTests(unittest.TestCase):
                 useful += 1
         self.assertGreater(useful, 50)
         self.assertGreater(refused, 50)
+
+    def test_withheld_declarations_never_decide_substitution(self):
+        # Q29 c as a property: a generated section key (plain or sensitive
+        # pool) with generated section and input declarations, under both
+        # loaders. Where the oracle does not show every present declaration
+        # as written, the item is refused; where it shows them all, the item
+        # follows Core's visibility.
+        rng = random.Random(3537)
+        keys = [key for key in KEYS_PLAIN + KEYS_SENSITIVE if key not in ("message_in", "target_one", "mode_gate")]
+        useful = refused = 0
+        for loader in LOADERS:
+            _LOADER[0] = loader
+            try:
+                for _ in range(200):
+                    section = rng.choice(keys)
+                    section_visible = random_declaration(rng)
+                    input_visible = random_declaration(rng)
+                    kwargs = {"section": section, "section_visible": section_visible, "input_visible": input_visible}
+                    inputs = decl_inputs(**kwargs)
+                    declared = [path for path, value in (
+                        ((section, "visible"), section_visible),
+                        ((section, "input", "message_in", "visible"), input_visible),
+                    ) if value is not UNSET]
+                    outcome = decl_body(config_files, **kwargs)
+                    if not all(shown_as_written(inputs, *path) for path in declared):
+                        self.assertEqual(outcome, (None, "blueprint_refused"), kwargs)
+                        refused += 1
+                        continue
+                    visible = core_visible(section_visible) and core_visible(input_visible)
+                    self.assertEqual(message_of(outcome), INSTANCE_MESSAGE if visible else HIDDEN_DEFAULT, kwargs)
+                    useful += 1
+            finally:
+                _LOADER[0] = None
+        self.assertGreater(useful, 80)
+        self.assertGreater(refused, 80)
 
     def test_script_key_is_on_the_path(self):
         value = {"sequence": [{"data": {"password": "plain-pw-SYNTHETIC"}}]}

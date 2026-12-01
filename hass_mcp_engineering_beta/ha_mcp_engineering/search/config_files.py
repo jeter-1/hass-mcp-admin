@@ -115,8 +115,10 @@ Changes from the source:
   instance's path or input key, and one as a visibility condition's field
   value, as does a visibility condition that reads an input value rule K
   does not show as written (its outcome would disclose a predicate on the
-  withheld value); ``selector`` and ``source_url`` are not validated and
-  ``min_version`` is not compared;
+  withheld value), and as does any visibility declaration (a section's or an
+  input's ``visible``) that rule K does not show as written, whether or not
+  it decides a substitution; ``selector`` and ``source_url`` are not
+  validated and ``min_version`` is not compared;
 - each item's body is the substituted configuration Core would run, but each
   blueprint default and instance input is withheld first at its written path
   and then again at its substituted path;
@@ -1554,9 +1556,16 @@ class _Blueprint:
         self.inputs: dict[str, Any] = {}
         self.default_paths: dict[str, tuple[str, ...]] = {}
         self.visibility: dict[str, Any] = {}
+        self.declarations: list[tuple[str, ...]] = []
         for key, value in data["blueprint"]["input"].items():
+            if value and "visible" in value:
+                self.declarations.append(("blueprint", "input", key, "visible"))
             if value and "input" in value:
                 for name, item in value["input"].items():
+                    if item and "visible" in item:
+                        self.declarations.append(
+                            ("blueprint", "input", key, "input", name, "visible")
+                        )
                     self.inputs[name] = item
                     self.default_paths[name] = (
                         "blueprint", "input", key, "input", name, "default",
@@ -1570,6 +1579,7 @@ class _Blueprint:
                 self.visibility[key] = _combine_visible((value or {}).get("visible"))
         self._prefiltered: Any = None
         self._prefilter_cause: str | None = None
+        self._declaration_withheld: bool | None = None
 
     def prefiltered(self, ctx: _Context, rule: _RuleK) -> Any:
         if self._prefiltered is None and self._prefilter_cause is None:
@@ -1580,6 +1590,28 @@ class _Blueprint:
         if self._prefilter_cause is not None:
             raise _ItemNotRead(self._prefilter_cause)
         return self._prefiltered
+
+    def declaration_withheld(self, ctx: _Context, rule: _RuleK) -> bool:
+        # Rule K does not show a visibility declaration as written: whether
+        # or not it decides a substitution, the item is refused (Q29 c). The
+        # prefiltered tree marks what is withheld from the file's root down
+        # and keeps each scalar as written, so its declaration is then shown
+        # (corpus mode) at its path and compared with the declaration as
+        # written.
+        if self._declaration_withheld is None:
+            prefiltered = self.prefiltered(ctx, rule)
+            self._declaration_withheld = any(
+                _walk(
+                    rule,
+                    _Budget(ctx),
+                    _dig(prefiltered, path),
+                    tuple(rule.context(str(key)) for key in path),
+                    _CORPUS,
+                )
+                != _dig(self.data, path)
+                for path in self.declarations
+            )
+        return self._declaration_withheld
 
 
 _MINIMAL = "minimal"
@@ -1764,6 +1796,8 @@ def _instance(
         raise _ItemNotRead("blueprint_refused")
     if blueprint is _MINIMAL:
         return None
+    if blueprint.declarations and blueprint.declaration_withheld(ctx, rule):
+        raise _ItemNotRead("blueprint_refused")
 
     values = dict(validated_use["input"])
     sources = dict.fromkeys(values, "instance")
