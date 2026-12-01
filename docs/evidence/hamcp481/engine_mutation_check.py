@@ -198,7 +198,8 @@ MUTANTS = {
         "configs", 'extra = {"script_id": unique_id or entity_id.removeprefix("script.")}',
         'extra = {"script_id": unique_id}'),
     "graph_script_id_unfilled": (
-        "configs", '                record["script_id"] = entity_id.removeprefix("script.")\n', ""),
+        "configs", '                record["script_id"] = entity_id.removeprefix("script.")\n',
+        "                pass\n"),
     "scene_id_unfilled": (
         "configs", "            if type(scene_config_id) is str:\n                # The component",
         "            if False:\n                # The component"),
