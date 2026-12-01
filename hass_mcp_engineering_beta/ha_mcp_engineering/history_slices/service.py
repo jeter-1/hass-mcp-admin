@@ -108,8 +108,10 @@ class Position:
     # slice: its b is 1 only after the first page's detector read disagreed
     # with it (``_check_slice_start``). Finished slices keep their b in g,
     # so verification re-reads the same window. e is not in the cursor: a
-    # cursor always stops before an unread state of this slice inside it,
-    # and reading that state sets e again.
+    # cursor either stops before an unread state of this slice inside it,
+    # and reading that state sets e again, or, when a byte-trimmed page
+    # ends on a slice's last state, is the next slice's start, whose b
+    # already holds that e (the finished position, review R1-H2).
     b: int = 0
     e: int = 0
 
