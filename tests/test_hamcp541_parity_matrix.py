@@ -24,16 +24,21 @@ Synthetic values only.
 
 from copy import deepcopy
 import json
+from pathlib import Path
+import sys
 import unittest
 from unittest.mock import AsyncMock, patch
 
-import test_hamcp319_parity_config as cfg
-import test_hamcp319_parity_entities as ent
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
-from ha_mcp_engineering.errors import AutomationNotFoundError, EntityNotFoundError
-from ha_mcp_engineering.request_context import begin_request, end_request
-from ha_mcp_engineering.tools import compatibility, registered_tools
-from ha_mcp_engineering.tools.registry import get_registered_server
+import test_hamcp319_parity_config as cfg  # noqa: E402
+import test_hamcp319_parity_entities as ent  # noqa: E402
+
+from ha_mcp_engineering.errors import AutomationNotFoundError, EntityNotFoundError  # noqa: E402
+from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
+from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
 PARITY, GAP, DECIDE = "parity", "gap", "decide"
 COUNTS = ("fields_withheld", "fields_dropped_by_policy", "upstream_warnings_replaced")
