@@ -379,7 +379,8 @@ async def get_server_health(
 
 @mcp.tool()
 async def get_entity(entity_id: str) -> str:
-    """Get full current state and all attributes for one entity."""
+    """Get full current state and all attributes for one entity.
+    The state has no entity_category; list_entity_registry returns it."""
     normalized_entity_id = require_entity_id(
         entity_id.strip().lower() if isinstance(entity_id, str) else entity_id
     )
@@ -1123,6 +1124,8 @@ async def list_entity_registry(query: str = "", limit: int = 100, cursor: ListCu
     """The entity registry: platform, device_id, area, disabled/hidden
     status. This is where stale entity references and orphaned entities
     show up. Optional substring filter on entity_id/name.
+    Each row also has entity_category as Core sends it: null, config or
+    diagnostic.
     Returns at most limit rows; total counts every match and truncated is
     true when more matched than were returned.
     Pages in entity_id order: pass next_cursor back as cursor, with the same
@@ -1152,6 +1155,7 @@ async def list_entity_registry(query: str = "", limit: int = 100, cursor: ListCu
                 "area_id": e.get("area_id"),
                 "disabled_by": e.get("disabled_by"),
                 "hidden_by": e.get("hidden_by"),
+                "entity_category": e.get("entity_category"),
             }
         )
     return _list_page(
