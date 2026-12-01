@@ -173,7 +173,6 @@ def parse(raw, *, maximum=INVENTORY_BYTES, depth=INVENTORY_DEPTH, nodes=INVENTOR
         raise AnalysisError("malformed_response") from None
 
 
-
 # HAMCP-307: the lexical scan of ``parse_inventory``. It is the state machine
 # of ``parse`` run as bounded regular-expression windows, so no window holds
 # the interpreter for long and a 16 MiB read scans in C, not byte by byte.
@@ -269,6 +268,7 @@ def parse_inventory(raw, kind, *, maximum=INVENTORY_BYTES, depth=INVENTORY_DEPTH
                 raise AnalysisError("structural_limit")
             stack.extend(item.values() if type(item) is dict else item)
     return value
+
 
 async def worker(function, *args, **kwargs):
     """Drain finite detached work before releasing its capacity on cancellation."""
