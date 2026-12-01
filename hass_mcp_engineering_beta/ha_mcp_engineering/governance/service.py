@@ -32,6 +32,7 @@ from ..errors import (
     ErrorCode,
     GovernanceError,
     HomeAssistantApiError,
+    client_error_category,
 )
 from ..logging_config import get_logger, log_event
 from ..models.responses import _compact_json
@@ -15185,7 +15186,7 @@ class ChangeGovernanceService:
                     prewrite_failure_reason = (
                         "resource_revalidation_unavailable"
                     )
-                    prewrite_failure_category = type(exc).__name__
+                    prewrite_failure_category = client_error_category(exc)
                 if (
                     prewrite_failure_reason is None
                     and await self._called_scripts_stale(
@@ -15657,7 +15658,7 @@ class ChangeGovernanceService:
                             "readback_completed"
                         ] = True
                     except Exception as readback_exc:
-                        readback_error_category = type(readback_exc).__name__
+                        readback_error_category = client_error_category(readback_exc)
 
                     comparison = compare_resource_verification(
                         resource_type,
@@ -15716,7 +15717,7 @@ class ChangeGovernanceService:
                         ambiguous_mismatches.append("resource_identity")
                     operation.failure_information = {
                         "error_code": ErrorCode.CONFIGURATION_APPLY_FAILED.value,
-                        "failure_category": type(exc).__name__,
+                        "failure_category": client_error_category(exc),
                         "readback_failure_category": (
                             readback_error_category
                         ),
@@ -15863,7 +15864,7 @@ class ChangeGovernanceService:
                     actual = None
                     operation.failure_information = {
                         "error_code": ErrorCode.CONFIGURATION_VERIFICATION_FAILED.value,
-                        "failure_category": type(exc).__name__,
+                        "failure_category": client_error_category(exc),
                     }
 
                 comparison = compare_resource_verification(
@@ -16953,7 +16954,7 @@ class ChangeGovernanceService:
                     "errors_present": False,
                     "errors": None,
                     "reason": "configuration_check_unavailable",
-                    "failure_category": type(exc).__name__,
+                    "failure_category": client_error_category(exc),
                 },
             )
 
@@ -17947,7 +17948,7 @@ class ChangeGovernanceService:
                 ),
             )
         except Exception as exc:
-            state.update(state="failed", failure_category=type(exc).__name__)
+            state.update(state="failed", failure_category=client_error_category(exc))
         else:
             assert outcome is not None
             state.update(state="complete", **outcome)
@@ -19482,7 +19483,7 @@ class ChangeGovernanceService:
                 snapshot = {}
                 snapshot_failure = (
                     "helper_state_health_snapshot_failed:"
-                    f"{type(exc).__name__[:48]}"
+                    f"{client_error_category(exc)}"
                 )
         else:
             snapshot = {}

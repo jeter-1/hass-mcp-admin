@@ -1406,15 +1406,18 @@ class InputBooleanFailedEvidenceTests(V14BindingMaterialMixin,
         with mock.patch.object(DEPENDENCY_ANALYSIS, "require",
                                side_effect=RuntimeError("synthetic")):
             evidence = await helper_module.read_runtime_helper_dependency_risk(ENTITY)
-        self.assert_failed_v14(evidence, "RuntimeError")
+        # HAMCP-570: a closed category, never the exception class name.
+        self.assert_failed_v14(evidence, "internal_server_error")
 
-    async def test_the_failure_category_is_bounded_to_64_characters(self):
+    async def test_a_long_class_name_never_reaches_the_failure_category(self):
+        # HAMCP-570: the category is closed, so it stays within the 64-character
+        # provenance bound and never carries the class name.
         error = _ExceptionWhoseClassNameIsLongerThanTheSixtyFourCharacterProvenanceBound
         self.assertGreater(len(error.__name__), 64)
         with mock.patch.object(DEPENDENCY_ANALYSIS, "require", side_effect=error()):
             evidence = await helper_module.read_runtime_helper_dependency_risk(ENTITY)
-        self.assert_failed_v14(evidence, error.__name__[:64])
-        self.assertEqual(len(evidence["provenance"]["failure_category"]), 64)
+        self.assert_failed_v14(evidence, "internal_server_error")
+        self.assertLessEqual(len(evidence["provenance"]["failure_category"]), 64)
 
     async def test_a_failed_index_read_is_rewrapped_as_v14(self):
         index = _FailingIndex()
@@ -1422,7 +1425,7 @@ class InputBooleanFailedEvidenceTests(V14BindingMaterialMixin,
             index, ENTITY
         )
         self.assertEqual(index.calls, 1)
-        self.assert_failed_v14(evidence, "RuntimeError")
+        self.assert_failed_v14(evidence, "internal_server_error")
         self.assertEqual(evidence["binding"],
                          input_boolean_dependency.failed_input_boolean_binding(ENTITY))
 

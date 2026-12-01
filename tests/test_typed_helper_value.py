@@ -722,7 +722,7 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['status'], 'confirmation_required', result)
             self.assertEqual(result['reason'], 'evidence_unavailable')
             self.assertEqual(result['evidence'], 'unavailable')
-            self.assertIn(result['failure_category'], {'DependencyIndexUnavailable', 'RuntimeError'})
+            self.assertIn(result['failure_category'], {'DependencyIndexUnavailable', 'internal_server_error'})
             self.assertEqual((result['dispatch'], result['task_created']), ('no_dispatch', False))
             self.assertEqual(result['consumers'], {'known_consumer_count': None, 'known_consumers': None,
                                                    'template_reader_count': None, 'template_readers': None})
@@ -1260,7 +1260,8 @@ class HelperRealEvidenceTests(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError('synthetic-private-index-text')
         with patch.object(DEPENDENCY_ANALYSIS, 'require', missing):
             evidence = await read_helper_dependency_evidence('input_boolean.guest_mode')
-        self.assertEqual(evidence, {'available': False, 'failure_category': 'RuntimeError'})
+        # HAMCP-570: a closed category, never the exception class name.
+        self.assertEqual(evidence, {'available': False, 'failure_category': 'internal_server_error'})
 
 
 if __name__ == '__main__':

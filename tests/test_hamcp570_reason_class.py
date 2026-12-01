@@ -17,11 +17,16 @@ Offline and synthetic: no live Home Assistant, no house identifiers.
 from __future__ import annotations
 
 import ast
+import builtins
 from datetime import datetime, timedelta, timezone
+import importlib
 import json
 from pathlib import Path
+import pkgutil
 import random
+import re
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +41,8 @@ import tests.test_hamcp547_state_runs as state_run_tests  # noqa: E402
 import tests.test_hamcp547_statistics_read as statistics_tests  # noqa: E402
 
 from ha_mcp_engineering import errors  # noqa: E402
+from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
+from ha_mcp_engineering.dependency import index as dependency_index  # noqa: E402
 from ha_mcp_engineering.errors import ERROR_CATALOG, ErrorCode, map_exception  # noqa: E402
 from ha_mcp_engineering.history_slices import contracts as history_contracts  # noqa: E402
 from ha_mcp_engineering.history_slices.service import HistorySliceService  # noqa: E402
@@ -365,6 +372,8 @@ class ClosedReasonClassTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply["error_code"], code.value)
                 self.assertEqual(reply["details"], {"reason": reason})
                 self.assertNotIn(type(exc).__name__, json.dumps(reply["details"]))
+                self.assertEqual(reply["error"], errors.INVALID_REQUEST_LABEL
+                                 if code is ErrorCode.INVALID_REQUEST else errors.INTERNAL_ERROR_LABEL)
 
     def test_no_catalog_entry_lists_exception_type_as_a_safe_detail(self):
         for code, definition in ERROR_CATALOG.items():
@@ -383,6 +392,184 @@ class ClosedReasonClassTests(unittest.IsolatedAsyncioTestCase):
                 if isinstance(node, ast.Constant) and node.value == "exception_type":
                     found.append(path.relative_to(PACKAGE).as_posix())
         self.assertEqual(sorted(set(found)), ["logging_config.py"])
+
+
+CATEGORY_SHAPE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+CLOSED_CATEGORIES = {code.value for code in ErrorCode} | {errors.TIMEOUT_CATEGORY, errors.IO_ERROR_CATEGORY}
+CLOSED_LABELS = {errors.INVALID_REQUEST_LABEL, errors.INTERNAL_ERROR_LABEL}
+
+
+def engineering_error_classes():
+    """Every EngineeringServerError subclass the package defines."""
+
+    import ha_mcp_engineering
+
+    for module in pkgutil.walk_packages(ha_mcp_engineering.__path__, "ha_mcp_engineering."):
+        importlib.import_module(module.name)
+    found, pending = set(), [errors.EngineeringServerError]
+    while pending:
+        for child in pending.pop().__subclasses__():
+            if child.__module__.startswith("ha_mcp_engineering.") and child not in found:
+                found.add(child)
+                pending.append(child)
+    return found
+
+
+def builtin_exception_classes():
+    return sorted((value for value in vars(builtins).values()
+                   if isinstance(value, type) and issubclass(value, Exception)),
+                  key=lambda cls: cls.__name__)
+
+
+def bare(cls):
+    """An instance without running ``__init__`` (some take required arguments)."""
+
+    if issubclass(cls, BaseExceptionGroup):
+        return cls("synthetic group 570", [ValueError("synthetic detail 570")])
+    return cls.__new__(cls)
+
+
+class ClientErrorNameClassTests(unittest.TestCase):
+    """Q16 option 1: FailureResponse.error and the client categories are closed."""
+
+    def test_the_closed_name_set_is_exactly_the_package_engineering_errors(self):
+        classes = engineering_error_classes()
+        names = [cls.__name__ for cls in classes]
+        self.assertEqual(len(names), len(set(names)), "two Engineering errors share a name")
+        self.assertEqual(set(names) | {"EngineeringServerError"}, set(errors.CLIENT_ERROR_NAMES))
+        self.assertFalse(CLOSED_LABELS & errors.CLIENT_ERROR_NAMES)
+
+    def test_every_engineering_error_keeps_its_name_and_reports_its_code(self):
+        for cls in sorted(engineering_error_classes() | {errors.EngineeringServerError},
+                          key=lambda cls: cls.__name__):
+            with self.subTest(cls=cls.__name__):
+                exc = bare(cls)
+                self.assertEqual(errors.client_error_name(exc), cls.__name__)
+                category = errors.client_error_category(exc)
+                self.assertIn(category, {code.value for code in ErrorCode})
+                code = getattr(cls, "code", None)
+                if isinstance(code, ErrorCode):
+                    self.assertEqual(category, code.value)
+
+    def test_every_builtin_exception_maps_to_a_closed_label_and_category(self):
+        for cls in builtin_exception_classes():
+            with self.subTest(cls=cls.__name__):
+                exc = bare(cls)
+                name = errors.client_error_name(exc)
+                category = errors.client_error_category(exc)
+                self.assertIn(name, CLOSED_LABELS)
+                self.assertEqual(name == errors.INVALID_REQUEST_LABEL, issubclass(cls, (ValueError, TypeError)))
+                self.assertIn(category, CLOSED_CATEGORIES)
+                self.assertTrue(CATEGORY_SHAPE.fullmatch(category))
+                self.assertNotEqual(category, cls.__name__)
+                if issubclass(cls, TimeoutError):
+                    expected = errors.TIMEOUT_CATEGORY
+                elif issubclass(cls, OSError):
+                    expected = errors.IO_ERROR_CATEGORY
+                elif issubclass(cls, (ValueError, TypeError)):
+                    expected = ErrorCode.INVALID_REQUEST.value
+                else:
+                    expected = ErrorCode.INTERNAL_SERVER_ERROR.value
+                self.assertEqual(category, expected)
+
+    def test_a_foreign_class_named_like_an_engineering_error_is_not_trusted(self):
+        for name in sorted(errors.CLIENT_ERROR_NAMES):
+            with self.subTest(name=name):
+                foreign = type(name, (RuntimeError,), {})("synthetic detail 570")
+                self.assertEqual(errors.client_error_name(foreign), errors.INTERNAL_ERROR_LABEL)
+                self.assertEqual(errors.client_error_category(foreign), ErrorCode.INTERNAL_SERVER_ERROR.value)
+                looks_invalid = type(name, (ValueError,), {})("synthetic detail 570")
+                self.assertEqual(errors.client_error_name(looks_invalid), errors.INVALID_REQUEST_LABEL)
+
+    def test_an_unlisted_engineering_error_falls_back_to_the_base_name(self):
+        class SyntheticUnreviewedError(errors.EngineeringServerError):
+            code = ErrorCode.READ_BUSY
+
+        exc = SyntheticUnreviewedError()
+        self.assertEqual(errors.client_error_name(exc), "EngineeringServerError")
+        self.assertEqual(errors.client_error_category(exc), ErrorCode.READ_BUSY.value)
+        exc.code = "not_an_error_code"
+        self.assertEqual(errors.client_error_category(exc), ErrorCode.INTERNAL_SERVER_ERROR.value)
+
+
+class ClientFacingSiteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_failure_reply_names_only_closed_classes(self):
+        cases = [(cls, bare(cls)) for cls in builtin_exception_classes()
+                 if not issubclass(cls, (StopIteration, StopAsyncIteration))]
+        cases.append((errors.GovernanceError, errors.GovernanceError(ErrorCode.READ_BUSY)))
+        for cls, exc in cases:
+            async def action(exc=exc):
+                raise exc
+
+            with self.subTest(cls=cls.__name__):
+                reply = json.loads(await run_structured("synthetic_operation_570", "", action))
+                self.assertFalse(reply["success"])
+                self.assertIn(reply["error"], CLOSED_LABELS | errors.CLIENT_ERROR_NAMES)
+                if not issubclass(cls, errors.EngineeringServerError):
+                    self.assertNotEqual(reply["error"], cls.__name__)
+
+    def test_the_audit_health_category_is_closed_and_the_log_keeps_the_class(self):
+        with tempfile.TemporaryDirectory() as folder:
+            logger = AuditLogger(folder, "synthetic-secret-570")
+            with self.assertLogs(logger.logger, level="ERROR") as logs:
+                self.assertFalse(logger.write({"event": "synthetic_event_570"}))
+            self.assertEqual(logger.state()["last_error_category"], errors.IO_ERROR_CATEGORY)
+            self.assertEqual(logs.records[0].safe_context["error_type"], "IsADirectoryError")
+
+    def test_the_dependency_index_keeps_only_snake_case_categories(self):
+        def fault(base, category):
+            exc = base("synthetic detail 570")
+            exc.category = category
+            return exc
+
+        self.assertEqual(dependency_index._failure_category(fault(RuntimeError, "connectivity_not_ready")),
+                         "connectivity_not_ready")
+        self.assertEqual(dependency_index._failure_category(TimeoutError()), errors.TIMEOUT_CATEGORY)
+        for category in ("SyntheticClassName", "", None, 7, "x" * 65, "has space"):
+            with self.subTest(category=category):
+                self.assertEqual(dependency_index._failure_category(fault(RuntimeError, category)),
+                                 ErrorCode.INTERNAL_SERVER_ERROR.value)
+
+    def test_no_caught_exception_class_name_leaves_a_log_call(self):
+        """Class sweep: inside every ``except ... as name`` handler of the
+        package, ``type(name).__name__`` or ``name.__class__.__name__`` is read
+        only within a ``log_event`` call."""
+
+        def names_class_of(node, bound):
+            if not (isinstance(node, ast.Attribute) and node.attr == "__name__"):
+                return False
+            target = node.value
+            if isinstance(target, ast.Call) and getattr(target.func, "id", None) == "type":
+                return bool(target.args) and getattr(target.args[0], "id", None) == bound
+            return (isinstance(target, ast.Attribute) and target.attr == "__class__"
+                    and getattr(target.value, "id", None) == bound)
+
+        def in_log_call(node, parents):
+            while node is not None:
+                if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "log_event":
+                    return True
+                node = parents.get(node)
+            return False
+
+        leaks, logged = [], 0
+        for path in sorted(PACKAGE.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+            for handler in ast.walk(tree):
+                if not (isinstance(handler, ast.ExceptHandler) and handler.name):
+                    continue
+                for statement in handler.body:
+                    for node in ast.walk(statement):
+                        if names_class_of(node, handler.name):
+                            if in_log_call(node, parents):
+                                logged += 1
+                            else:
+                                leaks.append(f"{path.relative_to(PACKAGE).as_posix()}:{node.lineno}")
+        self.assertEqual(leaks, [])
+        # The log copies keep the class name (application.py, audit.py,
+        # governance/service.py, governance/approval_notifications.py,
+        # trace_snapshots/poller.py).
+        self.assertGreaterEqual(logged, 5)
 
 
 if __name__ == "__main__":

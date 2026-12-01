@@ -869,9 +869,16 @@ transport equivalents; MCP mappings describe the closest JSON-RPC category.
 | `rate_limit_exceeded` | yes | 429 | server error |
 | `internal_server_error` | no | 500 | internal error |
 
-Unexpected exception messages are not returned. The safe response contains the
-exception type and catalog message; internal details remain in correlated,
-redacted application logs.
+Unexpected exception messages are not returned. The safe response contains a
+closed error name and the catalog message; internal details remain in
+correlated, redacted application logs. The error name is one of Engineering's
+own reviewed `EngineeringServerError` subclass names (a closed set pinned by
+test), or `InvalidRequest` or `InternalError` for any other exception.
+Client-facing `failure_category` and `error_category` values, and the audit
+health `last_error_category`, are closed snake_case categories (an Engineering
+error code or category, `timeout`, `io_error`, `invalid_request`, or
+`internal_server_error`), never a Python class name (HAMCP-570). Logs keep the
+exception class name.
 
 Taxonomy definitions allow only safe diagnostic field categories:
 `exception_type`, `operation`, `resource_id`, `status`, and

@@ -782,3 +782,86 @@ def json_error_types():
     import json
 
     return json.JSONDecodeError
+
+
+# HAMCP-570 (Q16 option 1): FailureResponse.error names only Engineering's own
+# reviewed EngineeringServerError classes; any other class maps to a closed
+# label. tests/test_hamcp570_reason_class.py pins this set to the subclasses
+# the package defines.
+CLIENT_ERROR_NAMES = frozenset({
+    "EngineeringServerError",
+    "AnalysisError",
+    "AuthenticationError",
+    "AuthorizationError",
+    "AutomationNotFoundError",
+    "BackupInventoryError",
+    "CaptureError",
+    "ConfigurationDefinitionsError",
+    "ConfigurationError",
+    "ConfigurationMutationCompletedUnexpectedlyError",
+    "ConfigurationMutationNotDispatchedError",
+    "CoreReadError",
+    "DashboardProviderError",
+    "DeviceConfigurationRefusal",
+    "EntityMetadataUpdateErrorResult",
+    "EntityNotFoundError",
+    "EntityReconciliationError",
+    "FanRefusal",
+    "GovernanceError",
+    "HelperOptionsSubmitUncertain",
+    "HelperRefusal",
+    "HelperSettingsError",
+    "HistorySlicesError",
+    "HomeAssistantApiError",
+    "HomeAssistantTimeoutError",
+    "HomeAssistantUnavailableError",
+    "IncidentLogsError",
+    "InspectionError",
+    "InvalidRequestError",
+    "MarketplaceError",
+    "PowerRefusal",
+    "RecorderSettingsError",
+    "ScriptTraceError",
+    "SearchError",
+    "SecurityMetadataError",
+    "StateRunsError",
+    "StatisticsReadError",
+    "TopologyError",
+    "TraceSnapshotError",
+    "UnsafeRequestPathError",
+})
+INVALID_REQUEST_LABEL = "InvalidRequest"
+INTERNAL_ERROR_LABEL = "InternalError"
+# Closed snake_case categories for a class outside EngineeringServerError; an
+# EngineeringServerError reports its ErrorCode value.
+TIMEOUT_CATEGORY = "timeout"
+IO_ERROR_CATEGORY = "io_error"
+
+
+def client_error_name(exc: BaseException) -> str:
+    """The closed FailureResponse.error value for ``exc``."""
+
+    if isinstance(exc, EngineeringServerError):
+        name = type(exc).__name__
+        return name if name in CLIENT_ERROR_NAMES else "EngineeringServerError"
+    if isinstance(exc, (ValueError, TypeError)):
+        return INVALID_REQUEST_LABEL
+    return INTERNAL_ERROR_LABEL
+
+
+def client_error_category(exc: BaseException) -> str:
+    """The closed snake_case failure_category / error_category for ``exc``."""
+
+    if isinstance(exc, EngineeringServerError):
+        code = getattr(exc, "code", None)
+        if isinstance(code, ErrorCode):
+            return code.value
+        return ErrorCode.INTERNAL_SERVER_ERROR.value
+    # TimeoutError subclasses OSError, so it is tested first.
+    if isinstance(exc, TimeoutError):
+        return TIMEOUT_CATEGORY
+    if isinstance(exc, OSError):
+        return IO_ERROR_CATEGORY
+    if isinstance(exc, (ValueError, TypeError)):
+        return ErrorCode.INVALID_REQUEST.value
+    return ErrorCode.INTERNAL_SERVER_ERROR.value
