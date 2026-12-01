@@ -644,12 +644,20 @@ class MovedBaseSkipTests(HandoffFixture):
     def test_skip_verify_rebinds_run_commit_and_ancestry(self):
         self.run["head_sha"] = PARENT
         self.job["head_sha"] = PARENT
-        with self.assertRaises(ValueError):
-            self.verify()
+        self.assert_refused("source_commit_mismatch", self.verify)
         self.run.update(event="issue_comment", head_sha=WORKFLOW)
         self.job["head_sha"] = WORKFLOW
         self.bind_artifact(archive({**self.skip, "source_event": "issue_comment"}))
         self.assertEqual(self.verify(), {"release_action": "none"})
+        # A comment retry runs from main's tip, so it binds the recorded
+        # workflow commit; the base, merge parent or PR head do not.
+        for wrong in (BASE, PARENT, HEAD):
+            with self.subTest(issue_comment_run_commit=wrong):
+                self.run["head_sha"] = wrong
+                self.job["head_sha"] = wrong
+                self.assert_refused("source_commit_mismatch", self.verify)
+        self.run["head_sha"] = WORKFLOW
+        self.job["head_sha"] = WORKFLOW
         for key, value in ((("merge-base", BASE, WORKFLOW), "9" * 40),
                            (("merge-base", WORKFLOW, PARENT), PARENT)):
             with self.subTest(key=key):
@@ -663,10 +671,11 @@ class MovedBaseSkipTests(HandoffFixture):
         release, policy drift and event, a skip-shaped record either refuses or
         returns release_action none. It never returns a binding."""
         policy_key = ("rev-parse", f"{BASE}:{handoff.PRODUCER}")
+        original_policy = self.git_data[policy_key]
         outcomes = set()
         for version in ('version: "2.3.0"', 'version: "2.3.1"', 'version: "9.9.9"'):
             for staged in ("", STAGED):
-                for policy in (self.git_data[policy_key], "changed policy"):
+                for policy in (original_policy, "changed policy"):
                     for event in ("pull_request_target", "issue_comment"):
                         with self.subTest(version=version, staged=staged, policy=policy, event=event):
                             self.git_data[("show", f"{MERGE}:{CONFIG}")] = version
@@ -676,14 +685,22 @@ class MovedBaseSkipTests(HandoffFixture):
                             self.run.update(event=event, head_sha=run_head)
                             self.job["head_sha"] = run_head
                             self.bind_artifact(archive({**self.skip, "source_event": event}))
+                            transition_only = (version != 'version: "2.3.0"' and not staged
+                                               and policy == original_policy)
                             try:
                                 result = self.verify()
-                            except ValueError:
-                                outcomes.add("refused")
+                            except ValueError as refused:
+                                if transition_only:
+                                    # Only the skip's own version guard stands
+                                    # between this record and a binding.
+                                    self.assertEqual(str(refused), "skip_on_release_transition")
+                                    outcomes.add("refused_by_skip_guard")
+                                else:
+                                    outcomes.add("refused")
                                 continue
                             self.assertEqual(result, {"release_action": "none"})
                             outcomes.add("none")
-        self.assertEqual(outcomes, {"refused", "none"})
+        self.assertEqual(outcomes, {"refused", "refused_by_skip_guard", "none"})
 
     def test_skip_branch_mutant_that_drops_the_version_guard_is_caught(self):
         """Mutant: if verify returned none before comparing versions, a skip on
