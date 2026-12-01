@@ -1162,8 +1162,9 @@ actions:
 UNSET = object()
 
 
-def gate_body(m, gate: str, *, instance_gate=UNSET, default_gate=UNSET):
+def gate_body(m, gate: str, *, instance_gate=UNSET, default_gate=UNSET, sibling=None):
     instance = {"target_one": "binary_sensor.demo_motion", "message_in": "instance-message-SYNTHETIC"}
+    instance.update(sibling or {})
     if instance_gate is not UNSET:
         instance[gate] = instance_gate
     gate_default = "name: Gate" if default_gate is UNSET else f"default: {json.dumps(default_gate)}"
@@ -1207,6 +1208,13 @@ def check_blueprint_visibility_withheld(m):
         ),
         "password default": lambda value: gate_body(m, "password", default_gate=value),
         "api_key default": lambda value: gate_body(m, "api_key", default_gate=value),
+        # The condition names a public field, so the declaration is shown;
+        # a sibling key withholds the whole instance input mapping, and a
+        # null there is withheld only in the prefiltered tree.
+        "withheld input mapping null or value": lambda value: gate_body(
+            m, "mode_gate", instance_gate=None if value.startswith("closed") else value,
+            sibling={"!secret": "sibling-SYNTHETIC"},
+        ),
     }
     for name, make in cases.items():
         outcomes = [make("open-SYNTHETIC"), make("closed-SYNTHETIC")]
