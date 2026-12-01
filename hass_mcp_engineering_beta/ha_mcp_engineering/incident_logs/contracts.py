@@ -95,10 +95,12 @@ HOST_CATEGORIES = ("kernel", "usb", "network", "storage", "os")
 
 _SOURCE_TOKEN = re.compile(r"(?:core|supervisor|host(?::(?:kernel|usb|network|storage|os))?)\Z")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
-# ISO 8601 with an explicit offset and at most millisecond precision: journal
-# timestamps carry milliseconds, so a finer bound would be ambiguous.
+# ISO 8601 with an explicit offset and at most microsecond precision.
+# HAMCP-570: the window works in whole milliseconds, so a finer time is
+# normalized outward (see ``parse_timestamp_ms``) and each reply echoes the
+# effective window.
 _TIMESTAMP = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})\Z"
+    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})\Z"
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
@@ -140,8 +142,13 @@ def cursor_error(stale: bool, reason: str) -> GovernanceError:
     )
 
 
-def parse_timestamp_ms(value: Any) -> int:
-    """Return UTC epoch milliseconds for a strict ISO 8601 timestamp."""
+def parse_timestamp_ms(value: Any, *, round_up: bool = False) -> int:
+    """Return UTC epoch milliseconds for a strict ISO 8601 timestamp.
+
+    A sub-millisecond fraction rounds down for a window start and up
+    (``round_up``) for a window end, so the effective window covers the
+    requested one.
+    """
 
     if type(value) is not str or len(value) > 40:
         raise ValueError("Invalid incident log arguments.")
@@ -149,7 +156,7 @@ def parse_timestamp_ms(value: Any) -> int:
     if not match:
         raise ValueError("Invalid incident log arguments.")
     year, month, day, hour, minute, second = (int(match.group(i)) for i in range(1, 7))
-    fraction = int((match.group(7) or "").ljust(3, "0"))
+    fraction_ms, fraction_us = divmod(int((match.group(7) or "").ljust(6, "0")), 1000)
     zone = match.group(8)
     try:
         offset = timezone.utc if zone == "Z" else timezone(
@@ -159,7 +166,7 @@ def parse_timestamp_ms(value: Any) -> int:
         parsed = datetime(year, month, day, hour, minute, second, tzinfo=offset)
     except ValueError:
         raise ValueError("Invalid incident log arguments.") from None
-    return int(parsed.timestamp()) * 1000 + fraction
+    return int(parsed.timestamp()) * 1000 + fraction_ms + (1 if round_up and fraction_us else 0)
 
 
 def format_ms(value: int) -> str:
@@ -205,7 +212,7 @@ def validate_arguments(arguments: Any, *, now_ms: int | None = None) -> dict[str
     end = arguments.get("end")
     if now_ms is None:
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    end_ms = now_ms if end is None else parse_timestamp_ms(end)
+    end_ms = now_ms if end is None else parse_timestamp_ms(end, round_up=True)
     # A continuation with a defaulted end uses the end its cursor fixed; the
     # service checks that window after the cursor is verified.
     if not (end is None and arguments.get("cursor") is not None):
