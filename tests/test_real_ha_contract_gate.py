@@ -1550,6 +1550,8 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn("if name == native_search.NAME:", source)
         self.assertIn('metadata.get("provider") == "engineering"', source)
         self.assertIn('metadata.get("subcall_route") == "admitted"', source)
+        # HAMCP-537 D-5: the domain-filtered search discloses no bodies.
+        self.assertIn('and "config_bodies" not in metadata', source)
         self.assertIn('"child_effective_area"', source)
         self.assertIn('"ha_get_operation_status" not in tools', source)
         self.assertIn('metadata.get("fallback") == "none"', source)

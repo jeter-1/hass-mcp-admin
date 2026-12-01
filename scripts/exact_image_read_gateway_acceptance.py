@@ -1443,7 +1443,10 @@ def bounded_audit_outcome_diagnostics(
 
 # HAMCP-501 W6: the delegated ha_search calls this harness made, now made
 # to Engineering's native ha_search (the listing, the fixture-induced
-# partial and the search_types [] validation refusal).
+# partial and the search_types [] validation refusal). HAMCP-537: the
+# Engineering container here has no configuration mount, so the
+# automation search's partial is the files source failing as a whole
+# (``body_source_failed``) and the ``config_bodies`` disclosure is absent.
 NATIVE_SEARCH_LISTING_ARGUMENTS = MappingProxyType(
     {"domain_filter": "sun", "limit": 5}
 )
@@ -1569,6 +1572,17 @@ async def inspect_native_search(
             == ("partial" if data["partial"] else "complete"),
             f"native ha_search {label} completeness mismatch",
         )
+        # HAMCP-537 D-5: the disclosure is metadata only, never a warning
+        # or a partial reason, and absent when no body was read.
+        require(
+            "config_bodies" not in metadata,
+            f"native ha_search {label} disclosed bodies it did not read",
+        )
+        require(
+            "files_as_saved" not in json.dumps(metadata.get("warning_codes"))
+            and "files_as_saved" not in json.dumps(data.get("partial_reasons")),
+            f"native ha_search {label} reported the body disclosure as a warning",
+        )
         replies[label] = data
         calls[label] = {
             "tool": "ha_search",
@@ -1576,6 +1590,7 @@ async def inspect_native_search(
             "provider": metadata.get("provider"),
             "completeness": metadata.get("completeness"),
             "subcall_route": metadata.get("subcall_route"),
+            "config_bodies": metadata.get("config_bodies"),
             "partial_reasons": _partial_reason_codes(data),
         }
     listing_entities = replies["listing"].get("entities")
@@ -1589,6 +1604,11 @@ async def inspect_native_search(
     )
     partial_data = replies["partial"]
     require(partial_data.get("partial") is True, "fixture did not induce partial native ha_search")
+    require(
+        ["not_searched", "automation", "body_source_failed"]
+        in _partial_reason_codes(partial_data),
+        "partial native ha_search did not report the unmounted configuration files",
+    )
     partial_automations = partial_data.get("automations")
     require(
         isinstance(partial_automations, list)
