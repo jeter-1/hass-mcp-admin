@@ -1087,12 +1087,76 @@ async def get_automation_config(automation_id: str) -> str:
         metadata["config_source"] = "stored"
         return body
 
+    read = {}
+
+    async def returned():
+        read["body"] = await action()
+        return read["body"]
+
+    reply = await run_structured(
+        "get_automation_config",
+        "Returned the requested automation configuration.",
+        returned,
+        metadata=metadata,
+        response_limit=SETTINGS.response_size_limit,
+    )
+    if "body" not in read:
+        return reply
+    return await _bound_automation_config(reply, read["body"], automation_id)
+
+
+# Room left in the reply for the routing metadata the dispatcher adds around a
+# cut configuration, so its own size bound does not remove the configuration.
+_DISPATCH_METADATA_RESERVE = 4_096
+
+
+def _cut_only_data(cut: dict) -> bool:
+    paths = cut.get("omitted_paths") if "omitted_paths" in cut else [cut.get("list_path")]
+    return (cut.get("omitted_paths_complete", True) is True and bool(paths)
+            and all(type(path) is str and (path == "/data" or path.startswith("/data/"))
+                    for path in paths))
+
+
+async def _bound_automation_config(reply: str, body: Any, automation_id: str) -> str:
+    """HAMCP541-R1-H1: a configuration too large for the reply is cut and marked.
+
+    The envelope bound marks only the envelope, which the dispatcher unwraps:
+    it removes ``data`` whole, or keeps the first rows of its largest list, and
+    the public reply would read as a complete read. The configuration is
+    bounded on its own instead, as ``dump`` did before this tool returned a
+    structured envelope: its own ``response_completeness`` marks what was cut,
+    and the dispatcher reports the read partial. A reply that still cannot
+    carry the cut configuration fails the call.
+    """
+    limit = SETTINGS.response_size_limit
+    envelope = json.loads(reply)
+    cut = envelope.pop("response_completeness", None)
+    if envelope.get("success") is not True or not isinstance(cut, dict):
+        return reply
+    if _cut_only_data(cut):
+        envelope["data"] = None
+        budget = limit - len(dump(envelope, limit=limit)) - _DISPATCH_METADATA_RESERVE
+        bounded = json.loads(dump(body, limit=budget)) if budget >= 2 else None
+        # The budget cuts any configuration the reply could not carry; the
+        # check on the rendered reply below refuses whatever still does not fit.
+        if isinstance(bounded, dict):
+            envelope["data"] = bounded
+            if not set(bounded) - {"response_completeness"}:
+                # Nothing of the configuration is left to have a source.
+                envelope["metadata"].pop("config_source", None)
+            rendered = dump(envelope, limit=limit)
+            if "response_completeness" not in json.loads(rendered):
+                return rendered
+
+    async def refuse():
+        raise GovernanceError(ErrorCode.INTERNAL_INVARIANT_VIOLATION)
+
     return await run_structured(
         "get_automation_config",
         "Returned the requested automation configuration.",
-        action,
-        metadata=metadata,
-        response_limit=SETTINGS.response_size_limit,
+        refuse,
+        metadata={"automation_id": automation_id},
+        response_limit=limit,
     )
 
 

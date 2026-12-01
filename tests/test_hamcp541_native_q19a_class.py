@@ -471,5 +471,127 @@ class DescriptionAndPolicyTests(unittest.IsolatedAsyncioTestCase):
                          ("core.automation_configuration_read",))
 
 
+# HAMCP541-R1-H1: a configuration larger than the reply bound (60,000).
+BIG_DOC = dict(
+    AUTOMATION_DOC, description="d" * 40_000,
+    triggers=[{"trigger": "event", "event_type": "synthetic_q19a"}],
+    actions=[{"action": "synthetic.notify", "data": {"message": "m" * 40_000}}],
+)
+# Many small actions: the bound keeps the leading ones, in order.
+LIST_DOC = dict(
+    AUTOMATION_DOC,
+    actions=[{"action": "synthetic.noop", "data": {"message": "m" * 900, "n": n}} for n in range(200)],
+)
+
+
+class GetAutomationConfigOverLimitTests(unittest.IsolatedAsyncioTestCase):
+    """The public reply is never a complete read of a configuration it cut."""
+
+    def assert_cut(self, reply, source, doc):
+        self.assertTrue(reply["success"], reply)
+        self.assertNotIn("response_completeness", reply)
+        coverage = reply["metadata"]["source_coverage"][0]
+        self.assertEqual(coverage["completeness"], "partial")
+        self.assertIn("The provider response was safely bounded; inspect truncation metadata.",
+                      reply["warnings"])
+        data = reply["data"]
+        self.assertIsInstance(data, dict)
+        self.assertIs(data["response_completeness"]["truncated"], True)
+        self.assertEqual(data["response_completeness"]["reason"], "response_size_limit")
+        # What is kept is the configuration's own, unchanged.
+        kept = {key: value for key, value in data.items() if key != "response_completeness"}
+        self.assertTrue(kept)
+        for key, value in kept.items():
+            if key == "actions" and value != doc["actions"]:
+                self.assertEqual(value, doc["actions"][:len(value)])
+            else:
+                self.assertEqual(value, doc[key], key)
+        self.assertEqual(reply["metadata"]["config_source"], source)
+        self.assertLessEqual(len(json.dumps(reply)), 60_000)
+        return data
+
+    async def test_a_storage_id_read_over_the_limit_is_cut_and_partial(self):
+        reply, _ = await automation("1700000000001", core=stored_reply(BIG_DOC))
+        data = self.assert_cut(reply, "stored", BIG_DOC)
+        self.assertEqual(data["id"], "1700000000001")
+        self.assertEqual(data["response_completeness"]["omitted_paths"], ["/actions"])
+
+    async def test_an_entity_id_read_over_the_limit_is_cut_and_partial(self):
+        ws, rest = ws_reply(BIG_DOC), stored_reply(BIG_DOC)
+        reply, _ = await automation("automation.synthetic_q19a", core=rest, ws=ws)
+        rest.assert_awaited_once_with("GET", STORED_PATH)
+        self.assert_cut(reply, "stored", BIG_DOC)
+        self.assertEqual(reply["metadata"]["automation_id"], "automation.synthetic_q19a")
+
+    async def test_a_loaded_config_over_the_limit_is_cut_and_partial(self):
+        doc = {key: value for key, value in BIG_DOC.items() if key != "id"}
+        reply, _ = await automation("automation.synthetic_yaml", ws=ws_reply(doc))
+        self.assert_cut(reply, "loaded", doc)
+
+    async def test_a_long_action_list_keeps_its_leading_actions_marked(self):
+        for automation_id, ws in (("1700000000001", None), ("automation.synthetic_q19a", ws_reply(LIST_DOC))):
+            with self.subTest(automation_id=automation_id):
+                reply, _ = await automation(automation_id, core=stored_reply(LIST_DOC), ws=ws)
+                data = self.assert_cut(reply, "stored", LIST_DOC)
+                marker = data["response_completeness"]
+                self.assertEqual(marker["projection"], "list_first_page")
+                self.assertEqual(marker["list_path"], "/actions")
+                self.assertGreater(len(data["actions"]), 0)
+                self.assertLess(len(data["actions"]), 200)
+                self.assertEqual(marker["returned_count"], len(data["actions"]))
+
+    async def test_nothing_of_the_configuration_left_names_no_source(self):
+        doc = {"description": "d" * 80_000}
+        reply, _ = await automation("1700000000001", core=stored_reply(doc))
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(reply["metadata"]["source_coverage"][0]["completeness"], "partial")
+        self.assertEqual(set(reply["data"]), {"response_completeness"})
+        self.assertNotIn("config_source", reply["metadata"])
+
+    async def test_a_configuration_within_the_limit_is_returned_whole_and_complete(self):
+        doc = dict(AUTOMATION_DOC, description="d" * 50_000)
+        reply, _ = await automation("1700000000001", core=stored_reply(doc))
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(reply["data"], doc)
+        self.assertEqual(reply["metadata"]["source_coverage"][0]["completeness"], "complete")
+        self.assertEqual(reply["metadata"]["config_source"], "stored")
+
+    def test_only_a_cut_of_the_configuration_is_rebounded(self):
+        accepted = (
+            {"omitted_paths": ["/data"], "omitted_paths_complete": True},
+            {"omitted_paths": ["/data/actions", "/data/description"], "omitted_paths_complete": True},
+            {"projection": "list_first_page", "list_path": "/data/actions"},
+            {"projection": "list_first_page", "list_path": "/data"},
+        )
+        refused = (
+            {"omitted_paths": ["/data", "/metadata"], "omitted_paths_complete": True},
+            {"omitted_paths": ["/data"], "omitted_paths_complete": False},
+            {"omitted_paths": [], "omitted_paths_complete": True},
+            {"omitted_paths": ["/database"], "omitted_paths_complete": True},
+            {"omitted_paths": [["data"]], "omitted_paths_complete": True},
+            {"projection": "list_first_page", "list_path": "/metadata/source_coverage"},
+            {"projection": "list_first_page"},
+        )
+        for cut in accepted:
+            with self.subTest(cut=cut):
+                self.assertTrue(compatibility._cut_only_data(dict(cut, truncated=True)))
+        for cut in refused:
+            with self.subTest(cut=cut):
+                self.assertFalse(compatibility._cut_only_data(dict(cut, truncated=True)))
+
+    async def test_a_reply_that_cannot_carry_the_cut_configuration_fails(self):
+        # No room once the dispatcher's metadata is reserved, and a reserve
+        # so small the cut configuration no longer fits: both fail the call
+        # rather than return a success without the configuration.
+        for reserve in (60_000, -40_000):
+            with self.subTest(reserve=reserve), \
+                    patch.object(compatibility, "_DISPATCH_METADATA_RESERVE", reserve):
+                reply, _ = await automation("1700000000001", core=stored_reply(BIG_DOC))
+                self.assertFalse(reply["success"], reply)
+                self.assertEqual(reply["error_code"], "internal_invariant_violation")
+                self.assertNotIn("config_source", reply["metadata"])
+                self.assertIsNone(reply.get("data"))
+
+
 if __name__ == "__main__":
     unittest.main()
