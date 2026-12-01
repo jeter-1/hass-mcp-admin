@@ -5,7 +5,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from ..errors import map_exception
+from ..errors import client_error_name, map_exception
 from ..models import FailureResponse, SuccessResponse
 from ..providers.upstream_dashboard import PROVIDER_ID, UPSTREAM_DASHBOARD
 from ..request_context import current_request_id, current_telemetry
@@ -127,7 +127,7 @@ def _failure_response(operation: str, exc: Exception, started: float) -> str:
     }
     return FailureResponse(
         operation=operation,
-        error=type(exc).__name__,
+        error=client_error_name(exc),
         error_code=code.value,
         message=message,
         details=details,

@@ -28,7 +28,13 @@ from ..reliability.batch import (
     RELIABILITY_BATCH,
     validate_raw_batch_arguments,
 )
-from ..errors import ErrorCode, GovernanceError, InvalidRequestError, map_exception
+from ..errors import (
+    ErrorCode,
+    GovernanceError,
+    InvalidRequestError,
+    client_error_name,
+    map_exception,
+)
 from ..models import FailureResponse, SuccessResponse
 from ..models.responses import dump_json_with_truncation
 from ..observability import METRICS
@@ -129,7 +135,7 @@ async def entity_dependency_analysis(
             telemetry.result_status = "failure"
         return FailureResponse(
             operation="entity_dependency_analysis",
-            error=type(exc).__name__,
+            error=client_error_name(exc),
             error_code=code.value,
             message=message,
             details=details,
@@ -193,7 +199,7 @@ async def automation_reliability_analysis(
             telemetry.completeness = "failed"
         return FailureResponse(
             operation="automation_reliability_analysis",
-            error=type(exc).__name__,
+            error=client_error_name(exc),
             error_code=code.value,
             message=message,
             details=details,
@@ -288,7 +294,7 @@ def _batch_failure(exc: Exception, started: float, routing: dict) -> str:
         telemetry.completeness = "failed"
     return FailureResponse(
         operation="automation_reliability_batch_analysis",
-        error=type(exc).__name__,
+        error=client_error_name(exc),
         error_code=code.value,
         message=message,
         details=details,
@@ -428,7 +434,7 @@ async def change_impact_analysis(
         }
         return FailureResponse(
             operation="change_impact_analysis",
-            error=type(exc).__name__,
+            error=client_error_name(exc),
             error_code=code.value,
             message=message,
             details=details,
@@ -562,7 +568,7 @@ async def configuration_integrity_analysis(
         }
         return FailureResponse(
             operation="configuration_integrity_analysis",
-            error=type(exc).__name__,
+            error=client_error_name(exc),
             error_code=code.value,
             message=message,
             details=details,
@@ -659,7 +665,7 @@ async def incident_correlation(
             ErrorCode.INVALID_CURSOR, ErrorCode.STALE_CURSOR,
         }
         return FailureResponse(
-            operation="incident_correlation", error=type(exc).__name__,
+            operation="incident_correlation", error=client_error_name(exc),
             error_code=code.value, message=message, details=details,
             retryable=retryable,
             metadata={
@@ -740,7 +746,7 @@ async def handoff_generation(
             telemetry.completeness = "failed"
         local = code in {ErrorCode.INVALID_REQUEST, ErrorCode.VALIDATION_FAILURE, ErrorCode.INVALID_CURSOR, ErrorCode.STALE_CURSOR}
         return FailureResponse(
-            operation="handoff_generation", error=type(exc).__name__,
+            operation="handoff_generation", error=client_error_name(exc),
             error_code=code.value, message=message, details=details,
             retryable=retryable,
             metadata={
