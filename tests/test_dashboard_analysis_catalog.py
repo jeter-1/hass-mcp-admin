@@ -646,10 +646,11 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
 
     async def _full_assembled_path(self):
         # Maximum native wire bytes and entry count; the largest dashboard
-        # that still fits the shared 10 MiB collection budget beside the
-        # reviewed 9.2.0 catalog (about 290 KB of tools/list), with both
-        # admission/hash passes real. HAMCP-437: the 7.13.0 one-tool catalog
-        # left room for a dashboard just below its 2 MiB envelope.
+        # that still fits the shared collection budget beside the reviewed
+        # 9.2.0 catalog (about 290 KB of tools/list), with both admission/hash
+        # passes real. HAMCP-437: the 7.13.0 one-tool catalog left room for a
+        # dashboard just below its 2 MiB envelope. HAMCP-307: the budget is
+        # 36 MiB and each inventory read is 16 MiB.
         values = [{"entity_id": f"sensor.sample{i}", "state": "unknown"}
                   for i in range(c.INVENTORY_ENTRIES)]
         raw = c.canonical(values)

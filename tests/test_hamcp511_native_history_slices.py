@@ -525,7 +525,9 @@ class ServiceSlotTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(GovernanceError) as raised:
             await second
         self.assertEqual(raised.exception.details["reason"], "history_route_unavailable")
-        self.assertEqual(self.client.callers, ["synthetic_caller_0"])
+        # Each complete one-slice read is two Core requests: the HAMCP-565
+        # detector read and the slice read.
+        self.assertEqual(self.client.callers, ["synthetic_caller_0"] * 2)
         self.assertEqual(service.slots._admitted, {})
 
 
@@ -550,12 +552,13 @@ class ServiceSlotTests(unittest.IsolatedAsyncioTestCase):
                 if granted:
                     self.assertTrue((await second)["complete"])
                     self.assertGreaterEqual(authorizer.call_count, 1)
-                    self.assertEqual(self.client.callers, ["synthetic_caller_0", "synthetic_caller_1"])
+                    # Two Core requests per read (HAMCP-565 detector and slice read).
+                    self.assertEqual(self.client.callers, ["synthetic_caller_0"] * 2 + ["synthetic_caller_1"] * 2)
                 else:
                     with self.assertRaises(GovernanceError) as raised:
                         await second
                     self.assertEqual(raised.exception.details["reason"], "history_route_unavailable")
-                    self.assertEqual(self.client.callers, ["synthetic_caller_0"])
+                    self.assertEqual(self.client.callers, ["synthetic_caller_0"] * 2)
                 self.assertEqual(service.slots._admitted, {})
 
     async def test_a_reader_with_no_authorizer_refuses_without_taking_a_slot(self):
@@ -579,7 +582,8 @@ class ServiceSlotTests(unittest.IsolatedAsyncioTestCase):
             unready.cancel()
             self.client.release.set()
             await asyncio.gather(*holders, unready, return_exceptions=True)
-        self.assertEqual(self.client.callers, ["synthetic_caller_0", "synthetic_caller_1"])
+        # Two Core requests per read (HAMCP-565 detector read and slice read).
+        self.assertEqual(sorted(self.client.callers), ["synthetic_caller_0"] * 2 + ["synthetic_caller_1"] * 2)
         self.assertEqual(service.slots._admitted, {})
 
 
@@ -698,6 +702,42 @@ class GatewayConsumerTests(unittest.TestCase):
 # -- parity with the delegated route (P1, P4) ----------------------------------------
 
 
+# HAMCP-565 (Q14 option A, Josh's named exception): the fixture has a
+# changed state exactly at slice 0's request start (start - 1 ms), which
+# Core hides, so the delegated route (and its goldens) report the wrong
+# state_at_window_start. The native route reads slice 0 again from 1 us
+# earlier; that lists the one hidden row, so slice 0's coverage row moves
+# by exactly that row on every page that reports it.
+SLICE_0_SHIFTED = ("requested_from", "offset_from", "offset_to", "upstream_total", "entries_before_slice")
+
+
+def without_slice_0_shift(test: unittest.TestCase, new: dict, old: dict, *, first: bool) -> tuple[dict, dict]:
+    """The pages with the HAMCP-565 exception checked exactly, then removed."""
+
+    new, old = json.loads(json.dumps(new)), json.loads(json.dumps(old))
+    if first:
+        # The window start state is the true one: the last row before start.
+        start_us = parity.us(parity.START.removesuffix("Z"))
+        before = [(ts_us, state) for ts_us, state in parity.rows() if ts_us < start_us]
+        ts_us, state = max(before, key=lambda row: row[0])
+        test.assertEqual(new["state_at_window_start"], {"since": c.format_us(ts_us), "state": state})
+        test.assertNotEqual(old["state_at_window_start"], new["state_at_window_start"])
+        new["state_at_window_start"] = old["state_at_window_start"] = None
+    for row, golden in zip(new["coverage"]["slices"], old["coverage"]["slices"]):
+        if row["slice"] != 0 or golden["slice"] != 0:
+            continue
+        test.assertEqual(parse_us(row["requested_from"]), parse_us(golden["requested_from"]) - 1)
+        test.assertEqual(row["upstream_total"], golden["upstream_total"] + 1)
+        test.assertEqual(row["offset_to"], golden["offset_to"] + 1)
+        # Offset 0 is the slice's first entry either way.
+        test.assertEqual(row["offset_from"], golden["offset_from"] + (1 if golden["offset_from"] else 0))
+        test.assertEqual(row["entries_before_slice"],
+                         None if golden["entries_before_slice"] is None else golden["entries_before_slice"] + 1)
+        for key in SLICE_0_SHIFTED:
+            row[key] = golden[key]
+    return new, old
+
+
 class ParityTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
@@ -713,7 +753,7 @@ class ParityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provenance["generator"], "tests/generate_hamcp511_parity_goldens.py")
         self.assertEqual(sorted(self.goldens["cases"]), sorted(parity.CASES))
 
-    async def test_native_pages_match_the_delegated_pages_with_fewer_core_requests(self):
+    async def test_native_pages_match_the_delegated_pages_within_the_core_request_bound(self):
         for case, golden in self.goldens["cases"].items():
             with self.subTest(case):
                 recorder = Recorder(entity_id=parity.ENTITY)
@@ -721,7 +761,7 @@ class ParityTests(unittest.IsolatedAsyncioTestCase):
                 reader = FakeReader(recorder)
                 codec = CursorCodec("history_slices", key=parity.CODEC_KEY, clock=lambda: parity.NOW_MS / 1000)
                 service = HistorySliceService(reader, codec=codec, clock=lambda: parity.NOW_MS)
-                pages, calls, cursor = [], [], None
+                pages, calls, cursor, shifted = [], [], None, 0
                 while True:
                     arguments = parity.arguments(case)
                     if cursor:
@@ -740,11 +780,18 @@ class ParityTests(unittest.IsolatedAsyncioTestCase):
                 # P1: every compared key of every page, in order.
                 self.assertEqual(len(pages), len(golden["pages"]))
                 for number, (new, old) in enumerate(zip(pages, golden["pages"])):
+                    shifted += any(row["slice"] == 0 for row in new["coverage"]["slices"])
+                    new, old = without_slice_0_shift(self, new, old, first=number == 0)
                     self.assertEqual(new, old, f"page {number}")
-                # P4: never more Core requests than the delegated route sent.
+                self.assertGreater(shifted, 0)
+                # P4: never more Core requests than the delegated route sent,
+                # except the first page's detector read and its one slice-0
+                # re-read (HAMCP-565): page 1 at most 2 more, the read at
+                # most 1 more in total.
                 delegated = golden["delegated_upstream_calls"]
-                self.assertTrue(all(new <= old for new, old in zip(calls, delegated)), (calls, delegated))
-                self.assertLess(sum(calls), sum(delegated))
+                self.assertLessEqual(calls[0], delegated[0] + 2, (calls, delegated))
+                self.assertTrue(all(new <= old for new, old in zip(calls[1:], delegated[1:])), (calls, delegated))
+                self.assertLessEqual(sum(calls), sum(delegated) + 1)
 
 
 # -- the real REST client against a loopback peer ----------------------------------

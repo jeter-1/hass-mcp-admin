@@ -32,6 +32,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from ..errors import client_error_category
 from .helper_dependency import (
     INPUT_BOOLEAN_DEPENDENCY_MODEL,
     HelperDependencyRiskService,
@@ -122,7 +123,7 @@ async def read_input_boolean_dependency_risk(
             "provenance": {
                 "provider": "dependency_index",
                 "completeness": "failed",
-                "failure_category": type(exc).__name__[:64],
+                "failure_category": client_error_category(exc),
                 "fallback": "none",
                 "fallback_occurred": False,
             },

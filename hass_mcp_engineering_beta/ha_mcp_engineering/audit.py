@@ -11,6 +11,7 @@ import os
 import re
 from typing import Any, Iterable
 
+from .errors import client_error_category
 from .logging_config import get_logger, log_event, redact_data
 from .sanitization import ReferenceMarkerRegistry
 from .version import SERVER_VERSION
@@ -182,7 +183,7 @@ class AuditLogger:
             return completed
         except OSError as exc:
             self.write_failures += 1
-            self.last_error = type(exc).__name__
+            self.last_error = client_error_category(exc)
             log_event(
                 self.logger,
                 logging.ERROR,

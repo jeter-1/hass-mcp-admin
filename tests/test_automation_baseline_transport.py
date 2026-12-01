@@ -12,6 +12,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'hass_mcp_engineering_
 from ha_mcp_engineering.clients.audit_baseline import BaselineReadClient
 from ha_mcp_engineering.clients import audit_baseline as client_module
 from ha_mcp_engineering.audit_baseline import capture_contracts as c
+from ha_mcp_engineering.audit_baseline.capture_provider import Projector
+from support.inventory_rows import device_row, envelope, registry_row, state_row
 from ha_mcp_engineering.request_context import begin_request,end_request
 
 class _DeadlineRecorder:
@@ -73,6 +75,29 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests,[('GET','/api/websocket'),('GET','/api/config/automation/config/1'),('GET','/api/states')])
         self.assertEqual(self.telemetry.retry_count,0)
         self.assertEqual(self.telemetry.ha_active_requests,0)
+
+    async def test_full_inventory_rows_read_and_project(self):
+        # HAMCP-307: 10,000 full Core-shaped rows per inventory read, through
+        # the real client paths; bounded() refused the full documents.
+        size=10_000
+        rows={'devices':[device_row(i,core=i==5) for i in range(size)],
+              'registry':[registry_row(i,'automation' if i%3 else 'sensor') for i in range(size)],
+              'states':[state_row(i,'automation' if i%3 else 'sensor') for i in range(size)]}
+        decoded={}
+        async with self.client.capture('2026.9.4',self.authorize) as peer:
+            for identifier,kind in enumerate(('devices','registry'),1):
+                self.frame=json.dumps(envelope(rows[kind],identifier))
+                decoded[kind]=await peer.read(kind)
+            self.body=json.dumps(rows['states']).encode()
+            decoded['states']=await peer.read('states')
+        self.assertEqual(set(decoded['devices'][0]),{'id','identifiers','config_entry_id','parent_device_id'})
+        for kind,value in decoded.items():
+            with self.subTest(kind=kind):
+                projected=Projector().project(kind,value)
+                with patch.object(c,'MAX_NODES',10**9):
+                    self.assertEqual(projected,Projector().project(kind,rows[kind]))
+                if kind!='devices':
+                    self.assertEqual(len(projected['records']),len([i for i in range(size) if i%3]))
 
     async def test_redirect_disconnect_and_timeout_never_retry(self):
         for kind, path in (('states', '/api/states'), ('configuration', '/api/config/automation/config/1')):
