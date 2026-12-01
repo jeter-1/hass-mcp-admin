@@ -16,15 +16,18 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current release is **2.4.2-beta.16**, the 2.12.0 build. Release pull
-request #572 merged it to `main` as 75088872, and it was published on
-2026-11-29 with tag `v2.4.2-beta.16`. Read the
-[2.4.2-beta.16 release notes](docs/V2_4_2_BETA16_RELEASE_NOTES.md) and the
-[2.4.2-beta.16 acceptance contract](docs/V2_4_2_BETA16_ACCEPTANCE.md) for
-its catalog, deploy order and rollback.
+The current source version is **2.4.2-beta.17**, the 2.13.0 build. It is in
+progress: its items land through reviewed pull requests into the
+`release/2.13.0` integration branch (HAMCP-573). Read the
+[2.4.2-beta.17 release notes](docs/V2_4_2_BETA17_RELEASE_NOTES.md) and the
+[2.4.2-beta.17 acceptance contract](docs/V2_4_2_BETA17_ACCEPTANCE.md).
 
-The previous release is 2.4.2-beta.15, the 2.11.0 build (#549); see its
-[release notes](docs/V2_4_2_BETA15_RELEASE_NOTES.md).
+The most recent merged release is 2.4.2-beta.16, the 2.12.0 build. Release
+pull request #572 merged it to `main` as 75088872, and it was published on
+2026-11-29 with tag `v2.4.2-beta.16`; read its
+[release notes](docs/V2_4_2_BETA16_RELEASE_NOTES.md) for the reviewed
+delegated catalog, tool counts and deploy order. The final 2.4.2-beta.17
+release pull request states this version's catalog and rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on
