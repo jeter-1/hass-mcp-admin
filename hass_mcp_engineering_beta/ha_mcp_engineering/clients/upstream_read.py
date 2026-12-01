@@ -20,6 +20,7 @@ from .mcp import (
     MAX_TOOL_CATALOG_PAGES,
     MAX_TOOL_CATALOG_SIZE,
     DashboardTransportError,
+    _caller_cancel_requested,
     _classify_transport_exception,
     _iter_exceptions,
 )
@@ -340,6 +341,10 @@ class McpReadGatewayTransport:
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
+            if _caller_cancel_requested() and not isinstance(exc, asyncio.CancelledError):
+                # SDK teardown can deliver the caller's own cancellation as a
+                # transport error group; it stays a cancellation (HAMCP-568).
+                raise asyncio.CancelledError() from None
             raise self._map_operation_error(exc, binding) from None
 
     async def _run_worker(self) -> None:
