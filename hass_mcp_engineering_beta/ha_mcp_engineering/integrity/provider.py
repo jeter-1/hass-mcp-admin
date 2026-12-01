@@ -252,8 +252,10 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         call_keys = {_finding_key(item) for item in call_findings}
 
         replaced = {}
+        sources = {}
         for finding in snapshot.findings[:MAX_INDEX_REFERENCES]:
             source_type = _effective_source_type(asdict(finding))
+            sources.setdefault((finding.source_type, finding.source_id), finding)
             if _finding_key(finding) in call_keys:
                 replaced[_finding_key(finding)] = finding
                 continue
@@ -261,8 +263,10 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 admit(asdict(finding), source_type, exact_references)
         # HAMCP-482: an automation's call to a script is an automation
         # reference to a script entity; it never uses the script budget. It
-        # keeps the replaced copy's source name and state, so an enabled
-        # automation's severity does not change.
+        # carries its caller's source name and state, so an enabled
+        # automation's severity does not change: from the replaced copy at its
+        # path, else another finding of the same source in this index, else
+        # the caller's current state (Cursor r1 HAMCP482-R1-01).
         for finding in sorted(
             (item for item in call_findings if item.source_type != "script"),
             key=lambda item: item.evidence_id,
@@ -271,10 +275,16 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
             source_type = _effective_source_type(record)
             if source_type not in requested:
                 continue
-            original = replaced.get(_finding_key(finding))
+            original = replaced.get(_finding_key(finding)) or sources.get(
+                (finding.source_type, finding.source_id)
+            )
             if original is not None:
                 record["source_name"] = original.source_name
                 record["source_state"] = original.source_state
+            else:
+                record["source_state"] = (
+                    current_states.get(finding.source_entity_id or "") or {}
+                ).get("state")
             admit(record, source_type, exact_references)
 
         for item in snapshot.dynamic_references[:MAX_DYNAMIC_REFERENCES]:
@@ -775,9 +785,9 @@ def _script_bound(entry: dict[str, Any]) -> dict[str, Any]:
 def _script_coverage(scripts, global_sources, yaml_scripts, dropped):
     """HAMCP-482: the script row from the visible diagnostic and YAML scripts.
 
-    ``partial`` while any authorized script evidence remains; ``failed``
-    when the diagnostic is unavailable and YAML-only scripts contribute
-    nothing. Never ``unavailable``: the public enum has no such value.
+    ``partial`` while any authorized script evidence remains, including a
+    YAML script read with no entity reference; ``failed`` when the diagnostic
+    is unavailable and no YAML script was read. Never ``unavailable``: the public enum has no such value.
     ``None`` when neither source exists, which keeps the snapshot row.
     """
 
@@ -789,11 +799,18 @@ def _script_coverage(scripts, global_sources, yaml_scripts, dropped):
         return None
     readable = ("complete", "partial")
     diagnostic_ok = diagnostic is not None and diagnostic.completeness in readable
+    # Cursor r1 HAMCP482-R1-02: a YAML script read contributes even when it
+    # has no entity reference (a device or area target is not resolved).
+    yaml_read = (
+        (global_sources.profile.get("yaml") or {}).get("script_sources", 0)
+        if global_sources is not None
+        else 0
+    )
     yaml_ok = (
         yaml_row is not None
         and yaml_row.completeness in readable
         and yaml_row.provider != "none"
-        and bool(yaml_scripts)
+        and (bool(yaml_scripts) or yaml_read > 0)
     )
     providers = [
         *(diagnostic.provider.split("+") if diagnostic_ok else ()),

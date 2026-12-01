@@ -230,12 +230,17 @@ options flow and sends no write.
   and 1,000 script dynamic references (`MAX_SCRIPT_DYNAMIC_REFERENCES`) are
   evaluated. Overflow is counted on the script row as
   `integrity_script_reference_limit: N` or
-  `integrity_script_dynamic_reference_limit: N`, makes it partial, and names
-  each dropped script in `bounded_sources` with the bound and its value. An
-  automation's invocation of a script is an automation reference and does
-  not use the script budget; it keeps the automation's name and state, so
-  its severity does not change. Templates share the 10,000-reference
-  partition budget with scenes, groups and dashboards.
+  `integrity_script_dynamic_reference_limit: N` and makes it partial.
+  Dropped scripts are named, with the bound and its value, in
+  `bounded_sources`, the list of at most 50 entries that every bounded
+  source shares; `bounded_sources_omitted` and the row's count cover the
+  rest. An automation's invocation of a script is an automation reference
+  and does not use the script budget. It carries the calling automation's
+  name and state, so its severity does not change: from the copy it
+  replaces, else from another finding of that automation in the same
+  index, else the automation's current state (the state only). Templates
+  share the 10,000-reference partition budget with scenes, groups and
+  dashboards.
 - **Severity.** A script entity's `on` or `off` is not consumer enablement,
   and a template entity has no consumer state, so neither raises or lowers
   a finding: their missing references are medium, without `source_enabled`.
@@ -243,9 +248,10 @@ options flow and sends no write.
   read; its warnings name what is not read (blueprint bodies, dynamic
   invocations and the like). When script provider authority changes, loaded
   and stored script evidence is withheld and YAML-only scripts, including
-  YAML copies of withheld scripts, remain; the row stays `partial` while
-  they contribute and is `failed` otherwise. It is never reported as
-  unavailable.
+  YAML copies of withheld scripts, remain. The row stays `partial` while
+  any YAML script was read, even one with no entity reference (a device or
+  area target is not resolved), and is `failed` when none was read. It is
+  never reported as unavailable.
 - **Dynamic references.** A script template is an
   `unresolved_dynamic_reference` with no invented target. A YAML template's
   dynamic expression stays a count on the template row

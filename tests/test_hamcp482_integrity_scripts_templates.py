@@ -9,10 +9,11 @@ transport, then run the real integrity service. They prove:
   ``entity_dependency_analysis`` call precedence, inside their own budgets;
   automation call edges and the scene, group and dashboard partition are not
   displaced by script volume;
-* a script's or template's entity state never sets a finding's severity;
+* a script's or template's entity state never sets a finding's severity, and
+  an automation's call to a script carries the automation's own state;
 * withdrawn script authority removes loaded script evidence; the row stays
-  ``partial`` while YAML-only scripts remain and is ``failed`` otherwise, and
-  is never ``unavailable``;
+  ``partial`` while YAML-only scripts were read, even with no entity
+  reference, and is ``failed`` otherwise, and is never ``unavailable``;
 * incompletely read script and template sources qualify orphan candidates;
 * a cursor and the commit check refuse when only the script evidence changed;
 * script dynamics have their own cap; YAML dynamics stay a count gap;
@@ -98,6 +99,11 @@ YAML_SCRIPTS = {
 }
 DOCUMENTS = {"template": TEMPLATE_YAML, "script": YAML_SCRIPTS}
 NO_SCRIPT_DOCUMENTS = {"template": TEMPLATE_YAML}
+# Cursor r1 HAMCP482-R1-02: a YAML script read with no entity reference.
+DEVICE_ONLY_DOCUMENTS = {"template": TEMPLATE_YAML, "script": {
+    "synthetic_device_only": sequence({"action": "light.turn_on",
+                                       "target": {"device_id": "synthetic_device_482"}}),
+}}
 
 
 def ui_scripts(state="off"):
@@ -424,6 +430,65 @@ class SeverityTests(Harness):
         self.assertNotIn("source_enabled", found)
 
 
+SHORT_CALLER = "automation.synthetic_short_caller_482"
+CALLED = "script.synthetic_ui_registry"
+
+
+def short_caller(state, *extra):
+    """An automation whose only script action is ``action: script.<key>``.
+
+    Its trigger names no entity, so without ``extra`` the call is the
+    automation's only finding and no other finding lends it a state.
+    """
+    return record(SHORT_CALLER, {
+        "id": "synthetic_short_caller_482", "alias": "Synthetic short caller",
+        "trigger": [{"platform": "time_pattern", "minutes": "/5"}],
+        "action": [{"action": CALLED}, *extra],
+    }, state=state)
+
+
+class CallerStateTests(Harness):
+    """Cursor r1 HAMCP482-R1-01: a call finding with no copy at its path."""
+
+    async def setup_caller(self, state, *extra):
+        ha = home()
+        ha.scripts[CALLED]["state"] = "unavailable"
+        ha.automations[SHORT_CALLER] = short_caller(state, *extra)
+        await self.setup_home(ha)
+
+    def calls(self, data):
+        return [item for item in of(data, "automation") if item.get("target_entity_id") == CALLED]
+
+    async def test_an_enabled_caller_keeps_its_severity_without_a_copy(self):
+        await self.setup_caller("on")
+        self.assertFalse([item for item in self.index.snapshot.findings
+                          if item.source_id == "synthetic_short_caller_482"])
+        [found] = self.calls((await self.integrity()).data)
+        self.assertEqual(found["configuration_paths"], ["$.action[0].action"])
+        self.assertEqual((found["severity"], found["source_enabled"]), ("medium", True))
+
+    async def test_a_disabled_caller_without_a_copy_is_low(self):
+        await self.setup_caller("off")
+        [found] = self.calls((await self.integrity()).data)
+        self.assertEqual((found["severity"], found["source_enabled"]), ("low", False))
+
+    async def test_a_call_takes_the_state_of_its_source_in_the_same_index(self):
+        await self.setup_caller("on", turn_on(MISSING_AUTOMATION))
+        # The current state changes after the index build: the call agrees
+        # with its automation's other findings, which come from that build.
+        self.ha.automations[SHORT_CALLER]["state"] = "off"
+        data = (await self.integrity()).data
+        [found] = self.calls(data)
+        [sibling] = [item for item in of(data, "automation", "missing_entity_reference")
+                     if item.get("target_entity_id") == MISSING_AUTOMATION
+                     and item.get("source_id") == "synthetic_short_caller_482"]
+        self.assertEqual(found["source_enabled"], True)
+        self.assertEqual(
+            (found["source_enabled"], found.get("source_name")),
+            (sibling["source_enabled"], sibling.get("source_name")),
+        )
+
+
 class WithdrawalTests(Harness):
     async def test_withdrawn_authority_keeps_only_yaml_scripts(self):
         await self.setup_home()
@@ -452,6 +517,20 @@ class WithdrawalTests(Harness):
         self.assertEqual(row["completeness"], "failed")
         self.assertGreaterEqual(row["failed_items"], 1)
         self.assertFalse(of(data, "script"))
+
+    async def test_a_read_yaml_script_without_references_keeps_the_row_partial(self):
+        for name, withdraw, script_reader in (
+            ("no_script_reader", False, False), ("withdrawn", True, True),
+        ):
+            with self.subTest(name=name):
+                await self.setup_home(documents=DEVICE_ONLY_DOCUMENTS, script_reader=script_reader)
+                self.script_reader.active = not withdraw
+                data = (await self.integrity()).data
+                row = rows(data)["script"]
+                self.assertEqual((row["completeness"], row["provider"]),
+                                 ("partial", "upstream_read_gateway"))
+                # No device or area target is resolved.
+                self.assertFalse(of(data, "script"))
 
     async def test_the_script_row_is_never_unavailable(self):
         scenarios = {
