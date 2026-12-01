@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.4.2-beta.17 - 2.13.0 build, in progress (HAMCP-573)
+
+Builds on 2.4.2-beta.16 (2.12.0 build, HAMCP-549, #572). In progress: items
+land through reviewed pull requests into `release/2.13.0`, and the final
+release pull request completes this entry.
+
+- Version materialized on `release/2.13.0`, created from `main` at 3cbbda7f,
+  so item pull requests carry no version change. The release transition is
+  from 2.4.2-beta.16 to 2.4.2-beta.17.
+- Landed: read-coverage matrix code citations by file and unique anchor
+  instead of line numbers (HAMCP-567, #576).
+- Merged to `main`, carried into this branch by a merge of `main`: a closed
+  publication skip record for a merge whose base moved with no release
+  transition (HAMCP-572, #578).
+- Planned (decision sheet approved 2026-11-30): native secret-safe
+  automation, script and scene bodies for search (HAMCP-537), integrity
+  analysis of scripts and templates (HAMCP-482), dashboard integrity analysis
+  of large registries (HAMCP-307), first native parity pairs (HAMCP-541),
+  and fixes HAMCP-568, 565, 570, 566, 571, 555, 389, 577 and 578. None has
+  landed yet.
+- New in-progress `V2_4_2_BETA17` release notes and acceptance contract.
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.16 - 2.12.0 build, all items landed (HAMCP-549, HAMCP-569)
 
 Builds on 2.4.2-beta.15 (2.11.0 build, HAMCP-526, #549). Every item pull
