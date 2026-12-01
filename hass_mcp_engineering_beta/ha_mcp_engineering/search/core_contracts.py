@@ -168,7 +168,6 @@ READS = MappingProxyType({
 })
 
 
-
 @dataclass(frozen=True, slots=True)
 class MountedSource:
     """One internal read-only mounted source (HAMCP-537, design section 6.1):
