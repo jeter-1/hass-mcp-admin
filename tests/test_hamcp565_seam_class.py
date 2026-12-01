@@ -32,6 +32,7 @@ from history_slices_sim import FakeReader, Recorder, core_row, us  # noqa: E402
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.history_slices import contracts as c  # noqa: E402
+from ha_mcp_engineering.history_slices import native  # noqa: E402
 from ha_mcp_engineering.history_slices import service as service_module  # noqa: E402
 from ha_mcp_engineering.history_slices.service import HistorySliceService  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
@@ -374,7 +375,9 @@ class FirstSliceTests(SeamCase):
 
     async def test_an_invalid_detector_body_is_refused(self):
         bodies = {
-            "two rows": [[core_row(ENTITY, START, "a", full=True), core_row(ENTITY, START, "b", full=True)]],
+            # The parser admits this one; only the detector's row count refuses it.
+            "two rows": [[core_row(ENTITY, START, "a", full=True), core_row(ENTITY, START, "b", full=False)]],
+            # The parser refuses rows outside the requested window.
             "after the start": [[core_row(ENTITY, START + 1, "a", full=True)]],
             "before the start": [[core_row(ENTITY, START - 1, "a", full=True)]],
         }
@@ -387,6 +390,121 @@ class FirstSliceTests(SeamCase):
                 self.assertIn("representation_invalid", page["omissions"])
                 self.assertIsNone(page["state_at_window_start"])
                 self.assertIsNone(page["next_cursor"])
+
+    async def test_the_re_read_drops_the_first_reads_gateway_partial_flag(self):
+        # The first slice-0 read carries a state the reader truncates (one
+        # inside the slice, so the next slice's start state still agrees); the
+        # re-read does not, so the page is not partial.
+        long_state = "v" * (native.MAX_SANITIZED_STRING + 100)
+
+        def lengthen(index: int, result):
+            for row in result[0] if index == 1 else ():
+                if row["state"] == "v":
+                    row["state"] = long_state
+            return result
+
+        middle = [(START + 30 * 10**6, "v")]
+        for rows, rereads in ((history(middle), False), (history(first_rows(2, "alternating"), middle), True)):
+            with self.subTest(rereads=rereads):
+                self.make(rows)
+                self.reader.transform = lambda result: lengthen(len(self.recorder.calls) - 1, result)
+                page = await self.read()
+                self.assertEqual(len(self.recorder.calls), 5 if rereads else 4)
+                # Without a re-read the truncation shows, so the probe is live.
+                self.assertEqual("gateway_redacted_or_truncated" in page["omissions"], not rereads)
+                self.assertEqual(page["coverage"]["slices"][0]["gateway_redacted_or_truncated"], not rereads)
+                self.assertEqual(page["complete"], rereads)
+
+    async def test_the_re_read_drops_the_first_reads_start_state(self):
+        # No state before the window, so the detector finds none. History
+        # changes between the reads: the first slice-0 read shows a state at
+        # start - 1 ms, the re-read shows none. The start state is the re-read's.
+        self.make([(START + 60 * 10**6, "y")])
+
+        def earlier(result):
+            if len(self.recorder.calls) != 2:
+                return result
+            rows = [{"state": row["state"], "last_changed": row["last_changed"]} for row in result[0]] if result else []
+            return [[core_row(ENTITY, START - c.OVERLAP_US, "q", full=True), *rows]]
+
+        self.reader.transform = earlier
+        page = await self.read()
+        self.assertEqual(self.starts()[:3], [c.format_us(START), c.format_us(START - c.OVERLAP_US),
+                                             c.format_us(START - c.OVERLAP_US - 1)])
+        self.assertIsNone(page["state_at_window_start"])
+        self.assertEqual([row["state"] for row in page["states"]], ["y"])
+        self.assertTrue(page["complete"])
+
+
+class _DetectorReader:
+    """The real reader, except at the detector read.
+
+    The native parser already refuses most bodies the detector's own checks
+    exist for (a row outside the window, a page shorter than its total), so
+    those checks are reached only through a reader result in the reviewed
+    tuple shape. ``lease_lost`` loses the lease at the detector's own check:
+    the page checks it once before the scan, the detector second.
+    """
+
+    def __init__(self, inner, result=None, *, lease_lost=False):
+        self.inner, self.result, self.lease_lost = inner, result, lease_lost
+        self.current_checks = 0
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def current(self) -> bool:
+        self.current_checks += 1
+        if self.lease_lost and self.current_checks == 2:
+            return False
+        return self.inner.current()
+
+    async def read(self, entity_id, start, end, offset, limit):
+        if self.result is not None and end == c.format_us(START + 1):
+            return self.result
+        return await self.inner.read(entity_id, start, end, offset, limit)
+
+
+class DetectorGuardTests(SeamCase):
+    """Each check in ``_detect`` on its own."""
+
+    def wrap(self, result=None, *, lease_lost=False) -> None:
+        self.make(history())
+        factory = self.reader
+        self.service.reader_factory = lambda: _DetectorReader(factory(), result, lease_lost=lease_lost)
+
+    async def test_each_out_of_contract_detector_result_is_refused(self):
+        results = {
+            "two rows at the start": ([(START, "a"), (START, "b")], 2, False),
+            "fewer rows than the total": ([], 1, False),
+            "more rows than were read": ([(START, "a"), (START, "b")], 3, False),
+            "a row after the start": ([(START + 1, "a")], 1, False),
+            "a row before the start": ([(START - 1, "a")], 1, False),
+        }
+        for label, result in results.items():
+            with self.subTest(result=label):
+                self.wrap(result)
+                page = await self.read()
+                self.assertEqual(self.recorder.calls, [])
+                self.assertIn("representation_invalid", page["omissions"])
+                self.assertIsNone(page["state_at_window_start"])
+                self.assertIsNone(page["next_cursor"])
+
+    async def test_a_valid_detector_result_through_the_wrapper_is_used(self):
+        # The control: the wrapper itself does not cause the refusals above.
+        self.wrap(([(START, "z")], 1, False))
+        page = await self.read()
+        self.assertEqual(len(self.recorder.calls), 3)
+        self.assertEqual(page["omissions"], [])
+        self.assertEqual(page["state_at_window_start"], {"since": None, "state": "z"})
+        self.assertTrue(page["complete"])
+
+    async def test_a_lease_lost_at_the_detector_reads_nothing(self):
+        self.wrap(lease_lost=True)
+        page = await self.read()
+        self.assertEqual(self.recorder.calls, [])
+        self.assertIn("provider_authority_changed", page["omissions"])
+        self.assertIsNone(page["state_at_window_start"])
 
 
 if __name__ == "__main__":
