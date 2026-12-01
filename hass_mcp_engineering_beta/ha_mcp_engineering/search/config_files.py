@@ -83,12 +83,20 @@ Changes from the source:
   ``extension``; the floor allows ``packages`` for package files and
   ``blueprints`` for blueprint files only; the floor ignores ``.`` and ``..``
   in the written argument, and a directory include that resolves to the
-  configuration root itself is denied;
+  configuration root itself is denied; a directory argument named like a
+  secrets file is refused before ``realpath``;
+- the root ``configuration.yaml`` passes the same refusals as any other file
+  before it is opened; a refused one is not opened and the next base is tried;
 - a missing or unreadable include skips that include only (D-3), not the
   whole configuration; recursive aliases are ``alias_cycle``; there is no
   pure-Python retry after a C loader error;
 - the composer refuses more than one document, an unknown alias, a duplicate
   anchor and nesting at 512 levels, and counts every node;
+- as in Core, a package value that is not a mapping or a list drops every
+  package (``_PACKAGES_CONFIG_SCHEMA`` in ``core_config.py``, then
+  ``packages = {}``), and a package that is a list, or that has a component
+  that is not a mapping, a list or ``None``, is skipped whole
+  (``_PACKAGE_DEFINITION_SCHEMA``); this keeps the bodies to what Core loads;
 - a non-mapping ``homeassistant`` has no packages; an include under a
   package component that is not merged counts as valid; a marker package name
   is invalid; package and slug names use the regular expression
@@ -715,7 +723,7 @@ def _read(ctx: _Context, resolved: str) -> bytes:
         os.close(fd)
 
 
-def _load_file(
+def _admit(
     ctx: _Context,
     written_full: str,
     written_arg: str,
@@ -723,7 +731,8 @@ def _load_file(
     role: str,
     bound: str,
     exts: tuple[str, ...],
-) -> Any:
+) -> str:
+    """The refusals before any open; returns the resolved path."""
     if len(chain) > MAX_INCLUDE_DEPTH:
         raise _Skip("include_depth")
     if os.path.basename(written_full).lower() in SECRETS_BASENAMES:
@@ -739,6 +748,19 @@ def _load_file(
         raise _Skip("deny_floor")
     if resolved in chain:
         raise _Skip("include_cycle")
+    return resolved
+
+
+def _load_file(
+    ctx: _Context,
+    written_full: str,
+    written_arg: str,
+    chain: tuple[str, ...],
+    role: str,
+    bound: str,
+    exts: tuple[str, ...],
+) -> Any:
+    resolved = _admit(ctx, written_full, written_arg, chain, role, bound, exts)
     ctx.deadline()
     data = ctx.memo.get(resolved)
     if data is None:
@@ -772,6 +794,8 @@ def _load_include(ctx: _Context, ref: IncludeRef, role: str) -> Any:
         )
         return {} if value is None else value
     location = os.path.join(origin.directory, ref.argument)
+    if os.path.basename(os.path.normpath(location)).lower() in SECRETS_BASENAMES:
+        raise _Skip("secrets_name")
     real_location = os.path.realpath(location)
     if not _inside(real_location, origin.bound):
         raise _Skip("outside_root")
@@ -997,16 +1021,20 @@ def _probe_root(ctx: _Context, bases: tuple[tuple[str, str], ...]) -> None:
         real = os.path.realpath(base)
         if not os.path.isdir(real):
             continue
-        resolved = os.path.realpath(os.path.join(base, ROOT_FILE))
-        if not _inside(resolved, real):
-            continue
+        # The same refusals as every other file, before the open; a refused
+        # root file is never opened, and the next base is tried.
+        ctx.real_root = real
         try:
+            resolved = _admit(
+                ctx, os.path.join(base, ROOT_FILE), ROOT_FILE, (), "config", real, _WALK_EXTS
+            )
             fd, _status = _open_checked(ctx, resolved)
         except _Skip:
             continue
         os.close(fd)
-        ctx.base, ctx.real_root, ctx.basis = base, real, basis
+        ctx.base, ctx.basis = base, basis
         return
+    ctx.real_root = ""
     raise _SourceFailed("mount_unavailable")
 
 

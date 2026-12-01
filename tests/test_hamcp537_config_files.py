@@ -601,6 +601,95 @@ def check_root_probe(m):
         assert (result.outcome, result.cause) == ("source_failed", "mount_unavailable"), result
 
 
+def check_root_probe_refusals(m):
+    # A root configuration.yaml that resolves to a secrets file or into the
+    # deny floor is refused before any open, and the next base is tried.
+    second = "second/configuration.yaml"
+    from_second = "automation:\n  - alias: FromSecond\n    actions: []\n"
+    for target, extra in (
+        ("secrets.yaml", {"cfg/secrets.yaml": "demo_pw: synthetic-not-a-secret\n"}),
+        ("ssl/configuration.yaml", {"cfg/ssl/configuration.yaml": ONE}),
+    ):
+        files = {"cfg/configuration.yaml": Link(target), second: from_second, **extra}
+        with tree(files) as root:
+            opened: list[str] = []
+            real_open = os.open
+
+            def spy(path, *args, **kwargs):
+                opened.append(str(path))
+                return real_open(path, *args, **kwargs)
+
+            bases = ((str(root), "mount_homeassistant"), (str(root.parent / "second"), "mount_config"))
+            with mock.patch.object(m.os, "open", side_effect=spy):
+                result = run(m, root, bases=bases)
+        assert not [path for path in opened if path.endswith(target)], target
+        assert (result.outcome, result.basis) == ("read", "mount_config"), result
+        assert set(by_alias(result)) == {"FromSecond"}, by_alias(result)
+
+
+def check_dir_secrets_name(m):
+    # A directory include named like a secrets file is refused by its
+    # written name, before realpath, even when it is a plain file.
+    with tree({
+        "cfg/configuration.yaml": "automation: !include_dir_merge_list secrets.yaml\n" + ONE.replace("automation:", "automation other:"),
+        "cfg/secrets.yaml": "demo_pw: synthetic-not-a-secret\n",
+    }) as root:
+        resolved: list[str] = []
+        real_realpath = os.path.realpath
+
+        def spy(path, *args, **kwargs):
+            resolved.append(str(path))
+            return real_realpath(path, *args, **kwargs)
+
+        with mock.patch.object(m.os.path, "realpath", side_effect=spy):
+            result = run(m, root)
+    assert not [path for path in resolved if path.endswith("secrets.yaml")], resolved
+    assert result.outcome == "read", result
+    assert skipped(result) == {"secrets_name": 1}, skipped(result)
+    assert set(by_alias(result)) == {"One"}, by_alias(result)
+
+
+def check_package_schema_parity(m):
+    # Core 2026.11.3: a package value that is not a mapping or a list fails
+    # _PACKAGES_CONFIG_SCHEMA (core_config.py) and config.py sets packages to
+    # {}, so no package loads. A list package, or one with a component that
+    # is not a mapping, a list or None, fails _PACKAGE_DEFINITION_SCHEMA and
+    # only that package is skipped.
+    good = "                good_pkg:\n                  automation:\n                    - alias: Good package\n                      actions: []\n"
+    for bad in ("~", "plain"):
+        with tree({"cfg/configuration.yaml": f"""
+            homeassistant:
+              packages:
+                bad_pkg: {bad}
+{good}            automation:
+              - alias: Top level
+                actions: []
+            """}) as root:
+            result = run(m, root)
+        assert result.outcome == "read", result
+        assert set(by_alias(result)) == {"Top level"}, (bad, by_alias(result))
+    with tree({"cfg/configuration.yaml": f"""
+        homeassistant:
+          packages:
+            list_pkg:
+              - automation:
+                  - alias: List package
+                    actions: []
+            mixed_pkg:
+              sensor: not-a-block
+              automation:
+                - alias: Mixed auto
+                  actions: []
+            other_pkg:
+              automation:
+                - alias: Other auto
+                  actions: []
+        """}) as root:
+        result = run(m, root)
+    assert result.outcome == "read", result
+    assert set(by_alias(result)) == {"Other auto"}, by_alias(result)
+
+
 def check_package_merge(m):
     with tree({
         "cfg/configuration.yaml": """
@@ -1165,6 +1254,12 @@ MUTANTS = (
     ("blueprint_minimal_domain", '    if validated is None or validated["blueprint"]["domain"] != domain:\n', "    if validated is None:\n", "check_blueprint_minimal_domain"),
     ("blueprint_minimal_missing_input", "    if set(blueprint.inputs) - set(values):\n        return None\n", "", "check_blueprint_minimal_missing_input"),
     ("blueprint_renames_both", "                if new in instance:\n                    return _DROPPED\n", "", "check_blueprint_renames"),
+    ("probe_admit", '            resolved = _admit(\n                ctx, os.path.join(base, ROOT_FILE), ROOT_FILE, (), "config", real, _WALK_EXTS\n            )\n', "            resolved = os.path.realpath(os.path.join(base, ROOT_FILE))\n", "check_root_probe_refusals"),
+    ("probe_next_base", "        except _Skip:\n            continue\n", '        except _Skip:\n            raise _SourceFailed("mount_unavailable")\n', "check_root_probe_refusals"),
+    ("dir_secrets_name", "    if os.path.basename(os.path.normpath(location)).lower() in SECRETS_BASENAMES:\n", "    if False:\n", "check_dir_secrets_name"),
+    ("packages_value_kind", "        type(value) not in (dict, list) for value in packages.values()\n    ):\n        return\n", "        type(value) not in (dict, list) for value in packages.values()\n    ):\n        pass\n", "check_package_schema_parity"),
+    ("package_list_kind", "        if type(package) is not dict or isinstance(name, _REFS + (IncludeRef, SkippedRef)):\n", "        if isinstance(name, _REFS + (IncludeRef, SkippedRef)):\n", "check_package_schema_parity"),
+    ("package_component_kind", "            for value in package.values()\n        ):\n            continue\n", "            for value in package.values()\n        ):\n            pass\n", "check_package_schema_parity"),
 )
 
 EQUIVALENT = {
