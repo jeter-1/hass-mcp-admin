@@ -176,6 +176,7 @@ from yaml.events import (
 )
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
+from ..logging_config import log_event
 from ..providers.upstream_yaml_reader import (
     MAX_DEPTH,
     _COLLISION_KEY_SETS,
@@ -1973,8 +1974,12 @@ def read_bodies(
     except _SourceFailed as exc:
         outcome, cause = "source_failed", exc.cause
     except Exception as exc:  # noqa: BLE001 - fail closed; type name only.
-        _LOGGER.warning(
-            "Configuration bodies read failed unexpectedly: %s", type(exc).__name__
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "config_bodies_read_failed",
+            "Configuration bodies read failed unexpectedly.",
+            context={"error_type": type(exc).__name__},
         )
         outcome, cause = "source_failed", "internal"
     if outcome == "source_failed":
