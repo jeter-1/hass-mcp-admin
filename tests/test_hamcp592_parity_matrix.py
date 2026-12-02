@@ -29,7 +29,8 @@ reply fields with no Core value behind them (the projection counts,
 these pairs the acceptance is Josh's decision and they stay gaps here.
 
 Path segments: ``x[]`` every item of a list, ``x{}`` every value of a map,
-``x{*}`` every key of a map. Open containers count as one field. Parity
+``x{*}`` every key of a map. Open containers count as one field; a map
+named as a map has its key set as one more field. Parity
 compares the distinct values at both paths: order and duplicate counts are not
 compared (ordering and paging are their own rows). The native tests also prove
 the native reply holds the parity targets and the named native-only fields,
@@ -195,8 +196,9 @@ TRACE_START, TRACE_FINISH = "2026-07-21T12:00:00+00:00", "2026-07-21T12:00:01+00
 TRACES_LIST = {
     "traces[].run_id": ("data.traces[].run_id", PARITY),
     "traces[].state": ("data.traces[].state", PARITY),
-    # Native rewrites Core's times as UTC "Z" at microsecond precision.
-    **rows("normalized_timestamps", "traces[].timestamp.start", "traces[].timestamp.finish"),
+    # ha-mcp serves the start as one offset string; native rewrites Core's
+    # times as UTC "Z" at microsecond precision.
+    "traces[].timestamp": (None, "normalized_timestamps"),
     "trace_count": ("data.returned", PARITY),
     "automation_id": (None, "entity_id_resolution"),
     **rows("paging", "total_available", "has_more", "offset", "order"),
@@ -345,6 +347,9 @@ SERVICES_MAPS = {"services"}
 ELEMENTS = {"domains"}
 SERVICES = {
     "domains": ("data.domains[].domain", PARITY),
+    # ha-mcp keys a service by "domain.service"; native keys it by the service
+    # name under its domain.
+    "services{*}": (None, "qualified_service_keys"),
     "services{}.name": ("data.domains[].services{}.name", PARITY),
     "services{}.description": ("data.domains[].services{}.description", PARITY),
     "count": ("data.returned_service_count", PARITY),
@@ -357,7 +362,8 @@ SERVICES = {
     **envelope("success", "engineering_notes"),
 }
 SERVICES_NATIVE_MAPS = {"data.domains[].services"}
-SERVICES_NATIVE_ONLY = {"data.domains[].services{}.fields", "data.maximum_service_count"}
+SERVICES_NATIVE_ONLY = {"data.domains[].services{}.fields", "data.domains[].services{*}",
+                        "data.maximum_service_count"}
 SERVICES_INPUTS = {
     ("domain", "any"): ("domain", PARITY),
     ("query", "any"): (None, "query_with_domain"),
@@ -415,7 +421,8 @@ GAPS = {
     "A7": sorted({"floors", "area_grouping", "guidance_text", "field_filters", ENVELOPE}),
     "A8": sorted({"device_fields", "device_entities", "integration_diagnostics", "device_lookup",
                   "device_filters", "detail_level", "offset_paging", "guidance_text", ENVELOPE}),
-    "A9": sorted({"query_with_domain", "detail_level", "paging", "field_filters", ENVELOPE}),
+    "A9": sorted({"query_with_domain", "qualified_service_keys", "detail_level", "paging",
+                  "field_filters", ENVELOPE}),
 }
 
 
@@ -427,7 +434,8 @@ def leaves(value, prefix="", open_=frozenset(), maps=frozenset()):
         return {prefix}
     if isinstance(value, dict) and value:
         if prefix in maps:
-            return set().union(*(leaves(child, prefix + "{}", open_, maps) for child in value.values()))
+            return {prefix + "{*}"}.union(
+                *(leaves(child, prefix + "{}", open_, maps) for child in value.values()))
         return set().union(*(leaves(child, f"{prefix}.{key}" if prefix else key, open_, maps)
                              for key, child in value.items()))
     if isinstance(value, list) and value and (
@@ -517,8 +525,7 @@ class Checks:
                     own = f"{path}[]" if path in ELEMENTS else path
                     self.assertEqual(distinct(values(reply, native_path)), distinct(values(data, own)))
         # Native data holds the parity targets and the named native-only fields, nothing else.
-        targets = {native_path for native_path, status in table.values()
-                   if status == PARITY and not native_path.endswith("{*}")}
+        targets = {native_path for native_path, status in table.values() if status == PARITY}
         self.assertEqual(leaves(reply["data"], "data", open_, maps), targets | native_only)
 
     def assert_gaps_not_served(self, data, reply, table, native_only):
@@ -583,7 +590,7 @@ class MatrixShapeTests(unittest.TestCase):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual({pair: len(names) for pair, names in GAPS.items()},
                          {"A1": 7, "A2": 10, "A3": 6, "A4": 2, "A5": 6, "A6": 8, "A7": 5,
-                          "A8": 9, "A9": 5})
+                          "A8": 9, "A9": 6})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
         self.assertEqual(NATIVE["A4"], ())
 
@@ -803,9 +810,6 @@ class A5TraceTests(DelegatedBase):
 
     async def traces(self, key):
         arguments, structured = self.fixture(key)
-        if key == "row_11_traces_list":
-            # Core's trace/list timestamp is {start, finish}; the fixture's string is not.
-            structured["traces"][0]["timestamp"] = {"start": TRACE_START, "finish": TRACE_FINISH}
         return arguments, await self.delegated(cfg.TRACES, arguments, structured)
 
     async def test_list_and_detail_replies_have_a_row_per_field(self):
@@ -838,8 +842,10 @@ class A5TraceTests(DelegatedBase):
         _, data = await self.traces("row_11_traces_list")
         reply, _, _ = await native(lambda: compatibility.list_automation_traces(STORAGE_ID),
                                    ws_map={"trace/list": [TRACE_CORE_ROW]})
-        for own, theirs in (("start", "started_at"), ("finish", "finished_at")):
-            delegated = values(data, f"traces[].timestamp.{own}")
+        # The list reply carries the start only, as one string.
+        delegated = values(data, "traces[].timestamp")
+        self.assertEqual(delegated, [TRACE_START])
+        for theirs in ("timestamp", "started_at"):
             served = values(reply, f"data.traces[].{theirs}")
             self.assertNotEqual(distinct(served), distinct(delegated))
             self.assertEqual([datetime.fromisoformat(value) for value in served],
@@ -1045,6 +1051,13 @@ class A9ServiceTests(DelegatedBase):
 
     async def test_input_rows_cover_the_delegated_schema(self):
         self.assert_inputs("A9", self.properties("ha_list_services"))
+
+    async def test_qualified_service_keys_gap(self):
+        # The same service under two keys: native drops the domain prefix.
+        data = await self.delegated("ha_list_services", {"domain": "light"}, self.LIGHT)
+        reply, _, _ = await self.read()
+        self.assertEqual(values(data, "services{*}"), ["light.turn_on"])
+        self.assertEqual(values(reply, "data.domains[].services{*}"), ["turn_on"])
 
     async def test_query_with_domain_gap(self):
         # ha-mcp filters by a text query too; native filters by domain only.
