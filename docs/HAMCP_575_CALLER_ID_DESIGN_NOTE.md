@@ -8,13 +8,13 @@ Base: `origin/release/2.14.0` = `a1d317cb2bb6ad7e1b99af1f25282496345cc0c0`
 `hass_mcp_engineering_beta/ha_mcp_engineering/`. SDK citations are the pinned
 `mcp==1.30.0`, paths under `mcp/`.
 
-## 0. Decisions [JOSH]
+## 0. Direction (decision sheet, 2026-12-02)
 
-1. Choose FF (section 4) or C (section 5). Recommendation: **C** for 2.15.
-   FF needs a new credential model or a stateful transport, and neither is
-   small.
-2. If FF: whether a per-client access secret is acceptable as a credential
-   change (rotation, storage and revocation are new surfaces).
+1. **2.14: disclose the limit** (section 5). caller_id stays a hash of the
+   client address, and `caller_id_basis: "client_address"` says so wherever
+   caller_id is returned or audited.
+2. **2.15: choose how to tell relay clients apart [JOSH]** (section 4):
+   per-client access secrets or a non-authoritative session label.
 
 ## 1. Register outcome
 
@@ -61,26 +61,27 @@ E038).
 
 ## 3. Correction to the step-1 option
 
-The 2.14 step-1 sheet proposed FF as "a hash of the auth token's client or
-refresh-token id". That premise is wrong: MCP calls carry no Home Assistant
-token. Section 4 replaces it.
+The 2.14 step-1 sheet proposed attributing calls by "a hash of the auth
+token's client or refresh-token id". That premise is dropped: MCP calls
+carry no Home Assistant token and no per-client credential, only the one
+shared path secret. Section 4 replaces it.
 
-## 4. FF options
+## 4. Options for 2.15 [JOSH]
 
-- **FF-a: per-client access secrets.** Each client gets its own path secret;
-  caller_id becomes a hash of the matched secret's id. This tells relay
-  clients apart with an authenticated identity and lets the rate limiters
-  key per client. It is a credential change: issuance, storage, rotation,
-  revocation, add-on options and migration from the single secret. It needs
-  a security reviewer and Josh's choice of credential model.
-- **FF-b: MCP session label.** With a stateful transport, bind
+- **Per-client access secrets.** Each client gets its own path secret;
+  caller_id becomes a hash of the matched secret's id, and the rate
+  limiters can key per client. This is a credential change: issuance,
+  storage, rotation, revocation, add-on options and migration from the
+  single secret. It needs a security reviewer and Josh's choice of
+  credential model.
+- **Non-authoritative session label.** With a stateful transport, bind
   `clientInfo.name` and the MCP session id to the session and show them as
-  a non-authoritative label next to caller_id. Any client can claim any
-  name, so the label must never feed an authority, rate or approval
-  decision. Stateful mode is today tied to the release-registry setting, so
-  this needs a transport decision first.
+  a label next to caller_id. Any client can claim any name, so the label
+  never feeds an authority, rate or approval decision. Stateful mode is
+  today tied to the release-registry setting, so this needs a transport
+  decision first.
 
-## 5. C option (recommended)
+## 5. 2.14: disclose the limit
 
 - Add `caller_id_basis: "client_address"` wherever caller_id is returned or
   audited, as a fixed value, so a reader can see that two calls with the
@@ -90,9 +91,10 @@ token. Section 4 replaces it.
   that caller_id is attribution, not authentication.
 - Files: the audit and output models (PROTECTED, under
   `hass_mcp_engineering_beta/ha_mcp_engineering/`), output schemas, docs and
-  tests. Size S. A docs-only form (no field) is XS.
+  tests. The field needs Josh's named OK for those files; until then only
+  the docs can change. Size S.
 
-## 6. Negative tests (for either runtime scope)
+## 6. Negative tests (for any runtime scope)
 
 - caller_id or its label never changes an approval, consumption, rate or
   authority decision beyond today's behaviour.

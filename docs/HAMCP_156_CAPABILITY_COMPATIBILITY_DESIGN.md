@@ -9,9 +9,11 @@ unless a full path is given.
 
 ## 0. Decisions this design needs [JOSH]
 
-1. **Supersede two recorded rules.** This design lets one signed entry
-   admit more than one exact Core version. That conflicts with two current
-   rules, which must be superseded on the record (ADR-022), not worked around:
+1. **Proposed: supersede two recorded rules.** This design lets one signed
+   entry admit more than one exact Core version. That conflicts with two
+   current rules. This design only proposes superseding them; nothing is
+   superseded yet. Josh gives his explicit word at the 2.15 build (ADR-022),
+   and until then both rules stand and are not worked around:
    - [ADR-007](architecture/ADR-007-COMPATIBILITY-FAMILY-ADMISSION.md):
      "A compatibility family is ... not a runtime version matcher" and the
      family fields "never authorize 8.1.x, latest, an unlisted patch".
