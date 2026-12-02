@@ -26,10 +26,19 @@ deletion becomes reachable.
   the flag.
 - Watch rows add `oldest_held_at` (the capture time of the oldest held
   snapshot, from the index), the runtime-only `recent_protected_count` (runs
-  refused as `failures_protected` in the last hour) and `stuck` (at quota and
-  `recent_protected_count` above 0). `counter_scopes` names the new count.
-- Server health adds `stuck` (at most 10 watches, the most refusals first) and
-  `stuck_count`, refreshed at the next store transaction.
+  refused as `failures_protected` in the last hour) and `stuck`.
+  `counter_scopes` names the new count.
+- Since 2.4.2-beta.18 (HAMCP-595), `stuck` is decided from the persisted
+  index, so it survives a restart and the end of the one-hour window. A watch
+  at its quota is `stuck` when one of two things holds:
+  - it refused a run in the last hour (`stuck_basis: "observed_refusal"`); or
+  - its held snapshots leave nothing the eviction rule would replace for a new
+    non-failure run (`stuck_basis: "quota_full_unevictable"`). An example is an
+    `executed` watch holding only failures.
+  Otherwise `stuck_basis` is null. A store read error reports not stuck.
+- Server health adds `stuck` (at most 10 watches, the most recent refusals
+  first, each with `stuck_basis`) and `stuck_count`, refreshed at the next
+  store transaction.
 
 **Store.** Unchanged: no new stored key, sidecar field or slot model. The new
 counts are held in memory and reset on restart.
