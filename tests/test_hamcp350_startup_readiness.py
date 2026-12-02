@@ -23,6 +23,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 from tests.support.process_isolation import restore_after_class
+from tests.support.rate_limit import drain
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
@@ -379,7 +380,7 @@ class StartupReadinessDeadlineTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(response.status_code, 404)
             self.assertEqual((await self.initialize()).status_code, 200)
-            self.gateway.global_bucket.tokens = 0
+            drain(self.gateway.global_bucket)
             self.assertEqual((await self.initialize()).status_code, 429)
 
 
