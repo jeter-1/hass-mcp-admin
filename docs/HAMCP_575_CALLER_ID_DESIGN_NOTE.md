@@ -3,17 +3,20 @@
 Status: design note only (2.14.0, tracker HAMCP-590). No runtime, test,
 schema, version or protected-path change. A runtime change needs its own
 scope and, because it touches authentication, a security reviewer.
-Base: `origin/release/2.14.0` = `a1d317cb2bb6ad7e1b99af1f25282496345cc0c0`
-(2.4.2-beta.17). Engineering citations are at that base, relative to
-`hass_mcp_engineering_beta/ha_mcp_engineering/`. SDK citations are the pinned
+Citation pin: `a1d317cb2bb6ad7e1b99af1f25282496345cc0c0` (`release/2.14.0`
+at 2.4.2-beta.17). Engineering citations are at that pin, relative to
+`hass_mcp_engineering_beta/ha_mcp_engineering/`. The tip checked is
+`08ba21702d311673dec3cb6faf07fd06d485f281`: from the pin to that tip, only
+`version.py` changes under that directory, so the cited lines still hold. SDK citations are the pinned
 `mcp==1.30.0`, paths under `mcp/`.
 
 ## 0. Direction (decision sheet, 2026-12-02)
 
 1. **2.14: disclose the limit in the docs only** (section 5). caller_id
-   stays a hash of the client address. `docs/SECURITY.md` and
-   `OBSERVABILITY.md` say that every client behind one relay peer shares one
-   caller_id and one rate bucket. 2.14 adds no runtime field; a
+   stays a hash of the client address. `docs/SECURITY.md` says that it is
+   not an authenticated identity and that every client behind one relay peer
+   shares one caller_id and one rate bucket. The `caller_id` row in
+   `OBSERVABILITY.md` says that those clients share one value. 2.14 adds no runtime field; a
    `caller_id_basis` field is out unless separately approved.
 2. **2.15: choose how to tell relay clients apart [JOSH]** (section 4):
    per-client access secrets or a non-authoritative session label.
@@ -86,10 +89,12 @@ shared path secret. Section 4 replaces it.
 ## 5. 2.14: disclose the limit (docs only)
 
 - **Done in 2.14, docs only.** `docs/SECURITY.md` (the Beta 24 ingress
-  section) and the `caller_id` audit row in `OBSERVABILITY.md` say that
-  caller_id is a hash of the client address, not an authenticated identity,
-  and that behind the Nabu Casa path every client shares one caller_id and
-  one rate bucket. Nothing under `hass_mcp_engineering_beta/ha_mcp_engineering/`
+  section) says that caller_id is a hash of the client address, not an
+  authenticated identity, and that behind the Nabu Casa path every client
+  shares one caller_id and one rate bucket. The `caller_id` audit row in
+  `OBSERVABILITY.md` says that caller_id is a one-way, truncated hash of the
+  caller address and that every client behind the same relay peer shares one
+  value. Nothing under `hass_mcp_engineering_beta/ha_mcp_engineering/`
   changes.
 - **Not in 2.14: a runtime `caller_id_basis` field.** A fixed
   `caller_id_basis: "client_address"` value wherever caller_id is returned

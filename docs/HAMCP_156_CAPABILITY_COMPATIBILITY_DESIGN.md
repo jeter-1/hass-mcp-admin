@@ -3,10 +3,12 @@
 Status: design only (release 2.14.0, tracker HAMCP-590). No runtime, test,
 schema, version or protected-path change. The build is planned for 2.15
 (register row HAMCP-156, Josh Q6: "design in 2.14, build in 2.15").
-Base: `origin/release/2.14.0` = `a1d317cb2bb6ad7e1b99af1f25282496345cc0c0`.
-Citations are at that base, relative to `hass_mcp_engineering_beta/ha_mcp_engineering/`
-unless a full path is given. The cited `ha_core_readmission/` and
-`ha_mcp_readmission/` files are unchanged at the 2.14.0 tip `b12b244f`.
+Citation pin: `a1d317cb2bb6ad7e1b99af1f25282496345cc0c0` (`release/2.14.0`
+at 2.4.2-beta.17). Citations are at that pin, relative to
+`hass_mcp_engineering_beta/ha_mcp_engineering/` unless a full path is given.
+The tip checked is `08ba21702d311673dec3cb6faf07fd06d485f281`: from the pin to
+that tip, only `version.py` changes under that directory, so the cited lines
+still hold.
 
 ## 0. Decisions this design needs [JOSH]
 
