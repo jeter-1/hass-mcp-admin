@@ -201,7 +201,16 @@ the beta.55 acceptance, section 1.3).
   most `partial`: labeled top-level keys (`template x:`), includes, package
   directories and `scripts.yaml` are not read. UI template helpers are
   counted from the registry and never read, because their only configuration
-  path is an options flow that can write. Without an admitted reader, or with
+  path is an options flow that can write. The count is reported as the named
+  gap `ui_template_helpers_not_read` (HAMCP-580). Home Assistant Core
+  2026.11.3 has no other read: the template integration has no
+  `diagnostics.py`; `config_entries/get` and `config_entries/get_single`
+  return `as_json_fragment` (`homeassistant/config_entries.py:708`), which
+  carries no options or data; and the template preview subscription
+  (`ws_start_preview`, `components/template/config_flow.py:987`) needs the
+  `flow_id` of an open config or options flow. HAMCP-580 does not open or
+  abort an options flow, so the gap stays until Core offers a read with no
+  side effect. Without an admitted reader, or with
   a reader captured for another purpose, both rows are `unavailable`
   (provider `none`), never complete. When the reader's authority changes,
   cached YAML evidence is withheld. Template source ids are positional
