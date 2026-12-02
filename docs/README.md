@@ -117,6 +117,7 @@ the time; current behavior is in source and the reference documents above.
 - [HAMCP-132 slice 1 implementation notes](HAMCP_132_SLICE1_IMPLEMENTATION_NOTES.md)
 - [HAMCP-132 Slice 2, Part 0: `ha_mcp_tools` 2.2.1 Exact-Source Review](HAMCP_132_SLICE2_COMPONENT_REVIEW.md)
 - [HAMCP-155 governed deletion of automations and scripts — design](HAMCP_155_GOVERNED_DELETION_DESIGN.md)
+- [HAMCP-156: Core compatibility by capability, not by exact version — design](HAMCP_156_CAPABILITY_COMPATIBILITY_DESIGN.md)
 - [HAMCP-162 delegated read-only YAML configuration reader — design](HAMCP_162_YAML_READER_DESIGN.md)
 - [HAMCP-164 — Core Gateway Fails Closed for Unmapped Tools — Design Note](HAMCP_164_CORE_GATE_FAIL_CLOSED_DESIGN.md)
 - [HAMCP-165 governed label create, edit and assignment — design](HAMCP_165_LABELS_DESIGN.md)
@@ -146,6 +147,7 @@ the time; current behavior is in source and the reference documents above.
 - [HAMCP-269: five-capability disposable Core evidence](HAMCP_269_SEQ15_CORE_EVIDENCE.md)
 - [HAMCP-346: governed configuration edits for more storage-collection helpers — design](HAMCP_346_HELPER_EDITS_DESIGN.md)
 - [HAMCP-537: a native secret-safe automation, script and scene body source for `ha_search` — design](HAMCP_537_SECRET_SAFE_BODIES_DESIGN.md)
+- [HAMCP-575: caller_id behind the Nabu Casa path — design note](HAMCP_575_CALLER_ID_DESIGN_NOTE.md)
 
 ## Evidence
 
