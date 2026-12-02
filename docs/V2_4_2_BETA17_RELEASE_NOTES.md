@@ -23,8 +23,9 @@ merged at 6345f4d9, the final release head. Release pull request #598
 carried 6345f4d9 to `main`, merged as db4555ad on 2026-12-01. It was
 published the same day: tag `v2.4.2-beta.17`, image digest
 `sha256:04cc8dee86c9e3f8f07cd1adc7289958398758ce1d792300772b625c3dc0592e`
-(acceptance, section 3). Deploying it is Josh's separate decision; the
-installed read-only acceptance (acceptance, section 4) has not run.
+(acceptance, section 3). Josh deployed it, and accepted the installed
+release on 2026-12-02 after the installed read-only acceptance (acceptance,
+section 4), PASS WITH NOTES.
 
 ## Before you upgrade
 
