@@ -546,7 +546,8 @@ class ArgumentTests(unittest.TestCase):
                 self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_contracts_are_closed(self):
-        self.assertEqual(set(contracts.CONTRACTS), {"list_scenes", "list_labels", "list_categories", "list_groups"})
+        self.assertEqual(set(contracts.CONTRACTS),
+                         {"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers"})
         self.assertEqual(set(contracts.CONTRACTS), set(routing.NATIVE_LIST_TOOLS))
         self.assertEqual(CATEGORIES.filters[0], contracts.Filter("scope", core.CATEGORY_SCOPE, True))
         for contract in (LABELS, CATEGORIES):
@@ -693,7 +694,8 @@ class RegistrationTests(unittest.TestCase):
             with self.subTest(name), patch.object(routing, "routing_for_tool", return_value=allowed):
                 self.assertFalse(routing.native_list_policy_allows_read(name))
         self.assertEqual(routing.NATIVE_LIST_TOOLS,
-                         frozenset({"list_scenes", "list_labels", "list_categories", "list_groups"}))
+                         frozenset({"list_scenes", "list_labels", "list_categories", "list_groups",
+                                    "list_helpers"}))
 
     def test_policy_gate_refuses_every_weakened_decision(self):
         other_capability = next(capability for capability in routing.ProviderCapability

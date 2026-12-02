@@ -79,6 +79,14 @@ with its required ``scope`` (Core 2026.11.3
 ``components/config/category_registry.py``: no admin check). It is a
 ``scoped_rows`` read, sent only through ``scoped_payload``; an unscoped
 ``inventory`` refuses it. The existing rows are unchanged.
+
+HAMCP-591 (Q-A, additive only): ``schedule_list``, ``zone_list`` and
+``tag_list`` for ``list_helpers``, which native search never declares
+either. Core 2026.11.3 registers every storage collection's ``<type>/list``
+without an admin check (``helpers/collection.py``
+``DictStorageCollectionWebsocket``); ``tag/list`` lists a tag's ``name``
+only when the tag has an entity (``components/tag/__init__.py`` 214-232),
+so its row names no required field and the projection checks the name.
 """
 
 from __future__ import annotations
@@ -157,8 +165,12 @@ INPUT_DOMAINS = (
 # HAMCP-551: storage helper collections only ``get_helper_settings`` reads.
 # Native search reads ``INPUT_DOMAINS`` only.
 SETTINGS_ONLY_DOMAINS = ("timer", "counter")
-# Every ``<domain>/list`` row in the table, in table order.
+# The ``<domain>/list`` rows native search and ``get_helper_settings`` read.
 HELPER_SETTINGS_DOMAINS = (*INPUT_DOMAINS, *SETTINGS_ONLY_DOMAINS)
+# HAMCP-591: storage collections only ``list_helpers`` reads.
+LIST_ONLY_DOMAINS = ("schedule", "zone", "tag")
+# Every ``<domain>/list`` row in the table, in table order.
+HELPER_LIST_DOMAINS = (*HELPER_SETTINGS_DOMAINS, *LIST_ONLY_DOMAINS)
 
 READS = MappingProxyType({
     read.name: read for read in (
@@ -182,6 +194,8 @@ READS = MappingProxyType({
         CoreRead("state_rows", "rest", "GET /states", BASIC_REST, True, "rows", "entity_id"),
         CoreRead("category_rows", "websocket", "config/category_registry/list", BASIC_WEBSOCKET, False,
                  "scoped_rows", "category_id", argument=CATEGORY_SCOPE),
+        *(_rows(f"{domain}_list", f"{domain}/list", BASIC_WEBSOCKET, False, "id")
+          for domain in LIST_ONLY_DOMAINS),
     )
 })
 
@@ -252,6 +266,10 @@ ROW_FIELDS = MappingProxyType({
     "label_rows": MappingProxyType({"name": STR}),
     "state_rows": MappingProxyType({"state": STR, "attributes": MAPPING}),
     "category_rows": MappingProxyType({"name": STR}),
+    "schedule_list": MappingProxyType({"name": STR}),
+    "zone_list": MappingProxyType({"name": STR}),
+    # A tag's name may be absent or null; the projection checks it.
+    "tag_list": MappingProxyType({}),
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
 # (HAMCP-251); a present value must still be a bool. Core 2026.11.3 sends
@@ -267,6 +285,7 @@ WHOLE_ROWS = frozenset({
     *(f"{domain}_list" for domain in HELPER_SETTINGS_DOMAINS),
     # HAMCP-591: the native list tools' rows.
     "label_rows", "state_rows", "category_rows",
+    *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),
 })
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).

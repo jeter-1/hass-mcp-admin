@@ -104,7 +104,8 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "get_statistics",  # + HAMCP-547
                                                           "get_state_runs",  # + HAMCP-547
                                                           "list_scenes",  # + HAMCP-445
-                                                          "list_labels", "list_categories", "list_groups"})  # + HAMCP-591
+                                                          "list_labels", "list_categories", "list_groups",  # + HAMCP-591
+                                                          "list_helpers"})  # + HAMCP-591
         self.assertEqual(set(expected) - set(actual), set())
         # HAMCP-541 is undone first: it is newer than every other change to its two tools.
         from hamcp541_descriptor_changes import without_hamcp541_descriptor_changes  # + HAMCP-541
@@ -146,7 +147,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         actual = without_hamcp346_descriptor_changes(self, actual)
         for name, digest in expected.items():
             self.assertEqual(hashlib.sha256(c.canonical(actual[name])).hexdigest(), digest, name)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 95)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 96)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list
         tool = actual["get_integration_inspection"]
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         self.assertEqual(set(tool["inputSchema"]["properties"]), {"alarm_entity_id", "integration", "limit", "cursor"})

@@ -158,6 +158,7 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_labels": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_categories": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_groups": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_helpers": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -390,6 +391,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "list_groups": {
         "policy_id": "group_list_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/states (group rows; state_rows in search.core_contracts.READS) only, under the request's Core lease; allowlist projection, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_helpers": {
+        "policy_id": "helper_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one <type>/list storage collection (closed type set, no person) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; id and name projection without stored settings, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -685,7 +691,7 @@ def helper_settings_policy_allows_read() -> bool:
     )
 
 
-NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups"})
+NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:

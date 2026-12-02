@@ -84,6 +84,9 @@ EXPECTED_TABLE = {
     "state_rows": ("rest", "GET /states", "core.basic_rest_read", True, "rows"),
     "category_rows": ("websocket", "config/category_registry/list", "core.basic_websocket_read", False,
                       "scoped_rows"),
+    # HAMCP-591 (Q-A, additive): list_helpers' list-only collections, kept whole.
+    **{f"{domain}_list": ("websocket", f"{domain}/list", "core.basic_websocket_read", False, "rows")
+       for domain in ("schedule", "zone", "tag")},
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -152,6 +155,12 @@ def healthy():
                         "duration": "0:05:00", "restore": False}],
         "counter/list": [{"id": "synthetic_count_a", "name": "Synthetic counter", "icon": None,
                           "initial": 0, "minimum": None, "maximum": 10, "step": 1, "restore": True}],
+        # HAMCP-591: Core 2026.11.3 stored schedule, zone and tag items (synthetic).
+        "schedule/list": [{"id": "synthetic_schedule_a", "name": "Synthetic schedule", "icon": None,
+                           "monday": []}],
+        "zone/list": [{"id": "synthetic_zone_a", "name": "Synthetic zone", "icon": None, "latitude": 0.0,
+                       "longitude": 0.0, "radius": 100.0, "passive": False}],
+        "tag/list": [{"id": "synthetic_tag_a", "name": "Synthetic tag", "last_scanned": None}],
         # Core 2026.11.3 ``lovelace/dashboards/list`` and batched ``lovelace/config``
         # outcomes (HAMCP-447; synthetic).
         "lovelace/dashboards/list": [
