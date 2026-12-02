@@ -390,6 +390,14 @@ class AuthorityTests(HelperBase):
         await self.refused("authority_unavailable")
         self.assertNotIn(REGISTRY, self.dispatched())
 
+    async def test_lease_change_during_the_registry_read_is_refused(self):
+        def bump(command):
+            if command == REGISTRY:
+                self.core.generation += 1
+        self.socket.hook = bump
+        await self.refused("authority_unavailable")
+        self.assertEqual(self.dispatched(), ["input_boolean/list", REGISTRY])
+
     async def test_the_session_declares_only_the_selected_reads(self):
         declared = []
 
@@ -602,6 +610,21 @@ class ToolTests(HelperBase):
                                  (ErrorCode.INVALID_REQUEST.value, {"reason": "invalid_arguments"}))
                 self.assertNotIn(needle, rendered)
         self.assertEqual(self.calls, [])
+
+    async def test_a_helper_cursor_is_bound_to_this_tool(self):
+        first = await self.call(helper_type="input_boolean", limit=1)
+        cursor = first["data"]["next_cursor"]
+        self.assertEqual(tool_module.HELPER_CURSORS.decode(cursor)["o"], 1)
+        for other in (tool_module.LABEL_CURSORS, tool_module.CATEGORY_CURSORS, tool_module.GROUP_CURSORS,
+                      tool_module.SCENE_CURSORS):
+            with self.subTest(other=other.feature), self.assertRaises(GovernanceError):
+                other.decode(cursor)
+        self.calls.clear()
+        response = json.loads(await tool_module.registered_groups_tool().run({"cursor": cursor}))
+        self.assertEqual(response["error_code"], ErrorCode.INVALID_CURSOR.value)
+        self.assertEqual(self.calls, [])
+        second = await self.call(helper_type="input_boolean", limit=1, cursor=cursor)
+        self.assertEqual(second["data"]["helpers"][0]["id"], "synthetic_orphan")
 
     async def test_policy_refusal_dispatches_nothing(self):
         with patch.object(tool_module, "native_list_policy_allows_read", return_value=False) as allowed:
