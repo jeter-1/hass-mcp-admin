@@ -22,12 +22,14 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta"))
 
 from tests.test_hamcp389_drop_watch_snapshots import DropCase  # noqa: E402
 from ha_mcp_engineering.trace_snapshots import contracts as c  # noqa: E402
+from ha_mcp_engineering.trace_snapshots.store import StoreError  # noqa: E402
 
 FAIL_A = dict(execution="error", error="synthetic", path=1)
 FAIL_B = dict(execution="aborted", path=2)
@@ -144,6 +146,18 @@ class StuckBasisTests(StuckCase):
         await self.poll()
         self.assertEqual((self.service.watch_health()["stuck"],
                           self.service.watch_health()["stuck_count"]), ([], 0))
+
+    async def test_a_store_failure_claims_no_basis(self):
+        # After a restart the held signatures come from the records; when
+        # reading them fails, no basis is claimed that was not read.
+        await self.build("executed", False, (FAIL_A, FAIL_B), False)
+        self.restart()
+        with mock.patch.object(self.service.store, "read_record",
+                               side_effect=StoreError("synthetic_read_failure")):
+            row = await self.row()
+        self.assertEqual((row["stuck"], row["stuck_basis"]), (False, None))
+        row = await self.row()
+        self.assertEqual((row["stuck"], row["stuck_basis"]), (True, "quota_full_unevictable"))
 
     async def test_drop_clears_it(self):
         await self.stuck_watch()
