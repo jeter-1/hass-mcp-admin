@@ -1152,6 +1152,9 @@ class BetaApplicationTests(unittest.TestCase):
                 "force_reload": True,
                 "provider": "upstream_dashboard",
                 "url_path": "fixture-dashboard",
+                # HAMCP-594 (Q-E): the slice inputs, null when not given.
+                "view": None,
+                "card_path": None,
             },
         )
         audit_text = json.dumps([list_audit, config_audit])
