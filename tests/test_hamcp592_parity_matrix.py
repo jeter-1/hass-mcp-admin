@@ -296,50 +296,55 @@ AREAS_INPUTS = {
 
 # ----- A8 ha_get_device / list_devices ----------------------------------------
 
+# HAMCP-592 A8: list_devices serves the device fields, entities, lookup and
+# filters (detail_level="full", device_id or entity_id lookups). The delegated
+# area_id is the effective area (ha-mcp 9.2.0 ``_get_device_info``), so it
+# maps to effective_area_id; the native area_id is Core's direct area.
 DEVICE_SINGLE = {
     "device.device_id": ("data.devices[].id", PARITY),
+    "device.area_id": ("data.devices[].effective_area_id", PARITY),
     # Both serve name_by_user or else Core's name.
     **{f"device.{key}": (f"data.devices[].{key}", PARITY)
-       for key in ("name", "manufacturer", "model", "area_id", "disabled_by")},
-    **rows("device_fields", *(f"device.{key}" for key in (
-        "config_entries", "connections", "default_name", "hw_version", "identifiers",
-        "integration_sources", "integration_type", "labels", "name_by_user", "serial_number",
-        "sw_version", "via_device_id"))),
-    **rows("device_entities", "entity_count",
-           *(f"{prefix}entities[].{key}" for prefix in ("", "device.")
-             for key in ("entity_id", "name", "platform"))),
+       for key in ("name", "manufacturer", "model", "disabled_by", "config_entries",
+                   "connections", "default_name", "hw_version", "identifiers",
+                   "integration_sources", "integration_type", "labels", "name_by_user",
+                   "serial_number", "sw_version", "via_device_id")},
+    "entity_count": ("data.devices[].entity_count", PARITY),
+    **{f"{prefix}entities[].{key}": (f"data.devices[].entities[].{key}", PARITY)
+       for prefix in ("", "device.") for key in ("entity_id", "name", "platform")},
     **rows("integration_diagnostics", *(f"device.node_diagnostics.{key}" for key in (
         "active_fabric_index", "available", "ip_addresses", "mac_address", "network_name",
         "network_type", "node_type", *(f"active_fabrics[].{field}" for field in (
             "fabric_id", "fabric_index", "fabric_label", "vendor_id", "vendor_name"))))),
-    **rows("device_lookup", "queried_by", "queried_entity_id"),
+    **{key: (f"data.{key}", PARITY) for key in ("queried_by", "queried_entity_id")},
     "success": (None, ENVELOPE),
 }
 DEVICE_SINGLE_NATIVE_ONLY = {f"data.{key}" for key in (
-    "count", "returned", "total", "truncated", "has_more", "next_cursor", "page_limit_reason")}
+    "count", "returned", "total", "truncated", "has_more", "next_cursor", "page_limit_reason",
+    "errors")} | {"data.devices[].area_id"}
 DEVICE_LIST = {
     "devices[].device_id": ("data.devices[].id", PARITY),
+    "devices[].area_id": ("data.devices[].effective_area_id", PARITY),
     **{f"devices[].{key}": (f"data.devices[].{key}", PARITY)
-       for key in ("name", "manufacturer", "model", "area_id")},
+       for key in ("name", "manufacturer", "model", "sw_version", "integration_sources",
+                   "integration_type", "via_device_id")},
     "count": ("data.count", PARITY),
     "has_more": ("data.has_more", PARITY),
     "total_count": ("data.total", PARITY),
-    **rows("device_fields", *(f"devices[].{key}" for key in (
-        "sw_version", "integration_sources", "integration_type", "via_device_id"))),
     **rows("integration_diagnostics", "devices[].ieee_address", "devices[].friendly_name",
            "devices[].mqtt_topic_hint", "bridge.device_id", "bridge.ieee_address", "bridge.name"),
-    **rows("device_filters", "total_devices", "integration_filter", "filters"),
-    "detail_level": (None, "detail_level"),
+    **{key: (f"data.{key}", PARITY)
+       for key in ("total_devices", "integration_filter", "filters", "detail_level")},
     **rows("offset_paging", "limit", "offset", "next_offset"),
     "usage_hint": (None, "guidance_text"),
     "success": (None, ENVELOPE),
 }
 DEVICE_LIST_NATIVE_ONLY = {f"data.{key}" for key in (
-    "returned", "truncated", "next_cursor", "page_limit_reason")} | {"data.devices[].disabled_by"}
+    "returned", "truncated", "next_cursor", "page_limit_reason")} | {
+    "data.devices[].disabled_by", "data.devices[].area_id"}
 DEVICE_INPUTS = {
-    **{(key, "any"): (None, "device_filters")
-       for key in ("device_id", "entity_id", "area_id", "integration", "manufacturer")},
-    ("detail_level", "any"): (None, "detail_level"),
+    **{(key, "any"): (key, PARITY) for key in (
+        "device_id", "entity_id", "area_id", "integration", "manufacturer", "detail_level")},
     ("limit", "any"): ("limit", PARITY),
     ("offset", "any"): (None, "offset_paging"),
 }
@@ -422,8 +427,7 @@ GAPS = {
     "A6": sorted({"file_stem_name", "list_count", "request_echoes", "get_metadata", "used_by",
                   "parsed_config", "yaml_source", ENVELOPE}),
     "A7": sorted({"guidance_text", ENVELOPE}),
-    "A8": sorted({"device_fields", "device_entities", "integration_diagnostics", "device_lookup",
-                  "device_filters", "detail_level", "offset_paging", "guidance_text", ENVELOPE}),
+    "A8": sorted({"integration_diagnostics", "offset_paging", "guidance_text", ENVELOPE}),
     "A9": sorted({"query_with_domain", "qualified_service_keys", "detail_level", "paging",
                   "field_filters", ENVELOPE}),
 }
@@ -593,7 +597,7 @@ class MatrixShapeTests(unittest.TestCase):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual({pair: len(names) for pair, names in GAPS.items()},
                          {"A1": 1, "A2": 10, "A3": 6, "A4": 2, "A5": 6, "A6": 8, "A7": 2,
-                          "A8": 9, "A9": 6})
+                          "A8": 4, "A9": 6})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
         self.assertEqual(NATIVE["A4"], ())
 
@@ -972,16 +976,19 @@ class A7AreaTests(DelegatedBase):
 
 # ----- A8 ---------------------------------------------------------------------
 
-def device_core(row, name_by_user=None):
+def device_core(row, name_by_user=None, identifiers=()):
     """One synthetic config/device_registry/list row in Core's shape."""
     return {
-        "area_id": row["area_id"], "config_entries": ["01SYNTHETICENTRY"],
-        "configuration_url": None, "connections": [], "created_at": 0.0,
-        "disabled_by": None, "entry_type": None, "hw_version": None,
-        "id": row["device_id"], "identifiers": [], "labels": [],
+        "area_id": row["area_id"],
+        "config_entries": row.get("config_entries", ["01SYNTHETICENTRY"]),
+        "configuration_url": None, "connections": row.get("connections", []),
+        "created_at": 0.0, "disabled_by": None, "entry_type": None,
+        "hw_version": row.get("hw_version"), "id": row["device_id"],
+        "identifiers": row.get("identifiers", [list(pair) for pair in identifiers]),
+        "labels": row.get("labels", []),
         "manufacturer": row["manufacturer"], "model": row["model"], "model_id": None,
         "modified_at": 0.0, "name": row["name"], "name_by_user": name_by_user,
-        "primary_config_entry": "01SYNTHETICENTRY", "serial_number": None,
+        "primary_config_entry": "01SYNTHETICENTRY", "serial_number": row.get("serial_number"),
         "sw_version": row.get("sw_version"), "via_device_id": row.get("via_device_id"),
     }
 
@@ -1009,15 +1016,31 @@ class A8DeviceTests(unittest.IsolatedAsyncioTestCase, Checks):
         other = {"device_id": "synthetic-other", "name": "Synthetic hallway sensor",
                  "manufacturer": "Other", "model": "H1", "area_id": None}
         core = [device_core(data["device"]), device_core(other)]
-        reply, _, _ = await native(lambda: compatibility.list_devices(data["device"]["name"]),
-                                   ws_map={"config/device_registry/list": core})
+        entities = [
+            {"entity_id": entity["entity_id"], "device_id": data["device"]["device_id"],
+             "name": None, "original_name": entity["name"], "platform": entity["platform"]}
+            for entity in data["entities"]
+        ] + [{"entity_id": "sensor.synthetic_hallway", "device_id": "synthetic-other",
+              "name": None, "original_name": "Hallway", "platform": "synthetic"}]
+        reply, _, _ = await native(
+            lambda: compatibility.list_devices(device_id=data["device"]["device_id"]),
+            ws_map={"config/device_registry/list": core,
+                    "config/entity_registry/list": entities})
         self.assert_parity(data, reply, DEVICE_SINGLE, DEVICE_SINGLE_NATIVE_ONLY)
         self.assert_gaps_not_served(data, reply, DEVICE_SINGLE, DEVICE_SINGLE_NATIVE_ONLY)
 
     async def test_list_parity_rows_serve_equal_values(self):
         data = await self.delegated({"integration": "zigbee2mqtt"}, "list_z2m")
-        core = [device_core(row) for row in data["devices"]]
-        reply, _, _ = await native(compatibility.list_devices,
+        core = [device_core(row, identifiers=[("mqtt", f"zigbee2mqtt_{row['ieee_address']}")])
+                for row in data["devices"]]
+        # Core devices the integration filter leaves out; total_devices counts them.
+        core += [device_core({"device_id": f"synthetic-filler-{index}", "name": "Filler",
+                              "manufacturer": "Synthetic", "model": "F1", "area_id": None},
+                             identifiers=identifiers)
+                 for index, identifiers in enumerate((
+                     [("zha", "00:11:22:33:44:55:66:77")], [("mqtt", "synthetic_node")],
+                     [("zwave_js", "1234-5")], [("hue", "synthetic")], []))]
+        reply, _, _ = await native(lambda: compatibility.list_devices(integration="zigbee2mqtt"),
                                    ws_map={"config/device_registry/list": core})
         self.assert_parity(data, reply, DEVICE_LIST, DEVICE_LIST_NATIVE_ONLY)
         self.assert_gaps_not_served(data, reply, DEVICE_LIST, DEVICE_LIST_NATIVE_ONLY)

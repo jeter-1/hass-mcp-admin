@@ -847,6 +847,12 @@ def static_tool_requirements(
             "core.direct_device_registry_read",
         )
 
+    elif tool_name == "list_devices" and _device_entities_read(arguments):
+        # HAMCP-592 (A8): a device lookup or full detail also reads the
+        # entity registry. A malformed value keeps the full set; the call
+        # itself is refused.
+        requirements = (*requirements, "core.non_device_registry_read")
+
     elif tool_name == "ha_search":
         # HAMCP-447: the requirements of the reads the engine itself would
         # issue for these arguments, so a search that reads dashboards also
@@ -869,6 +875,16 @@ def _entity_registry_lookup(arguments: Any) -> bool:
     if not isinstance(arguments, dict):
         return False
     return arguments.get("entity_ids") is not None or arguments.get("unique_id") not in (None, "")
+
+
+def _device_entities_read(arguments: Any) -> bool:
+    if not isinstance(arguments, dict):
+        return False
+    return (
+        arguments.get("device_id", "") != ""
+        or arguments.get("entity_id", "") != ""
+        or arguments.get("detail_level", "summary") != "summary"
+    )
 
 
 def _label_plan_assigns_nothing(arguments: Any) -> bool:

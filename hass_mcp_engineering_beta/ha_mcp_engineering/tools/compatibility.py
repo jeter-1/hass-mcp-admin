@@ -66,6 +66,11 @@ from ..tool_framework import run_structured, timing_since
 from .. import trace_path_summary
 from ..version import BUILD_DIRTY, BUILD_SHA
 from ..providers.upstream_dashboard import UPSTREAM_DASHBOARD
+from ..providers.upstream_device_projection import (
+    CONNECTION_FORMATS,
+    IDENTIFIER_FORMATS,
+    project_registry_pairs,
+)
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -1381,26 +1386,239 @@ async def list_areas(
     return dump(reply)
 
 
+# HAMCP-592 (A8): ha-mcp 9.2.0 ``_classify_integration``. A named type is
+# matched by the integration filter against integration_type; any other
+# value against integration_sources.
+NAMED_DEVICE_INTEGRATIONS = ("zigbee2mqtt", "zha", "zwave_js")
+
+
+def _device_registry_malformed() -> HomeAssistantApiError:
+    return HomeAssistantApiError(
+        details={"endpoint_category": "device_registry", "status": "malformed_response"}
+    )
+
+
+def _device_arguments(query, device_id, entity_id, area_id, integration, manufacturer,
+                      detail_level) -> str:
+    """Refuse a bad shape or combination before any Core read; the integration."""
+
+    def text(value: Any) -> bool:
+        return isinstance(value, str) and len(value) <= MAX_UNIQUE_ID_CHARS and value.isprintable()
+
+    if not text(device_id):
+        raise _refuse("device_id", "invalid")
+    if not isinstance(entity_id, str) or (entity_id and not STRICT_ENTITY_ID.fullmatch(entity_id)):
+        raise _refuse("entity_id", "not_an_entity_id")
+    for field, value in (("area_id", area_id), ("manufacturer", manufacturer)):
+        if not text(value):
+            raise _refuse(field, "invalid")
+    normalized = integration.strip().lower() if isinstance(integration, str) else None
+    if normalized is None or (normalized and not REGISTRY_SLUG.fullmatch(normalized)):
+        raise _refuse("integration", "invalid")
+    if detail_level not in ("summary", "full"):
+        raise _refuse("detail_level", "not_a_detail_level")
+    if device_id and entity_id:
+        raise _refuse("entity_id", "exclusive_with_device_id")
+    if device_id or entity_id:
+        for field, value in (("query", query), ("area_id", area_id),
+                             ("integration", normalized), ("manufacturer", manufacturer)):
+            if value:
+                raise _refuse(field, "not_allowed_with_lookup")
+    return normalized
+
+
+def _device_integration(device: dict) -> tuple[str, list[str]]:
+    """ha-mcp 9.2.0 ``_extract_zigbee_info`` and ``_classify_integration``."""
+    sources: list[str] = []
+    zigbee2mqtt = False
+    identifiers = device.get("identifiers")
+    for item in identifiers if isinstance(identifiers, list) else ():
+        if not isinstance(item, (list, tuple)) or len(item) < 2 or not isinstance(item[0], str):
+            continue
+        if item[0] not in sources:
+            sources.append(item[0])
+        if item[0] == "mqtt" and "zigbee2mqtt" in str(item[1]).lower():
+            zigbee2mqtt = True
+    if "zha" in sources:
+        kind = "zha"
+    elif zigbee2mqtt:
+        kind = "zigbee2mqtt"
+    elif "zwave_js" in sources:
+        kind = "zwave_js"
+    elif "mqtt" in sources:
+        kind = "mqtt"
+    else:
+        kind = sources[0] if sources else "unknown"
+    return kind, sources
+
+
+def _device_config_entries(device: dict) -> list[str]:
+    if "config_entries" in device:
+        entries = device["config_entries"]
+        if not isinstance(entries, list) or not all(
+            isinstance(entry, str) and entry for entry in entries
+        ):
+            raise _device_registry_malformed()
+        return list(entries)
+    entry = device.get("config_entry_id")
+    return [entry] if isinstance(entry, str) and entry else []
+
+
+def _device_row(device: dict, by_id: dict, entities: dict | None) -> dict:
+    """A summary row; with ``entities`` (device id -> entity rows), a full row."""
+    kind, sources = _device_integration(device)
+    row = {
+        "id": device["id"],
+        "name": device.get("name_by_user") or device.get("name"),
+        "manufacturer": device.get("manufacturer"),
+        "model": device.get("model"),
+        "area_id": device.get("area_id"),
+        "disabled_by": device.get("disabled_by"),
+        "sw_version": device.get("sw_version"),
+        "via_device_id": device.get("via_device_id"),
+        "integration_type": kind,
+        "integration_sources": sources,
+        "effective_area_id": effective_device_area_id(device, by_id),
+    }
+    if entities is None:
+        return row
+    labels = device.get("labels", [])
+    if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+        raise _device_registry_malformed()
+    connections, connections_withheld = project_registry_pairs(
+        device.get("connections", []), CONNECTION_FORMATS
+    )
+    identifiers, identifiers_withheld = project_registry_pairs(
+        device.get("identifiers", []), IDENTIFIER_FORMATS
+    )
+    owned = entities.get(device["id"], [])
+    row.update({
+        "name_by_user": device.get("name_by_user"),
+        "default_name": device.get("name"),
+        "hw_version": device.get("hw_version"),
+        "serial_number": device.get("serial_number"),
+        "labels": list(labels),
+        "config_entries": _device_config_entries(device),
+        "connections": connections,
+        "identifiers": identifiers,
+        "entities": owned,
+        "entity_count": len(owned),
+    })
+    if connections_withheld or identifiers_withheld:
+        row["registry_pairs_withheld"] = {
+            "connections": connections_withheld, "identifiers": identifiers_withheld,
+        }
+    return row
+
+
+def _device_entities(rows: list[dict]) -> dict[str, list[dict]]:
+    owned: dict[str, list[dict]] = {}
+    for e in sorted(rows, key=lambda row: row["entity_id"]):
+        if isinstance(e.get("device_id"), str):
+            owned.setdefault(e["device_id"], []).append({
+                "entity_id": e["entity_id"],
+                "name": e.get("name") or e.get("original_name"),
+                "platform": e.get("platform"),
+            })
+    return owned
+
+
+def _device_lookup_target(device_id: str, entity_id: str, devices: list[dict], by_id: dict,
+                          entity_rows: list[dict]) -> tuple[dict | None, dict | None]:
+    """``(device, None)`` or ``(None, error)`` for an exact lookup."""
+    if entity_id:
+        owners = {row.get("device_id") for row in entity_rows if row["entity_id"] == entity_id}
+        if len(owners) > 1:
+            raise _entity_malformed()
+        if not owners:
+            return None, {"entity_id": entity_id, "reason": "not_found"}
+        owner = owners.pop()
+        if not isinstance(owner, str) or not owner:
+            return None, {"entity_id": entity_id, "reason": "no_device"}
+        miss = {"entity_id": entity_id, "reason": "device_not_found"}
+    else:
+        owner, miss = device_id, {"device_id": device_id, "reason": "not_found"}
+    if owner in by_id:
+        return by_id[owner], None
+    if any(device["id"] == owner for device in devices):
+        # Conflicting rows for the target: never guess which is current.
+        raise _device_registry_malformed()
+    return None, miss
+
+
 @mcp.tool()
-async def list_devices(query: str = "", limit: int = 100, cursor: ListCursor = "") -> str:
+async def list_devices(
+    query: str = "",
+    limit: int = 100,
+    cursor: ListCursor = "",
+    device_id: str = "",
+    entity_id: str = "",
+    area_id: str = "",
+    integration: str = "",
+    manufacturer: str = "",
+    detail_level: Literal["summary", "full"] = "summary",
+) -> str:
     """The device registry (manufacturer, model, area, connections), with
     optional substring filter on name/manufacturer/model. Use this to find
     orphaned or stale devices.
+    Each row also has sw_version, via_device_id, integration_type (zha,
+    zigbee2mqtt, zwave_js, mqtt, else the first identifier domain or
+    unknown), integration_sources (the identifier domains) and
+    effective_area_id (the device's area, else its main-device parent's).
+    Filters: area_id (the effective area), integration (a type above or an
+    identifier domain) and manufacturer (substring); the reply echoes them
+    and adds total_devices and detail_level. detail_level="full" adds
+    name_by_user, default_name, hw_version, serial_number, labels,
+    config_entries, connections and identifiers (reviewed formats only;
+    registry_pairs_withheld counts the rest), entities and entity_count.
+    Exact lookup, not with query or the filters: device_id, or entity_id
+    (its device). It serves the full row, errors naming a miss, queried_by
+    and queried_entity_id. A cursor needs the same filters, detail_level
+    and lookup.
     Returns at most limit rows; total counts every match and truncated is
     true when more matched than were returned.
     Pages in device id order: pass next_cursor back as cursor, with the same
     query, while has_more is true. Each page reflects its own read; a changed
     match set or a server restart refuses the cursor, so start again without
     one. A row too large for any page is named in omitted_ids."""
+    integration = _device_arguments(
+        query, device_id, entity_id, area_id, integration, manufacturer, detail_level
+    )
     q = query.lower()
+    lookup = bool(device_id or entity_id)
     codec = LIST_DEVICES_CURSORS
-    fingerprint = codec.fingerprint({"query": q})
+    if lookup or area_id or integration or manufacturer or detail_level != "summary":
+        fingerprint = codec.fingerprint({
+            "query": q, "device_id": device_id, "entity_id": entity_id, "area_id": area_id,
+            "integration": integration, "manufacturer": manufacturer.lower(),
+            "detail_level": detail_level,
+        })
+    else:
+        # The 2.13 binding: a plain cursor stays valid across the upgrade.
+        fingerprint = codec.fingerprint({"query": q})
     position = paging.open_cursor(codec, cursor, fingerprint)
-    devices = await ws_command({"type": "config/device_registry/list"})
-    if not isinstance(devices, list) or not all(isinstance(d, dict) for d in devices):
-        raise HomeAssistantApiError(
-            details={"endpoint_category": "device_registry", "status": "malformed_response"}
+    devices = _registry_rows(
+        await ws_command({"type": "config/device_registry/list"}), "id", "device_registry"
+    )
+    by_id = _unique_devices(devices)
+    entity_rows = None
+    if lookup or detail_level == "full":
+        entity_rows = _registry_rows(
+            await ws_command({"type": "config/entity_registry/list"}), "entity_id", "entity_registry"
         )
+    if lookup:
+        target, error = _device_lookup_target(device_id, entity_id, devices, by_id, entity_rows)
+        out = [] if target is None else [_device_row(target, by_id, _device_entities(entity_rows))]
+        extra = {
+            "errors": [] if error is None else [error],
+            "queried_by": "entity_id" if entity_id else "device_id",
+            "queried_entity_id": entity_id or None,
+        }
+        return _list_page(
+            codec, fingerprint, position, out, limit=limit,
+            row_key="devices", identity="id", category="device_registry", extra=extra,
+        )
+    entities = None if entity_rows is None else _device_entities(entity_rows)
     out = []
     for d in devices:
         blob = " ".join(
@@ -1408,19 +1626,32 @@ async def list_devices(query: str = "", limit: int = 100, cursor: ListCursor = "
         ).lower()
         if q and q not in blob:
             continue
-        out.append(
-            {
-                "id": d.get("id"),
-                "name": d.get("name_by_user") or d.get("name"),
-                "manufacturer": d.get("manufacturer"),
-                "model": d.get("model"),
-                "area_id": d.get("area_id"),
-                "disabled_by": d.get("disabled_by"),
-            }
-        )
+        if manufacturer and manufacturer.lower() not in str(d.get("manufacturer") or "").lower():
+            continue
+        row = _device_row(d, by_id, entities)
+        if area_id and row["effective_area_id"] != area_id:
+            continue
+        if integration and not (
+            row["integration_type"] == integration
+            if integration in NAMED_DEVICE_INTEGRATIONS
+            else integration in row["integration_sources"]
+        ):
+            continue
+        out.append(row)
+    extra = {"total_devices": len(devices), "detail_level": detail_level}
+    applied = [
+        (key, echo, value) for key, echo, value in (
+            ("integration", "integration_filter", integration),
+            ("area_id", "area_filter", area_id),
+            ("manufacturer", "manufacturer_filter", manufacturer),
+        ) if value
+    ]
+    extra.update({echo: value for _, echo, value in applied})
+    if applied:
+        extra["filters"] = [f"{key}={value}" for key, _, value in applied]
     return _list_page(
         codec, fingerprint, position, out, limit=limit,
-        row_key="devices", identity="id", category="device_registry",
+        row_key="devices", identity="id", category="device_registry", extra=extra,
     )
 
 
