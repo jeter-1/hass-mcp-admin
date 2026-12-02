@@ -161,8 +161,8 @@ MUTANTS = {
     "group_truncation_reason_closed": (
         "contracts", '_ROW_REASONS | {"member_list_truncated"},', "_ROW_REASONS,"),
     "error_reason_open": (
-        "contracts", '        if reason not in self.REASONS:\n            reason = "sources_unavailable"\n',
-        "        pass\n"),
+        "contracts", '    if reason not in REFUSAL_REASONS:\n        reason = "sources_unavailable"\n',
+        ""),
     "raw_arguments_unchecked": (
         "tool", "            contracts.validate_list_arguments(arguments, contracts.CONTRACTS[self.name])\n",
         "            pass\n"),
