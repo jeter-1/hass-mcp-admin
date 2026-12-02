@@ -50,8 +50,9 @@ search row below.
   `metadata.config_bodies` (`files_as_saved`), the `not_searched` codes
   `body_source_failed` and `body_not_read` and the warning
   `config_files_differ`, and `data_providers` (reply and catalog row) adds
-  `mounted_configuration`. The three `*_subcall_incomplete` reasons are
-  removed.
+  `mounted_configuration`. The `automation_subcall_incomplete`,
+  `script_subcall_incomplete` and `scene_subcall_incomplete` reasons are
+  removed; `helper_subcall_incomplete` remains.
 - **Failure names (HAMCP-570).** Client-facing `FailureResponse.error` is a
   closed set (Engineering class names, `InvalidRequest`, `InternalError`);
   `failure_category`, `error_category` and health `last_error_category` are

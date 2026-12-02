@@ -17,7 +17,9 @@ final release head.
   fallback. `!secret` and `!env_var` names are matchable, their values never
   are; numeric body values are searchable again. New closed codes
   `body_source_failed`, `body_not_read` and the warning
-  `config_files_differ`; the `*_subcall_incomplete` reasons no longer occur.
+  `config_files_differ`; the `automation_subcall_incomplete`,
+  `script_subcall_incomplete` and `scene_subcall_incomplete` reasons no
+  longer occur (`helper_subcall_incomplete` still can).
   Blueprint instances whose visibility depends on a withheld value, or
   whose blueprint carries a withheld visibility declaration, are refused as
   `blueprint_refused` (HAMCP-537, #577 design, #588 reader, #593 wiring).

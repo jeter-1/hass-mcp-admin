@@ -120,8 +120,10 @@ which steps are reads.
      returns that automation with a body match, `metadata.config_bodies`
      `files_as_saved` and `mounted_configuration` in
      `metadata.data_providers`; `list_capabilities` lists
-     `mounted_configuration` on the `ha_search` row. No reply carries an
-     `*_subcall_incomplete` reason.
+     `mounted_configuration` on the `ha_search` row. No reply carries
+     `automation_subcall_incomplete`, `script_subcall_incomplete` or
+     `scene_subcall_incomplete` (`helper_subcall_incomplete` can still
+     occur and does not fail this check).
    - **HAMCP-541, `get_entity`.** One entity returns
      `last_changed_local`, `last_updated_local` and `last_reported_local`
      next to the UTC values, and `metadata.home_assistant_timezone`.
