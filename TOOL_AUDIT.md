@@ -43,6 +43,31 @@ deletion becomes reachable.
 **Store.** Unchanged: no new stored key, sidecar field or slot model. The new
 counts are held in memory and reset on restart.
 
+## Approval effect on change plans (2.14.0 build, HAMCP-574)
+
+There is no new tool, route, permission, write or stored field (2.14.0
+decision sheet B11, approved by Josh: "additive approval_effect field"). One
+read-only field is added.
+
+**`get_change_plan`, `list_change_plans`**
+- Each plan adds `approval_effect`. It is null unless
+  `approval_bundle_state` is `fully_approved`. Then it holds:
+  - `effect`: `dispatch_authorized` when the approval check that apply runs
+    passes, or `approved_not_dispatchable` when it fails. Examples of the
+    second are an approval without a named principal, an expired approval
+    window, and an older record whose plan status is no longer `approved`.
+  - `reason`: null, or the error code apply would return for the approval
+    (for example `external_approval_required`).
+  - `last_apply_refusal`: the error code of the last apply refused since the
+    latest approval grant (for example `stale_target_state`), or null. A
+    stored code that is not a known error code reads `unrecognized`.
+- `approval_bundle_state` keeps the stored value. The field is computed on
+  each read; the record is never rewritten, and apply still makes its own
+  check.
+- The compact `get_change_plan` core keeps the field. The
+  `change-plan-observability-v1` canonical summary, pending-approval
+  responses and audit rows are unchanged.
+
 ## Changes without a new tool (2.4.2-beta.17)
 
 The 2.4.2-beta.17 items add no tool, route, permission or add-on option. The

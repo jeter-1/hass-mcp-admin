@@ -297,6 +297,14 @@ RC2dev4 records without a storage migration. Callers must not infer an external
 challenge from legacy `status: awaiting_approval`; only
 `approval_pending_external` means a challenge exists.
 
+Since 2.4.2-beta.18 (HAMCP-574), plan detail and inventory add
+`approval_effect`. It is null unless `approval_bundle_state` is
+`fully_approved`. Then `effect` is `dispatch_authorized` when the approval
+check that apply runs passes, and `approved_not_dispatchable` with the
+`reason` error code when it fails. `last_apply_refusal` names the last apply
+refused since the latest grant, such as `stale_target_state`. A stored
+`fully_approved` value is never rewritten; the field is computed on each read.
+
 `status_is_legacy` describes the status value returned in that response. It is
 not a record-age marker and does not mean that a record predates F2. Pre-F2
 plans without an immutable policy snapshot intentionally retain their bounded
