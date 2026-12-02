@@ -208,7 +208,9 @@ at 6345f4d9 into `main` at 877824fb):
   also succeeded, at 20:14 CST.
 - The head carries three `validate` checks, all `success`: 143206286774
   from the pull request run, and 143161515885 and 143225457240 from the two
-  dispatches.
+  dispatches. The merge run (section 3) checked them with
+  `validate_ci_provenance.py` before it merged and accepted all three
+  (`status` `success`, HAMCP-521), along with `policy-workflow-lint`.
 
 ## 3. Publication
 
