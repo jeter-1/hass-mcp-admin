@@ -2,8 +2,9 @@
 
 Synthetic fixtures only. Any Alarmo version whose replies match the closed
 shapes is read; the observed manifest version is reported, never enforced. A
-top-level shape mismatch refuses only that read (the identity reads still
-refuse the inspection); a field mismatch stays a partial gap.
+top-level shape mismatch refuses only that read, and a field mismatch stays a
+partial gap. The identity reads are the exception: any gap in the manifest,
+config-entry or Alarmo-entity read refuses the inspection.
 """
 
 import ast
@@ -129,6 +130,70 @@ class AlarmoShapeCheckTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(found.exception.reason, "integration_identity_unverified")
                 self.assertEqual(client.calls[-1][0].value, kind)
                 self.assertEqual(service.snapshots, {})
+
+    async def test_any_field_gap_on_an_identity_read_refuses_the_inspection(self):
+        # Class: the manifest domain, and every selected field of every
+        # config-entry and Alarmo-entity row, plus a non-object row and rows
+        # past the bound. A gap here is an identity failure, not a partial
+        # read: the manifest alone does not prove the entry or the panel is
+        # Alarmo's (Cursor #604 r1 R1-01). Manifest version gaps stay partial
+        # (test_unrecognized_or_withheld_version_is_reported_closed_and_still_read).
+        def entry(raw):
+            return raw["config_entries"][0]
+
+        def panel(raw, entity_id=TARGET):
+            return next(row for row in raw["alarm_entities"] if row["entity_id"] == entity_id)
+
+        def other_panel(raw):
+            return panel(raw, "alarm_control_panel.synthetic_upstairs")
+
+        cases = {
+            "manifest": {
+                "domain_other": lambda raw: raw["manifest"].update(domain="other"),
+                "domain_missing": lambda raw: raw["manifest"].pop("domain"),
+            },
+            "config_entries": {
+                "domain_other": lambda raw: entry(raw).update(domain="other"),
+                "domain_missing": lambda raw: entry(raw).pop("domain"),
+                "domain_not_a_string": lambda raw: entry(raw).update(domain=["alarmo"]),
+                "entry_id_out_of_grammar": lambda raw: entry(raw).update(entry_id="synthetic entry/1"),
+                "entry_id_not_a_string": lambda raw: entry(raw).update(entry_id=463),
+                "entry_id_missing": lambda raw: entry(raw).pop("entry_id"),
+                "state_unknown": lambda raw: entry(raw).update(state="synthetic_new_state"),
+                "state_missing": lambda raw: entry(raw).pop("state"),
+                "row_not_an_object": lambda raw: raw["config_entries"].append("synthetic"),
+                "rows_past_the_bound": lambda raw: raw["config_entries"].extend(
+                    dict(entry(raw), entry_id=f"synthetic_extra_{n}") for n in range(2)),
+            },
+            "alarm_entities": {
+                "target_area_boolean": lambda raw: panel(raw).update(area_id=False),
+                "target_area_out_of_grammar": lambda raw: panel(raw).update(area_id="synthetic area/1"),
+                "target_area_missing": lambda raw: panel(raw).pop("area_id"),
+                "other_area_boolean": lambda raw: other_panel(raw).update(area_id=True),
+                "other_entity_id_out_of_grammar": lambda raw: other_panel(raw).update(entity_id="not an entity"),
+                "other_entity_id_not_a_string": lambda raw: other_panel(raw).update(entity_id=463),
+                "row_not_an_object": lambda raw: raw["alarm_entities"].append(["synthetic"]),
+                "rows_past_the_bound": lambda raw: raw["alarm_entities"].extend(
+                    {"entity_id": f"alarm_control_panel.synthetic_extra_{n}", "area_id": f"synthetic_extra_{n}"}
+                    for n in range(c.MAX_AREAS + 1)),
+            },
+        }
+        self.assertEqual(set(cases), set(IDENTITY_READS))
+        for kind, mutations in cases.items():
+            for name, mutate in mutations.items():
+                with self.subTest(kind=kind, case=name):
+                    raw = fixture()
+                    mutate(raw)
+                    service, client, _, _, token = setup_service(raw)
+                    try:
+                        with self.assertRaises(InspectionError) as found:
+                            await service.inspect(alarm_entity_id=TARGET)
+                        self.assertEqual(found.exception.reason, "integration_identity_unverified")
+                        self.assertEqual(client.calls[-1][0].value, kind)  # no later read
+                        self.assertEqual(len(client.calls), IDENTITY_READS.index(kind) + 1)
+                        self.assertEqual(service.snapshots, {})
+                    finally:
+                        end_request(token)
 
     async def test_field_mismatch_stays_a_partial_gap_in_that_read(self):
         raw = fixture()

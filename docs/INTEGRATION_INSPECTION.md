@@ -18,9 +18,9 @@ The code-owned adapter's reply shapes were reviewed against official Alarmo
 1.10.19 at `169e134f4b70d87aae36ba54a72a398ecc960afd`, which the tool reports as
 `reviewed_alarmo_source_commit` (the shape reference).
 
-Since 2.14.0 (HAMCP-463), no Alarmo release is enforced. Any version whose
-replies match the closed shapes is read, and `source_binding` is
-`reply_shape_checks`:
+Since Engineering 2.4.2-beta.18 (the 2.14.0 build, HAMCP-463), no Alarmo
+release is enforced. Any version whose replies match the closed shapes is read,
+and `source_binding` is `reply_shape_checks`:
 
 - `observed_manifest_version` reports the observed manifest version. A value
   outside a bounded version grammar, or one withheld by sanitization, is
@@ -28,11 +28,20 @@ replies match the closed shapes is read, and `source_binding` is
 - A read whose reply has the wrong top-level type is refused alone. Its source
   is `unavailable` with reason `malformed_response`, and the other reads are
   kept.
-- The identity reads (manifest, config entries, Alarmo entities) are the
-  exception: their refusal still refuses the inspection with
-  `integration_identity_unverified`.
-- A field that does not match stays a gap, and the read is `partial`. Examples
-  are an unknown sensor type and an added mode.
+- A field that does not match in a data read (areas, sensors, general
+  configuration, sensor groups, entity registry) stays a gap, and the read is
+  `partial`. Examples are an unknown sensor type and an added mode.
+- The identity reads are the exception. They refuse the inspection with
+  `integration_identity_unverified` before any later read, and no snapshot is
+  stored, when:
+  - the manifest, config-entry or Alarmo-entity reply has the wrong top-level
+    type;
+  - the manifest domain is not `alarmo`; or
+  - any selected field or row of the config-entry or Alarmo-entity read has a
+    gap. Examples are a config entry whose domain is not `alarmo`, an entry id
+    outside the id grammar, and an Alarmo entity whose `area_id` is a boolean.
+- The manifest version is not an identity field: it is reported, or
+  `unrecognized`, and the inspection continues.
 - Keys the adapter does not select are ignored.
 - The adapter contract hash no longer carries an Alarmo version or commit.
 - `integration_version_unsupported` is no longer raised. It stays in the closed
