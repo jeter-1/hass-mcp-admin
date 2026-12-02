@@ -1008,7 +1008,7 @@ class BetaApplicationTests(unittest.TestCase):
                     "properties"
                 ]
             ),
-            {"url_path", "force_reload"},
+            {"url_path", "force_reload", "view", "card_path"},  # HAMCP-594: + the slice
         )
         self.assertEqual(
             dashboard_descriptors["get_dashboard_config"]["inputSchema"][

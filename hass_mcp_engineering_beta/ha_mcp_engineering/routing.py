@@ -257,6 +257,36 @@ def _cursor_audit_parameters(tool_name, parameters, audit_parameters):
     return audit
 
 
+def _dashboard_config_audit_parameters(parameters):
+    """The ``get_dashboard_config`` audit row; HAMCP-594 adds the slice.
+
+    ``view`` and ``card_path`` are kept only when the provider's own checks
+    accept them (``card_path`` also needs a valid ``view``); any other value,
+    or an absent one, is recorded as ``None`` and never copied.
+    """
+
+    from .providers.upstream_dashboard import (
+        _parse_selection_card_path, _validate_selection_view,
+    )
+
+    view, card_path = parameters.get("view"), parameters.get("card_path")
+    try:
+        _validate_selection_view(view)
+    except ValueError:
+        view = None
+    try:
+        _parse_selection_card_path(card_path, view)
+    except ValueError:
+        card_path = None
+    return {
+        "url_path": str(parameters.get("url_path", ""))[:256],
+        "force_reload": bool(parameters.get("force_reload", True)),
+        "view": view,
+        "card_path": card_path,
+        "provider": "upstream_dashboard",
+    }
+
+
 def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
     """Bounded HAMCP-225 audit shape; a value is kept only when it is valid.
 
@@ -1733,11 +1763,7 @@ class AuthenticatedMcpGateway:
                         "provider": "upstream_dashboard",
                     }
                 elif tool_name == "get_dashboard_config":
-                    audit_parameters = {
-                        "url_path": str(parameters.get("url_path", ""))[:256],
-                        "force_reload": bool(parameters.get("force_reload", True)),
-                        "provider": "upstream_dashboard",
-                    }
+                    audit_parameters = _dashboard_config_audit_parameters(parameters)
                 elif tool_name == "dashboard_integrity_analysis":
                     audit_parameters = {
                         "model": "dashboard-integrity-v1",
