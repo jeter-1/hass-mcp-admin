@@ -36,6 +36,8 @@ deletion becomes reachable.
     non-failure run (`stuck_basis: "quota_full_unevictable"`). An example is an
     `executed` watch holding only failures.
   Otherwise `stuck_basis` is null. A store read error reports not stuck.
+  The `set_automation_trace_watch` description and the stuck comment in
+  `trace_snapshots/contracts.py` now state this rule (Q-D, text only).
 - Server health adds `stuck` (at most 10 watches, the most recent refusals
   first, each with `stuck_basis`) and `stuck_count`, refreshed at the next
   store transaction.
