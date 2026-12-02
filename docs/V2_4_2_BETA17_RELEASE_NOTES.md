@@ -1,11 +1,10 @@
 # Engineering 2.4.2-beta.17 release notes
 
-**Status: all items landed; not yet released.** Engineering 2.4.2-beta.17 is
-the 2.13.0 build. It builds on 2.4.2-beta.16 (the 2.12.0 build, HAMCP-549,
-#572). Its content landed through item pull requests into the
-`release/2.13.0` integration branch, and these notes describe what landed
-(HAMCP-573). The release pull request into `main` binds the Evidence tier
-log of the final release head.
+**Status: released.** Engineering 2.4.2-beta.17 is the 2.13.0 build. It
+builds on 2.4.2-beta.16 (the 2.12.0 build, HAMCP-549, #572). Its content
+landed through item pull requests into the `release/2.13.0` integration
+branch, and these notes describe what landed (HAMCP-573). Release pull
+request #598 carried it to `main`.
 
 Josh approved the 2.13.0 decision sheet on 2026-11-30, including opening the
 release at this version.
@@ -19,8 +18,13 @@ The version is materialized on `release/2.13.0`, created from `main` at
 3cbbda7f (2.4.2-beta.16), by #580 (merged at 0c827e0e). HAMCP-572 reached the
 release branch through `main`: #578 merged it to `main` at 877824fb, and #579
 (merged at 02d35df2) merged that into `release/2.13.0`. The last item pull
-request, #593 (HAMCP-537), merged at a0d22eac. These release docs are the
-final item pull request. Nothing is published or deployed.
+request, #593 (HAMCP-537), merged at a0d22eac, and the release docs (#597)
+merged at 6345f4d9, the final release head. Release pull request #598
+carried 6345f4d9 to `main`, merged as db4555ad on 2026-12-01. It was
+published the same day: tag `v2.4.2-beta.17`, image digest
+`sha256:04cc8dee86c9e3f8f07cd1adc7289958398758ce1d792300772b625c3dc0592e`
+(acceptance, section 3). Deploying it is Josh's separate decision; the
+installed read-only acceptance (acceptance, section 4) has not run.
 
 ## Before you upgrade
 
@@ -107,7 +111,12 @@ land.
     `failures_protected` in the last hour). Server health adds `stuck` (the
     first 10 watches, the most protected first) and `stuck_count`.
     `recent_protected_count` and `stuck` are runtime only and reset when
-    Engineering restarts.
+    Engineering restarts. `recent_protected_count` counts the runs the
+    watch refused as `failures_protected` in the last hour of the current
+    process, not the snapshots it holds. After Engineering starts, a watch
+    already at its full quota of 20 reports `stuck` false and
+    `recent_protected_count` 0 until its automation fails again and the
+    run is refused.
   - A lapsed watch cannot be removed: renew it, then remove it with the
     flag. Without the flag, `remove` keeps the snapshots until the 90-day
     retention, as before.
@@ -145,7 +154,8 @@ land.
     the automation's severity.
   - A YAML-only script with no entity reference (a device target, for
     example) still counts as read: the script row is `partial`, not
-    `failed`.
+    `failed`. The script row is `partial` while any script evidence was
+    read and `failed` when none was; it is never `complete`.
   - New bounds: 10,000 script references and 1,000 script dynamic
     references per analysis; templates share the 10,000-reference partition
     budget.
@@ -339,7 +349,10 @@ land.
   citation that does not resolve to exactly one place, so a source edit that
   makes an anchor ambiguous or removes it fails the matrix test instead of
   silently moving a line.
-- **Committed Core evidence (HAMCP-571, #584).** Four Core review evidence
+- **Committed Core evidence (HAMCP-571, #584).** Tests and committed
+  evidence, with no runtime change: the decision sheet called HAMCP-571
+  tests only, and these four data files under `upstream-trust/evidence/`
+  are its only other change. Four Core review evidence
   files the signed journal references are committed, and a test pins every
   committed evidence file to the journal. The 2026.9.4 envelope-3 evidence
   (`ed5535b6…`) is held by no branch, and the test lists it as absent.
@@ -365,7 +378,8 @@ land.
   read-only sandbox could not run a mutation in a disposable copy. Josh
   accepted that limitation (Q31 a′); the mutation evidence was run by the
   author under both YAML loaders and cross-checked by the orchestrator, and
-  the final Cursor integration review applies a mutation to the R1-01 guard.
+  the final Cursor integration review ran mutations on the R1-01 guard,
+  which the tests caught (acceptance, section 1).
 - **Oversized entity state (pre-existing).** `get_entity` returns through
   the structured runner; a state over the 60,000-character reply limit loses
   `data` and is returned as success with no truncation marker. The
@@ -413,9 +427,20 @@ land.
 
 ## Evidence
 
-**Pending.** The release pull request into `main` binds each landed item's
-merged head, merge commit and head CI run, the integration review, and the
-single Evidence tier log of the final release head.
+**Passed.** Release pull request #598 binds each landed item's merged head,
+merge commit and head CI run, and the integration review (acceptance,
+section 1). The Evidence tier passed on the final release head 6345f4d9
+(base `main` 877824fb) on its second run, 2026-12-01 20:43-21:37 CST:
+16,180 tests run once and 21 skipped, in 11 shards, and every other step
+passed. `validation.json` sha256
+`e59fd3a45fed7a7ac4ac89be01e3091eec547eb294b3a02487c92cde2e483b59`. The
+first run, on the same head, failed on one load-sensitive test
+(HAMCP-587; acceptance, section 1). Release CI passed on the same head (CI
+run 46804148011 and full-tier run 46809757074, Core evidence run
+46804148062, Policy locks runs 46804147957 and 46812535543; acceptance,
+section 2). The readiness sweep was ready, 3 of 3 (acceptance, section 1).
+The exact-version gates (F2) are covered by the version-gate lint in the
+Evidence run and in CI (acceptance, section 1).
 
 ## Tool catalog
 
