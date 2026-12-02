@@ -80,6 +80,7 @@ from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     TASK_SCHEMA_VERSION,
 )
 from tests.core_authority_fakes import require_core_authority  # noqa: E402
+from tests.support.rate_limit import drain  # noqa: E402
 from tests.test_dev14_configuration_plans import (  # noqa: E402
     ConfigurationPlanTestCase,
     PROPOSED_AUTOMATION,
@@ -1748,7 +1749,7 @@ class ReadinessLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(application, 'GOVERNANCE', gateway._test_governance):
             status, _ = await gateway_fixtures.CatalogReadinessBarrierTests.request(gateway, '/unauthenticated/mcp')
             self.assertEqual(status, 404)
-            gateway.global_bucket.tokens = 0
+            drain(gateway.global_bucket)
             status, _ = await gateway_fixtures.CatalogReadinessBarrierTests.request(gateway, f'/{gateway_fixtures.SECRET}/mcp')
             self.assertEqual(status, 429)
             messages = []

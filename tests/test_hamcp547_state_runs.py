@@ -1111,6 +1111,26 @@ class ToolTests(Base):
                 self.assertNotIn(needle, rendered)
         self.assertEqual(self.client.calls, [])
 
+    async def test_argument_refusal_is_the_closed_state_runs_reply(self):
+        # HAMCP-589 twin of get_history_slices: the boundary refusal is exactly the closed StateRunsError
+        # reply, reflects nothing and reaches no reader.
+        needle = "not-a-time"
+        base = {"entity_id": ENTITY, "start": arg(S), "end": arg(S + DAY), "match": {"states": ["on"]}}
+        with patch.object(tool_module, "make_readers", side_effect=AssertionError("dispatched past the boundary")):
+            for arguments in ({**base, "start": needle}, {**base, "end": needle}):
+                with self.subTest(arguments=list(arguments)):
+                    response = await self.call(**arguments)
+                    self.assertEqual({key: response.get(key) for key in
+                                      ("success", "operation", "error", "error_code", "details", "metadata")},
+                                     {"success": False, "operation": "get_state_runs", "error": "StateRunsError",
+                                      "error_code": ErrorCode.INVALID_REQUEST.value,
+                                      "details": {"reason": "invalid_arguments", "fallback_occurred": False},
+                                      "metadata": {"provider": "none", "fallback_occurred": False}})
+                    text = json.dumps(response)
+                    for leaked in (needle, "ValueError", "GovernanceError"):
+                        self.assertNotIn(leaked, text)
+        self.assertEqual((self.client.calls, self.core.route_calls), ([], []))
+
     async def test_null_arguments_count_as_absent(self):
         response = await self.call(entity_id=ENTITY, start=arg(S), end=arg(S + DAY),
                                    match={"states": ["on"], "below": None}, source=None, statistic=None, top=None)
