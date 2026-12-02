@@ -10,6 +10,10 @@ unless a full path is given. The cited `ha_core_readmission/` and
 
 ## 0. Decisions this design needs [JOSH]
 
+Items 2 and 3 are decided. Josh answered both on 2026-12-02 with "QC B+C"
+(recorded as Q-C in the 2.14.0 release decision record): basis B for item 2
+and option C for item 3. Items 1 and 4 remain open.
+
 1. **Proposed: supersede two recorded rules.** This design lets one signed
    entry admit more than one exact Core version. That conflicts with two
    current rules. This design only proposes superseding them; nothing is
@@ -26,6 +30,9 @@ unless a full path is given. The cited `ha_core_readmission/` and
    This design keeps the intent of both rules: a version string or a probe
    alone still grants nothing. It changes who signs: Josh signs once per
    monthly Core release family, not once per patch.
+   The "QC B+C" answer to items 2 and 3 does not supersede ADR-007 or the
+   exact-version rule in the Core registry. That still needs Josh's explicit
+   word when the 2.15 build (HAMCP-603) is approved.
 2. **Admission basis for an unreviewed patch (section 3.3).** Today's
    per-capability check does not compare Core behaviour: it compares the
    compiled contract with itself after a boolean probe passes (section 2).
@@ -35,10 +42,14 @@ unless a full path is given. The cited `ha_core_readmission/` and
      evidence architecture, and some classes have no response to digest; or
    - **B. the boolean probes, accepted as coarse admission**, with health
      and audit saying so.
-   Recommendation: B, with C from item 3. The build does not start until Josh
-   picks one.
-3. **Write-capable capabilities (section 6):** FF or C. Recommendation: C,
-   whatever Josh decides on items 2 and 4.
+
+   **Decided: B** (Josh, "QC B+C"). An unreviewed Core patch release is
+   admitted on today's boolean capability probes, and health and audit state
+   that basis (section 8). Option A, a response digest, is filed as HAMCP-604
+   (Backlog, 2.15.0 or later) for later evaluation.
+3. **Write-capable capabilities (section 6):** FF or C. **Decided: C** (Josh,
+   "QC B+C"). Capability admission is for reads only. The write side stays
+   exact-version, signed per Core release.
 4. **Recorded provenance (section 5):** accept that a family-admitted patch
    has no recorded source commit or image digest, or keep exact entries.
 
@@ -198,9 +209,10 @@ for a capability only when all of these hold:
    and adapter select it (`_selects`, unchanged).
 4. The existing evidence check passes unchanged: both observations stable,
    the boolean probes for the capability passed, and the selected reference
-   names the compiled `contract_fingerprint` (section 2.2). Under basis A
-   (section 3.3) the observed-behaviour digest must also equal the signed
-   one.
+   names the compiled `contract_fingerprint` (section 2.2). That is basis B,
+   the decided basis (section 3.3). Basis A, which would also require the
+   observed-behaviour digest to equal the signed one, is not in the first
+   build (HAMCP-604).
 5. For a write-capable class, `write_scope` allows it (section 6).
 6. The existing cross-surface checks still hold. For example, the child-device
    probe profile still needs the exact ha-mcp device adapter at catalog
@@ -216,7 +228,10 @@ versions did. A behaviour change that the probe still accepts is admitted.
 Only a change the probe rejects, such as an extra device-record field under a
 strict profile, quarantines that capability.
 
-### 3.3 Admission basis [JOSH]
+### 3.3 Admission basis (decided: B)
+
+Josh, "QC B+C" (section 0, item 2): basis B. Basis A is not built in the
+first release; HAMCP-604 (Backlog, 2.15.0 or later) is its later evaluation.
 
 - **A. Observed-behaviour digest.** Each family-eligible capability gets a
   digest of a normalized Core response (for example the field set and types
@@ -233,9 +248,10 @@ strict profile, quarantines that capability.
   Josh limits exposure through the capability list he signs into each family
   entry and through the write scope (section 6).
 
-Recommendation: **B with C** for the first release. It removes the common
-pain and claims nothing the code does not do. A can follow per capability,
-where a probe reads a response worth digesting.
+The recommendation was **B with C** for the first release, and that is what
+was decided. It removes the common pain and claims nothing the code does not
+do. A can follow per capability, where a probe reads a response worth
+digesting (HAMCP-604).
 
 ### 3.4 What does not change
 
@@ -287,7 +303,10 @@ per-capability probes (section 3.3), with no recorded provenance for that
 patch.
 Health and audit must say so (section 8).
 
-## 6. Write-capable capabilities [JOSH]
+## 6. Write-capable capabilities (decided: C)
+
+Josh, "QC B+C" (section 0, item 3): option C. Capability admission is for
+reads only, and the write side stays exact-version, signed per Core release.
 
 `CoreCapabilityClass.mutation_capable` (`models.py:88`) names the classes that
 can change Home Assistant: typed helper and ordinary operations, F3 mutation
@@ -303,8 +322,8 @@ helper options and scene operations.
   entry is signed for that patch. Reads keep working after a patch update.
   Writes wait for one signing round, as today.
 
-Recommendation: **C**. This is the only write recommendation in this
-design, and it does not depend on section 0 items 2 or 4. Reads keep working
+Recommendation, now decided: **C**. This is the only write recommendation in
+this design, and it does not depend on section 0 items 2 or 4. Reads keep working
 after a routine patch, and write admission stays as it is. Under C the family
 still admits the semantic read classes whose probe is transport readiness
 only, such as template semantics; section 3.3 and the health text cover that.
@@ -336,8 +355,9 @@ Additive, bounded, closed values only:
   for family authority.
 - The family id and the reference versions (bounded) when the basis is
   `signed_family`.
-- `admission_gate` for a `signed_family` capability: `boolean_probe` under
-  basis B, or `observed_digest` under basis A. Health text for
+- `admission_gate` for a `signed_family` capability: `boolean_probe` (basis
+  B, decided). `observed_digest` is reserved for basis A if HAMCP-604 adopts
+  it later. Health text for
   `boolean_probe` says the capability was admitted on transport and shape
   probes for an unreviewed patch, not on a comparison of Core's behaviour.
 - Closed refusal reasons: `family_patch_excluded`, `family_patch_below_minimum`,
@@ -389,7 +409,8 @@ Admission basis (section 3.3):
 - A probe fixture whose Core payload changes in a way the boolean probe still
   accepts. Under B, the stamped `semantic_fingerprint` is unchanged and the
   capability stays admissible under a family entry, with `admission_gate:
-  boolean_probe`. Under A, the same fixture quarantines the capability.
+  boolean_probe`. This pins the disclosed limit of the decided basis B. (Under
+  A, HAMCP-604, the same fixture would quarantine the capability.)
 - A device record with an extra field under a strict probe profile: that
   capability is withheld, and its siblings stay admitted.
 - Under C, a write-capable capability on a family-admitted patch is
@@ -398,12 +419,12 @@ Admission basis (section 3.3):
   `admission_gate`, and no raw version list beyond the bound.
 
 Every guard gets a mutant, and each mutant must make at least one test fail.
-The mutants cover the probe producer in `source.py`, not only a test double:
+The mutants cover the real probe code, not only a test double:
 
-- Under A, a mutant where `source.py` keeps copying the compiled
-  `contract_fingerprint` instead of computing the observed digest must fail
-  the payload-change fixture. Injecting a mismatched fingerprint into a test
-  double does not count.
+- Only if HAMCP-604 later adopts A: a mutant where `source.py` keeps copying
+  the compiled `contract_fingerprint` instead of computing the observed
+  digest must fail the payload-change fixture. Injecting a mismatched
+  fingerprint into a test double does not count.
 - Under B, a mutant that drops a probe condition (for example admits
   `core.direct_device_registry_read` without the strict field-set check)
   must fail the extra-field fixture.
@@ -415,7 +436,7 @@ The mutants cover the probe producer in `source.py`, not only a test double:
 | PR | Scope | Protected files | Review |
 | --- | --- | --- | --- |
 | 1 | Family entry model, family revocation, journal schema version, parser negative tests | `ha_core_readmission/registry_models.py`, `signed_registry/models.py` (if the revocation type is shared) | Codex security review, one round (register: "build in 2.15 with Codex") |
-| 2 | Runtime admission: family lookup and `family_id` revocation behind every lookup in section 2.1 (`probe_profile_for`, `selections`, `refresh_for_missing_release`), write scope, ordering, closed reasons; under basis A, the observed digest in `source.py` | `ha_core_readmission/registry.py`, `coordinator.py`, `models.py`, `ha_mcp_readmission/registry.py` (shared authority class; ha-mcp behaviour unchanged), and under A `source.py` and `observation.py` | Cursor, security section |
+| 2 | Runtime admission: family lookup and `family_id` revocation behind every lookup in section 2.1 (`probe_profile_for`, `selections`, `refresh_for_missing_release`), write scope (reads only, option C), ordering, closed reasons. No observed digest: basis B is decided, and basis A is HAMCP-604 | `ha_core_readmission/registry.py`, `coordinator.py`, `models.py`, `ha_mcp_readmission/registry.py` (shared authority class; ha-mcp behaviour unchanged) | Cursor, security section |
 | 3 | Health and audit fields (section 8) | health projection, audit, output schema | Cursor |
 | 4 | Signing utility, runbook, this document's acceptance section | signing scripts, `docs/CORE_RELEASE_REGISTRY.md`, `docs/CORE_REGISTRY_ONE_TAP_RUNBOOK.md` | Cursor |
 
@@ -431,4 +452,5 @@ update) is a separate owner-authorized stage.
   compare responses, not only probe results. The 2026.9.0/.1/.2 lanes are the
   nearest existing evidence; this design did not re-run them.
 - Which capabilities have a Core response worth digesting under basis A.
+  That is now HAMCP-604's question, not this build's.
 - The exact health and audit schema files the PR 3 fields touch.
