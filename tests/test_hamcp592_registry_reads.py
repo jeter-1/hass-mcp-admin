@@ -291,6 +291,32 @@ class UniqueIdTests(RegistryTestCase):
                             **lookup_map({entity_id: rows[entity_id] for entity_id in expected})})
                 self.assertEqual([row["entity_id"] for row in reply["data"]["entities"]], expected)
 
+    async def test_a_cursor_is_bound_to_the_narrowing(self):
+        # Both matches are synthetic lights, so each narrowing keeps the same match set:
+        # only the arguments differ, and the cursor must still be refused.
+        twin = {**deepcopy(LAMP_2), "unique_id": f"unique-{ENTITY}"}
+        ws_map = {ENTITY_LIST: [LAMP, twin], **lookup_map(
+            {ENTITY: extended(LAMP), twin["entity_id"]: extended(twin)})}
+        first, _, _ = await native(
+            lambda: compatibility.list_entity_registry(unique_id=f"unique-{ENTITY}", limit=1),
+            ws_map=ws_map)
+        self.assertTrue(first["data"]["has_more"])
+        cursor = first["data"]["next_cursor"]
+        second, _, _ = await native(
+            lambda: compatibility.list_entity_registry(
+                unique_id=f"unique-{ENTITY}", limit=1, cursor=cursor),
+            ws_map=ws_map)
+        self.assertEqual([row["entity_id"] for row in second["data"]["entities"]],
+                         [twin["entity_id"]])
+        for kwargs in ({"domain": "light"}, {"platform": "synthetic"}):
+            with self.subTest(kwargs=kwargs):
+                reply, _, ws = await native(
+                    lambda: compatibility.list_entity_registry(
+                        unique_id=f"unique-{ENTITY}", cursor=cursor, **kwargs),
+                    ws_map=ws_map)
+                self.assertEqual(reply["error_code"], ErrorCode.INVALID_CURSOR.value)
+                self.assertEqual(ws.await_count, 0)
+
     async def test_no_match_reads_no_entries(self):
         reply, _, ws = await native(
             lambda: compatibility.list_entity_registry(unique_id="unique-light.synthetic"),
@@ -352,6 +378,24 @@ class EntityRefusalTests(RegistryTestCase):
             ({"domain": "Light"}, "domain", "invalid"),
             ({"platform": "synthetic platform"}, "platform", "invalid"),
             ({"domain": "x" * 65}, "domain", "invalid"),
+        ]
+        for kwargs, field, reason in cases:
+            with self.subTest(kwargs=str(kwargs)[:80]):
+                await self.refused(lambda: call(**kwargs), field, reason)
+
+    async def test_refusals_follow_the_documented_order(self):
+        # Each case breaks two adjacent rules; the earlier rule names the refusal.
+        call = compatibility.list_entity_registry
+        cases = [
+            ({"entity_ids": ENTITY, "unique_id": "u"}, "entity_ids", "not_a_list"),
+            ({"entity_ids": [ENTITY], "unique_id": "u", "query": "lamp"}, "unique_id",
+             "exclusive_with_entity_ids"),
+            ({"entity_ids": [ENTITY], "query": "lamp", "domain": "light"}, "query",
+             "not_allowed_with_lookup"),
+            ({"entity_ids": [], "domain": "light"}, "domain", "not_allowed_with_entity_ids"),
+            ({"entity_ids": ["Light.Synthetic"] * 51}, "entity_ids", "count_out_of_range"),
+            ({"unique_id": "x" * 256, "domain": "Light"}, "unique_id", "invalid"),
+            ({"domain": "Light", "platform": "synthetic platform"}, "domain", "invalid"),
         ]
         for kwargs, field, reason in cases:
             with self.subTest(kwargs=str(kwargs)[:80]):
