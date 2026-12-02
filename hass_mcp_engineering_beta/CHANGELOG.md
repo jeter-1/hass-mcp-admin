@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.4.2-beta.18 - 2.14.0 build, in progress (HAMCP-590)
+
+Builds on 2.4.2-beta.17 (2.13.0 build, HAMCP-573, #598). In progress: items
+land through reviewed pull requests into `release/2.14.0`, and the final
+release pull request completes this entry.
+
+- Version materialized on `release/2.14.0`, created from `main` at a1d317cb,
+  so item pull requests carry no version change. The release transition is
+  from 2.4.2-beta.17 to 2.4.2-beta.18.
+- Planned (2.14.0 decision sheet, answered "Approve sheet as recommended"
+  by Josh on 2026-12-02): native reads for delegated
+  reads with no native twin (HAMCP-591, 445), the remaining native parity
+  pairs and the retirement of delegated twins that reach full parity
+  (HAMCP-592, 582), Alarmo per-read shape checks (HAMCP-463), the
+  capability-compatibility design (HAMCP-156, docs), and fixes HAMCP-576,
+  595, 585, 574, 594, 596, 587, 588, 589, 593, 586, 575 and 580. None has
+  landed yet.
+- New in-progress `V2_4_2_BETA18` release notes and acceptance contract.
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.17 - 2.13.0 build, all items landed (HAMCP-573)
 
 Builds on 2.4.2-beta.16 (2.12.0 build, HAMCP-549, #572). Every item pull
