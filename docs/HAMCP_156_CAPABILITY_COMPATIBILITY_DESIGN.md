@@ -5,7 +5,8 @@ schema, version or protected-path change. The build is planned for 2.15
 (register row HAMCP-156, Josh Q6: "design in 2.14, build in 2.15").
 Base: `origin/release/2.14.0` = `a1d317cb2bb6ad7e1b99af1f25282496345cc0c0`.
 Citations are at that base, relative to `hass_mcp_engineering_beta/ha_mcp_engineering/`
-unless a full path is given.
+unless a full path is given. The cited `ha_core_readmission/` and
+`ha_mcp_readmission/` files are unchanged at the 2.14.0 tip `b12b244f`.
 
 ## 0. Decisions this design needs [JOSH]
 
@@ -25,11 +26,21 @@ unless a full path is given.
    This design keeps the intent of both rules: a version string or a probe
    alone still grants nothing. It changes who signs: Josh signs once per
    monthly Core release family, not once per patch.
-2. **Write-capable capabilities (section 6):** FF or C.
-3. **Recorded provenance (section 5):** accept that a family-admitted patch
+2. **Admission basis for an unreviewed patch (section 3.3).** Today's
+   per-capability check does not compare Core behaviour: it compares the
+   compiled contract with itself after a boolean probe passes (section 2).
+   A family-admitted patch would therefore be admitted on one of:
+   - **A. a new observed-behaviour digest**, computed from Core's actual
+     responses and signed in the family entry. This is new probe and
+     evidence architecture, and some classes have no response to digest; or
+   - **B. the boolean probes, accepted as coarse admission**, with health
+     and audit saying so.
+   Recommendation: B, with C from item 3. The build does not start until Josh
+   picks one.
+3. **Write-capable capabilities (section 6):** FF or C. Recommendation: C,
+   whatever Josh decides on items 2 and 4.
+4. **Recorded provenance (section 5):** accept that a family-admitted patch
    has no recorded source commit or image digest, or keep exact entries.
-
-The recommendation is FF on item 2 only if Josh accepts item 3. Otherwise C.
 
 ## 1. Register outcome
 
@@ -61,23 +72,66 @@ Three inputs must all hold before a Core capability is admitted
    (`VERIFIED_COMPATIBILITY`);
 3. two fresh authenticated observations that meet the selected contracts.
 
-The exact-version bind is in one place. `CoreAuthoritySelection.matches`
-(`models.py:531`) requires `subject_version == observation.version`.
 `CoreReleaseEntry` (`registry_models.py:60`) carries one `version` that must be
 a full `X.Y.Z` (`_VERSION`, `registry_models.py:20`), plus the source commit,
 tree, archive digest, OCI index and per-architecture manifests, the evidence
 digest, a probe profile and its digest, and one `CoreProfileReference`
 (capability, profile, version, adapter, `contract_fingerprint`) per capability.
 
-The per-capability check does not depend on the version. For each profile,
-`CoreCapabilityEvidence.contract_fingerprint_for` (`models.py:352`) returns
-the compiled fingerprint only when:
+### 2.1 Where the exact version is bound
 
-- the observation was stable across both snapshots;
-- the passed checks equal the profile's `required_checks` exactly; and
-- for a semantic capability class (`CoreCapabilityClass.semantic`,
-  `models.py:110`), the observed semantic fingerprint equals the profile's
-  compiled `contract_fingerprint`.
+The exact version string is compared in each of these lookups. A family path
+has to handle every one of them; changing one alone fails closed.
+
+| Lookup | Exact comparison | Family path |
+| --- | --- | --- |
+| `ReleaseRegistryAuthority.entry_for` (`ha_mcp_readmission/registry.py:88-103`) | `entry.server_name == server_name and entry.version == version` | Add a separate Core family lookup. This class is shared with ha-mcp, whose behaviour must not change. |
+| `ReleaseRegistryAuthority.revoked` (`ha_mcp_readmission/registry.py:105-109`) | `item.server_name == server_name and item.version == version` | Keep exact revocation. Add revocation by `family_id` (section 7); a family tombstone has no version, so this matcher cannot see it. |
+| `SignedReleaseRegistry.refresh_for_missing_release` (`ha_mcp_readmission/registry.py:476-490`), called from `runtime.py:834-837` when `compiled_exact_authority` is empty | skips the refresh only when `entry_for` or `revoked` matches | Treat a family-covered patch as present, or leave it under the existing rate limit; the build states which. |
+| `CoreReleaseRegistry.probe_profile_for` (`ha_core_readmission/registry.py:47-56`) | `revoked`, then `compiled_probe_profile`, then `entry_for` | Fall back to the family entry's probe profile after the exact lookups. |
+| `CoreReleaseRegistry.selections` (`ha_core_readmission/registry.py:58-100`) | `revoked`, `compiled_exact_authority`, `entry_for`; stamps `subject_version=version` | Resolve the family after exact; stamp the observed version as today. |
+| `CoreReleaseRegistry.selection_token` (`ha_core_readmission/registry.py:102-106`) | through the two above | Follows them. |
+| `compiled_probe_profile` (`probe_profiles.py:53-60`) | `SUPPORTED_CORE_RELEASES`; also used directly by `source.py:146`, `routes.py:741` and `runtime.py:1771` | Unchanged: compiled authority stays exact. |
+| `compiled_exact_authority` (`profiles.py:1439-1443`) | `SUPPORTED_CORE_RELEASES` | Unchanged. |
+| `CoreAuthoritySelection.matches` (`models.py:531-536`) | `subject_version == observation.version` | Unchanged, because `selections` stamps the observed version. |
+
+Exact revocation and exact-entry precedence stay as they are.
+
+### 2.2 What the per-capability check compares
+
+For each profile, `CoreCapabilityEvidence.contract_fingerprint_for`
+(`models.py:352-367`) returns the compiled fingerprint only when the
+observation was stable across both snapshots, the passed checks equal the
+profile's `required_checks`, and, for a semantic class
+(`CoreCapabilityClass.semantic`, `models.py:110`), the evidence's
+`semantic_fingerprint` equals the profile's `contract_fingerprint`.
+
+That evidence does not come from Core's responses. `contract_fingerprint`
+hashes the compiled profile: its ids, check names and response contract
+(`profiles.py:109-141`). When a boolean probe passes, `source.py:172-184`
+stamps `passed_checks` with the profile's own `required_checks` and, for a
+semantic class, `semantic_fingerprint` with the profile's own
+`contract_fingerprint`. The two snapshots are stable when those stamped
+records agree (`observation.py:233`). So the check confirms that the selected
+authority names the compiled contract, and that the boolean probe passed. It
+does not detect a change in Core's behaviour that the probe still accepts.
+
+The probes differ in how much they constrain:
+
+- **Transport readiness only.** `core.template_semantics` and
+  `core.integration_inspection_metadata_read` on `websocket_ok`;
+  `core.typed_helper_operation` on `state_shape`; governed configuration,
+  entity registry, scene, F3 mutation verification and the other
+  signed-later classes on `rest_ok and websocket_ok` (`source.py:256-327`).
+  The comments at `source.py:256-263` and `:280-295` say the probe is not
+  the semantic contract.
+- **Shape-constrained.** Under a strict probe profile, the direct device
+  registry read needs an exact field set (`device_registry.py:228-233`,
+  `source.py:210-218`). A device record with an extra field fails it.
+
+For an exact version this is safe enough because a person reviewed that
+version's source and CI evidence before signing it. The compiled contract
+and the probe are not the review.
 
 A failure quarantines only that capability (`coordinator.py:1011-1024`:
 `capability_observation_unstable`, `semantic_contract_unverified` or
@@ -87,9 +141,10 @@ A failure quarantines only that capability (`coordinator.py:1011-1024`:
 
 So for each Core patch Josh signs a new entry whose capability list and
 fingerprints are usually identical to the previous patch's. The entry adds the
-patch's version string, provenance and evidence digest.
+patch's version string, provenance and evidence digest, and it is the only
+record that someone reviewed that patch.
 
-### Already true, kept unchanged
+### 2.3 Already true, kept unchanged
 
 - **Isolated failures.** One missing or changed capability withholds only its
   consumers (`HA_CORE_CAPABILITY_AUTO_READMISSION.md`, "Independent
@@ -142,8 +197,10 @@ for a capability only when all of these hold:
 3. The capability is in the entry, and the entry's profile, profile version
    and adapter select it (`_selects`, unchanged).
 4. The existing evidence check passes unchanged: both observations stable,
-   the required checks exactly met, and, for a semantic class, the observed
-   semantic fingerprint equal to the signed `contract_fingerprint`.
+   the boolean probes for the capability passed, and the selected reference
+   names the compiled `contract_fingerprint` (section 2.2). Under basis A
+   (section 3.3) the observed-behaviour digest must also equal the signed
+   one.
 5. For a write-capable class, `write_scope` allows it (section 6).
 6. The existing cross-surface checks still hold. For example, the child-device
    probe profile still needs the exact ha-mcp device adapter at catalog
@@ -152,12 +209,35 @@ for a capability only when all of these hold:
 An exact entry still wins over a family entry for the same version. Compiled
 exact authority still wins over both (`_positive` ordering).
 
-Step 4 is today's code. It is the test that "Engineering actually uses" a
-capability as it was reviewed. A patch that changes a capability's semantics
-changes its fingerprint or fails a required check, and only that capability is
-quarantined.
+Step 4 under basis B is today's code. It shows that Engineering's compiled
+contract is the one Josh signed and that the boolean probe passed on the
+patch. It does not show that the patch behaves as the reviewed reference
+versions did. A behaviour change that the probe still accepts is admitted.
+Only a change the probe rejects, such as an extra device-record field under a
+strict profile, quarantines that capability.
 
-### 3.3 What does not change
+### 3.3 Admission basis [JOSH]
+
+- **A. Observed-behaviour digest.** Each family-eligible capability gets a
+  digest of a normalized Core response (for example the field set and types
+  of the response its probe reads), computed in `source.py` instead of the
+  stamped compiled value. The family entry signs the digests seen on the
+  reference versions, and a patch whose digest differs is quarantined. Cost:
+  new probe and evidence architecture, a new evidence schema, and new
+  reference evidence. Some classes have no response to digest: template
+  semantics, writes and F3 verification are judged on transport readiness
+  today. Those would stay exact-only under A.
+- **B. Coarse-probe admission, disclosed.** Admit on today's boolean probes.
+  Health and audit say the capability was admitted on transport and shape
+  probes for an unreviewed patch, not on a behaviour comparison (section 8).
+  Josh limits exposure through the capability list he signs into each family
+  entry and through the write scope (section 6).
+
+Recommendation: **B with C** for the first release. It removes the common
+pain and claims nothing the code does not do. A can follow per capability,
+where a probe reads a response worth digesting.
+
+### 3.4 What does not change
 
 - Leases, generations, retirement on version change, two-snapshot evidence,
   F3 pre-dispatch refresh, durable intent and readback.
@@ -171,13 +251,16 @@ quarantined.
 
 A probe that passes is observation, and observation cannot authorize itself
 (ADR-020). The family entry is the authority. It is signed after review of at
-least one reference version and states exactly which capabilities, with which
-fingerprints, Josh accepts for that monthly line.
+least one reference version, and states which capabilities Josh accepts for
+that monthly line and on which basis (section 3.3).
 
-Home Assistant ships one minor release a month (`YYYY.M.0`) with patch
-releases after it. New features and breaking changes land in the minor release.
-So the family boundary falls where semantic change is expected. Each monthly
-release still needs its own signing round. Each patch no longer does.
+The family entry does not prove that a later patch behaves like the reviewed
+reference. Under basis B it rests on two things: Home Assistant ships one
+minor release a month (`YYYY.M.0`), and new features and breaking changes land
+in that release, with patch releases after it carrying fixes. A patch fix can
+still change behaviour that a coarse probe accepts. Under basis A the digest
+narrows that for the capabilities it covers. Each monthly release still needs
+its own signing round. Each patch no longer does.
 
 ## 5. What stays signed, and what is lost
 
@@ -188,7 +271,8 @@ Stays signed:
 - **Holds and revocations.** They must reach the device without an
   Engineering release (section 7).
 - **Each monthly release.** A new `YYYY.M` needs a new family entry, because
-  a minor release can change semantics that no compiled fingerprint covers.
+  a minor release can change semantics that neither the compiled fingerprint
+  nor a boolean probe detects.
 - **Write-capable capabilities under option C** (section 6).
 
 Lost for a family-admitted patch: recorded source and image provenance. An
@@ -199,7 +283,8 @@ observation interface does not expose the running Core image digest either
 ([Core registry](CORE_RELEASE_REGISTRY.md): "Do not describe version
 agreement as a cryptographic running-image proof"). So a family-admitted
 patch is admitted on Josh's signed family decision plus the live
-per-capability evidence, with no recorded provenance for that patch.
+per-capability probes (section 3.3), with no recorded provenance for that
+patch.
 Health and audit must say so (section 8).
 
 ## 6. Write-capable capabilities [JOSH]
@@ -210,16 +295,21 @@ verification, governed configuration, registry, exposure, label, deletion,
 helper options and scene operations.
 
 - **FF:** `write_scope: reads_and_writes`. Writes are admitted under the
-  family like reads, gated by the same fingerprints. External approval, exact
+  family like reads, gated by the same probes. Today those are transport
+  readiness for every write class (section 2.2). External approval, exact
   target binding, F3 pre-dispatch refresh and readback are unchanged.
 - **C:** family entries are `reads_only`. A write-capable capability on a
   family-admitted patch stays `positive_authority_missing` until an exact
   entry is signed for that patch. Reads keep working after a patch update.
   Writes wait for one signing round, as today.
 
-Recommendation: **C** for the first release of this feature. It removes the
-common pain (reads lost after a routine patch) and leaves write admission as it
-is. FF can follow once the family path has run through a few patches.
+Recommendation: **C**. This is the only write recommendation in this
+design, and it does not depend on section 0 items 2 or 4. Reads keep working
+after a routine patch, and write admission stays as it is. Under C the family
+still admits the semantic read classes whose probe is transport readiness
+only, such as template semantics; section 3.3 and the health text cover that.
+FF needs its own decision later, and under basis B it would admit writes on
+transport readiness.
 
 ## 7. Holds and revocation
 
@@ -227,6 +317,9 @@ is. FF can follow once the family path has run through a few patches.
   (`signed_registry/models.py:793`). It stays.
 - Add a family revocation: a signed tombstone for one `family_id`. It revokes
   every admission that came from that entry. It does not touch exact entries.
+  `revoked` matches on version only (section 2.1), so the family path needs
+  its own revocation lookup by `family_id`, checked in `probe_profile_for`
+  and `selections` before the family entry is used.
 - Add a patch hold, expressed as `excluded_patches` in a re-signed family
   entry. A sequence-newer envelope replaces the old entry, and the
   existing replay and rollback refusal stops an older envelope coming back.
@@ -243,6 +336,10 @@ Additive, bounded, closed values only:
   for family authority.
 - The family id and the reference versions (bounded) when the basis is
   `signed_family`.
+- `admission_gate` for a `signed_family` capability: `boolean_probe` under
+  basis B, or `observed_digest` under basis A. Health text for
+  `boolean_probe` says the capability was admitted on transport and shape
+  probes for an unreviewed patch, not on a comparison of Core's behaviour.
 - Closed refusal reasons: `family_patch_excluded`, `family_patch_below_minimum`,
   `family_write_scope`, `family_revoked`.
 
@@ -263,32 +360,62 @@ enough to act as the family gate.
 
 ## 10. Negative tests the build must carry
 
+Version and family:
+
 - An observed version outside the family (another month, another year, a
   four-part or suffixed version) is refused.
 - An excluded patch and a patch below `minimum_patch` are refused with their
   closed reasons.
-- A capability with a changed semantic fingerprint is quarantined while its
-  siblings stay admitted.
-- A family-revoked entry withdraws every admission it made at the next
-  verified refresh and at acquisition; exact entries are unaffected.
+- An observed patch inside a signed family is selected only after
+  `selections` resolves the family, and `probe_profile_for` returns the
+  family's probe profile for it.
+- An exact entry and a family entry for the same version select the exact
+  entry; compiled exact authority wins over both.
 - An older envelope that still has the entry is refused (rollback).
-- Under C, a write-capable capability on a family-admitted patch is
-  `positive_authority_missing`, and its read siblings are admitted.
 - A family entry naming an unknown profile, adapter or capability grants
   nothing.
-- An exact entry and a family entry for the same version select the exact
-  entry.
-- Health shows `signed_family` and `provenance: not_recorded`, and no raw
-  version list beyond the bound.
+
+Revocation:
+
+- A family tombstone removes that family's selections on the next verified
+  refresh and at acquisition; exact entries and exact revocations are
+  unaffected.
+- An exact revocation of a patch inside a family still denies it.
+- ha-mcp's `entry_for` and `revoked` results are unchanged by the Core family
+  lookup.
+
+Admission basis (section 3.3):
+
+- A probe fixture whose Core payload changes in a way the boolean probe still
+  accepts. Under B, the stamped `semantic_fingerprint` is unchanged and the
+  capability stays admissible under a family entry, with `admission_gate:
+  boolean_probe`. Under A, the same fixture quarantines the capability.
+- A device record with an extra field under a strict probe profile: that
+  capability is withheld, and its siblings stay admitted.
+- Under C, a write-capable capability on a family-admitted patch is
+  `positive_authority_missing`, and its read siblings are admitted.
+- Health shows `signed_family`, `provenance: not_recorded` and the
+  `admission_gate`, and no raw version list beyond the bound.
 
 Every guard gets a mutant, and each mutant must make at least one test fail.
+The mutants cover the probe producer in `source.py`, not only a test double:
+
+- Under A, a mutant where `source.py` keeps copying the compiled
+  `contract_fingerprint` instead of computing the observed digest must fail
+  the payload-change fixture. Injecting a mismatched fingerprint into a test
+  double does not count.
+- Under B, a mutant that drops a probe condition (for example admits
+  `core.direct_device_registry_read` without the strict field-set check)
+  must fail the extra-field fixture.
+- A mutant that skips the `family_id` revocation lookup, and one that lets a
+  family entry win over an exact entry, must each fail.
 
 ## 11. 2.15 build plan
 
 | PR | Scope | Protected files | Review |
 | --- | --- | --- | --- |
 | 1 | Family entry model, family revocation, journal schema version, parser negative tests | `ha_core_readmission/registry_models.py`, `signed_registry/models.py` (if the revocation type is shared) | Codex security review, one round (register: "build in 2.15 with Codex") |
-| 2 | Runtime admission: family selection in `matches` and `_positive`, write scope, ordering, closed reasons | `ha_core_readmission/models.py`, `coordinator.py`, `registry.py` | Cursor, security section |
+| 2 | Runtime admission: family lookup and `family_id` revocation behind every lookup in section 2.1 (`probe_profile_for`, `selections`, `refresh_for_missing_release`), write scope, ordering, closed reasons; under basis A, the observed digest in `source.py` | `ha_core_readmission/registry.py`, `coordinator.py`, `models.py`, `ha_mcp_readmission/registry.py` (shared authority class; ha-mcp behaviour unchanged), and under A `source.py` and `observation.py` | Cursor, security section |
 | 3 | Health and audit fields (section 8) | health projection, audit, output schema | Cursor |
 | 4 | Signing utility, runbook, this document's acceptance section | signing scripts, `docs/CORE_RELEASE_REGISTRY.md`, `docs/CORE_REGISTRY_ONE_TAP_RUNBOOK.md` | Cursor |
 
@@ -299,8 +426,9 @@ update) is a separate owner-authorized stage.
 ## 12. Not checked
 
 - ha-mcp per-tool fingerprint completeness (section 9).
-- Whether every compiled semantic fingerprint is stable across real Core
-  patch releases. That needs CI lanes for at least two patches of one month.
-  The 2026.9.0/.1/.2 lanes are the nearest existing evidence; this design
-  did not re-run them.
+- How often a real Core patch changes behaviour that today's boolean probes
+  accept. That needs CI lanes for at least two patches of one month that
+  compare responses, not only probe results. The 2026.9.0/.1/.2 lanes are the
+  nearest existing evidence; this design did not re-run them.
+- Which capabilities have a Core response worth digesting under basis A.
 - The exact health and audit schema files the PR 3 fields touch.

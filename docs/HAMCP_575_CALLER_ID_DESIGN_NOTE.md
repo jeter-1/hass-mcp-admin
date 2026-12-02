@@ -10,9 +10,11 @@ Base: `origin/release/2.14.0` = `a1d317cb2bb6ad7e1b99af1f25282496345cc0c0`
 
 ## 0. Direction (decision sheet, 2026-12-02)
 
-1. **2.14: disclose the limit** (section 5). caller_id stays a hash of the
-   client address, and `caller_id_basis: "client_address"` says so wherever
-   caller_id is returned or audited.
+1. **2.14: disclose the limit in the docs only** (section 5). caller_id
+   stays a hash of the client address. `docs/SECURITY.md` and
+   `OBSERVABILITY.md` say that every client behind one relay peer shares one
+   caller_id and one rate bucket. 2.14 adds no runtime field; a
+   `caller_id_basis` field is out unless separately approved.
 2. **2.15: choose how to tell relay clients apart [JOSH]** (section 4):
    per-client access secrets or a non-authoritative session label.
 
@@ -81,18 +83,19 @@ shared path secret. Section 4 replaces it.
   today tied to the release-registry setting, so this needs a transport
   decision first.
 
-## 5. 2.14: disclose the limit
+## 5. 2.14: disclose the limit (docs only)
 
-- Add `caller_id_basis: "client_address"` wherever caller_id is returned or
-  audited, as a fixed value, so a reader can see that two calls with the
-  same caller_id may be two clients.
-- Update `OBSERVABILITY.md` and `docs/SECURITY.md` to say that behind the
-  Nabu Casa path every client shares one caller_id and one rate bucket, and
-  that caller_id is attribution, not authentication.
-- Files: the audit and output models (PROTECTED, under
-  `hass_mcp_engineering_beta/ha_mcp_engineering/`), output schemas, docs and
-  tests. The field needs Josh's named OK for those files; until then only
-  the docs can change. Size S.
+- **Done in 2.14, docs only.** `docs/SECURITY.md` (the Beta 24 ingress
+  section) and the `caller_id` audit row in `OBSERVABILITY.md` say that
+  caller_id is a hash of the client address, not an authenticated identity,
+  and that behind the Nabu Casa path every client shares one caller_id and
+  one rate bucket. Nothing under `hass_mcp_engineering_beta/ha_mcp_engineering/`
+  changes.
+- **Not in 2.14: a runtime `caller_id_basis` field.** A fixed
+  `caller_id_basis: "client_address"` value wherever caller_id is returned
+  or audited would let a reader see the limit in the data itself. It touches
+  the protected audit and output models and the output schemas, so it is out
+  unless Josh approves it separately [JOSH]. Size S if approved.
 
 ## 6. Negative tests (for any runtime scope)
 
