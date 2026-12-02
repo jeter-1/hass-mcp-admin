@@ -16,6 +16,9 @@ sys.path.insert(0, str(BETA))
 from ha_mcp_engineering.tools.registry import ENGINEERING_STATIC_TOOL_COUNT  # noqa: E402
 
 RELEASE = "2.12.0"
+# The 2.12.0 totals (static, connector total, delegated). The 2.12.0 sections
+# are history: a later release adds tools without rewriting them (HAMCP-591).
+RELEASE_TOTALS = (91, 117, 26)
 TOTALS = re.compile(
     r"The\s+2\.12\.0\s+catalog\s+is\s+(\d+)\s+Engineering\s+tools,\s+(\d+)\s+"
     r"with\s+the\s+(\d+)\s+upstream\s+tools\."
@@ -88,9 +91,14 @@ class ToolAuditCatalogCountTests(unittest.TestCase):
         self.assertEqual(self.counts["static_registered"], self.static)
         self.assertEqual(self.static + self.delegated, self.total)
 
-    def test_release_sections_state_the_registered_totals(self):
+    def test_release_sections_state_the_release_totals(self):
         self.assertGreaterEqual(len(release_sections(self.text, RELEASE)), 2)
-        self.assertEqual(count_errors(self.text, self.static, self.total, self.delegated), [])
+        self.assertEqual(count_errors(self.text, *RELEASE_TOTALS), [])
+
+    def test_the_release_totals_are_consistent_and_not_above_the_code(self):
+        static, total, delegated = RELEASE_TOTALS
+        self.assertEqual(static + delegated, total)
+        self.assertLessEqual(static, self.static)
 
     def test_pin_refuses_a_stale_or_missing_sentence(self):
         sentence = (

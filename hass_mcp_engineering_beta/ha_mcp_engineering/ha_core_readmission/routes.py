@@ -338,6 +338,12 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # HAMCP-445/591: GET /api/states and config/entity_registry/list
     # (native_reads.contracts.SCENES.requirements; a test pins the equality).
     "list_scenes": ("core.basic_rest_read", "core.non_device_registry_read"),
+    # HAMCP-591: config/label_registry/list, config/category_registry/list
+    # and GET /api/states (native_reads.contracts LABELS, CATEGORIES and
+    # GROUPS requirements; a test pins each equality).
+    "list_labels": ("core.non_device_registry_read",),
+    "list_categories": ("core.basic_websocket_read",),
+    "list_groups": ("core.basic_rest_read",),
     # HAMCP-225: trace/list and trace/get with domain automation only.
     "capture_automation_trace": ("core.automation_trace_read",),
     "render_template": ("core.template_semantics",),

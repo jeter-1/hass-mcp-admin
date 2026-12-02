@@ -794,7 +794,7 @@
    "name": "Groups (YAML group: and group helpers)",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "YAML group: readable only if defined directly in configuration.yaml; group helpers and groups in packages/includes are not stored-config readable; no group write path (helper type set is input_boolean/input_number).",
+   "completeness_reason": "Native list of loaded group entities (list_groups, HAMCP-591). YAML group: readable only if defined directly in configuration.yaml; group helpers and groups in packages/includes are not stored-config readable; no group write path (helper type set is input_boolean/input_number).",
    "read_paths": [
     {
      "tool": "ha_config_list_groups",
@@ -815,6 +815,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "\"ha_config_list_groups\""
+      }
+     ]
+    },
+    {
+     "tool": "list_groups",
+     "provider": "direct_ha_api",
+     "purpose_binding": "group_list_read_v1",
+     "admission": "native; core.basic_rest_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 1: Engineering-native list of the loaded group.* entities from GET /api/states (search.core_contracts state_rows) under the request's Core lease. Returns entity_id, object_id, friendly_name, icon, state, member_count, entity_ids (at most 200, with entity_ids_truncated), order, auto, last_changed, last_updated, last_reported, context (id, parent_id, user_id) and invalid_fields. Runtime state only: no YAML group: definition or group helper config entry is read. Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or a member list is capped.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_groups\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"list_groups\": (\"core.basic_rest_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_groups("
       }
      ]
     },
@@ -3710,7 +3732,7 @@
    "name": "Label registry",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Readable and create/update writable only on signed Core 2026.10.1/10.3; delete absent by design.",
+   "completeness_reason": "Native label list (list_labels, HAMCP-591) and delegated read. Readable and create/update writable only on signed Core 2026.10.1/10.3; delete absent by design.",
    "read_paths": [
     {
      "tool": "ha_config_get_label",
@@ -3731,6 +3753,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/label_registry.py",
        "anchor": "READ_COMMANDS = (\"config/label_registry/list\",)"
+      }
+     ]
+    },
+    {
+     "tool": "list_labels",
+     "provider": "direct_ha_api",
+     "purpose_binding": "label_list_read_v1",
+     "admission": "native; core.non_device_registry_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 1: Engineering-native list of the label registry from config/label_registry/list (search.core_contracts label_rows) under the request's Core lease. Returns label_id, name, color, icon, description, created_at, modified_at and invalid_fields; optional label_id filter (closed pattern). Pages of at most 200 by label_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the sanitizer redacts or truncates.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_labels\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"list_labels\": (\"core.non_device_registry_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_labels("
       }
      ]
     }
@@ -3790,7 +3834,7 @@
    "name": "Category registry",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Read delegated; only assignment (not category CRUD) is writable.",
+   "completeness_reason": "Native category list (list_categories, HAMCP-591) and delegated read; only assignment (not category CRUD) is writable.",
    "read_paths": [
     {
      "tool": "ha_config_get_category",
@@ -3811,6 +3855,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/profiles.py",
        "anchor": "\"websocket_label_registry_list\"\n\"websocket_entity_registry_list\","
+      }
+     ]
+    },
+    {
+     "tool": "list_categories",
+     "provider": "direct_ha_api",
+     "purpose_binding": "category_list_read_v1",
+     "admission": "native; core.basic_websocket_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 1: Engineering-native list of one scope's categories from config/category_registry/list (search.core_contracts category_rows, scope required, closed pattern [a-z_]{1,32}) under the request's Core lease. Returns category_id, scope, name, icon, created_at, modified_at and invalid_fields; optional category_id filter (closed pattern). Like the delegated twin it relies on core.basic_websocket_read (transport authority only): no compiled profile attests the category_registry read. Pages of at most 200 by category_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the sanitizer redacts or truncates.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_categories\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"list_categories\": (\"core.basic_websocket_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_categories("
       }
      ]
     }
@@ -6978,7 +7044,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "00f813304e0e6776fe51c4e6f4d673f88cc87026257fa7a924cecc69e1df9118",
+   "fingerprint": "e229e72d4f4b17c2d8e65eae8a4361b04d25a70281be75a76cc1bf2fd8fd4a1b",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7156,11 +7222,14 @@
     "native:list_automations": "bc3c2b0aa5274a36",
     "native:list_blueprints": "4a3dcf3ec97681ca",
     "native:list_capabilities": "cc6257881ccd303d",
+    "native:list_categories": "8331dab7c57a8a4d",
     "native:list_change_plans": "9aeb83607b2444d3",
     "native:list_dashboards": "af083aaebb2eeb41",
     "native:list_devices": "ede1c3a4074fe97e",
     "native:list_entity_registry": "b09acf9c0fda16dd",
     "native:list_execution_tasks": "7e4c000880025b8d",
+    "native:list_groups": "b3105239ff68fec8",
+    "native:list_labels": "332ed209b741853b",
     "native:list_scenes": "f987c964ec1d4704",
     "native:list_script_traces": "934fb2d85ef8ba30",
     "native:list_services": "af01a6059f79814b",
@@ -7233,7 +7302,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "23311280cc837aa6cd4c8d75cbe8caafd9ddd031ba59a623b7913a2bdd5faa8b",
+   "fingerprint": "8ea2617a1713bb26f020749ca5691e1832e2fb8d20a17307eec15109f8e85e97",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7259,6 +7328,9 @@
     "analytical_policy:ha_search": "daf182355db4ceb9",
     "analytical_policy:handoff_generation": "56fedd8926eb442c",
     "analytical_policy:incident_correlation": "294ec14845704317",
+    "analytical_policy:list_categories": "94cd5f76040b22f8",
+    "analytical_policy:list_groups": "f552a79a7d2fbec9",
+    "analytical_policy:list_labels": "bf7f506fce77db77",
     "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
@@ -7313,7 +7385,10 @@
     "provider_matrix:handoff_generation": "a09ba7747e029885",
     "provider_matrix:incident_correlation": "333171d6247e731f",
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
+    "provider_matrix:list_categories": "4abe2b2488b9baba",
     "provider_matrix:list_dashboards": "d14feb2fbc9d8c95",
+    "provider_matrix:list_groups": "f9324722adf38e79",
+    "provider_matrix:list_labels": "ec727eaaf1bd19f7",
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
     "provider_matrix:list_services": "ccad9f364543778c",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
@@ -7453,11 +7528,14 @@
     "tool_capability:list_automations": "4387679d18f6817b",
     "tool_capability:list_blueprints": "f4a74831b727f2af",
     "tool_capability:list_capabilities": "bae446938ecf8e89",
+    "tool_capability:list_categories": "f51fc2e30ae1c558",
     "tool_capability:list_change_plans": "bbf1fc33a8c96874",
     "tool_capability:list_dashboards": "faec9ca7a604bab6",
     "tool_capability:list_devices": "cf815b121c56897a",
     "tool_capability:list_entity_registry": "a3ac76396a8450a2",
     "tool_capability:list_execution_tasks": "bbf1fc33a8c96874",
+    "tool_capability:list_groups": "f51fc2e30ae1c558",
+    "tool_capability:list_labels": "f51fc2e30ae1c558",
     "tool_capability:list_scenes": "f51fc2e30ae1c558",
     "tool_capability:list_script_traces": "8171d54e0e02451e",
     "tool_capability:list_services": "66c3ef0b898d55eb",

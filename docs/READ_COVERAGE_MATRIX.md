@@ -142,7 +142,7 @@ Do not edit the generated block by hand.
 | Automations, scripts, scenes, groups and blueprints | [Automations (UI-managed storage and YAML-defined)](#automations) | partial | 6 | 6 | RCG-001 |
 | Automations, scripts, scenes, groups and blueprints | [Scripts](#scripts) | partial | 5 | 3 | RCG-002, RCG-003 |
 | Automations, scripts, scenes, groups and blueprints | [Scenes](#scenes) | partial | 4 | 2 | RCG-004, RCG-005, RCG-006, RCG-007 |
-| Automations, scripts, scenes, groups and blueprints | [Groups (YAML group: and group helpers)](#groups) | partial | 5 | 1 | RCG-008, RCG-009, RCG-010 |
+| Automations, scripts, scenes, groups and blueprints | [Groups (YAML group: and group helpers)](#groups) | partial | 6 | 1 | RCG-008, RCG-009, RCG-010 |
 | Automations, scripts, scenes, groups and blueprints | [Blueprints](#blueprints) | partial | 5 | 0 | RCG-011, RCG-012 |
 | YAML, packages, secrets and restore state | [YAML templates](#yaml-templates) | partial | 4 | 1 | RCG-013, RCG-014, RCG-015 |
 | YAML, packages, secrets and restore state | [Packages, configuration.yaml paths and !include files](#packages-and-yaml-files) | partial | 3 | 0 | RCG-016, RCG-017, RCG-018 |
@@ -162,8 +162,8 @@ Do not edit the generated block by hand.
 | Registries | [Device registry](#device-registry) | partial | 2 | 0 | RCG-055, RCG-056 |
 | Registries | [Area registry](#area-registry) | partial | 2 | 0 | RCG-057 |
 | Registries | [Floor registry](#floor-registry) | partial | 1 | 0 | RCG-058 |
-| Registries | [Label registry](#label-registry) | partial | 1 | 1 | RCG-059 |
-| Registries | [Category registry](#category-registry) | partial | 1 | 1 | RCG-060 |
+| Registries | [Label registry](#label-registry) | partial | 2 | 1 | RCG-059 |
+| Registries | [Category registry](#category-registry) | partial | 2 | 1 | RCG-060 |
 | Integrations, states and services | [Config entries and integrations](#config-entries-and-integrations) | partial | 6 | 0 | RCG-061, RCG-062 |
 | Integrations, states and services | [Entity states, search, overview and templates](#entity-states) | complete | 8 | 4 | - |
 | Integrations, states and services | [Service catalog](#services-catalog) | partial | 3 | 0 | RCG-063 |
@@ -312,11 +312,12 @@ Completeness: **partial**. Native list of loaded scene entities (list_scenes, HA
 <a id="groups"></a>
 #### Groups (YAML group: and group helpers) (`groups`)
 
-Completeness: **partial**. YAML group: readable only if defined directly in configuration.yaml; group helpers and groups in packages/includes are not stored-config readable; no group write path (helper type set is input_boolean/input_number).
+Completeness: **partial**. Native list of loaded group entities (list_groups, HAMCP-591). YAML group: readable only if defined directly in configuration.yaml; group helpers and groups in packages/includes are not stored-config readable; no group write path (helper type set is input_boolean/input_number).
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
 | `ha_config_list_groups` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 (automatic_read) | upstream:ha_config_list_groups (automatic_read in stock policies 7.14.2 through 8.6.0); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown)) | partial | Delegated paged list (limit/offset) of groups. UNCERTAIN: upstream semantics - believed to list service-created groups, not YAML group: definitions or group helper config entries; verify upstream source. | `upstream_tool_policy_9_2_0.json` `"ha_config_list_groups"`<br>`upstream_reads_8_6.py` `'ha_config_list_groups': '`<br>`routes.py` `"ha_config_list_groups"` |
+| `list_groups` | direct_ha_api | group_list_read_v1 | native; core.basic_rest_read compiled-active | partial | HAMCP-591 PR 1: Engineering-native list of the loaded group.* entities from GET /api/states (search.core_contracts state_rows) under the request's Core lease. Returns entity_id, object_id, friendly_name, icon, state, member_count, entity_ids (at most 200, with entity_ids_truncated), order, auto, last_changed, last_updated, last_reported, context (id, parent_id, user_id) and invalid_fields. Runtime state only: no YAML group: definition or group helper config entry is read. Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or a member list is capped. | `routing.py` `"list_groups": ProviderCapability`<br>`routes.py` `"list_groups": ("core.basic_rest_read"`<br>`service.py` `async def list_groups(` |
 | `internal:dependency_group_membership` | direct_ha_api | global_sources membership from loaded state entity_id attributes (HAMCP-227) | native | partial | Old-style group.* members come from loaded state attribute entity_id (runtime membership); group helpers appear via state too. MAX_GROUP_SOURCES=1000. | `global_sources.py` `MAX_GROUP_SOURCES =`<br>`global_sources.py` `GLOBAL_SOURCE_TYPES =` |
 | `get_configuration_definitions` | engineering (admitted YAML reader + direct_ha_api) | configuration_definitions_read_v1; READER_PURPOSE configuration_definitions -> YAML_READER_PURPOSES (configuration_definitions_yaml_read) | native (ENGINEERING_NATIVE) over upstream:ha_config_get_yaml (8.4.3/8.5.0/9.1.0 admitted, 8.6.0 held) + config/entity_registry/list, entity/source, config_entries/get (signed core.basic_rest_read/basic_websocket_read/non_device_registry_read; compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown)) | partial | Projects group: YAML definitions at the fixed configuration.yaml path group (and group config entries only as 'definition_not_readable_without_flow'); group is one of 12 INTEGRATIONS. UI group helper options unreadable (config_entries/get omits data/options). | `routing.py` `configuration_definitions_read_v1`<br>`upstream_read_gateway.py` `YAML_READER_PURPOSES = MappingProxyType`<br>`contracts.py` `READER_PURPOSE =` |
 | `ha_config_get_yaml` | upstream_read_gateway (special adapter) | ha-mcp-{version}-yaml-fragment-read-v1; ALLOWED_FILE=configuration.yaml | upstream:ha_config_get_yaml (optional tool; ha-mcp 8.4.3, 8.5.0 and 9.1.0 admitted, 8.6.0 held; needs ha_mcp_tools component + filesystem tools flag); core.basic_rest_read + core.basic_websocket_read | partial | Reads ONE dotted mapping-key path (<=8 segments, no list indices) of configuration.yaml only. All other files incl. secrets.yaml and packages/ refused before any upstream call. !include returned as text, never followed. !secret/!env_var -> {secret_ref/env_var_ref} markers, values never returned. Redaction is best-effort (capabilities matrix: best_effort_redaction_partial_disclosed). | `upstream_yaml_reader.py` `ALLOWED_FILE =`<br>`upstream_yaml_reader.py` `YAML_PATH_PATTERN)`<br>`upstream_yaml_reader.py` `_L2_SEGMENTS =`<br>`routes.py` `"ha_config_get_yaml"` |
@@ -718,11 +719,12 @@ Write paths: none.
 <a id="label-registry"></a>
 #### Label registry (`label_registry`)
 
-Completeness: **partial**. Readable and create/update writable only on signed Core 2026.10.1/10.3; delete absent by design.
+Completeness: **partial**. Native label list (list_labels, HAMCP-591) and delegated read. Readable and create/update writable only on signed Core 2026.10.1/10.3; delete absent by design.
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
 | `ha_config_get_label` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 | upstream:ha_config_get_label 9.2.0; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Label list or lookup via ha-mcp; planner also reads config/label_registry/list directly (cap 5_000). | `upstream_tool_policy_9_2_0.json` `"ha_config_get_label"`<br>`routes.py` `"ha_config_get_label"`<br>`label_registry.py` `READ_COMMANDS = ("config/label_registry/list",)` |
+| `list_labels` | direct_ha_api | label_list_read_v1 | native; core.non_device_registry_read compiled-active | partial | HAMCP-591 PR 1: Engineering-native list of the label registry from config/label_registry/list (search.core_contracts label_rows) under the request's Core lease. Returns label_id, name, color, icon, description, created_at, modified_at and invalid_fields; optional label_id filter (closed pattern). Pages of at most 200 by label_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the sanitizer redacts or truncates. | `routing.py` `"list_labels": ProviderCapability`<br>`routes.py` `"list_labels": ("core.non_device_registry_read"`<br>`service.py` `async def list_labels(` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
@@ -735,11 +737,12 @@ Completeness: **partial**. Readable and create/update writable only on signed Co
 <a id="category-registry"></a>
 #### Category registry (`category_registry`)
 
-Completeness: **partial**. Read delegated; only assignment (not category CRUD) is writable.
+Completeness: **partial**. Native category list (list_categories, HAMCP-591) and delegated read; only assignment (not category CRUD) is writable.
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
 | `ha_config_get_category` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 | upstream:ha_config_get_category 9.2.0; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Category listing/lookup via ha-mcp. core.non_device_registry_read profile attests area, floor, label and entity lists only (no category_registry command listed in the compiled profile), so category attestation is thin. UNVERIFIED how the gateway handles that mismatch. | `upstream_tool_policy_9_2_0.json` `"ha_config_get_category"`<br>`routes.py` `"ha_config_get_category"`<br>`profiles.py` `"websocket_label_registry_list" ⏎ "websocket_entity_registry_list",` |
+| `list_categories` | direct_ha_api | category_list_read_v1 | native; core.basic_websocket_read compiled-active | partial | HAMCP-591 PR 1: Engineering-native list of one scope's categories from config/category_registry/list (search.core_contracts category_rows, scope required, closed pattern [a-z_]{1,32}) under the request's Core lease. Returns category_id, scope, name, icon, created_at, modified_at and invalid_fields; optional category_id filter (closed pattern). Like the delegated twin it relies on core.basic_websocket_read (transport authority only): no compiled profile attests the category_registry read. Pages of at most 200 by category_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the sanitizer redacts or truncates. | `routing.py` `"list_categories": ProviderCapability`<br>`routes.py` `"list_categories": ("core.basic_websocket_read"`<br>`service.py` `async def list_categories(` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
@@ -1234,9 +1237,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 195 | `00f813304e0e6776` |
+| tool_catalog | 198 | `e229e72d4f4b17c2` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 237 | `23311280cc837aa6` |
+| provider_registry | 246 | `8ea2617a1713bb26` |
 
 <!-- END GENERATED -->

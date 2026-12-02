@@ -44,12 +44,15 @@ docs/HAMCP_481_NATIVE_SEARCH_DESIGN.md section 10.4).
 Every output key is named below. Every other Core key is dropped, never passed through. Text goes through the
 shared sanitizer and is capped at 1024 characters (as `helper_settings/contracts.py` `MAX_TEXT`).
 
-- Label row: `label_id`, `name`, `color`, `icon`, `description`, `created_at`, `modified_at`.
+- Label row: `label_id`, `name`, `color`, `icon`, `description`, `created_at`, `modified_at`,
+  `invalid_fields`.
   `description` is user-written text; the twin returns it today (kept for parity).
-- Category row: `category_id`, `name`, `icon`, `created_at`, `modified_at`, plus the requested `scope`.
-- Group row: `entity_id`, `object_id`, `friendly_name`, `icon`, `state`, `entity_ids` (members, bounded),
-  `order`, `auto` (false when absent, as the twin), `last_changed`, `last_updated`, `last_reported`, and
-  `context` (`id`, `parent_id`, `user_id`; kept, sheet B2).
+- Category row: `category_id`, `name`, `icon`, `created_at`, `modified_at`, `invalid_fields`, plus the
+  requested `scope`.
+- Group row: `entity_id`, `object_id`, `friendly_name`, `icon`, `state`, `member_count`, `entity_ids`
+  (members, bounded), `entity_ids_truncated`, `order`, `auto` (false when absent, as the twin),
+  `last_changed`, `last_updated`, `last_reported`, `context` (`id`, `parent_id`, `user_id`; kept, sheet B2)
+  and `invalid_fields`.
 - Scene row: `entity_id`, `name` (friendly_name), `icon`, `scene_id` (the `id` attribute, null when absent),
   `platform` and `platform_status` (`resolved`, `not_registered` when a complete registry has no row,
   `unresolved` when the registry is unreadable, dropped rows or drifted), `member_count`, `entity_ids`
@@ -69,8 +72,13 @@ Member lists are capped (proposed 200 per row); a capped list sets `entity_ids_t
 - Sort keys: every list sorts by its sanitized identity (`entity_id`, `label_id`, `category_id`), as
   `get_helper_settings` does. A name sort would let a renamed row move a page boundary without changing the
   set digest.
-- Filters: `list_labels(label_id?)`, `list_categories(scope, category_id?)`. `scope` is a closed pattern
-  (`^[a-z_]{1,32}$`); the frontend uses `automation`, `script`, `scene`, `helpers`.
+- Filters: `list_labels(label_id?)`, `list_categories(scope, category_id?)`; `list_groups` and
+  `list_scenes` have none. Each filter is a closed pattern (`native_reads/contracts.py`): `scope`
+  `[a-z_]{1,32}` (`search/core_contracts.py` `CATEGORY_SCOPE`, which the Core read itself rechecks; the
+  frontend uses `automation`, `script`, `scene`, `helpers`), `label_id` `[a-z0-9_]{1,255}` (Core `slugify`
+  output) and `category_id` `[0-9A-Za-z]{1,64}` (a ULID). An optional filter may be null. A value outside its
+  pattern refuses the call as `invalid_arguments` before any read, without reflecting it. A stored id outside
+  the pattern is still listed, only not selectable by filter. The cursor is bound to the filters.
 - Core rows are bounded by the existing MAX_ITEMS (20,000) per read; beyond it the read is `unavailable`
   (`inventory_bound_exceeded`), never a silently cut list.
 - Result vocabulary: `complete`, `partial`, `unavailable` with the closed reasons of `search/core_contracts.py`.
@@ -116,11 +124,16 @@ PROTECTED (under `hass_mcp_engineering_beta/ha_mcp_engineering/`), approved by n
 - `tools/native_reads.py` (new), `tools/registry.py`
 - `capabilities.py`, `providers/routing.py`, `ha_core_readmission/routes.py` (one Core-requirement line per
   tool), `routing.py` (cursor-audit entries only)
-- Q-A, additive only: `search/core_contracts.py` and `search/core_reads.py` (whole label and state rows for
-  labels and groups, a category row with its `scope` read). Existing rows and authority checks are unchanged;
+  - Every tool reuses the `configuration_definitions` provider capability (as `get_helper_settings`), so the
+    provider models are unchanged. One gate, `providers/routing.py` `native_list_policy_allows_read(tool)`,
+    serves all four and refuses any tool outside `NATIVE_LIST_TOOLS`.
+- Q-A, additive only: `search/core_contracts.py` and `search/core_reads.py`: three rows native search never
+  declares, `label_rows` (`config/label_registry/list`) and `state_rows` (`GET /api/states`), both kept whole,
+  and `category_rows` (`config/category_registry/list`, a `scoped_rows` read sent only through
+  `scoped_payload` and `CoreReadSession.scoped_inventory`, which recheck the scope pattern). Existing rows and authority checks are unchanged;
   a test pins native search output. `list_scenes` needs neither file.
 
-Not protected: tests, `hass_mcp_engineering_beta/TOOL_AUDIT.md`, `docs/SECURITY.md`,
+Not protected: tests, `TOOL_AUDIT.md`, `docs/SECURITY.md`,
 `docs/READ_COVERAGE_MATRIX.md`, `docs/read_coverage_matrix.json`, this note.
 
 ## 8. Tests (class tests first, then mutants)

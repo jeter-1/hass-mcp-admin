@@ -162,7 +162,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         return state(f"scene.{object_id}", **attributes)
 
     async def report(self, budget=BUDGET, **arguments):
-        request = contracts.validate_list_arguments(arguments)
+        request = contracts.validate_list_arguments(arguments, SCENES)
         return await service.list_scenes(request, session_factory=self.factory,
                                          known_secrets=(SECRET, ID_SECRET), codec=self.codec, budget=budget)
 
@@ -529,7 +529,7 @@ class RowReasonPagingTests(Base):
 
 class ArgumentTests(unittest.TestCase):
     def test_defaults(self):
-        self.assertEqual(contracts.validate_list_arguments({}),
+        self.assertEqual(contracts.validate_list_arguments({}, SCENES),
                          contracts.ListRequest(contracts.DEFAULT_LIMIT, ""))
         self.assertEqual((contracts.DEFAULT_LIMIT, contracts.MAX_LIMIT, contracts.MAX_TEXT), (100, 200, 1024))
 
@@ -538,7 +538,7 @@ class ArgumentTests(unittest.TestCase):
                           {"limit": 1.0}, {"limit": "5"}, {"cursor": 5}, {"cursor": None},
                           {"cursor": "x" * (paging.MAX_CURSOR_CHARS + 1)}, {"domain": "scene"}):
             with self.subTest(arguments=arguments), self.assertRaises(contracts.NativeReadError) as error:
-                contracts.validate_list_arguments(arguments)
+                contracts.validate_list_arguments(arguments, SCENES)
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_closed_error_reasons(self):
@@ -593,7 +593,7 @@ class ToolTests(Base):
         self.assertEqual(self.calls, [])
 
     async def test_policy_refusal_dispatches_nothing(self):
-        with patch.object(tool_module, "scene_list_policy_allows_read", return_value=False):
+        with patch.object(tool_module, "native_list_policy_allows_read", return_value=False):
             response = await self.call()
         self.assertEqual(response["error_code"], ErrorCode.PROVIDER_PROHIBITED.value)
         self.assertEqual(self.calls, [])
@@ -630,7 +630,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("list_scenes", tool_registry.ENGINEERING_STATIC_TOOL_NAMES)
         self.assertEqual(routing.TOOL_CAPABILITY_POLICY["list_scenes"],
                          routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
-        self.assertTrue(routing.scene_list_policy_allows_read())
+        self.assertTrue(routing.native_list_policy_allows_read("list_scenes"))
         policy = routing.ANALYTICAL_PROVIDER_POLICIES["list_scenes"]
         self.assertEqual((policy["policy_id"], policy["access"], policy["writes_allowed"], policy["fallback_policy"]),
                          ("scene_list_read_v1", "read", "none", "none"))
@@ -667,11 +667,11 @@ class RegistrationTests(unittest.TestCase):
         for label, change in weakened.items():
             decision = dataclasses.replace(allowed, **change)
             with self.subTest(label), patch.object(routing, "routing_for_tool", return_value=decision) as routed:
-                self.assertFalse(routing.scene_list_policy_allows_read())
+                self.assertFalse(routing.native_list_policy_allows_read("list_scenes"))
                 routed.assert_called_once_with("list_scenes")
 
     def test_no_write_or_delegated_reachability(self):
-        # Only CoreReadSession.inventory reaches Home Assistant.
+        # Only CoreReadSession.inventory and scoped_inventory reach Home Assistant.
         forbidden = {"call_service", "command", "command_batch", "request", "batch", "execute", "dispatch",
                      "get_entries", "related"}
         paths = [*sorted((PACKAGE / "native_reads").glob("*.py")), PACKAGE / "tools/native_reads.py"]

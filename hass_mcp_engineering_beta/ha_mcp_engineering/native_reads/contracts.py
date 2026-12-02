@@ -14,11 +14,21 @@ Assistant Core 2026.11.3 scene attributes (``components/homeassistant/scene.py``
 a UI scene), beside ``friendly_name`` and ``icon``. An integration's scene
 may have neither ``entity_id`` nor ``id``. A scene's state is the time it was
 last activated; it, the context and every other attribute are withheld.
+
+``list_labels`` and ``list_categories`` read the whole label registry rows
+and one scope's category registry rows (Core 2026.11.3
+``components/config/label_registry.py`` 156-166 and
+``category_registry.py`` 129-137): ids, names, icons, the label colour and
+description, and float creation and change times. ``list_groups`` lists
+``group.*`` rows of ``GET /api/states`` (``components/group/entity.py``
+288-298: ``entity_id`` members, ``order``, ``auto`` only for groups a
+service created) with the state's times and context (kept, sheet B2).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 from ..errors import ErrorCode, GovernanceError
@@ -34,6 +44,19 @@ MAX_TEXT = 1024
 MAX_MEMBERS = 200
 
 ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
+# A label id is Core ``slugify`` output; a category id is a ULID. A stored id
+# outside the pattern is still listed, only not selectable by filter.
+LABEL_ID = re.compile(r"[a-z0-9_]{1,255}\Z")
+CATEGORY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
+
+
+@dataclass(frozen=True, slots=True)
+class Filter:
+    """One optional or required string argument with a closed pattern."""
+
+    name: str
+    pattern: re.Pattern
+    required: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +69,16 @@ class ListContract:
     row_key: str  # the reply's row list
     identity: str  # each row's identity field
     partial_reasons: frozenset[str]
+    filters: tuple[Filter, ...] = ()
 
+
+_ROW_REASONS = frozenset({
+    "malformed_rows",       # Core rows without a usable id were dropped
+    "duplicate_rows",       # rows claiming one identity were dropped
+    "field_drift",          # a returned field had an unexpected kind
+    "redacted_by_policy",   # the shared sanitizer withheld text
+    "truncated_text",       # the shared sanitizer shortened text
+})
 
 SCENES = ListContract(
     name="list_scenes",
@@ -66,6 +98,41 @@ SCENES = ListContract(
         "truncated_text",            # the shared sanitizer shortened text
     }),
 )
+LABELS = ListContract(
+    name="list_labels",
+    schema="label-list-v1",
+    profile="label-list-read-v1",
+    reads=("label_rows",),
+    requirements=core.requirements_for(("label_rows",)),
+    row_key="labels",
+    identity="label_id",
+    partial_reasons=_ROW_REASONS,
+    filters=(Filter("label_id", LABEL_ID, False),),
+)
+CATEGORIES = ListContract(
+    name="list_categories",
+    schema="category-list-v1",
+    profile="category-list-read-v1",
+    reads=("category_rows",),
+    requirements=core.requirements_for(("category_rows",)),
+    row_key="categories",
+    identity="category_id",
+    partial_reasons=_ROW_REASONS,
+    # The scope pattern is the Core read's own (``core.CATEGORY_SCOPE``).
+    filters=(Filter("scope", core.CATEGORY_SCOPE, True), Filter("category_id", CATEGORY_ID, False)),
+)
+GROUPS = ListContract(
+    name="list_groups",
+    schema="group-list-v1",
+    profile="group-list-read-v1",
+    reads=("state_rows",),
+    requirements=core.requirements_for(("state_rows",)),
+    row_key="groups",
+    identity="entity_id",
+    partial_reasons=_ROW_REASONS | {"member_list_truncated"},  # a group listed more than MAX_MEMBERS
+)
+CONTRACTS = {contract.name: contract for contract in (LABELS, CATEGORIES, GROUPS, SCENES)}
+
 # ``unresolved``: the registry was unreadable, dropped rows or drifted, so
 # no answer is given; ``not_registered``: a complete registry has no entry.
 PLATFORM_STATUSES = frozenset({"resolved", "not_registered", "unresolved"})
@@ -93,16 +160,21 @@ class NativeReadError(GovernanceError):
 class ListRequest:
     limit: int
     cursor: str
+    filters: tuple[tuple[str, str], ...] = ()  # (name, value), contract order; absent ones omitted
+
+    def get(self, name: str) -> str | None:
+        return dict(self.filters).get(name)
 
 
-def validate_list_arguments(arguments: Any) -> ListRequest:
+def validate_list_arguments(arguments: Any, contract: ListContract) -> ListRequest:
     """Validate raw caller arguments before the SDK can coerce them.
 
     A refused value is never reflected: every refusal is the one closed
-    ``invalid_arguments`` reason.
+    ``invalid_arguments`` reason. An optional filter may be null (absent).
     """
 
-    if type(arguments) is not dict or not set(arguments) <= ALLOWED_LIST_ARGUMENTS:
+    allowed = ALLOWED_LIST_ARGUMENTS | {rule.name for rule in contract.filters}
+    if type(arguments) is not dict or not set(arguments) <= allowed:
         raise NativeReadError("invalid_arguments")
     limit = arguments.get("limit", DEFAULT_LIMIT)
     if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
@@ -110,4 +182,12 @@ def validate_list_arguments(arguments: Any) -> ListRequest:
     cursor = arguments.get("cursor", "")
     if type(cursor) is not str or len(cursor) > MAX_CURSOR_CHARS:
         raise NativeReadError("invalid_arguments")
-    return ListRequest(limit, cursor)
+    filters = []
+    for rule in contract.filters:
+        value = arguments.get(rule.name)
+        if value is None and not rule.required:
+            continue
+        if type(value) is not str or rule.pattern.fullmatch(value) is None:
+            raise NativeReadError("invalid_arguments")
+        filters.append((rule.name, value))
+    return ListRequest(limit, cursor, tuple(filters))

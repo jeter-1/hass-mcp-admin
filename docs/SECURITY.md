@@ -1578,6 +1578,49 @@ reads are existing rows in native search's closed fixed table
   holds `cursor_present`, never the value (HAMCP-528). Unknown arguments are
   refused before any read, without reflecting their values.
 
+The 2.14.0 label, category and group lists (HAMCP-591) add three read-only
+native tools, `list_labels`, `list_categories` and `list_groups`. They add
+no permission, add-on option, client, Supervisor call, upstream route,
+fallback or write path. Their reads are three new rows in native search's
+closed fixed table (`search/core_contracts.py`, Q-A, additive only), which
+native search never declares; its existing rows, authority checks and
+output are unchanged (`tests/test_hamcp591_search_unchanged.py` pins the
+native search replies, reads and Core calls by digest).
+
+- **Fixed reads.** `label_rows` is `config/label_registry/list` and
+  `state_rows` is `GET /api/states`, the commands native search already
+  sends, kept whole. `category_rows` is `config/category_registry/list`
+  with one `scope` (Core 2026.11.3: no admin check); Engineering already
+  sends it in entity metadata governance, and here it is a read under
+  `core.basic_websocket_read`, like its delegated twin. It is a
+  `scoped_rows` read sent only through `scoped_payload`, which rechecks the
+  scope pattern `[a-z_]{1,32}`; an unscoped `inventory` call refuses it.
+  Each read goes through native search's Core read session under the
+  calling request's Core lease; the tools require
+  `core.non_device_registry_read`, `core.basic_websocket_read` and
+  `core.basic_rest_read` in the HAMCP-164 Core gate, and the session
+  rechecks the authority before and after each read. There is no delegated
+  read and no fallback: with no session factory configured, or a Core read
+  error, a tool refuses as `authority_unavailable`, and an unreadable source
+  refuses as `sources_unavailable`, never as an empty `complete` list.
+- **Arguments.** `label_id`, `scope` and `category_id` are closed patterns,
+  checked before any read; a refused value is never reflected. Unknown
+  arguments are refused the same way.
+- **Allowlist projection.** Each row returns only the fields named in
+  `TOOL_AUDIT.md`; every other Core key is dropped. A group keeps its
+  state's `context` with `user_id` (sheet B2); members are capped at 200
+  with the full count and a truncation flag. A field of the wrong kind is
+  withheld (`null`) and named in `invalid_fields` (`field_drift`).
+- **Sanitization and paging.** As `list_scenes` below: every id and value
+  passes the shared sanitizer with the caller's known secrets, ids the
+  sanitizer makes equal are dropped (`duplicate_rows`), and the shared PC-1
+  cursor is bound to the filters and the row set; the audit record holds
+  `cursor_present`, never the value.
+- **One gate.** `providers/routing.py` `native_list_policy_allows_read(tool)`
+  replaces the scene-only gate, allows only the four native list tools and
+  requires the `configuration_definitions` capability on the
+  `engineering_native` route with no fallback.
+
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,
 Supervisor call, upstream route, fallback or write path, and no new Core

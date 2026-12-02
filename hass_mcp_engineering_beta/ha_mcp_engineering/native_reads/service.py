@@ -26,7 +26,7 @@ from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts as core
 from ..search.core_reads import INVALID
 from . import contracts as c
-from .projections import project_scene
+from .projections import project_category, project_group, project_label, project_scene
 
 
 def _compact(value: Any) -> str:
@@ -159,14 +159,130 @@ def _platform(entity_id: str, registry, invalid: list[str]) -> tuple[str | None,
     return platform, "resolved"
 
 
-async def list_scenes(
+def _list(
+    contract: c.ListContract,
     request: c.ListRequest,
+    rows: Iterable[tuple[str, Any]],
+    project: Callable[[str, Any], tuple[dict, list[str], set[str]]],
+    reasons: set[str],
+    session,
     *,
-    session_factory: Callable[[tuple], Any],
+    position,
+    fingerprint: str,
     known_secrets: tuple,
     codec: CursorCodec,
     budget: int,
 ) -> dict:
+    """One page of ``rows`` (``(raw_id, row)``), each projected only when
+    it falls in the page's window.
+
+    ``project`` returns a row's fields, its sorted invalid field names and
+    its own reasons beside ``field_drift``.
+    """
+
+    clean = _Cleaner(known_secrets)
+    entries = _identities(clean, rows, reasons)
+    digest = paging.set_digest(codec, [entry[0] for entry in entries])
+    offset = position.require_set(codec, digest, len(entries))
+
+    window, tallies, row_reasons = [], {}, {}
+    for key, raw_id, row, id_tally in entries[offset: offset + request.limit]:
+        fields, invalid, own = project(raw_id, row)
+        row_reasons[key] = ({"field_drift"} if invalid else set()) | own
+        field_tally = _Tally()
+        fields = clean(fields, dict, field_tally)
+        tallies[key] = (id_tally, field_tally)
+        window.append({contract.identity: key, **fields, "invalid_fields": invalid})
+    return _page(contract, window, tallies, row_reasons, reasons, session, codec=codec,
+                 fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget)
+
+
+async def _read(contract: c.ListContract, session_factory, reader) -> tuple[Any, Any]:
+    """``(session, primary)``; the primary source unreadable refuses."""
+
+    try:
+        session = session_factory(contract.reads)
+        primary = await reader(session)
+    except core.CoreReadError:
+        raise c.NativeReadError("authority_unavailable") from None
+    if primary.status == core.UNAVAILABLE:
+        raise c.NativeReadError("sources_unavailable")
+    return session, primary
+
+
+def _source_reasons(result) -> set[str]:
+    # Dropped rows are request-wide; drift is judged per row by its
+    # projection, never from another row.
+    return set(result.partial) - {"field_drift"}
+
+
+async def list_labels(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                      known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of labels, or a closed ``NativeReadError``."""
+
+    contract = c.LABELS
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, labels = await _read(contract, session_factory,
+                                  lambda session: session.inventory("label_rows"))
+    wanted = request.get("label_id")
+    rows = ((label_id, row) for label_id, row in labels.value.items()
+            if wanted is None or label_id == wanted)
+
+    def project(_label_id, row):
+        fields, invalid = project_label(row)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, _source_reasons(labels), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_categories(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                          known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of one scope's categories, or a closed ``NativeReadError``."""
+
+    contract = c.CATEGORIES
+    scope = request.get("scope")
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, categories = await _read(
+        contract, session_factory, lambda session: session.scoped_inventory("category_rows", scope))
+    wanted = request.get("category_id")
+    rows = ((category_id, row) for category_id, row in categories.value.items()
+            if wanted is None or category_id == wanted)
+
+    def project(_category_id, row):
+        fields, invalid = project_category(row, scope)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, _source_reasons(categories), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_groups(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                      known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of ``group.*`` entities, or a closed ``NativeReadError``."""
+
+    contract = c.GROUPS
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, states = await _read(contract, session_factory,
+                                  lambda session: session.inventory("state_rows"))
+    rows = ((entity_id, row) for entity_id, row in states.value.items() if entity_id.startswith("group."))
+
+    def project(entity_id, row):
+        fields, invalid, truncated = project_group(entity_id, row)
+        return fields, invalid, {"member_list_truncated"} if truncated else set()
+
+    return _list(contract, request, rows, project, _source_reasons(states), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_scenes(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                      known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
     """One page of scenes, or a closed ``NativeReadError``.
 
     ``budget`` is the characters the whole reply may take.
@@ -175,6 +291,7 @@ async def list_scenes(
     contract = c.SCENES
     fingerprint = codec.fingerprint({})
     position = paging.open_cursor(codec, request.cursor, fingerprint)
+
     try:
         session = session_factory(contract.reads)
         states = await session.inventory("states")
@@ -184,37 +301,24 @@ async def list_scenes(
     if states.status == core.UNAVAILABLE:
         raise c.NativeReadError("sources_unavailable")
 
-    reasons: set[str] = set()
-    # A dropped state row may have been a scene. A state row's drift is
-    # judged per scene (``project_scene``), never from another domain's row.
-    reasons.update(set(states.partial) - {"field_drift"})
+    # A dropped state row may have been a scene.
+    reasons = _source_reasons(states)
     if registry.status == core.UNAVAILABLE:
         reasons.add("entity_registry_unavailable")
     else:
         # Registry drift counts only through a scene's own platform.
-        reasons.update(set(registry.partial) - {"field_drift"})
+        reasons |= _source_reasons(registry)
+    rows = ((entity_id, row) for entity_id, row in states.value.items() if entity_id.startswith("scene."))
 
-    clean = _Cleaner(known_secrets)
-    scenes = ((entity_id, row) for entity_id, row in states.value.items() if entity_id.startswith("scene."))
-    entries = _identities(clean, scenes, reasons)
-    digest = paging.set_digest(codec, [entry[0] for entry in entries])
-    offset = position.require_set(codec, digest, len(entries))
-
-    window, tallies, row_reasons = [], {}, {}
-    for key, entity_id, row, id_tally in entries[offset: offset + request.limit]:
+    def project(entity_id, row):
         fields, invalid, truncated = project_scene(row)
         platform, status = _platform(entity_id, registry, invalid)
-        invalid = sorted(invalid)
-        row_reasons[key] = ({"field_drift"} if invalid else set()) | (
-            {"member_list_truncated"} if truncated else set())
-        field_tally = _Tally()
-        fields = clean({**fields, "platform": platform}, dict, field_tally)
-        tallies[key] = (id_tally, field_tally)
-        window.append({
-            "entity_id": key, "name": fields["name"], "icon": fields["icon"],
-            "scene_id": fields["scene_id"], "platform": fields["platform"], "platform_status": status,
-            "member_count": fields["member_count"], "entity_ids": fields["entity_ids"],
-            "entity_ids_truncated": fields["entity_ids_truncated"], "invalid_fields": invalid,
-        })
-    return _page(contract, window, tallies, row_reasons, reasons, session, codec=codec,
-                 fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget)
+        return ({"name": fields["name"], "icon": fields["icon"], "scene_id": fields["scene_id"],
+                 "platform": platform, "platform_status": status,
+                 "member_count": fields["member_count"], "entity_ids": fields["entity_ids"],
+                 "entity_ids_truncated": fields["entity_ids_truncated"]},
+                sorted(invalid), {"member_list_truncated"} if truncated else set())
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
