@@ -567,10 +567,12 @@ class SectionSelectorTests(_LiveShapedCatalog):
 
 
 LIST_SECTIONS = ("tools", "beta_native", "dynamic_upstream", "provider_matrix")
-# HAMCP-591: at 1.5x growth provider_matrix no longer fits one reply. With 42
-# rows its grown section rendered 55,512 of the 56,000-char budget; the 43rd
-# row took it to 57,319. At live size it still fits one reply (asserted by
-# test_at_live_size_every_documented_view_is_complete); at growth it pages.
+# HAMCP-591: at 1.5x growth provider_matrix no longer fits one reply. Grown,
+# the section rendered 55,787 of the 56,000-char budget with 41 rows (the
+# 40 before HAMCP-591 plus list_scenes), 56,518 with 42 and 59,281 with the
+# 44 it has now. At live size its 44 rows still fit one 46,026-char reply
+# (asserted by test_at_live_size_a_section_paged_at_growth_fits_one_reply);
+# at growth it pages through detail_cursor.
 PAGED_AT_GROWTH = ("provider_matrix",)
 
 
@@ -708,10 +710,13 @@ class GrowthSectionTests(_LiveShapedCatalog, _Crawler):
                         # Served in pages that reassemble the whole section.
                         responses = self.crawl({"detail_section": section}, LIMIT)
                         self.assertGreaterEqual(len(responses), 2)
-                        self.assert_same(
-                            self.list_rows(responses, section),
-                            build_capability_catalog()[section],
-                        )
+                        rows = self.list_rows(responses, section)
+                        self.assert_same(rows, build_capability_catalog()[section])
+                        # And the same section as the tool renders it whole
+                        # for this grown catalog, under a limit it fits.
+                        whole = json.loads(_call_at(10**6, detail_section=section))["data"]
+                        self.assertEqual(whole["sections"][section]["included"], "full")
+                        self.assert_same(rows, whole[section])
                         continue
                     data = self.assert_usable(
                         _call(detail_section=section), {"detail_section": section}
@@ -721,6 +726,14 @@ class GrowthSectionTests(_LiveShapedCatalog, _Crawler):
                         data[section], build_capability_catalog()[section]
                     )
 
+    def test_at_live_size_a_section_paged_at_growth_fits_one_reply(self):
+        for section in PAGED_AT_GROWTH:
+            with self.subTest(section=section):
+                arguments = {"detail_section": section}
+                data = self.assert_usable(_call(**arguments), arguments)
+                self.assertEqual(data["size_limit"]["omitted_sections"], [])
+                self.assertEqual(data["sections"][section]["included"], "full")
+                self.assert_same(data[section], build_capability_catalog()[section])
 
 
 class SizeLimitTests(_LiveShapedCatalog, _Crawler):

@@ -527,6 +527,83 @@ class RowReasonPagingTests(Base):
         self.assertEqual((first["partial_reasons"], second["partial_reasons"]), (["member_list_truncated"], []))
 
 
+class GuardTests(Base):
+    """Each guard the HAMCP-591 mutation check first found unasserted."""
+
+    async def test_dropped_state_rows_are_reported_beside_a_complete_registry(self):
+        # Only the state read drops a row, so the reason can come only from it.
+        self.set_states([*states(), "synthetic-not-a-row"], registry=False)
+        reply = await self.report()
+        self.assertEqual(reply["partial_reasons"], ["malformed_rows"])
+        self.assertEqual(reply["total"], 3)
+
+    async def test_a_page_counts_only_the_rows_it_returns(self):
+        # The window holds three rows and the size budget returns fewer: the
+        # last row's redaction belongs to the page that returns it.
+        self.set_states([self.scene("synthetic_a"), self.scene("synthetic_b"),
+                         self.scene("synthetic_c", friendly_name=f"Synthetic {SECRET}")])
+        whole = await self.report(limit=3)
+        budget = len(json.dumps(whole, separators=(",", ":"))) - 1
+        first = await self.report(limit=3, budget=budget)
+        self.assertEqual(first["page_limit_reason"], "response_size_limit")
+        self.assertNotIn("scene.synthetic_c", self.by_id(first))
+        self.assertEqual((first["completeness"], first["redaction"]["redacted_field_count"]), ("complete", 0))
+        second = await self.report(limit=3, budget=budget, cursor=first["next_cursor"])
+        self.assertIn("scene.synthetic_c", self.by_id(second))
+        self.assertEqual((second["redaction"]["redacted_field_count"], second["partial_reasons"]),
+                         (1, ["redacted_by_policy"]))
+
+    async def test_an_omitted_row_keeps_its_id_count_and_its_reason(self):
+        members = [f"light.synthetic_{index:03d}" for index in range(contracts.MAX_MEMBERS + 1)]
+        self.set_states([self.scene(ID_SECRET, entity_id=members), self.scene("synthetic_b")])
+        reply = await self.report(budget=3_000)
+        self.assertEqual(len(reply["omitted_ids"]), 1)
+        self.assertNotIn(ID_SECRET, json.dumps(reply))
+        self.assertEqual(list(self.by_id(reply)), ["scene.synthetic_b"])
+        self.assertEqual(reply["redaction"]["redacted_field_count"], 1)
+        self.assertEqual(reply["partial_reasons"], ["member_list_truncated", "redacted_by_policy"])
+
+    async def test_a_page_over_the_budget_refuses(self):
+        # fill_page sizes the page against the window's head, so the final
+        # check holds only if paging misbehaves; a padded page proves it.
+        original = paging.fill_page
+
+        def padded(window, **kwargs):
+            return {**original(window, **kwargs), "synthetic_padding": "x" * kwargs["budget"]}
+        with patch.object(service.paging, "fill_page", padded), \
+                self.assertRaises(GovernanceError) as error:
+            await self.report()
+        self.assertEqual(error.exception.details["reason"], "page_exceeds_response_limit")
+
+    async def test_a_failed_closed_sanitizer_refuses_whatever_value_it_returns(self):
+        def failed(value, **kwargs):
+            return SimpleNamespace(failed_closed=True, value=value, redacted_field_count=0,
+                                   truncated_field_count=0, redaction_categories=())
+        with patch.object(service, "sanitize_untrusted_data", failed), \
+                self.assertRaises(contracts.NativeReadError) as error:
+            await self.report()
+        self.assertRefused("sanitization_failed", error)
+
+    def test_a_registry_platform_that_is_not_text_is_drift(self):
+        # The core projection already types ``platform``; the service does
+        # not rely on it.
+        registry = SimpleNamespace(status="complete", dropped=0,
+                                   value={"scene.synthetic_a": {"platform": 9}})
+        invalid: list[str] = []
+        self.assertEqual(service._platform("scene.synthetic_a", registry, invalid), (None, "unresolved"))
+        self.assertEqual(invalid, ["platform"])
+
+    def test_scene_attributes_that_are_not_a_mapping_are_drift(self):
+        # The core projection already types ``attributes``; the projection
+        # does not rely on it.
+        for attributes in (["synthetic"], "synthetic", 5):
+            with self.subTest(attributes=attributes):
+                fields, invalid, truncated = projections.project_scene(
+                    {"state": "x", "attributes": attributes})
+                self.assertEqual((fields["name"], fields["entity_ids"], invalid, truncated),
+                                 (None, None, ["attributes"], False))
+
+
 class ArgumentTests(unittest.TestCase):
     def test_defaults(self):
         self.assertEqual(contracts.validate_list_arguments({}, SCENES),

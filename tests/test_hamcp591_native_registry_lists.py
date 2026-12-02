@@ -429,6 +429,18 @@ class GroupTests(RegistryBase):
         self.assertEqual((error.exception.code, error.exception.details["reason"]),
                          (ErrorCode.STALE_CURSOR, "list_continuity_broken"))
 
+    def test_a_state_or_attributes_of_the_wrong_kind_is_drift(self):
+        # The core projection already types both; the projection does not
+        # rely on it.
+        for key, value in (("state", 5), ("state", ["on"]), ("attributes", ["synthetic"]),
+                           ("attributes", "synthetic")):
+            with self.subTest(key=key, value=value):
+                row = group("synthetic_a", entity_id=["light.synthetic_lamp"])
+                row[key] = value
+                fields, invalid, _ = projections.project_group("group.synthetic_a", row)
+                self.assertIn(key, invalid)
+                self.assertIsNone(fields["state" if key == "state" else "entity_ids"])
+
 
 class PagingTests(RegistryBase):
     async def test_cursor_walk_returns_every_label_once(self):

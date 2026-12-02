@@ -1,0 +1,442 @@
+"""HAMCP-445 / HAMCP-591 PR 1: guard mutants of the native lists.
+
+One mutant per guard of ``list_scenes``, ``list_labels``,
+``list_categories`` and ``list_groups``: the closed argument boundary and
+the filter patterns, the policy gate and the unconfigured runtime, the Core
+authority and the fixed reads, the state source refusal and its
+request-wide reasons, the domain filters, the label and category filters,
+sanitized identities and dropped duplicates, the closed projections with
+their kind checks and member cap, the scene platform status, the per-row
+reasons and sanitizer counts on the page that holds the row, the cursor set
+check, the cursor's filter binding and the page budget; the routing, Core
+requirement, cursor-audit and registration declarations; and the additive
+Q-A guards of ``search/core_contracts.py`` and ``search/core_reads.py``
+(``scoped_payload``, ``scoped_inventory``, ``CATEGORY_SCOPE`` and the whole
+rows).
+
+Each mutant is one textual edit of one module, served by an in-memory import
+hook (the files on disk are not changed; the pattern of
+``docs/evidence/hamcp537/wiring_mutation_check.py``). Each runs in a fresh
+interpreter, which imports the mutated module through the hook and then runs
+the suites, stopping at the first failing test, which the report names; the
+mutant is killed when one test fails. ``EQUIVALENT`` holds an edit that
+changes no observable outcome, with the reason; it is run and reported, not
+required to fail.
+
+Usage, from the repository root::
+
+    python -I docs/evidence/hamcp591/native_lists_mutation_check.py
+
+Exit status 1 when a non-equivalent mutant survives, 2 when the baseline
+fails, a child fails or an anchor is not found exactly once.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.abc
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+ENGINEERING = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
+SUITES = (
+    "tests.test_hamcp591_native_lists",
+    "tests.test_hamcp591_native_registry_lists",
+    "tests.test_hamcp591_search_unchanged",
+    "tests.test_hamcp481_core_reads",
+)
+# module key -> (module, file)
+TARGETS = {
+    "service": ("ha_mcp_engineering.native_reads.service", ENGINEERING / "native_reads/service.py"),
+    "projections": ("ha_mcp_engineering.native_reads.projections",
+                    ENGINEERING / "native_reads/projections.py"),
+    "contracts": ("ha_mcp_engineering.native_reads.contracts", ENGINEERING / "native_reads/contracts.py"),
+    "tool": ("ha_mcp_engineering.tools.native_reads", ENGINEERING / "tools/native_reads.py"),
+    "registry": ("ha_mcp_engineering.tools.registry", ENGINEERING / "tools/registry.py"),
+    "providers": ("ha_mcp_engineering.providers.routing", ENGINEERING / "providers/routing.py"),
+    "routes": ("ha_mcp_engineering.ha_core_readmission.routes",
+               ENGINEERING / "ha_core_readmission/routes.py"),
+    "cursors": ("ha_mcp_engineering.routing", ENGINEERING / "routing.py"),
+    "core_contracts": ("ha_mcp_engineering.search.core_contracts", ENGINEERING / "search/core_contracts.py"),
+    "core_reads": ("ha_mcp_engineering.search.core_reads", ENGINEERING / "search/core_reads.py"),
+}
+SOURCES = {key: path.read_text(encoding="utf-8") for key, (_, path) in TARGETS.items()}
+LISTS = ("list_scenes", "list_labels", "list_categories", "list_groups")
+
+# The policy gate: each clause is removed on its own.
+_GATE_HEAD = "    decision = routing_for_tool(tool)\n    return (\n"
+_GATE_CLAUSES = (
+    "        decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS\n",
+    "        and decision.route == CapabilityRoute.ENGINEERING_NATIVE\n",
+    '        and decision.preferred_provider == "engineering"\n',
+    "        and not decision.fallback_providers\n",
+    "        and not decision.explicit_direct_fallback_allowed\n",
+)
+_GATE = _GATE_HEAD + "".join(_GATE_CLAUSES)
+
+
+def _gate_without(index: int) -> str:
+    clauses = list(_GATE_CLAUSES)
+    clauses[index] = "        True\n" if index == 0 else ""
+    return _GATE_HEAD + "".join(clauses)
+
+
+# The two cursor-audit lists of ``routing.py``; each tool is dropped from each.
+_CURSOR_ARGUMENTS = (
+    '"incident_correlation", "list_automations", "list_categories",\n'
+    '            "list_change_plans", "list_dashboards", "list_devices",\n'
+    '            "list_entity_registry", "list_execution_tasks", "list_groups",\n'
+    '            "list_labels", "list_scenes", "list_trace_snapshots",\n'
+)
+_CURSOR_MAX_CHARS = (
+    '"get_unregistered_entities", "list_automations", "list_categories",\n'
+    '            "list_change_plans", "list_dashboards", "list_devices", "list_entity_registry",\n'
+    '            "list_execution_tasks", "list_groups", "list_labels", "list_scenes",\n'
+)
+_ROUTES = {
+    "list_scenes": '    "list_scenes": ("core.basic_rest_read", "core.non_device_registry_read"),\n',
+    "list_labels": '    "list_labels": ("core.non_device_registry_read",),\n',
+    "list_categories": '    "list_categories": ("core.basic_websocket_read",),\n',
+    "list_groups": '    "list_groups": ("core.basic_rest_read",),\n',
+}
+_REGISTERED = {name: f'                    "{name}": registered_{name[5:]}_tool(),\n' for name in LISTS}
+
+_LABEL_FILTER = ("    rows = ((label_id, row) for label_id, row in labels.value.items()\n"
+                 "            if wanted is None or label_id == wanted)\n")
+_CATEGORY_FILTER = ("    rows = ((category_id, row) for category_id, row in categories.value.items()\n"
+                    "            if wanted is None or category_id == wanted)\n")
+_LABEL_FINGERPRINT = ("    contract = c.LABELS\n"
+                      "    fingerprint = codec.fingerprint(dict(request.filters))\n")
+_CATEGORY_FINGERPRINT = ('    scope = request.get("scope")\n'
+                         "    fingerprint = codec.fingerprint(dict(request.filters))\n")
+
+# name -> (module key, original text, mutated text)
+MUTANTS = {
+    # The closed argument boundary and the filters.
+    "extra_argument_admitted": (
+        "contracts", "if type(arguments) is not dict or not set(arguments) <= allowed:",
+        "if type(arguments) is not dict:"),
+    "filter_names_admitted_everywhere": (
+        "contracts", "allowed = ALLOWED_LIST_ARGUMENTS | {rule.name for rule in contract.filters}",
+        'allowed = ALLOWED_LIST_ARGUMENTS | {"label_id", "scope", "category_id"}'),
+    "limit_kind_unchecked": (
+        "contracts", "if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:",
+        "if not 1 <= limit <= MAX_LIMIT:"),
+    "limit_upper_bound_dropped": (
+        "contracts", "if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:",
+        "if type(limit) is not int or not 1 <= limit:"),
+    "cursor_length_unchecked": (
+        "contracts", "if type(cursor) is not str or len(cursor) > MAX_CURSOR_CHARS:",
+        "if type(cursor) is not str:"),
+    "required_filter_optional": (
+        "contracts", "if value is None and not rule.required:", "if value is None:"),
+    "filter_pattern_unchecked": (
+        "contracts", "if type(value) is not str or rule.pattern.fullmatch(value) is None:",
+        "if type(value) is not str:"),
+    "filter_kind_unchecked": (
+        "contracts", "if type(value) is not str or rule.pattern.fullmatch(value) is None:",
+        "if rule.pattern.fullmatch(str(value)) is None:"),
+    "label_id_pattern_uppercase": (
+        "contracts", 'LABEL_ID = re.compile(r"[a-z0-9_]{1,255}\\Z")',
+        'LABEL_ID = re.compile(r"[A-Za-z0-9_]{1,255}\\Z")'),
+    "label_id_length_unbounded": (
+        "contracts", 'LABEL_ID = re.compile(r"[a-z0-9_]{1,255}\\Z")',
+        'LABEL_ID = re.compile(r"[a-z0-9_]{1,}\\Z")'),
+    "category_id_hyphen_admitted": (
+        "contracts", 'CATEGORY_ID = re.compile(r"[0-9A-Za-z]{1,64}\\Z")',
+        'CATEGORY_ID = re.compile(r"[-0-9A-Za-z]{1,64}\\Z")'),
+    "category_id_length_unbounded": (
+        "contracts", 'CATEGORY_ID = re.compile(r"[0-9A-Za-z]{1,64}\\Z")',
+        'CATEGORY_ID = re.compile(r"[0-9A-Za-z]{1,}\\Z")'),
+    "scope_filter_optional": (
+        "contracts", 'Filter("scope", core.CATEGORY_SCOPE, True)', 'Filter("scope", core.CATEGORY_SCOPE, False)'),
+    "group_truncation_reason_closed": (
+        "contracts", '_ROW_REASONS | {"member_list_truncated"},', "_ROW_REASONS,"),
+    "error_reason_open": (
+        "contracts", '        if reason not in self.REASONS:\n            reason = "sources_unavailable"\n',
+        "        pass\n"),
+    "raw_arguments_unchecked": (
+        "tool", "            contracts.validate_list_arguments(arguments, contracts.CONTRACTS[self.name])\n",
+        "            pass\n"),
+    "additional_properties_allowed": (
+        "tool", '    tool.parameters["additionalProperties"] = False\n', ""),
+    # The policy gate, the runtime and the secrets.
+    "policy_unchecked": (
+        "tool", "        if not native_list_policy_allows_read(contract.name):\n", "        if False:\n"),
+    "policy_checks_another_tool": (
+        "tool", "        if not native_list_policy_allows_read(contract.name):\n",
+        '        if not native_list_policy_allows_read("list_scenes"):\n'),
+    "unconfigured_runtime_admitted": (
+        "tool", "        if SEARCH.session_factory is None:\n", "        if False:\n"),
+    "known_secrets_unbound": ("tool", "known_secrets=SEARCH.known_secrets,", "known_secrets=(),"),
+    "gate_membership_unchecked": (
+        "providers", "    if tool not in NATIVE_LIST_TOOLS:\n        return False\n", ""),
+    **{f"gate_clause_{index}_dropped": ("providers", _GATE, _gate_without(index))
+       for index in range(len(_GATE_CLAUSES))},
+    **{f"capability_changed_{name}": (
+        "providers", f'    "{name}": ProviderCapability.CONFIGURATION_DEFINITIONS,\n',
+        f'    "{name}": ProviderCapability.BROAD_ENTITY_SEARCH,\n') for name in LISTS},
+    **{f"gate_member_dropped_{name}": (
+        "providers", 'NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups"})',
+        "NATIVE_LIST_TOOLS = frozenset({%s})" % ", ".join(f'"{other}"' for other in LISTS if other != name))
+       for name in LISTS},
+    "core_requirement_dropped_list_scenes": (
+        "routes", _ROUTES["list_scenes"], '    "list_scenes": ("core.basic_rest_read",),\n'),
+    **{f"core_requirement_changed_{name}": (
+        "routes", _ROUTES[name], f'    "{name}": ("core.basic_rest_read", "core.basic_websocket_read"),\n')
+       for name in ("list_labels", "list_categories", "list_groups")},
+    **{f"cursor_argument_dropped_{name}": (
+        "cursors", _CURSOR_ARGUMENTS, _CURSOR_ARGUMENTS.replace(f'"{name}",', "", 1)) for name in LISTS},
+    **{f"cursor_max_chars_dropped_{name}": (
+        "cursors", _CURSOR_MAX_CHARS, _CURSOR_MAX_CHARS.replace(f'"{name}",', "", 1)) for name in LISTS},
+    **{f"unregistered_{name}": ("registry", _REGISTERED[name], "") for name in LISTS},
+    # Core authority and sources.
+    "scene_authority_error_uncaught": (
+        "service", '        registry = await session.inventory("entity_registry")\n    except core.CoreReadError:\n',
+        '        registry = await session.inventory("entity_registry")\n    except ZeroDivisionError:\n'),
+    "list_authority_error_uncaught": (
+        "service", "        primary = await reader(session)\n    except core.CoreReadError:\n",
+        "        primary = await reader(session)\n    except ZeroDivisionError:\n"),
+    "unavailable_states_listed": (
+        "service", '    if states.status == core.UNAVAILABLE:\n        raise c.NativeReadError("sources_unavailable")\n',
+        "    if False:\n        pass\n"),
+    "unavailable_primary_listed": (
+        "service", "    if primary.status == core.UNAVAILABLE:\n", "    if False:\n"),
+    "dropped_rows_unreported": (
+        "service", '    return set(result.partial) - {"field_drift"}\n', "    return set()\n"),
+    "foreign_drift_reported": (
+        "service", '    return set(result.partial) - {"field_drift"}\n', "    return set(result.partial)\n"),
+    "dropped_state_rows_unreported": (
+        "service", "    reasons = _source_reasons(states)\n", "    reasons = set()\n"),
+    "registry_unavailable_unreported": (
+        "service", '        reasons.add("entity_registry_unavailable")\n', "        pass\n"),
+    "foreign_registry_drift_reported": (
+        "service", "        reasons |= _source_reasons(registry)\n", "        reasons |= set(registry.partial)\n"),
+    "scene_domain_filter_dropped": ("service", 'if entity_id.startswith("scene."))', "if True)"),
+    "group_domain_filter_dropped": ("service", 'if entity_id.startswith("group."))', "if True)"),
+    "label_filter_dropped": (
+        "service", _LABEL_FILTER, _LABEL_FILTER.replace("wanted is None or label_id == wanted", "True")),
+    "category_filter_dropped": (
+        "service", _CATEGORY_FILTER, _CATEGORY_FILTER.replace("wanted is None or category_id == wanted", "True")),
+    "label_cursor_unbound_to_filter": (
+        "service", _LABEL_FINGERPRINT, _LABEL_FINGERPRINT.replace("dict(request.filters)", "{}")),
+    "category_cursor_unbound_to_filter": (
+        "service", _CATEGORY_FINGERPRINT, _CATEGORY_FINGERPRINT.replace("dict(request.filters)", "{}")),
+    "category_scope_fixed": (
+        "service", 'session.scoped_inventory("category_rows", scope)',
+        'session.scoped_inventory("category_rows", "automation")'),
+    "category_scope_unreported": (
+        "service", "        fields, invalid = project_category(row, scope)\n",
+        '        fields, invalid = project_category(row, "automation")\n'),
+    # Identities.
+    "sanitizer_failure_ignored": (
+        "service", "        if result.failed_closed or type(result.value) is not kind:\n",
+        "        if type(result.value) is not kind:\n"),
+    "redactions_uncounted": ("service", "        tally.redacted += result.redacted_field_count\n", ""),
+    "truncations_uncounted": ("service", "        tally.truncated += result.truncated_field_count\n", ""),
+    "equal_identities_kept": ("service", "        if len(claims) > 1:\n", "        if False:\n"),
+    "duplicate_reason_dropped": (
+        "service", '            reasons.add("duplicate_rows")\n            continue\n', "            continue\n"),
+    "raw_identity_returned": (
+        "service", "        window.append({contract.identity: key, **fields,",
+        "        window.append({contract.identity: raw_id, **fields,"),
+    # Per-row reasons and counts.
+    "row_drift_unreported": (
+        "service", '        row_reasons[key] = ({"field_drift"} if invalid else set()) | own\n',
+        "        row_reasons[key] = set() | own\n"),
+    "scene_member_truncation_unreported": (
+        "service", '                sorted(invalid), {"member_list_truncated"} if truncated else set())\n',
+        "                sorted(invalid), set())\n"),
+    "group_member_truncation_unreported": (
+        "service", '        return fields, invalid, {"member_list_truncated"} if truncated else set()\n',
+        "        return fields, invalid, set()\n"),
+    "fields_unsanitized": ("service", "        fields = clean(fields, dict, field_tally)\n", ""),
+    "page_counts_every_row": (
+        "service", "        for key in kept:\n            for tally in tallies[key]:\n",
+        "        for key in tallies:\n            for tally in tallies[key]:\n"),
+    "omitted_id_uncounted": (
+        "service", "        for key in omitted:\n            counted.add(tallies[key][0])\n",
+        "        for key in ():\n            counted.add(tallies[key][0])\n"),
+    "redaction_not_partial": (
+        "service", '        if counted.redacted:\n            page_reasons.add("redacted_by_policy")\n', ""),
+    "truncation_not_partial": (
+        "service", '        if counted.truncated:\n            page_reasons.add("truncated_text")\n', ""),
+    "page_budget_unchecked": ("service", "    if len(_compact(reply)) > budget:\n", "    if False:\n"),
+    "cursor_set_unchecked": (
+        "service", "    offset = position.require_set(codec, digest, len(entries))\n",
+        "    offset = position.offset\n"),
+    # Scene platform status.
+    "unavailable_registry_not_registered": (
+        "service", '    if registry.status == core.UNAVAILABLE:\n        return None, "unresolved"\n',
+        '    if registry.status == core.UNAVAILABLE:\n        return None, "not_registered"\n'),
+    "dropped_registry_rows_ignored": (
+        "service", '"unresolved" if registry.dropped else "not_registered"', '"not_registered"'),
+    "platform_kind_unchecked": (
+        "service", "    if platform is INVALID or type(platform) is not str:\n", "    if platform is INVALID:\n"),
+    # The closed projections.
+    "scene_attributes_kind_unchecked": (
+        "projections", "    if attributes is INVALID or type(attributes) is not dict:\n        return (",
+        "    if attributes is INVALID:\n        return ("),
+    "group_attributes_kind_unchecked": (
+        "projections", "    if attributes is INVALID or type(attributes) is not dict:\n        invalid.append",
+        "    if attributes is INVALID:\n        invalid.append"),
+    "optional_text_kind_unchecked": ("projections", "    if value is None or type(value) is str:\n", "    if True:\n"),
+    "time_kind_unchecked": (
+        "projections", "    if value is None or type(value) in (int, float):\n", "    if True:\n"),
+    "member_kinds_unchecked": (
+        "projections", "if type(members) is list and all(type(item) is str for item in members):",
+        "if type(members) is list:"),
+    "member_cap_off_by_one": (
+        "projections", "len(members) > c.MAX_MEMBERS\n", "len(members) >= c.MAX_MEMBERS\n"),
+    "member_list_uncapped": ("projections", "list(members[: c.MAX_MEMBERS])", "list(members)"),
+    "group_state_kind_unchecked": (
+        "projections", "    if state is INVALID or type(state) is not str:\n", "    if state is INVALID:\n"),
+    "context_kind_unchecked": (
+        "projections", '    if type(value) is not dict:\n        invalid.append("context")\n',
+        '    if False:\n        invalid.append("context")\n'),
+    "context_item_kind_unchecked": (
+        "projections", "        if item is not None and type(item) is not str:\n", "        if False:\n"),
+    "group_order_kind_unchecked": (
+        "projections", "        if order is not None and type(order) is not int:\n", "        if False:\n"),
+    "group_auto_kind_unchecked": ("projections", "        if type(auto) is not bool:\n", "        if False:\n"),
+    "group_auto_default_dropped": (
+        "projections", 'auto = attributes.get("auto", False)', 'auto = attributes.get("auto")'),
+    "category_scope_withheld": ("projections", '        "scope": scope,\n', '        "scope": None,\n'),
+    # Q-A: the additive core_contracts and core_reads rows.
+    "scoped_payload_any_read": (
+        "core_contracts", 'if name != "category_rows" or type(scope) is not str:', "if type(scope) is not str:"),
+    "scoped_payload_scope_kind_unchecked": (
+        "core_contracts", 'if name != "category_rows" or type(scope) is not str:',
+        'if name != "category_rows":'),
+    "scoped_payload_pattern_unchecked": (
+        "core_contracts", "    if read.argument.fullmatch(scope) is None:\n        raise CoreReadError",
+        "    if False:\n        raise CoreReadError"),
+    "category_scope_unbounded": (
+        "core_contracts", 'CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\\Z")',
+        'CATEGORY_SCOPE = re.compile(r"[a-z_]{1,}\\Z")'),
+    "label_rows_reduced": (
+        "core_contracts", '    "label_rows", "state_rows", "category_rows",\n})',
+        '    "state_rows", "category_rows",\n})'),
+    "category_rows_reduced": (
+        "core_contracts", '    "label_rows", "state_rows", "category_rows",\n})', '    "label_rows", "state_rows",\n})'),
+    "state_rows_reduced": (
+        "core_contracts", '    "label_rows", "state_rows", "category_rows",\n})', '    "label_rows", "category_rows",\n})'),
+    "category_rows_unscoped_shape": (
+        "core_contracts", 'BASIC_WEBSOCKET, False,\n                 "scoped_rows", "category_id"',
+        'BASIC_WEBSOCKET, False,\n                 "rows", "category_id"'),
+    "scoped_inventory_undeclared": ("core_reads", '        self._declared(name, "scoped_rows")\n', ""),
+}
+
+EQUIVALENT: dict = {
+    # Every use applies the pattern with ``fullmatch`` (native_reads/
+    # contracts.py ``validate_list_arguments``; core_contracts.py
+    # ``scoped_payload``), which already refuses a trailing newline; the
+    # ``\\Z`` is a second bound. The suites still send "a\\n" and
+    # "automation\\n" and see them refused under this edit.
+    "label_id_newline_admitted": (
+        "contracts", 'LABEL_ID = re.compile(r"[a-z0-9_]{1,255}\\Z")',
+        'LABEL_ID = re.compile(r"[a-z0-9_]{1,255}$")'),
+    "category_scope_newline_admitted": (
+        "core_contracts", 'CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\\Z")',
+        'CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}$")'),
+}
+
+# A failing child's stderr is shown only with these lines removed.
+_HIDDEN = re.compile(r"secret|token|bearer|password|https?:", re.IGNORECASE)
+
+
+class _Mutant(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Serves one module from mutated source text; writes no bytecode."""
+
+    def __init__(self, key: str, source: str) -> None:
+        self.fullname, path = TARGETS[key]
+        self.path = str(path)
+        self.source = source
+
+    def find_spec(self, fullname, path, target=None):
+        if fullname != self.fullname:
+            return None
+        return importlib.util.spec_from_file_location(fullname, self.path, loader=self)
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module) -> None:
+        exec(compile(self.source, self.path, "exec"), module.__dict__)
+
+
+def child(name: str | None) -> int:
+    """Run the suites, with ``name`` mutated; print one JSON line."""
+
+    sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+    sys.dont_write_bytecode = True
+    finder = None
+    if name is not None:
+        key, original, mutated = {**MUTANTS, **EQUIVALENT}[name]
+        finder = _Mutant(key, SOURCES[key].replace(original, mutated))
+        sys.meta_path.insert(0, finder)
+    modules = [importlib.import_module(suite) for suite in SUITES]
+    if finder is not None:
+        module = sys.modules[finder.fullname]
+        if module.__spec__.loader is not finder:
+            raise RuntimeError("mutant not loaded")
+    result = unittest.TestResult()
+    result.failfast = name is not None
+    loader = unittest.TestLoader()
+    unittest.TestSuite(loader.loadTestsFromModule(module) for module in modules).run(result)
+    failing = result.failures + result.errors
+    print(json.dumps({"failing": len(failing), "run": result.testsRun,
+                      "first": failing[0][0].id() if failing else None}))
+    return 0
+
+
+def failures_for(name: str | None) -> tuple[int, int, str | None]:
+    command = [sys.executable, "-I", __file__, "--child"] + ([name] if name else [])
+    completed = subprocess.run(
+        command, cwd=ROOT, capture_output=True, text=True, timeout=1800, env=dict(os.environ),
+    )
+    lines = [line for line in completed.stdout.splitlines() if line.startswith('{"failing"')]
+    if completed.returncode != 0 or len(lines) != 1:
+        print(f"{name}: child failed (exit {completed.returncode})", file=sys.stderr)
+        shown = [line for line in completed.stderr[-4000:].splitlines() if not _HIDDEN.search(line)]
+        print("\n".join(shown), file=sys.stderr)
+        raise SystemExit(2)
+    record = json.loads(lines[0])
+    return record["failing"], record["run"], record["first"]
+
+
+def main() -> int:
+    for name, (key, original, mutated) in {**MUTANTS, **EQUIVALENT}.items():
+        if SOURCES[key].count(original) != 1 or original == mutated:
+            print(f"{name}: anchor not found once", file=sys.stderr)
+            return 2
+    baseline, run, _ = failures_for(None)
+    print(f"baseline: failing tests={baseline} of {run}")
+    if baseline:
+        return 2
+    survivors = []
+    for group, mutants in (("mutant", MUTANTS), ("equivalent", EQUIVALENT)):
+        for name in mutants:
+            started = time.monotonic()
+            count, run, first = failures_for(name)
+            killed = f"killed by {first} after {run} tests" if count else f"survived {run} tests"
+            print(f"{group} {name}: {killed} ({time.monotonic() - started:.1f}s)", flush=True)
+            if group == "mutant" and count == 0:
+                survivors.append(name)
+    print(f"mutants: {len(MUTANTS)}, equivalent: {len(EQUIVALENT)}")
+    print("survivors: " + (", ".join(survivors) or "none"))
+    return 1 if survivors else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--child"]:
+        raise SystemExit(child(sys.argv[2] if len(sys.argv) > 2 else None))
+    raise SystemExit(main())
