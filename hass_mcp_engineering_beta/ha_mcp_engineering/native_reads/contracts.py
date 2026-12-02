@@ -138,22 +138,25 @@ CONTRACTS = {contract.name: contract for contract in (LABELS, CATEGORIES, GROUPS
 PLATFORM_STATUSES = frozenset({"resolved", "not_registered", "unresolved"})
 
 
-class NativeReadError(GovernanceError):
-    """Only a closed reason reaches error and audit serialization."""
+REFUSAL_REASONS = frozenset({
+    "authority_unavailable", "sources_unavailable", "invalid_arguments", "sanitization_failed",
+})
 
-    REASONS = frozenset({
-        "authority_unavailable", "sources_unavailable", "invalid_arguments", "sanitization_failed",
-    })
 
-    def __init__(self, reason: str):
-        if reason not in self.REASONS:
-            reason = "sources_unavailable"
-        code = {
-            "authority_unavailable": ErrorCode.PROVIDER_UNAVAILABLE,
-            "invalid_arguments": ErrorCode.INVALID_REQUEST,
-        }.get(reason, ErrorCode.ANALYSIS_UNAVAILABLE)
-        super().__init__(code, details={"reason": reason})
-        self.reason = reason
+def refusal(reason: str) -> GovernanceError:
+    """A refusal; only a closed reason reaches error and audit serialization.
+
+    A plain ``GovernanceError``, not a new exception class: the client error
+    names are a closed set (``errors.CLIENT_ERROR_NAMES``, HAMCP-570).
+    """
+
+    if reason not in REFUSAL_REASONS:
+        reason = "sources_unavailable"
+    code = {
+        "authority_unavailable": ErrorCode.PROVIDER_UNAVAILABLE,
+        "invalid_arguments": ErrorCode.INVALID_REQUEST,
+    }.get(reason, ErrorCode.ANALYSIS_UNAVAILABLE)
+    return GovernanceError(code, details={"reason": reason})
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,19 +178,19 @@ def validate_list_arguments(arguments: Any, contract: ListContract) -> ListReque
 
     allowed = ALLOWED_LIST_ARGUMENTS | {rule.name for rule in contract.filters}
     if type(arguments) is not dict or not set(arguments) <= allowed:
-        raise NativeReadError("invalid_arguments")
+        raise refusal("invalid_arguments")
     limit = arguments.get("limit", DEFAULT_LIMIT)
     if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
-        raise NativeReadError("invalid_arguments")
+        raise refusal("invalid_arguments")
     cursor = arguments.get("cursor", "")
     if type(cursor) is not str or len(cursor) > MAX_CURSOR_CHARS:
-        raise NativeReadError("invalid_arguments")
+        raise refusal("invalid_arguments")
     filters = []
     for rule in contract.filters:
         value = arguments.get(rule.name)
         if value is None and not rule.required:
             continue
         if type(value) is not str or rule.pattern.fullmatch(value) is None:
-            raise NativeReadError("invalid_arguments")
+            raise refusal("invalid_arguments")
         filters.append((rule.name, value))
     return ListRequest(limit, cursor, tuple(filters))

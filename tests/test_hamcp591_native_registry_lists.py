@@ -111,7 +111,7 @@ class RegistryBase(Base):
                                              codec=self.codecs[contract.name], budget=budget)
 
     async def refused(self, contract, reason, **arguments):
-        with self.assertRaises(contracts.NativeReadError) as error:
+        with self.assertRaises(GovernanceError) as error:
             await self.run_list(contract, **arguments)
         self.assertRefused(reason, error)
 
@@ -541,7 +541,7 @@ class ArgumentTests(unittest.TestCase):
         for contract, refused in cases.items():
             for arguments in refused:
                 with self.subTest(contract.name, arguments=arguments), \
-                        self.assertRaises(contracts.NativeReadError) as error:
+                        self.assertRaises(GovernanceError) as error:
                     contracts.validate_list_arguments(arguments, contract)
                 self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 

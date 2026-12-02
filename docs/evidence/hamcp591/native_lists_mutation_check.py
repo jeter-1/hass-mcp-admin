@@ -206,7 +206,7 @@ MUTANTS = {
         "service", "        primary = await reader(session)\n    except core.CoreReadError:\n",
         "        primary = await reader(session)\n    except ZeroDivisionError:\n"),
     "unavailable_states_listed": (
-        "service", '    if states.status == core.UNAVAILABLE:\n        raise c.NativeReadError("sources_unavailable")\n',
+        "service", '    if states.status == core.UNAVAILABLE:\n        raise c.refusal("sources_unavailable")\n',
         "    if False:\n        pass\n"),
     "unavailable_primary_listed": (
         "service", "    if primary.status == core.UNAVAILABLE:\n", "    if False:\n"),

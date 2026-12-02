@@ -56,7 +56,7 @@ class _Cleaner:
         result = sanitize_untrusted_data(value, known_secrets=self.known_secrets,
                                          max_string=c.MAX_TEXT, registry=self.registry)
         if result.failed_closed or type(result.value) is not kind:
-            raise c.NativeReadError("sanitization_failed")
+            raise c.refusal("sanitization_failed")
         tally.redacted += result.redacted_field_count
         tally.truncated += result.truncated_field_count
         tally.categories.update(result.redaction_categories)
@@ -204,9 +204,9 @@ async def _read(contract: c.ListContract, session_factory, reader) -> tuple[Any,
         session = session_factory(contract.reads)
         primary = await reader(session)
     except core.CoreReadError:
-        raise c.NativeReadError("authority_unavailable") from None
+        raise c.refusal("authority_unavailable") from None
     if primary.status == core.UNAVAILABLE:
-        raise c.NativeReadError("sources_unavailable")
+        raise c.refusal("sources_unavailable")
     return session, primary
 
 
@@ -218,7 +218,7 @@ def _source_reasons(result) -> set[str]:
 
 async def list_labels(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of labels, or a closed ``NativeReadError``."""
+    """One page of labels, or a closed ``contracts.refusal``."""
 
     contract = c.LABELS
     fingerprint = codec.fingerprint(dict(request.filters))
@@ -240,7 +240,7 @@ async def list_labels(request: c.ListRequest, *, session_factory: Callable[[tupl
 
 async def list_categories(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                           known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of one scope's categories, or a closed ``NativeReadError``."""
+    """One page of one scope's categories, or a closed ``contracts.refusal``."""
 
     contract = c.CATEGORIES
     scope = request.get("scope")
@@ -263,7 +263,7 @@ async def list_categories(request: c.ListRequest, *, session_factory: Callable[[
 
 async def list_groups(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of ``group.*`` entities, or a closed ``NativeReadError``."""
+    """One page of ``group.*`` entities, or a closed ``contracts.refusal``."""
 
     contract = c.GROUPS
     fingerprint = codec.fingerprint({})
@@ -283,7 +283,7 @@ async def list_groups(request: c.ListRequest, *, session_factory: Callable[[tupl
 
 async def list_scenes(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of scenes, or a closed ``NativeReadError``.
+    """One page of scenes, or a closed ``contracts.refusal``.
 
     ``budget`` is the characters the whole reply may take.
     """
@@ -297,9 +297,9 @@ async def list_scenes(request: c.ListRequest, *, session_factory: Callable[[tupl
         states = await session.inventory("states")
         registry = await session.inventory("entity_registry")
     except core.CoreReadError:
-        raise c.NativeReadError("authority_unavailable") from None
+        raise c.refusal("authority_unavailable") from None
     if states.status == core.UNAVAILABLE:
-        raise c.NativeReadError("sources_unavailable")
+        raise c.refusal("sources_unavailable")
 
     # A dropped state row may have been a scene.
     reasons = _source_reasons(states)

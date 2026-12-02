@@ -173,7 +173,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         return {row["entity_id"]: row for row in reply["scenes"]}
 
     def assertRefused(self, reason, error):
-        self.assertIsInstance(error.exception, contracts.NativeReadError)
+        self.assertIs(type(error.exception), GovernanceError)
         self.assertEqual(error.exception.details, {"reason": reason})
 
 
@@ -335,13 +335,13 @@ class SourceTests(Base):
         for value in (RuntimeError("synthetic"), {"synthetic": "not a list"}):
             with self.subTest(value=type(value).__name__):
                 self.values["/states"] = value
-                with self.assertRaises(contracts.NativeReadError) as error:
+                with self.assertRaises(GovernanceError) as error:
                     await self.report()
                 self.assertRefused("sources_unavailable", error)
 
     async def test_oversized_state_list_refuses(self):
         self.values["/states"] = [state(f"light.synthetic_{index}") for index in range(core.MAX_ITEMS + 1)]
-        with self.assertRaises(contracts.NativeReadError) as error:
+        with self.assertRaises(GovernanceError) as error:
             await self.report()
         self.assertRefused("sources_unavailable", error)
 
@@ -364,7 +364,7 @@ class SourceTests(Base):
 
 class AuthorityTests(Base):
     async def assertRefusedBeforeDispatch(self, **arguments):
-        with self.assertRaises(contracts.NativeReadError) as error:
+        with self.assertRaises(GovernanceError) as error:
             await self.report(**arguments)
         self.assertRefused("authority_unavailable", error)
         self.assertEqual(self.calls, [])
@@ -387,7 +387,7 @@ class AuthorityTests(Base):
         def bump(path):
             self.core.generation += 1
         self.rest.hook = bump
-        with self.assertRaises(contracts.NativeReadError) as error:
+        with self.assertRaises(GovernanceError) as error:
             await self.report()
         self.assertRefused("authority_unavailable", error)
         self.assertNotIn("config/entity_registry/list", self.dispatched())
@@ -445,7 +445,7 @@ class SanitizationTests(Base):
         failed = SimpleNamespace(failed_closed=True, value=None, redacted_field_count=0,
                                  truncated_field_count=0, redaction_categories=())
         with patch.object(service, "sanitize_untrusted_data", return_value=failed), \
-                self.assertRaises(contracts.NativeReadError) as error:
+                self.assertRaises(GovernanceError) as error:
             await self.report()
         self.assertRefused("sanitization_failed", error)
 
@@ -580,7 +580,7 @@ class GuardTests(Base):
             return SimpleNamespace(failed_closed=True, value=value, redacted_field_count=0,
                                    truncated_field_count=0, redaction_categories=())
         with patch.object(service, "sanitize_untrusted_data", failed), \
-                self.assertRaises(contracts.NativeReadError) as error:
+                self.assertRaises(GovernanceError) as error:
             await self.report()
         self.assertRefused("sanitization_failed", error)
 
@@ -614,15 +614,15 @@ class ArgumentTests(unittest.TestCase):
         for arguments in ([], {"limit": 0}, {"limit": contracts.MAX_LIMIT + 1}, {"limit": True},
                           {"limit": 1.0}, {"limit": "5"}, {"cursor": 5}, {"cursor": None},
                           {"cursor": "x" * (paging.MAX_CURSOR_CHARS + 1)}, {"domain": "scene"}):
-            with self.subTest(arguments=arguments), self.assertRaises(contracts.NativeReadError) as error:
+            with self.subTest(arguments=arguments), self.assertRaises(GovernanceError) as error:
                 contracts.validate_list_arguments(arguments, SCENES)
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
 
     def test_closed_error_reasons(self):
-        self.assertEqual(contracts.NativeReadError("synthetic-unknown").details, {"reason": "sources_unavailable"})
-        self.assertEqual(contracts.NativeReadError("authority_unavailable").code, ErrorCode.PROVIDER_UNAVAILABLE)
-        self.assertEqual(contracts.NativeReadError("invalid_arguments").code, ErrorCode.INVALID_REQUEST)
-        self.assertEqual(contracts.NativeReadError("sanitization_failed").code, ErrorCode.ANALYSIS_UNAVAILABLE)
+        self.assertEqual(contracts.refusal("synthetic-unknown").details, {"reason": "sources_unavailable"})
+        self.assertEqual(contracts.refusal("authority_unavailable").code, ErrorCode.PROVIDER_UNAVAILABLE)
+        self.assertEqual(contracts.refusal("invalid_arguments").code, ErrorCode.INVALID_REQUEST)
+        self.assertEqual(contracts.refusal("sanitization_failed").code, ErrorCode.ANALYSIS_UNAVAILABLE)
 
 
 class ToolTests(Base):

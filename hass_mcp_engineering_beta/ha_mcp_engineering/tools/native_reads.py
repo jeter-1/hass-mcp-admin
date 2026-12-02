@@ -59,7 +59,7 @@ async def _run(contract: contracts.ListContract, summary: str, partial_warning: 
             raise GovernanceError(ErrorCode.PROVIDER_PROHIBITED)
         request = contracts.validate_list_arguments(arguments, contract)
         if SEARCH.session_factory is None:
-            raise contracts.NativeReadError("authority_unavailable")
+            raise contracts.refusal("authority_unavailable")
         reply = await report(
             request, session_factory=SEARCH.session_factory, known_secrets=SEARCH.known_secrets,
             budget=_response_limit() - paging.ENVELOPE_RESERVE_CHARS,
@@ -176,10 +176,10 @@ class NativeListTool(Tool):
     async def run(self, arguments, context=None, convert_result=False):
         try:
             contracts.validate_list_arguments(arguments, contracts.CONTRACTS[self.name])
-        except contracts.NativeReadError:
+        except GovernanceError:
             # The refused value is never reflected.
             async def invalid():
-                raise contracts.NativeReadError("invalid_arguments")
+                raise contracts.refusal("invalid_arguments")
             rendered = await run_structured(self.name, "", invalid,
                 metadata={"provider": "none", "fallback_occurred": False},
                 response_limit=_response_limit())
