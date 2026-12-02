@@ -484,6 +484,14 @@ class DeviceCursorTests(RegistryTestCase):
         second, _ = await listed(limit=2, cursor=cursor, query="", detail_level="summary")
         self.assertTrue(second["success"], second)
         self.assertEqual(second["data"]["devices"][0]["id"], sorted(d["id"] for d in REGISTRY)[2])
+        # The payload carries the 2.13 key exactly, so a cursor a 2.13 server
+        # issued still opens after the upgrade.
+        codec = compatibility.LIST_DEVICES_CURSORS
+        for query in ("", "Synthetic"):
+            with self.subTest(query=query):
+                page, _ = await listed(limit=1, query=query)
+                payload = codec.decode(page["data"]["next_cursor"])
+                self.assertEqual(payload["q"], codec.fingerprint({"query": query.lower()}))
 
     async def test_a_cursor_is_bound_to_the_filters_and_detail_level(self):
         first, _ = await listed(limit=1, integration="mqtt")
