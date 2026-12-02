@@ -921,7 +921,7 @@ Tool-call records are JSON Lines with these fields:
 | `operation_category` | capability category |
 | `access` | `read` or `write`, derived from risk metadata |
 | `authenticated` | gateway authentication result |
-| `caller_id` | one-way, truncated hash of caller address when available |
+| `caller_id` | one-way, truncated hash of caller address when available; every client behind the same relay peer (such as the Nabu Casa path) shares one value (HAMCP-575) |
 | `parameters` | bounded, recursively redacted arguments |
 | `result_status` | success, failure, rejected, or unknown |
 | `error_code` | stable code when applicable |
