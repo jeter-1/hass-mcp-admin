@@ -332,8 +332,9 @@ and counts are recorded here.
     Home Assistant's own label for it differs;
   - a VM snapshot completed at 00:56:12 CST, from the Proxmox admin agent's
     report (relayed), about a minute and a half before the first start.
-- **Results.** Every read passed except read 10, which is "not
-  established" by design (below); read 12 was the unused spare.
+- **Results.** Every read passed. Read 10's `stuck` signal is "not
+  established", by design right after a start (below). Read 12 was the
+  unused spare.
   - **Identity and catalog (steps 1 and 3, reads 1 and 14).** Passed. The
     catalog listed 118 tools, with the optional `ha_config_get_yaml`
     admitted, and read 14 matched read 1. The read gateway reports
@@ -342,9 +343,9 @@ and counts are recorded here.
     HAMCP-577, HAMCP-555, HAMCP-482, HAMCP-307, HAMCP-565 and HAMCP-570
     passed. The HAMCP-570 argument refusal is the first live check of that
     reply shape. HAMCP-307's registry was examined complete, 2,906 entries.
-  - **HAMCP-389 (read 10).** The fields are present, so the check passed as
-    worded. One watch was at its full quota of 20 snapshots with 0 evicted,
-    and `stuck` was not established, as expected right after a start.
+  - **HAMCP-389 (read 10).** Passed as worded: the fields are present. One
+    watch was at its full quota of 20 snapshots with 0 evicted, and `stuck`
+    was not established either way, as expected right after a start.
 - **Notes (none blocks acceptance).**
   - HAMCP-537: the search reply was `partial`, with one `partial_reasons`
     row (`not_searched`, `automation`, `body_not_read`, count 1). One loaded
@@ -356,17 +357,17 @@ and counts are recorded here.
     `ui_template_helpers_not_read` 6, the count-only gap already filed. The
     analysis reported 6 findings, `review_required`.
   - HAMCP-389: 6 other trace watches lapsed (expired) just after the
-    start. Renewing them is HA Admin's choice. Clearing the
-    full watch is a separate write that Josh would approve.
+    start. Renewing them is HA Admin's choice. Clearing the full watch is a
+    separate write that Josh would approve.
 - **Not established live.** The steps' own not-checked list above, and
-  read 10's `stuck` true case. The optional `drop_snapshots` removal was not
-  run.
+  read 10's `stuck` signal.
 - **Reviewer family.** HA Admin, the architect and the author of this
   record are all Claude models. No reviewer from another model family
   observed the installed run, and the architect did not re-read it live.
 - **Result.** PASS WITH NOTES, with no FAIL (the architect's check).
-  Accepted by Josh on 2026-12-02, relayed by 06:29 CST: he answered "Q32 yes" to the
-  architect's question "Accept 2.13.0?"; the architect relayed it.
+  Accepted by Josh on 2026-12-02 (relayed by 06:29 CST): he answered
+  "Q32 yes" to the architect's question "Accept 2.13.0?"; the architect
+  relayed it.
 
 ## Rollback
 
