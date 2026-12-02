@@ -393,3 +393,12 @@ since the backup, so export `get_audit_log` first. If
 resets the trace-watch sidecar; see the release notes' Rollback section for
 that sentence and the persisted-format details. Whether to restore, and
 which, is Josh's decision.
+
+## After signing (2026-11-29)
+
+- Core registry sequence 20 (registry@6c6c74aa, journal sha256 3571e7c5…8172) extends Core 2026.11.3 with `core.storage_collection_helper_configuration_operation` (HAMCP-346). It is signed for 2026.11.3 only: Josh decided there will be no 2026.11.0 extension, so on 2026.11.0 helper configuration edits stay refused (fail-closed). main's CI trust root moved to sequence 20 in #575.
+- Activation on 2.4.2-beta.16: after an add-on restart, sequence 20 was accepted, nothing was withheld, and the disposition was admitted_compatible. (Installed observation by HA Admin, relayed; not by the author.)
+- Governed helper edits, the first live use: two input_select helpers each had their stored `initial` removed. Each plan changed only `initial`. Josh approved both in the panel, with principal separation enforced. Both tasks ended succeeded_verified with one dispatch each, and the read-back matched.
+- Restart test: across a Home Assistant restart, both helpers kept their pre-restart values and `initial` stayed absent. PASS.
+- F066 is closed: the input_boolean initials were cleared on 2026-11-28, and the input_select initials on 2026-11-29.
+- Follow-up: HAMCP-571 (Low, 2.13.0), a class test for `upstream-trust/evidence/`.

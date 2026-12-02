@@ -34,6 +34,64 @@ deletion becomes reachable.
 **Store.** Unchanged: no new stored key, sidecar field or slot model. The new
 counts are held in memory and reset on restart.
 
+## Changes without a new tool (2.4.2-beta.17)
+
+The 2.4.2-beta.17 items add no tool, route, permission or add-on option. The
+catalog is unchanged: 117 tools, 91 Engineering (66 native and 25 canonical)
+and 26 delegated reads, or 118 with the optional `ha_config_get_yaml`
+enabled (27 delegated). Stuck watch snapshots (HAMCP-389) are in their
+section above; native configuration bodies (HAMCP-537) are in the native
+search row below.
+
+- **`ha_search` (HAMCP-537).** Automation and script bodies come from the
+  read-only configuration mount as saved, and scenes from Core states and
+  the registry, instead of the delegated sub-calls; the flow-helper
+  sub-call stays. The input schema is unchanged. Replies add
+  `metadata.config_bodies` (`files_as_saved`), the `not_searched` codes
+  `body_source_failed` and `body_not_read` and the warning
+  `config_files_differ`, and `data_providers` (reply and catalog row) adds
+  `mounted_configuration`. The `automation_subcall_incomplete`,
+  `script_subcall_incomplete` and `scene_subcall_incomplete` reasons are
+  removed; `helper_subcall_incomplete` remains.
+- **Failure names (HAMCP-570).** Client-facing `FailureResponse.error` is a
+  closed set (Engineering class names, `InvalidRequest`, `InternalError`);
+  `failure_category`, `error_category` and health `last_error_category` are
+  snake_case categories; `invalid_request` and `internal_server_error`
+  details carry `reason` instead of `exception_type`. No schema change.
+- **`get_entity` (HAMCP-541).** Adds `last_changed_local`,
+  `last_updated_local`, `last_reported_local` and
+  `metadata.home_assistant_timezone`, from one extra `GET /config` read. It
+  does not return `entity_category` (HAMCP-578).
+- **`get_automation_config` (HAMCP-541).** Accepts an automation entity_id
+  as well as an internal id, returns the structured envelope with
+  `metadata.automation_id` and `metadata.config_source`, and marks a cut
+  configuration with `data.response_completeness`.
+- **`list_entity_registry` (HAMCP-578).** Each row adds `entity_category`,
+  as Core sends it. No new read.
+- **`get_logbook` (HAMCP-577).** Name mode also matches a row by its own
+  line name; `filter.match_basis` and the completeness notes change, and
+  the `name_matched_no_entity` refusal is removed. No schema change.
+- **`get_audit_log` (HAMCP-555).** Walks and the summary read the rotated
+  `audit.jsonl.1` too; the summary `scope` is `retained_audit_files`;
+  trailers may carry `retention`; new `read_busy` reason
+  `audit_log_rotating`. No schema change.
+- **`configuration_integrity_analysis` (HAMCP-482).** Checks scripts and
+  YAML template entities for missing entities (E003), with new script
+  bounds; the template coverage row is no longer `not_supported`.
+- **Inventory reads (HAMCP-307).** `dashboard_integrity_analysis` and
+  `capture_automation_baseline` keep only the needed fields of each
+  inventory row; the read caps rise to 16 MiB per read and 36 MiB per
+  dashboard analysis. No schema or reply-shape change.
+- **`get_history_slices` (HAMCP-565, HAMCP-583).** Reads the window start
+  until slice 0 has been checked and re-reads slice 0 at most once, within
+  the 12-read cap; cursors are version 2; the description says so. No
+  schema change.
+- **Cancellation (HAMCP-568).** A caller's cancellation while the upstream
+  session closes ends as a cancellation, not an upstream `internal_error`.
+- **Capture audit (HAMCP-566).** A snapshot stored and evicted in one poll
+  is listed once, in `evicted_snapshot_ids`; the optional
+  `same_poll_store_evict_count` gives how many.
+
 ## State runs (2.4.2-beta.16, HAMCP-547)
 
 `get_state_runs` is a native, read-only, Engineering-owned evidence tool:
