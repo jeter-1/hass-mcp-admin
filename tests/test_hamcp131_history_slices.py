@@ -990,6 +990,27 @@ class HistorySliceToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("../core", json.dumps(refused))
         self.assertEqual(len(self.recorder.calls), calls)
 
+    async def test_argument_refusal_is_the_closed_invalid_request_reply(self):
+        # HAMCP-589 (Cursor DOC-599-01): the boundary refusal is the generic InvalidRequest reply with the
+        # closed reason only, names no exception class and reaches no upstream read.
+        needle = "not-a-time"
+        with patch.object(tool_module.HISTORY_SLICES, "require",
+                          side_effect=AssertionError("dispatched past the argument boundary")):
+            for arguments in ({"entity_id": ENTITY, "start": needle},
+                              {"entity_id": ENTITY, "start": "2026-10-19T13:00:00+00:00", "end": needle}):
+                with self.subTest(arguments=arguments):
+                    refused = await self.call(arguments)
+                    self.assertEqual({key: refused.get(key) for key in
+                                      ("success", "operation", "error", "error_code", "details", "metadata")},
+                                     {"success": False, "operation": "get_history_slices", "error": "InvalidRequest",
+                                      "error_code": ErrorCode.INVALID_REQUEST.value,
+                                      "details": {"reason": "invalid_arguments"},
+                                      "metadata": {"provider": "none", "fallback_occurred": False}})
+                    text = json.dumps(refused)
+                    for leaked in (needle, "HistorySlicesError", "ValueError", "GovernanceError"):
+                        self.assertNotIn(leaked, text)
+        self.assertEqual(self.recorder.calls, [])
+
     async def test_policy_drift_refuses_before_any_request(self):
         with patch.object(tool_module, "history_slices_policy_allows_read", return_value=False):
             result = await self.call({"entity_id": ENTITY,
