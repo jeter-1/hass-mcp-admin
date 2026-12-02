@@ -284,6 +284,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_state_runs",  # HAMCP-547
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
+        "list_scenes",  # HAMCP-445
     ],
     "core.basic_websocket_read": [
         "capture_automation_baseline",
@@ -364,6 +365,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "ha_search",  # HAMCP-501 W6
         "list_areas",
         "list_entity_registry",
+        "list_scenes",  # HAMCP-445
     ],
     "core.script_trace_read": ["get_script_trace", "list_script_traces"],
     "core.security_metadata_read": ["get_security_metadata"],  # HAMCP-134

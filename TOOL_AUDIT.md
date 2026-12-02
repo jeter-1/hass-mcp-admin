@@ -2,6 +2,35 @@
 
 Date: 2026-07-10
 
+## Scene list (2.14.0 build, HAMCP-445, HAMCP-591)
+
+`list_scenes` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `scene_list_read_v1`
+  (trust profile `scene-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_rest_read` and `core.non_device_registry_read` in the
+  HAMCP-164 Core gate.
+
+It lists every `scene.*` entity from `GET /api/states` with its friendly
+name, icon, stored scene id (the `id` attribute, null for an integration
+scene), member entity ids (at most 200, with the full count and a truncation
+flag) and its platform from the entity registry with `platform_status`
+(`resolved`, `not_registered` or `unresolved`). A scene's state (its last
+activation time), its context and every other attribute are not returned;
+a drifted field is null and named in `invalid_fields`. Pages of up to 200
+(default 100) by `entity_id` with the shared PC-1 cursor. An unreadable
+entity registry, a drifted field, a capped member list, or a redaction or
+truncation makes the result partial with reasons; unreadable states refuse
+the call. It never activates, creates, changes, reloads or deletes a scene,
+and never reads a scene body. The delegated `ha_config_get_scene` is
+unchanged.
+
 ## Stuck watch snapshots (2.13.0 build, HAMCP-389)
 
 There is no new tool, route, permission or Home Assistant write (Josh, B6:

@@ -1547,6 +1547,37 @@ path. Native search is the last bullet below.
     R1-F4 Low), one docs correction batch, verified by the architect; no
     Cursor r2.
 
+The 2.14.0 scene list (HAMCP-445, HAMCP-591) adds one read-only native tool,
+`list_scenes`. It adds no permission, add-on option, client, Supervisor
+call, upstream route, fallback or write path, and no Core command: its two
+reads are existing rows in native search's closed fixed table
+(`search/core_contracts.py`), which it does not change.
+
+- **Fixed reads.** `GET /api/states` and `config/entity_registry/list`, sent
+  on native search's Core read session under the calling request's Core
+  lease. The tool requires `core.basic_rest_read` and
+  `core.non_device_registry_read` in the HAMCP-164 Core gate; the session
+  rechecks the authority before and after each read. There is no delegated
+  read and no fallback; with no session factory configured, or a Core read
+  error, the tool refuses as `authority_unavailable`, and unreadable states
+  refuse as `sources_unavailable`, never as an empty `complete` list.
+- **Allowlist projection.** Each scene returns only its entity id, name,
+  icon, scene id, member count, member ids (capped at 200), platform and
+  `platform_status`. Its state (the last activation time), context and any
+  other attribute are dropped; a field of the wrong kind is withheld
+  (`null`) and named in `invalid_fields` (`field_drift`). No scene body is
+  read (S1 = b+).
+- **Sanitization.** Every id, and every returned value, passes the shared
+  sanitizer with the caller's known secrets. A redaction or truncation is
+  counted in the page's `redaction` block and makes the page partial; two
+  ids the sanitizer makes equal are both dropped (`duplicate_rows`), never
+  a guess between them. A sanitizer failure refuses the call.
+- **Paging.** The shared PC-1 cursor: at most 200 rows a page, ordered by
+  sanitized entity id, bound to the arguments and to the row set, which
+  every page re-reads; a changed set refuses the cursor. The audit record
+  holds `cursor_present`, never the value (HAMCP-528). Unknown arguments are
+  refused before any read, without reflecting their values.
+
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,
 Supervisor call, upstream route, fallback or write path, and no new Core

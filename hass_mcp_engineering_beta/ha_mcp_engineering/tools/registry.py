@@ -228,6 +228,7 @@ from .recorder_settings import registered_tool as recorder_settings_tool
 from .entity_reconciliation import registered_tool as entity_reconciliation_tool
 from .configuration_definitions import registered_tool as configuration_definitions_tool
 from .helper_settings import registered_tool as helper_settings_tool
+from .native_reads import registered_scenes_tool
 from .statistics_read import registered_tool as statistics_tool
 from .state_runs import registered_tool as state_runs_tool
 from .script_traces import registered_get_tool as script_trace_get_tool
@@ -247,6 +248,7 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_integration_inspection": integ
                     "get_unregistered_entities": entity_reconciliation_tool(),
                     "get_configuration_definitions": configuration_definitions_tool(),
                     "get_helper_settings": helper_settings_tool(),
+                    "list_scenes": registered_scenes_tool(),
                     "get_statistics": statistics_tool(),
                     "get_state_runs": state_runs_tool(),
                     "list_script_traces": script_trace_list_tool(),

@@ -187,8 +187,8 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "get_unregistered_entities", "handoff_generation",
             "incident_correlation", "list_automations", "list_change_plans",
             "list_dashboards", "list_devices", "list_entity_registry",
-            "list_execution_tasks", "list_trace_snapshots", "search_entities",
-            "search_services",
+            "list_execution_tasks", "list_scenes", "list_trace_snapshots",
+            "search_entities", "search_services",
         )
     },
     "list_capabilities": ("detail_cursor",),
@@ -210,7 +210,7 @@ CONTINUATION_CURSOR_MAX_CHARS = {
             "get_script_trace", "get_statistics",
             "get_unregistered_entities", "list_automations", "list_change_plans",
             "list_dashboards", "list_devices", "list_entity_registry", "list_execution_tasks",
-            "search_entities", "search_services",
+            "list_scenes", "search_entities", "search_services",
         )
     },
     **{name: 4096 for name in ("get_history_slices", "get_incident_logs")},

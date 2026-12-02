@@ -151,6 +151,9 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     # HAMCP-519: helper settings are configuration definitions of storage
     # helpers; the existing capability is reused, so no model changes.
     "get_helper_settings": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-445/591: a scene list is configuration definitions too; the
+    # existing capability is reused, so no model changes.
+    "list_scenes": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -363,6 +366,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_helper_settings": {
         "policy_id": "helper_settings_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "config/entity_registry/list and the selected input_*/list, timer/list and counter/list collection reads in search.core_contracts.READS only, under the request's Core lease; allowlist projection, input_text initial as presence and length only, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_scenes": {
+        "policy_id": "scene_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (scene rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; allowlist projection without state, context or scene body, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -649,6 +657,18 @@ def native_search_policy_allows_read() -> bool:
 def helper_settings_policy_allows_read() -> bool:
     """HAMCP-519: fixed Core helper collection and registry reads only; no fallback."""
     decision = routing_for_tool("get_helper_settings")
+    return (
+        decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
+        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
+
+
+def scene_list_policy_allows_read() -> bool:
+    """HAMCP-445/591: fixed Core states and entity registry reads only; no fallback."""
+    decision = routing_for_tool("list_scenes")
     return (
         decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
         and decision.route == CapabilityRoute.ENGINEERING_NATIVE

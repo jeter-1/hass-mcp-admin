@@ -642,6 +642,8 @@ SANITIZER_SITES = {
     ("logging_config.py", "redact_untrusted_text", "sanitize_untrusted_data"): (1, "audit"),
     # HAMCP-290: the native get_marketplace_inventory Marketplace inventory read.
     ("marketplace_inventory.py", "sanitize_records", "sanitize_untrusted_data"): (1, "delegated"),
+    # HAMCP-591: the native list reads (list_scenes) sanitize each id and page value.
+    ("native_reads/service.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "analysis"),
     ("providers/core_logs.py", "CoreLogReader.evidence", "sanitize_log_lines"): (1, "logs"),
     ("providers/operational_lifecycle.py", "_safe_text", "sanitize_untrusted_data"): (1, "governance"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),

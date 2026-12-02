@@ -573,7 +573,7 @@
    "name": "Scenes",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Single-scene delegated read plus loaded-membership references; no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown).",
+   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), single-scene delegated read and loaded-membership references; no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown).",
    "read_paths": [
     {
      "tool": "ha_config_get_scene",
@@ -581,7 +581,7 @@
      "purpose_binding": "ha-mcp-9.2.0-public-reads-v1 (automatic_read); scene_id required",
      "admission": "upstream:ha_config_get_scene (automatic_read in stock policies 7.14.2 through 8.6.0; reviewed pairing 8.4.3/8.5.0); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
      "completeness": "partial",
-     "detail": "Delegated read of one scene by scene_id (scene_identity_required otherwise). No client-visible scene LIST tool in Engineering; listing is via ha_search / ha_get_state. UNCERTAIN: whether upstream returns YAML-defined scene config (upstream behavior not verified).",
+     "detail": "Delegated read of one scene by scene_id (scene_identity_required otherwise). Listing is via the native list_scenes (HAMCP-445), ha_search or ha_get_state. UNCERTAIN: whether upstream returns YAML-defined scene config (upstream behavior not verified).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
@@ -594,6 +594,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "\"ha_config_get_scene\""
+      }
+     ]
+    },
+    {
+     "tool": "list_scenes",
+     "provider": "direct_ha_api",
+     "purpose_binding": "scene_list_read_v1",
+     "admission": "native; core.basic_rest_read + core.non_device_registry_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-445 (HAMCP-591 PR 1): Engineering-native list of the loaded scene.* entities from GET /api/states, with each scene's platform from config/entity_registry/list, under the request's Core lease. Returns entity_id, name, icon, scene_id (the id attribute, null for an integration scene), member_count, entity_ids (at most 200, with entity_ids_truncated), platform with platform_status and invalid_fields; the state (last activation time), context and other attributes are not returned, and no scene body is read. Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when the registry is unavailable, a field drifts or a member list is capped.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_scenes\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"list_scenes\": (\"core.basic_rest_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_scenes("
       }
      ]
     },
@@ -6956,7 +6978,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "6aecb5b44ef8d2c65e2d416d8388093a528c8aff53aa7cfb40d4850e8f988525",
+   "fingerprint": "00f813304e0e6776fe51c4e6f4d673f88cc87026257fa7a924cecc69e1df9118",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7139,6 +7161,7 @@
     "native:list_devices": "ede1c3a4074fe97e",
     "native:list_entity_registry": "b09acf9c0fda16dd",
     "native:list_execution_tasks": "7e4c000880025b8d",
+    "native:list_scenes": "f987c964ec1d4704",
     "native:list_script_traces": "934fb2d85ef8ba30",
     "native:list_services": "af01a6059f79814b",
     "native:list_trace_snapshots": "fe2e585d8be39e15",
@@ -7210,7 +7233,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "8a0154965b765d90df8f0eb7e39eec5d99454e8ab5f721a17301da3e20f128b2",
+   "fingerprint": "23311280cc837aa6cd4c8d75cbe8caafd9ddd031ba59a623b7913a2bdd5faa8b",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7236,6 +7259,7 @@
     "analytical_policy:ha_search": "daf182355db4ceb9",
     "analytical_policy:handoff_generation": "56fedd8926eb442c",
     "analytical_policy:incident_correlation": "294ec14845704317",
+    "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
@@ -7290,6 +7314,7 @@
     "provider_matrix:incident_correlation": "333171d6247e731f",
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
     "provider_matrix:list_dashboards": "d14feb2fbc9d8c95",
+    "provider_matrix:list_scenes": "72ef9b7c3714e93e",
     "provider_matrix:list_services": "ccad9f364543778c",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
@@ -7433,6 +7458,7 @@
     "tool_capability:list_devices": "cf815b121c56897a",
     "tool_capability:list_entity_registry": "a3ac76396a8450a2",
     "tool_capability:list_execution_tasks": "bbf1fc33a8c96874",
+    "tool_capability:list_scenes": "f51fc2e30ae1c558",
     "tool_capability:list_script_traces": "8171d54e0e02451e",
     "tool_capability:list_services": "66c3ef0b898d55eb",
     "tool_capability:list_trace_snapshots": "4d89a17bb1fec68b",

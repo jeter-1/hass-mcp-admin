@@ -204,6 +204,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "helper_settings_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "list_scenes", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "scene_list_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_core_log_history", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1125,6 +1132,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_any_source_unreadable_or_field_drifts",
         "security_justification": "Fixed non-admin reads from search.core_contracts.READS: the selected input_*/list, timer/list and counter/list collections and config/entity_registry/list; allowlist projection; input_text initial text never returned; shared sanitizer; no create, update, delete, reload, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "helper-settings-read-v1",
+    },
+    {
+        "tool": "list_scenes", "capability": "configuration_definitions",
+        "required_semantics": "Each scene's entity id, name, icon, stored scene id, platform and bounded member entity ids; no scene body, state or context; PC-1 cursor pages; partial when the entity registry is unreadable or a field drifts.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_registry_unreadable_or_field_drifts",
+        "security_justification": "Fixed reads from search.core_contracts.READS: GET /api/states (scene rows only) and config/entity_registry/list; allowlist projection; scene state (last activation time), context and body never returned; shared sanitizer; no activation, create, update, delete, reload, service call or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "scene-list-read-v1",
     },
     {
         "tool": "get_core_log_history", "capability": "core_log_history",

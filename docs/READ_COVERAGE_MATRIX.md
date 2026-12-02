@@ -141,7 +141,7 @@ Do not edit the generated block by hand.
 |---|---|---|---|---|---|
 | Automations, scripts, scenes, groups and blueprints | [Automations (UI-managed storage and YAML-defined)](#automations) | partial | 6 | 6 | RCG-001 |
 | Automations, scripts, scenes, groups and blueprints | [Scripts](#scripts) | partial | 5 | 3 | RCG-002, RCG-003 |
-| Automations, scripts, scenes, groups and blueprints | [Scenes](#scenes) | partial | 3 | 2 | RCG-004, RCG-005, RCG-006, RCG-007 |
+| Automations, scripts, scenes, groups and blueprints | [Scenes](#scenes) | partial | 4 | 2 | RCG-004, RCG-005, RCG-006, RCG-007 |
 | Automations, scripts, scenes, groups and blueprints | [Groups (YAML group: and group helpers)](#groups) | partial | 5 | 1 | RCG-008, RCG-009, RCG-010 |
 | Automations, scripts, scenes, groups and blueprints | [Blueprints](#blueprints) | partial | 5 | 0 | RCG-011, RCG-012 |
 | YAML, packages, secrets and restore state | [YAML templates](#yaml-templates) | partial | 4 | 1 | RCG-013, RCG-014, RCG-015 |
@@ -288,11 +288,12 @@ Completeness: **partial**. No Engineering-native client tool returns a script co
 <a id="scenes"></a>
 #### Scenes (`scenes`)
 
-Completeness: **partial**. Single-scene delegated read plus loaded-membership references; no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown).
+Completeness: **partial**. Native list of loaded scene entities (list_scenes, HAMCP-445), single-scene delegated read and loaded-membership references; no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown).
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
-| `ha_config_get_scene` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 (automatic_read); scene_id required | upstream:ha_config_get_scene (automatic_read in stock policies 7.14.2 through 8.6.0; reviewed pairing 8.4.3/8.5.0); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown)) | partial | Delegated read of one scene by scene_id (scene_identity_required otherwise). No client-visible scene LIST tool in Engineering; listing is via ha_search / ha_get_state. UNCERTAIN: whether upstream returns YAML-defined scene config (upstream behavior not verified). | `upstream_tool_policy_9_2_0.json` `"ha_config_get_scene"`<br>`upstream_reads_8_6.py` `if name == "ha_config_get_scene"`<br>`routes.py` `"ha_config_get_scene"` |
+| `ha_config_get_scene` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 (automatic_read); scene_id required | upstream:ha_config_get_scene (automatic_read in stock policies 7.14.2 through 8.6.0; reviewed pairing 8.4.3/8.5.0); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown)) | partial | Delegated read of one scene by scene_id (scene_identity_required otherwise). Listing is via the native list_scenes (HAMCP-445), ha_search or ha_get_state. UNCERTAIN: whether upstream returns YAML-defined scene config (upstream behavior not verified). | `upstream_tool_policy_9_2_0.json` `"ha_config_get_scene"`<br>`upstream_reads_8_6.py` `if name == "ha_config_get_scene"`<br>`routes.py` `"ha_config_get_scene"` |
+| `list_scenes` | direct_ha_api | scene_list_read_v1 | native; core.basic_rest_read + core.non_device_registry_read compiled-active | partial | HAMCP-445 (HAMCP-591 PR 1): Engineering-native list of the loaded scene.* entities from GET /api/states, with each scene's platform from config/entity_registry/list, under the request's Core lease. Returns entity_id, name, icon, scene_id (the id attribute, null for an integration scene), member_count, entity_ids (at most 200, with entity_ids_truncated), platform with platform_status and invalid_fields; the state (last activation time), context and other attributes are not returned, and no scene body is read. Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when the registry is unavailable, a field drifts or a member list is capped. | `routing.py` `"list_scenes": ProviderCapability`<br>`routes.py` `"list_scenes": ("core.basic_rest_read"`<br>`service.py` `async def list_scenes(` |
 | `internal:dependency_scene_membership` | direct_ha_api | global_sources membership from loaded state entity_id attributes (HAMCP-227) | native; no extra request beyond states inventory | partial | Scenes' member entities come from loaded state attributes, labelled 'loaded membership (state attributes), not stored configuration'; MAX_SCENE_SOURCES=1000, MAX_MEMBERS_PER_SOURCE=256. Stored scene config is not read by the index. | `global_sources.py` `MEMBERSHIP_LABEL =`<br>`global_sources.py` `MAX_SCENE_SOURCES =`<br>`global_sources.py` `def collect_membership_sources` |
 | `ha_search` | engineering native search (direct_ha_api Core reads) | native-search-read-v1: HAMCP-537 native scenes | Engineering-native (BETA_NATIVE ha_search); the states and entity registry reads of search.core_contracts under the request's Core lease; no sub-call page and no fallback (D-7) | partial | Only when search_types names scene. The universe is the loaded scene entities; a scene's corpus is its state attributes id, icon and entity_id and its name, and its scene_id is the registry storage key, else the slug. A scene whose attributes are not usable is name-only, not_searched body_not_read. No stored scene configuration is read. Replaces the HAMCP-501 scene sub-call pages (removed). | `configs.py` `def _scenes(` |
 
@@ -1233,9 +1234,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 194 | `6aecb5b44ef8d2c6` |
+| tool_catalog | 195 | `00f813304e0e6776` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 234 | `8a0154965b765d90` |
+| provider_registry | 237 | `23311280cc837aa6` |
 
 <!-- END GENERATED -->
