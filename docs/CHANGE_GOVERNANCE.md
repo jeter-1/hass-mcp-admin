@@ -300,8 +300,11 @@ challenge from legacy `status: awaiting_approval`; only
 Since 2.4.2-beta.18 (HAMCP-574), plan detail and inventory add
 `approval_effect`. It is null unless `approval_bundle_state` is
 `fully_approved`. Then `effect` is `dispatch_authorized` when the approval
-check that apply runs passes, and `approved_not_dispatchable` with the
-`reason` error code when it fails. `last_apply_refusal` names the last apply
+check for the stored approval kind passes (apply's check for an apply
+approval, rollback's check for a rollback approval), and
+`approved_not_dispatchable` with the `reason` error code when it fails. A
+fully approved rollback reads `dispatch_authorized` while `apply_allowed`
+stays false. `last_apply_refusal` names the last apply
 refused since the latest grant, such as `stale_target_state`. A stored
 `fully_approved` value is never rewritten; the field is computed on each read.
 

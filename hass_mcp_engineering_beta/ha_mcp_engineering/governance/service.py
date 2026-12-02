@@ -3877,8 +3877,10 @@ class ChangeGovernanceService:
     def _approval_effect(self, plan: ChangePlan) -> dict[str, Any] | None:
         """Say whether a fully approved record still authorizes dispatch.
 
-        HAMCP-574. Computed at read time from the approval check apply runs;
-        the stored bundle state and the record are never rewritten. The last
+        HAMCP-574. Computed at read time from the approval check for the
+        stored approval kind: the check apply runs for an apply approval, the
+        check rollback runs for a rollback approval (R1-574-01). The stored
+        bundle state and the record are never rewritten. The last
         apply refusal since the latest grant is named so an apply that
         stopped before dispatch is visible. Null for every other bundle state.
         """

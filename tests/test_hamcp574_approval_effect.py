@@ -2,7 +2,8 @@
 
 ``approval_bundle_state`` keeps the stored ``fully_approved`` value; records are
 never rewritten. The additive ``approval_effect`` field is computed at read
-time from the same check apply runs, and names the last refusal of an apply
+time from the approval check for the stored approval kind (apply or
+rollback), and names the last refusal of an apply
 that stopped before dispatch. Synthetic fixtures only.
 """
 
@@ -23,6 +24,9 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
     LEGACY_ANONYMOUS_APPROVER_PRINCIPAL,
 )
 from tests.test_f2_policy_approval import F2ApprovalTestCase  # noqa: E402
+from tests.test_beta25_external_approval import (  # noqa: E402
+    ExternalApprovalTestCase,
+)
 
 
 AUTHORIZED = {
@@ -242,6 +246,54 @@ class ApprovalEffectTests(F2ApprovalTestCase):
         expired = await self.approved()
         self.clock.advance(days=30)
         self.assert_effect(expired["plan_id"], None, bundle_state="invalidated")
+
+
+class RollbackApprovalEffectTests(ExternalApprovalTestCase):
+    """R1-574-01: the effect follows the stored approval kind.
+
+    A fully approved rollback authorizes rollback, not apply: the field says
+    dispatch_authorized, the apply-kind check and apply_allowed refuse, and
+    apply is still refused without a write.
+    """
+
+    async def test_a_fully_approved_rollback_follows_the_rollback_check(self):
+        created = await self.create()
+        await self.grant(created)
+        await self.service.apply(created["plan_id"], created["plan_hash"])
+        rollback = await self.service.rollback_change(created["plan_id"])
+        rollback_created = {
+            "plan_id": created["plan_id"],
+            "plan_hash": rollback["plan_hash"],
+        }
+        await self.grant(rollback_created, kind="rollback")
+        writes = self.gateway.writes
+
+        detail = self.service.get_plan(created["plan_id"])
+        self.assertEqual(
+            self.repository.get(created["plan_id"]).approval.approval_kind,
+            "rollback",
+        )
+        self.assertEqual(detail["approval_bundle_state"], "fully_approved")
+        self.assertEqual(detail["approval_effect"], AUTHORIZED)
+        self.assertIs(detail["apply_allowed"], False)
+        self.assertEqual(
+            self.service._approval_requirement_error(
+                self.repository.get(created["plan_id"]), "apply"
+            ),
+            ErrorCode.EXTERNAL_APPROVAL_REQUIRED,
+        )
+        # apply refuses this plan (here at the execution-task authority
+        # check, before the approval check) and writes nothing.
+        with self.assertRaises(GovernanceError):
+            await self.service.apply(created["plan_id"], rollback["plan_hash"])
+        self.assertEqual(self.gateway.writes, writes)
+
+        result = await self.service.rollback_change(
+            created["plan_id"], rollback["plan_hash"]
+        )
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(self.gateway.writes, writes + 1)
+
 
 if __name__ == "__main__":
     unittest.main()

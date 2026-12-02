@@ -54,11 +54,15 @@ read-only field is added.
 **`get_change_plan`, `list_change_plans`**
 - Each plan adds `approval_effect`. It is null unless
   `approval_bundle_state` is `fully_approved`. Then it holds:
-  - `effect`: `dispatch_authorized` when the approval check that apply runs
-    passes, or `approved_not_dispatchable` when it fails. Examples of the
-    second are an approval without a named principal, an expired approval
-    window, and an older record whose plan status is no longer `approved`.
-  - `reason`: null, or the error code apply would return for the approval
+  - `effect`: `dispatch_authorized` when the approval check for the stored
+    approval kind passes (the check apply runs for an apply approval, the
+    check rollback runs for a rollback approval), or
+    `approved_not_dispatchable` when it fails. Examples of the second are an
+    approval without a named principal, an expired approval window, and an
+    older record whose plan status is no longer `approved`. A fully approved
+    rollback reads `dispatch_authorized` while `apply_allowed` stays false
+    and apply is still refused.
+  - `reason`: null, or the error code that check returns
     (for example `external_approval_required`).
   - `last_apply_refusal`: the error code of the last apply refused since the
     latest approval grant (for example `stale_target_state`), or null. A
