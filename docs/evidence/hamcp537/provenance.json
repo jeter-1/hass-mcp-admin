@@ -1,0 +1,48 @@
+{
+  "command": "docker run --rm --network none --memory 2g --read-only --tmpfs /tmp -v <worktree>:/work:ro -v <ha-mcp-51e3aac7>:/upstream:ro -v <out>:/out --entrypoint python3 ghcr.io/home-assistant/home-assistant@sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847 -I /work/docs/evidence/hamcp537/generate_differential_fixtures.py --upstream /upstream --output-dir /out",
+  "core": {
+    "image": "ghcr.io/home-assistant/home-assistant@sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847",
+    "version": "2026.11.3"
+  },
+  "generator": {
+    "path": "docs/evidence/hamcp537/generate_differential_fixtures.py",
+    "sha256": "f4d6254304f81444f50318e79f3d33b23bb0fdd95b2e1c63b8f5f6bf1ada1bfa"
+  },
+  "golden": {
+    "path": "docs/evidence/hamcp537/differential-golden.json",
+    "sha256": "6985acc9a8c88640fcc933f2ab3e0ed337dded0a264037930d9e0490a876f82b"
+  },
+  "inputs": "synthetic, defined in the generator; no value is a credential",
+  "isolation": "the pinned Core image, --network none, read-only root, python -I",
+  "rule": "generated, never hand-edited",
+  "runtime": {
+    "annotatedyaml": "1.0.2",
+    "homeassistant": "2026.11.3",
+    "python": "3.14.10",
+    "pyyaml": "6.0.3"
+  },
+  "schema": "hamcp537-differential-provenance-v1",
+  "source": {
+    "commit": "51e3aac788482a081807591cd5d58d07dc4e540b",
+    "executed": [
+      "custom_components/ha_mcp_tools/websocket_api/search_score.py",
+      "custom_components/ha_mcp_tools/websocket_api/secrets.py",
+      "custom_components/ha_mcp_tools/websocket_api/search_config.py::_search_config_surface",
+      "custom_components/ha_mcp_tools/websocket_api/search_config.py::_extract_config",
+      "custom_components/ha_mcp_tools/websocket_api/search_config.py::_scene_match_corpus",
+      "custom_components/ha_mcp_tools/websocket_api/search_config.py::_classify_source",
+      "custom_components/ha_mcp_tools/websocket_api/search_config.py::_too_large"
+    ],
+    "files": {
+      "custom_components/ha_mcp_tools/websocket_api/constants.py": "672c13bb636c77c549cb27a72cf27c304d8ac1a61cc833348e4531ad40cbfa71",
+      "custom_components/ha_mcp_tools/websocket_api/search_config.py": "ac721b8106bb8e7013de51a371615eb05ad01d282fd65d9ff2dd0908476614bc",
+      "custom_components/ha_mcp_tools/websocket_api/search_score.py": "ba034030b149091fba1e2777ac6c0c4d9c442fa33148b7d92441cba3feca43de",
+      "custom_components/ha_mcp_tools/websocket_api/secrets.py": "9f4b00dc2dfc2d1d3167e70dc6793b58e5d58065d1203c283813e34b616a7958"
+    },
+    "read_as_data": [
+      "custom_components/ha_mcp_tools/websocket_api/constants.py"
+    ],
+    "repository": "https://github.com/homeassistant-ai/ha-mcp",
+    "version": "9.2.0"
+  }
+}

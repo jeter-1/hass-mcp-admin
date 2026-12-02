@@ -17,6 +17,7 @@ import itertools
 import json
 from pathlib import Path
 import sys
+import threading
 import time
 from types import MappingProxyType, SimpleNamespace
 import unittest
@@ -25,6 +26,7 @@ from unittest.mock import AsyncMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+from tests.config_files_fixtures import ConfigTree, dump, failed_reader  # noqa: E402
 from tests.test_hamcp481_core_reads import NOW, Base, entity_row  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
@@ -33,7 +35,7 @@ from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E
 from ha_mcp_engineering.search import configs, engine, entities, reply, subcalls  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
 from ha_mcp_engineering.search.core_reads import CoreReadSession, ReadResult  # noqa: E402
-from ha_mcp_engineering.search.reply import SearchError  # noqa: E402
+from ha_mcp_engineering.search.reply import SearchError, warning_codes  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
@@ -66,10 +68,13 @@ STATES = (
     ("light.porch", "on", "Porch light", {}),
     ("switch.fan", "off", "Fan", {}),
     ("group.downstairs", "on", "Downstairs", {"entity_id": ["light.kitchen", "light.hall"]}),
-    ("automation.morning", "on", "Morning routine", {}),
-    ("automation.porch_lights", "on", "Porch lights", {}),
+    # HAMCP-537: an automation's state carries its configuration id (the
+    # mapping key, design 3.9); a Home Assistant scene's state carries its
+    # id and its entities (the scene corpus, design 3.8).
+    ("automation.morning", "on", "Morning routine", {"id": "1700000000001"}),
+    ("automation.porch_lights", "on", "Porch lights", {"id": "1700000000002"}),
     ("script.wake", "off", "Wake up", {}),
-    ("scene.movie", "unknown", "Movie time", {}),
+    ("scene.movie", "unknown", "Movie time", {"id": "movie_uid", "entity_id": ["light.kitchen"]}),
     ("scene.other", "unknown", "Other scene", {}),
     ("input_boolean.guest_mode", "off", "Guest toggle", {}),
     ("sensor.probe", "5", "Probe reading", {}),
@@ -81,16 +86,24 @@ REGISTRY = {
     "sensor.temperature": {"device_id": "dev1"},
     "light.hall": {"hidden_by": "user", "area_id": "kitchen"},
     "light.porch": {"device_id": "dev3"},
-    "scene.movie": {"platform": "homeassistant", "unique_id": "movie_uid"},
-    "scene.other": {"platform": "hue", "unique_id": "hue_other"},
+    # HAMCP-537 (design 3.9): an automation's and a script's registry rows
+    # carry the configuration id or key and the entity's own name.
+    "automation.morning": {"platform": "automation", "unique_id": "1700000000001",
+                           "original_name": "Morning routine"},
+    "automation.porch_lights": {"platform": "automation", "unique_id": "1700000000002",
+                                "original_name": "Porch lights"},
+    "script.wake": {"platform": "script", "unique_id": "wake", "original_name": "Wake up"},
+    "scene.movie": {"platform": "homeassistant", "unique_id": "movie_uid", "original_name": "Movie time"},
+    "scene.other": {"platform": "hue", "unique_id": "hue_other", "original_name": "Other scene"},
     "input_boolean.guest_mode": {"platform": "input_boolean", "unique_id": "guest_mode",
                                  "name": "Guest toggle"},
     "sensor.probe": {"device_id": "dev2"},
     "sensor.blank": {"area_id": "", "device_id": "dev1"},
     "sensor.deep": {"device_id": "dev5"},
 }
-# The configuration bodies the synthetic delegated route matches. S1 b+
-# (approved by Josh, as relayed by the architect): native search reads none.
+# The configuration bodies. HAMCP-537: native search reads automation and
+# script bodies from the synthetic configuration files (``ConfigTree``), never
+# from Core or the delegated route.
 BODIES = {
     "automation.morning": {"id": "1700000000001", "alias": "Morning routine",
                            "triggers": [{"trigger": "time", "at": "07:00:00"}],
@@ -105,8 +118,10 @@ BODIES = {
 }
 RELATED = {"light.kitchen": {"automation": ["automation.morning"], "script": ["script.wake"],
                              "scene": ["scene.movie"], "area": ["kitchen"]}}
+# HAMCP-537 (design 3.8): a scene's corpus is its state's name, id, icon and
+# entities; the scene configuration is never read.
 SCENE_BODIES = {"scene.movie": {"id": "movie_uid", "name": "Movie time",
-                                "entities": {"light.kitchen": {"state": "off"}}}}
+                                "entities": ["light.kitchen"]}}
 ALIASES = {"light.porch": ["Veranda"]}
 OTHER_INPUTS = ("input_number", "input_select", "input_text", "input_datetime", "input_button")
 
@@ -166,9 +181,17 @@ def reasons_of(result):
 FIRST = subcalls.PAGE_SIZE_LADDER[0]
 
 
-def probe(query, exact=True):
-    """W6 F1: the helper probe page read before and after the scans."""
-    return subcalls.page_arguments("helper", query, exact, 0, subcalls.PROBE_SIZE)
+def config_tree(bodies):
+    """The synthetic configuration files for ``bodies`` (HAMCP-537)."""
+
+    automations = [body for entity_id, body in bodies.items() if entity_id.startswith("automation.")]
+    scripts = {entity_id.split(".", 1)[1]: body for entity_id, body in bodies.items()
+               if entity_id.startswith("script.")}
+    return ConfigTree.of(automations, scripts)
+
+
+# ``World.files`` for a search given no configuration files reader.
+NO_READER = object()
 
 
 def page(rows=(), partial=False, has_more=False, total=0, withheld=frozenset(),
@@ -185,53 +208,56 @@ class World(Base):
         self.values.update(world())
         self.reads: list = []
         self.pages: list = []
-        self.bodies = copy.deepcopy({**BODIES, **SCENE_BODIES})
-        self.readers = {"automation": self.component, "script": self.component,
-                        "scene": self.component, "helper": self.no_helpers}
+        self.bodies = copy.deepcopy(BODIES)
+        # HAMCP-537 (D-7): the retired automation, script and scene sub-calls
+        # are offered and must never be called; check_calls asserts it.
+        self.retired: list = []
+        self.readers = {"automation": self.retired_reader, "script": self.retired_reader,
+                        "scene": self.retired_reader, "helper": self.no_helpers}
         self.secrets: tuple = ()
         self.monotonic = time.monotonic
+        self.config_reads = 0
+        self.report: dict = {}
+        self.files = None
+
+    async def retired_reader(self, arguments):
+        self.retired.append(arguments)
+        raise AssertionError("a retired sub-call was read")
+
+    def config_reader(self):
+        """The real configuration files read over ``self.files`` when a test
+        sets a tree or a reader, else over ``self.bodies``; None when a test
+        sets ``self.files`` to ``NO_READER``."""
+
+        if self.files is NO_READER:
+            return None
+        if callable(self.files) and not isinstance(self.files, ConfigTree):
+            source = self.files
+        else:
+            tree = self.files if self.files is not None else config_tree(self.bodies)
+
+            def source():
+                return tree.read(self.secrets)
+
+        def read():
+            self.config_reads += 1
+            return source()
+
+        return read
 
     async def no_helpers(self, arguments):
         self.pages.append(arguments)
         return page()
-
-    async def component(self, arguments):
-        """The synthetic delegated route's automation, script or scene page
-        (S1 b+). The route, not native search, matches the name and the body
-        (ha-mcp 9.2.0 ``component.py``); every match scores 100, as its exact
-        mode does. A script or scene id the route leaves empty is ``None``."""
-
-        self.pages.append(arguments)
-        search_type, query = arguments["search_types"][0], arguments["query"].lower().strip()
-        states = self.values["states"] if isinstance(self.values["states"], list) else []
-        rows = []
-        for state in states:
-            entity_id = state.get("entity_id") if isinstance(state, dict) else None
-            if type(entity_id) is not str or not entity_id.startswith(f"{search_type}."):
-                continue
-            attributes = state.get("attributes")
-            name = attributes.get("friendly_name") if isinstance(attributes, dict) else None
-            name = name if type(name) is str else entity_id
-            in_name = query in entity_id or query in name.lower()
-            in_config = query in json.dumps(self.bodies.get(entity_id, {})).lower()
-            if not (in_name or in_config):
-                continue
-            row = {"entity_id": entity_id, "friendly_name": name, "score": 100, "match_in_name": in_name,
-                   "match_in_config": in_config, "match_in_references": False}
-            if search_type != "automation":
-                row[f"{search_type}_id"] = self.bodies.get(entity_id, {}).get("id")
-            rows.append(row)
-        start = arguments["offset"]
-        window = rows[start:start + arguments["limit"]]
-        return page(window, has_more=start + len(window) < len(rows), total=len(rows))
 
     def factory(self, reads):
         self.reads.append(reads)
         return CoreReadSession(self.rest, self.socket, self.core, reads, clock=lambda: NOW)
 
     def search(self, arguments):
+        self.report = {}
         return engine.search(arguments, session_factory=self.factory, subcall_readers=self.readers,
-                             known_secrets=self.secrets, monotonic=self.monotonic)
+                             known_secrets=self.secrets, config_reader=self.config_reader(),
+                             report=self.report, monotonic=self.monotonic)
 
     async def go(self, **arguments):
         result = await self.search(arguments)
@@ -247,6 +273,8 @@ class World(Base):
         return error.exception
 
     def check_calls(self):
+        # HAMCP-537 (D-7): no retired sub-call is ever read.
+        self.assertEqual(self.retired, [])
         # Read-only Core commands only: the declared reads, nothing else.
         for call in self.calls:
             if call[0] == "rest":
@@ -347,10 +375,8 @@ class PageSizeTests(unittest.TestCase):
         """
 
         name = cls.WIDE * reply.RECORD_STRING_MAX
+        # HAMCP-537: the helper is the one sub-call type left.
         rows = {
-            "automation": {"entity_id": "automation." + "x" * 244, "friendly_name": name},
-            "script": {"entity_id": "script." + "x" * 248, "script_id": name, "friendly_name": name},
-            "scene": {"entity_id": "scene." + "x" * 249, "scene_id": name, "friendly_name": name},
             # HAMCP-447: a flow helper also carries its entry_id.
             "helper": {"entity_id": cls.WIDE * 255, "helper_type": name, "name": name,
                        "entry_id": name},
@@ -423,10 +449,10 @@ class PageSizeTests(unittest.TestCase):
         fits = {search_type: subcalls.PAGE_BUDGET_BYTES // size
                 for search_type, size in subcalls.ROW_BYTES.items()}
         self.assertEqual({search_type: min(rows, ladder[0]) for search_type, rows in fits.items()}, {
-            "automation": 10, "script": 5, "scene": 5, "helper": 2})
+            "helper": 2})
         self.assertEqual({search_type: max(size for size in ladder if size <= rows)
                           for search_type, rows in fits.items()}, {
-            "automation": 6, "script": 1, "scene": 1, "helper": 1})
+            "helper": 1})
         # The call bound: a whole scan in pages of 150, and ten spans each
         # read again down to a page of one.
         whole = -(-subcalls.MAX_SCAN_ROWS // ladder[0])
@@ -443,7 +469,7 @@ class PageSizeTests(unittest.TestCase):
         sizes = [(search_type, size) for search_type in subcalls.SUBCALL_TYPES
                  for size in subcalls.PAGE_SIZE_LADDER
                  if size * subcalls.ROW_BYTES[search_type] <= subcalls.PAGE_BUDGET_BYTES]
-        self.assertEqual(len(sizes), 5)
+        self.assertEqual(sizes, [("helper", 1)])
         for search_type, size in sizes:
             with self.subTest(search_type=search_type, size=size):
                 value = self.envelope(search_type, [self.largest(search_type)] * size, warnings)
@@ -453,13 +479,13 @@ class PageSizeTests(unittest.TestCase):
                 self.assertLessEqual(self.escaped(value) + 8_000, limit)
         # A 150-row page of the largest rows overflows for every type: a scan
         # of them steps down the ladder.
-        for search_type in ("automation", "script", "scene", "helper"):
+        for search_type in subcalls.SUBCALL_TYPES:
             with self.subTest(search_type=search_type, rows=FIRST):
                 rows = [self.largest(search_type)] * FIRST
                 self.assertGreater(self.encoded(self.envelope(search_type, rows)) + 8_000, limit)
         # Sizes taken from the gateway's UTF-8 check alone overflow the
         # escaped reply.
-        for search_type, rows in (("automation", 32), ("script", 18), ("scene", 18), ("helper", 11)):
+        for search_type, rows in (("helper", 11),):
             with self.subTest(search_type=search_type, rows=rows):
                 value = self.envelope(search_type, [self.largest(search_type)] * rows)
                 self.assertLessEqual(self.encoded(value) + 8_000, limit)
@@ -481,7 +507,11 @@ class PageSizeTests(unittest.TestCase):
                 self.assertEqual(subcalls.page_arguments(search_type, "q", False, 3, size), {
                     "query": "q", "search_types": [search_type], "exact_match": False,
                     "include_config": False, "offset": 3 * size, "limit": size})
+        # HAMCP-537 (D-7): the retired automation, script and scene
+        # sub-calls have no page arguments.
         for bad in (("entity", "q", True, 0, FIRST), ("automations", "q", True, 0, FIRST),
+                    ("automation", "q", True, 0, FIRST), ("script", "q", True, 0, FIRST),
+                    ("scene", "q", True, 0, FIRST),
                     ("helper", 1, True, 0, FIRST), ("helper", "q", 1, 0, FIRST),
                     ("helper", "q", True, -1, FIRST), ("helper", "q", True, True, FIRST),
                     ("helper", "q", True, 1.0, FIRST),
@@ -507,11 +537,13 @@ class LadderTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.calls = []
 
+    # HAMCP-537: the helper is the one sub-call type left; a scan keeps its
+    # flow-helper rows (a storage helper row is the native read's).
     @staticmethod
     def row(index):
-        return {"entity_id": f"automation.flow_{index:05}", "friendly_name": f"Flow {index}",
-                "score": 90, "match_in_name": True, "match_in_config": False,
-                "match_in_references": False}
+        return {"entity_id": f"sensor.flow_{index:05}", "name": f"Flow {index}",
+                "helper_type": "template", "score": 90, "match_in_name": True,
+                "match_in_config": False, "match_in_references": False}
 
     def reader(self, count, fits=None, failing=None):
         """A 9.2.0 table of ``count`` rows: a page holding row ``i`` is too
@@ -525,7 +557,7 @@ class LadderTests(unittest.IsolatedAsyncioTestCase):
             offset, size = arguments["offset"], arguments["limit"]
             self.calls.append((offset, size))
             # The fixed arguments, the offset a multiple of the page's size.
-            self.assertEqual(arguments, subcalls.page_arguments("automation", "flow", True,
+            self.assertEqual(arguments, subcalls.page_arguments("helper", "flow", True,
                                                                 offset // size, size))
             window = rows[offset:offset + size]
             if (offset, size) in failing:
@@ -537,7 +569,7 @@ class LadderTests(unittest.IsolatedAsyncioTestCase):
         return rows, read
 
     async def scan(self, read):
-        return await subcalls.scan("automation", read, query="flow", exact_match=True)
+        return await subcalls.scan("helper", read, query="flow", exact_match=True)
 
     async def test_a_normal_install_is_one_call_per_150_rows(self):
         rows, read = self.reader(2 * FIRST + 40)
@@ -638,10 +670,25 @@ class LadderTests(unittest.IsolatedAsyncioTestCase):
             outcome = await self.scan(read)
         self.assertEqual((outcome.status, len(outcome.rows), len(self.calls)), (subcalls.INCOMPLETE, 5, 8))
 
+    async def test_a_repeated_row_ends_the_scan_incomplete(self):
+        # An entity id seen twice in one scan, in one page or across pages:
+        # the upstream order moved under the scan. The rows already held are
+        # kept; the repeated page adds none.
+        rows = [self.row(index) for index in range(FIRST)]
+        for label, pages, held in (
+                ("one page", [page([rows[0], rows[1], rows[0]], total=3)], ()),
+                ("across pages", [page(rows, has_more=True, total=FIRST + 1),
+                                  page([rows[0]], total=FIRST + 1)], tuple(rows))):
+            with self.subTest(label=label):
+                reader = AsyncMock(side_effect=pages)
+                outcome = await self.scan(reader)
+                self.assertEqual((outcome.status, outcome.rows, outcome.pages),
+                                 (subcalls.INCOMPLETE, held, len(pages)))
+
     async def test_the_deadline_spans_the_step_downs(self):
         rows, read = self.reader(400, fits={160: 1})
         clock = iter([0.0, 0.0, 0.0, 0.0, 61.0])
-        outcome = await subcalls.scan("automation", read, query="flow", exact_match=True,
+        outcome = await subcalls.scan("helper", read, query="flow", exact_match=True,
                                       monotonic=lambda: next(clock))
         # A spent deadline sends no page, also after a step-down.
         self.assertEqual(self.calls, [(0, 150), (150, 150), (150, 30)])
@@ -653,15 +700,17 @@ class ReachabilityTests(unittest.TestCase):
     the delegated route only through the injected page readers."""
 
     ALLOWED_IMPORTS = {
-        "engine": {".:configs,entities", ".:core_contracts", ".reply", "__future__", "dataclasses",
-                   "json", "math", "time", "typing"},
+        "engine": {".:config_files,configs,entities", ".:core_contracts", ".reply", "__future__", "asyncio",
+                   "dataclasses", "json", "math", "time", "typing"},
         "entities": {".:core_contracts", ".:scoring", ".core_reads", ".reply", "__future__",
                      "dataclasses", "re", "types", "typing"},
-        "configs": {"..entity_ids", ".:core_contracts", ".:dashboards", ".:scoring", ".:subcalls",
-                    ".core_reads",
+        "configs": {"..entity_ids", ".:config_files", ".:core_contracts", ".:dashboards", ".:scoring",
+                    ".:subcalls", ".core_reads",
                     ".entities", ".reply", "__future__", "asyncio", "dataclasses", "math", "re", "time",
                     "types", "typing"},
-        "subcalls": {"..entity_ids", ".:core_contracts", ".:scoring", "__future__", "asyncio",
+        # HAMCP-537: the entity-id probe left with the automation, script and
+        # scene sub-calls, so subcalls no longer imports ..entity_ids.
+        "subcalls": {".:core_contracts", ".:scoring", "__future__", "asyncio",
                      "dataclasses", "time", "types", "typing"},
         "reply": {"..errors", "..sanitization", "__future__", "dataclasses", "json", "typing"},
         "dashboards": {".:core_contracts", ".:scoring", ".:subcalls", ".core_reads", ".reply",
@@ -715,8 +764,11 @@ class ReachabilityTests(unittest.TestCase):
         for read in c.READS.values():
             self.assertFalse([text for text in body_reads if text in read.command], read.name)
         self.assertFalse(hasattr(CoreReadSession, "scene_config"))
-        # The only native configuration scores are the storage helpers' and,
-        # under HAMCP-447, the dashboards' (each body scored, then dropped).
+        # The only native configuration scores are the storage helpers', the
+        # dashboards' (HAMCP-447) and, under HAMCP-537, the automation, script
+        # and scene records' (``_native_record``: a file body read by
+        # config_files, or a scene's state attributes); each body is scored,
+        # then dropped.
         callers = {}
         for name in W3_MODULES:
             for function in ast.walk(self.tree(name)):
@@ -728,7 +780,7 @@ class ReachabilityTests(unittest.TestCase):
                                   else getattr(node.func, "id", None))
                         if callee in {"_score", "config_match_score"}:
                             callers.setdefault(callee, set()).add((name, function.name))
-        self.assertEqual(callers, {"_score": {("configs", "_storage_helpers")},
+        self.assertEqual(callers, {"_score": {("configs", "_storage_helpers"), ("configs", "_native_record")},
                                    "config_match_score": {("configs", "_score"),
                                                           ("dashboards", "search_dashboards")}})
         reads = set()
@@ -742,6 +794,50 @@ class ReachabilityTests(unittest.TestCase):
                     reads |= names
         self.assertEqual(reads, {"states", "entity_registry", "search_related", *configs._HELPER_LISTS,
                                  "dashboards", "dashboard_config"})
+
+    # Design section 8.3 (HAMCP-537): the files read is confined to one module.
+    FILE_OPENERS = {"open", "scandir", "listdir", "walk", "read_text", "read_bytes", "iterdir",
+                    "glob", "rglob", "fdopen", "readlink"}
+    ENVIRONMENT = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
+
+    def test_config_files_is_the_only_file_reader(self):
+        search = PACKAGE / "search"
+        sources = {path.relative_to(PACKAGE).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+                   for path in sorted(search.glob("*.py"))}
+        sources["tools/search.py"] = ast.parse((PACKAGE / "tools/search.py").read_text(encoding="utf-8"))
+        openers = {}
+        for name, tree in sources.items():
+            for node in ast.walk(tree):
+                label = (node.attr if isinstance(node, ast.Attribute)
+                         else node.id if isinstance(node, ast.Name) else None)
+                if label in self.FILE_OPENERS:
+                    openers.setdefault(name, set()).add(label)
+                if label in self.ENVIRONMENT:
+                    self.fail((name, node.lineno, label))
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                               else [node.module or ""])
+                    self.assertFalse([module for module in modules if "annotatedyaml" in module
+                                      or module.split(".")[0] in {"pathlib", "io", "glob", "shutil"}],
+                                     (name, node.lineno))
+        self.assertEqual(set(openers), {"search/config_files.py"})
+        self.assertLessEqual(openers["search/config_files.py"], {"open", "walk", "readlink"})
+
+    def test_config_files_names_a_secrets_basename_only_in_its_deny_set(self):
+        tree = ast.parse((PACKAGE / "search/config_files.py").read_text(encoding="utf-8"))
+        docstrings = {id(node.body[0].value) for node in ast.walk(tree)
+                      if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                      and node.body and isinstance(node.body[0], ast.Expr)
+                      and isinstance(node.body[0].value, ast.Constant)}
+        deny = {id(constant) for node in tree.body if isinstance(node, ast.Assign)
+                and [target.id for target in node.targets if isinstance(target, ast.Name)]
+                in (["SECRETS_BASENAMES"], ["_SECRET_YAML"])
+                for constant in ast.walk(node.value) if isinstance(constant, ast.Constant)}
+        named = [node.lineno for node in ast.walk(tree)
+                 if isinstance(node, ast.Constant) and type(node.value) is str
+                 and id(node) not in docstrings and id(node) not in deny
+                 and "secrets." in node.value.lower()]
+        self.assertEqual(named, [])
 
 
 class GoldenTests(World):
@@ -788,10 +884,10 @@ class GoldenTests(World):
         self.assertEqual(self.batches("search/related"),
                          [[{"type": "search/related", "item_type": "entity", "item_id": "light.kitchen"}]])
         self.assertEqual([call[2] for call in self.calls if call[0] == "rest"], ["/states"])
-        # W6 F1: a helper probe brackets the scans.
-        self.assertEqual(self.pages, [probe("light.kitchen"), *(
-            subcalls.page_arguments(search_type, "light.kitchen", True, 0, FIRST)
-            for search_type in ("automation", "script", "scene", "helper")), probe("light.kitchen")])
+        # HAMCP-537: only the helper scan is a sub-call; the automation,
+        # script and scene sub-calls and their entity-id probe are gone.
+        self.assertEqual(self.pages, [subcalls.page_arguments("helper", "light.kitchen", True, 0, FIRST)])
+        self.assertEqual(self.config_reads, 1)
 
     async def test_search_entities_oracle_match_sets(self):
         # Design section 8.3 as G-d (as relayed by the architect): match sets
@@ -1132,6 +1228,18 @@ class SourceFailureTests(World):
         next(row for row in rows if row["entity_id"] == "input_boolean.guest_mode")["name"] = 7
         await self.assertSource("entity_registry", {"query": "guest", "search_types": ["helper"]})
 
+    async def test_an_invalid_registry_original_name_fails_closed(self):
+        # HAMCP-537 (3.9): an automation, script or scene name is the
+        # registry's ``original_name``; a drifted one is not scored.
+        rows = self.values["config/entity_registry/list"]
+        for entity_id, search_type in (("automation.morning", "automation"), ("script.wake", "script"),
+                                       ("scene.movie", "scene")):
+            with self.subTest(search_type=search_type):
+                row = next(row for row in rows if row["entity_id"] == entity_id)
+                saved, row["original_name"] = row["original_name"], 7
+                await self.assertSource("entity_registry", {"query": "synthetic", "search_types": [search_type]})
+                row["original_name"] = saved
+
     async def test_authority_and_declared_reads(self):
         self.authorized = False
         await self.assertSource("core_authority")
@@ -1222,19 +1330,18 @@ class RefusalTests(World):
         self.assertEqual(result["search_types"], ["automation", "automation"])
         self.assertEqual(result["applied"]["search_types"], ["automation"])
         self.assertEqual(result["warnings"], [reply.WARNING_ENTITY_SKIPPED])
-        self.assertEqual(self.pages[-3:], [probe("routine"),
-                                           subcalls.page_arguments("automation", "routine", True, 0, FIRST),
-                                           probe("routine")])
+        # HAMCP-537: automation bodies come from the configuration files; no
+        # sub-call page is read for an automation-only search.
+        self.assertEqual(self.pages, [])
         # A JSON list is never split on its commas.
         result = await self.go(query="light.kitchen", result_fields='["entity_id", "labels"]')
         self.assertEqual(result["entities"], [{"entity_id": "light.kitchen", "labels": ["Food"]}])
         result = await self.go(query="light.kitchen", fields='["entities"]')
         self.assertEqual(set(result) - reply.ALWAYS_KEPT, {"entities"})
+        before = len(self.pages)
         await self.go(query="routine", config_time_budget=0.001, search_types=["script"])
         await self.go(query="routine", config_time_budget=300, search_types=["script"])
-        self.assertEqual(self.pages[-3:], [probe("routine"),
-                                           subcalls.page_arguments("script", "routine", True, 0, FIRST),
-                                           probe("routine")])
+        self.assertEqual(self.pages[before:], [])
 
 
 class ConfigTests(World):
@@ -1335,12 +1442,13 @@ class ConfigTests(World):
                 self.assertNotIn(MARKER, json.dumps(result))
                 self.assertIn("input_boolean.guest_mode", [r.get("entity_id") for r in result["helpers"]])
         self.assertIn("Guest flow", [r["name"] for r in result["helpers"]])
-        # Every default type is a sub-call (S1 b+), so each missing reader is
-        # disclosed.
+        # HAMCP-537: the helper is the only sub-call left, so a missing
+        # sub-call reader is disclosed for it alone; the automation, script
+        # and scene bodies still come from the configuration files.
         self.readers = {}
         result = await self.go(query="light.kitchen")
-        self.assertEqual(reasons_of(result), {("source_unavailable", search_type, "subcall_not_admitted"): None
-                                              for search_type in configs.DEFAULT_SEARCH_TYPES})
+        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "subcall_not_admitted"): None})
+        self.assertEqual([record["entity_id"] for record in result["automations"]], ["automation.morning"])
 
     async def test_invalid_pages_and_scan_bounds_are_incomplete(self):
         good = {"helper_type": "template", "name": "Guest flow", "score": 90}
@@ -1450,195 +1558,385 @@ class ConfigTests(World):
         self.assertEqual([r["entity_id"] for r in result["helpers"]], ["sensor.high", "sensor.low"])
 
 
-class RouteEntityTests(World):
-    """S1 b+ (approved by Josh, as relayed by the architect): automation,
-    script and scene rows come from the delegated route, which matches and
-    scrubs the bodies (its legacy path fails closed per item). Native search
-    reads no body; a failed or partial page affects its own bucket only."""
+class NativeBodyTests(World):
+    """HAMCP-537 (design sections 3.7 to 3.10, D-7): automation and script
+    bodies are read from the configuration files as saved, a scene's corpus
+    from its state; the retired automation, script and scene sub-calls are
+    offered by every test and never read (``check_calls``)."""
 
-    async def test_rows_come_from_the_route_and_no_body_is_read(self):
+    def tree(self, automations=None, scripts=None, **extra):
+        """A tree over ``self.bodies`` with these lists replaced."""
+
+        base = config_tree(self.bodies).files
+        files = dict(base)
+        if automations is not None:
+            files["automations.yaml"] = automations if type(automations) is str else dump(automations)
+        if scripts is not None:
+            files["scripts.yaml"] = scripts if type(scripts) is str else dump(scripts)
+        files.update(extra)
+        return ConfigTree(files)
+
+    def drop_registry(self, *entity_ids):
+        self.values["config/entity_registry/list"] = [
+            row for row in self.values["config/entity_registry/list"] if row["entity_id"] not in entity_ids]
+
+    def state(self, entity_id):
+        return next(row for row in self.values["states"] if row["entity_id"] == entity_id)
+
+    async def test_rows_come_from_the_files_and_no_sub_call_is_read(self):
         result = await self.go(query="routine", search_types=["automation"])
         self.assertEqual(result["automations"], [{
             "entity_id": "automation.morning", "friendly_name": "Morning routine", "score": 100,
             "match_in_name": True, "match_in_config": True, "match_in_references": False}])
-        self.assertEqual(self.pages, [probe("routine"),
-                                      subcalls.page_arguments("automation", "routine", True, 0, FIRST),
-                                      probe("routine")])
-        self.assertEqual(self.reads, [("states",)])
+        self.assertEqual(reasons_of(result), {})
+        self.assertEqual((self.pages, self.retired, self.config_reads), ([], [], 1))
+        self.assertIs(self.report["config_bodies"], True)
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 2})
         self.assertEqual([call[2] for call in self.calls if call[0] == "rest"], ["/states"])
-        self.assertEqual([call for call in self.calls if call[0] != "rest"], [])
 
-    async def test_the_route_matches_bodies(self):
+    async def test_no_sub_call_reader_is_needed(self):
+        # D-7: the bodies do not depend on the sub-call route's admission.
+        arguments = {"query": "light.kitchen", "search_types": ["automation", "script", "scene"]}
+        admitted = await self.go(**arguments)
+        for readers in (None, {}, {"helper": self.no_helpers}):
+            with self.subTest(readers=readers):
+                self.readers = readers
+                self.assertEqual(await self.go(**arguments), admitted)
+        self.assertEqual(self.pages, [])
+
+    async def test_the_files_match_bodies(self):
         result = await self.go(query="switch.fan", search_types=["script"])
         self.assertEqual([(r["entity_id"], r["match_in_name"], r["match_in_config"]) for r in result["scripts"]],
                          [("script.wake", False, True)])
-        # The match is the route's: a body without the target is no match.
+        # The match is the file's: a body without the target is no match.
         self.bodies["script.wake"] = {"alias": "Wake up"}
         result = await self.go(query="switch.fan", search_types=["script"])
         self.assertEqual(result["scripts"], [])
 
-    async def test_route_ids_are_kept_or_filled(self):
+    async def test_a_numeric_body_leaf_matches(self):
+        # D-2: numeric body search returns (the delegated route's numeric
+        # leaves were withheld under the A'+ trigger).
+        self.bodies["automation.morning"]["actions"][0]["data"] = {"brightness": 128, "transition": 2.5}
+        for query in ("128", "2.5"):
+            with self.subTest(query=query):
+                result = await self.go(query=query, search_types=["automation"])
+                self.assertEqual([(r["entity_id"], r["match_in_config"]) for r in result["automations"]],
+                                 [("automation.morning", True)])
+                self.assertEqual(reasons_of(result), {})
+
+    async def test_ids_are_kept_or_filled(self):
         def ids(result, bucket, key):
             return [(record["entity_id"], record[key]) for record in result[bucket]]
 
         result = await self.go(query="movie", search_types=["scene"])
         self.assertEqual(ids(result, "scenes", "scene_id"), [("scene.movie", "movie_uid")])
-        # An id the route leaves empty is filled: a scene's from the registry,
-        # else from its slug; a script's from its slug.
+        # A scene id the state does not carry: the registry's, else the slug.
         result = await self.go(query="other scene", search_types=["scene"])
         self.assertEqual(ids(result, "scenes", "scene_id"), [("scene.other", "hue_other")])
-        result = await self.go(query="wake", search_types=["script"])
-        self.assertEqual(ids(result, "scripts", "script_id"), [("script.wake", "wake")])
-        self.bodies["script.wake"]["id"] = "wake_up"
-        result = await self.go(query="wake", search_types=["script"])
-        self.assertEqual(ids(result, "scripts", "script_id"), [("script.wake", "wake_up")])
-        self.values["config/entity_registry/list"] = [
-            row for row in self.values["config/entity_registry/list"] if row["entity_id"] != "scene.other"]
+        self.drop_registry("scene.other")
         result = await self.go(query="other scene", search_types=["scene"])
         self.assertEqual(ids(result, "scenes", "scene_id"), [("scene.other", "other")])
+        # A Home Assistant scene's state id is its id, with no registry row.
+        self.values["states"].append(st("scene.created", "unknown", "Created scene",
+                                        id="created_uid", entity_id=["light.hall"]))
+        result = await self.go(query="created scene", search_types=["scene"])
+        self.assertEqual(ids(result, "scenes", "scene_id"), [("scene.created", "created_uid")])
+        # A script id: the registry's unique id (the file key), else the slug.
+        result = await self.go(query="wake", search_types=["script"])
+        self.assertEqual(ids(result, "scripts", "script_id"), [("script.wake", "wake")])
+        for row in self.values["config/entity_registry/list"]:
+            if row["entity_id"] == "script.wake":
+                row["unique_id"] = "wake_up"
+        self.files = self.tree(scripts={"wake_up": BODIES["script.wake"]})
+        result = await self.go(query="switch.fan", search_types=["script"])
+        self.assertEqual(ids(result, "scripts", "script_id"), [("script.wake", "wake_up")])
+        self.drop_registry("script.wake")
+        self.files = None
+        result = await self.go(query="switch.fan", search_types=["script"])
+        self.assertEqual(ids(result, "scripts", "script_id"), [("script.wake", "wake")])
 
-    async def test_a_row_without_references_reports_false(self):
-        # Both 9.2.0 routes set match_in_references (search/component.py 111,
-        # smart_search/_deep.py 594), but Row 25 admits a row without it; the
-        # record still reports it.
-        async def bare(arguments):
-            served = await self.component(arguments)
-            return dataclasses.replace(served, rows=tuple(
-                {key: value for key, value in row.items() if key != "match_in_references"}
-                for row in served.rows))
+    async def test_an_automation_maps_by_registry_then_id_attribute(self):
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual([r["entity_id"] for r in result["automations"]], ["automation.porch_lights"])
+        # No registry row: the state's ``id`` attribute ties the item.
+        self.drop_registry("automation.morning", "automation.porch_lights")
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual([r["entity_id"] for r in result["automations"]], ["automation.porch_lights"])
+        self.assertEqual(reasons_of(result), {})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+        # A drifted ``id`` attribute ties nothing: the entity is name-only,
+        # counted, and its file item has no loaded entity.
+        self.state("automation.porch_lights")["attributes"]["id"] = 1700000000002
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 1})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped", "config_files_differ"])
 
-        self.readers["automation"] = bare
-        result = await self.go(query="routine", search_types=["automation"])
-        self.assertEqual([(record["entity_id"], record["match_in_references"])
-                          for record in result["automations"]], [("automation.morning", False)])
+    async def test_a_duplicate_id_is_name_only_and_disclosed(self):
+        porch = BODIES["automation.porch_lights"]
+        self.files = self.tree(automations=[BODIES["automation.morning"], porch, {**porch, "alias": "Copy"}])
+        result = await self.go(query="porch", search_types=["automation"])
+        # Core loads one of them at most: neither is tied, and the entity
+        # keeps its name match only.
+        self.assertEqual([(r["entity_id"], r["match_in_name"], r["match_in_config"])
+                          for r in result["automations"]], [("automation.porch_lights", True, False)])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 1})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped", "config_files_differ"])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
 
-    async def test_a_failed_or_partial_page_affects_its_own_bucket(self):
-        baseline = await self.go(query="light.kitchen")
-        self.assertEqual(reasons_of(baseline), {})
-        readers = dict(self.readers)
+    async def test_an_item_with_no_loaded_entity_is_disclosed(self):
+        extra = {"id": "1700000000099", "alias": "Not reloaded", "triggers": [],
+                 "actions": [{"action": "light.turn_off", "target": {"entity_id": "light.hall"}}]}
+        self.files = self.tree(automations=[BODIES["automation.morning"], BODIES["automation.porch_lights"],
+                                            extra])
+        result = await self.go(query="light.hall", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped", "config_files_differ"])
+        # A script key with no loaded entity, likewise.
+        self.files = self.tree(scripts={"wake": BODIES["script.wake"], "unloaded": {"sequence": []}})
+        result = await self.go(query="wake", search_types=["script"])
+        self.assertEqual(warning_codes(result), ["entity_search_skipped", "config_files_differ"])
+        self.assertEqual([r["entity_id"] for r in result["scripts"]], ["script.wake"])
 
-        async def raising(arguments):
-            raise RuntimeError(MARKER)
+    async def test_an_id_less_automation_maps_by_a_unique_alias(self):
+        porch = {key: value for key, value in BODIES["automation.porch_lights"].items() if key != "id"}
+        self.drop_registry("automation.porch_lights")
+        del self.state("automation.porch_lights")["attributes"]["id"]
+        self.files = self.tree(automations=[BODIES["automation.morning"], porch])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual([r["entity_id"] for r in result["automations"]], ["automation.porch_lights"])
+        self.assertEqual(reasons_of(result), {})
+        # Two id-less items with the alias: neither is tied.
+        self.files = self.tree(automations=[BODIES["automation.morning"], porch, dict(porch)])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 1})
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 1})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
 
-        async def partial(arguments):
-            return dataclasses.replace(await self.component(arguments), partial=True)
-
-        for search_type in subcalls.ENTITY_TYPES:
-            bucket = configs.BUCKET_OF[search_type]
-            for reader, expected in (
-                    (raising, {("source_unavailable", search_type, f"{search_type}_subcall_incomplete"): None}),
-                    (partial, {("not_searched", search_type, "upstream_partial"): None})):
-                with self.subTest(search_type=search_type, reader=reader.__name__):
-                    self.readers = {**readers, search_type: reader}
-                    result = await self.go(query="light.kitchen")
-                    self.assertEqual(reasons_of(result), expected)
-                    self.assertNotIn(MARKER, json.dumps(result))
-                    for other in ("entities", "automations", "scripts", "scenes", "helpers"):
-                        if other != bucket:
-                            self.assertEqual(result[other], baseline[other], other)
-                    if reader is partial:
-                        self.assertEqual(result[bucket], baseline[bucket])
-                    else:
-                        # Only the graph's reference rows remain.
-                        self.assertTrue(all(record["match_in_references"] and not record["match_in_config"]
-                                            for record in result[bucket]))
-
-    async def test_a_legacy_secret_bearing_item_is_the_routes_to_withhold(self):
-        # The legacy route fails closed per item: an item it cannot scrub is
-        # left out and the page is partial. Native search adds nothing back.
-        async def withheld(arguments):
-            self.pages.append(arguments)
-            return page([], partial=True)
-
-        self.readers["script"] = withheld
-        result = await self.go(query="turn_on", search_types=["automation", "script"])
+    async def test_an_entity_named_by_two_items_has_no_body(self):
+        # An entity named by two items keeps its name match only (3.9);
+        # neither item's body is its own.
+        self.state("automation.porch_lights")["attributes"]["id"] = "1700000000003"
+        porch = BODIES["automation.porch_lights"]
+        self.files = self.tree(automations=[BODIES["automation.morning"], porch,
+                                            {**porch, "id": "1700000000003", "triggers": []}])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 1})
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 3})
+        # A script key by the registry and another by its slug, likewise.
+        for row in self.values["config/entity_registry/list"]:
+            if row["entity_id"] == "script.wake":
+                row["unique_id"] = "wake_up"
+        self.files = self.tree(scripts={"wake_up": BODIES["script.wake"], "wake": {"sequence": []}})
+        result = await self.go(query="switch.fan", search_types=["script"])
         self.assertEqual(result["scripts"], [])
-        self.assertEqual(reasons_of(result), {("not_searched", "script", "upstream_partial"): None})
-        self.assertEqual(sorted(record["entity_id"] for record in result["automations"]),
-                         ["automation.morning", "automation.porch_lights"])
+        self.assertEqual(reasons_of(result), {("not_searched", "script", "body_not_read"): 1})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+
+    async def test_an_item_that_was_not_read_ties_no_body(self):
+        # An include the reader skipped leaves the item unread: its entity
+        # is name-only and counted, never matched on a partial body.
+        porch = ('- id: "1700000000002"\n  alias: Porch lights\n'
+                 '  triggers:\n  - trigger: sun\n    event: sunset\n'
+                 '  actions: !include synthetic_missing_actions.yaml\n')
+        self.files = self.tree(automations=dump([BODIES["automation.morning"]]) + porch)
+        result = await self.go(query="porch", search_types=["automation"])
+        self.assertEqual([(r["entity_id"], r["match_in_name"], r["match_in_config"])
+                          for r in result["automations"]], [("automation.porch_lights", True, False)])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 1})
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 2})
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+
+    async def test_a_shared_name_or_id_attribute_ties_nothing(self):
+        porch = {key: value for key, value in BODIES["automation.porch_lights"].items() if key != "id"}
+        self.drop_registry("automation.porch_lights")
+        # Two id-less loaded entities share the item's alias: neither is tied.
+        del self.state("automation.porch_lights")["attributes"]["id"]
+        self.values["states"].append(st("automation.porch_copy", "on", "Porch lights"))
+        self.files = self.tree(automations=[BODIES["automation.morning"], porch])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 2})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+        # Two loaded entities share the item's ``id`` attribute: neither is
+        # tied, and the item is disclosed.
+        self.state("automation.porch_lights")["attributes"]["id"] = "1700000000002"
+        self.state("automation.porch_copy")["attributes"]["id"] = "1700000000002"
+        self.files = None
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): 2})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped", "config_files_differ"])
+
+    async def test_a_registry_row_ties_only_its_own_platform_and_loaded_entities(self):
+        # Another platform's row with the same unique id ties nothing; the
+        # item maps as if the row were absent.
+        self.values["config/entity_registry/list"] += [
+            entity_row("script.synthetic_other", platform="script", unique_id="1700000000002"),
+            entity_row("automation.synthetic_other", platform="automation", unique_id="wake")]
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual([r["entity_id"] for r in result["automations"]], ["automation.porch_lights"])
+        result = await self.go(query="switch.fan", search_types=["script"])
+        self.assertEqual([r["entity_id"] for r in result["scripts"]], ["script.wake"])
+        self.assertEqual(reasons_of(result), {})
+        # A registry entity with no state (disabled) is not loaded: its item
+        # is not counted as mapped and not disclosed as differing.
+        self.values["states"] = [row for row in self.values["states"]
+                                 if row["entity_id"] != "automation.porch_lights"]
+        result = await self.go(query="routine", search_types=["automation"])
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 1})
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+
+    async def test_a_withheld_script_key_is_neither_tied_nor_disclosed(self):
+        # Rule K withholds a key equal to a known secret: the item cannot be
+        # tied, and its key is never named, even as a differing item.
+        hidden = "synthetic_hidden_key_537"
+        self.secrets = (hidden,)
+        self.files = self.tree(scripts={"wake": BODIES["script.wake"],
+                                        hidden: {"alias": "Hidden", "sequence": []}})
+        result = await self.go(query="wake", search_types=["script"])
+        self.assertEqual([r["entity_id"] for r in result["scripts"]], ["script.wake"])
+        self.assertEqual(warning_codes(result), ["entity_search_skipped"])
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"script": 1})
+        self.assertNotIn(hidden, json.dumps(result))
+
+    async def test_the_files_are_read_off_the_event_loop(self):
+        loop_thread = threading.get_ident()
+        threads = []
+        tree = config_tree(self.bodies)
+
+        def reader():
+            threads.append(threading.get_ident())
+            return tree.read(())
+
+        self.files = reader
+        await self.go(query="routine", search_types=["automation"])
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], loop_thread)
+
+    async def test_a_failed_files_read_is_name_only_and_disclosed(self):
+        types = ["automation", "script", "scene"]
+        baseline = await self.go(query="routine", search_types=types)
+        for files, cause in ((failed_reader(), "mount_unavailable"), (failed_reader("deadline"), "deadline"),
+                             (NO_READER, None), (self.raising_reader, "internal"),
+                             (lambda: {"outcome": "read"}, "internal")):
+            with self.subTest(cause=cause):
+                self.files = files
+                result = await self.go(query="routine", search_types=types)
+                self.assertEqual(reasons_of(result), {
+                    ("not_searched", "automation", "body_source_failed"): None,
+                    ("not_searched", "script", "body_source_failed"): None})
+                # The name tier is kept; no body match, no fallback.
+                self.assertEqual([(r["entity_id"], r["match_in_name"], r["match_in_config"])
+                                  for r in result["automations"]], [("automation.morning", True, False)])
+                self.assertEqual(result["scenes"], baseline["scenes"])
+                self.assertIs(self.report["config_bodies"], False)
+                summary = dict(self.report["config_files"])
+                self.assertEqual((summary["outcome"], summary.get("cause")),
+                                 ("not_read", None) if cause is None else ("source_failed", cause))
+                self.assertNotIn(MARKER, json.dumps(result) + json.dumps(summary, default=dict))
+                result = await self.go(query="sunset", search_types=types)
+                self.assertEqual(result["automations"], [])
+
+    @staticmethod
+    def raising_reader():
+        raise RuntimeError(MARKER)
+
+    async def test_scenes_follow_design_3_8(self):
+        # A scene with no registry row qualifies when its ``entity_id``
+        # attribute is a list of strings; its members are its corpus.
+        self.values["states"].append(st("scene.created", "unknown", "Created scene",
+                                        entity_id=["switch.fan", "switch.fan", "light.hall"]))
+        result = await self.go(query="switch.fan", search_types=["scene"])
+        self.assertEqual([(r["entity_id"], r["scene_id"], r["match_in_config"]) for r in result["scenes"]],
+                         [("scene.created", "created", True)])
+        # A qualifying scene with the wrong shape is name-only, counted.
+        self.state("scene.movie")["attributes"]["entity_id"] = "light.kitchen"
+        result = await self.go(query="movie", search_types=["scene"])
+        self.assertEqual([(r["entity_id"], r["scene_id"], r["match_in_name"], r["match_in_config"])
+                          for r in result["scenes"]], [("scene.movie", "movie_uid", True, False)])
+        self.assertEqual(reasons_of(result), {("not_searched", "scene", "body_not_read"): 1})
+        # Another integration's scene is name-only, with no code: there is
+        # no body to withhold.
+        self.state("scene.other")["attributes"]["entity_id"] = ["switch.fan"]
+        result = await self.go(query="switch.fan", search_types=["scene"])
+        self.assertEqual([r["entity_id"] for r in result["scenes"]], ["scene.created"])
+        # No scene configuration is read, and no files read for scenes alone.
+        self.assertEqual(self.config_reads, 0)
+        self.assertNotIn("config_files", self.report)
+        self.assertIs(self.report["config_bodies"], False)
+
+    async def test_secret_names_match_and_values_never(self):
+        # D-1: a !secret or !env_var reference's name is matchable; the
+        # value is never read (secrets.yaml is never opened) and a value
+        # equal to a known secret is withheld.
+        self.secrets = (SECRET,)
+        automations = (
+            "- id: '1700000000001'\n"
+            "  alias: Morning routine\n"
+            "  actions:\n"
+            "  - action: notify.notify\n"
+            "    data:\n"
+            "      message: !secret synthetic_note_537\n"
+            "      title: !env_var SYNTHETIC_TITLE_537\n"
+            f"      target: {SECRET}\n"
+        )
+        self.files = self.tree(automations=automations,
+                               **{"secrets.yaml": "synthetic_note_537: SYNTHETIC-SECRET-VALUE-537\n"})
+        for query, matched in (("synthetic_note_537", True), ("SYNTHETIC_TITLE_537", True),
+                               ("SYNTHETIC-SECRET-VALUE-537", False), (SECRET, False)):
+            with self.subTest(query=query):
+                result = await self.go(query=query, search_types=["automation"])
+                self.assertEqual([r["entity_id"] for r in result["automations"]],
+                                 ["automation.morning"] if matched else [])
+                # Only the caller's own query is echoed.
+                shown = json.dumps({key: value for key, value in result.items() if key != "query"})
+                self.assertFalse({"SYNTHETIC-SECRET-VALUE-537", SECRET} & {text for text in
+                                 ("SYNTHETIC-SECRET-VALUE-537", SECRET) if text in shown})
+                # Only morning is in the file; porch lights is name-only. A
+                # query equal to a known secret is itself redacted.
+                expected = {("not_searched", "automation", "body_not_read"): 1}
+                if query == SECRET:
+                    expected[("filtered", None, "sanitizer_redaction")] = 1
+                self.assertEqual(reasons_of(result), expected)
+
+    async def test_include_config_withholds_bodies(self):
+        result = await self.go(query="routine", search_types=["automation"], include_config=True)
+        self.assertEqual(reasons_of(result), {("filtered", "config", "config_bodies_withheld"): 1})
+        self.assertEqual(result["fields_withheld"], 1)
+        self.assertNotIn("config", result["automations"][0])
+        self.assertEqual(self.pages, [])
 
     async def test_an_entity_scan_is_whole(self):
+        # Every loaded automation is a row; one with no file item is
+        # name-only and counted.
         extra = FIRST + 5
         self.values["states"].extend(st(f"automation.extra_{index:03}", "on", f"Extra routine {index}")
                                      for index in range(extra))
         result = await self.go(query="routine", search_types=["automation"], limit=1)
         self.assertEqual(result["config_total_matches"], extra + 1)
         self.assertEqual([record["entity_id"] for record in result["automations"]], ["automation.morning"])
-        self.assertEqual([arguments["offset"] for arguments in self.pages
-                          if arguments["search_types"] == ["automation"]], [0, FIRST])
-        self.assertEqual((self.pages[0], self.pages[-1], len(self.pages)),
-                         (probe("routine"), probe("routine"), 4))
-
-    async def test_entity_rows_are_checked(self):
-        good = {"entity_id": "automation.morning", "friendly_name": "Morning routine", "score": 100,
-                "match_in_name": True, "match_in_config": False, "match_in_references": False}
-        missing = dict(good)
-        del missing["entity_id"]
-
-        def full(rows):
-            # HAMCP-501 W6 S1: a page that claims more rows is full.
-            return [*rows, *({**good, "entity_id": f"automation.filler_{index:03}",
-                              "friendly_name": f"Filler {index}", "score": 1}
-                             for index in range(FIRST - len(rows)))]
-
-        bad_pages = (
-            [{**good, "entity_id": "script.wake"}],
-            [{**good, "entity_id": "automation.Morning"}],
-            [missing],
-            [{**good, "entity_id": None}],
-            [{**good, "script_id": "morning"}],
-            [{**good, "helper_type": "template"}],
-            [{**good, "config": {}}],
-            [{**good, "friendly_name": None}],
-            [{**good, "score": 99.5}],
-            [good, dict(good)],
-        )
-        for rows in bad_pages:
-            with self.subTest(rows=rows):
-                # A good page would follow; the scan stops at the bad one.
-                reader = AsyncMock(side_effect=[page(full(rows), has_more=True, total=FIRST + 1),
-                                                page([good], total=FIRST + 1)])
-                self.readers = {**self.readers, "automation": reader}
-                result = await self.go(query="routine", search_types=["automation"])
-                self.assertEqual(reasons_of(result), {
-                    ("source_unavailable", "automation", "automation_subcall_incomplete"): None})
-                self.assertEqual(result["automations"], [])
-                self.assertEqual(reader.await_count, 1)
-        # A row repeated across pages: the rows already held are kept.
-        reader = AsyncMock(side_effect=[page(full([good]), has_more=True, total=FIRST + 1),
-                                        page([good], total=FIRST + 1)])
-        self.readers = {**self.readers, "automation": reader}
-        result = await self.go(query="routine", search_types=["automation"])
-        # The first page's rows are kept, less the default limit of 10.
-        self.assertEqual(reasons_of(result), {
-            ("source_unavailable", "automation", "automation_subcall_incomplete"): None,
-            ("paged", "config", "more_matches"): FIRST - 10})
-        names = [record["entity_id"] for record in result["automations"]]
-        self.assertEqual((names[0], names.count("automation.morning")), ("automation.morning", 1))
-        self.assertEqual(reader.await_count, 2)
-
-    async def test_include_config_withholds_route_bodies(self):
-        result = await self.go(query="routine", search_types=["automation"], include_config=True)
-        self.assertEqual(reasons_of(result), {("filtered", "config", "config_bodies_withheld"): 1})
-        self.assertEqual(result["fields_withheld"], 1)
-        self.assertNotIn("config", result["automations"][0])
-        self.assertEqual({arguments["include_config"] for arguments in self.pages}, {False})
+        self.assertEqual(reasons_of(result), {("not_searched", "automation", "body_not_read"): extra,
+                                              ("paged", "config", "more_matches"): extra})
+        self.assertEqual((self.pages, self.config_reads), ([], 1))
 
     async def test_config_time_budget_is_validated_not_forwarded(self):
-        # Changed (disclosed): the route's pages carry no time budget, so a
-        # valid budget has no effect.
+        # Changed (disclosed): no read takes a time budget, so a valid budget
+        # has no effect.
         plain = await self.go(query="routine", search_types=["automation", "script"])
         for budget in (0.001, 300):
             with self.subTest(budget=budget):
-                self.pages.clear()
                 result = await self.go(query="routine", search_types=["automation", "script"],
                                        config_time_budget=budget)
                 self.assertEqual({b: result[b] for b in ("automations", "scripts")},
                                  {b: plain[b] for b in ("automations", "scripts")})
                 self.assertEqual(reasons_of(result), {})
-                self.assertEqual(self.pages, [probe("routine"), *(
-                    subcalls.page_arguments(search_type, "routine", True, 0, FIRST)
-                    for search_type in ("automation", "script")), probe("routine")])
+        self.assertEqual(self.pages, [])
         codes = set().union(*reply.REASON_CODES.values())
         self.assertFalse({"time_budget", "not_readable"} & codes)
 
@@ -1659,6 +1957,21 @@ class GraphTests(World):
                     result = await self.go(query="light.kitchen")
                 self.assertEqual(reasons_of(result)[("not_searched", "config", "graph_unavailable")], None)
                 self.assertEqual(result["scripts"], [])
+
+    async def test_a_graph_only_scene_takes_its_registry_id(self):
+        # A scene the graph names but no corpus matches: its id is the
+        # registry's unique id, else its slug.
+        with patch.dict(RELATED, {"light.kitchen": {"scene": ["scene.other"]}}):
+            result = await self.go(query="light.kitchen", search_types=["scene"])
+            other = [(r["scene_id"], r["match_in_config"], r["match_in_references"])
+                     for r in result["scenes"] if r["entity_id"] == "scene.other"]
+            self.assertEqual(other, [("hue_other", False, True)])
+            self.values["config/entity_registry/list"] = [
+                row for row in self.values["config/entity_registry/list"]
+                if row["entity_id"] != "scene.other"]
+            result = await self.go(query="light.kitchen", search_types=["scene"])
+            other = [r["scene_id"] for r in result["scenes"] if r["entity_id"] == "scene.other"]
+            self.assertEqual(other, ["other"])
 
     async def test_a_non_ascii_entity_id_query_is_never_sent(self):
         result = await self.go(query="light.k٣")

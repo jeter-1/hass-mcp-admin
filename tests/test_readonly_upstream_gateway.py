@@ -2019,6 +2019,11 @@ class PolicyInventoryTests(unittest.TestCase):
         self.assertIn('"native_search": native_search', acceptance)
         self.assertIn('partial_data.get("partial") is True', acceptance)
         self.assertIn('item.get("entity_id") == "automation.gateway_fixture"', acceptance)
+        # HAMCP-537 D-5: no configuration mount in the harness, so the
+        # source fails, the disclosure is absent and never a warning.
+        self.assertIn('["not_searched", "automation", "body_source_failed"]', acceptance)
+        self.assertIn('"config_bodies" not in metadata', acceptance)
+        self.assertIn('"files_as_saved" not in json.dumps(metadata.get("warning_codes"))', acceptance)
         self.assertIn("len(error_call_contracts)", acceptance)
         self.assertIn('routing_after.get("partial_results", 0)', acceptance)
         for metric_name in (

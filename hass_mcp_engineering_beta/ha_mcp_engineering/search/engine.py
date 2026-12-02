@@ -7,9 +7,12 @@ need through one read session, runs entity search and then configuration
 search, and assembles the reply (:func:`reply.build_reply`).
 
 The engine reaches Home Assistant only through the injected session factory,
-which a later step wires to ``CoreReadSession``, and the delegated sub-calls
-only through the injected page readers (:mod:`subcalls`). It imports no
-client, flow or service module. Every refusal and every read failure is a
+which a later step wires to ``CoreReadSession``, the delegated helper
+sub-call only through the injected page readers (:mod:`subcalls`), and the
+mounted configuration files only through the injected configuration reader
+(HAMCP-537: :func:`config_files.read_bodies`, called once per search that
+requests automations or scripts, in a worker thread, after the Core reads).
+It imports no client, flow or service module. Every refusal and every read failure is a
 closed ``SearchError`` (a ``CoreReadError`` becomes ``source_unavailable``):
 there is no fallback to the delegated route and no empty success.
 
@@ -77,15 +80,17 @@ The ported code carries the source's license notice:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import json
 import math
 import time
 from typing import Any, Callable, Mapping
 
-from . import configs, entities
+from . import config_files, configs, entities
 from . import core_contracts as c
 from .reply import (
+    WARNING_CONFIG_FILES_DIFFER,
     WARNING_CONFIG_SKIPPED,
     WARNING_ENTITY_SKIPPED,
     Reasons,
@@ -330,11 +335,45 @@ def withheld_names(call: SearchCall, outcome: entities.EntityOutcome | None) -> 
     return frozenset(names)
 
 
+def _failed_files(cause: str) -> config_files.ConfigFilesResult:
+    """A configuration files read that failed outside the reader."""
+
+    audit = config_files.ConfigFilesAudit(
+        None, 0, 0, tuple((name, 0) for name in config_files.FILE_CAUSES), 0, 0, 0)
+    return config_files.ConfigFilesResult("source_failed", cause, None, (), (), audit)
+
+
+async def _read_files(config_reader: Callable[[], Any] | None) -> Any:
+    """The configuration files read for an automation or script search, or
+    None when no reader was given. The reader is blocking and bounded by its
+    own deadline, so it runs in a worker thread. Nothing falls back to the
+    delegated route (D-7): a failure leaves those rows name-only."""
+
+    if config_reader is None:
+        return None
+    try:
+        result = await asyncio.to_thread(config_reader)
+    except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
+        return _failed_files("internal")
+    if type(result) is not config_files.ConfigFilesResult:
+        return _failed_files("internal")
+    return result
+
+
 async def search(arguments: Any, *, session_factory: SessionFactory,
                  subcall_readers: Mapping | None = None, known_secrets: tuple = (),
+                 config_reader: Callable[[], Any] | None = None,
+                 report: dict | None = None,
                  monotonic: Callable[[], float] = time.monotonic) -> dict:
     """One native ``ha_search`` call. Returns the reply or raises a closed
-    ``SearchError``."""
+    ``SearchError``.
+
+    ``config_reader`` reads the mounted configuration files
+    (:func:`config_files.read_bodies` with its secrets bound); ``report``,
+    when given, receives ``config_bodies`` (True when an automation or script
+    body was searched from the files) and ``config_files`` (the closed audit
+    summary, when automations or scripts were requested).
+    """
 
     call = parse_call(arguments)
     entity = entity_request(call)
@@ -361,9 +400,15 @@ async def search(arguments: Any, *, session_factory: SessionFactory,
             warnings.extend(entity_outcome.warnings)
         config_outcome = None
         if config is not None:
+            files = None
+            if any(search_type in config.search_types for search_type in configs.FILE_TYPES):
+                files = await _read_files(config_reader)
             config_outcome = await configs.search_configs(
                 config, states=states, sources=sources, reader=session,
-                subcall_readers=subcall_readers or {}, reasons=reasons, monotonic=monotonic)
+                subcall_readers=subcall_readers or {}, reasons=reasons, files=files,
+                monotonic=monotonic)
+            if config_outcome.files_differ:
+                warnings.append(WARNING_CONFIG_FILES_DIFFER)
     except c.CoreReadError as exc:
         source = "core_authority" if exc.reason == "authority_unavailable" else "core_reads"
         raise SearchError("source_unavailable", source=source) from None
@@ -387,4 +432,9 @@ async def search(arguments: Any, *, session_factory: SessionFactory,
         withheld=withheld_names(call, entity_outcome),
         bucket_withheld=config_outcome.bucket_withheld if config_outcome is not None else {},
     )
-    return build_reply(spec, known_secrets=known_secrets)
+    reply = build_reply(spec, known_secrets=known_secrets)
+    if report is not None:
+        report["config_bodies"] = config_outcome is not None and config_outcome.config_bodies
+        if config_outcome is not None and config_outcome.files_audit is not None:
+            report["config_files"] = config_outcome.files_audit
+    return reply

@@ -87,7 +87,16 @@ class NativeBase(w4.Readers):
                                  reader_factory=self.reader_of, known_secrets=self.secrets)
         runtime.start()
         self.addCleanup(runtime.stop)
+        # HAMCP-537: the tool reads the synthetic configuration files of
+        # ``self.bodies``, never the host's mount paths.
+        files = patch.object(search_module.SEARCH, "config_reader", self.tool_config_reader)
+        files.start()
+        self.addCleanup(files.stop)
         self.metadata = None
+
+    def tool_config_reader(self):
+        tree = w3.config_tree(self.bodies)
+        return partial(tree.read, search_module.SEARCH.known_secrets)
 
     def reader_of(self):
         return self.gateway.search_subcall_reader(audit=self.audit)
@@ -180,20 +189,24 @@ class NativeTests(NativeBase):
         self.assertNotIn(MARKER, json.dumps(self.audits()))
 
     async def test_only_searched_sub_call_types_send_a_page(self):
-        # HAMCP-501 W6 S1 b+ (approved by Josh as relayed by the architect):
-        # every configuration type pages through the gateway. X1: a domain
-        # intent skips configuration search without an explicit search_types.
+        # X1: a domain intent skips configuration search without an explicit
+        # search_types.
         await self.ok(query="kitchen", domain_filter="light")
         self.assertEqual(self.transport.calls, 0)
         await self.ok(query="kitchen", search_types=["helper"])
         self.assertEqual(self.sent(), [("ha_search", w4.arguments())])
         self.transport.sent.clear()
-        # The default types are automation, script, scene and helper; not dashboard.
-        await self.ok(query="kitchen")
-        # W6 F1: a helper probe brackets the scans.
-        self.assertEqual(self.sent(), [("ha_search", w4.probe_arguments()), *(
-            ("ha_search", w4.arguments(search_type))
-            for search_type in ("automation", "script", "scene", "helper")), ("ha_search", w4.probe_arguments())])
+        # The default types are automation, script, scene and helper; not
+        # dashboard. HAMCP-537: automations, scripts and scenes are native
+        # (the configuration files and Core), so only the helper scan pages,
+        # with no probe.
+        data = await self.ok(query="kitchen")
+        self.assertEqual(self.sent(), [("ha_search", w4.arguments("helper"))])
+        self.assertEqual(self.metadata["config_bodies"], search_module.CONFIG_BODIES)
+        self.assertIn("automation.morning", [row["entity_id"] for row in data["automations"]])
+        self.transport.sent.clear()
+        await self.ok(query="kitchen", search_types=["automation", "script", "scene"])
+        self.assertEqual(self.sent(), [])
 
     async def test_an_unadmitted_sub_call_route_is_disclosed_with_zero_dispatch(self):
         # HAMCP-447: dashboards are native, so Core serves them.
@@ -285,24 +298,16 @@ class ScorerTests(NativeBase):
         self.assertEqual([(row["entity_id"], row["score"]) for row in data["entities"]], [("light.hall", 80)])
         data = await self.same("  VeRanda ", "veranda", exact_match=False)
         self.assertIn("light.porch", [row["entity_id"] for row in data["entities"]])
-        # HAMCP-501 W6 S1 b+: automation rows are the route's. A page carries
-        # the stripped query, as 9.2.0 strips it (``tools/tools_search.py``
-        # line 359, sha256 95a418bb...), and the route lowers it itself (legacy
-        # ``smart_search/_deep.py`` line 180, sha256 10c57f9f...).
-        morning = {"entity_id": "automation.morning", "friendly_name": "Morning routine", "score": 100,
-                   "match_in_name": True, "match_in_config": False, "match_in_references": False}
-        self.serve("automation", [w4.reply_of(w4.body("automation", [morning]))])
+        # HAMCP-537: automation rows are native, scored from the configuration
+        # files over the lowered, stripped query; no page is sent.
         self.transport.sent.clear()
         data = await self.same("  MORNING Routine ", "morning routine", search_types=["automation"])
-        self.assertEqual([row["entity_id"] for row in data["automations"]], ["automation.morning"])
-        # W6 F1: each search's page is bracketed by a helper probe.
-        self.assertEqual([value["query"] for _, value in self.sent()],
-                         ["MORNING Routine"] * 3 + ["morning routine"] * 3)
-        self.assertEqual([(value["search_types"], value["limit"]) for _, value in self.sent()],
-                         [(["helper"], 1), (["automation"], w4.PAGE), (["helper"], 1)] * 2)
+        self.assertEqual([(row["entity_id"], row["match_in_name"]) for row in data["automations"]],
+                         [("automation.morning", True)])
+        self.assertEqual(self.sent(), [])
         # The deep path: an entity-id-shaped query reads Core's search graph
-        # once, lowered and stripped (design section 8 step 5). No page
-        # carries the automation, so its row is the graph's.
+        # once, lowered and stripped (design section 8 step 5); the graph
+        # marks the automation's references.
         self.served.clear()
         self.calls.clear()
         data = await self.same("  LIGHT.KITCHEN ", "light.kitchen")
