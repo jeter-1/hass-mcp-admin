@@ -281,6 +281,14 @@ IPv6 address. Malformed or untrusted forwarding falls back to the direct peer;
 no raw address is emitted in health or audit output. Nabu Casa and tunnel users
 should leave forwarding trust disabled until the actual proxy network is known.
 
+`caller_id` is a truncated one-way hash of that client address, not an
+authenticated identity: every MCP client presents the same shared access
+secret. All clients that reach the server through the same relay peer, such as
+every client behind the Nabu Casa path, therefore share one `caller_id` and one
+rate-limit bucket (HAMCP-575; see the
+[design note](HAMCP_575_CALLER_ID_DESIGN_NOTE.md)). External approval does not
+use `caller_id`; it identifies a Home Assistant administrator through Ingress.
+
 Direct Home Assistant access is fail-closed: membership in an exception set is
 insufficient without a matching explicit read policy and capability. There is no
 direct-write policy for `upsert_automation`; it remains schema-visible but is
