@@ -1358,11 +1358,13 @@ read-only command: `python scripts/release_readiness.py --head <sha>`
 (`--format json` for the report as data). It reads existing GitHub results only
 and starts nothing: no dispatch, rerun, comment or label, and no Home Assistant
 or MCP access. It reports three parts: the support window's current Core and
-ha-mcp pair; the head's newest `ci.yml` run (`validate` and every full-tier
-`Real HA` lane); and the head's newest `core-release-evidence.yml` pull-request
-run (each lane-group and lanes job of the `coverage` and `fixture` cases).
-`--core-run <id>` names another Core evidence run of the same head instead;
-a run of any other commit is not ready, and a scheduled or dispatched run
+ha-mcp pair; the head's newest full-tier `ci.yml` run, which is a scheduled or
+dispatched run, or the newest pull-request run only when there is none
+(`validate` and every full-tier `Real HA` lane; HAMCP-588); and the head's
+newest `core-release-evidence.yml` pull-request run (each lane-group and lanes
+job of the `coverage` and `fixture` cases). `--contract-run <id>` names another
+`ci.yml` run of the same head, and `--core-run <id>` another Core evidence run;
+a run of any other commit is not ready, and a scheduled or dispatched Core run
 counts only when it selected the window's current Core. A part
 that cannot be read or has no result is not ready. Exit 0 means every checked
 part is ready, 1 that one is not, 2 a usage refusal. The upstream-read audit,
