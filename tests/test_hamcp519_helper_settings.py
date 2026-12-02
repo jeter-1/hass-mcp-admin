@@ -714,7 +714,9 @@ class HelperDomainTableTests(unittest.TestCase):
         self.assertEqual(set(contracts.LIST_READS), set(ALL_DOMAINS))
         self.assertEqual(set(contracts.SETTINGS_FIELDS), set(ALL_DOMAINS))
         self.assertEqual(set(contracts.INITIAL_KINDS), set(ALL_DOMAINS))
-        self.assertEqual(core.WHOLE_ROWS, frozenset(f"{domain}_list" for domain in ALL_DOMAINS))
+        # HAMCP-591: the native list tools' rows are the only other whole rows.
+        self.assertEqual(core.WHOLE_ROWS, frozenset({*(f"{domain}_list" for domain in ALL_DOMAINS),
+                                                     "label_rows", "state_rows", "category_rows"}))
         for domain in ALL_DOMAINS:
             name = contracts.LIST_READS[domain]
             with self.subTest(domain=domain):
