@@ -19,7 +19,7 @@ The version is materialized on `release/2.13.0`, created from `main` at
 3cbbda7f (2.4.2-beta.16), by #580 (merged at 0c827e0e). HAMCP-572 reached the
 release branch through `main`: #578 merged it to `main` at 877824fb, and #579
 (merged at 02d35df2) merged that into `release/2.13.0`. The last item pull
-request, #593 (HAMCP-537), merged at MERGE593. These release docs are the
+request, #593 (HAMCP-537), merged at a0d22eac. These release docs are the
 final item pull request. Nothing is published or deployed.
 
 ## Before you upgrade

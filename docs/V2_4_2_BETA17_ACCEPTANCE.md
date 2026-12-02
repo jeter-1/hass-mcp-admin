@@ -63,7 +63,7 @@ request binds their evidence.
 | HAMCP-578 | `entity_category` on registry rows | landed, #594 (0be6878c); `tests/test_hamcp578_entity_category_class.py` |
 | HAMCP-541 | Native `get_entity` local times; `get_automation_config` by entity_id | landed, #595 (de1ea8ac); `tests/test_hamcp541_native_q19a_class.py`, `tests/test_hamcp541_parity_matrix.py` |
 | HAMCP-389 | Dropping a removed watch's snapshots; stuck-watch signal | landed, #596 (035b1e59); `tests/test_hamcp389_drop_watch_snapshots.py` |
-| HAMCP-537 | Native secret-safe configuration bodies for search (PR 2) | landed, #593 (MERGE593); `tests/test_hamcp537_wiring.py`, `tests/test_hamcp537_differential.py`, `tests/test_hamcp537_config_files.py`, `docs/evidence/hamcp537/` |
+| HAMCP-537 | Native secret-safe configuration bodies for search (PR 2) | landed, #593 (a0d22eac); `tests/test_hamcp537_wiring.py`, `tests/test_hamcp537_differential.py`, `tests/test_hamcp537_config_files.py`, `docs/evidence/hamcp537/` |
 
 HAMCP-564, approved for this build only if HAMCP-565 needed it, did not
 land.
