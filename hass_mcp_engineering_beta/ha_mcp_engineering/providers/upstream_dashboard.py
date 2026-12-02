@@ -926,11 +926,11 @@ class UpstreamDashboardProvider:
                 # HAMCP-594: the slice is cut from the sanitized whole, so
                 # redaction keeps its key context and the hashes stay the
                 # whole configuration's.
-                try:
-                    subtree, selection, view_index = _select_configuration(
-                        safe_config, view, card_path_parts
-                    )
-                except _SelectionRefused as refused:
+                selected = _select_configuration(
+                    safe_config, view, card_path_parts
+                )
+                if isinstance(selected, _SelectionRefusal):
+                    refused = selected
                     selection_refusal.update({
                         "provider": PROVIDER_ID,
                         "failure_category": "invalid_selection",
@@ -949,6 +949,7 @@ class UpstreamDashboardProvider:
                         completeness=completeness,
                         provider_authority=None,
                     )
+                subtree, selection, view_index = selected
                 selection_details = {
                     "configuration_scope": (
                         "card_path" if card_path_parts else "view"
@@ -2690,13 +2691,16 @@ def _analysis_configuration(result, url_path, *, upstream_version):
             "engineering_config_hash": engineering_hash}
 
 
-class _SelectionRefused(Exception):
-    """HAMCP-594: a selection that names nothing in the configuration."""
+@dataclass(frozen=True)
+class _SelectionRefusal:
+    """HAMCP-594: a selection that names nothing in the configuration.
 
-    def __init__(self, reason: str, part: int | None = None):
-        super().__init__(reason)
-        self.reason = reason
-        self.part = part
+    A returned value, not an exception: every package exception class is a
+    closed client error name (HAMCP-570).
+    """
+
+    reason: str
+    part: int | None = None
 
 
 def _selection_text_ok(text: str) -> bool:
@@ -2758,8 +2762,9 @@ def _view_text(view: Any, name: str) -> str | None:
 
 def _select_configuration(
     configuration: Any, view: int | str, card_path_parts: tuple[str, ...]
-) -> tuple[Any, dict[str, Any], list[dict[str, Any]]]:
-    """The selected subtree, its selection record and the view index.
+) -> tuple[Any, dict[str, Any], list[dict[str, Any]]] | _SelectionRefusal:
+    """The selected subtree, its selection record and the view index, or the
+    refusal when the selection names nothing.
 
     ``configuration`` is the sanitized whole configuration; nothing here
     reads the raw upstream value.
@@ -2767,10 +2772,10 @@ def _select_configuration(
 
     views = configuration.get("views") if isinstance(configuration, dict) else None
     if not isinstance(views, list):
-        raise _SelectionRefused("dashboard_has_no_views")
+        return _SelectionRefusal("dashboard_has_no_views")
     if type(view) is int:
         if view >= len(views):
-            raise _SelectionRefused("view_not_found")
+            return _SelectionRefusal("view_not_found")
         position = view
     else:
         matches = [
@@ -2778,9 +2783,9 @@ def _select_configuration(
             if _view_text(item, "path") == view
         ]
         if not matches:
-            raise _SelectionRefused("view_not_found")
+            return _SelectionRefusal("view_not_found")
         if len(matches) > 1:
-            raise _SelectionRefused("view_ambiguous")
+            return _SelectionRefusal("view_ambiguous")
         position = matches[0]
     node = views[position]
     for index, part in enumerate(card_path_parts):
@@ -2793,7 +2798,7 @@ def _select_configuration(
         ):
             node = node[int(part)]
         else:
-            raise _SelectionRefused("card_path_not_found", index)
+            return _SelectionRefusal("card_path_not_found", index)
     selection = {
         "view": position,
         "view_path": _view_text(views[position], "path"),
