@@ -16,6 +16,14 @@ the golden to its source and to the native constants;
 9.2.0 gateway's page readers, under both descriptors. No test prints a
 reviewed scrub-degraded text: those are compared by sha256 or by
 ``assertFalse`` with a fixed message.
+
+HAMCP-537: automation and script bodies are read from the mounted
+configuration files and scenes from the states and the registry, so the
+automation, script and scene sub-calls and the helper probe are retired.
+The rule now guards the helper bucket only: the golden is unchanged (it
+records 9.2.0), its helper and flow results still pass through native search,
+and its automation results, with the probe, are negative-reachability cases
+(no route page is read, no route row or body code reaches the reply).
 """
 
 from __future__ import annotations
@@ -274,13 +282,14 @@ class GoldenTests(unittest.TestCase):
 
         scoring.name_tier = spy
         try:
-            request = configs.ConfigRequest(query="Front gate", search_types=("automation",),
+            request = configs.ConfigRequest(query="Front gate", search_types=("helper",),
                                             exact_match=False, limit=10, offset=0)
-            row = {"entity_id": "automation.front_gate", "friendly_name": "Front gate", "score": 1}
+            row = {"entity_id": "timer.front_gate", "helper_type": "timer", "name": "Front gate",
+                   "score": 1}
             kept = configs._name_only(row, request)
         finally:
             scoring.name_tier = original
-        self.assertEqual(calls, [(("front gate", ("automation.front_gate", "Front gate")),
+        self.assertEqual(calls, [(("front gate", ("timer.front_gate", "Front gate")),
                                   {"exact": False})])
         self.assertEqual((kept["score"], kept["match_in_name"], kept["match_in_config"]),
                          (100, True, False))
@@ -359,8 +368,8 @@ class GoldenTests(unittest.TestCase):
 
 
 class GuardTests(unittest.TestCase):
-    """The scan and the probe check each page themselves: the gateway refuses
-    an invalid page first, so only a direct reader reaches these guards."""
+    """The scan checks each page itself: the gateway refuses an invalid page
+    first, so only a direct reader reaches this guard."""
 
     @staticmethod
     def page(**changes):
@@ -377,12 +386,8 @@ class GuardTests(unittest.TestCase):
         return read
 
     def scan(self, page):
-        return asyncio.run(subcalls.scan("automation", self.reader(page, []), query="gate",
+        return asyncio.run(subcalls.scan("helper", self.reader(page, []), query="gate",
                                          exact_match=True))
-
-    def probe(self, page, sent):
-        return asyncio.run(subcalls.probe_scrub(self.reader(page, sent), query="gate",
-                                                exact_match=False))
 
     def test_a_scan_page_with_an_invalid_scrub_is_incomplete(self):
         for scrub in subcalls.SCRUB_STATES:
@@ -393,23 +398,15 @@ class GuardTests(unittest.TestCase):
             with self.subTest(scrub=scrub):
                 self.assertEqual(self.scan(self.page(scrub=scrub)).status, subcalls.INCOMPLETE)
 
-    def test_an_invalid_probe_page_is_unverified(self):
-        sent = []
-        for scrub in subcalls.SCRUB_STATES:
-            with self.subTest(scrub=scrub):
-                self.assertEqual(self.probe(self.page(scrub=scrub), sent), scrub)
-        self.assertEqual(sent, [subcalls.page_arguments("helper", "gate", False, 0,
-                                                        subcalls.PROBE_SIZE)] * 3)
-        invalid = (object(), {"scrub": subcalls.SCRUB_CLEAN},
-                   self.page(rows=({}, {})),
-                   self.page(rows=({"helper_type": "template"},)),
-                   self.page(config_total_matches=-1),
-                   self.page(has_more=True),
-                   self.page(scrub="bogus"),
-                   self.page(scrub=None))
-        for index, page in enumerate(invalid):
-            with self.subTest(index=index):
-                self.assertEqual(self.probe(page, []), subcalls.SCRUB_UNVERIFIED)
+    def test_the_probe_and_the_entity_body_types_are_retired(self):
+        # HAMCP-537: no automation, script or scene route body is read, so no
+        # probe reads the helper scrub for them; the helper is the only body
+        # type, and its own pages carry the flag.
+        for name in ("probe_scrub", "PROBE_SIZE", "ENTITY_TYPES"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(subcalls, name))
+        self.assertEqual(subcalls.BODY_TYPES, ("helper",))
+        self.assertEqual(subcalls.SUBCALL_TYPES, ("helper",))
 
 
 class AcceptanceTests(w4.Readers):
@@ -424,16 +421,11 @@ class AcceptanceTests(w4.Readers):
             return [w4.SKIP, MATCH_TEXT]
         return [w4.SKIP]
 
-    def stage(self, query, search_type, rows, *, variant="clean", probe=None):
+    def stage(self, query, search_type, rows, *, variant="clean"):
         self.served.clear()
         self.transport.sent.clear()
         self.served[(search_type, 0)] = self.page(search_type, rows, query,
                                                   self.warnings(variant, search_type))
-        self.served[("helper", 0, subcalls.PROBE_SIZE)] = probe or self.page(
-            "helper", [], query, self.warnings(variant, "helper"), limit=subcalls.PROBE_SIZE)
-
-    def probes(self, query, exact):
-        return self.sent().count(("ha_search", w4.probe_arguments(query, exact)))
 
     def body_codes(self, result):
         return {key: count for key, count in reasons_of(result).items() if key[2] in BODY_CODES}
@@ -449,6 +441,15 @@ class AcceptanceTests(w4.Readers):
             exact, result, kind = row["exact"], row["result"], row["kind"]
             search_type = PAGE_TYPE[bucket]
             with self.subTest(bucket=bucket, variant=variant, query=query, exact=exact):
+                if bucket == "automation":
+                    # HAMCP-537: the automation route page is not reachable.
+                    native = await self.go(query=query, search_types=["automation"],
+                                           exact_match=exact)
+                    self.assertEqual(self.sent(), [])
+                    self.assertEqual(subject_records(native, bucket), [])
+                    self.assertEqual(self.body_codes(native), {})
+                    self.assertFalse(self.emitted(native), "a scrub-degraded text was emitted")
+                    continue
                 rows = [] if result is None else [upstream_row(bucket, result)]
                 self.stage(query, search_type, rows, variant=variant)
                 native = await self.go(query=query, search_types=[search_type],
@@ -467,8 +468,7 @@ class AcceptanceTests(w4.Readers):
                 self.assertEqual(got, expected)
                 self.assertEqual(self.body_codes(native),
                                  {("not_searched", search_type, code): None} if code else {})
-                self.assertEqual(self.probes(query, exact),
-                                 2 if search_type == "automation" and not unsafe else 0)
+                self.assertEqual(self.sent(), [("ha_search", w4.arguments(search_type, 0, query, exact))])
                 if kind in SECRET_KINDS and (kind, variant) != RESIDUAL:
                     self.assertFalse(any(flag[2] for flag in got), "a secret matched a body")
                 self.assertFalse(self.emitted(native), "a scrub-degraded text was emitted")
@@ -488,151 +488,50 @@ class AcceptanceTests(w4.Readers):
                                    ("dissarmed", False, True), ("75", True, False),
                                    ("10:00", False, False)):
             with self.subTest(query=query, exact=exact):
-                result = golden_score("automation", "clean", query, exact)
+                result = golden_score("helper", "clean", query, exact)
                 self.assertIsNotNone(result)
-                self.stage(query, "automation", [upstream_row("automation", result)])
-                native = await self.go(query=query, search_types=["automation"],
-                                       exact_match=exact)
-                got = flags_of(subject_records(native, "automation"))
+                self.stage(query, "helper", [upstream_row("helper", result)])
+                native = await self.go(query=query, search_types=["helper"], exact_match=exact)
+                got = flags_of(subject_records(native, "helper"))
                 self.assertEqual(got, [tuple(result)] if kept else [])
 
-    async def closed(self, code, query="unlock"):
-        """The automation body match is dropped under ``code``; a name match
-        stays, rescored with no body match."""
-
-        native = await self.go(query=query, search_types=["automation"], exact_match=True)
-        self.assertEqual(self.body_codes(native), {("not_searched", "automation", code): None})
-        expected = TIERS[("automation", query, True)]
-        self.assertEqual(flags_of(subject_records(native, "automation")),
-                         [] if expected is None else [(expected, True, False)])
-        return native
-
-    def automation_page(self, query):
-        result = golden_score("automation", "clean", query, True)
-        return self.page("automation", [upstream_row("automation", result)], query, [w4.SKIP])
-
-    async def test_an_unreviewed_probe_warning_closes_body_matching(self):
-        for query in ("unlock", "gate"):
-            with self.subTest(query=query):
-                probe = self.page("helper", [], query, [w4.SKIP, "a synthetic unreviewed warning"],
-                                  limit=subcalls.PROBE_SIZE)
-                self.stage(query, "automation", [], probe=probe)
-                self.served[("automation", 0)] = self.automation_page(query)
-                await self.closed("body_scrub_unverified", query)
-
-    async def test_the_probe_brackets_the_scans(self):
-        degraded = self.page("helper", [], "unlock", [w4.SKIP, MATCH_TEXT], limit=subcalls.PROBE_SIZE)
-        clean = self.page("helper", [], "unlock", [w4.SKIP], limit=subcalls.PROBE_SIZE)
-        for first, after in ((clean, degraded), (degraded, clean)):
-            with self.subTest(first_degraded=first is degraded):
-                self.stage("unlock", "automation", [], probe=first)
-                self.served[("automation", 0)] = self.automation_page("unlock")
-                original = self.readers
-
-                async def automation(arguments, read=original["automation"], swap=after):
-                    page = await read(arguments)
-                    # The scrub changes between the two probes.
-                    self.served[("helper", 0, subcalls.PROBE_SIZE)] = swap
-                    return page
-
-                self.readers = {**original, "automation": automation}
-                try:
-                    await self.closed("body_scrub_degraded")
-                finally:
-                    self.readers = original
-                self.assertEqual(self.probes("unlock", True), 2)
-
-    async def test_a_missing_or_failed_probe_is_unverified(self):
-        original = self.readers
-
-        async def raising(arguments, error):
-            raise error
-
-        cases = {
-            "no reader": {key: value for key, value in original.items() if key != "helper"},
-            "error reply": None, "invalid page": None,
-            "exception": {**original, "helper": lambda arguments: raising(arguments, RuntimeError())},
-            "timeout": {**original,
-                        "helper": lambda arguments: raising(arguments, asyncio.TimeoutError())},
-        }
-        for name, readers in cases.items():
-            with self.subTest(case=name):
-                probe = None
-                if name == "error reply":
-                    probe = {"isError": True, "content": [{"type": "text", "text": MARKER}]}
-                elif name == "invalid page":
-                    probe = w4.reply_of({"success": False, "error": MARKER})
-                self.stage("unlock", "automation", [], probe=probe)
-                self.served[("automation", 0)] = self.automation_page("unlock")
-                self.readers = readers or original
-                try:
-                    await self.closed("body_scrub_unverified")
-                finally:
-                    self.readers = original
-
-    def entity_rows(self, search_type):
-        """Two route rows served as body matches (score 85, no name match):
-        one whose name holds the queries below, one whose name does not."""
-
+    async def test_no_route_body_or_probe_is_read_for_an_entity_type(self):
+        # HAMCP-537: the automation, script and scene route pages (and the
+        # helper probe that bracketed them) are retired. Served route rows
+        # with a body match, and a helper page whose scrub is degraded or
+        # unreviewed, change nothing: no page is sent, no route row and no
+        # body code reaches the reply, whatever the query.
         flags = {"score": 85, "match_in_name": False, "match_in_config": True,
                  "match_in_references": False}
-        return [{"entity_id": f"{search_type}.front_gate_2468",
-                 "friendly_name": "Front gate 2468", **flags},
-                {"entity_id": f"{search_type}.porch_lamp", "friendly_name": "Porch lamp",
-                 **flags}]
-
-    async def test_script_and_scene_bodies_close_like_automation(self):
-        # Cursor r2 R2-F1: the script and scene buckets are body types too.
-        # Under a body code a row keeps only its name tier (100: the query is
-        # in its name) and a row whose name does not match is dropped; with no
-        # code both keep the route's body match.
         unreviewed = [w4.SKIP, "a synthetic unreviewed warning"]
-        cases = (
-            ("2468", True, [w4.SKIP], "body_numeric_query"),
-            ("gate 2468", False, [w4.SKIP], "body_numeric_query"),
-            ("gate", True, [w4.SKIP, MATCH_TEXT], "body_scrub_degraded"),
-            ("gate", False, unreviewed, "body_scrub_unverified"),
-            ("gate", True, [w4.SKIP], None),
-        )
-        for search_type in ("script", "scene"):
-            bucket = subcalls.BUCKETS[search_type]
-            kept, other = (f"{search_type}.front_gate_2468", f"{search_type}.porch_lamp")
-            for query, exact, warnings, code in cases:
-                with self.subTest(search_type=search_type, query=query, exact=exact, code=code):
-                    self.assertEqual(trigger(query, exact), code == "body_numeric_query")
-                    probe = self.page("helper", [], query, warnings, limit=subcalls.PROBE_SIZE)
-                    self.stage(query, search_type, self.entity_rows(search_type), probe=probe)
-                    native = await self.go(query=query, search_types=[search_type],
-                                           exact_match=exact)
-                    self.assertEqual(self.body_codes(native),
-                                     {("not_searched", search_type, code): None} if code else {})
-                    got = {record["entity_id"]: (record["score"], record["match_in_name"],
-                                                 record["match_in_config"])
-                           for record in native[bucket]}
-                    self.assertEqual(got, {kept: (100, True, False)} if code
-                                     else {kept: (85, False, True), other: (85, False, True)})
-                    self.assertEqual(self.probes(query, exact),
-                                     0 if code == "body_numeric_query" else 2)
+        for search_type in ("automation", "script", "scene"):
+            row = {"entity_id": f"{search_type}.front_gate_2468", "friendly_name": "Front gate 2468",
+                   **flags}
+            for query, exact, warnings in (("2468", True, [w4.SKIP]), ("gate", True, [w4.SKIP, MATCH_TEXT]),
+                                           ("gate", False, unreviewed), ("gate", True, [w4.SKIP])):
+                with self.subTest(search_type=search_type, query=query, exact=exact):
+                    self.served.clear()
+                    self.transport.sent.clear()
+                    self.served[(search_type, 0)] = w4.reply_of({**w4.body("helper", []),
+                                                                 f"{search_type}s": [row],
+                                                                 "search_types": [search_type]})
+                    self.served[("helper", 0)] = self.page("helper", [], query, warnings)
+                    native = await self.go(query=query, search_types=[search_type], exact_match=exact)
+                    self.assertEqual(self.sent(), [])
+                    self.assertNotIn(row["entity_id"], json.dumps(native))
+                    self.assertEqual(self.body_codes(native), {})
                     self.assertFalse(self.emitted(native), "a scrub-degraded text was emitted")
-
-    async def test_a_cancelled_probe_propagates(self):
-        async def cancelled(arguments):
-            raise asyncio.CancelledError
-
-        with self.assertRaises(asyncio.CancelledError):
-            await subcalls.probe_scrub(cancelled, query="unlock", exact_match=True)
 
     async def test_an_unscanned_type_gets_no_body_code(self):
         original = self.readers
-        self.readers = {key: value for key, value in original.items() if key != "automation"}
+        self.readers = {key: value for key, value in original.items() if key != "helper"}
         try:
             for query in ("2468", "unlock"):
                 with self.subTest(query=query):
-                    self.stage(query, "automation", [])
-                    native = await self.go(query=query, search_types=["automation"],
-                                           exact_match=True)
+                    self.stage(query, "helper", [])
+                    native = await self.go(query=query, search_types=["helper"], exact_match=True)
                     self.assertEqual(self.body_codes(native), {})
-                    self.assertIn(("source_unavailable", "automation", "subcall_not_admitted"),
+                    self.assertIn(("source_unavailable", "helper", "subcall_not_admitted"),
                                   reasons_of(native))
         finally:
             self.readers = original
@@ -644,23 +543,23 @@ class AcceptanceTests(w4.Readers):
         for query, variant, code in (("2468", "clean", "body_numeric_query"),
                                      ("unlock", "degraded", "body_scrub_degraded")):
             with self.subTest(query=query):
-                self.stage(query, "automation", [], variant=variant)
+                self.stage(query, "helper", [], variant=variant)
                 w4.native_dashboards(self.values, text=f"Synthetic {query} card")
-                native = await self.go(query=query, search_types=["automation", "dashboard"],
+                native = await self.go(query=query, search_types=["helper", "dashboard"],
                                        exact_match=True)
                 self.assertEqual(self.body_codes(native),
-                                 {("not_searched", "automation", code): None})
+                                 {("not_searched", "helper", code): None})
                 self.assertEqual([row["url_path"] for row in native["dashboards"]], ["synthetic-board"])
 
     async def test_the_helper_page_scrub_closes_its_own_bucket(self):
-        # A helper search reads no probe; its own pages carry the flag.
+        # A helper search's own pages carry the flag (no probe, HAMCP-537).
         result = golden_score("helper", "degraded", "unlock", True)
         self.stage("unlock", "helper", [upstream_row("helper", result)], variant="degraded")
         native = await self.go(query="unlock", search_types=["helper"], exact_match=True)
         self.assertEqual(self.body_codes(native),
                          {("not_searched", "helper", "body_scrub_degraded"): None})
         self.assertEqual(subject_records(native, "helper"), [])
-        self.assertEqual(self.probes("unlock", True), 0)
+        self.assertEqual(self.sent(), [("ha_search", w4.arguments("helper", 0, "unlock", True))])
         # An unreviewed warning on the helper page is unverified.
         self.served[("helper", 0)] = self.page(
             "helper", [upstream_row("helper", result)], "unlock",

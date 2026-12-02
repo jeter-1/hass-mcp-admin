@@ -354,10 +354,13 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "get_automation_run_counts": ("core.basic_rest_read",),
     # HAMCP-501 W6: native ha_search reads search.core_contracts.READS except
     # timer/list and counter/list (HAMCP-551, get_helper_settings only)
-    # (CORE_REQUIREMENTS; a test pins the equality).  Its automation, script,
-    # scene and flow-helper sub-call pages keep the delegated route's own
-    # requirement (DELEGATED_CORE_REQUIREMENTS["ha_search"], G2); S1 b+
-    # dropped the automation, script and scene configuration reads.
+    # (CORE_REQUIREMENTS; a test pins the equality).  Its flow-helper
+    # sub-call pages keep the delegated route's own requirement
+    # (DELEGATED_CORE_REQUIREMENTS["ha_search"], G2); S1 b+ dropped the
+    # automation, script and scene configuration reads.  HAMCP-537: automation
+    # and script bodies come from the mounted configuration files, which take
+    # no Core requirement (STATIC_TOOL_MOUNTED_SOURCES), and scenes from the
+    # states and entity registry reads above.
     # HAMCP-447: a search that reads dashboards also needs
     # core.dashboard_configuration_read (static_tool_requirements).
     "ha_search": (
@@ -468,6 +471,15 @@ CORE_INDEPENDENCE_BASES = frozenset(
         CORE_INDEPENDENT_MOUNTED_SOURCE,
         CORE_INDEPENDENT_DOWNSTREAM_AUTHORITY,
     }
+)
+
+# HAMCP-537 (design section 6.1, decision D-8): the Core-leased static tools
+# that also read an internal mounted source, by exact tool name, with the
+# source names (search.core_contracts.CONFIG_FILES).  Closed and additive; a
+# test pins it.  It is not a Core-independence entry and changes no Core
+# requirement: ha_search keeps its Core lease and CORE_REQUIREMENTS entry.
+STATIC_TOOL_MOUNTED_SOURCES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {"ha_search": ("config_files",)}
 )
 
 

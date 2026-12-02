@@ -1,8 +1,9 @@
-"""HAMCP-537 PR 1: automation and script bodies from the configuration files.
+"""HAMCP-537: automation and script bodies from the configuration files.
 
-``search/config_files.py`` is not wired yet; these tests exercise it directly
-over disposable synthetic configuration trees (no live Home Assistant, no
-network, no production data). Every value is synthetic.
+PR 2 wires ``search/config_files.py`` into ``ha_search``
+(``tests/test_hamcp537_wiring.py`` covers the wiring); these tests exercise
+the read directly over disposable synthetic configuration trees (no live
+Home Assistant, no network, no production data). Every value is synthetic.
 
 - ``OracleTests``: a property test over generated value trees. Wherever the
   corpus shows a value, the configuration read's own redactor (``_L4``, the
@@ -506,6 +507,76 @@ def check_merge_blowup(m):
         result = run(m, root)
     assert (result.outcome, result.cause) == ("source_failed", "search_nodes"), result
     assert result.automations == ()
+
+
+def wide_merge(width: int, refs: int, *, sequence: bool = True) -> str:
+    lines = ["other:", "  - &w {" + ", ".join(f"k{i}: {i}" for i in range(width)) + "}"]
+    if sequence:
+        lines.append("  - {<<: [" + ", ".join(["*w"] * refs) + "]}")
+    else:
+        lines.extend(["  - {<<: *w, own: 1}"] * refs)
+    return "\n".join(lines) + "\n" + ONE
+
+
+def _parse_charged(m, text: str, limit: int):
+    """(the closed cause or None, the nodes charged when the parse stopped)."""
+
+    ctx = ctx_for(m, _LOADER[0] or m._DEFAULT_LOADER_BASE)
+    with mock.patch.object(m, "MAX_SEARCH_NODES", limit):
+        try:
+            m._parse(ctx, text.encode(), m._Origin("/x", (), "config", "/x"))
+        except m._SourceFailed as exc:
+            return exc.cause, ctx.composed
+    return None, ctx.composed
+
+
+def check_merge_expansion_bounded(m):
+    # R1-02: one wide mapping merged many times in one sequence. The budget
+    # is charged as the merge list grows, so the parse stops within one
+    # mapping's width of the bound, not after the whole expansion.
+    width, limit = 200, 20_000
+    cause, charged = _parse_charged(m, wide_merge(width, 1000), limit)
+    assert cause == "search_nodes", cause
+    assert charged <= limit + width, f"{charged} nodes charged against {limit}"
+    # The same alias merged twice within the bound keeps merge precedence.
+    value = parse(m, "a: &a {x: 1, y: 1}\nb: &b {y: 2, z: 2}\nc: {<<: [*a, *b, *a], z: 3}\n",
+                  _LOADER[0] or m._DEFAULT_LOADER_BASE)
+    assert value["c"] == {"x": 1, "y": 1, "z": 3}, value
+
+
+def check_merge_mapping_counted(m):
+    # R1-02: single-mapping merges (``<<: *w``) are charged too.
+    width, limit = 200, 20_000
+    cause, charged = _parse_charged(m, wide_merge(width, 150, sequence=False), limit)
+    assert cause == "search_nodes", cause
+    assert charged <= limit + width, f"{charged} nodes charged against {limit}"
+    assert _parse_charged(m, wide_merge(width, 5, sequence=False), limit)[0] is None
+
+
+def check_merge_deadline(m):
+    # R1-02: the merge expansion reaches the deadline check while it runs.
+    from yaml.nodes import MappingNode, ScalarNode, SequenceNode
+
+    shared = MappingNode("tag:yaml.org,2002:map", [
+        (ScalarNode("tag:yaml.org,2002:str", f"k{i}"), ScalarNode("tag:yaml.org,2002:int", str(i)))
+        for i in range(10)
+    ])
+    refs = 4 * m._DEADLINE_EVERY
+    merged = SequenceNode("tag:yaml.org,2002:seq", [shared] * refs)
+    root = MappingNode("tag:yaml.org,2002:map", [(ScalarNode(m._MERGE_TAG, "<<"), merged)])
+    times = iter([0.0])
+    ctx = m._Context(lambda: next(times, 1000.0), "/proc/self/fd", m._loader_class(yaml.SafeLoader))
+    loader = m._loader_class(yaml.SafeLoader)("")
+    loader.bodies_ctx = ctx
+    try:
+        loader.flatten_mapping(root)
+    except m._SourceFailed as exc:
+        assert exc.cause == "deadline", exc.cause
+        assert ctx.composed < refs * 10, ctx.composed
+    else:
+        raise AssertionError("the merge expansion ran past the deadline")
+    finally:
+        loader.dispose()
 
 
 def check_compose_counted(m):
@@ -1063,6 +1134,296 @@ def check_blueprint_refused_field(m):
     assert (body.corpus, body.not_read) == (None, "blueprint_refused"), body
 
 
+OPEN = "open-SYNTHETIC"
+GATE_BLUEPRINT = """
+blueprint:
+  name: Gate
+  domain: automation
+  input:
+    target_one:
+      name: Target
+    {gate}:
+      {gate_default}
+    message_in:
+      default: hidden-default-SYNTHETIC
+      visible:
+        field: {gate}
+        value: {open}
+triggers:
+  - trigger: state
+    entity_id: !input target_one
+actions:
+  - action: notify.demo
+    data:
+      message: !input message_in
+"""
+
+
+UNSET = object()
+
+
+def gate_body(m, gate: str, *, instance_gate=UNSET, default_gate=UNSET, sibling=None):
+    instance = {"target_one": "binary_sensor.demo_motion", "message_in": "instance-message-SYNTHETIC"}
+    instance.update(sibling or {})
+    if instance_gate is not UNSET:
+        instance[gate] = instance_gate
+    gate_default = "name: Gate" if default_gate is UNSET else f"default: {json.dumps(default_gate)}"
+    with blueprint_tree(
+        "automation:\n  - alias: Gate\n    use_blueprint:\n      path: demo/bp.yaml\n"
+        f"      input: {json.dumps(instance)}\n",
+        bp_text=GATE_BLUEPRINT.format(gate=json.dumps(gate), gate_default=gate_default, open=json.dumps(OPEN)),
+    ) as root:
+        result = run(m, root)
+    body = by_alias(result)["Gate"]
+    return body.corpus, body.not_read
+
+
+def check_blueprint_visibility_public(m):
+    # Visibility over a public input still decides the substituted value.
+    shown = gate_body(m, "mode_gate", instance_gate="open-SYNTHETIC")
+    hidden = gate_body(m, "mode_gate", instance_gate="closed-SYNTHETIC")
+    by_default = gate_body(m, "mode_gate", default_gate="open-SYNTHETIC")
+    for corpus, not_read in (shown, hidden, by_default):
+        assert not_read is None, not_read
+    message = [body[0]["actions"][0]["data"]["message"] for body in (shown, hidden, by_default)]
+    assert message == [
+        "instance-message-SYNTHETIC", "hidden-default-SYNTHETIC", "instance-message-SYNTHETIC",
+    ], message
+    # A gate given nowhere: the condition reads nothing, and the instance
+    # stays minimal (a required input is missing).
+    corpus, not_read = gate_body(m, "mode_gate")
+    assert not_read is None and "actions" not in corpus, (corpus, not_read)
+    assert corpus["use_blueprint"]["path"] == "demo/bp.yaml", corpus
+
+
+def check_blueprint_visibility_withheld(m):
+    # R1-01: a visibility condition over a value rule K withholds at its
+    # written path (a credential-keyed input, its default, a known-secret
+    # literal) or shows only as a reference name (a quoted mint string)
+    # refuses the item, whichever way the condition would go.
+    cases = {
+        "password instance value": lambda value: gate_body(m, "password", instance_gate=value),
+        "password instance null or value": lambda value: gate_body(
+            m, "password", instance_gate=None if value.startswith("closed") else value
+        ),
+        "password default": lambda value: gate_body(m, "password", default_gate=value),
+        "api_key default": lambda value: gate_body(m, "api_key", default_gate=value),
+        # The condition names a public field, so the declaration is shown;
+        # a sibling key withholds the whole instance input mapping, and a
+        # null there is withheld only in the prefiltered tree.
+        "withheld input mapping null or value": lambda value: gate_body(
+            m, "mode_gate", instance_gate=None if value.startswith("closed") else value,
+            sibling={"!secret": "sibling-SYNTHETIC"},
+        ),
+    }
+    for name, make in cases.items():
+        outcomes = [make("open-SYNTHETIC"), make("closed-SYNTHETIC")]
+        assert outcomes == [(None, "blueprint_refused")] * 2, (name, outcomes)
+    for literal in (KNOWN, f"open-SYNTHETIC {KNOWN}"):
+        outcome = gate_body(m, "mode_gate", instance_gate=literal)
+        assert outcome == (None, "blueprint_refused"), outcome
+    for mint in ("!env_var DEMO_VAR", "!secret demo_pw"):
+        outcomes = [
+            gate_body(m, "mode_gate", instance_gate=mint),
+            gate_body(m, "mode_gate", default_gate=mint),
+        ]
+        assert outcomes == [(None, "blueprint_refused")] * 2, (mint, outcomes)
+
+
+# Q29 c: a visibility declaration (a section's or an input's ``visible``, a
+# boolean, a condition or a condition's operand) that rule K does not show as
+# written refuses the item, whether or not it decides a substitution. The
+# instance stays fixed; only the declaration varies.
+CLOSED = "closed-SYNTHETIC"
+INSTANCE_MESSAGE = "instance-message-SYNTHETIC"
+HIDDEN_DEFAULT = "hidden-default-SYNTHETIC"
+DECL_INSTANCE = {"target_one": "binary_sensor.demo_motion", "mode_gate": OPEN, "message_in": INSTANCE_MESSAGE}
+DECL_BODY = """
+triggers:
+  - trigger: state
+    entity_id: !input target_one
+actions:
+  - action: notify.demo
+    data:
+      message: !input message_in
+"""
+
+
+def decl_gate(value):
+    return {"field": "mode_gate", "value": value}
+
+
+def decl_inputs(section="grouped", section_visible=UNSET, input_visible=UNSET, extra_inputs=None):
+    """The blueprint's ``input`` mapping as written (also the oracle's probe)."""
+
+    message = {"default": HIDDEN_DEFAULT}
+    if input_visible is not UNSET:
+        message["visible"] = input_visible
+    sec = {"name": "Section"}
+    if section_visible is not UNSET:
+        sec["visible"] = section_visible
+    sec["input"] = {"message_in": message}
+    return {
+        "target_one": {"name": "Target"}, "mode_gate": {"name": "Mode"},
+        **(extra_inputs or {}), section: sec,
+    }
+
+
+def decl_run(m, inputs_yaml, *, extra=None, packaged=False):
+    """The Decl item, as (corpus, not_read), for a blueprint ``input`` given as YAML."""
+
+    bp_text = (
+        "blueprint:\n  name: Decl\n  domain: automation\n  input:\n"
+        + textwrap.indent(inputs_yaml.strip("\n"), "    ") + "\n" + DECL_BODY
+    )
+    item = (
+        "  - alias: Decl\n    use_blueprint:\n      path: demo/bp.yaml\n"
+        f"      input: {json.dumps(DECL_INSTANCE)}\n"
+    )
+    instance = (
+        "homeassistant:\n  packages:\n    pkg_one:\n      automation:\n" + textwrap.indent(item, "    ")
+        if packaged else "automation:\n" + item
+    )
+    with blueprint_tree(instance, bp_text=bp_text, extra=extra) as root:
+        result = run(m, root)
+    body = by_alias(result)["Decl"]
+    return body.corpus, body.not_read
+
+
+def decl_body(m, **kwargs):
+    return decl_run(m, json.dumps(decl_inputs(**kwargs)))
+
+
+def shown_as_written(inputs, *path):
+    """The oracle shows the declaration at ``path`` exactly as written."""
+
+    written = inputs
+    for key in path:
+        written = written[key]
+    return oracle_dig({"blueprint": {"input": inputs}}, "blueprint", "input", *path) == written
+
+
+def message_of(outcome):
+    corpus, not_read = outcome
+    assert not_read is None, outcome
+    return corpus["actions"][0]["data"]["message"]
+
+
+# (name, declaration variants, decl_body kwargs per variant, the declaration's
+# path under blueprint.input). Before Q29 c the variants' outcomes differed.
+DECLARATION_WITHHELD = (
+    ("credential section condition", (decl_gate(OPEN), decl_gate(CLOSED)),
+     lambda v: {"section": "password", "section_visible": v}, ("password", "visible")),
+    ("credential section boolean", (True, False),
+     lambda v: {"section": "password", "section_visible": v}, ("password", "visible")),
+    ("input condition under a credential section", (decl_gate(OPEN), decl_gate(CLOSED)),
+     lambda v: {"section": "password", "input_visible": v}, ("password", "input", "message_in", "visible")),
+    ("input boolean under a credential section", (True, False),
+     lambda v: {"section": "api_key", "input_visible": v}, ("api_key", "input", "message_in", "visible")),
+    # A credential-keyed top-level input's own declaration hides it, which
+    # then decides a public input's exists-condition over it.
+    ("credential input declaration, chained", (decl_gate(OPEN), decl_gate(CLOSED)),
+     lambda v: {
+         "extra_inputs": {"api_key": {"default": "plain-key-SYNTHETIC", "visible": v}},
+         "input_visible": {"field": "api_key", "operator": "exists"},
+     }, ("api_key", "visible")),
+    # A sibling input key the screen refuses withholds the whole input
+    # mapping, so a public section's declaration under it is withheld too.
+    ("public section under a withheld input mapping", (decl_gate(OPEN), decl_gate(CLOSED)),
+     lambda v: {"section_visible": v, "extra_inputs": {"!secret": {"default": "plain-default-SYNTHETIC"}}},
+     ("grouped", "visible")),
+)
+
+
+def check_blueprint_declaration_withheld(m):
+    for name, variants, make, path in DECLARATION_WITHHELD:
+        for variant in variants:
+            assert not shown_as_written(decl_inputs(**make(variant)), *path), (name, "premise", variant)
+        outcomes = [decl_body(m, **make(variant)) for variant in variants]
+        assert outcomes == [(None, "blueprint_refused")] * len(variants), (name, outcomes)
+
+
+def check_blueprint_declaration_operand(m):
+    # Under a public section: a known-secret literal and quoted mint strings
+    # as a condition's operand are not shown as written (a mint string is
+    # shown only as its reference name), so the item is refused.
+    for value in (KNOWN, f"open-SYNTHETIC {KNOWN}", "!secret demo_pw", "!env_var DEMO_VAR"):
+        for kwargs in ({"section_visible": decl_gate(value)}, {"input_visible": [decl_gate(OPEN), decl_gate(value)]}):
+            outcome = decl_body(m, **kwargs)
+            assert outcome == (None, "blueprint_refused"), (value, kwargs, outcome)
+
+
+DECL_ALIAS = """
+target_one: {{name: Target}}
+mode_gate: {{name: Mode}}
+grouped:
+  name: Public
+  visible: &shared {{field: mode_gate, value: {value}}}
+  input:
+    note_in: {{default: plain-default-SYNTHETIC}}
+password:
+  name: Section
+  visible: *shared
+  input:
+    message_in: {{default: {hidden}}}
+"""
+DECL_INCLUDE = """
+target_one: {name: Target}
+mode_gate: {name: Mode}
+password:
+  name: Section
+  visible: !include gate.yaml
+  input:
+    message_in: {default: hidden-default-SYNTHETIC}
+"""
+
+
+def check_blueprint_declaration_shapes(m):
+    # The same withheld section declaration reached through an alias of a
+    # public anchor, through an !include, and from an instance in a package.
+    for value in (OPEN, CLOSED):
+        outcomes = [
+            decl_run(m, DECL_ALIAS.format(value=json.dumps(value), hidden=json.dumps(HIDDEN_DEFAULT))),
+            decl_run(m, DECL_INCLUDE, extra={
+                "cfg/blueprints/automation/demo/gate.yaml": json.dumps(decl_gate(value)) + "\n",
+            }),
+            decl_run(m, json.dumps(decl_inputs(section="password", section_visible=decl_gate(value))), packaged=True),
+        ]
+        assert outcomes == [(None, "blueprint_refused")] * 3, (value, outcomes)
+    # The public anchor itself still decides its own section (and the
+    # packaged instance is read) when no withheld declaration is present.
+    shown = decl_run(m, json.dumps(decl_inputs(section_visible=decl_gate(OPEN))), packaged=True)
+    assert message_of(shown) == INSTANCE_MESSAGE, shown
+
+
+def check_blueprint_declaration_public(m):
+    # Public section and input declarations keep Core's visibility.
+    for section_visible, expected in ((decl_gate(OPEN), INSTANCE_MESSAGE), (decl_gate(CLOSED), HIDDEN_DEFAULT),
+                                      (True, INSTANCE_MESSAGE), (False, HIDDEN_DEFAULT),
+                                      ([decl_gate(OPEN), decl_gate(OPEN)], INSTANCE_MESSAGE),
+                                      ([decl_gate(OPEN), decl_gate(CLOSED)], HIDDEN_DEFAULT)):
+        outcome = decl_body(m, section_visible=section_visible)
+        assert message_of(outcome) == expected, (section_visible, outcome)
+    for input_visible, expected in ((decl_gate(OPEN), INSTANCE_MESSAGE), (decl_gate(CLOSED), HIDDEN_DEFAULT),
+                                    (False, HIDDEN_DEFAULT)):
+        outcome = decl_body(m, input_visible=input_visible)
+        assert message_of(outcome) == expected, (input_visible, outcome)
+    # A public top-level input's declaration keeps Core's visibility.
+    for visible, expected in ((decl_gate(OPEN), INSTANCE_MESSAGE), (decl_gate(CLOSED), HIDDEN_DEFAULT)):
+        outcome = decl_body(
+            m,
+            extra_inputs={"note_in": {"default": "plain-default-SYNTHETIC", "visible": visible}},
+            input_visible={"field": "note_in", "operator": "exists"},
+        )
+        assert message_of(outcome) == expected, (visible, outcome)
+    # Over-refusal guards: a credential-keyed section, or a credential-keyed
+    # input, with no declaration is read.
+    outcome = decl_body(m, section="password")
+    assert message_of(outcome) == INSTANCE_MESSAGE, outcome
+    outcome = decl_body(m, extra_inputs={"api_key": {"default": "plain-key-SYNTHETIC"}})
+    assert message_of(outcome) == INSTANCE_MESSAGE, outcome
+
+
 def check_blueprint_refused_path(m):
     with blueprint_tree("""
         automation:
@@ -1229,7 +1590,9 @@ MUTANTS = (
     ("env_empty", "    if not parts:\n        raise _ParseRefused()\n", "    if not parts:\n        parts = ['']\n", "check_parse_errors"),
     ("include_empty", "        if not argument:\n            raise _ParseRefused()\n", "", "check_parse_errors"),
     ("flatten_depth", "        if _depth >= MAX_COMPOSE_DEPTH:\n", "        if False:\n", "check_flatten_depth"),
-    ("flatten_count", "            self.bodies_ctx.compose(len(merge))\n", "            pass\n", "check_merge_blowup"),
+    ("flatten_count_mapping", "                    self.bodies_ctx.compose(len(value_node.value))\n", "", "check_merge_mapping_counted"),
+    ("flatten_count_sequence", "                        self.bodies_ctx.compose(len(subnode.value))\n", "", "check_merge_expansion_bounded"),
+    ("compose_tick", '            raise _SourceFailed("search_nodes")\n        self.tick()\n', '            raise _SourceFailed("search_nodes")\n', "check_merge_deadline"),
     ("compose_count", "                ctx.compose()\n                if self.check_event(ScalarEvent):", "                if self.check_event(ScalarEvent):", "check_compose_counted"),
     ("alias_cycle", "    if _has_cycle(ctx, value):\n", "    if False:\n", "check_alias_cycle"),
     ("cycle_scalar_root", "    if type(root) not in (dict, list, tuple):\n        return False\n", "", "check_empty_documents"),
@@ -1272,11 +1635,24 @@ MUTANTS = (
     ("script_key_screen", "    if type(object_id) in (str, int) and rule._key_kept(str(object_id), ()):\n", "    if type(object_id) in (str, int):\n", "check_display"),
     ("display_ref", '    if type(value) in _REFS:\n        return None, "withheld"\n', "", "check_display"),
     ("blueprint_filtered", "                source = result.filtered\n        elif not _minimal_ok(item, True):", "                source = result.raw\n        elif not _minimal_ok(item, True):", "check_blueprint_instance_input_withheld"),
-    ("blueprint_default_prefilter", "            filtered_values[name] = _dig(\n                blueprint.prefiltered(ctx, rule), blueprint.default_paths[name]\n            )\n", "            filtered_values[name] = values[name]\n", "check_blueprint_success"),
-    ("blueprint_instance_prefilter", '            filtered_values[name] = _dig(item_tree, ("use_blueprint", "input", name))\n', "            filtered_values[name] = values[name]\n", "check_blueprint_instance_input_withheld"),
-    ("blueprint_hidden_fields", "    for name in _get_hidden_fields(blueprint.visibility, values):\n", "    for name in ():\n", "check_blueprint_hidden_default"),
+    ("blueprint_default_prefilter", "            return _dig(blueprint.prefiltered(ctx, rule), blueprint.default_paths[name])\n", "            return values[name]\n", "check_blueprint_success"),
+    ("blueprint_instance_prefilter", '            return _dig(item_tree[0], ("use_blueprint", "input", name))\n', "            return values[name]\n", "check_blueprint_instance_input_withheld"),
+    ("blueprint_hidden_fields", "    for name in _get_hidden_fields(blueprint.visibility, values, withheld):\n", "    for name in ():\n", "check_blueprint_hidden_default"),
+    ("visibility_withheld", '    if condition["field"] in data and withheld(condition["field"]):\n', "    if False:\n", "check_blueprint_visibility_withheld"),
+    ("visibility_withheld_instance", "                prefiltered != values[name]\n                or _walk(", '                sources[name] == "default" and prefiltered != values[name]\n                or sources[name] == "default" and _walk(', "check_blueprint_visibility_withheld"),
+    ("visibility_withheld_default", "                prefiltered != values[name]\n                or _walk(", '                sources[name] == "instance" and prefiltered != values[name]\n                or sources[name] == "instance" and _walk(', "check_blueprint_visibility_withheld"),
+    ("visibility_withheld_prefilter", "                prefiltered != values[name]\n                or _walk(", "                False\n                or _walk(", "check_blueprint_visibility_withheld"),
+    ("visibility_withheld_shown", "                or _walk(rule, _Budget(ctx), prefiltered, path, _CORPUS) != values[name]\n", "", "check_blueprint_visibility_withheld"),
+    ("visibility_in_data", '    if condition["field"] in data and withheld(condition["field"]):\n', '    if withheld(condition["field"]):\n', "check_blueprint_visibility_public"),
+    ("visibility_over_refusal", "    for name in _get_hidden_fields(blueprint.visibility, values, withheld):\n", '    if any(withheld(n) for n in values):\n        raise _ItemNotRead("blueprint_refused")\n    for name in _get_hidden_fields(blueprint.visibility, values, withheld):\n', "check_blueprint_success"),
+    ("visibility_refuse_all", '    if condition["field"] in data and withheld(condition["field"]):\n', "    if True:\n", "check_blueprint_visibility_public"),
+    ("declaration_guard", "    if blueprint.declarations and blueprint.declaration_withheld(ctx, rule):\n", "    if False:\n", "check_blueprint_declaration_withheld"),
+    ("declaration_refuse_all", "    if blueprint.declarations and blueprint.declaration_withheld(ctx, rule):\n", "    if blueprint.declarations:\n", "check_blueprint_declaration_public"),
+    ("declaration_sections", '            if value and "visible" in value:\n                self.declarations.append(("blueprint", "input", key, "visible"))\n', "", "check_blueprint_declaration_withheld"),
+    ("declaration_inputs", '                    if item and "visible" in item:\n', "                    if False:\n", "check_blueprint_declaration_withheld"),
+    ("declaration_prefilter", "                    _dig(prefiltered, path),\n", "                    _dig(self.data, path),\n", "check_blueprint_declaration_withheld"),
+    ("declaration_shown", "            self._declaration_withheld = any(\n                _walk(\n                    rule,\n                    _Budget(ctx),\n                    _dig(prefiltered, path),\n                    tuple(rule.context(str(key)) for key in path),\n                    _CORPUS,\n                )\n", "            self._declaration_withheld = any(\n                _dig(prefiltered, path)\n", "check_blueprint_declaration_operand"),
     ("blueprint_precedence", "    raw = {**processed, **instance}\n", "    raw = {**instance, **processed}\n", "check_blueprint_precedence"),
-    ("blueprint_refused_field", '    if type(actual) in _REFS:\n        raise _ItemNotRead("blueprint_refused")\n', "", "check_blueprint_refused_field"),
     ("blueprint_refused_path", '        if any(type(key) in _REFS for key in use) or type(use.get("path")) in _REFS:\n', "        if False:\n", "check_blueprint_refused_path"),
     ("blueprint_refused_include", "    if causes:\n        return _REFUSED\n", "", "check_blueprint_refused_include"),
     ("blueprint_refused_env_meta", "    if env_in_meta:\n        return _REFUSED\n", "", "check_blueprint_refused_env_meta"),
@@ -1295,6 +1671,26 @@ MUTANTS = (
 )
 
 EQUIVALENT = {
+    "blueprint_refused_field": (
+        '    if type(actual) in _REFS:\n        raise _ItemNotRead("blueprint_refused")\n', "",
+        "the withheld check refuses the same condition: rule K never shows a "
+        "reference as written, only as its name (check_blueprint_refused_field "
+        "still pins the refusal)",
+    ),
+    "visibility_withheld_path": (
+        "                path = base + tuple(\n", "                path = () + tuple(\n",
+        "the prefiltered value was already walked at its written path, so each "
+        "path-dependent decision is in it; the second walk only adds how a kept "
+        "scalar is shown (a mint string as a name), which then differs from the "
+        "value as written at any path",
+    ),
+    "declaration_path": (
+        "                    tuple(rule.context(str(key)) for key in path),\n", "                    (),\n",
+        "the declaration is walked as prefiltered, from the file's root, so "
+        "each path-dependent withholding is already in it; the corpus walk only "
+        "adds how a kept scalar is shown (a mint string as a name), which then "
+        "differs from the declaration as written at any path",
+    ),
     "o_nofollow": (
         "os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC", "os.O_RDONLY | os.O_CLOEXEC",
         "the path is already resolved; a symlink swapped in after realpath is "
@@ -1485,6 +1881,38 @@ def assert_subsumed(ours, theirs, path="$"):
     assert type(ours) is type(theirs) and ours == theirs, (path, "scalar differs")
 
 
+def oracle_dig(value, *keys):
+    """The oracle's redaction of ``value``, at ``keys`` (None when withheld above)."""
+
+    node = oracle(value)
+    for key in keys:
+        if type(node) is not dict or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def random_declaration(rng: random.Random):
+    roll = rng.random()
+    if roll < 0.3:
+        return UNSET
+    if roll < 0.45:
+        return rng.choice([True, False])
+    values = [OPEN] * 4 + [CLOSED] * 2 + STR_PLAIN + STR_SENSITIVE
+    if roll < 0.85:
+        return decl_gate(rng.choice(values))
+    return [decl_gate(rng.choice(values)) for _ in range(rng.randint(1, 2))]
+
+
+def core_visible(declaration) -> bool:
+    if declaration is UNSET or declaration is True:
+        return True
+    if declaration is False:
+        return False
+    conditions = declaration if isinstance(declaration, list) else [declaration]
+    return all(condition["value"] == OPEN for condition in conditions)
+
+
 class OracleTests(unittest.TestCase):
     def test_corpus_never_shows_what_the_reader_withholds(self):
         rng = random.Random(537)
@@ -1510,6 +1938,74 @@ class OracleTests(unittest.TestCase):
                 assert_subsumed(corpus_of(config_files, value), theirs)
                 continue
             self.assertEqual(corpus_of(config_files, value), theirs)
+
+    def test_visibility_never_reads_what_the_reader_withholds(self):
+        # R1-01 as a property: a generated gate input (key and value from
+        # the plain and sensitive pools, given on the instance or as the
+        # default) decides whether a public input is visible. Where the
+        # oracle withholds the gate value at its written path (beside the
+        # same sibling keys), the item is refused whatever the value; where
+        # it shows it, the item is refused or substituted by Core's
+        # visibility rule.
+        rng = random.Random(2537)
+        useful = refused = 0
+        keys = [key for key in KEYS_PLAIN + KEYS_SENSITIVE if key not in ("message_in", "target_one")]
+        for _ in range(300):
+            gate = rng.choice(keys)
+            value = OPEN if rng.random() < 0.4 else rng.choice(STR_PLAIN + STR_SENSITIVE)
+            if rng.random() < 0.5:
+                corpus, not_read = gate_body(config_files, gate, instance_gate=value)
+                written = {"target_one": "binary_sensor.demo_motion", "message_in": "instance-message-SYNTHETIC", gate: value}
+                shown = oracle_dig({"use_blueprint": {"path": "demo/bp.yaml", "input": written}}, "use_blueprint", "input", gate)
+            else:
+                corpus, not_read = gate_body(config_files, gate, default_gate=value)
+                written = {"target_one": {"name": "Target"}, gate: {"default": value}, "message_in": {"default": "hidden-default-SYNTHETIC"}}
+                shown = oracle_dig({"blueprint": {"input": written}}, "blueprint", "input", gate, "default")
+            if not (type(shown) is str and shown == value):
+                self.assertEqual((corpus, not_read), (None, "blueprint_refused"), (gate, value))
+                refused += 1
+            elif not_read is None:
+                message = corpus["actions"][0]["data"]["message"]
+                expected = "instance-message-SYNTHETIC" if value == OPEN else "hidden-default-SYNTHETIC"
+                self.assertEqual(message, expected, (gate, value))
+                useful += 1
+        self.assertGreater(useful, 50)
+        self.assertGreater(refused, 50)
+
+    def test_withheld_declarations_never_decide_substitution(self):
+        # Q29 c as a property: a generated section key (plain or sensitive
+        # pool) with generated section and input declarations, under both
+        # loaders. Where the oracle does not show every present declaration
+        # as written, the item is refused; where it shows them all, the item
+        # follows Core's visibility.
+        rng = random.Random(3537)
+        keys = [key for key in KEYS_PLAIN + KEYS_SENSITIVE if key not in ("message_in", "target_one", "mode_gate")]
+        useful = refused = 0
+        for loader in LOADERS:
+            _LOADER[0] = loader
+            try:
+                for _ in range(200):
+                    section = rng.choice(keys)
+                    section_visible = random_declaration(rng)
+                    input_visible = random_declaration(rng)
+                    kwargs = {"section": section, "section_visible": section_visible, "input_visible": input_visible}
+                    inputs = decl_inputs(**kwargs)
+                    declared = [path for path, value in (
+                        ((section, "visible"), section_visible),
+                        ((section, "input", "message_in", "visible"), input_visible),
+                    ) if value is not UNSET]
+                    outcome = decl_body(config_files, **kwargs)
+                    if not all(shown_as_written(inputs, *path) for path in declared):
+                        self.assertEqual(outcome, (None, "blueprint_refused"), kwargs)
+                        refused += 1
+                        continue
+                    visible = core_visible(section_visible) and core_visible(input_visible)
+                    self.assertEqual(message_of(outcome), INSTANCE_MESSAGE if visible else HIDDEN_DEFAULT, kwargs)
+                    useful += 1
+            finally:
+                _LOADER[0] = None
+        self.assertGreater(useful, 80)
+        self.assertGreater(refused, 80)
 
     def test_script_key_is_on_the_path(self):
         value = {"sequence": [{"data": {"password": "plain-pw-SYNTHETIC"}}]}
@@ -1659,14 +2155,30 @@ class SourceGuardTests(unittest.TestCase):
         self.assertFalse({"open", "eval", "exec", "compile", "__import__"} & names)
         self.assertLessEqual(imports, {"__future__", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
 
-    def test_module_is_not_wired(self):
+    def test_module_is_wired_only_into_search(self):
+        # PR 2 (HAMCP-537) wires the read into ha_search: the tool binds
+        # read_bodies with its secrets, the engine calls it, and configs maps
+        # its result. Nothing else imports the module or names read_bodies.
         engineering = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering"
-        users = [
-            path.relative_to(engineering).as_posix()
-            for path in engineering.rglob("*.py")
-            if path != MODULE_PATH and "config_files" in path.read_text()
-        ]
-        self.assertEqual(users, [])
+        importers, callers = set(), set()
+        for path in engineering.rglob("*.py"):
+            if path == MODULE_PATH:
+                continue
+            relative = path.relative_to(engineering).as_posix()
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.ImportFrom) and (
+                        (node.module or "").endswith("config_files")
+                        or any(alias.name == "config_files" for alias in node.names)):
+                    importers.add(relative)
+                elif isinstance(node, ast.Import) and any(
+                        alias.name.endswith("config_files") for alias in node.names):
+                    importers.add(relative)
+                elif isinstance(node, (ast.Attribute, ast.Name)) and (
+                        getattr(node, "attr", None) == "read_bodies"
+                        or getattr(node, "id", None) == "read_bodies"):
+                    callers.add(relative)
+        self.assertEqual(importers, {"search/configs.py", "search/engine.py", "tools/search.py"})
+        self.assertEqual(callers, {"tools/search.py"})
 
     def test_closed_causes(self):
         source = MODULE_PATH.read_text()

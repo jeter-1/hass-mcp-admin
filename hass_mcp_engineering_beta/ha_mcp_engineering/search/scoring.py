@@ -34,10 +34,12 @@ golden fixtures under ``docs/evidence/hamcp481/fixtures/`` stay as history;
 Changes from the source, none of which changes a score, a tier or a match
 type:
 
-- no secret scrub (``secret_values``): native search holds no secret value,
-  and W6's S1 (HAMCP-501) takes the automation, script and scene body matches
-  from the component's own scrubbed sub-call. The bodies scored here are the
-  ones the configuration surface passes in;
+- no secret scrub (``secret_values``): native search holds no secret value.
+  Since HAMCP-537 the automation and script bodies scored here are the
+  configuration files' secret-safe corpora (``config_files.py``: a ``!secret``
+  or ``!env_var`` value is never resolved, and a withheld value is ``None``),
+  and a scene's is its state attributes; the bodies scored here are the ones
+  the configuration surface passes in;
 - the exact and leaf walks are iterative, so any depth is read;
 - module names drop the leading underscore, and ``entity_name_score``,
   ``config_match_score`` and ``deep_match_score`` keep the W1 signatures the

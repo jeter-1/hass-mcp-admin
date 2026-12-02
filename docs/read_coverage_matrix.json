@@ -136,28 +136,28 @@
      ]
     },
     {
-     "tool": "internal:native_search_automation_subcall_pages",
-     "provider": "upstream_read_gateway search_subcall_reader [gateway_reader:search_subcall_reader]",
-     "purpose_binding": "HAMCP-501 fixed ha_search automation sub-call pages, wired to native ha_search (W6 S1 b+)",
-     "admission": "upstream:ha_search 9.2.0 Row 25 (reads_9_2 adapter) only, internal-only (never exposed or aliased); the native ha_search request's Core lease is passed as core_dispatch_authorizer and checked before, at and after each page's dispatch; the route's own Core requirement core.delegated_device_effective_area is acquired per page; no parent request refuses; no fallback",
+     "tool": "ha_search",
+     "provider": "engineering native search (mounted_configuration: the read-only configuration mount)",
+     "purpose_binding": "native-search-read-v1: HAMCP-537 native automation bodies",
+     "admission": "Engineering-native (BETA_NATIVE ha_search); the read-only configuration mount named by search.core_contracts.CONFIG_FILES (routes.STATIC_TOOL_MOUNTED_SOURCES ha_search, a closed, test-pinned entry that is not a Core-independence entry), read once per search with no Core API call; the loaded entities and the registry that map each body are Core reads under the request's Core lease; no sub-call page and no fallback (D-7)",
      "completeness": "partial",
-     "detail": "Fixed page arguments (search_types [automation], include_config false, limit one of the page-size ladder (150, 30, 6, 1), offset a multiple of the limit below 20,000); ha-mcp matches the automation configuration body upstream and returns its row fields only: entity_id, friendly_name, score and the match_in_name, match_in_config and match_in_references flags, never a configuration body. Each page passes the gateway's validation, Row 25 projection, sanitizer and size check; a redacted or bounded page fails (D2) and config_has_more must equal has_more (D3); Row 25 withholds unadmitted record names, counted by name only (D1). A row with any other key, or an entity_id outside the strict grammar or the automation domain, fails the page. A page the reply size bound alone refuses (page_too_large) is read again in pages of the next ladder size, which neither skip nor repeat a row; no other failure is retried. The W3 scan reads at most 20,000 rows in at most 300 page calls and marks the automations incomplete on any failed page; an incomplete bucket affects that bucket only.",
+     "detail": "Only when search_types names automation. The universe is the loaded automation entities; each body from the files is tied to one by its id (the registry unique_id, platform automation, else a single entity's id attribute) or, for an item without an id, by a unique alias equal to the friendly name of a single id-less entity; a duplicate id ties nothing. The files are configuration.yaml and its !include, !include_dir_* and package files, at most 1,000 files, 4 MiB a file and 8 MiB a search, include depth 8, under a 10-second deadline; secrets.yaml is never opened and !secret and !env_var are never resolved (a secret's name is matchable, its value never, D-1). A body is scored as read (numeric values included) and then dropped; a record never carries it. A read that fails as a whole leaves every row name-only, not_searched body_source_failed with a null count; a loaded entity with no single readable body is name-only, not_searched body_not_read; a file item that maps to no loaded entity raises the config_files_differ warning. Bodies are the files as saved, not what Core loaded (metadata config_bodies files_as_saved). Replaces the HAMCP-501 automation sub-call pages (removed).",
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
-       "anchor": "def search_subcall_reader"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/config_files.py",
+       "anchor": "def read_bodies("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_2_keys.py",
-       "anchor": "def bucket_withheld_names"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/core_contracts.py",
+       "anchor": "CONFIG_FILES = MountedSource("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/subcalls.py",
-       "anchor": "PAGE_SIZE_LADDER = (150, 30, 6, 1)"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "STATIC_TOOL_MOUNTED_SOURCES: Mapping[str, tuple[str, ...]] = MappingProxyType("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/subcalls.py",
-       "anchor": "def page_arguments"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/configs.py",
+       "anchor": "def _automation_map("
       }
      ]
     }
@@ -429,28 +429,28 @@
      ]
     },
     {
-     "tool": "internal:native_search_script_subcall_pages",
-     "provider": "upstream_read_gateway search_subcall_reader [gateway_reader:search_subcall_reader]",
-     "purpose_binding": "HAMCP-501 fixed ha_search script sub-call pages, wired to native ha_search (W6 S1 b+)",
-     "admission": "upstream:ha_search 9.2.0 Row 25 (reads_9_2 adapter) only, internal-only (never exposed or aliased); the native ha_search request's Core lease is passed as core_dispatch_authorizer and checked before, at and after each page's dispatch; the route's own Core requirement core.delegated_device_effective_area is acquired per page; no parent request refuses; no fallback",
+     "tool": "ha_search",
+     "provider": "engineering native search (mounted_configuration: the read-only configuration mount)",
+     "purpose_binding": "native-search-read-v1: HAMCP-537 native script bodies",
+     "admission": "Engineering-native (BETA_NATIVE ha_search); the read-only configuration mount named by search.core_contracts.CONFIG_FILES (routes.STATIC_TOOL_MOUNTED_SOURCES ha_search, a closed, test-pinned entry that is not a Core-independence entry), read once per search with no Core API call; the loaded entities and the registry that map each body are Core reads under the request's Core lease; no sub-call page and no fallback (D-7)",
      "completeness": "partial",
-     "detail": "Fixed page arguments (search_types [script], include_config false, limit one of the page-size ladder (150, 30, 6, 1), offset a multiple of the limit below 20,000); ha-mcp matches the script configuration body upstream and returns its row fields only: entity_id, friendly_name, script_id, score and the match_in_name, match_in_config and match_in_references flags, never a configuration body. Each page passes the gateway's validation, Row 25 projection, sanitizer and size check; a redacted or bounded page fails (D2) and config_has_more must equal has_more (D3); Row 25 withholds unadmitted record names, counted by name only (D1). A row with any other key, or an entity_id outside the strict grammar or the script domain, fails the page. A page the reply size bound alone refuses (page_too_large) is read again in pages of the next ladder size, which neither skip nor repeat a row; no other failure is retried. The W3 scan reads at most 20,000 rows in at most 300 page calls and marks the scripts incomplete on any failed page; an incomplete bucket affects that bucket only.",
+     "detail": "Only when search_types names script. The universe is the loaded script entities; each body from the files is tied to one by its key (the registry unique_id, platform script, else script.<key>). The files are configuration.yaml and its !include, !include_dir_* and package files, at most 1,000 files, 4 MiB a file and 8 MiB a search, include depth 8, under a 10-second deadline; secrets.yaml is never opened and !secret and !env_var are never resolved (a secret's name is matchable, its value never, D-1). A body is scored as read (numeric values included) and then dropped; a record never carries it. A read that fails as a whole leaves every row name-only, not_searched body_source_failed with a null count; a loaded entity with no single readable body is name-only, not_searched body_not_read; a file item that maps to no loaded entity raises the config_files_differ warning. Bodies are the files as saved, not what Core loaded (metadata config_bodies files_as_saved). Replaces the HAMCP-501 script sub-call pages (removed).",
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
-       "anchor": "def search_subcall_reader"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/config_files.py",
+       "anchor": "def read_bodies("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_2_keys.py",
-       "anchor": "def bucket_withheld_names"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/core_contracts.py",
+       "anchor": "CONFIG_FILES = MountedSource("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/subcalls.py",
-       "anchor": "PAGE_SIZE_LADDER = (150, 30, 6, 1)"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "STATIC_TOOL_MOUNTED_SOURCES: Mapping[str, tuple[str, ...]] = MappingProxyType("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/subcalls.py",
-       "anchor": "def page_arguments"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/configs.py",
+       "anchor": "def _script_map("
       }
      ]
     }
@@ -620,28 +620,16 @@
      ]
     },
     {
-     "tool": "internal:native_search_scene_subcall_pages",
-     "provider": "upstream_read_gateway search_subcall_reader [gateway_reader:search_subcall_reader]",
-     "purpose_binding": "HAMCP-501 fixed ha_search scene sub-call pages, wired to native ha_search (W6 S1 b+)",
-     "admission": "upstream:ha_search 9.2.0 Row 25 (reads_9_2 adapter) only, internal-only (never exposed or aliased); the native ha_search request's Core lease is passed as core_dispatch_authorizer and checked before, at and after each page's dispatch; the route's own Core requirement core.delegated_device_effective_area is acquired per page; no parent request refuses; no fallback",
+     "tool": "ha_search",
+     "provider": "engineering native search (direct_ha_api Core reads)",
+     "purpose_binding": "native-search-read-v1: HAMCP-537 native scenes",
+     "admission": "Engineering-native (BETA_NATIVE ha_search); the states and entity registry reads of search.core_contracts under the request's Core lease; no sub-call page and no fallback (D-7)",
      "completeness": "partial",
-     "detail": "Fixed page arguments (search_types [scene], include_config false, limit one of the page-size ladder (150, 30, 6, 1), offset a multiple of the limit below 20,000); ha-mcp matches the scene configuration body upstream and returns its row fields only: entity_id, friendly_name, scene_id, score and the match_in_name, match_in_config and match_in_references flags, never a configuration body. Each page passes the gateway's validation, Row 25 projection, sanitizer and size check; a redacted or bounded page fails (D2) and config_has_more must equal has_more (D3); Row 25 withholds unadmitted record names, counted by name only (D1). A row with any other key, or an entity_id outside the strict grammar or the scene domain, fails the page. A page the reply size bound alone refuses (page_too_large) is read again in pages of the next ladder size, which neither skip nor repeat a row; no other failure is retried. The W3 scan reads at most 20,000 rows in at most 300 page calls and marks the scenes incomplete on any failed page; an incomplete bucket affects that bucket only.",
+     "detail": "Only when search_types names scene. The universe is the loaded scene entities; a scene's corpus is its state attributes id, icon and entity_id and its name, and its scene_id is the registry storage key, else the slug. A scene whose attributes are not usable is name-only, not_searched body_not_read. No stored scene configuration is read. Replaces the HAMCP-501 scene sub-call pages (removed).",
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
-       "anchor": "def search_subcall_reader"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_2_keys.py",
-       "anchor": "def bucket_withheld_names"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/subcalls.py",
-       "anchor": "PAGE_SIZE_LADDER = (150, 30, 6, 1)"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/subcalls.py",
-       "anchor": "def page_arguments"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/configs.py",
+       "anchor": "def _scenes("
       }
      ]
     }
@@ -4103,11 +4091,11 @@
     },
     {
      "tool": "ha_search",
-     "provider": "engineering native search (direct_ha_api Core reads, dashboards among them + upstream_read_gateway search_subcall_reader pages)",
+     "provider": "engineering native search (direct_ha_api Core reads, dashboards among them + mounted_configuration automation and script bodies + upstream_read_gateway search_subcall_reader helper pages)",
      "purpose_binding": "native-search-read-v1",
-     "admission": "Engineering-native (BETA_NATIVE ha_search); static Core route with the four search.core_contracts profiles, and core.dashboard_configuration_read when dashboards are searched (HAMCP-447), under the request's Core lease; automation, script, scene and flow-helper pages only through the internal-only ha_search 9.2.0 Row 25 route (never exposed or aliased); no delegated ha_mcp__ha_search and no fallback",
+     "admission": "Engineering-native (BETA_NATIVE ha_search); static Core route with the four search.core_contracts profiles, and core.dashboard_configuration_read when dashboards are searched (HAMCP-447), under the request's Core lease; automation and script bodies from the read-only configuration mount (search.core_contracts.CONFIG_FILES, routes.STATIC_TOOL_MOUNTED_SOURCES; no Core API call, HAMCP-537); flow-helper pages only through the internal-only ha_search 9.2.0 Row 25 route (never exposed or aliased); no delegated ha_mcp__ha_search and no fallback",
      "completeness": "partial",
-     "detail": "Entity search (name, domain, area, state) and automation, script, scene, helper and dashboard configuration search in one call; 9.2.0 ha_search schema plus the search_types sentence; limit/offset paging; partial and partial_reasons report unsearched, truncated, filtered or unavailable sources; an unreadable source refuses instead of returning an empty result.",
+     "detail": "Entity search (name, domain, area, state) and automation, script, scene, helper and dashboard configuration search in one call; 9.2.0 ha_search schema plus the search_types sentence; limit/offset paging; partial and partial_reasons report unsearched, truncated, filtered or unavailable sources; an unreadable source refuses instead of returning an empty result. Automation and script bodies are the configuration files as saved (metadata config_bodies files_as_saved when they were read), scenes are matched from Core state attributes, and only flow helpers still use a sub-call page (HAMCP-537).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/search.py",
@@ -4120,6 +4108,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "INTERNAL_ONLY_DELEGATED_READ_TOOLS:"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/search.py",
+       "anchor": "CONFIG_BODIES = \"files_as_saved\""
       }
      ]
     },
@@ -6922,13 +6914,10 @@
   },
   "gateway_reader:search_subcall_reader": {
    "used_by": [
-    "automations",
-    "scripts",
-    "scenes",
     "helpers_options_supported",
     "helpers_options_other"
    ],
-   "note": "HAMCP-501: fixed ha_search automation, script, scene and flow-helper sub-call pages on the internal-only 9.2.0 Row 25 route, read only by native ha_search (W6; S1 b+ adds the automation, script and scene pages; HAMCP-447 made dashboards native)."
+   "note": "HAMCP-501: fixed ha_search flow-helper sub-call pages on the internal-only 9.2.0 Row 25 route, read only by native ha_search (W6). HAMCP-537 removed the automation, script and scene pages (those are native); HAMCP-447 made dashboards native."
   },
   "gateway_reader:yaml_config_reader": {
    "used_by": [
@@ -6967,7 +6956,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "92205a28eed54384b77544f970b0b7cb4ad01b4bdc58157d21d4f276e942cf4f",
+   "fingerprint": "6aecb5b44ef8d2c65e2d416d8388093a528c8aff53aa7cfb40d4850e8f988525",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7136,7 +7125,7 @@
     "native:get_thread_matter_topology": "fa2b26ee9e4f780e",
     "native:get_trace_snapshot": "f0a0ea0a51834d97",
     "native:get_unregistered_entities": "0900bfb5774b2aa4",
-    "native:ha_search": "d160593481303fc3",
+    "native:ha_search": "08aba51fa207ceff",
     "native:handoff_generation": "01d8285c81515dd3",
     "native:incident_correlation": "967ad9c01aee32bb",
     "native:inspect_governance_record": "1ab18bfa64e9988d",
@@ -7221,7 +7210,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "7af4902fa6bb82e421facf1d68c56273f51d4066b3ec5fc7da539c43d3c90de2",
+   "fingerprint": "8a0154965b765d90df8f0eb7e39eec5d99454e8ab5f721a17301da3e20f128b2",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7244,7 +7233,7 @@
     "analytical_policy:get_statistics": "cafc993f8baec3b9",
     "analytical_policy:get_thread_matter_topology": "3bcb9754a1ba2abb",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",
-    "analytical_policy:ha_search": "76678c3461107017",
+    "analytical_policy:ha_search": "daf182355db4ceb9",
     "analytical_policy:handoff_generation": "56fedd8926eb442c",
     "analytical_policy:incident_correlation": "294ec14845704317",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
@@ -7296,7 +7285,7 @@
     "provider_matrix:ha_get_app": "a413244a16901b27",
     "provider_matrix:ha_get_integration": "2957899469f2bc3a",
     "provider_matrix:ha_get_system_health": "a1ce0ad9dd644c25",
-    "provider_matrix:ha_search": "7fd99fb6af9fcbba",
+    "provider_matrix:ha_search": "b31645833923c10d",
     "provider_matrix:handoff_generation": "a09ba7747e029885",
     "provider_matrix:incident_correlation": "333171d6247e731f",
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",

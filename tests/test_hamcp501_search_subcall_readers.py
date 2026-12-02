@@ -116,11 +116,6 @@ def arguments(search_type="helper", page=0, query="kitchen", exact_match=True, s
     return subcalls.page_arguments(search_type, query, exact_match, page, size)
 
 
-def probe_arguments(query="kitchen", exact_match=True):
-    """W6 F1: the helper probe page read before and after the scans."""
-    return arguments("helper", 0, query, exact_match, subcalls.PROBE_SIZE)
-
-
 def refused(error):
     """A 9.2.0 ``raise_tool_error`` reply: an MCP error whose one text block is
     the ``create_error_response`` JSON (``tools/helpers.py``, 51e3aac7)."""
@@ -297,52 +292,25 @@ class ReaderShapeTests(Readers):
                                                           "helpers": [{"entry_id": "y"}]}, bucket),
                                  frozenset({"config"}))
 
-    async def test_an_entity_type_page_is_the_projected_row_25_page(self):
-        # HAMCP-501 W6 S1 b+: the automation, script and scene sub-calls. An
-        # explicit search_types makes a 9.2.0 page config-only
-        # (``tools/tools_search.py`` line 363, sha256 95a418bb...), so registry
-        # search is not eligible (``search/response.py`` line 337, sha256
-        # fe776978...). Both the component (``search/component.py`` lines 577
-        # and 580, sha256 bf14215b...) and legacy (``search/legacy.py`` lines
-        # 87 and 112, sha256 d202c015...) paths then keep the empty entities
-        # bucket ``_new_search_response`` builds (``response.py`` line 617), so
-        # the gateway's check that every other bucket is empty accepts a live
-        # page. The rows are ``_normalize_component_config_record``'s keys.
-        rows = {
-            "automation": {"entity_id": "automation.kitchen_lights", "friendly_name": "Kitchen lights",
-                           "score": 100, "match_in_name": True, "match_in_config": False,
-                           "match_in_references": False},
-            "script": {"entity_id": "script.kitchen_reset", "script_id": "kitchen_reset",
-                       "friendly_name": "Kitchen reset", "score": 80, "match_in_name": False,
-                       "match_in_config": True, "match_in_references": False},
-            "scene": {"entity_id": "scene.kitchen_dim", "scene_id": None, "friendly_name": "Kitchen dim",
-                      "score": 100, "match_in_name": True, "match_in_config": False,
-                      "match_in_references": False},
-        }
-        for search_type, row in rows.items():
+    async def test_no_automation_script_or_scene_page_is_reachable(self):
+        # HAMCP-537: automation and script bodies come from the mounted
+        # configuration files and scenes from the states and the registry, so
+        # the automation, script and scene sub-calls (HAMCP-501 W6 S1 b+) are
+        # retired. The gateway has no reader for them, and the Row 25
+        # cross-bucket guard still refuses a helper page that fills one of
+        # their buckets (M-3).
+        row = {"entity_id": "automation.kitchen_lights", "friendly_name": "Kitchen lights",
+               "score": 100, "match_in_name": True, "match_in_config": False,
+               "match_in_references": False}
+        for search_type, bucket in (("automation", "automations"), ("script", "scripts"),
+                                    ("scene", "scenes")):
             with self.subTest(search_type=search_type):
-                self.serve(search_type, [reply_of(body(search_type, [row]))])
-                page = await self.readers[search_type](arguments(search_type))
-                self.assertEqual(page.rows, (row,))
-                self.assertEqual((page.partial, page.has_more, page.config_total_matches), (False, False, 1))
-                self.assertEqual(page.withheld_names, frozenset())
-                self.assertTrue(subcalls._page_valid(search_type, page, PAGE))
-                # A key Row 25 does not admit is withheld and counted, never kept.
-                extra = {**row, "config": {"alias": MARKER}}
-                self.serve(search_type, [reply_of(body(search_type, [extra]))])
-                page = await self.readers[search_type](arguments(search_type))
-                self.assertEqual((page.rows, page.withheld_names), ((row,), frozenset({"config"})))
-                self.assertNotIn(MARKER, repr(page))
-                # A page with a non-empty entities bucket is not a sub-call page.
-                entity = {"entity_id": "light.kitchen", "friendly_name": "Kitchen", "score": 100}
-                self.serve(search_type, [reply_of(body(search_type, [row], entities=[entity],
-                                                       entity_total_matches=1))])
-                await self.failed("invalid_response", search_type)
-                # So is a page that fills another sub-call's bucket.
-                self.serve(search_type, [reply_of(body(search_type, [row], helpers=[flow(0)]))])
-                await self.failed("invalid_response", search_type)
-        self.assertEqual(self.sent(), [("ha_search", arguments(search_type))
-                                       for search_type in rows for _ in range(4)])
+                self.assertNotIn(search_type, self.readers)
+                self.assertNotIn(search_type, subcalls.SUBCALL_TYPES)
+                self.assertNotIn(search_type, subcalls.BUCKETS)
+                self.serve("helper", [reply_of(body("helper", [flow(0)], **{bucket: [row]}))])
+                await self.failed("invalid_response")
+        self.assertEqual(self.sent(), [("ha_search", arguments())] * 3)
 
 
 class EngineTests(Readers):
@@ -412,13 +380,11 @@ class EngineTests(Readers):
         await self.go(query="kitchen", search_types=["helper"])
         self.assertEqual(self.sent(), [("ha_search", arguments())])
         self.transport.sent.clear()
-        # The default types are automation, script, scene and helper, in that
-        # order; not dashboard.
+        # The default types are automation, script, scene and helper; not
+        # dashboard. HAMCP-537: only the helper type is a sub-call, so a
+        # default search sends one helper page and no probe.
         await self.go(query="kitchen")
-        # W6 F1: a helper probe brackets the scans.
-        self.assertEqual(self.sent(), [("ha_search", probe_arguments()), *(
-            ("ha_search", arguments(search_type))
-            for search_type in ("automation", "script", "scene", "helper")), ("ha_search", probe_arguments())])
+        self.assertEqual(self.sent(), [("ha_search", arguments())])
 
     async def test_a_failed_page_is_incomplete_and_native_dashboards_are_served(self):
         # HAMCP-447: a failed helper page leaves that sub-call incomplete; the
@@ -579,7 +545,7 @@ class EngineTests(Readers):
                     await self.readers[search_type](
                         arguments(search_type, page=page, query=query, size=larger))
                 self.assertEqual(raised.exception.category, "page_too_large")
-        self.assertEqual(sizes, {"automation": 6, "script": 1, "scene": 1, "helper": 1})
+        self.assertEqual(sizes, {"helper": 1})
 
     async def test_upstream_partial_is_disclosed(self):
         self.serve("helper", [reply_of(body("helper", [flow(0)], partial=True))])
