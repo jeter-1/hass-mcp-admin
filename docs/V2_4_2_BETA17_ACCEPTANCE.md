@@ -4,8 +4,8 @@
 2.4.2-beta.17. It follows 2.4.2-beta.16 (the 2.12.0 build, HAMCP-549,
 #572). Its content landed through item pull requests into the
 `release/2.13.0` integration branch, and release pull request #598 carried
-it to `main`. Sections 1 to 3 are recorded below. Section 4, the installed
-read-only acceptance, waits for Josh's separate deploy decision.
+it to `main`. Sections 1 to 4 are recorded below. Josh deployed it and
+accepted the installed release on 2026-12-02 (section 4).
 
 See also the release notes:
 [`V2_4_2_BETA17_RELEASE_NOTES.md`](V2_4_2_BETA17_RELEASE_NOTES.md).
@@ -24,8 +24,8 @@ at 3cbbda7f, and item pull requests carry no version change of their own
 (#580).
 
 The release is materialized in all three version authorities, with no staged
-declaration left. It was published on 2026-12-01 (section 3). Deploying it
-is Josh's separate decision (section 4).
+declaration left. It was published on 2026-12-01 (section 3), then
+deployed and accepted on 2026-12-02 (section 4).
 
 The contract has four stages:
 1. source and offline acceptance;
@@ -233,11 +233,11 @@ head-bound workflow. **Done.**
 - The publication watchdog, run 46817163151 (`success`, started by the
   publish run), found `main` at db4555ad advertising 2.4.2-beta.17 with
   every platform present.
-- Deploying it is Josh's separate decision (section 4).
+- Deploying it was Josh's separate decision (section 4).
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
-**Pending.** It waits for Josh's deploy decision; nothing here has run.
+**Ran on 2026-12-02.** The result is recorded at the end of this section.
 
 This stage runs only after Josh separately authorizes deploying this
 release. Josh approves each step; every step below is a read except the
@@ -312,6 +312,61 @@ optional `drop_snapshots` removal named in step 2.
 
 PASS needs every check. If a step fails, record the response in the release
 task. Whether to roll back is Josh's decision.
+
+### Result: accepted by Josh
+
+HA Admin ran this stage on 2026-12-02 and reported at 01:03 CST, after Josh
+deployed the release (first start at about 00:57:35 CST). It ran from a
+private read block of 14 numbered reads, which cover the steps above in a
+different order: read 1 is identity and catalog, reads 2 to 11 and 13 are
+the item checks, read 12 is a spare that was not used, and read 14 repeats
+the catalog at the end. The values are HA Admin's report as the architect
+relayed it, with the architect's check. The architect holds the full report,
+and the author of this record did not observe the values. Only closed fields
+and counts are recorded here.
+
+- **Before the first start.** All three recovery copies came before the
+  first start:
+  - an audit export from 2.4.2-beta.16, 00:40-00:42 CST, 709 records;
+  - a Home Assistant backup, done by 00:48 CST. Josh reports it as full;
+    Home Assistant's own label for it differs;
+  - a VM snapshot completed at 00:56:12 CST, from the Proxmox admin agent's
+    report (relayed), about a minute and a half before the first start.
+- **Results.** Every read passed except read 10, which is "not
+  established" by design (below); read 12 was the unused spare.
+  - **Identity and catalog (steps 1 and 3, reads 1 and 14).** Passed. The
+    catalog listed 118 tools, with the optional `ha_config_get_yaml`
+    admitted, and read 14 matched read 1. The read gateway reports
+    `upstream_server_version` 9.2.0.
+  - **Item checks (step 2).** HAMCP-537, both HAMCP-541 checks, HAMCP-578,
+    HAMCP-577, HAMCP-555, HAMCP-482, HAMCP-307, HAMCP-565 and HAMCP-570
+    passed. The HAMCP-570 argument refusal is the first live check of that
+    reply shape. HAMCP-307's registry was examined complete, 2,906 entries.
+  - **HAMCP-389 (read 10).** The fields are present, so the check passed as
+    worded. One watch was at its full quota of 20 snapshots with 0 evicted,
+    and `stuck` was not established, as expected right after a start.
+- **Notes (none blocks acceptance).**
+  - HAMCP-537: the search reply was `partial`, with one `partial_reasons`
+    row (`not_searched`, `automation`, `body_not_read`, count 1). One loaded
+    automation was searched by name only, because no single matching body
+    was found for it in the configuration files. The cause is not
+    identified; a read-only follow-up has been asked for.
+  - HAMCP-482: script coverage was `partial`, with
+    `script_include_not_followed` 2. Template coverage was `partial`, with
+    `ui_template_helpers_not_read` 6, the count-only gap already filed. The
+    analysis reported 6 findings, `review_required`.
+  - HAMCP-389: 6 other trace watches lapsed (expired) just after the
+    start. Renewing them is HA Admin's choice. Clearing the
+    full watch is a separate write that Josh would approve.
+- **Not established live.** The steps' own not-checked list above, and
+  read 10's `stuck` true case. The optional `drop_snapshots` removal was not
+  run.
+- **Reviewer family.** HA Admin, the architect and the author of this
+  record are all Claude models. No reviewer from another model family
+  observed the installed run, and the architect did not re-read it live.
+- **Result.** PASS WITH NOTES, with no FAIL (the architect's check).
+  Accepted by Josh on 2026-12-02, relayed by 06:29 CST: he answered "Q32 yes" to the
+  architect's question "Accept 2.13.0?"; the architect relayed it.
 
 ## Rollback
 
