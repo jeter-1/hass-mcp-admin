@@ -11,6 +11,10 @@ One retry policy serves two read-only transports:
   explicit ``CORE_EVIDENCE_HOST_MODE=local``, the same public archive is
   fetched tokenless, and then only against a required pinned SHA-256
   (HAMCP-309).  The mode is logged; with a token present nothing changes.
+  With ``--cache-dir`` (HAMCP-586) the exact pin is required: an entry named
+  by that digest is used only when it is a regular file (never through a
+  symlink) whose bytes match, and then no request is made; anything else is
+  discarded and downloaded as before, and the verified archive is stored.
 * ``api-get`` runs one repository-relative ``gh api`` GET (gh authenticates
   with ``GH_TOKEN``); ``--include`` exposes the HTTP status and Retry-After.
 
@@ -36,7 +40,9 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import socket
+import stat
 import ssl
 import subprocess
 import sys
@@ -451,12 +457,16 @@ def download_attempt(request, output, sha256, timeout, opener, clock):
             os.unlink(partial)
 
 
-def download(url, output, token, sha256=None, opener=None, tokenless=False, **bounds):
+def check_download_url(url):
     parts = urllib.parse.urlsplit(url)
     if (parts.scheme != "https" or parts.hostname != DOWNLOAD_HOST or parts.port is not None
             or parts.username is not None or parts.password is not None
             or parts.query or parts.fragment or not DOWNLOAD_PATH.fullmatch(parts.path)):
         raise ValueError("download_url_not_allowed")
+
+
+def download(url, output, token, sha256=None, opener=None, tokenless=False, **bounds):
+    check_download_url(url)
     if sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise ValueError("invalid_sha256")
     if tokenless:
@@ -478,6 +488,84 @@ def download(url, output, token, sha256=None, opener=None, tokenless=False, **bo
     return bounded_retry(
         lambda timeout: download_attempt(request, output, sha256, timeout, opener, clock),
         DOWNLOAD_HOST, **bounds)
+
+
+def discard(entry):
+    try:
+        entry.unlink()
+    except OSError:
+        pass
+
+
+def restore_cached(entry, output, sha256):
+    """Copy a cache entry to ``output`` only if it is a bounded regular file
+    with exactly the pinned digest; return its size, or None for a miss."""
+    try:
+        # No symlink is followed, and a FIFO cannot block the open.
+        descriptor = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        discard(entry)
+        return None
+    partial = None
+    try:
+        # Checked before the descriptor is wrapped: fdopen refuses a directory.
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > DOWNLOAD_BOUND:
+            os.close(descriptor)
+            discard(entry)
+            return None
+        with os.fdopen(descriptor, "rb") as source:
+            handle_descriptor, partial = tempfile.mkstemp(dir=output.parent, prefix=".partial-")
+            digest = hashlib.sha256()
+            size = 0
+            with os.fdopen(handle_descriptor, "wb") as handle:
+                while chunk := source.read(CHUNK_BYTES):
+                    size += len(chunk)
+                    if size > DOWNLOAD_BOUND:
+                        break
+                    digest.update(chunk)
+                    handle.write(chunk)
+        if size > DOWNLOAD_BOUND or digest.hexdigest() != sha256:
+            discard(entry)
+            return None
+        os.replace(partial, output)
+        return size
+    finally:
+        if partial is not None and os.path.exists(partial):
+            os.unlink(partial)
+
+
+def store_cached(output, entry):
+    """Best effort: a failure to store never fails the verified read."""
+    partial = None
+    try:
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, partial = tempfile.mkstemp(dir=entry.parent, prefix=".partial-")
+        with os.fdopen(descriptor, "wb") as handle, open(output, "rb") as source:
+            shutil.copyfileobj(source, handle, CHUNK_BYTES)
+        os.replace(partial, entry)
+        return "stored"
+    except OSError:
+        return "store_failed"
+    finally:
+        if partial is not None and os.path.exists(partial):
+            os.unlink(partial)
+
+
+def cached_download(url, output, token, sha256, cache_dir, opener=None, tokenless=False, **bounds):
+    """``download`` through an exact-digest cache directory (HAMCP-586)."""
+    check_download_url(url)
+    if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("cache_pin_missing")
+    output = Path(output)
+    entry = Path(cache_dir) / f"{sha256}.tar.gz"
+    size = restore_cached(entry, output, sha256)
+    if size is not None:
+        return {"bytes": size, "sha256": sha256, "cache": "hit"}
+    result = download(url, output, token, sha256, opener, tokenless, **bounds)
+    return {**result, "cache": store_cached(output, entry)}
 
 
 def api_get(route, pages=None, run=None, **bounds):
@@ -531,6 +619,7 @@ def main(argv=None, environ=os.environ, stdout=None, stderr=None):
     fetch.add_argument("--url", required=True)
     fetch.add_argument("--output", required=True, type=Path)
     fetch.add_argument("--sha256")
+    fetch.add_argument("--cache-dir", type=Path)
     read = commands.add_parser("api-get")
     read.add_argument("--route", required=True)
     read.add_argument("--pages", type=int)
@@ -542,7 +631,11 @@ def main(argv=None, environ=os.environ, stdout=None, stderr=None):
             if tokenless:
                 print("github_retry download mode: local tokenless public archive; "
                       "pinned sha256 required", file=stderr)
-            result = download(args.url, args.output, token, args.sha256, tokenless=tokenless)
+            if args.cache_dir is None:
+                result = download(args.url, args.output, token, args.sha256, tokenless=tokenless)
+            else:
+                result = cached_download(args.url, args.output, token, args.sha256, args.cache_dir,
+                                         tokenless=tokenless)
             stdout.write((json.dumps(result, sort_keys=True) + "\n").encode())
         else:
             stdout.write(api_get(args.route, args.pages))
