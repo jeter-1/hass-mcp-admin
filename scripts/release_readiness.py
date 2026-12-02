@@ -7,9 +7,12 @@ Assistant or MCP access. Three parts are checked:
 - support window: ``ci/support-window.yaml`` loads through
   ``scripts/support_window.py``; its current Core and ha-mcp pair is the pair the
   sweep is about;
-- contract matrix: the newest ``ci.yml`` run of this repository (not a fork)
-  for the exact head commit completed successfully, and in its latest attempt
-  ``validate`` and every full-tier ``Real HA`` lane of the window succeeded;
+- contract matrix: the newest full-tier ``ci.yml`` run of this repository (not
+  a fork) for the exact head commit (a scheduled or dispatched run; the newest
+  pull-request run only when there is none, HAMCP-588), or the run
+  ``--contract-run`` names, which must also be a run of the head, completed
+  successfully, and in its latest attempt ``validate`` and every full-tier
+  ``Real HA`` lane of the window succeeded;
 - Core evidence: the newest ``core-release-evidence.yml`` pull-request run of
   this repository for the exact head (or the run ``--core-run`` names, which
   must also be a run of the head) completed successfully, and in its latest
@@ -196,20 +199,60 @@ def full_tier_lanes(window):
             for row in support_window.real_ha_matrix(window, "full")["include"]]
 
 
-def newest_run(read, repository, workflow, head, events):
-    """The newest run of this repository's workflow for the exact head, or None."""
+def head_runs(read, repository, workflow, head, events):
+    """This repository's runs of the workflow for the exact head."""
 
     runs = listed(read_json(read, f"repos/{repository}/actions/workflows/{Path(workflow).name}/runs"
                                   f"?head_sha={head}&per_page={PAGE}"), "workflow_runs")
-    own = [run for run in runs if own_run(run, repository, workflow, events) and run.get("head_sha") == head]
-    return max(own, key=lambda item: item["id"]) if own else None
+    return [run for run in runs if own_run(run, repository, workflow, events) and run.get("head_sha") == head]
 
 
-def contract_matrix(read, repository, head, lanes):
+def newest(runs):
+    return max(runs, key=lambda item: item["id"]) if runs else None
+
+
+def newest_run(read, repository, workflow, head, events):
+    """The newest run of this repository's workflow for the exact head, or None."""
+
+    return newest(head_runs(read, repository, workflow, head, events))
+
+
+def named_run(read, repository, workflow, run_id):
+    """The run ``run_id`` names when it is a run of this repository's workflow, else None."""
+
+    run = read_json(read, f"repos/{repository}/actions/runs/{run_id}")
+    if isinstance(run, dict) and run.get("id") == int(run_id) and own_run(run, repository, workflow, EVENTS):
+        return run
+    return None
+
+
+def other_head(run, head):
+    """Why a run of another commit does not count, or None for a run of the head."""
+
+    if run.get("head_sha") == head:
+        return None
+    # Evidence from other code never proves the head, whatever the run concluded.
+    commit = run.get("head_sha")
+    commit = commit[:12] if isinstance(commit, str) and SHA.fullmatch(commit) else "an unrecognized commit"
+    return f"{run_label(run)} is for {commit}, not the head; only a run of the head counts"
+
+
+def contract_matrix(read, repository, head, lanes, contract_run=None):
     name = "Contract matrix"
-    run = newest_run(read, repository, CI_WORKFLOW, head, EVENTS)
-    if run is None:
-        return part(name, NOT_READY, "no ci.yml run of this repository for the head")
+    if contract_run is None:
+        runs = head_runs(read, repository, CI_WORKFLOW, head, EVENTS)
+        # Only scheduled and dispatched runs carry the full tier (support_window.tier_for); a pull-request
+        # run made after the full-tier dispatch must not hide it (HAMCP-588).
+        run = newest([run for run in runs if support_window.tier_for(run["event"]) == "full"]) or newest(runs)
+        if run is None:
+            return part(name, NOT_READY, "no ci.yml run of this repository for the head")
+    else:
+        run = named_run(read, repository, CI_WORKFLOW, contract_run)
+        if run is None:
+            return part(name, NOT_READY, f"run {contract_run} is not a ci.yml run of this repository")
+        problem = other_head(run, head)
+        if problem:
+            return part(name, NOT_READY, problem)
     problem = run_complete(run)
     if problem:
         return part(name, NOT_READY, problem)
@@ -242,17 +285,11 @@ def core_evidence(read, repository, head, version, groups, core_run=None):
             return part(name, NOT_READY, "no core-release-evidence.yml pull-request run of this repository for "
                                          "the head; pass --core-run")
     else:
-        run = read_json(read, f"repos/{repository}/actions/runs/{core_run}")
-        if not (isinstance(run, dict) and run.get("id") == int(core_run)
-                and own_run(run, repository, CORE_WORKFLOW, EVENTS)):
+        run = named_run(read, repository, CORE_WORKFLOW, core_run)
+        if run is None:
             return part(name, NOT_READY, f"run {core_run} is not a core-release-evidence.yml run of this repository")
     label = run_label(run)
-    if run.get("head_sha") != head:
-        # Evidence from other code never proves the head, whatever the run concluded.
-        commit = run.get("head_sha")
-        commit = commit[:12] if isinstance(commit, str) and SHA.fullmatch(commit) else "an unrecognized commit"
-        return part(name, NOT_READY, f"{label} is for {commit}, not the head; only a run of the head counts")
-    problem = run_complete(run)
+    problem = other_head(run, head) or run_complete(run)
     if problem:
         return part(name, NOT_READY, problem)
     jobs = latest_jobs(read, repository, run["id"])
@@ -273,7 +310,7 @@ def guarded(name, check, *args):
         return part(name, NOT_READY, f"unreadable: {exc}")
 
 
-def sweep(repository, head, read=github_read, core_run=None, load_window=support_window.load):
+def sweep(repository, head, read=github_read, core_run=None, load_window=support_window.load, contract_run=None):
     # The checkout's own declarations come first; without them nothing is read.
     try:
         window = load_window()
@@ -290,7 +327,7 @@ def sweep(repository, head, read=github_read, core_run=None, load_window=support
     else:
         pair = {"core": core, "ha_mcp": ha_mcp}
         parts = [part("Support window", READY, f"current pair Core {core} with ha-mcp {ha_mcp}"),
-                 guarded("Contract matrix", contract_matrix, read, repository, head, lanes),
+                 guarded("Contract matrix", contract_matrix, read, repository, head, lanes, contract_run),
                  guarded("Core evidence", core_evidence, read, repository, head, core, groups, core_run)]
     return {"schema_version": SCHEMA_VERSION, "repository": repository, "head": head, "pair": pair,
             "ready": all(item["status"] == READY for item in parts), "parts": parts, "manual": list(MANUAL)}
@@ -315,16 +352,18 @@ def main(argv=None, read=github_read, stdout=None, stderr=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", default=DEFAULT_REPOSITORY, help="owner/name (default %(default)s)")
     parser.add_argument("--head", required=True, help="the exact 40-hex commit the release would ship")
+    parser.add_argument("--contract-run", help="a ci.yml run id of the head, instead of its newest full-tier run")
     parser.add_argument("--core-run", help="a core-release-evidence.yml run id of the head, instead of its newest "
                         "pull-request run")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     args = parser.parse_args(argv)
     for value, pattern, category in ((args.repo, REPOSITORY, "repository_invalid"), (args.head, SHA, "head_invalid"),
+                                     (args.contract_run, RUN_ID, "contract_run_invalid"),
                                      (args.core_run, RUN_ID, "core_run_invalid")):
         if value is not None and not pattern.fullmatch(value):
             print(f"Release readiness refused: {category}", file=stderr)
             return 2
-    report = sweep(args.repo, args.head, read, args.core_run)
+    report = sweep(args.repo, args.head, read, args.core_run, contract_run=args.contract_run)
     stdout.write(json.dumps(report, indent=2) + "\n" if args.format == "json" else markdown(report))
     return 0 if report["ready"] else 1
 
