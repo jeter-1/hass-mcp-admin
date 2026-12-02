@@ -14,9 +14,31 @@ previous static descriptors and the 25 delegated contracts remain unchanged.
 
 ## Identity and authority
 
-The code-owned adapter reviews official Alarmo 1.10.19 at
-`169e134f4b70d87aae36ba54a72a398ecc960afd`. The manifest must match that profile;
-reported version is not proof of installed file integrity or absence of local
+The code-owned adapter's reply shapes were reviewed against official Alarmo
+1.10.19 at `169e134f4b70d87aae36ba54a72a398ecc960afd`, which the tool reports as
+`reviewed_alarmo_source_commit` (the shape reference).
+
+Since 2.14.0 (HAMCP-463), no Alarmo release is enforced. Any version whose
+replies match the closed shapes is read, and `source_binding` is
+`reply_shape_checks`:
+
+- `observed_manifest_version` reports the observed manifest version. A value
+  outside a bounded version grammar, or one withheld by sanitization, is
+  reported as `unrecognized`.
+- A read whose reply has the wrong top-level type is refused alone. Its source
+  is `unavailable` with reason `malformed_response`, and the other reads are
+  kept.
+- The identity reads (manifest, config entries, Alarmo entities) are the
+  exception: their refusal still refuses the inspection with
+  `integration_identity_unverified`.
+- A field that does not match stays a gap, and the read is `partial`. Examples
+  are an unknown sensor type and an added mode.
+- Keys the adapter does not select are ignored.
+- The adapter contract hash no longer carries an Alarmo version or commit.
+- `integration_version_unsupported` is no longer raised. It stays in the closed
+  reason set for older records.
+
+A reported version is not proof of installed file integrity or absence of local
 modifications. P0b remains a later installed-acceptance requirement. No installed
 compatibility is inferred from synthetic fixtures.
 

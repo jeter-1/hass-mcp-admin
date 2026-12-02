@@ -17,7 +17,8 @@ class ReadKind(str, Enum):
     ENTITY_REGISTRY = "entity_registry"
 
 
-ALARMO_VERSION = "1.10.19"
+# The Alarmo source the reply shapes below were reviewed against (HAMCP-463).
+# It is reported as the shape reference; no Alarmo release is enforced.
 ALARMO_COMMIT = "169e134f4b70d87aae36ba54a72a398ecc960afd"
 ADAPTER_ID = "alarmo-inspection-v1"
 PROFILE_ID = "alarmo-configuration-read-v1"
@@ -63,6 +64,9 @@ MAX_GAPS = 16
 ENTITY_PATTERN = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9_]+$")
 PANEL_PATTERN = re.compile(r"^alarm_control_panel\.[a-z0-9_]{1,100}$")
 OPAQUE_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+# Reported, never enforced. Anything else is reported as "unrecognized".
+VERSION_PATTERN = re.compile(r"^[0-9]{1,8}(?:\.[0-9]{1,8}){0,3}(?:[-.]?[A-Za-z0-9]{1,16}){0,3}$")
+VERSION_UNRECOGNIZED = "unrecognized"
 NEVER_COLLECTED = ("users", "actions", "diagnostics", "options_flows", "files")
 EXCLUDED = ("names", "codes_and_hashes", "code_lengths", "mqtt", "templates", "registry_options",
             "sensor_specific_timings", "runtime_watcher_state")
@@ -88,14 +92,21 @@ CORE_METADATA_CONTRACT = {
     "principal_origin": "existing_configured_authenticated_origin_only",
     "forbidden": ["options_flows", "writes", "fallback", "arbitrary_commands"],
 }
-ADAPTER_CONTRACT_SHA256 = digest({
-    "profile": PROFILE_ID, "adapter": ADAPTER_ID, "source": ALARMO_COMMIT,
-    "version": ALARMO_VERSION, "commands": {k.value: v for k, v in COMMANDS.items()},
+# The contract is the closed reply shapes, so it carries no Alarmo release.
+ADAPTER_CONTRACT = {
+    "profile": PROFILE_ID, "adapter": ADAPTER_ID, "commands": {k.value: v for k, v in COMMANDS.items()},
     "general": GENERAL_FIELDS, "sensor_flags": SENSOR_FLAGS, "modes": MODES,
     "mode_times": "strict_nullable_integer_not_effective_delay",
     "eligibility": "enabled AND area_mode.enabled AND (mode IN modes OR always_on)",
-    "excluded": EXCLUDED, "fallback": "none",
-})
+    "excluded": EXCLUDED, "fallback": "none", "version_gate": "none",
+    "source_binding": "reply_shape_checks",
+    "shape_mismatch": "top_level_refuses_that_read_identity_reads_refuse_inspection_fields_partial",
+}
+ADAPTER_CONTRACT_SHA256 = digest(ADAPTER_CONTRACT)
+
+
+def reported_version(value) -> str:
+    return value if type(value) is str and VERSION_PATTERN.fullmatch(value) else VERSION_UNRECOGNIZED
 
 
 def valid_entity(value) -> bool:
