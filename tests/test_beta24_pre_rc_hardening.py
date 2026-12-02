@@ -14,6 +14,7 @@ sys.path.insert(0, str(BETA))
 
 from ha_mcp_engineering.application import validate_settings  # noqa: E402
 from tests.support.audit_pages import audit_page_rows  # noqa: E402
+from tests.support.rate_limit import drain  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import ConfigurationError  # noqa: E402
@@ -193,7 +194,7 @@ class CatalogReadinessBarrierTests(unittest.IsolatedAsyncioTestCase):
 
         unknown_status, _ = await self.request(gateway, "/not-authorized/mcp")
         self.assertEqual(unknown_status, 404)
-        gateway.global_bucket.tokens = 0
+        drain(gateway.global_bucket)
         limited_status, _ = await self.request(gateway, f"/{SECRET}/mcp")
         self.assertEqual(limited_status, 429)
         self.assertEqual(app.calls, 1)
