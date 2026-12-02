@@ -5,13 +5,20 @@ from ``a - 1 ms`` (Core leaves a row stamped exactly at the requested start
 out of both the start state and the changes, so the overlap keeps it). A
 later slice moves that start back, a microsecond at a time, off any row the
 previous slice saw, since Core also collapses the later rows against the
-older state it reports there. The state in force at ``a`` is the last row at
+older state it reports there. The first slice has no previous slice, so a
+row stamped exactly at the window start - 1 ms would be hidden (HAMCP-576):
+before it, one read of ``[start, start + 1 us)`` takes the state Core
+reports at the window start itself (the HAMCP-565 detector). When the first
+slice's state before the start differs, the first slice is read once more
+from 1 us earlier; a second difference fails the call
+(``core_read_unavailable``). The state in force at ``a`` is the last row at
 or before ``a``; the changes are the rows after ``a``. A slice starts at 7 days. Only the bare single-read
 refusal (``native.SLICE_REFUSED``: an oversize body, and also a disconnect,
 a redirect or a Unicode error, which the transport reports the same way)
 halves it, down to 1 hour, and only after the lease and the route
 generation are rechecked unchanged; a slice of 1 hour or less that is still
-refused fails the call. Every other failure fails the call. Every request
+refused fails the call. Every other failure fails the call, and the
+detector read is never halved. Every request, the detector read included,
 counts toward the 24 reads; when they run out first, the reply is a partial
 lower bound up to ``coverage.to`` and the run at that seam is
 ``open_at_end`` (decision D4: no continuation).
@@ -191,6 +198,32 @@ class _History:
             self._recheck()
             return rows, high
 
+    async def _detect(self, low: int) -> tuple[str | None]:
+        """The state Core reports at ``low`` itself: one read of ``[low, low + 1 us)`` (HAMCP-576).
+
+        The HAMCP-565 detector. Core reports the state in force at a
+        requested start as of that start, so this is the window start state
+        even when the first slice, read from ``low - 1 ms``, hides a row
+        stamped exactly there. It is never halved: the bare refusal fails
+        the call like every other failure.
+        """
+
+        self._recheck()
+        self.reads += 1
+        rows = await self.reader.read_slice(self.request.entity_id, format_us(low), format_us(low + 1))
+        if rows == history_native.SLICE_REFUSED:
+            # As for a slice: a refusal with the lease or the route
+            # generation changed is that change, not an unreadable body.
+            self._recheck()
+        if type(rows) is str:
+            raise _fail(rows if rows in c.CAUSES else "core_read_unavailable")
+        # Rows carry whole microseconds, so the read holds at most the state
+        # in force at low, reported at low itself.
+        if len(rows) > 1 or any(ts != low for ts, _ in rows):
+            raise _fail("representation_invalid")
+        self._recheck()
+        return (rows[0][1] if rows else None,)
+
     async def scan(self) -> _Scan:
         request = self.request
         match = matcher(request)
@@ -200,6 +233,8 @@ class _History:
         low, size = request.start_us, c.FIRST_SLICE_US
         budget_spent = False
         seen: set = set()  # the row times of the previous slice
+        detected = await self._detect(low)
+        reread = False
         while low < request.end_us:
             # Core leaves a row stamped exactly at the requested start out of
             # both the start state and the changes, and collapses the later
@@ -215,6 +250,19 @@ class _History:
                 break
             # A halved slice stays halved for the rest of the call.
             size = min(size, high - low)
+            if detected is not None:
+                # The first slice's state before low must be the detector's.
+                # Different: a row is stamped exactly at low - 1 ms, hidden by
+                # Core, so read the slice once more from 1 us earlier. Still
+                # different: history changed between the reads, and the
+                # state in force at the start is unknown.
+                before = [state for ts, state in got if ts < low]
+                if (before[-1] if before else None) != detected[0]:
+                    if reread:
+                        raise _fail("core_read_unavailable")
+                    reread, seen = True, {start}
+                    continue
+                detected = None
             initial = [(ts, state) for ts, state in got if ts <= low]
             changes = [(ts, state) for ts, state in got if ts > low]
             # Each row once: a row before low belongs to the previous slice.
