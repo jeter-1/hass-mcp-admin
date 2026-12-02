@@ -20,6 +20,7 @@ from ha_mcp_engineering.dashboard_analysis import contracts as c
 from ha_mcp_engineering.dashboard_analysis.provider import project_inventory
 from ha_mcp_engineering.request_context import begin_request, end_request
 from support import loop_gap
+from support.inventory_rows import registry_row, state_row
 from support.real_time import real_time_measurement
 from ha_mcp_engineering.clients import dashboard_analysis as client_module
 
@@ -172,6 +173,21 @@ class NativeTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.budget.requests, 2)
         self.assertGreaterEqual(self.authority_checks, 5)
 
+    async def test_full_inventory_rows_read_through_both_sources(self):
+        # HAMCP-307: full Core-shaped rows at the entry bound, through the real
+        # client paths; the whole-document parse refused about 2,600.
+        self.registry = [registry_row(i) for i in range(c.INVENTORY_ENTRIES)]
+        self.states_raw = json.dumps([state_row(i) for i in range(c.INVENTORY_ENTRIES)]).encode()
+        async with self.client.collection("2026.9.4", self.authorize, self.budget) as peer:
+            states = await peer.read("states")
+            registry = await peer.read("registry")
+        self.assertEqual(states[0], {"entity_id": "sensor.synthetic_00000", "state": "on"})
+        self.assertEqual(registry[7], {"entity_id": "sensor.synthetic_00007", "disabled_by": "user"})
+        for kind, value in (("states", states), ("registry", registry)):
+            projected = project_inventory(kind, value)
+            self.assertTrue(projected.complete)
+            self.assertEqual(len(projected.records), c.INVENTORY_ENTRIES)
+
     async def test_retired_authority_after_greeting_prevents_authentication_message(self):
         async with self.client.collection("2026.9.4", self.authorize, self.budget) as peer:
             original = peer.receive
@@ -200,12 +216,14 @@ class NativeTransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_oversize_http_refuses_before_decode(self):
         self.states_raw = b' ' * 1025
-        with patch.object(c, 'INVENTORY_BYTES', 1024), patch.object(c, 'parse') as parser:
+        with (patch.object(c, 'INVENTORY_BYTES', 1024), patch.object(c, 'parse') as parser,
+              patch.object(c, 'parse_inventory') as inventory_parser):
             async with self.client.collection("2026.9.4", self.authorize, self.budget) as peer:
                 with self.assertRaises(c.AnalysisError) as error:
                     await peer.read("states")
         self.assertEqual(error.exception.reason, "response_limit")
         parser.assert_not_called()
+        inventory_parser.assert_not_called()
         self.assertEqual(self.calls, ["states"])
 
     async def test_oversize_auth_refuses_before_decode(self):
@@ -219,11 +237,15 @@ class NativeTransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_oversize_registry_frame_never_reaches_registry_json_decode(self):
         self.registry_wire_bytes = 1026
-        original, decoded_sizes = c.parse, []
+        original, original_inventory, decoded_sizes = c.parse, c.parse_inventory, []
         def parser(raw, **kwargs):
             decoded_sizes.append(len(raw))
             return original(raw, **kwargs)
-        with patch.object(c, "INVENTORY_BYTES", 1024), patch.object(c, "parse", parser):
+        def inventory_parser(raw, *args, **kwargs):
+            decoded_sizes.append(len(raw))
+            return original_inventory(raw, *args, **kwargs)
+        with (patch.object(c, "INVENTORY_BYTES", 1024), patch.object(c, "parse", parser),
+              patch.object(c, "parse_inventory", inventory_parser)):
             async with self.client.collection("2026.9.4", self.authorize, self.budget) as peer:
                 with self.assertRaises(c.AnalysisError):
                     await peer.read("registry")
@@ -437,7 +459,7 @@ class NativeTransportTests(unittest.IsolatedAsyncioTestCase):
                     await stress
             wall = loop_gap.gap_report(gaps, [unstalled] * len(gaps), .25)
             thread_cpu = loop_gap.gap_report(cpu_gaps, collections, .1)
-            print(json.dumps({'fixture': 'native_dashboard_inventory_4MiB_10000', 'cpu_count': os.cpu_count(),
+            print(json.dumps({'fixture': 'native_dashboard_inventory_16MiB_10000', 'cpu_count': os.cpu_count(),
                 'controlled_contention': contention, 'maximum_loop_gap_seconds': max(gaps),
                 'unstalled_gap_seconds': unstalled, 'wall_gap': wall,
                 'maximum_thread_cpu_gap_seconds': max(cpu_gaps), 'thread_cpu_gap': thread_cpu,
@@ -1021,7 +1043,6 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(task, return_exceptions=True)
 
     async def test_cancel_at_discovery_reply_reaches_teardown_window(self):
-        from ha_mcp_engineering.clients.mcp import DashboardTransportError
         telemetry, token = begin_request()
         self.addCleanup(end_request, token)
         outcome = await self.cancel_at_discovery_reply()
@@ -1029,22 +1050,16 @@ class UpstreamTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, ['initialize', 'notifications/initialized',
                                       'tools/list', 'DELETE'])
         self.assertTrue(self.released_in_delete)
-        # Today the cancel comes back as HAMCP-568's internal_error; after the
-        # fix it is the caller's CancelledError. Nothing else is acceptable.
-        self.assertIsInstance(outcome, (asyncio.CancelledError, DashboardTransportError))
-        if isinstance(outcome, DashboardTransportError):
-            self.assertEqual(outcome.category, 'internal_error')
+        # The caller's cancel stays a cancellation, never internal_error.
+        self.assertIsInstance(outcome, asyncio.CancelledError)
         self.assertEqual(telemetry.upstream_request_count, 1)
         self.assertEqual(telemetry.upstream_active_requests, 0)
         self.assertNotIn('tools/call', self.calls)
 
-    @unittest.expectedFailure
     async def test_cancel_at_discovery_reply_stays_cancellation(self):
-        """HAMCP-568, known defect: a caller cancel that meets the reply is
-        reported as an upstream internal_error transport failure.
-
-        Expected to fail until the class-wide fix in clients/ lands; remove the
-        decorator with that fix.
+        """HAMCP-568: a caller cancel that meets the reply in the SDK's
+        teardown surfaces as the caller's CancelledError, not as an upstream
+        internal_error transport failure (class: tests/test_hamcp568_caller_cancel_class.py).
         """
         outcome = await self.cancel_at_discovery_reply()
         self.assertIsInstance(outcome, asyncio.CancelledError)

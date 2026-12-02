@@ -1332,7 +1332,8 @@ class ArgumentTests(unittest.IsolatedAsyncioTestCase):
         tool = tool_module.registered_tools()["set_automation_trace_watch"]
         self.assertEqual(set(tool.parameters["properties"]) - {
             "action", "automation_id", "mode", "duration_hours"},
-            {"priority", "displace", "include_lapsed", "include_condition_failures"})
+            {"priority", "displace", "include_lapsed", "include_condition_failures",
+             "drop_snapshots"})
         self.assertFalse(tool.parameters["additionalProperties"])
         result = json.loads(await tool.run({"action": "add", "automation_id": "a1", "displace": "yes"}))
         self.assertFalse(result["success"])

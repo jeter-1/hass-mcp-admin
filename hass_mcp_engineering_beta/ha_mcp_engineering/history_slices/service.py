@@ -50,6 +50,12 @@ LIMITATIONS = (
     "updates are omitted for it too. An excluded or purged entity reads as no states.",
     "state_at_window_start is null when the recorder holds no state older than the window start "
     "(retention edge, a new entity, or no access); that is not evidence the entity had no state.",
+    "Core lists a state recorded exactly at a requested start in neither its start state nor its "
+    "changes, so a later slice whose previous slice ends with a state exactly 1 ms before its start "
+    "is requested from 1 microsecond earlier (coverage.slices[].requested_from). The page that "
+    "checks slice 0 (the first page, or a retry of it after a failure) also reads the state Core "
+    "reports at the window start itself, and reads slice 0 again from 1 microsecond earlier when "
+    "the two disagree.",
     "state_at_window_start.since is null when the recorder reports only the prevailing state: it "
     "reports that state at the requested start, not at the time the state began.",
     "A continuation is refused as stale when earlier history changed between pages (purge, a late "
@@ -81,7 +87,8 @@ class Position:
     a: str | None = None
     s: str | None = None
     # Pending slice-start check: the state digest expected before the slice
-    # start, and how many pre-start entries were consumed so far.
+    # start, and how many pre-start entries were consumed so far. For slice 0
+    # x is the digest of the detector result (review R1-H1).
     x: str | None = None
     m: int = 0
     checked: bool = False
@@ -91,14 +98,31 @@ class Position:
     # the evidence always starts at the read's first entry.
     f: int = 0
     h: str | None = None
-    g: tuple[tuple[int, int, int, str], ...] = ()
+    g: tuple[tuple[int, int, int, str, int], ...] = ()
+    # HAMCP-565: Core lists a row exactly at the requested start in neither
+    # its start state nor its changes. That hides the state before slice k
+    # only when it is the last state of slice k-1, so slice k is requested
+    # from its start - 1 ms - b, with b = 1 when slice k-1's last state is
+    # exactly at that instant (e = 1 while the last consumed in-window state
+    # of this slice is at its end - 1 ms), else 0. Slice 0 has no earlier
+    # slice: its b is 1 only after the first page's detector read disagreed
+    # with it (``_check_slice_start``). Finished slices keep their b in g,
+    # so verification re-reads the same window. e is not in the cursor: a
+    # cursor either stops before an unread state of this slice inside it,
+    # and reading that state sets e again, or, when a byte-trimmed page
+    # ends on a slice's last state, is the next slice's start, whose b
+    # already holds that e (the finished position, review R1-H2).
+    b: int = 0
+    e: int = 0
 
     def payload(self) -> dict:
         return {"k": self.k, "o": self.o, "a": self.a, "s": self.s, "x": self.x, "m": self.m,
-                "c": int(self.checked), "f": self.f, "h": self.h, "g": [list(row) for row in self.g]}
+                "c": int(self.checked), "f": self.f, "h": self.h, "g": [list(row) for row in self.g],
+                "b": self.b}
 
     def copy(self) -> "Position":
-        return Position(self.k, self.o, self.a, self.s, self.x, self.m, self.checked, self.f, self.h, self.g)
+        return Position(self.k, self.o, self.a, self.s, self.x, self.m, self.checked, self.f, self.h, self.g,
+                        self.b, self.e)
 
 
 @dataclass
@@ -107,6 +131,7 @@ class SliceRow:
     start_us: int
     end_us: int
     offset_from: int
+    back: int = 0
     offset_to: int = 0
     upstream_total: int | None = None
     entries_before_slice: int | None = None
@@ -121,6 +146,13 @@ class Scan:
     emitted: list[tuple[int, str, int, Position]] = field(default_factory=list)
     window_start_state: tuple[int, str] | None = None
     window_start_seen: bool = False
+    # HAMCP-565: this page's detector read, a one-tuple holding the state
+    # Core reports at the window start itself (or None); None on a page that
+    # resumes after slice 0 was checked.
+    detected: tuple[str | None] | None = None
+    # Slice 0's start check passed on this page: the page that establishes
+    # state_at_window_start reports it (review R1-H1).
+    start_checked: bool = False
     calls: int = 0
     verify_calls: int = 0
     failure: str | None = None
@@ -133,6 +165,10 @@ class Scan:
 
 class Discontinuity(Exception):
     pass
+
+
+class _Reread(Exception):
+    """Slice 0 disagreed with the detector read: read it again with b = 1."""
 
 
 class _Gate:
@@ -273,7 +309,7 @@ class HistorySliceService:
 
     def _resume(self, args: dict, reader) -> Position:
         payload = self.codec.decode(args["cursor"])
-        if payload.get("v") != 1 or payload.get("q") != self._query_fingerprint(args):
+        if payload.get("v") != CURSOR_VERSION or payload.get("q") != self._query_fingerprint(args):
             raise c.cursor_error(False, "query_mismatch")
         end_us = payload.get("e")
         if type(end_us) is not int:
@@ -290,8 +326,8 @@ class HistorySliceService:
         digest = lambda value: value is None or (type(value) is str and len(value) == 32)  # noqa: E731
         if (
             type(position) is not dict
-            or set(position) != {"k", "o", "a", "s", "x", "m", "c", "f", "h", "g"}
-            or any(type(position[key]) is not int for key in ("k", "o", "m", "c", "f"))
+            or set(position) != {"k", "o", "a", "s", "x", "m", "c", "f", "h", "g", "b"}
+            or any(type(position[key]) is not int for key in ("k", "o", "m", "c", "f", "b"))
             or not 0 <= position["k"] < c.slice_count(args["start_us"], args["end_us"])
             or not 0 <= position["o"] <= 1_000_000 or not 0 <= position["m"] <= position["o"]
             or position["c"] not in (0, 1)
@@ -299,6 +335,9 @@ class HistorySliceService:
             or (position["o"] > 0) != (position["a"] is not None)
             or (position["o"] > 0) != (position["h"] is not None)
             or position["f"] != 0
+            or position["b"] not in (0, 1)
+            # Slice 0 is checked within its first read (``_call``).
+            or (position["k"] == 0 and position["c"] == 0 and position["o"] > 0)
             or not self._valid_ranges(position["g"], position["k"])
         ):
             raise c.cursor_error(False, "integrity_or_format_invalid")
@@ -306,7 +345,7 @@ class HistorySliceService:
             raise c.cursor_error(True, "provider_contract_changed")
         resumed = Position(position["k"], position["o"], position["a"], position["s"], position["x"],
                            position["m"], bool(position["c"]), position["f"], position["h"],
-                           tuple(tuple(row) for row in position["g"]))
+                           tuple(tuple(row) for row in position["g"]), position["b"])
         if verification_calls(resumed) > c.MAX_VERIFY_CALLS:
             raise c.cursor_error(False, "integrity_or_format_invalid")
         return resumed
@@ -318,9 +357,10 @@ class HistorySliceService:
         if type(ranges) is not list or len(ranges) != current:
             return False
         for index, row in enumerate(ranges):
-            if (type(row) is not list or len(row) != 4 or any(type(value) is not int for value in row[:3])
+            if (type(row) is not list or len(row) != 5 or any(type(value) is not int for value in row[:3])
                     or row[0] != index or row[1] != 0 or not 0 <= row[2] <= 1_000_000
-                    or type(row[3]) is not str or len(row[3]) != 32):
+                    or type(row[3]) is not str or len(row[3]) != 32
+                    or type(row[4]) is not int or row[4] not in (0, 1)):
                 return False
         return True
 
@@ -353,12 +393,27 @@ class HistorySliceService:
                 scan.failure = await self._verify_ranges(scan, args, reader, position)
             except Discontinuity:
                 raise c.cursor_error(True, "history_continuity_broken") from None
+        # Until slice 0 is checked (a first page can fail before the check),
+        # every page reads the detector; a continuation's must match the one
+        # its cursor carries (review R1-H1).
+        if scan.failure is None and position.k == 0 and not position.checked:
+            try:
+                scan.failure = await self._detect(scan, args, reader, position)
+            except Discontinuity:
+                raise c.cursor_error(True, "history_continuity_broken") from None
         while position.k < slices and len(scan.emitted) < args["limit"] and scan.failure is None:
             if scan.calls >= c.MAX_UPSTREAM_CALLS:
                 scan.stopped = "upstream_call_limit"
                 break
             try:
                 done = await self._call(scan, args, reader, position)
+            except _Reread:
+                # Nothing of slice 0 was returned yet; the next call reads
+                # it again from offset 0. The detector digest stays.
+                position = Position(x=position.x, b=1)
+                scan.rows.clear()
+                scan.window_start_state, scan.window_start_seen, scan.gateway_partial = None, False, False
+                continue
             except Discontinuity:
                 if first_check:
                     raise c.cursor_error(True, "history_continuity_broken") from None
@@ -369,6 +424,38 @@ class HistorySliceService:
                 scan.failure = done
                 break
         return self._finish(scan, args, reader, position, continued)
+
+    async def _detect(self, scan: Scan, args: dict, reader, position: Position) -> str | None:
+        """The detector read [start, start + 1 us) (HAMCP-565, Q14 option A).
+
+        Core reports the state prevailing at the requested start as of that
+        start, so this is the window start state even when slice 0's read
+        from start - 1 ms hides a state recorded exactly at that instant.
+        Returns a read failure reason or None. The result's digest goes into
+        ``position.x``; when the cursor already carries one (an earlier page
+        read the detector, then failed before the slice-0 check) a different
+        result is a continuity break.
+        """
+
+        if not reader.current():
+            return "provider_authority_changed"
+        scan.calls += 1
+        start_us = args["start_us"]
+        parsed = await _core_read(args, reader, start_us, start_us + 1, 0, 2)
+        if type(parsed) is str:
+            return parsed
+        states, total, _ = parsed
+        # Rows carry whole microseconds, so the window holds at most the
+        # start state, reported at the start itself.
+        if total > 1 or len(states) != total or any(ts_us != start_us for ts_us, _ in states):
+            return "representation_invalid"
+        detected = states[0][1] if states else None
+        digest = self.codec.digest("detector", json.dumps(detected, ensure_ascii=True).encode("ascii"))
+        if position.x is not None and position.x != digest:
+            raise Discontinuity
+        position.x = digest
+        scan.detected = (detected,)
+        return None
 
     async def _verify_ranges(self, scan: Scan, args: dict, reader, position: Position) -> str | None:
         """Re-read ALL history the read returned on earlier pages (review M1).
@@ -384,10 +471,11 @@ class HistorySliceService:
         read failure reason or None.
         """
 
-        ranges = [(index, offset_from, total, total, chained) for index, offset_from, total, chained in position.g]
+        ranges = [(index, offset_from, total, total, chained, back)
+                  for index, offset_from, total, chained, back in position.g]
         if position.o > 0:
-            ranges.append((position.k, position.f, position.o, None, position.h))
-        for index, offset_from, offset_to, total, chained in ranges:
+            ranges.append((position.k, position.f, position.o, None, position.h, position.b))
+        for index, offset_from, offset_to, total, chained, back in ranges:
             digest, offset = None, offset_from
             while True:
                 if scan.verify_calls >= c.MAX_VERIFY_CALLS:
@@ -396,7 +484,7 @@ class HistorySliceService:
                     return "provider_authority_changed"
                 limit = max(1, offset_to - offset)
                 scan.verify_calls += 1
-                parsed = await self._fetch(args, reader, index, offset, limit)
+                parsed = await self._fetch(args, reader, index, offset, limit, back)
                 if type(parsed) is str:
                     return parsed
                 states, upstream_total, _ = parsed
@@ -413,26 +501,32 @@ class HistorySliceService:
         return None
 
     @staticmethod
-    async def _fetch(args: dict, reader, index: int, offset: int, limit: int):
-        """The only Core read: slice ``index`` requested as [S - 1 ms, E)."""
+    async def _fetch(args: dict, reader, index: int, offset: int, limit: int, back: int):
+        """A slice read: slice ``index`` requested as [S - 1 ms - back, E)."""
 
         lower, upper = c.slice_bounds(args["start_us"], args["end_us"], index)
-        return _checked(await reader.read(args["entity_id"], c.format_us(lower - c.OVERLAP_US),
-                                          c.format_us(upper), offset, limit))
+        return await _core_read(args, reader, lower - c.OVERLAP_US - back, upper, offset, limit)
 
     async def _call(self, scan: Scan, args: dict, reader, position: Position) -> str | None:
         """One upstream request; returns a failure reason or None."""
 
         start_us, end_us = c.slice_bounds(args["start_us"], args["end_us"], position.k)
         need = args["limit"] - len(scan.emitted)
-        # Every read after the slice's first overlaps by one state.
+        # Every read after the slice's first overlaps by one state. A
+        # backed-off first read lists one more state before the slice start.
         overlap = 1 if position.o > 0 else 0
+        extra = 0 if overlap else position.b
         request_offset = position.o - overlap
-        request_limit = min(need + overlap + 2, c.MAX_LIMIT + 3 + overlap)
+        request_limit = min(need + overlap + 2 + extra, c.MAX_LIMIT + 3 + overlap + extra)
+        if position.k == 0 and not position.checked:
+            # Slice 0 is checked within its first read: every entry before
+            # the start fits (more is refused), so no cursor stops before
+            # the check (review R1-H1). The reader pages a cached window.
+            request_limit += c.MAX_ENTRIES_BEFORE_SLICE
         if not reader.current():
             return "provider_authority_changed"
         scan.calls += 1
-        parsed = await self._fetch(args, reader, position.k, request_offset, request_limit)
+        parsed = await self._fetch(args, reader, position.k, request_offset, request_limit, position.b)
         if type(parsed) is str:
             return parsed
         states, total, gateway_partial = parsed
@@ -444,7 +538,7 @@ class HistorySliceService:
             # The whole page is checked before any state is consumed.
             return "representation_invalid"
         if not scan.rows or scan.rows[-1].index != position.k:
-            scan.rows.append(SliceRow(position.k, start_us, end_us, offset_from=position.o))
+            scan.rows.append(SliceRow(position.k, start_us, end_us, offset_from=position.o, back=position.b))
         row = scan.rows[-1]
         row.upstream_total = total
         row.gateway_partial = row.gateway_partial or gateway_partial
@@ -476,6 +570,7 @@ class HistorySliceService:
             position.h = self._chain(position.h, position.a)
             position.s = self._state_digest(state)
             if ts_us >= start_us:
+                position.e = int(ts_us == end_us - c.OVERLAP_US)
                 row.returned += 1
                 scan.emitted.append((ts_us, state, position.k, position.copy()))
         row.offset_to = position.o
@@ -490,10 +585,17 @@ class HistorySliceService:
             # Every finished slice, including one without states, is
             # returned history (its states, its start state and the claim
             # that it holds nothing more); every later page re-verifies it.
-            position.g = (*position.g, (position.k, position.f, position.o, self._slice_digest(position.h)))
+            position.g = (*position.g, (position.k, position.f, position.o, self._slice_digest(position.h),
+                                        position.b))
             position.k += 1
             position.o, position.a, position.m, position.f, position.h = 0, None, 0, 0, None
             position.x, position.checked = position.s, False
+            position.b, position.e = position.e, 0
+            # A cut page resumes from its last kept state's stored position.
+            # When that state is this slice's last, resume from the finished
+            # position: it carries the next slice's back-off (review R1-H2).
+            if scan.emitted and scan.emitted[-1][2] == position.k - 1 and scan.emitted[-1][3].o == total:
+                scan.emitted[-1] = (*scan.emitted[-1][:3], position.copy())
         return None
 
     def _check_slice_start(self, position: Position, scan: Scan) -> None:
@@ -503,8 +605,17 @@ class HistorySliceService:
             before = position.s if position.m else None
             if before != position.x:
                 raise Discontinuity
-        elif not scan.window_start_seen:
+        else:
+            if scan.detected is not None:
+                derived = scan.window_start_state[1] if scan.window_start_state else None
+                if derived != scan.detected[0]:
+                    if not position.b:
+                        raise _Reread
+                    # Still different after the re-read: history changed
+                    # between the reads. The start state is not reported.
+                    raise Discontinuity
             scan.window_start_seen = True
+            scan.start_checked = True
         if scan.rows and scan.rows[-1].index == position.k:
             scan.rows[-1].entries_before_slice = position.m
         position.checked = True
@@ -543,20 +654,22 @@ class HistorySliceService:
             next_cursor = None
             if has_more:
                 next_cursor = registry.register_output(self.codec.encode({
-                    "v": 1, "q": self._query_fingerprint(args), "e": args["end_us"],
+                    "v": CURSOR_VERSION, "q": self._query_fingerprint(args), "e": args["end_us"],
                     "r": self._contract_digest(reader), "p": next_position.payload(),
                 }), self.known_secrets)
             states_out = [{"at": c.format_us(ts_us), "state": _truncate_state(state), "slice": index}
                           for ts_us, state, index, _ in kept]
-            if args["cursor"] is None:
+            if scan.start_checked or args["cursor"] is None:
+                # Reported on the page that checks slice 0's start, else null
+                # on a first page that never checked it (review R1-H1).
                 start_state = None
-                if scan.window_start_state is not None:
+                if scan.start_checked and scan.window_start_state is not None:
                     since_us, state = scan.window_start_state
                     # The recorder reports its start state AT the requested
                     # start (Core 2026.11.3 recorder/models/state.py:56), so that
                     # time is not when the state began; a real change inside
                     # the 1 ms overlap keeps its own time (review L2).
-                    synthetic = since_us == args["start_us"] - c.OVERLAP_US
+                    synthetic = since_us == args["start_us"] - c.OVERLAP_US - scan.rows[0].back
                     start_state = {"since": None if synthetic else c.format_us(since_us),
                                    "state": _truncate_state(state)}
             else:
@@ -641,7 +754,7 @@ class HistorySliceService:
         returned = sum(1 for _, _, index, _ in kept if index == row.index)
         return {
             "slice": row.index, "start": c.format_public(row.start_us), "end": c.format_public(row.end_us),
-            "requested_from": c.format_us(row.start_us - c.OVERLAP_US),
+            "requested_from": c.format_us(row.start_us - c.OVERLAP_US - row.back),
             "offset_from": row.offset_from, "offset_to": row.offset_to,
             "upstream_total": row.upstream_total,
             "entries_before_slice": row.entries_before_slice,
@@ -651,10 +764,22 @@ class HistorySliceService:
         }
 
 
+# HAMCP-565: version 2 adds the request back-off (b and a fifth element on
+# every finished slice). Cursor keys are per process, so no version 1
+# cursor reaches a version 2 reader.
+CURSOR_VERSION = 2
+
+
 def verification_calls(position: Position) -> int:
     """Verification reads a continuation from ``position`` needs (review M1): one per slice."""
 
     return len(position.g) + (1 if position.o > 0 else 0)
+
+
+async def _core_read(args: dict, reader, start_us: int, end_us: int, offset: int, limit: int):
+    """The only Core read: the slice reads and the first page's detector read."""
+
+    return _checked(await reader.read(args["entity_id"], c.format_us(start_us), c.format_us(end_us), offset, limit))
 
 
 def _checked(result: Any):

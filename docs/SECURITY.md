@@ -959,6 +959,20 @@ delegated provider or fallback.
 
   The ring size, its source, the unreadable count, the notice and the
   counter scopes are runtime only; the stored watch keys are unchanged.
+- **Dropping a watch's snapshots (HAMCP-389).** `remove` with
+  `drop_snapshots: true` is a newly reachable deletion, limited to
+  Engineering's own trace store (Josh, B6: "Approved as recommended"). It
+  deletes only the snapshots whose origin is `trace_watch` and whose watch ID
+  is the removed watch's, in the same locked store transaction as the remove;
+  manual snapshots, other watches' snapshots and every Home Assistant value
+  are out of reach, and no Core frame is sent. The flag defaults to false and
+  is refused on every other action, false included, before any Core call. The
+  required, caller-attributed remove audit row lists the deleted snapshot IDs
+  and precedes the commit: if it cannot be written nothing is removed or
+  deleted. Files go only after the committed index stops naming them, and the
+  orphan sweep would delete them anyway. A watch is `stuck` when it holds its
+  whole quota and refused a run as `failures_protected` in the last hour;
+  the row and server health say so (runtime only). Nothing new is stored.
 
 The `2.4.1-beta.33` configuration-definition slice (HAMCP-132 slice 2) adds
 the read-only `get_configuration_definitions` tool. It adds no permission,
@@ -1685,6 +1699,72 @@ two, `timer/list` and `counter/list` (below).
   never accepted as a counter bound. `schedule` is not read and is refused
   as a domain.
 
+The `2.4.2-beta.17` items add no tool, permission, add-on option, HTTP
+client, Supervisor call, upstream route, fallback or Home Assistant write.
+One newly reachable deletion is limited to Engineering's own trace store
+(HAMCP-389, in the trace watch block above). The history-slices start read
+(HAMCP-565) is described in the `get_history_slices` block below.
+
+- **Configuration file bodies (HAMCP-537).** `ha_search` reads automation
+  and script bodies from the add-on's read-only configuration mount, under
+  the closed provider name `mounted_configuration`. It reads once per
+  search, only when automations or scripts are requested, through
+  `asyncio.to_thread`, after the Core reads. Every path's realpath must
+  stay inside the root; the deny floor applies to the written and the
+  resolved path; secrets files are refused by name; opens use `O_NOFOLLOW`
+  and are checked against `/proc/self/fd`. `secrets.yaml` is never opened,
+  `!secret` and `!env_var` stay name-only, and the environment is never
+  read. Bounds cover each file (4 MiB), total bytes (8 MiB), files, nodes
+  and items, with a 10 s deadline; each merged mapping is charged to the
+  node budget as it is added. Any unexpected exception becomes the closed
+  source cause `internal`, and the rows stay name-only. The configuration
+  read's rule K screen decides what a body's corpus may show, and
+  `known_secrets` widens to the gateway's redaction set. A blueprint item
+  whose visibility reads a withheld input value, or whose blueprint
+  carries a visibility declaration at a withheld path, is refused as
+  `blueprint_refused`. The audit holds a closed summary with no path, name
+  or content. The ha-mcp automation, script and scene sub-calls are no
+  longer reachable from `ha_search`, and there is no fallback to them; the
+  flow-helper sub-call is unchanged.
+- **Closed failure names (HAMCP-570).** Client-facing failures no longer
+  carry builtin or third-party exception class names or `exception_type`;
+  they carry a closed Engineering class name, `InvalidRequest` or
+  `InternalError`, a snake_case category and a closed `reason`. Audit and
+  log copies keep the class name. It removes a disclosure; it adds no
+  read.
+- **Native entity and automation reads (HAMCP-541).** `get_entity` makes one
+  extra read-only `GET /config` request for the time zone, and its Core
+  requirement adds `core.basic_rest_read`. `get_automation_config` by
+  entity_id uses the read-only `automation/config` WebSocket command, then
+  the stored automation read it already used. No write path.
+- **Registry and logbook (HAMCP-578, HAMCP-577).** `entity_category` comes
+  from the registry rows `list_entity_registry` already reads. Logbook name
+  mode reads the same window as before and filters it in Engineering; the
+  size caps apply to the whole window before the filter.
+- **Audit log rotation (HAMCP-555).** `get_audit_log` reads the one rotated
+  file the writer keeps, `audit.jsonl.1`, under the same caller rules as
+  the current file. A rotated file that is the same file as the current
+  one is read once; rotations that keep racing the read refuse as
+  `read_busy`.
+- **Inventory projection (HAMCP-307).** Inventory reads keep only the
+  needed fields of each row, under caps of 16 MiB per read and 36 MiB per
+  dashboard analysis. Audit `bounded()` checks the kept values; duplicate
+  keys, nonfinite numbers, lexical depth and element counts are still
+  checked on every byte. The 32 MiB capture total is unchanged.
+- **Integrity analysis (HAMCP-482).** Scripts and YAML template entities
+  come from the shared dependency index the analysis already used, with its
+  script and reference-store diagnostics, under new bounds (10,000 script
+  references and 1,000 script dynamic references). No options flow is
+  opened, and no route changes.
+- **Cancellation and capture audit (HAMCP-568, HAMCP-566).** A caller's
+  cancellation is reported as a cancellation, and a snapshot stored and
+  evicted in one poll is listed once in the capture audit. No new read or
+  write.
+- **Tests and CI only (HAMCP-567, HAMCP-571, HAMCP-572).** Read-coverage
+  citations, committed Core evidence and the publication skip script change
+  no runtime. The publication skip carries no publication authority, and
+  release transitions on a moved base still refuse.
+
 The other `2.4.2-beta.16` items add no tool, permission, add-on option, HTTP
 client, Supervisor call, upstream route, fallback or reachable write path.
 The new reads (`get_statistics`, `get_state_runs`), the helper settings
@@ -1746,15 +1826,15 @@ timers and counters (HAMCP-551), trace watches (HAMCP-546) and cursor audit
 
 The other `2.4.2-beta.15` items add no tool, permission, add-on option, HTTP
 client, Supervisor call, upstream route, fallback or write path. Two of them
-read Core natively: `get_history_slices` sends one fixed Core REST request per
-slice (HAMCP-511, below), and native search reads dashboards with the Core
+read Core natively: `get_history_slices` reads each slice with one fixed Core
+REST request form (HAMCP-511, below), and native search reads dashboards with the Core
 WebSocket commands `lovelace/dashboards/list` and `lovelace/config`
 (HAMCP-447, in the native search block above). `get_history_slices` no
 longer dispatches the delegated `ha_get_history` tool, which stays a
 delegated read, and no limit is raised.
 
-- **Native history read (HAMCP-511).** `get_history_slices` reads one fixed
-  native Core request per slice (see the HAMCP-131 bullet below). The
+- **Native history read (HAMCP-511).** `get_history_slices` reads each slice
+  with one fixed native Core request form (see the HAMCP-131 bullet below). The
   reader sanitizes each state before it is truncated or digested, with the
   same known secrets the gateway used. It no longer dispatches the
   delegated `ha_get_history` tool, which stays a delegated read; the gateway
@@ -1845,8 +1925,8 @@ Neither adds a permission, add-on option, role, fallback or write path.
   or credential exists. Requests carry the Supervisor token only to the fixed
   Supervisor host. Per-call request, byte and deadline ceilings bound the
   download.
-- **`get_history_slices`** reads one fixed native Home Assistant Core request
-  per slice, `GET /api/history/period/<start>` with one validated
+- **`get_history_slices`** reads each slice with one fixed native Home
+  Assistant Core request form, `GET /api/history/period/<start>` with one validated
   `filter_entity_id`, an absolute UTC `end_time`, `minimal_response`,
   `no_attributes` and `significant_changes_only=1` (HAMCP-511, Core
   2026.11.3). Engineering builds every argument through `rest_path`; the
@@ -1856,7 +1936,10 @@ Neither adds a permission, add-on option, role, fallback or write path.
   is truncated or digested, with the same known-secret set the gateway used.
   Each call first holds a read slot (per caller 1 running and 3 waiting, 2
   running globally, 10 s wait, then the shared `READ_BUSY` 409; HAMCP-527,
-  HAMCP-513). It no longer dispatches the delegated `ha_get_history` tool,
+  HAMCP-513). Until slice 0 has been checked, each page also reads
+  `[start, start + 1 µs)` in the same form for the state at the window start and, when the two
+  disagree, reads slice 0 once more; a second disagreement fails closed with
+  no start state (HAMCP-565). It no longer dispatches the delegated `ha_get_history` tool,
   which stays a delegated read; the gateway `history_reader` and the
   `history_slice_read` audit event are removed, and there is no delegated or
   direct fallback.

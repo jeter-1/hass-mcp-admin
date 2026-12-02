@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextvars
 
+from ..errors import client_error_category
 from ..fan.audit import FanExecutionRepository, request_summary as _request_summary
 from ..fan.authority import FanCoreAuthority
 from ..fan.contracts import CORE_REQUIREMENTS
@@ -191,7 +192,7 @@ class HelperService(FanService):
         try:
             safety = assess(await self.dependency_reader(request.entity_id))
         except Exception as exc:
-            safety = assess({"available": False, "failure_category": type(exc).__name__[:64]})
+            safety = assess({"available": False, "failure_category": client_error_category(exc)})
         check()
         reason = safety.get("confirmation_reason")
         notes["confirmation_reason"] = reason if reason in CONFIRMATION_REASONS else None
@@ -249,7 +250,7 @@ class HelperService(FanService):
         try:
             safety = assess(await self.dependency_reader(entity_id))
         except Exception as exc:
-            safety = assess({"available": False, "failure_category": type(exc).__name__[:64]})
+            safety = assess({"available": False, "failure_category": client_error_category(exc)})
         return {"evaluated": False, "reason": reason, "disclosure": DISCLOSURE} | {
             key: value for key, value in safety.items() if key not in _GATE_KEYS}
 

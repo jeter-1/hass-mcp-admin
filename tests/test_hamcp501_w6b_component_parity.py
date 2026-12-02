@@ -131,11 +131,11 @@ OTHERS = (
     # Filtered out by domain before scoring.
     ("sensor.leak_count", "0", "Leak Count", {}),
     ("switch.light_strip", "on", "Light Strip", {}),
-    ("automation.north_bath_fan_off", "on", "North Bath Fan Off", {}),
-    ("automation.north_bath_fan_on", "on", "North Bath Fan On", {}),
-    ("automation.north_bath_night_light", "on", "North Bath Night Light", {}),
-    ("automation.north_bath_notify", "on", "North Bath Notify", {}),
-    ("automation.patio_at_dusk", "on", "Patio at dusk", {}),
+    ("automation.north_bath_fan_off", "on", "North Bath Fan Off", {"platform": "automation", "unique_id": "fan_off"}),
+    ("automation.north_bath_fan_on", "on", "North Bath Fan On", {"platform": "automation", "unique_id": "fan_on"}),
+    ("automation.north_bath_night_light", "on", "North Bath Night Light", {"platform": "automation", "unique_id": "night_light"}),
+    ("automation.north_bath_notify", "on", "North Bath Notify", {"platform": "automation", "unique_id": "notify"}),
+    ("automation.patio_at_dusk", "on", "Patio at dusk", {"platform": "automation", "unique_id": "patio_at_dusk"}),
 )
 HOUSE = (*LIGHTS, *LEAKS, *OTHERS)
 HOUSE_BODIES = {
@@ -272,8 +272,8 @@ class House(World):
         super().setUp()
         self.values.clear()
         self.values.update(house())
-        # S1 b+: the synthetic delegated route matches these bodies; native
-        # search reads none.
+        # HAMCP-537: native search reads these bodies from the synthetic
+        # configuration files and maps each by its registry unique_id.
         self.bodies = copy.deepcopy(HOUSE_BODIES)
 
 
@@ -332,8 +332,9 @@ class GoldenTests(House):
             "entity_id": DOOR, "friendly_name": "North Bath Door", "domain": "binary_sensor",
             "state": "off", "score": 100, "match_type": "exact_match",
             "name": "North Bath Door Sensor Door"}])
-        # The automations whose bodies hold the id, as the route matched
-        # them (S1 b+). match_in_references is native's graph read
+        # The automations whose bodies hold the id, as native search matches
+        # them in the configuration files (HAMCP-537; before it, the S1 b+
+        # delegated route). match_in_references is native's graph read
         # ("improved"; live serves false).
         self.assertEqual([(r["entity_id"], r["score"], r["match_in_name"], r["match_in_config"],
                            r["match_in_references"]) for r in result["automations"]], [
@@ -628,7 +629,8 @@ class TierTests(Synthetic):
 class ConfigNameTests(World):
     """P8, the configuration name tier (search_score.py 103-125), as W6's
     configuration search scores it: over the native storage helpers. Under
-    S1 b+ an automation, script or scene name is the delegated route's."""
+    HAMCP-537 an automation or script name is the registry or state name of
+    the body native search reads from the configuration files."""
 
     async def test_separator_normalized_names(self):
         fuzzy = await self.go(query="guest-mode", search_types=["helper"], exact_match=False)
@@ -766,7 +768,9 @@ class ContractTests(unittest.TestCase):
 
     def test_the_retired_warnings_are_gone(self):
         self.assertEqual(reply.WARNINGS, (reply.WARNING_ENTITY_SKIPPED, reply.WARNING_CONFIG_SKIPPED,
-                                          reply.WARNING_AMBIGUOUS_FLOOR))
+                                          reply.WARNING_AMBIGUOUS_FLOOR,
+                                          # HAMCP-537: the configuration files read added one.
+                                          reply.WARNING_CONFIG_FILES_DIFFER))
         self.assertFalse(hasattr(reply, "WARNING_STATE_PAGE_ONLY"))
         self.assertFalse(hasattr(reply, "WARNING_COMPOSED_NAME"))
         # HAMCP-520: every mode filters by state before paging, so the

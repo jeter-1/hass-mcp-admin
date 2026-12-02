@@ -507,7 +507,8 @@ class DependencyBuildAuthorityTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(pending, return_exceptions=True)
         self.assertEqual([delay for delay, _ in deadlines], [index_module.BUILD_TIMEOUT_SECONDS])
         self.assertEqual(self.network.calls, ["/config", "/states"])
-        self.assertEqual(self.index.health()["last_build_failure_category"], "TimeoutError")
+        # HAMCP-570: a closed category, never the exception class name.
+        self.assertEqual(self.index.health()["last_build_failure_category"], "timeout")
         self.assertIsNone(self.index.snapshot)
         self.assert_cleaned()
         await self.unrelated_authority()

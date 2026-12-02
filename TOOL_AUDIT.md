@@ -2,6 +2,96 @@
 
 Date: 2026-07-10
 
+## Stuck watch snapshots (2.13.0 build, HAMCP-389)
+
+There is no new tool, route, permission or Home Assistant write (Josh, B6:
+"Approved as recommended"). One public input is added and one Engineering-local
+deletion becomes reachable.
+
+**`set_automation_trace_watch`**
+- New optional input `drop_snapshots` (strict boolean, default false). It is a
+  `remove` input only: sending it on `add`, `list` or `renew`, false included,
+  is refused as `invalid_arguments`, with no Core call.
+- `remove` with `drop_snapshots: true` also deletes that watch's own held
+  snapshots (origin `trace_watch`, its watch ID) from Engineering's store, in
+  the same store transaction. Manual snapshots, other watches' snapshots and
+  Home Assistant data are never touched; no Core frame is sent. The reply adds
+  `dropped_snapshot_count` on every `remove`.
+- The required `remove` audit row adds `drop_snapshots` and
+  `dropped_snapshot_ids` (sorted). It is written before the commit; when it
+  cannot be written, nothing is removed or deleted. Record files are unlinked
+  only after the index no longer names them.
+- Without the flag, `remove` keeps the snapshots until the 90-day retention,
+  as before. A lapsed watch cannot be removed; renew it, then remove it with
+  the flag.
+- Watch rows add `oldest_held_at` (the capture time of the oldest held
+  snapshot, from the index), the runtime-only `recent_protected_count` (runs
+  refused as `failures_protected` in the last hour) and `stuck` (at quota and
+  `recent_protected_count` above 0). `counter_scopes` names the new count.
+- Server health adds `stuck` (at most 10 watches, the most refusals first) and
+  `stuck_count`, refreshed at the next store transaction.
+
+**Store.** Unchanged: no new stored key, sidecar field or slot model. The new
+counts are held in memory and reset on restart.
+
+## Changes without a new tool (2.4.2-beta.17)
+
+The 2.4.2-beta.17 items add no tool, route, permission or add-on option. The
+catalog is unchanged: 117 tools, 91 Engineering (66 native and 25 canonical)
+and 26 delegated reads, or 118 with the optional `ha_config_get_yaml`
+enabled (27 delegated). Stuck watch snapshots (HAMCP-389) are in their
+section above; native configuration bodies (HAMCP-537) are in the native
+search row below.
+
+- **`ha_search` (HAMCP-537).** Automation and script bodies come from the
+  read-only configuration mount as saved, and scenes from Core states and
+  the registry, instead of the delegated sub-calls; the flow-helper
+  sub-call stays. The input schema is unchanged. Replies add
+  `metadata.config_bodies` (`files_as_saved`), the `not_searched` codes
+  `body_source_failed` and `body_not_read` and the warning
+  `config_files_differ`, and `data_providers` (reply and catalog row) adds
+  `mounted_configuration`. The `automation_subcall_incomplete`,
+  `script_subcall_incomplete` and `scene_subcall_incomplete` reasons are
+  removed; `helper_subcall_incomplete` remains.
+- **Failure names (HAMCP-570).** Client-facing `FailureResponse.error` is a
+  closed set (Engineering class names, `InvalidRequest`, `InternalError`);
+  `failure_category`, `error_category` and health `last_error_category` are
+  snake_case categories; `invalid_request` and `internal_server_error`
+  details carry `reason` instead of `exception_type`. No schema change.
+- **`get_entity` (HAMCP-541).** Adds `last_changed_local`,
+  `last_updated_local`, `last_reported_local` and
+  `metadata.home_assistant_timezone`, from one extra `GET /config` read. It
+  does not return `entity_category` (HAMCP-578).
+- **`get_automation_config` (HAMCP-541).** Accepts an automation entity_id
+  as well as an internal id, returns the structured envelope with
+  `metadata.automation_id` and `metadata.config_source`, and marks a cut
+  configuration with `data.response_completeness`.
+- **`list_entity_registry` (HAMCP-578).** Each row adds `entity_category`,
+  as Core sends it. No new read.
+- **`get_logbook` (HAMCP-577).** Name mode also matches a row by its own
+  line name; `filter.match_basis` and the completeness notes change, and
+  the `name_matched_no_entity` refusal is removed. No schema change.
+- **`get_audit_log` (HAMCP-555).** Walks and the summary read the rotated
+  `audit.jsonl.1` too; the summary `scope` is `retained_audit_files`;
+  trailers may carry `retention`; new `read_busy` reason
+  `audit_log_rotating`. No schema change.
+- **`configuration_integrity_analysis` (HAMCP-482).** Checks scripts and
+  YAML template entities for missing entities (E003), with new script
+  bounds; the template coverage row is no longer `not_supported`.
+- **Inventory reads (HAMCP-307).** `dashboard_integrity_analysis` and
+  `capture_automation_baseline` keep only the needed fields of each
+  inventory row; the read caps rise to 16 MiB per read and 36 MiB per
+  dashboard analysis. No schema or reply-shape change.
+- **`get_history_slices` (HAMCP-565, HAMCP-583).** Reads the window start
+  until slice 0 has been checked and re-reads slice 0 at most once, within
+  the 12-read cap; cursors are version 2; the description says so. No
+  schema change.
+- **Cancellation (HAMCP-568).** A caller's cancellation while the upstream
+  session closes ends as a cancellation, not an upstream `internal_error`.
+- **Capture audit (HAMCP-566).** A snapshot stored and evicted in one poll
+  is listed once, in `evicted_snapshot_ids`; the optional
+  `same_poll_store_evict_count` gives how many.
+
 ## State runs (2.4.2-beta.16, HAMCP-547)
 
 `get_state_runs` is a native, read-only, Engineering-owned evidence tool:
@@ -394,7 +484,19 @@ or write path. The native search row is the last one below.
     four Core profiles (`core.basic_rest_read`,
     `core.basic_websocket_read`, `core.non_device_registry_read`,
     `core.direct_device_registry_read`). No automation, script or scene
-    configuration is read (S1).
+    configuration is read through Core (S1).
+  - Automation and script bodies (HAMCP-537, 2.13.0): read from the
+    read-only configuration mount as saved (`search/config_files.py`,
+    `core_contracts.CONFIG_FILES`): `configuration.yaml` and its includes,
+    packages and blueprints, once per search, with no Core API call.
+    `secrets.yaml` is never opened and `!secret` and `!env_var` are never
+    resolved, so a secret's name can match and its value never can. Each
+    body is tied to its loaded entity through the entity registry, scored
+    (numeric values included), then dropped; `metadata.config_bodies` is
+    `files_as_saved`. A failed read leaves those rows name-only
+    (`not_searched` `body_source_failed`); a file item with no loaded entity
+    raises the `config_files_differ` warning. Scenes are matched from their
+    Core state attributes. Neither has a fallback.
   - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
     `search_types` asks for them. The engine reads
     `lovelace/dashboards/list` and each chosen storage dashboard's
@@ -404,15 +506,15 @@ or write path. The native search row is the last one below.
     (`not_searched` `yaml_dashboards_skipped`). A record carries
     `url_path`, `title`, the score and the match flags, never a body. A
     flow-helper record carries its `entry_id`.
-  - Sub-calls: the automation, script, scene and flow-helper
-    buckets come from fixed pages of the delegated `ha_search`, which is
+  - Sub-calls: the flow-helper bucket (only, since HAMCP-537) comes
+    from fixed pages of the delegated `ha_search`, which is
     internal-only (never listed, no `ha_mcp__ha_search`) and keeps its own
     Core requirement, `core.delegated_device_effective_area`. Pages are 150
     rows and step down to 30, 6 and 1 only when a page is too large; a scan
     stops at 20,000 rows, 300 page calls per bucket or 60 seconds. Without
-    ha-mcp admitted those buckets are `subcall_not_admitted`.
+    ha-mcp admitted that bucket is `subcall_not_admitted`.
   - A numeric-like query, or a helper probe that does not show a clean
-    scrub, withholds body matching for the body buckets
+    scrub, withholds body matching for the helper bucket
     (`body_numeric_query`, `body_scrub_degraded`, `body_scrub_unverified`).
     The pages are still read, and their rows are matched by name only, so
     `not_searched` there means the bodies were not matched (HAMCP-525).

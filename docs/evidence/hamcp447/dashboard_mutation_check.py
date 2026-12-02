@@ -197,8 +197,10 @@ MUTANTS = {
          '    if True:\n        names.update(("dashboards", "dashboard_config"))\n'),)),
     "config_read_undeclared": (CONFIGS, (
         ('        names.update(("dashboards", "dashboard_config"))\n', '        names.update(("dashboards",))\n'),)),
+    # HAMCP-537: the helper scan is the only sub-call left.
     "dashboard_subcall_scanned": (CONFIGS, (
-        ('if search_type not in types or search_type == "dashboard":', "if search_type not in types:"),)),
+        ('    if "helper" in types:\n        results["helper"] = _storage_helpers',
+         '    if "helper" in types or "dashboard" in types:\n        results["helper"] = _storage_helpers'),)),
     "wiring_skipped": (CONFIGS, (
         ('    if "dashboard" in types:\n        # HAMCP-447: over the list',
          "    if False:\n        # HAMCP-447: over the list"),)),

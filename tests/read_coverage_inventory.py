@@ -24,8 +24,10 @@ Usage (repository root):
     python tests/read_coverage_inventory.py --check
     python tests/read_coverage_inventory.py --write
 
-``--write`` records the current inventories in the matrix, refreshes cited
-line numbers from their anchors and regenerates the Markdown tables. It does
+``--write`` records the current inventories in the matrix and regenerates the
+Markdown tables. It refuses (and writes nothing) while any citation does not
+resolve to exactly one place; citations name a file and an anchor, never a line
+number, so source edits elsewhere in a cited file do not change the matrix. It does
 not map new items: the coverage checks in the test still fail until every new
 tool, reader purpose and Core profile appears in a matrix entry.
 """
@@ -236,21 +238,57 @@ def iter_refs(matrix: dict[str, Any]):
             yield "non_source_tools", ref
 
 
-def _refresh_line(ref: dict[str, Any]) -> None:
-    lines = (REPO / ref["path"]).read_text(encoding="utf-8").splitlines()
-    hits = [n for n, text in enumerate(lines, 1) if ref["anchor"] in text]
-    if not hits:
-        raise SystemExit(f"anchor not found: {ref['path']}: {ref['anchor']!r}")
-    if ref.get("line") not in hits:
-        ref["line"] = min(hits, key=lambda n: abs(n - int(ref.get("line") or 0)))
+CITATION_KEYS = ("path", "anchor")
+
+
+def anchor_hits(lines: list[str], anchor: str) -> list[int]:
+    """Return the 1-based lines where ``anchor`` starts.
+
+    A ``\\n`` in the anchor separates fragments that must appear, in order, on
+    consecutive lines; this pins a cited line whose own text repeats in its file.
+    """
+
+    parts = anchor.split("\n")
+    return [
+        n + 1
+        for n in range(len(lines) - len(parts) + 1)
+        if all(part in lines[n + k] for k, part in enumerate(parts))
+    ]
+
+
+def citation_error(ref: dict[str, Any]) -> str | None:
+    """Explain why a citation does not resolve to exactly one place, or None.
+
+    Citations carry no line number (HAMCP-567): a stored line had to be
+    refreshed on every ``--write``, so unrelated pull requests conflicted.
+    """
+
+    if sorted(ref) != sorted(CITATION_KEYS):
+        return f"citation keys must be exactly {list(CITATION_KEYS)}: {sorted(ref)}"
+    if not isinstance(ref["anchor"], str) or any(not part.strip() for part in ref["anchor"].split("\n")):
+        return f"anchor must be non-empty text on every line: {ref['path']}"
+    target = REPO / ref["path"]
+    if not target.is_file():
+        return f"cited file is missing: {ref['path']}"
+    hits = anchor_hits(target.read_text(encoding="utf-8").splitlines(), ref["anchor"])
+    if len(hits) != 1:
+        return f"anchor matches {len(hits)} places (needs exactly 1): {ref['path']}: {ref['anchor']!r}"
+    return None
 
 
 def _cell(text: Any) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
+def _code(text: str) -> str:
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if fence != "`" else ""
+    return f"{fence}{pad}{_cell(text)}{pad}{fence}"
+
+
 def _refs(item: dict[str, Any]) -> str:
-    return "<br>".join(f"`{r['path'].split('/')[-1]}:{r['line']}`" for r in item.get("refs", ()))
+    cited = ((r["path"].split("/")[-1], r["anchor"].replace("\n", " ⏎ ")) for r in item.get("refs", ()))
+    return "<br>".join(f"`{name}` {_code(anchor)}" for name, anchor in cited)
 
 
 def render_markdown_block(matrix: dict[str, Any]) -> str:
@@ -369,8 +407,9 @@ def generated_block(text: str) -> str:
 
 def write() -> None:
     matrix = load_matrix()
-    for _, ref in iter_refs(matrix):
-        _refresh_line(ref)
+    errors = [error for _, ref in iter_refs(matrix) if (error := citation_error(ref))]
+    if errors:
+        raise SystemExit("\n".join(errors))
     matrix["inventory"] = inventory_record()
     MATRIX_JSON.write_text(json.dumps(matrix, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     text = MATRIX_MD.read_text(encoding="utf-8")

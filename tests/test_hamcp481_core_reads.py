@@ -877,8 +877,11 @@ class ReachabilityTests(unittest.TestCase):
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
                 f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
+            # HAMCP-537: the tool binds the configuration files read
+            # (config_files.read_bodies) with its known secrets.
             ("ha_mcp_engineering/tools/search.py", (
-                "ha_mcp_engineering.search", "ha_mcp_engineering.search.engine")),
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
+                "ha_mcp_engineering.search.engine")),
             ("ha_mcp_engineering/tools/search.py", (
                 "ha_mcp_engineering.search.reply", "ha_mcp_engineering.search.reply.SearchError",
                 "ha_mcp_engineering.search.reply.warning_codes")),

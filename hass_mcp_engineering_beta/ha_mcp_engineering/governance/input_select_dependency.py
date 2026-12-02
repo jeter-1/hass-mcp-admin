@@ -45,6 +45,7 @@ from ..dependency.state_trigger_values import (
     StateTriggerValues,
     option_effect,
 )
+from ..errors import client_error_category
 from .helper_dependency import (
     HelperDependencyRiskService,
     _failed_binding,
@@ -299,7 +300,7 @@ async def read_input_select_dependency_risk(
             "provenance": {
                 "provider": "dependency_index",
                 "completeness": "failed",
-                "failure_category": type(exc).__name__[:64],
+                "failure_category": client_error_category(exc),
                 "fallback": "none",
                 "fallback_occurred": False,
             },
