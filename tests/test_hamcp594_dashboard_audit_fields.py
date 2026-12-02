@@ -10,6 +10,7 @@ did for the trace snapshot tools. Synthetic arguments only.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import inspect
 import json
 from pathlib import Path
@@ -24,6 +25,8 @@ from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.routing import _dashboard_config_audit_parameters  # noqa: E402
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
+# A module import, so its test classes are not collected again here.
+from tests import test_beta_v2 as beta  # noqa: E402
 from tests.test_hamcp164_core_gate_fail_closed import (  # noqa: E402
     RecordingCore,
     call,
@@ -119,6 +122,86 @@ class GatewayAuditRowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(parameters["view"])
         self.assertIsNone(parameters["card_path"])
         self.assertNotIn(marker, json.dumps(parameters))
+
+
+class RealToolGatewayAuditTests(unittest.TestCase):
+    """The real tool behind the real gateway: a refused read is still audited.
+
+    #609 review r1 (594-R1-01): a selection the provider refuses returns
+    ``invalid_request``, and the gateway's value-free refusal row dropped the
+    slice. Josh's Q-E limits the ``routing.py`` change to ``view`` and
+    ``card_path``; ``url_path`` on that row is not changed here.
+    """
+
+    setUpClass = classmethod(beta.BetaApplicationTests.setUpClass.__func__)
+    tearDownClass = classmethod(beta.BetaApplicationTests.tearDownClass.__func__)
+    initialize = beta.BetaApplicationTests.initialize
+    rpc = beta.BetaApplicationTests.rpc
+
+    def read(self, arguments, request_id):
+        self.assertEqual(self.initialize(f"/{beta.SECRET}/mcp").status_code, 200)
+        transport = beta.FakeDashboardMcpTransport()
+        audit_path = Path(self.tempdir.name) / "audit.jsonl"
+        configured = replace(
+            beta.beta_settings(str(audit_path)),
+            upstream_dashboard_mcp_url="http://ha-mcp:9583/synthetic-594-dashboard-secret/mcp",
+        )
+        beta.UPSTREAM_DASHBOARD.configure(configured, transport=transport)
+        try:
+            _response, body = self.rpc(
+                "tools/call",
+                {"name": "get_dashboard_config", "arguments": arguments},
+                request_id=request_id,
+            )
+        finally:
+            beta.UPSTREAM_DASHBOARD.configure(beta.beta_settings("audit.jsonl"))
+        text = audit_path.read_text(encoding="utf-8")
+        tool_calls = [
+            record for record in map(json.loads, filter(str.strip, text.splitlines()))
+            if record.get("request_id") == request_id and record.get("event") == "tool_call"
+        ]
+        self.assertEqual(len(tool_calls), 1, tool_calls)
+        payload = json.loads(body["result"]["content"][0]["text"])
+        return payload, len(transport.calls), tool_calls[0], text
+
+    def test_a_valid_slice_is_recorded(self):
+        payload, dispatched, record, _text = self.read(
+            {"url_path": "fixture-dashboard", "view": 0, "card_path": "/cards/0"},
+            "hamcp594-real-valid")
+        self.assertTrue(payload["success"], payload)
+        self.assertEqual(dispatched, 1)
+        self.assertEqual(record["parameters"]["view"], 0)
+        self.assertEqual(record["parameters"]["card_path"], "/cards/0")
+
+    def test_an_unresolved_selection_is_still_recorded(self):
+        payload, dispatched, record, _text = self.read(
+            {"url_path": "fixture-dashboard", "view": 7, "card_path": "/cards/0"},
+            "hamcp594-real-unresolved")
+        self.assertFalse(payload["success"])
+        self.assertEqual(payload["error_code"], "invalid_request")
+        self.assertEqual(payload["details"]["failure_category"], "invalid_selection")
+        self.assertEqual(dispatched, 1)
+        parameters = record["parameters"]
+        self.assertEqual(parameters["validation"], "rejected")
+        self.assertEqual(parameters["view"], 7)
+        self.assertIs(type(parameters["view"]), int)
+        self.assertEqual(parameters["card_path"], "/cards/0")
+
+    def test_a_malformed_selection_is_recorded_as_none_and_never_copied(self):
+        marker = "synthetic-594-real-rejected"
+        payload, dispatched, record, text = self.read(
+            {"url_path": "fixture-dashboard", "view": f"{marker}\n", "card_path": f"/{marker}"},
+            "hamcp594-real-malformed")
+        self.assertFalse(payload["success"])
+        self.assertEqual(payload["error_code"], "invalid_request")
+        self.assertEqual(dispatched, 0)
+        parameters = record["parameters"]
+        self.assertEqual(parameters["validation"], "rejected")
+        self.assertIn("view", parameters)
+        self.assertIn("card_path", parameters)
+        self.assertIsNone(parameters["view"])
+        self.assertIsNone(parameters["card_path"])
+        self.assertNotIn(marker, text)
 
 
 if __name__ == "__main__":

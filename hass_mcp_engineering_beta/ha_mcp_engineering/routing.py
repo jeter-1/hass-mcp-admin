@@ -1628,6 +1628,13 @@ class AuthenticatedMcpGateway:
                             "argument_fields": sorted(allowed.intersection(parameters)),
                             "unknown_fields_present": any(key not in allowed for key in parameters),
                         }
+                    if tool_name == "get_dashboard_config":
+                        # HAMCP-594 (Q-E): a refused read still records the
+                        # slice it asked for, through the provider's checks;
+                        # a rejected value is None and never copied.
+                        selection = _dashboard_config_audit_parameters(parameters)
+                        audit_parameters["view"] = selection["view"]
+                        audit_parameters["card_path"] = selection["card_path"]
                     if (
                         capability.get("category")
                         == "upstream_read_gateway"
