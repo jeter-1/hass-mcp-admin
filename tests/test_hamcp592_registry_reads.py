@@ -354,6 +354,30 @@ class EntityListModeTests(RegistryTestCase):
                     ws_map={ENTITY_LIST: [LAMP, LAMP_2, plug]})
                 self.assertEqual([row["entity_id"] for row in reply["data"]["entities"]], expected)
 
+    async def test_a_list_cursor_is_bound_to_domain_and_platform(self):
+        # Both lamps are synthetic lights, so every narrowing below keeps the same
+        # match set: only the arguments differ, and the cursor must still be refused
+        # (Cursor review #610 R1-01).
+        ws_map = {ENTITY_LIST: [LAMP, LAMP_2]}
+        for issued in ({"domain": "light"}, {"platform": "synthetic"}):
+            first, _, _ = await native(
+                lambda: compatibility.list_entity_registry(limit=1, **issued), ws_map=ws_map)
+            self.assertTrue(first["data"]["has_more"])
+            cursor = first["data"]["next_cursor"]
+            second, _, _ = await native(
+                lambda: compatibility.list_entity_registry(limit=1, cursor=cursor, **issued),
+                ws_map=ws_map)
+            self.assertEqual([row["entity_id"] for row in second["data"]["entities"]],
+                             ["light.synthetic_lamp_2"])
+            for replay in ({}, {"domain": "switch"}, {"domain": "light", "platform": "synthetic"},
+                           {"platform": "synthetic"} if "domain" in issued else {"domain": "light"}):
+                with self.subTest(issued=issued, replay=replay):
+                    reply, _, ws = await native(
+                        lambda: compatibility.list_entity_registry(cursor=cursor, **replay),
+                        ws_map=ws_map)
+                    self.assertEqual(reply["error_code"], ErrorCode.INVALID_CURSOR.value)
+                    self.assertEqual(ws.await_count, 0)
+
 
 class EntityRefusalTests(RegistryTestCase):
     """Every refusal happens before any Core read (the WS map is empty)."""

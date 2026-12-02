@@ -648,7 +648,7 @@ Write paths: none.
 <a id="entity-registry"></a>
 #### Entity registry (metadata, availability, exposure) (`entity_registry`)
 
-Completeness: **partial**. Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids or unique_id, up to 50 entities per call) or ha_get_entity. Mutation profiles are runtime-only and only signed for Core 2026.10.x.
+Completeness: **partial**. Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-50 ids per call, or unique_id, resolved in full and paged by limit) or ha_get_entity. Mutation profiles are runtime-only and only signed for Core 2026.10.x.
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
@@ -663,7 +663,7 @@ Completeness: **partial**. Direct list is a slim projection; the full registry r
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
-| RCG-053 | Entity registry list richness (labels/categories/aliases) in bulk | feature_work | list_entity_registry list mode projects only 8 fields (entity_category added by HAMCP-578). HAMCP-592 A1 returns the full row by exact lookup, up to 50 entities per call; a bulk label/category/alias inventory across the whole registry still needs a wider bounded list projection or a delegated paged read. | - |
+| RCG-053 | Entity registry list richness (labels/categories/aliases) in bulk | feature_work | list_entity_registry list mode projects only 8 fields (entity_category added by HAMCP-578). HAMCP-592 A1 returns the full row by exact lookup (entity_ids, 1-50 ids per call, or unique_id, resolved in full and paged by limit); a bulk label/category/alias inventory across the whole registry still needs a wider bounded list projection or a delegated paged read. | - |
 | RCG-054 | Entity registry delete/remove and platform-owned fields | owner_decision | Contract allows only the closed field allowlist via config/entity_registry/update; no remove path. | - |
 
 <a id="device-registry"></a>
