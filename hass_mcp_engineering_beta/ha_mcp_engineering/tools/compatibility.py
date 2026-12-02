@@ -20,7 +20,7 @@ import secrets
 import time
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field, WithJsonSchema
 
@@ -1275,10 +1275,110 @@ async def reload_domain(domain: str) -> str:
 # ----- Registries ------------------------------------------------------------
 
 
+# HAMCP-592 (A7): the floors view's reply keys and area keys, closed.
+FLOORS_VIEW_KEYS = (
+    "floors", "unassigned_areas", "orphaned_areas", "floor_count", "area_count",
+    "unassigned_count", "orphaned_count",
+)
+AREA_KEYS = (
+    "aliases", "area_id", "floor_id", "humidity_entity_id", "icon", "labels", "name",
+    "picture", "temperature_entity_id", "created_at", "modified_at",
+)
+
+
+def _refuse(field: str, reason: str) -> GovernanceError:
+    return GovernanceError(
+        ErrorCode.VALIDATION_FAILURE, details={"field": field, "reason": reason}
+    )
+
+
+def _registry_rows(rows: Any, identity: str, category: str) -> list[dict]:
+    """A registry list: a list of objects, each with a string ``identity``."""
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and isinstance(row.get(identity), str) for row in rows
+    ):
+        raise HomeAssistantApiError(
+            details={"endpoint_category": category, "status": "malformed_response"}
+        )
+    return rows
+
+
+def _closed_keys(value: Any, field: str, allowed: tuple[str, ...]) -> list[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise _refuse(field, "not_a_list")
+    if not value:
+        raise _refuse(field, "count_out_of_range")
+    if not all(isinstance(key, str) and key in allowed for key in value):
+        raise _refuse(field, "unknown_key")
+    return list(dict.fromkeys(value))
+
+
+def _floor_level(floor: dict) -> int:
+    level = floor.get("level")
+    return level if type(level) is int else 0
+
+
 @mcp.tool()
-async def list_areas() -> str:
-    """The area registry: area_id and name for every area."""
-    return dump(await ws_command({"type": "config/area_registry/list"}))
+async def list_areas(
+    view: Literal["areas", "floors"] = "areas",
+    fields: list[str] | None = None,
+    area_fields: list[str] | None = None,
+) -> str:
+    """The area registry: area_id and name for every area.
+    view="floors": floors by level (no level counts as 0), each with its
+    areas nested; areas with no floor in unassigned_areas, areas whose
+    floor_id names no floor in orphaned_areas; floor_count, area_count,
+    unassigned_count and orphaned_count. With view="floors", fields keeps
+    those reply keys and area_fields these area keys: aliases, area_id,
+    floor_id, humidity_entity_id, icon, labels, name, picture,
+    temperature_entity_id, created_at, modified_at. Unknown keys are
+    refused."""
+    if view not in ("areas", "floors"):
+        raise _refuse("view", "not_a_view")
+    if view == "areas":
+        for field, value in (("fields", fields), ("area_fields", area_fields)):
+            if value is not None:
+                raise _refuse(field, "not_allowed_with_areas_view")
+        return dump(await ws_command({"type": "config/area_registry/list"}))
+    keep = _closed_keys(fields, "fields", FLOORS_VIEW_KEYS)
+    area_keep = _closed_keys(area_fields, "area_fields", AREA_KEYS)
+    areas = _registry_rows(
+        await ws_command({"type": "config/area_registry/list"}), "area_id", "area_registry"
+    )
+    floors = _registry_rows(
+        await ws_command({"type": "config/floor_registry/list"}), "floor_id", "floor_registry"
+    )
+
+    def project(area: dict) -> dict:
+        return area if area_keep is None else {key: area.get(key) for key in area_keep}
+
+    nested: dict[str, list] = {floor["floor_id"]: [] for floor in floors}
+    unassigned, orphaned = [], []
+    for area in areas:
+        floor_id = area.get("floor_id")
+        if floor_id is None:
+            unassigned.append(project(area))
+        elif floor_id in nested:
+            nested[floor_id].append(project(area))
+        else:
+            orphaned.append(project(area))
+    reply = {
+        "floors": [
+            {**floor, "areas": nested[floor["floor_id"]]}
+            for floor in sorted(floors, key=_floor_level)
+        ],
+        "unassigned_areas": unassigned,
+        "orphaned_areas": orphaned,
+        "floor_count": len(floors),
+        "area_count": len(areas),
+        "unassigned_count": len(unassigned),
+        "orphaned_count": len(orphaned),
+    }
+    if keep is not None:
+        reply = {key: reply[key] for key in keep}
+    return dump(reply)
 
 
 @mcp.tool()
@@ -1324,49 +1424,265 @@ async def list_devices(query: str = "", limit: int = 100, cursor: ListCursor = "
     )
 
 
+# HAMCP-592 (A1): the entity options a lookup row serves, by namespace.
+# Everything else (lock default_code, integration hashes, nested maps) is
+# withheld and counted in options_withheld.
+ENTITY_OPTIONS_ALLOWLIST = {
+    "sensor": ("display_precision", "suggested_display_precision", "unit_of_measurement"),
+    "sensor.private": ("suggested_unit_of_measurement",),
+    "number": ("unit_of_measurement",),
+    "weather": (
+        "temperature_unit", "pressure_unit", "precipitation_unit", "wind_speed_unit",
+        "visibility_unit",
+    ),
+    "conversation": ("should_expose",),
+    "cloud.alexa": ("should_expose",),
+    "cloud.google_assistant": ("should_expose",),
+    "switch_as_x": ("entity_id", "invert"),
+}
+MAX_ENTITY_LOOKUP_IDS = 50
+MAX_UNIQUE_ID_CHARS = 255
+REGISTRY_SLUG = re.compile(r"[a-z0-9_]{1,64}\Z", re.ASCII)
+
+
+def _entity_malformed() -> HomeAssistantApiError:
+    return HomeAssistantApiError(
+        details={"endpoint_category": "entity_registry", "status": "malformed_response"}
+    )
+
+
+def _filtered_options(options: dict) -> tuple[dict, int]:
+    served, withheld = {}, 0
+    for namespace, values in options.items():
+        allowed = ENTITY_OPTIONS_ALLOWLIST.get(namespace)
+        if allowed is None or not isinstance(values, dict):
+            withheld += len(values) if isinstance(values, dict) else 1
+            continue
+        kept = {
+            key: value for key, value in values.items()
+            if key in allowed and (value is None or isinstance(value, (str, int, float, bool)))
+        }
+        withheld += len(values) - len(kept)
+        if kept:
+            served[namespace] = kept
+    return served, withheld
+
+
+def _checked_entry(entity_id: str, entry: Any) -> dict | None:
+    """One ``get_entries`` value: None (absent) or Core's extended entry."""
+    if entry is None:
+        return None
+    options = entry.get("options", {}) if isinstance(entry, dict) else None
+    if not (
+        isinstance(entry, dict)
+        and entry.get("entity_id") == entity_id
+        and isinstance(entry.get("aliases", []), list)
+        and all(alias is None or isinstance(alias, str) for alias in entry.get("aliases", []))
+        and isinstance(entry.get("labels", []), list)
+        and all(isinstance(label, str) for label in entry.get("labels", []))
+        and isinstance(entry.get("categories", {}), dict)
+        and all(isinstance(value, str) for value in entry.get("categories", {}).values())
+        and isinstance(options, dict)
+    ):
+        raise _entity_malformed()
+    return entry
+
+
+async def _entity_entries(entity_ids: list[str]) -> dict[str, dict | None]:
+    entries: dict[str, dict | None] = {}
+    for start in range(0, len(entity_ids), MAX_ENTITY_LOOKUP_IDS):
+        chunk = entity_ids[start : start + MAX_ENTITY_LOOKUP_IDS]
+        reply = await ws_command({"type": "config/entity_registry/get_entries", "entity_ids": chunk})
+        if not isinstance(reply, dict) or set(reply) != set(chunk):
+            raise _entity_malformed()
+        entries.update({entity_id: _checked_entry(entity_id, reply[entity_id]) for entity_id in chunk})
+    return entries
+
+
+def _unique_devices(devices: list[dict]) -> dict[str, dict]:
+    """Device rows by id; an id with conflicting rows is dropped."""
+    found: dict[str, dict] = {}
+    conflicting: set[str] = set()
+    for device in devices:
+        device_id = device["id"]
+        if device_id in found and found[device_id] != device:
+            conflicting.add(device_id)
+        found.setdefault(device_id, device)
+    return {key: value for key, value in found.items() if key not in conflicting}
+
+
+async def _entity_lookup_rows(entries: list[dict]) -> list[dict]:
+    """Lookup rows: the registry fields, derived flags and enrichment."""
+    devices = _unique_devices(_registry_rows(
+        await ws_command({"type": "config/device_registry/list"}), "id", "device_registry"
+    ))
+    areas = {row["area_id"]: row for row in _registry_rows(
+        await ws_command({"type": "config/area_registry/list"}), "area_id", "area_registry"
+    )}
+    floors = {row["floor_id"]: row for row in _registry_rows(
+        await ws_command({"type": "config/floor_registry/list"}), "floor_id", "floor_registry"
+    )}
+    labels = {row["label_id"]: row for row in _registry_rows(
+        await ws_command({"type": "config/label_registry/list"}), "label_id", "label_registry"
+    )}
+    device_areas = {
+        device_id: effective_device_area_id(device, devices) for device_id, device in devices.items()
+    }
+    rows = []
+    for e in entries:
+        area_id = effective_entity_area_id(e, device_areas)
+        area = areas.get(area_id) if area_id is not None else None
+        floor = floors.get(area.get("floor_id")) if area is not None else None
+        device_labels = devices.get(e.get("device_id"), {}).get("labels")
+        label_ids = set(e.get("labels", []))
+        if isinstance(device_labels, list):
+            label_ids |= {label for label in device_labels if isinstance(label, str)}
+        options, withheld = _filtered_options(e.get("options", {}))
+        rows.append({
+            "entity_id": e["entity_id"],
+            "name": e.get("name") or e.get("original_name"),
+            "platform": e.get("platform"),
+            "device_id": e.get("device_id"),
+            "area_id": e.get("area_id"),
+            "disabled_by": e.get("disabled_by"),
+            "hidden_by": e.get("hidden_by"),
+            "entity_category": e.get("entity_category"),
+            "registry_name": e.get("name"),
+            "original_name": e.get("original_name"),
+            "aliases": e.get("aliases", []),
+            "categories": e.get("categories", {}),
+            "device_class": e.get("device_class"),
+            "original_device_class": e.get("original_device_class"),
+            "icon": e.get("icon"),
+            "labels": e.get("labels", []),
+            "unique_id": e.get("unique_id"),
+            "config_entry_id": e.get("config_entry_id"),
+            "options": options,
+            "options_withheld": withheld,
+            "enabled": e.get("disabled_by") is None,
+            "hidden": e.get("hidden_by") is not None,
+            "uses_device_name": e.get("name") == "" and bool(e.get("device_id")),
+            "area": (area.get("name") or None) if area is not None else None,
+            "floor": (floor.get("name") or None) if floor is not None else None,
+            "label_names": [
+                (labels.get(label_id) or {}).get("name") or label_id
+                for label_id in sorted(label_ids)
+            ],
+        })
+    return rows
+
+
+def _entity_lookup_arguments(query, entity_ids, unique_id, domain, platform) -> list[str] | None:
+    """Refuse a bad combination or shape before any Core read; the exact ids."""
+    if entity_ids is not None and not isinstance(entity_ids, list):
+        raise _refuse("entity_ids", "not_a_list")
+    if entity_ids is not None and unique_id:
+        raise _refuse("unique_id", "exclusive_with_entity_ids")
+    if (entity_ids is not None or unique_id) and query:
+        raise _refuse("query", "not_allowed_with_lookup")
+    if entity_ids is not None:
+        for field, value in (("domain", domain), ("platform", platform)):
+            if value:
+                raise _refuse(field, "not_allowed_with_entity_ids")
+        if not 1 <= len(entity_ids) <= MAX_ENTITY_LOOKUP_IDS:
+            raise _refuse("entity_ids", "count_out_of_range")
+        if not all(isinstance(value, str) and STRICT_ENTITY_ID.fullmatch(value) for value in entity_ids):
+            raise _refuse("entity_ids", "not_an_entity_id")
+    if not isinstance(unique_id, str) or len(unique_id) > MAX_UNIQUE_ID_CHARS or not unique_id.isprintable():
+        raise _refuse("unique_id", "invalid")
+    for field, value in (("domain", domain), ("platform", platform)):
+        if not isinstance(value, str) or (value and not REGISTRY_SLUG.fullmatch(value)):
+            raise _refuse(field, "invalid")
+    return sorted(set(entity_ids)) if entity_ids is not None else None
+
+
 @mcp.tool()
-async def list_entity_registry(query: str = "", limit: int = 100, cursor: ListCursor = "") -> str:
+async def list_entity_registry(
+    query: str = "",
+    limit: int = 100,
+    cursor: ListCursor = "",
+    entity_ids: list[str] | None = None,
+    unique_id: str = "",
+    domain: str = "",
+    platform: str = "",
+) -> str:
     """The entity registry: platform, device_id, area, disabled/hidden
     status. This is where stale entity references and orphaned entities
     show up. Optional substring filter on entity_id/name.
     Each row also has entity_category as Core sends it: null, config or
     diagnostic.
+    domain and platform filter exactly. Exact lookup, not with query:
+    entity_ids (1-50 ids) or unique_id (exact; domain and platform narrow
+    it). A lookup row adds registry_name (Core's raw name), original_name,
+    aliases, categories, device_class, original_device_class, icon, labels,
+    unique_id, config_entry_id, enabled, hidden, uses_device_name, the
+    effective area and floor names, label_names, and options limited to
+    display, unit and assistant-exposure keys (options_withheld counts the
+    rest); errors names the ids with no entry. A cursor needs the same
+    lookup arguments.
     Returns at most limit rows; total counts every match and truncated is
     true when more matched than were returned.
     Pages in entity_id order: pass next_cursor back as cursor, with the same
     query, while has_more is true. Each page reflects its own read; a changed
     match set or a server restart refuses the cursor, so start again without
     one. A row too large for any page is named in omitted_ids."""
+    ids = _entity_lookup_arguments(query, entity_ids, unique_id, domain, platform)
     q = query.lower()
     codec = LIST_ENTITY_REGISTRY_CURSORS
-    fingerprint = codec.fingerprint({"query": q})
+    if ids is not None:
+        key = {"query": "", "entity_ids": ids}
+    elif unique_id:
+        key = {"query": "", "unique_id": unique_id, "domain": domain, "platform": platform}
+    elif domain or platform:
+        key = {"query": q, "domain": domain, "platform": platform}
+    else:
+        key = {"query": q}
+    fingerprint = codec.fingerprint(key)
     position = paging.open_cursor(codec, cursor, fingerprint)
-    entities = await ws_command({"type": "config/entity_registry/list"})
-    if not isinstance(entities, list) or not all(isinstance(e, dict) for e in entities):
-        raise HomeAssistantApiError(
-            details={"endpoint_category": "entity_registry", "status": "malformed_response"}
-        )
-    out = []
-    for e in entities:
-        blob = f"{e.get('entity_id','')} {e.get('name') or ''} {e.get('original_name') or ''}".lower()
-        if q and q not in blob:
-            continue
-        out.append(
-            {
-                "entity_id": e.get("entity_id"),
-                "name": e.get("name") or e.get("original_name"),
-                "platform": e.get("platform"),
-                "device_id": e.get("device_id"),
-                "area_id": e.get("area_id"),
-                "disabled_by": e.get("disabled_by"),
-                "hidden_by": e.get("hidden_by"),
-                "entity_category": e.get("entity_category"),
-            }
-        )
-    return _list_page(
-        codec, fingerprint, position, out, limit=limit,
-        row_key="entities", identity="entity_id", category="entity_registry",
+    page = dict(
+        limit=limit, row_key="entities", identity="entity_id", category="entity_registry",
     )
+    if ids is None:
+        entities = await ws_command({"type": "config/entity_registry/list"})
+        if not isinstance(entities, list) or not all(isinstance(e, dict) for e in entities):
+            raise _entity_malformed()
+
+        def selected(e: dict) -> bool:
+            entity_id = e.get("entity_id")
+            if domain and not (isinstance(entity_id, str) and entity_id.split(".", 1)[0] == domain):
+                return False
+            return not platform or e.get("platform") == platform
+
+        if unique_id:
+            ids = sorted({
+                e["entity_id"] for e in entities
+                if e.get("unique_id") == unique_id and isinstance(e.get("entity_id"), str)
+                and selected(e)
+            })
+    if ids is None:
+        out = []
+        for e in entities:
+            blob = f"{e.get('entity_id','')} {e.get('name') or ''} {e.get('original_name') or ''}".lower()
+            if q and q not in blob or not selected(e):
+                continue
+            out.append(
+                {
+                    "entity_id": e.get("entity_id"),
+                    "name": e.get("name") or e.get("original_name"),
+                    "platform": e.get("platform"),
+                    "device_id": e.get("device_id"),
+                    "area_id": e.get("area_id"),
+                    "disabled_by": e.get("disabled_by"),
+                    "hidden_by": e.get("hidden_by"),
+                    "entity_category": e.get("entity_category"),
+                }
+            )
+        return _list_page(codec, fingerprint, position, out, **page)
+    entries = await _entity_entries(ids) if ids else {}
+    found = [entries[entity_id] for entity_id in ids if entries[entity_id] is not None]
+    errors = [{"entity_id": entity_id, "reason": "not_found"} for entity_id in ids if entries[entity_id] is None]
+    rows = await _entity_lookup_rows(found) if found else []
+    return _list_page(codec, fingerprint, position, rows, extra={"errors": errors}, **page)
 
 
 @mcp.tool()

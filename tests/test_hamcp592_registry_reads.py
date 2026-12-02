@@ -76,27 +76,26 @@ def types(ws):
 
 class RegistryTestCase(unittest.IsolatedAsyncioTestCase):
 
+    # The facilitator turns a raised error into the failure envelope.
     async def refused(self, call, field, reason):
-        with self.assertRaises(GovernanceError) as caught:
-            await native(call, ws_map={})
-        self.assertEqual(caught.exception.code, ErrorCode.VALIDATION_FAILURE)
-        self.assertEqual(caught.exception.details, {"field": field, "reason": reason})
+        reply, rest, ws = await native(call, ws_map={})
+        self.assertIs(reply["success"], False)
+        self.assertEqual((reply["error"], reply["error_code"]),
+                         (GovernanceError.__name__, ErrorCode.VALIDATION_FAILURE.value))
+        self.assertEqual(reply["details"], {"field": field, "reason": reason})
+        self.assertEqual((rest.await_count, ws.await_count), (0, 0))
 
     async def malformed(self, call, ws_map, category):
-        with self.assertRaises(HomeAssistantApiError) as caught:
-            await native(call, ws_map=ws_map)
-        self.assertEqual(caught.exception.details,
+        reply, _, _ = await native(call, ws_map=ws_map)
+        self.assertIs(reply["success"], False)
+        self.assertEqual(reply["error"], HomeAssistantApiError.__name__)
+        self.assertEqual(reply["details"],
                          {"endpoint_category": category, "status": "malformed_response"})
 
 
 # ----- A1 exact lookup ---------------------------------------------------------
 
 class EntityLookupTests(RegistryTestCase):
-
-    async def lookup(self, ids, entries, **kwargs):
-        return await native(
-            lambda: compatibility.list_entity_registry(entity_ids=ids, **kwargs),
-            ws_map=lookup_map(entries, **{k: v for k, v in kwargs.items() if False}))
 
     async def test_an_exact_id_reads_get_entries_and_serves_the_full_row(self):
         entry = extended(LAMP, aliases=["Synthetic desk light", None], labels=["synthetic_label"],
@@ -133,9 +132,9 @@ class EntityLookupTests(RegistryTestCase):
         reply, _, ws = await native(
             lambda: compatibility.list_entity_registry(entity_ids=[ABSENT, ENTITY, ENTITY]),
             ws_map=lookup_map({ENTITY: extended(LAMP), ABSENT: None}))
-        # Duplicates collapse; the read is in id order.
+        # Duplicates collapse; the read is in entity_id order.
         self.assertEqual(ws.await_args_list[0].args[0],
-                         {"type": GET_ENTRIES, "entity_ids": [ENTITY, ABSENT]})
+                         {"type": GET_ENTRIES, "entity_ids": [ABSENT, ENTITY]})
         self.assertEqual([row["entity_id"] for row in reply["data"]["entities"]], [ENTITY])
         self.assertEqual(reply["data"]["errors"], [{"entity_id": ABSENT, "reason": "not_found"}])
         self.assertEqual(reply["data"]["total"], 1)
@@ -205,9 +204,10 @@ class EntityLookupTests(RegistryTestCase):
         self.assertEqual([row["entity_id"] for row in second["data"]["entities"]], [ids[1]])
         for call in (lambda: compatibility.list_entity_registry(entity_ids=[ENTITY], cursor=cursor),
                      lambda: compatibility.list_entity_registry(cursor=cursor)):
-            with self.assertRaises(GovernanceError) as caught:
-                await native(call, ws_map={**lookup_map(entries), ENTITY_LIST: [LAMP, LAMP_2]})
-            self.assertEqual(caught.exception.code, ErrorCode.INVALID_CURSOR)
+            reply, _, ws = await native(
+                call, ws_map={**lookup_map(entries), ENTITY_LIST: [LAMP, LAMP_2]})
+            self.assertEqual(reply["error_code"], ErrorCode.INVALID_CURSOR.value)
+            self.assertEqual(ws.await_count, 0)
 
 
 class EntityOptionsTests(RegistryTestCase):
@@ -280,14 +280,15 @@ class UniqueIdTests(RegistryTestCase):
 
     async def test_domain_and_platform_narrow_the_match(self):
         registry = [LAMP, self.PLUG]
-        entries = lookup_map({ENTITY: extended(LAMP), "switch.synthetic_plug": extended(self.PLUG)})
+        rows = {ENTITY: extended(LAMP), "switch.synthetic_plug": extended(self.PLUG)}
         for kwargs, expected in (({"domain": "switch"}, ["switch.synthetic_plug"]),
                                  ({"platform": "synthetic"}, [ENTITY]),
                                  ({"domain": "light", "platform": "other"}, [])):
             with self.subTest(kwargs=kwargs):
                 reply, _, _ = await native(
                     lambda: compatibility.list_entity_registry(unique_id=f"unique-{ENTITY}", **kwargs),
-                    ws_map={ENTITY_LIST: registry, **entries})
+                    ws_map={ENTITY_LIST: registry,
+                            **lookup_map({entity_id: rows[entity_id] for entity_id in expected})})
                 self.assertEqual([row["entity_id"] for row in reply["data"]["entities"]], expected)
 
     async def test_no_match_reads_no_entries(self):
@@ -406,7 +407,8 @@ class EntityRequirementTests(unittest.TestCase):
 
     def test_lookup_modes_add_the_reads_they_make(self):
         base = ("core.non_device_registry_read",)
-        lookup = (*base, "core.basic_websocket_read", "core.direct_device_registry_read")
+        lookup = tuple(sorted(
+            (*base, "core.basic_websocket_read", "core.direct_device_registry_read")))
         for arguments, expected in (
                 (None, base), ({}, base), ({"query": "lamp"}, base),
                 ({"unique_id": ""}, base), ({"entity_ids": None}, base),
