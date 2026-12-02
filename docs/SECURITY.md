@@ -1617,9 +1617,43 @@ native search replies, reads and Core calls by digest).
   cursor is bound to the filters and the row set; the audit record holds
   `cursor_present`, never the value.
 - **One gate.** `providers/routing.py` `native_list_policy_allows_read(tool)`
-  replaces the scene-only gate, allows only the four native list tools and
+  replaces the scene-only gate, allows only the native list tools
+  (`NATIVE_LIST_TOOLS`) and
   requires the `configuration_definitions` capability on the
   `engineering_native` route with no fallback.
+
+The 2.14.0 helper list (HAMCP-591 PR 2) adds one read-only native tool,
+`list_helpers`, the twin of the delegated `ha_config_list_helpers`, which
+stays. It adds no permission, add-on option, client, Supervisor call,
+upstream route, fallback or write path.
+
+- **Fixed reads.** The helper's `<type>/list` and
+  `config/entity_registry/list`. The eight settings types reuse the
+  `get_helper_settings` rows; `schedule_list`, `zone_list` and `tag_list`
+  are three new rows in native search's closed fixed table (Q-A, additive
+  only), kept whole, which native search and `get_helper_settings` never
+  declare. Core 2026.11.3 sends no admin check for any of them
+  (`helpers/collection.py`: `admin_only` defaults to false and none of the
+  three components sets it). `person/list` is never sent: its reply holds
+  user ids and device trackers. The tool requires
+  `core.basic_websocket_read` and `core.non_device_registry_read`; reads
+  run through native search's Core read session under the request's Core
+  lease, as the label list above.
+- **Arguments.** `helper_type` is required and closed to the 11 types;
+  another value refuses as `invalid_arguments` before any read, without
+  reflecting it.
+- **Allowlist projection.** A row returns `id`, `helper_type`,
+  `entity_id`, `name`, `original_name`, `entity_status` and
+  `invalid_fields`; every stored setting (zone coordinates and radius,
+  schedules, ranges and options) is dropped.
+- **No guessed entity.** A helper's entity is the one registry row whose
+  `platform` is the type and whose `unique_id` is the stored id. Two claims,
+  or a drifted row for the same id, leave the helper `unresolved` with
+  `entity_id` withheld; `not_registered` is reported only when the registry
+  read dropped no rows. An unreadable registry makes the result partial,
+  never a list with invented entity ids; an unreadable collection refuses
+  as `sources_unavailable`.
+- **Sanitization and paging.** As the lists above, ordered by sanitized id.
 
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,

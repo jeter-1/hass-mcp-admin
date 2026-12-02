@@ -151,3 +151,58 @@ Then one mutant per guard, each with a baseline pass first.
 
 - Live reply shapes (no live Home Assistant).
 - Category scopes beyond the frontend's four.
+
+## 10. PR 2: helper list (`list_helpers`)
+
+Twin: `ha_config_list_helpers`, which stays (named-OKs record beside Q-A, 2026-12-02, B8: "ha_config_list_helpers stays (person/list
+never-sent; flow helpers via ha_mcp_tools)"). The native tool lists the UI (storage) helper types only.
+
+### 10.1 Core facts (2026.11.3)
+
+- `<type>/list` for `input_boolean`, `input_number`, `input_select`, `input_text`, `input_datetime`,
+  `input_button`, `timer` and `counter` are already rows in `search/core_contracts.py` (`get_helper_settings`).
+- `schedule/list`, `zone/list` and `tag/list` are the same collection command
+  (`helpers/collection.py` 564-598, `StorageCollectionWebsocket.async_setup`); none of the three passes
+  `admin_only`, so the list needs no admin (schedule/__init__.py 86-92, zone/__init__.py 386-388,
+  tag/__init__.py 248-250). Each row carries `id`; schedule and zone carry `name`. A tag row carries `name` only
+  when the tag has an entity: `TagDictStorageCollectionWebsocket.ws_list_item` (tag/__init__.py 214-232) adds the
+  entity registry name to a copy of the stored row.
+- `person/list` is never sent (its reply carries user ids and device trackers; B1, no personal fields).
+
+### 10.2 Reads (Q-A, additive)
+
+Three new rows, `schedule_list`, `zone_list` and `tag_list` (`basic_websocket`, not attested, identity `id`),
+kept whole (`WHOLE_ROWS`); `ROW_FIELDS` checks `name` (string) for schedule and zone and nothing for tag.
+`HELPER_LIST_DOMAINS` is the settings domains plus these three. Native search and `get_helper_settings` never
+declare them (pinned in `tests/test_hamcp519_helper_settings.py`); native search output is unchanged (the
+existing pins in `tests/test_hamcp481_*` and `tests/test_hamcp501_w6b_component_parity.py` pass).
+
+### 10.3 Projection
+
+`list_helpers(helper_type, limit?, cursor?)`; `helper_type` is required and closed to the 11 types above (a
+value outside refuses as `invalid_arguments` before any read). Reads: the type's `<type>/list`, then
+`config/entity_registry/list`. Row: `id`, `helper_type`, `entity_id`, `name`, `original_name` (the stored name, set only when `resolved`),
+`entity_status`, `invalid_fields`. Every stored setting is withheld.
+
+Entity resolution: a registry row claims a helper when its `platform` equals the type and its `unique_id`
+equals the stored id. Exactly one claim, with no registry row of drifted platform for the same unique id, is
+`resolved`; the name is the registry `name`, else `original_name`, else the stored name. Two claims, or a claim
+beside a row whose platform or unique id has drifted, is `unresolved` with `entity_id` in `invalid_fields`
+(never a guess). No claim is `not_registered` only when the registry read dropped no rows; otherwise
+`unresolved`. An unreadable registry leaves every helper `unresolved` with its stored name and makes the result
+partial (`entity_registry_unavailable`). An unreadable helper collection refuses the call
+(`sources_unavailable`), before the registry is read.
+
+Admission: `core.basic_websocket_read` and `core.non_device_registry_read`
+(`ha_core_readmission/routes.py`). Policy `helper_list_read_v1`, capability `configuration_definitions`.
+
+### 10.4 Parity
+
+The twin's admitted keys (`providers/upstream_reads_9_2_keys.py`) for the storage types: id, entity_id, name,
+original_name, helper_type. Native returns each. The twin's `person` rows and config-flow helpers (template, group,
+utility_meter and others) are outside this tool; that gap is why the twin stays.
+
+### 10.5 Not checked
+
+- Live reply shapes (no live Home Assistant).
+- `schedule/list`, `zone/list` and `tag/list` shapes on Core releases other than 2026.11.3.
