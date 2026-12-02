@@ -48,11 +48,13 @@ from ..errors import (
     client_error_name,
     map_exception,
 )
+from ..entity_ids import STRICT_ENTITY_ID
 from ..logging_config import get_logger
 from ..mcp_server import create_mcp_server
 from ..models.responses import FailureResponse, dump_json
 from ..request_context import current_request_id, current_telemetry
 from ..sanitization import sanitize_untrusted_data
+from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..trace_normalization import (
     fetch_normalized_trace_list,
     sanitize_trace_detail,
@@ -133,13 +135,15 @@ def dump(data: Any) -> str:
 dump = dump_json
 
 
-def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, category):
+def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, category,
+               extra=None):
     """HAMCP-425 (PC-1): one page of ``rows``, the whole filtered match set.
 
     The rows are sorted by ``identity`` here, before the set digest and the
     slice. A row whose identity is missing or not a string fails the read
     with the tool's malformed-response error. The page is filled to the
-    response limit less the dispatcher's envelope reserve.
+    response limit less the dispatcher's envelope reserve. ``extra`` is
+    ``paging.fill_page``'s fixed reply keys (None: none).
     """
 
     paging.identity_keys(rows, identity, lambda: HomeAssistantApiError(
@@ -158,6 +162,7 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
         row_key=row_key,
         identity=identity,
         budget=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
+        extra=extra,
     )
     return dump(reply, limit=SETTINGS.response_size_limit)
 
