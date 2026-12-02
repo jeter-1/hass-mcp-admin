@@ -3,6 +3,7 @@
 from pathlib import Path
 import re
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -16,6 +17,21 @@ from tests.support.rate_limit import drain  # noqa: E402
 
 # An assignment that zeroes a bucket's tokens without moving ``last``.
 BARE_ZERO = re.compile(r"^\s*[\w.\[\]\"'()]+\.tokens\s*=\s*0(?:\.0*)?\s*(?:#.*)?$")
+# Only the drain helper and this sweep's own example lines may zero a bucket.
+EXEMPT = frozenset({"support/rate_limit.py", Path(__file__).name})
+
+
+def bare_zero_offenders(tests_dir):
+    """Every bare ``tokens = 0`` line under ``tests_dir``, outside EXEMPT."""
+
+    offenders = []
+    for path in sorted(tests_dir.rglob("*.py")):
+        if path.relative_to(tests_dir).as_posix() in EXEMPT:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if BARE_ZERO.match(line):
+                offenders.append(f"{path.relative_to(tests_dir.parent).as_posix()}:{number}")
+    return offenders
 
 
 class FakeClock:
@@ -52,14 +68,26 @@ class DrainTests(unittest.TestCase):
         self.assertEqual([bucket.allow() for _ in range(5)], [False] * 5)
 
     def test_no_test_zeroes_a_bucket_without_drain(self):
-        offenders = []
-        for path in sorted((ROOT / "tests").rglob("*.py")):
-            if path.name == Path(__file__).name or path.parent.name == "support":
-                continue
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if BARE_ZERO.match(line):
-                    offenders.append(f"{path.relative_to(ROOT)}:{number}")
-        self.assertEqual(offenders, [])
+        self.assertEqual(bare_zero_offenders(ROOT / "tests"), [])
+
+    def test_sweep_exempts_only_the_drain_helper(self):
+        # R1-587-01: another module beside the helper, or below it, is swept.
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_dir = Path(tmp) / "tests"
+            files = {
+                "support/rate_limit.py": "    bucket.tokens = 0\n",
+                Path(__file__).name: "bucket.tokens = 0\n",
+                "support/probe.py": "bucket.tokens = 0\n",
+                "support/nested/probe.py": "x = 1\nbucket.tokens = 0.0\n",
+                "test_probe.py": "gateway.global_bucket.tokens = 0\n",
+                "other/rate_limit.py": "bucket.tokens = 0\n",
+            }
+            for relative, text in files.items():
+                (tests_dir / relative).parent.mkdir(parents=True, exist_ok=True)
+                (tests_dir / relative).write_text(text, encoding="utf-8")
+            self.assertEqual(bare_zero_offenders(tests_dir), [
+                "tests/other/rate_limit.py:1", "tests/support/nested/probe.py:2",
+                "tests/support/probe.py:1", "tests/test_probe.py:1"])
 
     def test_sweep_pattern_matches_the_bare_forms(self):
         for line in ("gateway.global_bucket.tokens = 0",
