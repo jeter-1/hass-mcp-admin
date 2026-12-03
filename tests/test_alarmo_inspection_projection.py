@@ -16,9 +16,9 @@ from ha_mcp_engineering.tools import integration_inspection as public
 
 class ProjectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_final_identity_requires_valid_evidence_in_public_envelope(self):
-        malformed = ({}, {"domain": "alarmo"}, {"version": c.ALARMO_VERSION},
-                     {"domain": None, "version": c.ALARMO_VERSION},
-                     {"domain": 123, "version": c.ALARMO_VERSION},
+        malformed = ({}, {"domain": "alarmo"}, {"version": "1.10.19"},
+                     {"domain": None, "version": "1.10.19"},
+                     {"domain": 123, "version": "1.10.19"},
                      {"domain": "alarmo", "version": None},
                      {"domain": "alarmo", "version": 123},
                      {"domain": "alarmo", "version": "SYNTHETIC_FINAL_SECRET"}, [], None)

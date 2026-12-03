@@ -313,6 +313,7 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
         displace = parameters.get("displace", False)
         include_lapsed = parameters.get("include_lapsed", False)
         conditions = parameters.get("include_condition_failures", False)
+        drop_snapshots = parameters.get("drop_snapshots", False)
         audit.update(
             action=action if type(action) is str and action in trace_contracts.WATCH_ACTIONS else None,
             automation_id=matched("automation_id", AUTOMATION_CONFIG_ID_PATTERN),
@@ -324,6 +325,7 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
             displace=displace if type(displace) is bool else None,
             include_lapsed=include_lapsed if type(include_lapsed) is bool else None,
             include_condition_failures=conditions if type(conditions) is bool else None,
+            drop_snapshots=drop_snapshots if type(drop_snapshots) is bool else None,
         )
     audit["identifiers_withheld"] = withheld
     audit["argument_fields"] = sorted(str(key)[:64] for key in parameters

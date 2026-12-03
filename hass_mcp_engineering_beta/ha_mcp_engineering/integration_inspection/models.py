@@ -169,10 +169,13 @@ class Target(Strict):
 class Compatibility(Strict):
     adapter_id: Literal["alarmo-inspection-v1"]
     adapter_contract_sha256: str
+    # The Alarmo source the reply shapes were reviewed against (HAMCP-463).
     reviewed_alarmo_source_commit: str
-    observed_manifest_version: str
+    # Reported, never enforced: the observed manifest version or "unrecognized".
+    observed_manifest_version: Annotated[str, Field(min_length=1, max_length=96)]
     artifact_provenance: Literal["not_observed_by_this_tool"]
-    source_binding: Literal["reviewed_release_metadata_match"]
+    # "reviewed_release_metadata_match" is the pre-2.14 value, kept for older records.
+    source_binding: Literal["reply_shape_checks", "reviewed_release_metadata_match"]
     core_generation: Count
     core_profile_ids: list[str]
     core_version_observed: str
