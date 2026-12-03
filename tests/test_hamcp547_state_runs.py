@@ -227,8 +227,15 @@ class Base(unittest.IsolatedAsyncioTestCase):
             await self.read(req, **kwargs)
         return caught.exception
 
+    def slices(self):
+        """The slice reads: every Core read after the HAMCP-576 detector read of [start, start + 1 us)."""
+
+        (detector_start, detector_end), *slices = self.client.calls
+        self.assertEqual(detector_end - detector_start, 1)
+        return slices
+
     def spans(self):
-        return [end - start - native_overlap() for start, end in self.client.calls]
+        return [end - start - native_overlap() for start, end in self.slices()]
 
 
 def native_overlap() -> int:
@@ -412,7 +419,8 @@ class HistoryTests(HistoryOracle):
         self.history.add(S - HOUR, "on")
         await self.read(history_request(S, S + 20 * DAY))
         overlap = native_overlap()
-        self.assertEqual(self.client.calls, [(S - overlap, S + 7 * DAY), (S + 7 * DAY - overlap, S + 14 * DAY),
+        self.assertEqual(self.client.calls, [(S, S + 1), (S - overlap, S + 7 * DAY),
+                                             (S + 7 * DAY - overlap, S + 14 * DAY),
                                              (S + 14 * DAY - overlap, S + 20 * DAY)])
 
     async def test_rows_at_and_just_before_a_seam_are_each_seen_once(self):
@@ -482,7 +490,7 @@ class HistoryTests(HistoryOracle):
                     # Each is read from low - 1 ms, or the latest microsecond
                     # before it with no row of the previous slice.
                     refuse = self.client.refuse or (lambda span: False)
-                    read = [(low, high) for low, high in self.client.calls if not refuse(high - low)]
+                    read = [(low, high) for low, high in self.slices() if not refuse(high - low)]
                     lows = [req.start_us] + [high for _, high in read[:-1]]
                     self.assertEqual(read[-1][1], req.end_us)
                     self.assertEqual(read[0][0], req.start_us - overlap)
@@ -513,7 +521,7 @@ class HistoryTests(HistoryOracle):
                 req = history_request(S, S + 9 * DAY, match={"states": ["on"]}, top=20)
                 reply = await self.read(req)
                 self.assert_oracle(reply, req, ["on"])
-                self.assertEqual([low for low, _ in self.client.calls], [S - overlap, seam - overlap - 1])
+                self.assertEqual([low for low, _ in self.slices()], [S - overlap, seam - overlap - 1])
                 self.assertEqual(reply["run_count"], 2)
 
     async def test_the_seam_request_start_walks_past_consecutive_rows(self):
@@ -530,27 +538,24 @@ class HistoryTests(HistoryOracle):
         req = history_request(S, S + 9 * DAY, match={"states": ["on"]}, top=20)
         reply = await self.read(req)
         self.assert_oracle(reply, req, ["on"])
-        starts = [low for low, _ in self.client.calls]
+        starts = [low for low, _ in self.slices()]
         self.assertEqual(starts, [S - overlap, seam - overlap - 3])
         self.assertLess(starts[1], min(cluster))
 
-    async def test_a_row_at_the_window_request_start_stays_unseen(self):
-        # The disclosed residual, pinned so any change to it shows: the first
-        # slice has no previous slice, so a row stamped exactly at start - 1 ms
-        # is not seen. Core reports the older state there and collapses the
-        # return to it.
+    async def test_a_row_at_the_window_request_start_is_seen(self):
+        # Formerly the disclosed residual (HAMCP-576): the first slice has no
+        # previous slice, so Core hid a row stamped exactly at start - 1 ms
+        # and collapsed the return to the older state. The detector read
+        # disagrees with that first slice, which is read again 1 us earlier.
         overlap = native_overlap()
         for ts, state in ((S - HOUR, "off"), (S - overlap, "on"), (S + HOUR, "off"), (S + 2 * HOUR, "on")):
             self.history.add(ts, state)
         req = history_request(S, S + DAY, match={"states": ["on"]}, top=20)
         reply = await self.read(req)
-        self.assertEqual([low for low, _ in self.client.calls], [S - overlap])
-        # The truth is "on" over [S, S + 1 h) and from S + 2 h; the reply has
-        # only the second run, with no partial reason.
-        expected = oracle_history(self.history.rows, req.start_us, req.end_us, {"on"})
-        self.assertEqual(expected["runs"], [(S, S + HOUR, True, False), (S + 2 * HOUR, S + DAY, False, True)])
-        self.assertEqual(as_runs(reply), [(S + 2 * HOUR, S + DAY, False, True)])
-        self.assertEqual((reply["run_count"], reply["matched_seconds"]), (1, 22 * 3600))
+        self.assertEqual([low for low, _ in self.client.calls], [S, S - overlap, S - overlap - 1])
+        self.assert_oracle(reply, req, ["on"])
+        self.assertEqual(as_runs(reply), [(S + 2 * HOUR, S + DAY, False, True), (S, S + HOUR, True, False)])
+        self.assertEqual((reply["run_count"], reply["matched_seconds"]), (2, 23 * 3600))
         self.assertEqual(reply["partial_reasons"], [])
 
     async def test_halving_on_the_bare_refusal_stays_halved(self):
@@ -558,12 +563,12 @@ class HistoryTests(HistoryOracle):
         self.client.refuse = lambda span: span > 2 * DAY + MS
         reply = await self.read(history_request(S, S + 7 * DAY))
         self.assertEqual(self.spans(), [7 * DAY, 7 * DAY // 2] + [7 * DAY // 4] * 4)
-        self.assertEqual((reply["bounds"]["core_reads"], reply["partial"]), (6, False))
+        self.assertEqual((reply["bounds"]["core_reads"], reply["partial"]), (7, False))
         self.assertEqual(as_runs(reply), [(S, S + 7 * DAY, True, True)])
 
     async def test_a_one_hour_slice_still_refused_fails_the_call(self):
         self.history.add(S - HOUR, "on")
-        self.client.refuse = lambda span: True
+        self.client.refuse = lambda span: span > 1  # every slice; not the detector read
         error = await self.refused(history_request(S, S + 7 * DAY))
         self.assertEqual((error.reason, error.cause), ("state_runs_unavailable", "core_read_unavailable"))
         sizes, size = [], 7 * DAY
@@ -589,11 +594,13 @@ class HistoryTests(HistoryOracle):
         }
         self.history.add(S - HOUR, "on")
         for label, (exception, cause) in cases.items():
-            with self.subTest(label):
-                self.client.calls, self.client.fail = [], {0: exception}
-                error = await self.refused(history_request(S, S + 7 * DAY))
-                self.assertEqual(error.cause, cause)
-                self.assertEqual(len(self.client.calls), 1)
+            # Read 0 is the HAMCP-576 detector, read 1 the first slice.
+            for index in (0, 1):
+                with self.subTest(label, index=index):
+                    self.client.calls, self.client.fail = [], {index: exception}
+                    error = await self.refused(history_request(S, S + 7 * DAY))
+                    self.assertEqual(error.cause, cause)
+                    self.assertEqual(len(self.client.calls), index + 1)
         self.client.calls, self.client.fail = [], {}
         with patch.object(self.client, "request", return_value=asyncio.sleep(0, "[[{}]]")):
             error = await self.refused(history_request(S, S + 7 * DAY))
@@ -619,16 +626,28 @@ class HistoryTests(HistoryOracle):
         self.assertEqual(error.cause, "provider_authority_changed")
         self.assertEqual(len(self.client.calls), 1)
 
+        # The same at the first slice's refusal, after a good detector read.
+        self.client.calls, self.core.generation, self.authorized = [], 7, True
+        self.client.refuse = lambda span: span > 1
+
+        def bump_at_the_slice(index):
+            if index == 1:
+                self.core.generation += 1
+        self.client.hook = bump_at_the_slice
+        error = await self.refused(history_request(S, S + 7 * DAY))
+        self.assertEqual(error.cause, "provider_authority_changed")
+        self.assertEqual(len(self.client.calls), 2)
+
     async def test_authority_change_after_a_good_slice_fails_closed(self):
         self.history.add(S - HOUR, "on")
 
         def bump(index):
-            if index == 1:
+            if index == 2:  # after the detector read and one good slice
                 self.core.generation += 1
         self.client.hook = bump
         error = await self.refused(history_request(S, S + 20 * DAY))
         self.assertEqual(error.cause, "provider_authority_changed")
-        self.assertEqual(len(self.client.calls), 2)
+        self.assertEqual(len(self.client.calls), 3)
 
     async def test_the_history_slices_service_and_cached_read_are_never_entered(self):
         self.history.add(S - HOUR, "on")
@@ -673,7 +692,7 @@ class HistoryTests(HistoryOracle):
         self.history.add(S - HOUR, "on")
         self.history.add(S + 8 * DAY, "off")
         self.history.add(S + 8 * DAY + HOUR, "on")
-        self.client.drop_start = {1}
+        self.client.drop_start = {2}  # the second slice, after the detector read
         reply = await self.read(history_request(S, S + 10 * DAY))
         self.assertEqual(as_runs(reply), [(S, S + 7 * DAY, True, True),
                                           (S + 8 * DAY + HOUR, S + 10 * DAY, False, True)])
@@ -713,9 +732,10 @@ class BudgetTests(HistoryOracle):
         reply = await self.read(req)
         self.assertEqual(len(self.client.calls), c.MAX_READS)
         self.assertEqual(reply["bounds"], {"core_reads": 24, "read_budget": 24})
+        # The HAMCP-576 detector read is one of the 24.
         slice_us = 7 * DAY // 8
-        self.assertEqual(self.spans(), [7 * DAY, 7 * DAY // 2, 7 * DAY // 4] + [slice_us] * 21)
-        self.assertEqual(reply["coverage"]["to"], iso(S + 21 * slice_us))
+        self.assertEqual(self.spans(), [7 * DAY, 7 * DAY // 2, 7 * DAY // 4] + [slice_us] * 20)
+        self.assertEqual(reply["coverage"]["to"], iso(S + 20 * slice_us))
         self.assertIn({"reason": "read_budget",
                        "hint": "a lower bound up to coverage.to; narrow the window or use source statistics"},
                       reply["partial_reasons"])
@@ -729,12 +749,13 @@ class BudgetTests(HistoryOracle):
         self.history.add(S - HOUR, "on")
         self.client.refuse = lambda span: span > DAY + MS
         reply = await self.read(history_request(S, S + 92 * DAY))
-        self.assertEqual(as_runs(reply), [(S, S + 21 * (7 * DAY // 8), True, True)])
+        self.assertEqual(as_runs(reply), [(S, S + 20 * (7 * DAY // 8), True, True)])
 
     async def test_ninety_two_unrefused_days_fit_the_budget(self):
         self.history.add(S - HOUR, "on")
         reply = await self.read(history_request(S, S + 92 * DAY))
-        self.assertEqual((reply["bounds"]["core_reads"], reply["partial"]), (14, False))
+        # 14 slices and the HAMCP-576 detector read.
+        self.assertEqual((reply["bounds"]["core_reads"], reply["partial"]), (15, False))
 
 
 class StatisticsTests(Base):
@@ -932,12 +953,12 @@ class AuthorityTests(Base):
         self.assertEqual({key: self.telemetry.audit_context[key] for key in
                           ("provider", "data_providers", "fallback", "operation", "upstream_calls", "failure")},
                          {"provider": "engineering", "data_providers": ["direct_ha_api"], "fallback": "none",
-                          "operation": "get_state_runs", "upstream_calls": 3, "failure": None})
+                          "operation": "get_state_runs", "upstream_calls": 4, "failure": None})
         self.assertEqual((self.telemetry.result_status, self.telemetry.completeness), ("success", "complete"))
-        self.client.calls, self.client.fail = [], {1: HomeAssistantTimeoutError()}
+        self.client.calls, self.client.fail = [], {2: HomeAssistantTimeoutError()}
         await self.refused(history_request(S, S + 20 * DAY))
         self.assertEqual((self.telemetry.audit_context["upstream_calls"], self.telemetry.audit_context["failure"]),
-                         (2, "core_read_timeout"))
+                         (3, "core_read_timeout"))
 
 
 class StubHistoryReader:
@@ -964,34 +985,47 @@ class StubHistoryReader:
         return self.replies.pop(0)
 
 
+# The HAMCP-576 detector read's reply: "on" in force at S, as the slices below have it.
+DETECTED = [(S, "on")]
+
+
 class ServiceRecheckTests(Base):
-    """The scan's own lease and route rechecks, around every history read."""
+    """The scan's own lease and route rechecks, around every history read.
+
+    Each read has one recheck before it and one after; the HAMCP-576
+    detector read comes first.
+    """
 
     async def scan(self, req, stub):
         _, statistics_reader = self.readers()
         return await self.refused(req, readers=(stub, statistics_reader))
 
-    async def test_a_change_after_the_last_read_fails_closed(self):
-        stub = StubHistoryReader([[(S - HOUR, "on")]], [True, False])
+    async def test_a_change_after_the_detector_read_fails_closed(self):
+        stub = StubHistoryReader([DETECTED], [True, False])
         error = await self.scan(history_request(S, S + HOUR), stub)
         self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 1))
 
+    async def test_a_change_after_the_last_read_fails_closed(self):
+        stub = StubHistoryReader([DETECTED, [(S - HOUR, "on")]], [True, True, True, False])
+        error = await self.scan(history_request(S, S + HOUR), stub)
+        self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 2))
+
     async def test_a_change_between_slices_sends_no_further_read(self):
-        stub = StubHistoryReader([[(S - HOUR, "on")], [(S - HOUR, "on")]], [True, True, False])
+        stub = StubHistoryReader([DETECTED, [(S - HOUR, "on")], [(S - HOUR, "on")]], [True, True, True, True, False])
         error = await self.scan(history_request(S, S + 8 * DAY), stub)
-        self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 1))
+        self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 2))
 
     async def test_a_change_with_the_refusal_is_not_read_as_too_large(self):
         # A one-hour slice: without the recheck it would fail as unreadable.
-        stub = StubHistoryReader([native.SLICE_REFUSED], [True, False])
+        stub = StubHistoryReader([DETECTED, native.SLICE_REFUSED], [True, True, True, False])
         error = await self.scan(history_request(S, S + HOUR), stub)
-        self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 1))
+        self.assertEqual((error.cause, stub.calls), ("provider_authority_changed", 2))
 
     async def test_an_unchanged_authority_reads_through(self):
-        stub = StubHistoryReader([[(S - HOUR, "on")], [(S - HOUR, "on")]], [])
+        stub = StubHistoryReader([DETECTED, [(S - HOUR, "on")], [(S - HOUR, "on")]], [])
         _, statistics_reader = self.readers()
         reply = await self.read(history_request(S, S + 8 * DAY), readers=(stub, statistics_reader))
-        self.assertEqual((reply["run_count"], stub.calls), (1, 2))
+        self.assertEqual((reply["run_count"], stub.calls), (1, 3))
 
 
 class SlotTests(Base):
@@ -1210,7 +1244,7 @@ class OversizeLoopbackTests(unittest.IsolatedAsyncioTestCase):
         async def handler(request):
             start, end = parse_us(request.match_info["start"]), parse_us(request.query["end_time"])
             self.requests.append((start, end))
-            if self.mode == "redirect":
+            if self.mode == "redirect" or (self.mode == "redirect_slices" and end - start > 1):
                 raise web.HTTPFound("/redirected")
             if self.mode == "oversize_long" and end - start > 2 * DAY + MS:
                 return web.Response(body=b" " * (MAX_READ_BYTES + 1), content_type="application/json")
@@ -1240,20 +1274,31 @@ class OversizeLoopbackTests(unittest.IsolatedAsyncioTestCase):
         finally:
             end_request(token)
 
+    def slice_spans(self):
+        # The first request is the HAMCP-576 detector read of [S, S + 1 us).
+        self.assertEqual(self.requests[0], (S, S + 1))
+        return [end - start - native_overlap() for start, end in self.requests[1:]]
+
     async def test_an_oversize_body_halves_the_slice_end_to_end(self):
         reply = await self.read(history_request(S, S + 7 * DAY))
-        self.assertEqual([end - start - native_overlap() for start, end in self.requests],
-                         [7 * DAY, 7 * DAY // 2] + [7 * DAY // 4] * 4)
+        self.assertEqual(self.slice_spans(), [7 * DAY, 7 * DAY // 2] + [7 * DAY // 4] * 4)
         self.assertEqual(as_runs(reply), [(S, S + 3 * DAY, True, False), (S + 4 * DAY, S + 7 * DAY, False, True)])
-        self.assertEqual(reply["bounds"]["core_reads"], 6)
+        self.assertEqual(reply["bounds"]["core_reads"], 7)
 
     async def test_a_redirect_is_the_bare_refusal_too_and_is_never_followed(self):
-        self.mode = "redirect"
+        self.mode = "redirect_slices"
         with self.assertRaises(c.StateRunsError) as caught:
             await self.read(history_request(S, S + 2 * HOUR))
         self.assertEqual(caught.exception.cause, "core_read_unavailable")
         # 2 hours, then 1 hour, then the call fails; /redirected is never asked.
-        self.assertEqual([end - start - native_overlap() for start, end in self.requests], [2 * HOUR, HOUR])
+        self.assertEqual(self.slice_spans(), [2 * HOUR, HOUR])
+
+    async def test_a_redirected_detector_read_fails_without_a_slice_read(self):
+        self.mode = "redirect"
+        with self.assertRaises(c.StateRunsError) as caught:
+            await self.read(history_request(S, S + 2 * HOUR))
+        self.assertEqual(caught.exception.cause, "core_read_unavailable")
+        self.assertEqual(self.requests, [(S, S + 1)])
 
 
 if __name__ == "__main__":

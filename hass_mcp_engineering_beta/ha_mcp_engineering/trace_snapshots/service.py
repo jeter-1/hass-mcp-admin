@@ -53,6 +53,9 @@ RING_FROM_CONFIG = "trace_config"
 RING_ASSUMED = "assumed_default"
 LOGGER = get_logger("trace_watch")
 _NO_RETENTION_GAP = {"polls": 0, "last_at_ms": None, "listed_at_ms": None}
+# HAMCP-595: the branch signature of a run no held snapshot shares, for
+# asking ``_victims`` whether the next novel run would be refused.
+_NOVEL = object()
 # The longest the store worker waits for the event loop to answer the
 # post-lock authority check; no answer refuses the commit.
 _GUARD_SECONDS = 5.0
@@ -632,10 +635,10 @@ class TraceSnapshotService:
                            for w in index["watches"]),
                           key=lambda pair: (-pair[0], pair[1]["watch_id"]))
         churning = [pair for pair in churning if pair[0] >= c.CHURN_EVICTIONS]
-        stuck = [(self._recent_protected(w["watch_id"], now_ms), w)
+        stuck = [(self._recent_protected(w["watch_id"], now_ms), basis, w)
                  for w in sorted(index["watches"], key=lambda w: w["watch_id"])
-                 if self._stuck(w["watch_id"], index, now_ms)]
-        stuck.sort(key=lambda pair: (-pair[0], pair[1]["watch_id"]))
+                 for basis in (self._stuck_basis(w, index, now_ms),) if basis is not None]
+        stuck.sort(key=lambda row: (-row[0], row[2]["watch_id"]))
         self.summary = {
             "status": "observed", "active": len(index["watches"]), "limit": c.MAX_WATCHES,
             **{key: value for key, value in self._lifecycle(index, now_ms).items()
@@ -649,8 +652,9 @@ class TraceSnapshotService:
             "churning": [{"automation_id": w["automation_id"], "recent_evicted_count": count}
                          for count, w in churning[:c.HEALTH_LIST]],
             "churning_count": len(churning),
-            "stuck": [{"automation_id": w["automation_id"], "recent_protected_count": count}
-                      for count, w in stuck[:c.HEALTH_LIST]],
+            "stuck": [{"automation_id": w["automation_id"], "recent_protected_count": count,
+                       "stuck_basis": basis}
+                      for count, basis, w in stuck[:c.HEALTH_LIST]],
             "stuck_count": len(stuck),
             "as_of": c.utc_text(now_ms / 1000),
         }
@@ -1365,7 +1369,7 @@ class TraceSnapshotService:
             "duplicate_condition_blocked_count": self.duplicate_blocked.get(watch["watch_id"], 0),
             "warning_window_hours": round(self._window_ms(watch, index) / 3_600_000, 1),
             **self._recent_fields(watch["watch_id"], now_ms),
-            "stuck": self._stuck(watch["watch_id"], index, now_ms),
+            **self._stuck_fields(watch, index, now_ms),
         }
 
     def _recent_fields(self, watch_id, now_ms):
@@ -1395,11 +1399,52 @@ class TraceSnapshotService:
         return sum(count for at_ms, count in self.recent_protections.get(watch_id, ())
                    if at_ms > floor)
 
-    def _stuck(self, watch_id, index, now_ms):
-        """HAMCP-389 (B6): at quota and refused a run as ``failures_protected`` lately."""
+    def _stuck_fields(self, watch, index, now_ms):
+        basis = self._stuck_basis(watch, index, now_ms)
+        return {"stuck": basis is not None, "stuck_basis": basis}
 
-        held = sum(1 for e in index["snapshots"] if e["watch_id"] == watch_id)
-        return held >= c.WATCH_QUOTA and self._recent_protected(watch_id, now_ms) > 0
+    def _stuck_basis(self, watch, index, now_ms):
+        """Why a watch is stuck, or ``None`` (HAMCP-389 B6; HAMCP-595).
+
+        ``observed_refusal``: at quota and refused a run as
+        ``failures_protected`` in the last hour (runtime only, so it ends at
+        a restart). ``quota_full_unevictable``: otherwise, the held
+        snapshots read from the persisted index leave nothing the next novel
+        run it would store could evict, so that run would be refused. Never
+        stored.
+        """
+
+        own = sorted((e for e in index["snapshots"] if e["watch_id"] == watch["watch_id"]),
+                     key=capture_order)
+        if len(own) < c.WATCH_QUOTA:
+            return None
+        if self._recent_protected(watch["watch_id"], now_ms) > 0:
+            return "observed_refusal"
+        if self._unevictable(watch, own, index):
+            return "quota_full_unevictable"
+        return None
+
+    def _unevictable(self, watch, own, index):
+        """HAMCP-595: whether ``_victims`` would refuse the watch's next novel run.
+
+        The run asked about is the one a refusal can hit: a non-failure with
+        a path the watch does not hold (on a ``failures`` watch, only a
+        condition-blocked run the flag stores; a ``failures`` watch without
+        the flag evicts its oldest for every run it stores). Held signatures
+        come from the cache, or from the records on a miss (after a
+        restart); an unreadable record is evictable. A store failure while
+        reading answers ``False``: no basis is claimed that was not read.
+        """
+
+        flagged = self._conditions(index, watch["watch_id"])
+        if watch["mode"] != "executed" and not flagged:
+            return False
+        try:
+            chosen = self._victims(own, len(own) - c.WATCH_QUOTA + 1, (_NOVEL, False),
+                                   watch["mode"], blocked=watch["mode"] != "executed")
+        except StoreError:
+            return False
+        return chosen is None
 
     @staticmethod
     def _recent_add(events, event):

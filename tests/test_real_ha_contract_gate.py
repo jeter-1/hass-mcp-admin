@@ -1337,7 +1337,16 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             == "Prepare exact source and disposable migration configuration"
         )
         startup_script = str(preparation["run"])
-        self.assertIn("legacy.tar.gz/$REAL_HA_UPSTREAM_SOURCE_COMMIT", startup_script)
+        # HAMCP-586: the exact archive is fetched by the bounded, cached helper step
+        # before preparation, which still checks the pinned digest itself.
+        fetch = next(
+            step
+            for step in job["steps"]
+            if step.get("name") == "Fetch exact ha-mcp source archive"
+        )
+        self.assertLess(job["steps"].index(fetch), job["steps"].index(preparation))
+        self.assertIn("legacy.tar.gz/$REAL_HA_UPSTREAM_SOURCE_COMMIT", str(fetch["run"]))
+        self.assertNotIn("codeload.github.com", startup_script)
         self.assertIn("$REAL_HA_UPSTREAM_SOURCE_SHA256", startup_script)
         self.assertNotIn("tar.gz/refs/tags/v8.2.0", startup_script)
         self.assertIn(

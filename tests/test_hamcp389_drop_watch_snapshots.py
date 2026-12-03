@@ -206,18 +206,22 @@ class StuckTests(DropCase):
         self.assertEqual(row["snapshots_held"], c.WATCH_QUOTA)
         await self.poll()
         health = self.service.watch_health()
-        self.assertEqual(health["stuck"], [{"automation_id": "a1", "recent_protected_count": 1}])
+        self.assertEqual(health["stuck"], [{"automation_id": "a1", "recent_protected_count": 1,
+                                            "stuck_basis": "observed_refusal"}])
         self.assertEqual(health["stuck_count"], 1)
 
-    async def test_stuck_ends_after_the_recent_window(self):
+    async def test_stuck_outlasts_the_recent_window(self):
+        # HAMCP-595: the refusal count ends with the window; the held
+        # snapshots still leave nothing to evict, so the watch stays stuck.
         await self.stuck_watch()
         self.clock.now += c.RECENT_SECONDS
         row = await self.row()
-        self.assertEqual((row["recent_protected_count"], row["stuck"]), (0, False))
+        self.assertEqual((row["recent_protected_count"], row["stuck"], row["stuck_basis"]),
+                         (0, True, "quota_full_unevictable"))
         self.assertEqual(row["uncaptured_runs"], 1)
         await self.poll()
-        self.assertEqual((self.service.watch_health()["stuck"],
-                          self.service.watch_health()["stuck_count"]), ([], 0))
+        self.assertEqual(self.service.watch_health()["stuck"], [
+            {"automation_id": "a1", "recent_protected_count": 0, "stuck_basis": "quota_full_unevictable"}])
 
     async def test_below_quota_is_not_stuck(self):
         await self.stuck_watch()

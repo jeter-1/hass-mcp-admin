@@ -463,7 +463,7 @@ class WorkflowTests(unittest.TestCase):
         stage = self.step("Stage exact Alarmo and independent interval observer for the Core slot")["run"]
         self.assertIn("--url 'https://codeload.github.com/nielsfaber/alarmo/tar.gz/"
                       "169e134f4b70d87aae36ba54a72a398ecc960afd' --output \"$archive\" \\\n"
-                      f"  --sha256 {pin}\n", stage)
+                      f"  --sha256 {pin} --cache-dir \"$RUNNER_TEMP/codeload-cache\"\n", stage)  # HAMCP-586
         self.assertRegex(pin, r"^[0-9a-f]{64}$")
 
 
