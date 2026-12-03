@@ -429,6 +429,14 @@ search row below.
   as well as an internal id, returns the structured envelope with
   `metadata.automation_id` and `metadata.config_source`, and marks a cut
   configuration with `data.response_completeness`.
+- **`get_entity` and `get_automation_config` (HAMCP-582).** `get_entity`
+  takes up to 50 entity_ids and `fields`/`attribute_keys` projections.
+  `get_automation_config` adds `metadata.config_hash` (null with a reason when
+  the loaded config is served or a value is redacted), the entity registry
+  row, category, references and `search/related`, read under a separate
+  enrichment lease; when that is not admitted they are null with
+  `enrichment_not_admitted`. `tests/test_hamcp541_parity_matrix.py` marks
+  each delegated field parity, equivalent, gap or accepted.
 - **`list_entity_registry` (HAMCP-578).** Each row adds `entity_category`,
   as Core sends it. No new read.
 - **`get_logbook` (HAMCP-577).** Name mode also matches a row by its own

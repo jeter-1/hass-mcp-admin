@@ -1866,6 +1866,9 @@ class ToolCompatibilityTests(unittest.TestCase):
             if name == "get_audit_log":  # + HAMCP-475
                 from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs
                 parameters = without_hamcp518_and_475_inputs(self, parameters)
+            from hamcp582_descriptor_changes import HAMCP582_TOOLS, without_hamcp582_inputs
+            if name in HAMCP582_TOOLS:  # + HAMCP-582
+                parameters = without_hamcp582_inputs(self, name, parameters)
             from hamcp592_descriptor_changes import HAMCP592_TOOLS, without_hamcp592_inputs
             if name in HAMCP592_TOOLS:  # + HAMCP-592
                 parameters = without_hamcp592_inputs(self, name, parameters)

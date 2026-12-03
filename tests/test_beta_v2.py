@@ -705,6 +705,10 @@ class ToolParityTests(unittest.TestCase):
         # inputs are unchanged (asserted by the helper).
         # HAMCP-592 adds the exact-lookup inputs to list_entity_registry and the
         # floors-view inputs to list_areas (asserted by the helper); undone first.
+        # HAMCP-582 widens get_entity's entity_id to a list and adds fields and
+        # attribute_keys (asserted by the helper).
+        from tests.hamcp582_descriptor_changes import without_hamcp582_schema_changes
+        beta_schemas = without_hamcp582_schema_changes(self, beta_schemas)
         from tests.hamcp592_descriptor_changes import without_hamcp592_schema_changes
         beta_schemas = without_hamcp592_schema_changes(self, beta_schemas)
         from tests.hamcp425_descriptor_changes import without_hamcp425_schema_changes
