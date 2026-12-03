@@ -26,6 +26,7 @@ from typing import Annotated, Any, Literal, Optional
 from pydantic import Field, WithJsonSchema
 
 from .. import paging
+from .. import secret_paths
 from ..capabilities import (
     build_capability_catalog,
     build_capability_view,
@@ -36,13 +37,16 @@ from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings
 from ..health import HEALTH
+from ..ha_core_readmission.runtime import CORE_READMISSION
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
 from ..incident_logs.contracts import parse_timestamp_ms
 from ..incident_logs.cursor import CursorCodec
 from ..incident_logs.timebasis import load_zone
 from ..dependency import DEPENDENCY_ANALYSIS
+from ..dependency.extraction import extract_document
 from ..errors import (
     AutomationNotFoundError,
+    EntityNotFoundError,
     ErrorCode,
     GovernanceError,
     HomeAssistantApiError,
@@ -57,6 +61,7 @@ from ..models.responses import FailureResponse, dump_json
 from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
 from ..sanitization import sanitize_untrusted_data
+from ..search import core_contracts
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..statistics_read import contracts as STATISTICS
 from ..trace_normalization import (
@@ -449,33 +454,185 @@ def _with_local_times(state: Mapping, zone) -> dict:
     return out
 
 
+# HAMCP-582: ha-mcp 9.2.0's ha_get_state reads a list of ids and projects
+# each record; native bounds both inputs and refuses before any read.
+MAX_STATE_KEYS = 64
+MAX_STATE_KEY_CHARS = 255
+_ATTRIBUTE_KEYS_NO_EFFECT = (
+    "attribute_keys was ignored because 'attributes' is not in fields=. Add "
+    "'attributes' to fields= (or omit fields=) to apply attribute_keys."
+)
+# The requested keys are never echoed: a warning carries no caller text.
+_ATTRIBUTE_KEYS_NO_MATCH = "attribute_keys matched no attribute keys; attributes came out empty."
+
+
+def _string_list(value: Any, field: str) -> list[str] | None:
+    """ha-mcp 9.2.0's ``parse_string_list_param`` (CSV allowed), bounded.
+
+    A list of strings, a JSON array string, or a comma-separated string.
+    """
+    if value is None:
+        return None
+    if type(value) is str:
+        if value.strip().startswith("["):
+            try:
+                value = json.loads(value)
+            except (ValueError, RecursionError):
+                raise _refuse(field, "invalid_json") from None
+        else:
+            value = [item.strip() for item in value.split(",") if item.strip()]
+    if type(value) is not list or not all(type(item) is str for item in value):
+        raise _refuse(field, "not_a_string_list")
+    if len(value) > MAX_STATE_KEYS:
+        raise _refuse(field, "count_out_of_range")
+    if any(len(item) > MAX_STATE_KEY_CHARS for item in value):
+        raise _refuse(field, "key_too_long")
+    return value
+
+
+def _requested_entity_ids(entity_id: Any) -> list[str] | None:
+    """None for one id; else the checked, deduplicated list.
+
+    Every refusal comes before any read: a list that is empty or longer than
+    MAX_ENTITY_LOOKUP_IDS (before duplicates are removed), an element that is
+    not a string, or one that is not a valid entity_id.
+    """
+    if type(entity_id) is str and entity_id.strip().startswith("["):
+        entity_id = _string_list(entity_id, "entity_id")
+    if type(entity_id) is not list:
+        return None
+    if not entity_id or len(entity_id) > MAX_ENTITY_LOOKUP_IDS:
+        raise _refuse("entity_id", "count_out_of_range")
+    if not all(type(item) is str for item in entity_id):
+        raise _refuse("entity_id", "not_a_string_list")
+    return list(dict.fromkeys(require_entity_id(item.strip().lower()) for item in entity_id))
+
+
+def _timestamp_metadata(zone) -> dict:
+    """What the timestamps are: Core's UTC values, plus local copies when the zone is known."""
+    if zone is None:
+        return {
+            "home_assistant_timezone": None,
+            "timestamp_format": "ISO 8601 (UTC)",
+            "note": (
+                "Home Assistant's time zone could not be read: last_changed, last_updated "
+                "and last_reported are in UTC as Core sends them, with no local copies."
+            ),
+        }
+    return {
+        "home_assistant_timezone": zone.name,
+        "timestamp_format": f"ISO 8601 (UTC; <key>_local copies in {zone.name})",
+        "note": (
+            "last_changed, last_updated and last_reported are in UTC as Core sends them; "
+            f"next to each is a <key>_local copy in Home Assistant's local time ({zone.name})."
+        ),
+    }
+
+
+def _projected(state: Any, keys: list[str] | None, attributes: list[str] | None,
+               warnings: list[str]) -> Any:
+    """ha-mcp 9.2.0's ``project_entity_record``; a kept timestamp keeps its _local copy."""
+    if not isinstance(state, Mapping):
+        return state
+    if keys is not None:
+        keep = set(keys) | {f"{key}_local" for key in keys if key in _LOCAL_TIME_KEYS}
+        state = {key: value for key, value in state.items() if key in keep}
+    if attributes is None or "attributes" not in state:
+        return state
+    found = state["attributes"]
+    if not isinstance(found, Mapping):
+        warning = ("attribute_keys filter skipped — record 'attributes' is "
+                   f"{type(found).__name__} (expected dict)")
+        if warning not in warnings:
+            warnings.append(warning)
+        return state
+    wanted = set(attributes)
+    kept = {key: value for key, value in found.items() if key in wanted}
+    if found and attributes and not kept and _ATTRIBUTE_KEYS_NO_MATCH not in warnings:
+        warnings.append(_ATTRIBUTE_KEYS_NO_MATCH)
+    return {**state, "attributes": kept}
+
+
 @mcp.tool()
-async def get_entity(entity_id: str) -> str:
-    """Get full current state and all attributes for one entity.
+async def get_entity(
+    entity_id: str | list[str],
+    fields: str | list[str] | None = None,
+    attribute_keys: str | list[str] | None = None,
+) -> str:
+    """Get full current state and all attributes for one entity, or for a
+    list of up to 50 entity_ids (duplicates read once).
     The state has no entity_category; list_entity_registry returns it.
     last_changed, last_updated and last_reported stay in UTC as Core sends
     them; next to each is a copy in Home Assistant's local time
     (last_changed_local and so on), and metadata.home_assistant_timezone
     names the zone. When the zone cannot be read, the copies are absent and
-    home_assistant_timezone is null."""
-    normalized_entity_id = require_entity_id(
-        entity_id.strip().lower() if isinstance(entity_id, str) else entity_id
+    home_assistant_timezone is null. metadata.timestamp_format and
+    metadata.note say which of the two applies.
+    A list returns data {success, count, states: {entity_id: state}}; ids
+    that do not exist are listed in errors as {entity_id} with partial
+    true. When none exists the call fails with entity_not_found, naming the
+    missing ids in details.entity_ids.
+    fields keeps only those top-level keys of each state (a list, a JSON
+    array string or a comma-separated string; a timestamp keeps its _local
+    copy). attribute_keys keeps only those keys of attributes, and applies
+    only when fields is unset or includes 'attributes'; a warning says when
+    it had no effect."""
+    entity_ids = _requested_entity_ids(entity_id)
+    if entity_ids is None:
+        entity_ids = [require_entity_id(
+            entity_id.strip().lower() if isinstance(entity_id, str) else entity_id
+        )]
+        bulk = False
+    else:
+        bulk = True
+    keys = _string_list(fields, "fields")
+    attributes = _string_list(attribute_keys, "attribute_keys")
+    warnings: list[str] = []
+    if attributes is not None and keys is not None and "attributes" not in keys:
+        warnings.append(_ATTRIBUTE_KEYS_NO_EFFECT)
+    metadata = (
+        {"resource_type": "entity", "resource_ids": entity_ids} if bulk
+        else {"resource_type": "entity", "resource_id": entity_ids[0]}
     )
-    metadata = {"resource_type": "entity", "resource_id": normalized_entity_id}
 
     async def action():
-        entity = await rest(
-            "GET",
-            rest_path("/states/{}", normalized_entity_id, kinds=("entity_id",)),
-        )
-        zone = await _home_assistant_zone() if isinstance(entity, Mapping) else None
-        metadata["home_assistant_timezone"] = zone.name if zone else None
-        return _with_local_times(entity, zone) if zone else entity
+        states, missing = {}, []
+        for one in entity_ids:
+            telemetry = current_telemetry()
+            error_code = telemetry.error_code if telemetry else None
+            try:
+                states[one] = await rest("GET", rest_path("/states/{}", one, kinds=("entity_id",)))
+            except EntityNotFoundError:
+                if not bulk:
+                    raise
+                # A missing id of a list is reported in errors, not as the
+                # call's error; every other failure fails the call.
+                if telemetry:
+                    telemetry.error_code = error_code
+                missing.append(one)
+        if not states:
+            raise EntityNotFoundError(details={"entity_ids": missing})
+        found = any(isinstance(state, Mapping) for state in states.values())
+        zone = await _home_assistant_zone() if found else None
+        metadata.update(_timestamp_metadata(zone))
+        served = {
+            one: _projected(_with_local_times(state, zone) if zone and isinstance(state, Mapping) else state,
+                            keys, attributes, warnings)
+            for one, state in states.items()
+        }
+        if not bulk:
+            return served[entity_ids[0]]
+        data = {"success": True, "count": len(served), "states": served}
+        if missing:
+            data["errors"] = [{"entity_id": one} for one in missing]
+            data["partial"] = True
+        return data
 
     return await run_structured(
         "get_entity",
         "Returned the requested Home Assistant entity state.",
         action,
+        warnings=warnings,
         metadata=metadata,
         response_limit=SETTINGS.response_size_limit,
     )
@@ -1409,6 +1566,257 @@ async def list_automations(query: str = "", limit: int = 100, cursor: ListCursor
 _AUTOMATION_ENTITY_ID = re.compile(r"automation\.[a-z0-9_]{1,245}\Z", re.ASCII)
 
 
+# HAMCP-582 (2.14.0 B6): what ha-mcp 9.2.0's ha_config_get_automation adds
+# around the configuration, served in metadata; ``data`` stays Core's
+# document. The registry and related reads run under this tool's own Core
+# lease, chained to the gateway's authorizer as the zone reader does
+# (incident_logs/zone.py): when the lease is not admitted no frame is sent,
+# nothing read under it is served, and the configuration is still returned
+# with enrichment_not_admitted.
+_ENRICHMENT_CAPABILITIES = ("core.basic_websocket_read", "core.non_device_registry_read")
+MAX_AUTOMATION_REFERENCES = 50
+# Serialized size the enrichment may take in the reply, so it never crowds
+# out the configuration: over it, related, then references, then the entity
+# row are withheld, each with a note.
+MAX_ENRICHMENT_CHARS = 12_000
+_REFERENCE_ID = re.compile(r"[A-Za-z0-9_]{1,64}\Z", re.ASCII)
+_REFERENCE_KEYS = {"device_id": "devices", "area_id": "areas"}
+ENRICHMENT_NOTES = (
+    "enrichment_not_admitted", "enrichment_failed", "entity_not_resolved",
+    "entity_row_unavailable", "related_unavailable", "related_truncated",
+    "references_unavailable", "references_truncated", "related_over_budget",
+    "references_over_budget", "entity_over_budget",
+)
+
+
+class _NotAdmitted(Exception):
+    """The enrichment lease refused a frame."""
+
+
+def _automation_config_hash(body: Any, source: str | None) -> tuple[str | None, str | None]:
+    """ha-mcp 9.2.0's ``compute_config_hash``, only over a stored body the reply does not redact.
+
+    A hash of a body whose reply redacts a value would let a caller test
+    guesses of that value, so the hash is then withheld with a closed reason.
+    """
+    if source != "stored":
+        return None, "loaded_config"
+    try:
+        canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        return None, "unhashable"
+    if secret_paths.configured() and (
+        secret_paths.redact_tree(body) != body
+        or secret_paths.contains(json.dumps(body, indent=2, default=str))
+        or secret_paths.contains(canonical)
+    ):
+        return None, "redacted"
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16], None
+
+
+def _reference_ids(value: Any, found: dict[str, set[str]]) -> None:
+    """Literal device_id and area_id values anywhere in the configuration."""
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            bucket = _REFERENCE_KEYS.get(key)
+            if bucket is not None:
+                for item in child if isinstance(child, list) else [child]:
+                    if type(item) is str and _REFERENCE_ID.fullmatch(item):
+                        found[bucket].add(item)
+            _reference_ids(child, found)
+    elif isinstance(value, list):
+        for child in value:
+            _reference_ids(child, found)
+
+
+def _automation_references(body: Any, source_id: str, notes: list[str]) -> dict | None:
+    """Entities from Engineering's dependency extraction; literal device and area ids."""
+    found: dict[str, set[str]] = {"entities": set(), "devices": set(), "areas": set()}
+    if isinstance(body, dict):
+        try:
+            findings, _ = extract_document(source_type="automation", source_id=source_id, config=body)
+            found["entities"] = {finding.target_entity_id for finding in findings}
+            _reference_ids(body, found)
+        except Exception:
+            notes.append("references_unavailable")
+            return None
+    references = {}
+    for bucket, ids in found.items():
+        references[bucket] = sorted(ids)[:MAX_AUTOMATION_REFERENCES]
+        if len(ids) > MAX_AUTOMATION_REFERENCES and "references_truncated" not in notes:
+            notes.append("references_truncated")
+    return references
+
+
+def _related_buckets(reply: Any, notes: list[str]) -> dict | None:
+    """``search/related``'s modelled buckets, each a bounded list of ids."""
+    if type(reply) is not dict:
+        notes.append("related_unavailable")
+        return None
+    related = {}
+    for item_type in sorted(key for key in reply if key in core_contracts.RELATED_TYPES):
+        items = reply[item_type]
+        if type(items) is not list or not all(
+            type(item) is str and core_contracts.ROW_ID.fullmatch(item) for item in items
+        ):
+            notes.append("related_unavailable")
+            return None
+        related[item_type] = sorted(set(items))[:MAX_AUTOMATION_REFERENCES]
+        if len(set(items)) > MAX_AUTOMATION_REFERENCES and "related_truncated" not in notes:
+            notes.append("related_truncated")
+    return related
+
+
+def _entity_projection(entry: Mapping) -> dict:
+    unique_id, platform = entry.get("unique_id"), entry.get("platform")
+    return {
+        "entity_id": entry["entity_id"],
+        "unique_id": unique_id if type(unique_id) is str and len(unique_id) <= MAX_UNIQUE_ID_CHARS else None,
+        "platform": platform if type(platform) is str and REGISTRY_SLUG.fullmatch(platform) else None,
+        "categories": dict(entry.get("categories", {})),
+    }
+
+
+async def _under_enrichment_lease(read) -> bool:
+    """Run ``read(frame)`` under the enrichment lease; False when it is not admitted.
+
+    ``frame`` sends one WebSocket command only while the gateway's authorizer
+    and this lease both admit it, and refuses its reply when the lease no
+    longer holds after the read. The lease is finished, or released when it
+    was never consumed, on every path.
+    """
+    telemetry = current_telemetry()
+    if telemetry is None:
+        return False
+    core = CORE_READMISSION
+    authority = core.acquire(_ENRICHMENT_CAPABILITIES)
+    if authority is None:
+        return False
+    commits = core.consume(authority)
+    if commits is None:
+        core.release(authority)
+        return False
+    closed = False
+
+    def authorize() -> bool:
+        return not closed and core.revalidate(authority, commits) is True
+
+    prior, prior_error = telemetry.core_dispatch_authorizer, telemetry.error_code
+
+    def authorize_core_dispatch() -> bool:
+        # The gateway's authorizer for this tool still has to agree.
+        if prior is not None and prior() is not True:
+            return False
+        return authorize()
+
+    async def frame(payload: dict) -> Any:
+        if not telemetry.authorize_core_dispatch():
+            raise _NotAdmitted
+        reply = await ws_command(payload)
+        if not authorize():
+            raise _NotAdmitted
+        return reply
+
+    telemetry.core_dispatch_authorizer = authorize_core_dispatch
+    try:
+        await read(frame)
+        return True
+    except _NotAdmitted:
+        return False
+    finally:
+        closed = True
+        # A failed enrichment read is disclosed in enrichment_notes, not the
+        # call's provider error.
+        telemetry.core_dispatch_authorizer, telemetry.error_code = prior, prior_error
+        core.finish(commits)
+
+
+async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | None,
+                                 config_id: str | None) -> None:
+    """Add the hash, entity row, category, references and related items to metadata."""
+    notes: list[str] = []
+    config_hash, reason = _automation_config_hash(body, metadata.get("config_source"))
+    leased = {"automation_id": metadata["automation_id"], "entity": None, "category": None,
+              "related": None}
+    resolved = entity_id
+
+    async def read(frame) -> None:
+        nonlocal resolved
+        if resolved is None:
+            try:
+                rows = _registry_rows(await frame({"type": "config/entity_registry/list"}),
+                                      "entity_id", "entity_registry")
+            except _NotAdmitted:
+                raise
+            except Exception:
+                rows = []
+            matches = {row["entity_id"] for row in rows
+                       if row.get("platform") == "automation" and row.get("unique_id") == config_id
+                       and _AUTOMATION_ENTITY_ID.fullmatch(row["entity_id"])}
+            if len(matches) != 1:
+                notes.append("entity_not_resolved")
+                return
+            resolved = leased["automation_id"] = matches.pop()
+        try:
+            reply = await frame({"type": "config/entity_registry/get_entries", "entity_ids": [resolved]})
+            if not isinstance(reply, dict) or set(reply) != {resolved}:
+                raise _entity_malformed()
+            entry = _checked_entry(resolved, reply[resolved])
+        except _NotAdmitted:
+            raise
+        except Exception:
+            entry = None
+        if entry is None:
+            notes.append("entity_row_unavailable")
+        else:
+            leased["entity"] = _entity_projection(entry)
+            category = entry.get("categories", {}).get("automation")
+            leased["category"] = category if type(category) is str else None
+        try:
+            reply = await frame({"type": "search/related", "item_type": "automation", "item_id": resolved})
+        except _NotAdmitted:
+            raise
+        except Exception:
+            notes.append("related_unavailable")
+            return
+        leased["related"] = _related_buckets(reply, notes)
+
+    try:
+        admitted = await _under_enrichment_lease(read)
+    except Exception:
+        admitted = False
+        notes.append("enrichment_failed")
+    else:
+        if not admitted:
+            notes.append("enrichment_not_admitted")
+    if not admitted:
+        # Nothing read under a lease that did not hold is served.
+        leased = {"automation_id": metadata["automation_id"], "entity": None, "category": None,
+                  "related": None}
+        if entity_id is None:
+            notes.append("entity_not_resolved")
+    notes = list(dict.fromkeys(notes))
+    metadata.update({
+        "automation_id": leased["automation_id"],
+        "config_hash": config_hash,
+        "config_hash_unavailable_reason": reason,
+        "entity": leased["entity"],
+        "category": leased["category"],
+        "references": _automation_references(body, leased["automation_id"], notes),
+        "related": leased["related"],
+    })
+    for key, note in (("related", "related_over_budget"), ("references", "references_over_budget"),
+                      ("entity", "entity_over_budget")):
+        if len(json.dumps({k: metadata.get(k) for k in ("entity", "references", "related")},
+                          default=str)) <= MAX_ENRICHMENT_CHARS:
+            break
+        metadata[key] = None
+        if key == "entity":
+            metadata["category"] = None
+        notes.append(note)
+    metadata["enrichment_notes"] = notes
+
+
 @mcp.tool()
 async def get_automation_config(automation_id: str) -> str:
     """Full YAML-equivalent config (triggers/conditions/actions) of an
@@ -1422,9 +1830,23 @@ async def get_automation_config(automation_id: str) -> str:
     blueprint automation then comes back expanded without 'use_blueprint',
     and a just-saved edit can briefly lag until Home Assistant reloads.
     metadata.config_source says which was returned: 'stored' or 'loaded'.
-    metadata.automation_id echoes the identifier passed. If the result
-    contains 'use_blueprint', the actual logic lives in the blueprint — read
-    it with get_blueprint before reasoning about behavior."""
+    metadata.automation_id is the automation's entity_id: the one passed,
+    or the one the entity registry holds for an internal id (the internal id
+    itself when that cannot be resolved). metadata.config_hash is the
+    16-character config hash of the stored config (null, with
+    config_hash_unavailable_reason 'loaded_config', 'redacted' or
+    'unhashable', when the loaded config was returned, when the reply
+    redacts a value in it, or when it cannot be hashed). metadata.entity is
+    the entity registry row (entity_id, unique_id, platform, categories)
+    and metadata.category its automation category id. metadata.references
+    lists the entities, devices and areas the config names (up to 50 each),
+    and metadata.related the items Home Assistant's search/related links to
+    the automation (up to 50 per type). metadata.enrichment_notes names
+    anything left out; when the registry reads are not admitted, entity,
+    category and related are null with 'enrichment_not_admitted', and the
+    config is still returned. If the result contains 'use_blueprint', the
+    actual logic lives in the blueprint — read it with get_blueprint before
+    reasoning about behavior."""
     if type(automation_id) is str and "." in automation_id:
         if not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
             raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
@@ -1473,6 +1895,9 @@ async def get_automation_config(automation_id: str) -> str:
 
     async def returned():
         read["body"] = await action()
+        await _automation_enrichment(
+            metadata, read["body"], entity_id, automation_id if entity_id is None else None
+        )
         return read["body"]
 
     reply = await run_structured(

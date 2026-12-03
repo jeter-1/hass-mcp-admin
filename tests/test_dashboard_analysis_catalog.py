@@ -156,6 +156,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         current = without_hamcp594_descriptor_changes(self, current)
+        # HAMCP-582 is undone next: it is newer than every other change to its two tools.
+        from hamcp582_descriptor_changes import without_hamcp582_descriptor_changes  # + HAMCP-582
+        current = without_hamcp582_descriptor_changes(self, current)
         # HAMCP-592 is undone next: it is newer than every other change to its two tools.
         from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
         current = without_hamcp592_descriptor_changes(self, current)
