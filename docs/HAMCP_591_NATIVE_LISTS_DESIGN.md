@@ -435,4 +435,7 @@ native counterpart, so parity is platform-only and the twin stays (B8).
 
 - Live reply shapes and timing (no live Home Assistant).
 - The `system_health/info` shape on Core releases other than 2026.11.3.
-- How long a real Core's pending values take; the 10 s cap is above Core's 5 s per-value timeout.
+- How long a real Core's values take. Core 2026.11.3 runs two phases one after the other: it gathers the
+  info callbacks (each capped at about 5 s), then waits for the pending reachability checks (each up to
+  5 s more). The client's 10 s cap also covers connect and auth, so a slow Core can use up the cap; the
+  read then returns a timeout or an unfinished stream with values still pending.

@@ -573,7 +573,8 @@ LIST_SECTIONS = ("tools", "beta_native", "dynamic_upstream", "provider_matrix")
 # 44 it had then. At live size its 44 rows still fit one 46,026-char reply
 # (asserted by test_at_live_size_a_section_paged_at_growth_fits_one_reply);
 # with HAMCP-591 PR 4 its 49 rows fit one 51,092-char reply; with PR 5,
-# 50 rows fit one 52,555-char reply;
+# 50 rows fit one reply of about 52,600 chars (52,557 and 52,591 measured
+# in two checkouts; the count moves by a few characters between runs);
 # at growth it pages through detail_cursor.
 PAGED_AT_GROWTH = ("provider_matrix",)
 
