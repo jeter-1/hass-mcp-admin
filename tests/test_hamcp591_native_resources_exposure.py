@@ -241,6 +241,7 @@ class UrlTests(unittest.TestCase):
         ("/\\u@cdn.example/a.js", "/\\cdn.example/a.js", ["userinfo"]),
         ("\\/u@cdn.example/a.js", "\\/cdn.example/a.js", ["userinfo"]),
         ("/u@cdn.example/a.js", "/u@cdn.example/a.js", []),
+        ("https://cdn.example\\a@b.js", "https://cdn.example\\a@b.js", []),
         ("https://cdn.example/a.js?t=1", "https://cdn.example/a.js", ["query"]),
         ("https://cdn.example/a.js#f?t=1", "https://cdn.example/a.js", ["fragment"]),
         ("https://cdn.example/a.js?t=1#f", "https://cdn.example/a.js", ["fragment", "query"]),
@@ -408,6 +409,14 @@ class ResourcePagingTests(ResourceBase):
         with self.assertRaises(GovernanceError) as error:
             await self.run_list(budget=700)
         self.assertEqual(error.exception.details["reason"], "page_exceeds_response_limit")
+
+    async def test_every_page_fits_its_budget_with_the_mode(self):
+        # The page is packed against the budget less the resource_mode head,
+        # so no budget lets the head push the reply over.
+        for budget in range(1_500, 1_650):
+            with self.subTest(budget=budget):
+                reply = await self.run_list(limit=25, budget=budget)
+                self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), budget)
 
     async def test_a_row_reason_is_carried_only_by_the_page_that_holds_it(self):
         self.values[RESOURCE_LIST][24]["type"] = "synthetic"
@@ -581,6 +590,21 @@ class ExposureAuthorityTests(ExposureBase):
         request = contracts.validate_list_arguments({"entity_id": ENTITY}, EXPOSURE)
         await service.get_assistant_exposure(request, session_factory=factory, known_secrets=(), budget=BUDGET)
         self.assertEqual(declared, [("entity_exposure_entries",)])
+
+    async def test_only_the_contracts_reasons_reach_the_reply(self):
+        def factory(reads):
+            session = self.factory(reads)
+            read = session.exposure_entry
+
+            async def drifted(entity_id):
+                result = await read(entity_id)
+                return dataclasses.replace(result, partial=(*result.partial, "malformed_rows"))
+            session.exposure_entry = drifted
+            return session
+        request = contracts.validate_list_arguments({"entity_id": ENTITY}, EXPOSURE)
+        reply = await service.get_assistant_exposure(request, session_factory=factory, known_secrets=(),
+                                                     budget=BUDGET)
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
 
     async def test_a_malformed_entity_id_is_never_sent(self):
         session = self.factory(("entity_exposure_entries",))
@@ -871,6 +895,63 @@ class CoreRowTests(unittest.TestCase):
                                   ({"conversation": "synthetic"}, core_reads.INVALID)):
             with self.subTest(options=options):
                 self.assertIs(core_reads._should_expose(options, "conversation"), expected)
+
+    def test_a_listed_reply_that_is_not_a_list_is_unavailable(self):
+        for raw in (None, {}, {"id": ID_B}, "", "/a.js", 5):
+            with self.subTest(raw=raw):
+                result = core_reads.project_listed("dashboard_resources", raw)
+                self.assertEqual((result.status, result.reason), (core.UNAVAILABLE, "invalid_response"))
+
+    def test_an_info_reply_that_is_not_a_mapping_is_unavailable(self):
+        for raw in (None, [], ["storage"], "storage", 5):
+            with self.subTest(raw=raw):
+                result = core_reads.project_info("dashboard_resource_mode", raw)
+                self.assertEqual((result.status, result.reason), (core.UNAVAILABLE, "invalid_response"))
+
+    def test_the_exposure_projection_reports_its_own_drift(self):
+        unknown = {assistant: core_reads.INVALID for assistant in core.EXPOSURE_ASSISTANTS}
+        for row, settings in (
+                ({"options": None}, unknown), ({}, unknown), ({"options": ["conversation"]}, unknown),
+                ({"options": {"conversation": {"should_expose": 0}}},
+                 {"cloud.alexa": None, "cloud.google_assistant": None, "conversation": core_reads.INVALID})):
+            with self.subTest(row=row):
+                result = core_reads.project_exposure(ENTITY, {ENTITY: row})
+                self.assertEqual((result.status, result.partial), (core.PARTIAL, ("field_drift",)))
+                self.assertEqual(dict(result.value), settings)
+        result = core_reads.project_exposure(ENTITY, {ENTITY: {"options": {"conversation": {"should_expose": True}}}})
+        self.assertEqual((result.status, result.partial), (core.COMPLETE, ()))
+
+
+class SessionDeclarationTests(Base):
+    """Each new session method refuses a read the session did not declare,
+    or a declared read of another shape, before anything is sent."""
+
+    async def assertSessionRefuses(self, reads, call):
+        session = self.factory(reads)
+        with self.assertRaises(core.CoreReadError) as error:
+            await call(session)
+        self.assertEqual(error.exception.reason, "invalid_arguments")
+        self.assertEqual(self.calls, [])
+
+    async def test_an_undeclared_listed_read_refuses(self):
+        await self.assertSessionRefuses(("dashboard_resource_mode",),
+                                        lambda session: session.listed("dashboard_resources"))
+
+    async def test_a_listed_read_of_another_shape_refuses(self):
+        await self.assertSessionRefuses(("dashboard_resource_mode",),
+                                        lambda session: session.listed("dashboard_resource_mode"))
+
+    async def test_an_undeclared_info_read_refuses(self):
+        await self.assertSessionRefuses(("dashboard_resources",),
+                                        lambda session: session.info("dashboard_resource_mode"))
+
+    async def test_an_info_read_of_another_shape_refuses(self):
+        await self.assertSessionRefuses(("dashboard_resources",),
+                                        lambda session: session.info("dashboard_resources"))
+
+    async def test_an_undeclared_exposure_read_refuses(self):
+        await self.assertSessionRefuses(("entity_registry_entries",),
+                                        lambda session: session.exposure_entry(ENTITY))
 
 
 class ParityTests(unittest.TestCase):
