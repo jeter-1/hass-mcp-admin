@@ -1,6 +1,6 @@
 """Public native read-only lists (HAMCP-591: labels, categories, groups,
-storage helpers, dashboard resources, one entity's assistant exposure, zones
-and to-do lists; scenes, HAMCP-445).
+storage helpers, dashboard resources, one entity's assistant exposure, zones,
+to-do lists and system health; scenes, HAMCP-445).
 
 The input boundary validates the raw arguments before SDK coercion and never
 reflects a refused value. Each report reuses native search's Core read
@@ -40,6 +40,12 @@ DATA_PROVIDERS = ("direct_ha_api",)
 _READ_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
 )
+# Core's system health callbacks probe the cloud and version servers
+# (``system_health.async_check_can_reach_url``), so the read is open world,
+# as ha_get_system_health discloses.
+_HEALTH_ANNOTATIONS = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True,
+)
 _SCENES_PARTIAL = ("The scene list is partial: see partial_reasons and each scene's invalid_fields "
                    "and platform_status.")
 _ROWS_PARTIAL = "The list is partial: see partial_reasons and each row's invalid_fields."
@@ -55,6 +61,8 @@ _ZONES_PARTIAL = ("The zone list is partial: see partial_reasons and each zone's
                   "and source.")
 _TODO_PARTIAL = ("The to-do list list is partial: see partial_reasons and each list's invalid_fields "
                  "and item_counts.")
+_HEALTH_PARTIAL = ("The system health answer is partial: see partial_reasons, stream, domain_status "
+                   "and invalid_fields.")
 _REDACTED = ("Engineering withheld credential-like text or shortened long strings; see "
              "redaction.")
 
@@ -301,6 +309,27 @@ async def list_todo_lists(
                       lambda request, **kwargs: service.list_todo_lists(request, codec=TODO_CURSORS, **kwargs))
 
 
+async def get_system_health() -> str:
+    """Read Home Assistant's system health summary. Read-only.
+
+    platform has, for homeassistant, hassio (Supervisor) and cloud, the
+    fixed set of version, installation and status values
+    ha_get_system_health returns (a pending, failed or other status value
+    is reduced to pending, failed or ok; no URL, date or error text), and
+    other_domains, the other integrations reporting health (names only,
+    first 64, with other_domains_total_count and other_domains_truncated).
+    domain_status is ok, failed (Home Assistant could not read it) or
+    invalid for each of the three. Values Home Assistant is still checking
+    are read for up to 10 seconds; stream is unfinished when that time ran
+    out, and the result is then partial with pending values. Reading it
+    makes Home Assistant check that it can reach the Home Assistant Cloud
+    and version servers, as ha_get_system_health does. Changes nothing.
+    """
+
+    return await _run(contracts.SYSTEM_HEALTH, "Returned system health.", _HEALTH_PARTIAL, {},
+                      service.get_system_health)
+
+
 class NativeListTool(Tool):
     async def run(self, arguments, context=None, convert_result=False):
         try:
@@ -316,8 +345,8 @@ class NativeListTool(Tool):
         return await super().run(arguments, context, convert_result)
 
 
-def _registered(function) -> Tool:
-    tool = NativeListTool.from_function(function, annotations=_READ_ANNOTATIONS)
+def _registered(function, annotations: ToolAnnotations = _READ_ANNOTATIONS) -> Tool:
+    tool = NativeListTool.from_function(function, annotations=annotations)
     tool.parameters["additionalProperties"] = False
     return tool
 
@@ -356,3 +385,7 @@ def registered_zones_tool() -> Tool:
 
 def registered_todo_lists_tool() -> Tool:
     return _registered(list_todo_lists)
+
+
+def registered_system_health_tool() -> Tool:
+    return _registered(get_system_health, _HEALTH_ANNOTATIONS)

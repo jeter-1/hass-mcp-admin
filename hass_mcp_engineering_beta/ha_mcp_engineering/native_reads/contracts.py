@@ -5,7 +5,8 @@ the architect, 2026-12-02): native reads replace delegated ha-mcp reads, and
 no personal field is returned (B1). Each list reads only fixed rows of
 ``search.core_contracts.READS`` under the request's Core lease, projects a
 closed field set and pages with the PC-1 cursor (``paging``). No write,
-service call, reload, subscription or delegated read is reachable.
+service call, reload or delegated read is reachable; the one subscription
+is ``get_system_health``'s bounded ``system_health/info`` read (below).
 
 ``list_scenes`` (HAMCP-445) lists ``scene.*`` rows of ``GET /api/states``
 with each scene's platform from ``config/entity_registry/list``. Home
@@ -58,6 +59,17 @@ the page's lists only, each list's item counts by status from
 ``todo/item/list`` (sheet B1/C4: "list-level only (entity_id, name, item
 counts by status); no item text"). The ``state`` (the open item count) and
 every item's text, due date and description are withheld.
+
+``get_system_health`` reads Core's ``system_health/info`` once through the
+bounded subscription in ``clients/websocket.py`` (``read_system_health``,
+sheet B4: one subscribe, capped time, frames and bytes, always closed) and
+returns ``ha_get_system_health``'s ``platform`` shape: each kept domain's
+``search.core_contracts.SYSTEM_HEALTH_KEYS`` values, typed values reduced to
+``pending``, ``failed`` or ``ok``, and the other domains' names only. No
+URL, error text, date or other key is returned. A pending value an
+``update`` event resolves is returned resolved; a stream cut at the
+deadline is returned as read (``stream_unfinished``). It is one reply, not
+a paged list.
 """
 
 from __future__ import annotations
@@ -78,6 +90,9 @@ MAX_LIMIT = 200
 MAX_TEXT = 1024
 # A member list keeps its first entity ids; the rest are counted.
 MAX_MEMBERS = 200
+# ``get_system_health`` keeps the first other-domain names; the rest are
+# counted (``ha_get_system_health``'s ``CAPS["other_domains"]``, test-bound).
+MAX_OTHER_DOMAINS = 64
 
 ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
 # A label id is Core ``slugify`` output; a category id is a ULID. A stored id
@@ -233,8 +248,29 @@ TODO_LISTS = ListContract(
         "unrecognized_item_status",  # an item's status is not one Core defines
     },
 )
+SYSTEM_HEALTH = ListContract(
+    name="get_system_health",
+    schema="system-health-v1",
+    profile="system-health-read-v1",
+    reads=("system_health",),
+    requirements=core.requirements_for(("system_health",)),
+    row_key="",
+    identity="",
+    partial_reasons=frozenset({
+        "field_drift",              # a kept value or a domain had an unexpected shape
+        "malformed_domains",        # a domain name outside SYSTEM_HEALTH_DOMAIN was dropped
+        "stream_unfinished",        # the deadline came before Core's finish event
+        "values_pending",           # a kept value is still pending
+        "domain_failed",            # Core could not read a kept domain's info
+        "other_domains_truncated",  # more than MAX_OTHER_DOMAINS other domains
+        "redacted_by_policy",
+        "truncated_text",
+    }),
+    paged=False,
+)
 CONTRACTS = {contract.name: contract for contract in (
-    LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ZONES, TODO_LISTS)}
+    LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ZONES, TODO_LISTS,
+    SYSTEM_HEALTH)}
 # Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
 RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})

@@ -304,6 +304,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_script_config",  # HAMCP-592 PR-5
         "get_state_runs",  # HAMCP-547
         "get_statistics",  # HAMCP-547
+        "get_system_health",  # HAMCP-591
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
         "list_blueprints",

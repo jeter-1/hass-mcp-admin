@@ -372,6 +372,116 @@ def project_todo_items(raw: Any) -> ReadResult:
     return _finished(name, MappingProxyType(counts), partial)
 
 
+_HEALTH_STATUSES = frozenset({"pending", "failed"})
+_HEALTH_RAW = frozenset({"initial", "updates", "finished"})
+_HEALTH_BLOCK = frozenset({"info", "manage_url"})
+_UPDATE_KEYS = {
+    True: frozenset({"type", "domain", "key", "success", "data"}),
+    False: frozenset({"type", "domain", "key", "success", "error"}),
+}
+
+
+def _health_value(value: Any) -> Any:
+    """One kept system health value. A typed value (a mapping with a
+    ``type``) is reduced to ``pending``, ``failed`` or ``ok``, so its text,
+    URL or date is never kept; a scalar is kept; anything else is
+    ``INVALID``."""
+
+    if type(value) is dict:
+        kind = value.get("type")
+        if type(kind) is not str:
+            return INVALID
+        return kind if kind in _HEALTH_STATUSES else "ok"
+    if value is None or type(value) in (str, bool, int):
+        return value
+    if type(value) is float and value == value and value not in (float("inf"), float("-inf")):
+        return value
+    return INVALID
+
+
+def project_system_health(raw: Any) -> ReadResult:
+    """HAMCP-591: one ``read_system_health`` result reduced to the
+    ``SYSTEM_HEALTH_KEYS`` values, each kept domain's status and the other
+    domains' names.
+
+    ``platform`` holds each kept domain present in ``initial``: its kept
+    keys present, in ``SYSTEM_HEALTH_KEYS`` order, after the ``update``
+    events. ``domains`` is each kept domain's status: ``ok``, ``failed``
+    (Core's info callback failed or timed out) or ``invalid``. A pending
+    value an update resolves becomes the update's value (``failed`` for a
+    failed update). ``other`` holds the other domains' names, sorted. A
+    domain name outside ``SYSTEM_HEALTH_DOMAIN`` is dropped
+    (``malformed_rows``); any other unexpected shape is ``field_drift``.
+    """
+
+    name = "system_health"
+    if (type(raw) is not dict or frozenset(raw) != _HEALTH_RAW or type(raw["initial"]) is not dict
+            or type(raw["updates"]) is not list or type(raw["finished"]) is not bool):
+        return _unavailable(name, "invalid_response")
+    data = raw["initial"].get("data")
+    if type(data) is not dict:
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    if frozenset(raw["initial"]) != {"type", "data"}:
+        partial.add("field_drift")
+    platform: dict[str, dict] = {}
+    statuses: dict[str, str] = {}
+    other: list[str] = []
+    for domain in sorted(data):
+        if type(domain) is not str or c.SYSTEM_HEALTH_DOMAIN.fullmatch(domain) is None:
+            partial.add("malformed_rows")
+            continue
+        keys = c.SYSTEM_HEALTH_KEYS.get(domain)
+        if keys is None:
+            other.append(domain)
+            continue
+        block = data[domain]
+        info = block.get("info") if type(block) is dict else None
+        platform[domain] = {}
+        if type(info) is not dict:
+            statuses[domain] = "invalid"
+            partial.add("field_drift")
+            continue
+        if not frozenset(block) <= _HEALTH_BLOCK:
+            partial.add("field_drift")
+        if "error" in info:
+            statuses[domain] = "failed"
+            continue
+        statuses[domain] = "ok"
+        for key in keys:
+            if key in info:
+                value = _health_value(info[key])
+                platform[domain][key] = value
+                if value is INVALID:
+                    partial.add("field_drift")
+    for update in raw["updates"]:
+        success = update.get("success") if type(update) is dict else None
+        if (type(success) is not bool or frozenset(update) != _UPDATE_KEYS[success]
+                or update["type"] != "update" or type(update["domain"]) is not str
+                or type(update["key"]) is not str):
+            partial.add("field_drift")
+            continue
+        domain, key = update["domain"], update["key"]
+        if key not in c.SYSTEM_HEALTH_KEYS.get(domain, ()):
+            continue  # a value that is not kept
+        values = platform.get(domain) if statuses.get(domain) == "ok" else None
+        if values is None or values.get(key) != "pending":
+            # Core sends an update only for a value its initial event marked pending.
+            partial.add("field_drift")
+            continue
+        value = _health_value(update["data"]) if success else "failed"
+        values[key] = value
+        if value is INVALID:
+            partial.add("field_drift")
+    value = MappingProxyType({
+        "platform": MappingProxyType({domain: MappingProxyType(values) for domain, values in platform.items()}),
+        "domains": MappingProxyType(statuses),
+        "other": tuple(other),
+        "finished": raw["finished"],
+    })
+    return _finished(name, value, partial)
+
+
 class CoreReadSession:
     """The fixed reads of one search, under one unchanged Core authority."""
 
@@ -590,6 +700,15 @@ class CoreReadSession:
         if any(outcome.status == c.PARTIAL for outcome in outcomes.values()):
             partial.add("field_drift")
         return self._record(_finished(name, None, partial, items=outcomes))
+
+    async def system_health(self) -> ReadResult:
+        """HAMCP-591 B4: the one bounded ``system_health/info``
+        subscription (``clients/websocket.py`` ``read_system_health``)."""
+
+        name = "system_health"
+        self._declared(name, "subscription")
+        raw, reason = await self._dispatch(self.client.read_system_health)
+        return self._record(_unavailable(name, reason) if reason else project_system_health(raw))
 
     async def dashboard_configs(self, targets, measure: Callable[[dict], int], *,
                                 deadline: float | None = None,

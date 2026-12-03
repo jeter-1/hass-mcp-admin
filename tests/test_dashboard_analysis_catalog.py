@@ -153,6 +153,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "list_helpers",  # + HAMCP-591
                           "list_dashboard_resources", "get_assistant_exposure",  # + HAMCP-591
                           "list_zones", "list_todo_lists",  # + HAMCP-591
+                          "get_system_health",  # + HAMCP-591
                           "get_script_config"})  # + HAMCP-592 PR-5
         # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594

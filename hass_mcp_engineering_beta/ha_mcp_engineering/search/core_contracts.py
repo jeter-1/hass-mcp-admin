@@ -119,6 +119,22 @@ and replies ``{"items": [...]}``, each item's ``status`` ``needs_action`` or
 ``todo_items`` read, sent only through ``todo_items_payload`` for one
 ``todo.*`` entity. Only each list's item counts by status are kept; no
 item's text, due date or description leaves the projection (sheet C4).
+
+HAMCP-591 (Q-A, additive only; sheet B4: "bounded subscription in the
+WebSocket client, with a security section"): ``system_health`` for
+``get_system_health``, which native search never declares. Core 2026.11.3
+``components/system_health/__init__.py`` ``handle_info`` (no admin check)
+replies with a result, then an ``initial`` event holding each registered
+domain's ``info`` (and an optional ``manage_url``), one ``update`` event per
+value that was pending, then ``finish``. A domain whose info callback failed
+or timed out has ``info`` ``{"error": {...}}``; a typed value is a mapping
+with a ``type`` (``pending``, ``failed`` or ``date``). It is the one
+``subscription`` read, dispatched only through
+``clients/websocket.py`` ``read_system_health``, which bounds it in time,
+frames and bytes and closes the connection on every exit. Only the
+``SYSTEM_HEALTH_KEYS`` values of their three domains and the other domains'
+names are kept; a typed value is reduced to ``pending``, ``failed`` or
+``ok``, so no error text, URL or date leaves the projection.
 """
 
 from __future__ import annotations
@@ -183,7 +199,7 @@ class CoreRead:
     requirement: str
     attested: bool
     # "rows", "scoped_rows", "related", "entries" or "config"; HAMCP-591 adds
-    # "listed", "info", "exposure_entries" and "todo_items".
+    # "listed", "info", "exposure_entries", "todo_items" and "subscription".
     shape: str
     key: str | None = None  # the identity field of a row
     argument: re.Pattern[str] | None = None  # the grammar of one argument
@@ -212,6 +228,28 @@ EXPOSURE_ASSISTANTS = ("cloud.alexa", "cloud.google_assistant", "conversation")
 # lists one ``todo_item_counts`` call reads (one page's limit).
 TODO_STATUSES = ("needs_action", "completed")
 TODO_LISTS_PER_READ = 200
+# HAMCP-591: the ``system_health`` values kept, by domain, in order (a test
+# binds them to ``providers/upstream_platform_reads.py`` ``_PLATFORM_KEYS``,
+# the ``ha_get_system_health`` twin's). Every other domain is named only.
+SYSTEM_HEALTH_KEYS = MappingProxyType({
+    "homeassistant": (
+        "version", "installation_type", "dev", "hassio", "docker", "virtualenv",
+        "python_version", "os_name", "os_version", "arch",
+    ),
+    "hassio": (
+        "host_os", "update_channel", "supervisor_version", "agent_version",
+        "docker_version", "disk_total", "disk_used", "disk_life_time", "healthy",
+        "supported", "virtualization", "board", "ntp_synchronized",
+        "host_connectivity", "supervisor_connectivity", "supervisor_api", "version_api",
+    ),
+    "cloud": (
+        "logged_in", "relayer_connected", "remote_enabled", "remote_connected",
+        "alexa_enabled", "google_enabled", "certificate_status", "iot_state",
+        "can_reach_cert_server", "can_reach_cloud_auth", "can_reach_cloud",
+    ),
+})
+# A system health domain is an integration domain.
+SYSTEM_HEALTH_DOMAIN = re.compile(r"[a-z0-9_]{1,64}\Z")
 
 READS = MappingProxyType({
     read.name: read for read in (
@@ -244,6 +282,8 @@ READS = MappingProxyType({
                  BASIC_WEBSOCKET, False, "exposure_entries", argument=STRICT_ENTITY_ID),
         CoreRead("todo_items", "websocket", "todo/item/list", BASIC_WEBSOCKET, False, "todo_items",
                  argument=STRICT_ENTITY_ID),
+        CoreRead("system_health", "websocket", "system_health/info", BASIC_WEBSOCKET, False,
+                 "subscription"),
     )
 })
 

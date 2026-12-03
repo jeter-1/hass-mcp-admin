@@ -267,6 +267,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "todo_list_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "get_system_health", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "system_health_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_script_config", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1276,6 +1283,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_field_drifts_or_item_counts_unavailable",
         "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states (todo rows only) and todo/item/list for at most one page's lists, reduced to item counts by status; no item summary, description or due date read out; shared sanitizer; no item change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "todo-list-read-v1",
+    },
+    {
+        "tool": "get_system_health", "capability": "configuration_definitions",
+        "required_semantics": "The homeassistant, hassio and cloud system health values ha_get_system_health returns, typed values reduced to pending, failed or ok, with each domain's status and the other domains' names; pending values resolved by update events within a bounded read; partial when the stream is unfinished, a value is pending, a domain failed or a field drifts.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_unfinished_pending_failed_or_field_drifts",
+        "security_justification": "One fixed non-admin read from search.core_contracts.READS: one system_health/info subscription bounded in time, frames and bytes and always closed (clients/websocket.py read_system_health); SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info read out; shared sanitizer; no other command, service call or fallback. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed).",
+        "trust_mode": "reviewed_native_read", "trust_profile": "system-health-read-v1",
     },
     {
         "tool": "get_script_config", "capability": "configuration_definitions",
