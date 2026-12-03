@@ -1048,7 +1048,7 @@
      "purpose_binding": "bounded_blueprint_source_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native; CORE_INDEPENDENT_STATIC_TOOLS basis mounted_read_only_source (no Core API call)",
      "completeness": "partial",
-     "detail": "Raw YAML of one blueprint from mounted /homeassistant/blueprints or /config/blueprints; realpath-confined, .yaml/.yml only. UNCERTAIN: no secret redaction visible in this function. Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
+     "detail": "YAML of one blueprint from mounted /homeassistant/blueprints or /config/blueprints; realpath-confined, .yaml/.yml only. HAMCP-592 PR-6: data is the file text after sanitize_untrusted_data with the request's known secrets and no string bound (Josh, Q-N: \"QN 1\"); a clean file is byte-identical. Metadata adds path, domain, name, blueprint_metadata, inputs and config, parsed file-only with a private SafeLoader (!input named, other tags None, alias-expanded node and depth bounds) and sanitized (max_string 2,048). The whole file is sanitized, then cut at MAX_CHARS (60,000) characters with a marker appended, and there is no continuation argument, so the read is complete only below that bound; a truncated source is not parsed. used_by is not served (RCG-095).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -1064,7 +1064,11 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "anchor": "text = text[:MAX_CHARS] + \"\\n... [truncated]\""
+       "anchor": "BLUEPRINT_TRUNCATION_MARKER = \"\\n... [truncated]\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
+       "anchor": "def _blueprint_reply("
       }
      ]
     },
@@ -1179,6 +1183,21 @@
      "requirement": "No blueprint write path exists or is planned in source; decide if required",
      "register": [],
      "refs": []
+    },
+    {
+     "id": "RCG-095",
+     "missing": "get_blueprint used_by (the automations and scripts that use a blueprint)",
+     "requirement_type": "feature_work",
+     "requirement": "get_blueprint reads the file only, without Home Assistant Core, and names the gap in a warning; serving used_by needs a Core-backed read.",
+     "register": [
+      "HAMCP-601"
+     ],
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
+       "anchor": "BLUEPRINT_USED_BY_WARNING = ("
+      }
+     ]
     }
    ]
   },
