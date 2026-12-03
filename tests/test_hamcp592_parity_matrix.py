@@ -59,6 +59,7 @@ import test_hamcp319_parity_entities as ent  # noqa: E402
 import test_hamcp371_blueprint_9_2 as bp  # noqa: E402
 import test_hamcp547_statistics_read as s547  # noqa: E402
 
+from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
 from ha_mcp_engineering.tools import statistics_read as stats_tool  # noqa: E402
@@ -205,8 +206,10 @@ TRACES_LIST = {
     # times as UTC "Z" at microsecond precision.
     "traces[].timestamp": (None, "normalized_timestamps"),
     "trace_count": ("data.returned", PARITY),
-    "automation_id": (None, "entity_id_resolution"),
-    **rows("paging", "total_available", "has_more", "offset", "order"),
+    # HAMCP-592 B5: native resolves the entity_id through the registry and
+    # echoes it; the page fields are native's own.
+    "automation_id": ("data.automation_id", PARITY),
+    **{key: (f"data.{key}", PARITY) for key in ("total_available", "has_more", "offset", "order")},
     "hint": (None, "guidance_text"),
     **envelope("success"),
 }
@@ -224,7 +227,7 @@ TRACES_DETAIL = {
     "state": ("data.state", PARITY),
     "timestamp.start": ("data.timestamp.start", PARITY),
     "timestamp.finish": ("data.timestamp.finish", PARITY),
-    "automation_id": (None, "entity_id_resolution"),
+    "automation_id": ("metadata.automation_id", PARITY),
     **envelope("success"),
 }
 TRACES_DETAIL_NATIVE_OPEN = {"data.trace", "data.config", "data.context"}
@@ -232,15 +235,20 @@ TRACES_DETAIL_NATIVE_ONLY = {
     *(f"data.{key}" for key in ("script_execution", "last_step", "domain", "item_id")),
     *TRACES_DETAIL_NATIVE_OPEN,
 }
+# HAMCP-592 B5: ha-mcp also takes a script entity_id here; native serves
+# script traces only through list_script_traces and get_script_trace, which
+# do not page or select sections, so the automation_id input stays a gap.
 TRACES_INPUTS = {
-    ("automation_id", "any"): (None, "entity_id_resolution"),
+    ("automation_id", "any"): (None, "script_ids"),
     ("run_id", "any"): ("run_id", PARITY),
-    ("limit", "any"): (None, "paging"),
-    ("offset", "any"): (None, "paging"),
-    ("order", "any"): (None, "paging"),
-    ("detailed", "any"): (None, "detail_sections"),
-    ("deduplicate", "any"): (None, "detail_sections"),
-    ("sections", "any"): (None, "detail_sections"),
+    ("limit", "any"): ("limit", PARITY),
+    ("offset", "any"): ("offset", PARITY),
+    ("order", "any"): ("order", PARITY),
+    # ha-mcp's detailed adds the trace context (and logbook entries Core's
+    # trace/get does not carry): native's full view serves the context.
+    ("detailed", "any"): ("view", PARITY),
+    ("deduplicate", "any"): ("deduplicate", PARITY),
+    ("sections", "any"): ("sections", PARITY),
 }
 
 # ----- A6 ha_get_blueprint / list_blueprints and get_blueprint ----------------
@@ -417,8 +425,7 @@ GAPS = {
     "A2": sorted({"guidance_text", ENVELOPE}),
     "A3": sorted({"listeners", "error_report", "timeout", ENVELOPE}),
     "A4": sorted({"no_native_twin", ENVELOPE}),
-    "A5": sorted({"entity_id_resolution", "normalized_timestamps", "paging", "guidance_text",
-                  "detail_sections", ENVELOPE}),
+    "A5": sorted({"script_ids", "normalized_timestamps", "guidance_text", ENVELOPE}),
     "A6": sorted({"file_stem_name", "list_count", "request_echoes", "get_metadata", "used_by",
                   "parsed_config", "yaml_source", ENVELOPE}),
     "A7": sorted({"guidance_text", ENVELOPE}),
@@ -598,7 +605,7 @@ class MatrixShapeTests(unittest.TestCase):
     def test_verdict_is_gaps_with_the_exact_lists(self):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual({pair: len(names) for pair, names in GAPS.items()},
-                         {"A1": 1, "A2": 2, "A3": 4, "A4": 2, "A5": 6, "A6": 8, "A7": 2,
+                         {"A1": 1, "A2": 2, "A3": 4, "A4": 2, "A5": 4, "A6": 8, "A7": 2,
                           "A8": 4, "A9": 2})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
         self.assertEqual(NATIVE["A4"], ())
@@ -862,19 +869,26 @@ class A5TraceTests(DelegatedBase):
         self.assert_rows((await self.traces("row_11_traces_detail"))[1], TRACES_DETAIL)
 
     async def test_list_parity_rows_serve_equal_values(self):
-        _, data = await self.traces("row_11_traces_list")
-        reply, _, ws = await native(lambda: compatibility.list_automation_traces(STORAGE_ID),
-                                    ws_map={"trace/list": [TRACE_CORE_ROW]})
-        ws.assert_awaited_once_with({"type": "trace/list", "domain": "automation", "item_id": STORAGE_ID})
+        arguments, data = await self.traces("row_11_traces_list")
+        reply, _, ws = await native(
+            lambda: compatibility.list_automation_traces(arguments["automation_id"], limit=arguments["limit"]),
+            ws_map={"config/entity_registry/get_entries": TRACE_REGISTRY, "trace/list": [TRACE_CORE_ROW]})
+        self.assertEqual([call.args[0] for call in ws.await_args_list], [
+            {"type": "config/entity_registry/get_entries", "entity_ids": [TRACE_ENTITY_ID]},
+            {"type": "trace/list", "domain": "automation", "item_id": STORAGE_ID},
+        ])
         self.assert_parity(data, reply, TRACES_LIST, TRACES_LIST_NATIVE_ONLY)
         self.assert_gaps_not_served(data, reply, TRACES_LIST, TRACES_LIST_NATIVE_ONLY)
 
     async def test_detail_parity_rows_serve_equal_values(self):
         arguments, data = await self.traces("row_11_traces_detail")
         reply, _, ws = await native(
-            lambda: compatibility.get_automation_trace(STORAGE_ID, arguments["run_id"], view="full"),
-            ws_map={"trace/get": TRACE_CORE_DETAIL})
-        self.assertEqual(ws.await_args.args[0]["type"], "trace/get")
+            lambda: compatibility.get_automation_trace(arguments["automation_id"], arguments["run_id"],
+                                                       view="full"),
+            ws_map={"config/entity_registry/get_entries": TRACE_REGISTRY, "trace/get": TRACE_CORE_DETAIL})
+        self.assertEqual(ws.await_args.args[0], {
+            "type": "trace/get", "domain": "automation", "item_id": STORAGE_ID,
+            "run_id": arguments["run_id"]})
         self.assert_parity(data, reply, TRACES_DETAIL, TRACES_DETAIL_NATIVE_ONLY,
                            TRACES_DETAIL_NATIVE_OPEN)
         self.assert_gaps_not_served(data, reply, TRACES_DETAIL, TRACES_DETAIL_NATIVE_ONLY)
@@ -896,14 +910,269 @@ class A5TraceTests(DelegatedBase):
             self.assertEqual([datetime.fromisoformat(value) for value in served],
                              [datetime.fromisoformat(value) for value in delegated])
 
-    async def test_entity_id_resolution_gap(self):
-        # ha-mcp takes the automation's entity_id; native passes its argument
-        # to Core as the storage id, unresolved.
-        arguments, _ = await self.traces("row_11_traces_list")
-        self.assertEqual(arguments["automation_id"], "automation.gateway_fixture")
-        _, _, ws = await native(lambda: compatibility.list_automation_traces(arguments["automation_id"]),
-                                ws_map={"trace/list": []})
-        self.assertEqual(ws.await_args.args[0]["item_id"], "automation.gateway_fixture")
+    async def test_script_ids_gap(self):
+        # ha-mcp takes a script entity_id here too. Native refuses it before
+        # any read, and its script trace reads do not page or select sections.
+        self.assertIn("script_ids", GAPS["A5"])
+        self.assertIn("script", self.properties(cfg.TRACES)["automation_id"]["description"])
+        for call in (lambda: compatibility.list_automation_traces("script.gateway_fixture"),
+                     lambda: compatibility.get_automation_trace("script.gateway_fixture", "fixture-trace",
+                                                                view="full")):
+            reply, rest, ws = await native(call)
+            self.assertEqual((reply["error_code"], reply["details"]["reason"]),
+                             ("invalid_request", "invalid_identifier"))
+            rest.assert_not_awaited()
+            ws.assert_not_awaited()
+        tools = native_tools()
+        self.assertEqual(set(tools["list_script_traces"].parameters["properties"]), {"script_id"})
+        self.assertNotIn("sections", tools["get_script_trace"].parameters["properties"])
+
+
+TRACE_ENTITY_ID = "automation.gateway_fixture"
+TRACE_REGISTRY = {TRACE_ENTITY_ID: {
+    "entity_id": TRACE_ENTITY_ID, "unique_id": STORAGE_ID, "platform": "automation",
+    "aliases": [], "labels": [], "categories": {}, "options": {},
+}}
+
+
+def trace_rows(count):
+    """``count`` synthetic headers, newest first, a second apart."""
+    return [{**TRACE_CORE_ROW, "run_id": f"fixture-{index}",
+             "timestamp": {"start": f"2026-07-21T12:00:{59 - index:02d}+00:00",
+                           "finish": f"2026-07-21T12:00:{59 - index:02d}+00:00"}}
+            for index in range(count)]
+
+
+class A5TraceClassTests(unittest.IsolatedAsyncioTestCase):
+    """HAMCP-592 B5: the trace list pages, the entity_id resolves, the full
+    view selects sections and deduplicates; every refusal comes first."""
+
+    async def listed(self, *args, rows=None, registry=None, **kwargs):
+        ws_map = {"trace/list": trace_rows(7) if rows is None else rows}
+        if registry is not None:
+            ws_map["config/entity_registry/get_entries"] = registry
+        reply, _, ws = await native(lambda: compatibility.list_automation_traces(*args, **kwargs),
+                                    ws_map=ws_map)
+        return reply, ws
+
+    def run_ids(self, reply):
+        return [row["run_id"] for row in reply["data"]["traces"]]
+
+    async def test_the_default_page_is_every_stored_run_newest_first(self):
+        reply, _ = await self.listed(STORAGE_ID)
+        self.assertEqual(self.run_ids(reply), [f"fixture-{index}" for index in range(7)])
+        self.assertEqual({key: reply["data"][key] for key in (
+            "automation_id", "returned", "total_available", "offset", "order", "has_more")},
+            {"automation_id": None, "returned": 7, "total_available": 7, "offset": 0,
+             "order": "newest", "has_more": False})
+
+    async def test_limit_offset_and_order_window_the_runs(self):
+        reply, _ = await self.listed(STORAGE_ID, limit=3, offset=2)
+        self.assertEqual(self.run_ids(reply), ["fixture-2", "fixture-3", "fixture-4"])
+        self.assertEqual((reply["data"]["returned"], reply["data"]["total_available"],
+                          reply["data"]["has_more"]), (3, 7, True))
+        self.assertEqual((reply["data"]["retention"]["runs_ring_returned"],
+                          reply["data"]["retention"]["not_triggered_ring_returned"]), (7, 0))
+        reply, _ = await self.listed(STORAGE_ID, limit=3, offset=5, order="oldest")
+        self.assertEqual(self.run_ids(reply), ["fixture-1", "fixture-0"])
+        self.assertEqual((reply["data"]["order"], reply["data"]["has_more"]), ("oldest", False))
+        reply, _ = await self.listed(STORAGE_ID, limit=2, offset=0, order="oldest")
+        self.assertEqual(self.run_ids(reply), ["fixture-6", "fixture-5"])
+        self.assertTrue(reply["data"]["has_more"])
+        reply, _ = await self.listed(STORAGE_ID, offset=9)
+        self.assertEqual((self.run_ids(reply), reply["data"]["has_more"]), ([], False))
+        # The retention counts stay those of every stored run, not the page.
+        self.assertEqual(reply["data"]["retention"]["runs_ring_returned"], 7)
+
+    async def test_paging_arguments_are_refused_before_any_read(self):
+        for kwargs, field in (({"limit": 0}, "limit"), ({"limit": 101}, "limit"), ({"limit": True}, "limit"),
+                              ({"limit": "5"}, "limit"), ({"offset": -1}, "offset"),
+                              ({"offset": 1.0}, "offset"), ({"order": "desc"}, "order")):
+            with self.subTest(kwargs=kwargs):
+                reply, ws = await self.listed(STORAGE_ID, **kwargs)
+                self.assertFalse(reply["success"], reply)
+                self.assertEqual(reply["details"]["field"], field)
+                ws.assert_not_awaited()
+        reply, _ = await self.listed(STORAGE_ID, limit=100)
+        self.assertTrue(reply["success"], reply)
+
+    async def test_an_entity_id_resolves_through_the_registry(self):
+        registry = {TRACE_ENTITY_ID: {**TRACE_REGISTRY[TRACE_ENTITY_ID], "unique_id": "1700000000001"}}
+        reply, ws = await self.listed(TRACE_ENTITY_ID, registry=registry)
+        self.assertEqual(ws.await_args.args[0]["item_id"], "1700000000001")
+        self.assertEqual(reply["data"]["automation_id"], TRACE_ENTITY_ID)
+        # Unregistered: the object id, and nothing is echoed.
+        reply, ws = await self.listed(TRACE_ENTITY_ID, registry={TRACE_ENTITY_ID: None})
+        self.assertEqual(ws.await_args.args[0]["item_id"], STORAGE_ID)
+        self.assertIsNone(reply["data"]["automation_id"])
+        # A registered entity whose unique_id is not a storage id: the object id.
+        bad = {TRACE_ENTITY_ID: {**TRACE_REGISTRY[TRACE_ENTITY_ID], "unique_id": "not/an id"}}
+        reply, ws = await self.listed(TRACE_ENTITY_ID, registry=bad)
+        self.assertEqual(ws.await_args.args[0]["item_id"], STORAGE_ID)
+        self.assertEqual(reply["data"]["automation_id"], TRACE_ENTITY_ID)
+
+    async def test_a_malformed_registry_reply_fails_closed(self):
+        for registry in ({}, {TRACE_ENTITY_ID: {"entity_id": "automation.other"}}, ["synthetic"]):
+            with self.subTest(registry=registry):
+                reply, ws = await self.listed(TRACE_ENTITY_ID, registry=registry)
+                self.assertFalse(reply["success"], reply)
+                self.assertNotIn("trace/list", [call.args[0]["type"] for call in ws.await_args_list])
+
+    async def test_a_storage_id_is_never_resolved(self):
+        reply, ws = await self.listed(STORAGE_ID)
+        self.assertEqual([call.args[0]["type"] for call in ws.await_args_list], ["trace/list"])
+
+    async def test_other_dotted_ids_are_refused_before_any_read(self):
+        for value in ("script.gateway_fixture", "automation.Bad", "automation.", "light.x"):
+            with self.subTest(value=value):
+                reply, ws = await self.listed(value)
+                self.assertEqual(reply["details"]["reason"], "invalid_identifier")
+                ws.assert_not_awaited()
+                reply, rest, ws = await native(
+                    lambda: compatibility.get_automation_trace(value, "fixture-trace"))
+                self.assertEqual(reply["details"]["reason"], "invalid_identifier")
+                ws.assert_not_awaited()
+
+    async def detail(self, automation_id=STORAGE_ID, core=None, **kwargs):
+        ws_map = {"trace/get": TRACE_SECTIONED if core is None else core,
+                  "config/entity_registry/get_entries": TRACE_REGISTRY}
+        reply, _, ws = await native(
+            lambda: compatibility.get_automation_trace(automation_id, "fixture-trace", **kwargs),
+            ws_map=ws_map)
+        return reply, ws
+
+    async def test_the_summary_view_resolves_an_entity_id(self):
+        reply, ws = await self.detail(TRACE_ENTITY_ID)
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(ws.await_args.args[0]["item_id"], STORAGE_ID)
+        self.assertEqual(reply["metadata"]["automation_id"], TRACE_ENTITY_ID)
+        reply, _ = await self.detail(STORAGE_ID)
+        self.assertNotIn("automation_id", reply["metadata"])
+
+    async def test_sections_keep_the_header_and_the_named_parts(self):
+        header = {key: TRACE_SECTIONED[key] for key in (
+            "run_id", "state", "script_execution", "timestamp", "domain", "item_id", "last_step",
+            "trigger")}
+        cases = {
+            "trigger": {"trace": {"trigger/0": TRACE_SECTIONED["trace"]["trigger/0"]}},
+            "conditions": {"trace": {"condition/0": TRACE_SECTIONED["trace"]["condition/0"]}},
+            "actions": {"trace": {path: TRACE_SECTIONED["trace"][path]
+                                  for path in ("action/0", "action/1", "sequence/0")}},
+            "config": {"config": TRACE_SECTIONED["config"],
+                       "blueprint_inputs": TRACE_SECTIONED["blueprint_inputs"]},
+            "error": {"error": TRACE_SECTIONED["error"]},
+            "context": {"context": TRACE_SECTIONED["context"]},
+            "logbook": {},
+            " Trigger , CONTEXT": {"trace": {"trigger/0": TRACE_SECTIONED["trace"]["trigger/0"]},
+                                   "context": TRACE_SECTIONED["context"]},
+        }
+        for sections, parts in cases.items():
+            with self.subTest(sections=sections):
+                reply, _ = await self.detail(view="full", sections=sections)
+                self.assertTrue(reply["success"], reply)
+                self.assertEqual(reply["data"], {**header, **parts})
+                self.assertEqual(reply["metadata"]["sections"],
+                                 sorted(part.strip().lower() for part in sections.split(",")))
+
+    async def test_no_sections_and_no_deduplicate_keep_the_whole_trace(self):
+        reply, _ = await self.detail(view="full")
+        self.assertEqual(reply["data"], TRACE_SECTIONED)
+        self.assertFalse({"sections", "deduplicated", "automation_id"} & set(reply["metadata"]))
+
+    async def test_a_value_outside_the_sections_never_reaches_the_reply(self):
+        core = deepcopy(TRACE_SECTIONED)
+        core["config"]["alias"] = "synthetic-outside-marker"
+        reply, _ = await self.detail(core=core, view="full", sections="actions")
+        self.assertNotIn("synthetic-outside-marker", json.dumps(reply))
+
+    async def test_deduplicate_drops_repeated_action_variables(self):
+        reply, _ = await self.detail(view="full", deduplicate=True)
+        trace = reply["data"]["trace"]
+        self.assertEqual(trace["action/0"][0]["changed_variables"], {"synthetic": 1})
+        self.assertNotIn("changed_variables", trace["action/1"][0])
+        self.assertEqual(trace["sequence/0"][0]["changed_variables"], {"synthetic": 2})
+        # Trigger and condition steps are not action steps: kept as Core sent them.
+        self.assertEqual(trace["trigger/0"], TRACE_SECTIONED["trace"]["trigger/0"])
+        self.assertTrue(reply["metadata"]["deduplicated"])
+        reply, _ = await self.detail(view="full", deduplicate=True, sections="actions")
+        self.assertNotIn("changed_variables", reply["data"]["trace"]["action/1"][0])
+
+    async def test_kept_sections_and_deduplicated_steps_still_pass_the_trace_sanitizer(self):
+        # Cursor #618 R1-H1: the cut runs before sanitize_trace_detail, never
+        # instead of it. A known secret in a kept part is withheld and marks
+        # the read partial; one only in a part left out never arrives. The
+        # second plant uses a plain key and value, which the credential screen
+        # does not catch, so only the known-secret match can withhold it.
+        for key, secret in (("synthetic_token", "synthetic-known-secret-618-r1"),
+                            ("synthetic_note", "lanternorchid618")):
+            planted_actions = deepcopy(TRACE_SECTIONED)
+            planted_actions["trace"]["action/0"][0]["changed_variables"] = {key: secret}
+            planted_both = deepcopy(TRACE_SECTIONED)
+            for path in ("action/0", "action/1"):
+                planted_both["trace"][path][0]["changed_variables"] = {key: secret}
+            planted_config = deepcopy(TRACE_SECTIONED)
+            planted_config["config"]["description"] = secret
+            cases = (
+                (planted_actions, {"sections": "actions"}, "partial"),
+                (planted_both, {"deduplicate": True}, "partial"),
+                (planted_both, {"deduplicate": True, "sections": "actions"}, "partial"),
+                (planted_config, {"sections": "actions"}, "complete"),
+            )
+            for core, kwargs, completeness in cases:
+                with self.subTest(key=key, kwargs=kwargs, completeness=completeness):
+                    with patch.object(compatibility, "ACCESS_SECRET", secret):
+                        reply, _ = await self.detail(core=core, view="full", **kwargs)
+                    self.assertTrue(reply["success"], reply)
+                    self.assertNotIn(secret, json.dumps(reply))
+                    self.assertEqual(reply["metadata"]["completeness"], completeness)
+                    if kwargs.get("deduplicate"):
+                        # The kept copy is withheld; the repeat is left out.
+                        trace = reply["data"]["trace"]
+                        self.assertIn("changed_variables", trace["action/0"][0])
+                        self.assertNotIn("changed_variables", trace["action/1"][0])
+
+    async def test_section_and_deduplicate_arguments_are_refused_before_any_read(self):
+        for kwargs, field, reason in (
+                ({"view": "full", "sections": "steps"}, "sections", "not_a_section"),
+                ({"view": "full", "sections": "trigger,"}, "sections", "not_a_section"),
+                ({"view": "full", "sections": "x" * 257}, "sections", "not_a_section_list"),
+                ({"view": "full", "sections": ["trigger"]}, "sections", "not_a_section_list"),
+                ({"view": "full", "deduplicate": "yes"}, "deduplicate", "not_a_boolean"),
+                ({"sections": "trigger"}, "sections", "not_allowed_with_summary_view"),
+                ({"deduplicate": True}, "deduplicate", "not_allowed_with_summary_view")):
+            with self.subTest(kwargs=kwargs):
+                reply, ws = await self.detail(TRACE_ENTITY_ID, **kwargs)
+                self.assertFalse(reply["success"], reply)
+                self.assertEqual((reply["details"]["field"], reply["details"]["reason"]), (field, reason))
+                ws.assert_not_awaited()
+
+    def test_the_entity_form_holds_the_websocket_read(self):
+        for tool in ("list_automation_traces", "get_automation_trace"):
+            with self.subTest(tool=tool):
+                by_entity = static_tool_requirements(tool, {"automation_id": TRACE_ENTITY_ID})
+                by_storage = static_tool_requirements(tool, {"automation_id": STORAGE_ID})
+                self.assertEqual(by_storage, ("core.automation_trace_read",))
+                self.assertEqual(by_entity, ("core.automation_trace_read", "core.basic_websocket_read"))
+                self.assertEqual(static_tool_requirements(tool, {"automation_id": "script.x"}), by_entity)
+                self.assertEqual(static_tool_requirements(tool, None), by_storage)
+
+
+TRACE_SECTIONED = {
+    **{key: TRACE_CORE_ROW[key] for key in (
+        "run_id", "state", "script_execution", "timestamp", "domain", "item_id", "last_step",
+        "trigger")},
+    "error": "synthetic failure",
+    "trace": {
+        "trigger/0": [{"path": "trigger/0", "timestamp": TRACE_START, "changed_variables": {"synthetic": 1}}],
+        "condition/0": [{"path": "condition/0", "timestamp": TRACE_START, "result": {"result": True}}],
+        "action/0": [{"path": "action/0", "timestamp": TRACE_START, "changed_variables": {"synthetic": 1}}],
+        "action/1": [{"path": "action/1", "timestamp": TRACE_START, "changed_variables": {"synthetic": 1}}],
+        "sequence/0": [{"path": "sequence/0", "timestamp": TRACE_START, "changed_variables": {"synthetic": 2}}],
+    },
+    "config": {"id": STORAGE_ID, "alias": "Gateway Fixture"},
+    "blueprint_inputs": None,
+    "context": {"id": "01SYNTHETICCONTEXT", "parent_id": None, "user_id": None},
+}
 
 
 # ----- A6 ---------------------------------------------------------------------

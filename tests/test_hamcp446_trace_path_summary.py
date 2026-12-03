@@ -101,6 +101,12 @@ class FullViewIdentityTests(unittest.TestCase):
             self.assertEqual(row.pop("trigger"), f"state of {fv.LAMP}")
             flags.append(row.pop("not_triggered"))
         self.assertEqual(flags.count(True), 1)
+        # HAMCP-592 B5 adds the paging keys around the 2.11.0 ones; with no
+        # paging input they describe one whole page, and the rest is unchanged.
+        paging = {key: data["data"].pop(key) for key in (
+            "automation_id", "total_available", "offset", "order", "has_more")}
+        self.assertEqual(paging, {"automation_id": None, "total_available": len(data["data"]["traces"]),
+                                  "offset": 0, "order": "newest", "has_more": False})
         stripped = json.dumps(data, indent=2, default=str)
         self.assertEqual(hashlib.sha256(stripped.encode()).hexdigest(),
                          GOLDENS["renders"]["list_automation_traces"]["sha256"])

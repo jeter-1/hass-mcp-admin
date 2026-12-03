@@ -5045,9 +5045,9 @@
      "tool": "list_automation_traces",
      "provider": "direct_ha_api",
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_automation_trace_list_read",
-     "admission": "native; core.automation_trace_read compiled-active (CORE_CAPABILITY_PROFILES)",
+     "admission": "native; core.automation_trace_read compiled-active (CORE_CAPABILITY_PROFILES); an automation entity_id adds core.basic_websocket_read (HAMCP-592 B5)",
      "completeness": "partial",
-     "detail": "WS trace/list domain automation, bounded. Returns an object (breaking, HAMCP-508 SI-5): `traces`, `returned`, `source_truncated` and `retention` (Core's stored ring, default 5 per ring; older runs are not listed).",
+     "detail": "WS trace/list domain automation, bounded. Returns an object (breaking, HAMCP-508 SI-5): `traces`, `returned`, `source_truncated` and `retention` (Core's stored ring, default 5 per ring; older runs are not listed). HAMCP-592 B5: `limit` (1-100), `offset` and `order` page it (`total_available`, `has_more`); an automation entity_id is resolved by one config/entity_registry/get_entries read.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -5063,9 +5063,9 @@
      "tool": "get_automation_trace",
      "provider": "direct_ha_api",
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_automation_trace_read",
-     "admission": "native; core.automation_trace_read compiled-active",
+     "admission": "native; core.automation_trace_read compiled-active; an automation entity_id adds core.basic_websocket_read (HAMCP-592 B5)",
      "completeness": "partial",
-     "detail": "WS trace/get domain automation for one run_id; bounded/sanitized.",
+     "detail": "WS trace/get domain automation for one run_id; bounded/sanitized. HAMCP-592 B5: the full view takes `sections` and `deduplicate`; an automation entity_id is resolved by one config/entity_registry/get_entries read.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
