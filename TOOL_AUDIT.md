@@ -2,6 +2,37 @@
 
 Date: 2026-07-10
 
+## Script configuration (2.14.0 build, HAMCP-592)
+
+`get_script_config` is a native, read-only, Engineering-owned evidence tool
+(Josh, Q-J: "QJ a"):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `script_config_read_v1` (trust
+  profile `script-config-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- Core gate: `core.basic_rest_read` and `core.basic_websocket_read`. These
+  profiles admit the tool but do not attest the script config reads
+  themselves; the tool description says so.
+
+It reads one script by its key or `script.<key>`: `GET
+/api/config/script/config/<key>` for a closed key pattern, and
+`script/config` for `script.<key>` only after a 404. The storage key is the
+`unique_id` of the script's entity registry row, read with
+`config/entity_registry/get_entries` under the tool's own Core lease (as
+`get_automation_config`); when that lease is not admitted, the key passed is
+read, `metadata.category` is null and `enrichment_notes` names
+`enrichment_not_admitted`. `data` is the config as Home Assistant holds it,
+with nothing added. `metadata` carries `config_source` (`stored` or
+`loaded`), `script_id`, `entity_id`, `config_hash` (null with
+`config_hash_unavailable_reason` `loaded_config`, `redacted` or
+`unhashable`), `category` and `enrichment_notes`. A config too large for
+the reply is cut and `data.response_completeness` says what was left out.
+Nothing from a refused input is reflected. It never runs, changes, reloads
+or deletes a script. The delegated `ha_config_get_script` stays (Josh, "Qp
+1").
+
 ## Overview (2.14.0 build, HAMCP-591)
 
 `get_overview` is a native, read-only, Engineering-owned evidence tool
@@ -415,6 +446,73 @@ read-only field is added.
   `change-plan-observability-v1` canonical summary, pending-approval
   responses and audit rows are unchanged.
 
+## Changes without a new tool (2.4.2-beta.18)
+
+The 2.4.2-beta.18 items add 12 native read-only tools, each in its section
+above, and no route to a new Home Assistant write, permission or add-on
+option. The catalog is 129 tools: 103 Engineering (78 native and 25
+canonical) and 26 delegated reads, or 130 with the optional
+`ha_config_get_yaml` enabled (27 delegated). No tool is removed and no
+delegated read retires (Josh, "Qp 1"). Dashboard slices (HAMCP-594),
+trace paging (HAMCP-592) and `approval_effect` (HAMCP-574) are in their
+sections above.
+
+- **`get_entity` and `get_automation_config` (HAMCP-582).** `get_entity`
+  takes up to 50 entity_ids and `fields`/`attribute_keys` projections.
+  `get_automation_config` adds `metadata.config_hash` (null with a reason when
+  the loaded config is served or a value is redacted), the entity registry
+  row, category, references and `search/related`, read under a separate
+  enrichment lease; when that is not admitted they are null with
+  `enrichment_not_admitted`. `tests/test_hamcp541_parity_matrix.py` marks
+  each delegated field parity, equivalent, gap or accepted.
+- **`list_entity_registry` and `list_areas` (HAMCP-592).** Exact lookup by
+  `entity_ids` (up to 50) or `unique_id` returning the full row with
+  effective area, floor and label names; exact `domain` and `platform`
+  filters; `options` only from a closed allowlist, the rest counted in
+  `options_withheld`. `list_areas(view="floors")` lists floors and their
+  areas.
+- **`list_devices` (HAMCP-592).** `detail_level="full"`, exact lookup by
+  `device_id` or `entity_id`, and `area_id`, `integration` and
+  `manufacturer` filters. Every row adds `integration_type`,
+  `integration_sources`, `effective_area_id`, `sw_version` and
+  `via_device_id`. Connections and identifiers outside the reviewed
+  HAMCP-319 formats are withheld and counted in `registry_pairs_withheld`.
+  A cursor minted with the new inputs carries a new binding; a plain cursor
+  keeps its 2.13 binding.
+- **`get_history`, `render_template` and `list_services` (HAMCP-592).**
+  `get_history` adds a structured reply, `source="statistics"`, closed
+  `fields` and `statistic_types` lists and `omitted_offsets`; `entity_id`
+  is no longer schema-required. `render_template` returns
+  `{"success", "result", "template"}` (breaking for a client that read the
+  bare text). `list_services` adds paging (up to 200), `query`,
+  `detail_level`, `service_fields`, `fields` and `omitted_services`. Both
+  paged reads fail `page_exceeds_response_limit` when no row fits.
+- **`get_blueprint` (HAMCP-592; Josh, "QN 1").** `data` is the file text
+  after the strict sanitizer; `metadata` adds `path`, `domain`, `name`,
+  `blueprint_metadata`, `inputs` and `config`. A failed scan returns `data`
+  `[REDACTED:sanitization_failure]`. `used_by` is not served (HAMCP-601).
+  The description still says raw YAML (a pinned public descriptor).
+- **`entity_dependency_analysis` (HAMCP-592; Josh, "QI approve", "QL a",
+  "QM 2").** Stored scripts are read natively (`stored_native`, provider
+  `direct_ha_api`) instead of through `ha_config_get_script`; a body the
+  sanitizer would redact is analyzed, not refused. Configuration paths,
+  blueprint input names, path evidence and the dynamic-reference warning
+  path leave through the strict sanitizer, as `sha256:` digests where it
+  would change them.
+- **Validation audit (HAMCP-582; Josh, "QH a").** A refusal with more than
+  one validation error is audited with field names only, like a
+  single-error refusal.
+- **`get_integration_inspection` (HAMCP-463).** Alarmo reads are bound to
+  reply shapes, not Alarmo 1.10.19: `source_binding` `reply_shape_checks`,
+  `observed_manifest_version` the installed version or `unrecognized`;
+  `integration_version_unsupported` no longer occurs and
+  `adapter_contract_sha256` changes once. Identity checks are unchanged.
+- **`ha_search` (HAMCP-596).** `not_searched` adds `body_id_withheld`.
+- **Trace watches and audit (HAMCP-576, 585, 595).** `get_state_runs` reads
+  the window start once more so a change 1 ms before it is not missed; the
+  trace snapshot `tool_call` audit row records `drop_snapshots`; `stuck`
+  is decided from the persisted index and adds `stuck_basis`.
+
 ## Changes without a new tool (2.4.2-beta.17)
 
 The 2.4.2-beta.17 items add no tool, route, permission or add-on option. The
@@ -447,14 +545,6 @@ search row below.
   as well as an internal id, returns the structured envelope with
   `metadata.automation_id` and `metadata.config_source`, and marks a cut
   configuration with `data.response_completeness`.
-- **`get_entity` and `get_automation_config` (HAMCP-582).** `get_entity`
-  takes up to 50 entity_ids and `fields`/`attribute_keys` projections.
-  `get_automation_config` adds `metadata.config_hash` (null with a reason when
-  the loaded config is served or a value is redacted), the entity registry
-  row, category, references and `search/related`, read under a separate
-  enrichment lease; when that is not admitted they are null with
-  `enrichment_not_admitted`. `tests/test_hamcp541_parity_matrix.py` marks
-  each delegated field parity, equivalent, gap or accepted.
 - **`list_entity_registry` (HAMCP-578).** Each row adds `entity_category`,
   as Core sends it. No new read.
 - **`get_logbook` (HAMCP-577).** Name mode also matches a row by its own

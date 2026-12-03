@@ -1654,7 +1654,10 @@ native search replies, reads and Core calls by digest).
   `ha_config_list_groups`, `ha_config_get_label` or
   `ha_config_get_category` whose output names a hidden entity is refused
   instead. Their twin parity (sheet B8) holds with the filter off
-  (HAMCP-499).
+  (HAMCP-499). Josh accepted this difference for 2.14 and asked that it be
+  disclosed here and in the release notes ("QV 1"); it is to be revisited
+  with the HAMCP-530 native visibility policy in 2.15. Only that policy's
+  design note is in 2.14 (#624); the policy is not built.
 
 The 2.14.0 helper list (HAMCP-591 PR 2) adds one read-only native tool,
 `list_helpers`, the twin of the delegated `ha_config_list_helpers`, which
@@ -1875,6 +1878,70 @@ path, Supervisor call, upstream route, fallback or write path.
   opt-in hidden set from `ha_get_overview`; the native overview does not
   read that set. In a house with the filter on, hidden entities are counted,
   and a hidden `update.*` entity that is `on` is named (HAMCP-499).
+
+The 2.14.0 build (2.4.2-beta.18) also changes these boundaries without a
+new permission, add-on option, client path, Supervisor call, fallback or
+write path:
+
+- **Validation audit (HAMCP-582, #620; Josh, "QH a").** A tool call refused
+  with more than one input validation error wrote the raw caller arguments
+  into its audit record, because only the single-error wording was
+  classified as a validation refusal. Both forms are now audited with field
+  names only. The leak shipped in earlier releases; audit records written
+  before the upgrade are not rewritten.
+- **Dependency analysis exit (HAMCP-592, #621; Josh, "QM 2").**
+  `entity_dependency_analysis` returned configuration paths and blueprint
+  input names built from a script body's mapping keys without sanitizing
+  them. Those values, the script call graph's path evidence and the
+  dynamic-reference warning path now pass the strict sanitizer on exit, for
+  loaded and stored scripts; a value it would change is returned as a
+  `sha256:` digest. Stored scripts are read natively (`stored_native`,
+  provider `direct_ha_api`; Josh, "QI approve"), and a body the sanitizer
+  would redact is analyzed instead of refused (Josh, "QL a"); its values
+  leave only as digests.
+- **`get_blueprint` file text (HAMCP-592, #623; Josh, "QN 1").** The
+  blueprint file text was returned raw. It now passes the strict sanitizer
+  before it leaves; a failed scan returns
+  `[REDACTED:sanitization_failure]` instead of the text. `!secret` names
+  stay (a name is not a value). A known secret written as an unquoted
+  number is redacted in the parsed `metadata` fields; another spelling of
+  that number stays in the file text, and the canonical value never
+  appears.
+- **New native reads of scripts and registries.** `get_script_config`
+  (Josh, "QJ a") is admitted by `core.basic_rest_read` and
+  `core.basic_websocket_read`, which do not attest its two script config
+  routes; its registry read, and the enrichment reads of
+  `get_automation_config` (HAMCP-582), run under the tool's own Core lease
+  and are left null with `enrichment_not_admitted` when that lease is not
+  admitted. `list_devices` withholds connection and identifier pairs
+  outside the reviewed HAMCP-319 formats (`registry_pairs_withheld`), and
+  `list_entity_registry` returns entity `options` only from a closed
+  allowlist (`options_withheld`).
+- **Dashboard audit (HAMCP-594, #609; Josh, "QE yes", "QE2 a").** The
+  `get_dashboard_config` audit row keeps `view`, `card_path` and, on a
+  refusal, `url_path` only when the provider's own checks accept them; an
+  invalid value is recorded as `null` and never copied.
+- **Alarmo (HAMCP-463, #604).** Inspection reads are bound to reply shapes
+  instead of one Alarmo release; the identity checks (manifest, config
+  entry, Alarmo entities) are unchanged and still refuse on any mismatch.
+
+Known issues in 2.14.0:
+
+- **Numeric and boolean known secrets (Josh, "QO 1").** The shared
+  sanitizer returns numbers and booleans unread (`sanitization.py`,
+  pre-existing, every tool), so a known secret that YAML or JSON reads as a
+  number or a boolean passes through unredacted. #623 fixes this for
+  `get_blueprint`'s parsed fields only. A known secret that is literally
+  `true` or `false` would still match existing envelope flags. 2.15 is
+  planned to fix the class and refuse at startup an access secret made
+  only of digits or equal to `true` or `false` (HAMCP-605).
+- **Debug logging (pre-existing).** When the process root logger is at
+  DEBUG, `sse_starlette` logs every SSE body, including successful tool
+  results. The add-on's `log_level` option sets only Engineering's own
+  logger (`logging_config.py`), so the add-on options alone do not enable
+  this.
+- **Visibility filter.** No 2.14.0 native read applies ha-mcp's opt-in
+  visibility filter (see each tool above; HAMCP-530 in 2.15).
 
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,

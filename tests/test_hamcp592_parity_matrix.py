@@ -276,13 +276,18 @@ BLUEPRINT_LIST_NATIVE_MAPS = {"data"}
 BLUEPRINT_LIST_NATIVE_OPEN = {"data{}.metadata.input"}
 BLUEPRINT_LIST_NATIVE_ONLY = {"data{}.metadata.name", "data{}.metadata.input"}
 BLUEPRINT_GET_OPEN = {"data.config", "data.inputs"}
+# get_blueprint serves the parsed fields under metadata (HAMCP-592, #623).
 BLUEPRINT_GET = {
     "data.yaml": ("data", PARITY),
-    **rows("request_echoes", "data.path", "data.domain"),
-    **rows("get_metadata", "data.name", "data.inputs", *(f"data.metadata.{key}" for key in (
-        "author", "description", "domain", "homeassistant", "name", "source_url"))),
+    "data.path": ("metadata.path", PARITY),
+    "data.domain": ("metadata.domain", PARITY),
+    **{f"data.metadata.{key}": (f"metadata.blueprint_metadata.{key}", PARITY) for key in (
+        "author", "description", "domain", "homeassistant", "name", "source_url")},
+    "data.inputs": ("metadata.inputs", PARITY),
+    "data.config": ("metadata.config", PARITY),
+    # ha-mcp's top-level name is the file stem (8.5.0 receipt); native's is blueprint name.
+    "data.name": (None, "file_stem_name"),
     "data.used_by": (None, "used_by"),
-    "data.config": (None, "parsed_config"),
     "data.yaml_source": (None, "yaml_source"),
     "success": (None, ENVELOPE),
 }
@@ -435,8 +440,8 @@ GAPS = {
     "A3": sorted({"listeners", "error_report", "timeout", ENVELOPE}),
     "A4": sorted({"request_echoes", ENVELOPE}),
     "A5": sorted({"script_ids", "normalized_timestamps", "guidance_text", ENVELOPE}),
-    "A6": sorted({"file_stem_name", "list_count", "request_echoes", "get_metadata", "used_by",
-                  "parsed_config", "yaml_source", ENVELOPE}),
+    "A6": sorted({"file_stem_name", "list_count", "request_echoes", "used_by", "yaml_source",
+                  ENVELOPE}),
     "A7": sorted({"guidance_text", ENVELOPE}),
     "A8": sorted({"integration_diagnostics", "offset_paging", "guidance_text", ENVELOPE}),
     "A9": sorted({"qualified_service_keys", ENVELOPE}),
@@ -614,10 +619,43 @@ class MatrixShapeTests(unittest.TestCase):
     def test_verdict_is_gaps_with_the_exact_lists(self):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual({pair: len(names) for pair, names in GAPS.items()},
-                         {"A1": 1, "A2": 2, "A3": 4, "A4": 2, "A5": 4, "A6": 8, "A7": 2,
+                         {"A1": 1, "A2": 2, "A3": 4, "A4": 2, "A5": 4, "A6": 6, "A7": 2,
                           "A8": 4, "A9": 2})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
         self.assertEqual(NATIVE["A4"], ("get_script_config",))
+
+
+# A synthetic get answer whose yaml parses to its own fields. bp._get_answer's
+# yaml does not (other modules share it), so the get parity rows use this one.
+# Its name is the file stem, as in ha-mcp 8.5.0's get receipt; there is no 9.2.0
+# get receipt. The yaml holds no tags: how ha-mcp writes !input in config is
+# not verified.
+BLUEPRINT_GET_YAML = """blueprint:
+  name: Motion-activated Light
+  description: hamcp371 synthetic
+  domain: automation
+  input:
+    motion_entity:
+      name: Motion Sensor
+      selector:
+        entity: {}
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.synthetic_motion
+"""
+
+
+def blueprint_get_answer():
+    answer = bp._get_answer(True)
+    data = answer["data"]
+    data.update(name=Path(bp.PATH).stem, yaml=BLUEPRINT_GET_YAML, config={
+        "blueprint": {
+            "name": "Motion-activated Light", "description": "hamcp371 synthetic",
+            "domain": "automation", "input": data["inputs"],
+        },
+        "triggers": [{"trigger": "state", "entity_id": "binary_sensor.synthetic_motion"}],
+    })
+    return answer
 
 
 class DelegatedBase(cfg._Base, Checks):
@@ -1252,7 +1290,7 @@ class A6BlueprintTests(DelegatedBase):
         self.assert_gaps_not_served(data, reply, BLUEPRINT_LIST, BLUEPRINT_LIST_NATIVE_ONLY)
 
     async def test_get_parity_rows_serve_equal_values(self):
-        data = await self.delegated("ha_get_blueprint", bp.GET_ARGS, bp._get_answer(True))
+        data = await self.delegated("ha_get_blueprint", bp.GET_ARGS, blueprint_get_answer())
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as base:
             target = Path(base, "automation", bp.PATH)
             target.parent.mkdir(parents=True)

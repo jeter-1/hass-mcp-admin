@@ -1,27 +1,56 @@
 # Changelog
 
-## 2.4.2-beta.18 - 2.14.0 build, in progress (HAMCP-590)
+## 2.4.2-beta.18 - 2.14.0 build, all items landed (HAMCP-590)
 
-Builds on 2.4.2-beta.17 (2.13.0 build, HAMCP-573, #598). In progress: items
-land through reviewed pull requests into `release/2.14.0`, and the final
-release pull request completes this entry.
+Builds on 2.4.2-beta.17 (2.13.0 build, HAMCP-573, #598). Every item pull
+request into `release/2.14.0` has merged; nothing is published or
+deployed. The final release pull request binds the Evidence tier log of the
+final release head.
 
 - Version materialized on `release/2.14.0`, created from `main` at a1d317cb,
   so item pull requests carry no version change. The release transition is
-  from 2.4.2-beta.17 to 2.4.2-beta.18.
-- Planned (2.14.0 decision sheet, answered "Approve sheet as recommended"
-  by Josh on 2026-12-02): native reads for delegated
-  reads with no native twin (HAMCP-591, 445), the remaining native parity
-  pairs and the retirement of delegated twins that reach full parity
-  (HAMCP-592, 582), Alarmo per-read shape checks (HAMCP-463), the
-  capability-compatibility design (HAMCP-156, docs), and fixes HAMCP-576,
-  595, 585, 574, 594, 596, 587, 588, 589, 593, 586, 575 and 580. None has
-  landed yet.
-- New in-progress `V2_4_2_BETA18` release notes and acceptance contract.
+  from 2.4.2-beta.17 to 2.4.2-beta.18 (HAMCP-590, #603).
+- Decision sheet answered "Approve sheet as recommended" by Josh on
+  2026-12-02. Not landed: the retirement of delegated twins at full parity
+  (sheet B8). Josh chose to keep all nine B8 candidates in 2.14
+  ("Qp 1"); the retirement goes to 2.15 under HAMCP-601. The HAMCP-530
+  visibility policy is not built; only its design note landed.
+- Landed, twelve native read-only tools: `list_scenes`, `list_labels`,
+  `list_categories`, `list_groups` (HAMCP-591, 445, #607), `list_helpers`
+  (#613), `list_dashboard_resources` and `get_assistant_exposure` (#614),
+  `list_zones` and `list_todo_lists` (#616), `get_system_health` (#617),
+  `get_overview` (#619) and `get_script_config` (HAMCP-592, #621). None
+  applies ha-mcp's opt-in visibility filter (#622).
+- Landed, native parity reads (HAMCP-592): entity registry lookup and the
+  floors view (#610); device detail, filters and lookup (#612); structured
+  history with `source="statistics"`, the `render_template` envelope
+  (breaking: read `result`) and `list_services` paging (#615); automation
+  trace paging, sections and entity ids (#618); `get_blueprint` parsed
+  fields in `metadata` (#623); native stored script dependency reads (#621).
+- Landed: `get_entity` lists and `get_automation_config` enrichment
+  (HAMCP-582, #620); `get_dashboard_config` `view` and `card_path` slices
+  (HAMCP-594, #609); Alarmo reads bound to reply shapes, not one Alarmo
+  release (HAMCP-463, #604); `get_state_runs` first-slice fix, the
+  `drop_snapshots` audit parameter, persisted `stuck` with `stuck_basis`,
+  and `approval_effect` (HAMCP-576, 585, 595, 574, #608).
 - `ha_search` adds the `not_searched` code `body_id_withheld`: the number of
   automation and script file items whose id or key was withheld (counted in
   items; `body_not_read` counts entities) (HAMCP-596).
-- Rollback: pending; stated by the final release pull request.
+- Security fixes: a refusal with more than one validation error no longer
+  writes the raw arguments to the audit (HAMCP-582, #620); dependency
+  analysis output passes the strict sanitizer (HAMCP-592, #621);
+  `get_blueprint`'s file text passes the strict sanitizer (HAMCP-592, #623).
+- Docs and tests only: the capability-compatibility design (HAMCP-156),
+  the `caller_id` disclosure (HAMCP-575) and the UI template helper named
+  gap (HAMCP-580) (#601); tests and tooling HAMCP-587, 588, 589 and 593
+  (#602); Class A parity matrices (#606); visibility disclosure (#622);
+  the HAMCP-530 native visibility policy design note (sheet B7, #624).
+- CI: digest-verified cache and bounded retries for pinned public reads
+  (HAMCP-586, #611).
+- Tool catalog: 129 tools (130 with `ha_config_get_yaml`), 12 more than
+  2.4.2-beta.17; none removed.
+- Rollback: restore-first to 2.4.2-beta.17; no new stored shape. See the
+  release notes.
 
 ## 2.4.2-beta.17 - 2.13.0 build, all items landed (HAMCP-573)
 
