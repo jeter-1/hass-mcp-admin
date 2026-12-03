@@ -2119,7 +2119,7 @@
    "name": "Other storage-collection helpers",
    "group": "UI helpers",
    "completeness": "partial",
-   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings. input_text, input_datetime and input_button storage definitions readable through the native get_helper_settings (HAMCP-519) and the delegated helper list; counter, timer and schedule through the delegated helper list only; the only configuration write is the dormant HAMCP-346 settings update of counter, input_button, input_datetime, input_text and timer (signed seq 20 for Core 2026.11.3 only); schedule has none. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
+   "completeness_reason": "Native helper list (list_helpers, HAMCP-591): ids, entity ids and names, no settings, for these types and for tag (a tag's device_id and other stored keys are withheld). input_text, input_datetime, input_button, counter and timer storage definitions readable through the native get_helper_settings (HAMCP-519, HAMCP-551) and the delegated helper list; schedule settings have no native read; the only configuration write is the dormant HAMCP-346 settings update of counter, input_button, input_datetime, input_text and timer (signed seq 20 for Core 2026.11.3 only); schedule has none. Value changes for input_text, input_datetime, input_button, counter and timer go through control_helper (HAMCP-311, signed-only Core authority); schedule has no write path.",
    "read_paths": [
     {
      "tool": "ha_config_list_helpers",
@@ -2145,7 +2145,7 @@
      "purpose_binding": "helper_list_read_v1",
      "admission": "native; core.basic_websocket_read + core.non_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 2: Engineering-native list of the UI (storage) helpers of one helper_type (input_text, input_datetime, input_button, counter, timer, schedule) from <type>/list (search.core_contracts <type>_list) and config/entity_registry/list under the request's Core lease. Returns id, helper_type, entity_id, name, original_name, entity_status (resolved, unresolved or not_registered) and invalid_fields; every stored setting is withheld (get_helper_settings reads them). YAML-defined helpers and config-flow helpers are not listed. Pages of at most 200 by id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable.",
+     "detail": "HAMCP-591 PR 2: Engineering-native list of the UI (storage) helpers of one helper_type (input_text, input_datetime, input_button, counter, timer, schedule, tag) from <type>/list (search.core_contracts <type>_list) and config/entity_registry/list under the request's Core lease. Returns id, helper_type, entity_id, name, original_name, entity_status (resolved, unresolved or not_registered) and invalid_fields; every stored setting is withheld, including a tag's device_id (get_helper_settings reads input_text, input_datetime, input_button, counter and timer settings; schedule and tag settings have no native read). YAML-defined helpers and config-flow helpers are not listed. Pages of at most 200 by id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -2167,7 +2167,7 @@
      "purpose_binding": "helper_settings_read_v1",
      "admission": "native; core.basic_websocket_read + core.non_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-519: Engineering-native read of the input_text/list, input_datetime/list and input_button/list storage collections (UI/API-created records only; YAML-defined entries are NOT listed) and the entity registry, under the request's Core lease. Returns helper_key, entity_id with entity_id_status, name, icon, initial and allowlisted type-specific settings; unknown stored keys are not returned, and drifted fields are withheld and named in invalid_fields. An input_text initial is reported as presence and length only, never its text (Lane C GO). counter, timer and schedule are not read. Pages of at most 200 by helper_key with a set-bound cursor; partial with reasons when a source is unavailable or a field drifts.",
+     "detail": "HAMCP-519: Engineering-native read of the input_text/list, input_datetime/list, input_button/list, counter/list and timer/list storage collections (timer and counter: HAMCP-551) (UI/API-created records only; YAML-defined entries are NOT listed) and the entity registry, under the request's Core lease. Returns helper_key, entity_id with entity_id_status, name, icon, initial and allowlisted type-specific settings; unknown stored keys are not returned, and drifted fields are withheld and named in invalid_fields. An input_text initial is reported as presence and length only, never its text (Lane C GO). timer: duration and restore; counter: initial (its reset value, not the running count), minimum, maximum, step and restore. schedule is not read. Pages of at most 200 by helper_key with a set-bound cursor; partial with reasons when a source is unavailable or a field drifts.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -2316,7 +2316,7 @@
     },
     {
      "id": "RCG-032",
-     "missing": "Storage-collection input_text, input_datetime and input_button definitions are read natively by get_helper_settings (HAMCP-519) for its allowlisted fields only (input_text initial as presence and length). Counter, timer and schedule settings, and the other stored keys, have no reviewed read path: on ha-mcp 9.2.0, the only reviewed release, the delegated ha_config_list_helpers projection admits only each helper's id, entity_id, name and original_name, so no settings key is returned through it. get_configuration_definitions excludes storage helper domains.",
+     "missing": "Storage-collection input_text, input_datetime, input_button, counter and timer definitions are read natively by get_helper_settings (HAMCP-519, HAMCP-551) for its allowlisted fields only (input_text initial as presence and length). Schedule settings, and the other stored keys, have no reviewed read path: on ha-mcp 9.2.0, the only reviewed release, the delegated ha_config_list_helpers projection admits only each helper's id, entity_id, name and original_name, so no settings key is returned through it. get_configuration_definitions excludes storage helper domains.",
      "requirement_type": "feature_work",
      "requirement": "Either accept ha_config_list_helpers as the read contract with a per-type acceptance fixture, or add a native bounded {type}/list reader. Exposure is out of scope for HAMCP-265 (no runtime change).",
      "register": [
@@ -4552,7 +4552,7 @@
      "purpose_binding": "helper_list_read_v1",
      "admission": "native; core.basic_websocket_read + core.non_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 2: Engineering-native list of the UI (storage) helpers of one helper_type (zone) from <type>/list (search.core_contracts <type>_list) and config/entity_registry/list under the request's Core lease. Returns id, helper_type, entity_id, name, original_name, entity_status (resolved, unresolved or not_registered) and invalid_fields; every stored setting is withheld (get_helper_settings reads them). YAML-defined helpers and config-flow helpers are not listed. Pages of at most 200 by id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable.",
+     "detail": "HAMCP-591 PR 2: Engineering-native list of the UI (storage) helpers of one helper_type (zone) from <type>/list (search.core_contracts <type>_list) and config/entity_registry/list under the request's Core lease. Returns id, helper_type, entity_id, name, original_name, entity_status (resolved, unresolved or not_registered) and invalid_fields; every stored setting is withheld, including coordinates and radius (no native read returns them). YAML-defined helpers and config-flow helpers are not listed. Pages of at most 200 by id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -6121,7 +6121,7 @@
    "helper_type": "counter",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
@@ -6139,7 +6139,7 @@
    "helper_type": "timer",
    "source": "helpers_storage_other",
    "definition_store": "storage collection",
-   "ui_definition_read": "delegated ha_config_list_helpers",
+   "ui_definition_read": "native get_helper_settings; delegated ha_config_list_helpers",
    "yaml_definition_read": "held YAML reader only",
    "definition_completeness": "partial",
    "governed_create": "none",
