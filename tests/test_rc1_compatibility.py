@@ -523,6 +523,12 @@ class RC1PublicContractTests(unittest.TestCase):
                 "Exact automation configuration requires the read-only automation config endpoint.",
                 "read-only automation/config WebSocket command",
             ),
+            # HAMCP-592 A2: the statistics source, gated by get_statistics' policy.
+            (
+                "get_history",
+                "Bounded exact entity history requires the Home Assistant history API.",
+                "native get_statistics policy admits them",
+            ),
         ):
             policy = baseline_direct_policy["policies"][name]
             self.assertTrue(policy["justification"].startswith(beta26_text[:-1]), name)
