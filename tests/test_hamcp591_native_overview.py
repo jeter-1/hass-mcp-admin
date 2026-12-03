@@ -673,6 +673,16 @@ class ToolTests(OverviewBase):
         self.assertEqual({key: response["data"][key] for key in EXPECTED}, EXPECTED)
         self.assertEqual(self.telemetry.result_status, "success")
 
+    def test_the_description_states_the_caps(self):
+        description = " ".join(tool_module.registered_overview_tool().description.split())
+        for phrase in (f"most entities first, first {contracts.MAX_OVERVIEW_DOMAINS})",
+                       f"(first {contracts.MAX_OVERVIEW_AREAS} by area_id)",
+                       f"ignored (first {contracts.MAX_REPAIRS})",
+                       f"entity_ids (first {contracts.MAX_UPDATE_IDS})",
+                       "Read-only", "Changes nothing"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, description)
+
     async def test_partial_results_warn(self):
         self.values[ISSUES] = HomeAssistantApiError(NEEDLES["error"])
         response = await self.overview()

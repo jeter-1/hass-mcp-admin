@@ -426,6 +426,12 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-591 C8: the overview counts areas with the same effective
+            # device and entity area rules (pure functions, no I/O).
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search.entities",
+                "ha_mcp_engineering.search.entities.effective_device_area_id",
+                "ha_mcp_engineering.search.entities.effective_entity_area_id")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",

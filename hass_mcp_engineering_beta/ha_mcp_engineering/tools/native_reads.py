@@ -338,8 +338,8 @@ async def get_overview() -> str:
     system_info has the Core version only. system_summary has
     total_entities, total_domains and total_areas. domain_stats lists each
     entity domain's count, unavailable_count and unknown_count (most
-    entities first, first 200). area_analysis lists each registry area's
-    area_id and entity count (first 200 by area_id), with
+    entities first, first 100). area_analysis lists each registry area's
+    area_id and entity count (first 100 by area_id), with
     unassigned_entity_count. repairs lists the repair issues that are not
     ignored (first 50), with repair_count and dismissed_repair_count.
     updates counts the update entities that are on, with their entity_ids

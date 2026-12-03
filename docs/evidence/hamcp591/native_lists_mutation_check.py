@@ -1,4 +1,4 @@
-"""HAMCP-445 / HAMCP-591 PR 1 to PR 5: guard mutants of the native lists.
+"""HAMCP-445 / HAMCP-591 PR 1 to PR 6: guard mutants of the native lists.
 
 One mutant per guard of ``list_scenes``, ``list_labels``,
 ``list_categories``, ``list_groups`` and ``list_helpers``: the closed argument boundary and
@@ -30,7 +30,14 @@ reasons; and the declarations of both tools. PR 5 adds
 proxy refusals, the auth and authority checks, the closed message grammar),
 the Q-A ``system_health`` row, its kept keys and domain pattern, its
 projection (typed value reduction, failed domains, update matching), the
-reply's reasons and other-domain cap, and the tool's declarations.
+reply's reasons and other-domain cap, and the tool's declarations. PR 6 adds
+``get_overview``: the Q-A ``core_config`` and ``repair_issues`` rows, their
+commands, kept fields and the repair projection (identity pair, duplicates,
+bound); the later-read authority refusal, the domain, area, repair and
+update counts with their caps, order and reasons; the ignored and invalid
+repairs; the effective areas; the null parts; the withheld names, the
+sanitizer and the reply budget; and the tool's declarations. The PR 5
+``health_paged`` anchor is re-anchored to the system health contract.
 
 Each mutant is one textual edit of one module, served by an in-memory import
 hook (the files on disk are not changed; the pattern of
@@ -76,6 +83,7 @@ SUITES = (
     "tests.test_hamcp591_native_zones_todo",
     "tests.test_hamcp591_native_system_health",
     "tests.test_hamcp591_system_health_transport",
+    "tests.test_hamcp591_native_overview",
 )
 # module key -> (module, file)
 TARGETS = {
@@ -96,9 +104,9 @@ TARGETS = {
 SOURCES = {key: path.read_text(encoding="utf-8") for key, (_, path) in TARGETS.items()}
 LISTS = ("list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers")
 # PR 3: one paged list and one single-entity read.
-# PR 4: two paged lists. PR 5: one unpaged read.
+# PR 4: two paged lists. PR 5 and PR 6: one unpaged read each.
 TOOLS = (*LISTS, "list_dashboard_resources", "get_assistant_exposure", "list_zones", "list_todo_lists",
-         "get_system_health")
+         "get_system_health", "get_overview")
 PAGED = (*LISTS, "list_dashboard_resources", "list_zones", "list_todo_lists")
 
 # The policy gate: each clause is removed on its own.
@@ -145,11 +153,14 @@ _ROUTES = {
     "list_zones": '    "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),\n',
     "list_todo_lists": '    "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),\n',
     "get_system_health": '    "get_system_health": ("core.basic_websocket_read",),\n',
+    "get_overview": ('    "get_overview": (\n'
+                     '        "core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",\n'
+                     '        "core.direct_device_registry_read",\n    ),\n'),
 }
 _GATE_MEMBERS = ('NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", '
                  '"list_groups", "list_helpers",\n'
                  '                               "list_dashboard_resources", "get_assistant_exposure", "list_zones",\n'
-                 '                               "list_todo_lists", "get_system_health"})')
+                 '                               "list_todo_lists", "get_system_health", "get_overview"})')
 _WHOLE = '    "label_rows", "state_rows", "category_rows",\n    *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),\n})'
 _HELPER_FINGERPRINT = ('    helper_type = request.get("helper_type")\n'
                        "    fingerprint = codec.fingerprint(dict(request.filters))\n")
@@ -160,7 +171,7 @@ _REGISTRY_NAME_KIND = ('        if value is not None and type(value) is not str:
 _REGISTERED = {name: f'                    "{name}": registered_{tool}_tool(),\n' for name, tool in (
     *((name, name[5:]) for name in LISTS), ("list_dashboard_resources", "dashboard_resources"),
     ("get_assistant_exposure", "assistant_exposure"), ("list_zones", "zones"), ("list_todo_lists", "todo_lists"),
-    ("get_system_health", "system_health"))}
+    ("get_system_health", "system_health"), ("get_overview", "overview"))}
 
 _LABEL_FILTER = ("    rows = ((label_id, row) for label_id, row in labels.value.items()\n"
                  "            if wanted is None or label_id == wanted)\n")
@@ -927,8 +938,8 @@ MUTANTS = {
     # PR 5: contracts, the reply and the tool.
     "health_other_domains_cap_widened": ("contracts", "MAX_OTHER_DOMAINS = 64", "MAX_OTHER_DOMAINS = 65"),
     "health_paged": (
-        "contracts", '        "truncated_text",\n    }),\n    paged=False,\n)\nCONTRACTS',
-        '        "truncated_text",\n    }),\n    paged=True,\n)\nCONTRACTS'),
+        "contracts", '        "truncated_text",\n    }),\n    paged=False,\n)\n_OVERVIEW_READS',
+        '        "truncated_text",\n    }),\n    paged=True,\n)\n_OVERVIEW_READS'),
     "health_unfinished_reason_closed": (
         "contracts", "        \"stream_unfinished\",        # the deadline came before Core's finish event\n", ""),
     "health_other_domains_uncapped": (
@@ -961,6 +972,150 @@ MUTANTS = {
         "    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,\n"),
     "health_registered_with_list_annotations": (
         "tool", "    return _registered(get_system_health, _HEALTH_ANNOTATIONS)\n", "    return _registered(get_system_health)\n"),
+    # PR 6: the core_config and repair_issues rows (Q-A, additive).
+    "overview_config_field_added": (
+        "core_contracts", '    "core_config": MappingProxyType({"version": STR}),\n',
+        '    "core_config": MappingProxyType({"version": STR, "location_name": STR}),\n'),
+    "overview_repair_field_added": (
+        "core_contracts", '        "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,\n',
+        '        "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,\n'
+        '        "learn_more_url": OPTIONAL_STR,\n'),
+    "overview_fixable_kind_widened": (
+        "core_contracts", '"ignored": BOOL, "dismissed_version": OPTIONAL_STR, "is_fixable": OPTIONAL_BOOL,',
+        '"ignored": BOOL, "dismissed_version": OPTIONAL_STR, "is_fixable": MAPPING,'),
+    "overview_config_command_changed": (
+        "core_contracts", 'CoreRead("core_config", "websocket", "get_config", BASIC_WEBSOCKET, False, "info")',
+        'CoreRead("core_config", "websocket", "config/get", BASIC_WEBSOCKET, False, "info")'),
+    "overview_repairs_command_changed": (
+        "core_contracts", 'CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "issues")',
+        'CoreRead("repair_issues", "websocket", "repairs/list", BASIC_WEBSOCKET, False, "issues")'),
+    "overview_repairs_shape_changed": (
+        "core_contracts", 'CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "issues")',
+        'CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "info")'),
+    "overview_optional_bool_unchecked": (
+        "core_reads", "    if kind == c.OPTIONAL_BOOL:\n        return value is None or type(value) is bool\n",
+        "    if kind == c.OPTIONAL_BOOL:\n        return True\n"),
+    "overview_repair_pair_pattern_unchecked": (
+        "core_reads", "        if not all(type(part) is str and c.ROW_ID.fullmatch(part) for part in pair):\n",
+        "        if not all(type(part) is str for part in pair):\n"),
+    "overview_repair_duplicate_kept": (
+        "core_reads", "        if pair in seen:\n", "        if False:\n"),
+    "overview_repair_bound_dropped": (
+        "core_reads", '    if type(issues) is not list:\n        return _unavailable(name, "invalid_response")\n'
+        "    if len(issues) > c.MAX_ITEMS:\n",
+        '    if type(issues) is not list:\n        return _unavailable(name, "invalid_response")\n'
+        "    if False:\n"),
+    "overview_repair_list_kind_unchecked": (
+        "core_reads", '    issues = raw.get("issues") if type(raw) is dict else None\n    if type(issues) is not list:\n',
+        '    issues = raw.get("issues") if type(raw) is dict else None\n    if issues is None:\n'),
+    "overview_repairs_all_dropped_available": (
+        "core_reads", '    if issues and not kept:\n        return _unavailable(name, "invalid_response")\n', ""),
+    "overview_repairs_read_undeclared": (
+        "core_reads", '        read = self._declared("repair_issues", "issues")\n',
+        '        read = c.READS["repair_issues"]\n'),
+    # PR 6: the overview contract.
+    "overview_domain_cap_widened": ("contracts", "MAX_OVERVIEW_DOMAINS = 100", "MAX_OVERVIEW_DOMAINS = 101"),
+    "overview_area_cap_widened": ("contracts", "MAX_OVERVIEW_AREAS = 100", "MAX_OVERVIEW_AREAS = 101"),
+    "overview_repair_cap_widened": ("contracts", "MAX_REPAIRS = 50", "MAX_REPAIRS = 51"),
+    "overview_update_cap_widened": ("contracts", "MAX_UPDATE_IDS = 64", "MAX_UPDATE_IDS = 65"),
+    "overview_severity_widened": (
+        "contracts", 'REPAIR_SEVERITIES = frozenset({"critical", "error", "warning"})',
+        'REPAIR_SEVERITIES = frozenset({"critical", "error", "warning", "info"})'),
+    "overview_withheld_name_dropped": (
+        "contracts", '    "repairs.learn_more_url", "repairs.translation_placeholders", "system_info.base_url",\n',
+        '    "repairs.translation_placeholders", "system_info.base_url",\n'),
+    "overview_repair_read_dropped": (
+        "contracts", '_OVERVIEW_READS = ("states", "core_config", "area_registry", "entity_registry", "device_registry",\n'
+        '                   "repair_issues")',
+        '_OVERVIEW_READS = ("states", "core_config", "area_registry", "entity_registry", "device_registry")'),
+    "overview_requirements_narrowed": (
+        "contracts", "    requirements=core.requirements_for(_OVERVIEW_READS),\n",
+        '    requirements=core.requirements_for(("states",)),\n'),
+    "overview_paged": (
+        "contracts", '        "truncated_text",\n    }),\n    paged=False,\n)\nCONTRACTS',
+        '        "truncated_text",\n    }),\n    paged=True,\n)\nCONTRACTS'),
+    "overview_areas_reason_closed": (
+        "contracts", '        "areas_unavailable",        # a registry was unreadable, so no area counts\n', ""),
+    "overview_requirement_dropped": (
+        "routes", _ROUTES["get_overview"],
+        '    "get_overview": (\n        "core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",\n    ),\n'),
+    # PR 6: the overview read.
+    "overview_authority_error_uncaught": (
+        "service", "        issues = await session.repair_issues()\n    except core.CoreReadError:\n",
+        "        issues = await session.repair_issues()\n    except ZeroDivisionError:\n"),
+    "overview_invalid_state_unnamed": (
+        "service", '            invalid.add("states.state")\n', "            pass\n"),
+    "overview_status_uncounted": (
+        "service", '        elif value in ("unavailable", "unknown"):\n            stats[f"{value}_count"] += 1\n', ""),
+    "overview_update_state_unchecked": (
+        "service", '        elif domain == "update" and value == "on":\n', '        elif domain == "update":\n'),
+    "overview_domain_order_changed": (
+        "service", 'key=lambda item: (-item[1]["count"], item[0])', "key=lambda item: item[0]"),
+    "overview_domains_uncapped": (
+        "service", "for domain, stats in ordered[:c.MAX_OVERVIEW_DOMAINS]]", "for domain, stats in ordered]"),
+    "overview_domains_truncation_unreported": (
+        "service", '    if len(ordered) > c.MAX_OVERVIEW_DOMAINS:\n        reasons.add("domains_truncated")\n', ""),
+    "overview_updates_unsorted": ("service", "    updates.sort()\n", ""),
+    "overview_updates_truncation_unreported": (
+        "service", '    if len(updates) > c.MAX_UPDATE_IDS:\n        reasons.add("updates_truncated")\n', ""),
+    "overview_updates_uncapped": (
+        "service", '"entity_ids": updates[:c.MAX_UPDATE_IDS],', '"entity_ids": updates,'),
+    "overview_config_unavailable_unreported": (
+        "service", '        reasons.add("system_info_unavailable")\n', "        pass\n"),
+    "overview_invalid_version_kept": (
+        "service", '        if version is INVALID:\n            invalid.add("core_config.version")\n            version = None\n',
+        ""),
+    "overview_areas_unavailable_unreported": (
+        "service", '        reasons.add("areas_unavailable")\n', "        pass\n"),
+    "overview_registry_reasons_dropped": (
+        "service", "        for result in registries.values():\n            reasons |= _source_reasons(result)\n", ""),
+    "overview_repairs_unavailable_unreported": (
+        "service", '        reasons.add("repairs_unavailable")\n', "        pass\n"),
+    "overview_repair_reasons_dropped": ("service", "        reasons |= _source_reasons(issues)\n", ""),
+    "overview_repairs_uncapped": ("service", "        repairs = active[:c.MAX_REPAIRS]\n", "        repairs = active\n"),
+    "overview_repairs_truncation_unreported": (
+        "service", '        if len(active) > c.MAX_REPAIRS:\n            reasons.add("repairs_truncated")\n', ""),
+    "overview_ignored_repairs_kept": (
+        "service", "        if ignored:\n            dismissed += 1\n            continue\n", ""),
+    "overview_invalid_ignored_kept": (
+        "service", '        if ignored is INVALID:\n            invalid.add("repair_issues.ignored")\n            continue\n',
+        ""),
+    "overview_severity_unchecked": (
+        "service", '            if value is INVALID or (field_name == "severity" and value is not None\n'
+        "                                    and value not in c.REPAIR_SEVERITIES):\n",
+        "            if value is INVALID:\n"),
+    "overview_unreturned_repair_named": (
+        "service", "                if position < c.MAX_REPAIRS:\n", "                if True:\n"),
+    "overview_device_area_invalid_unnamed": (
+        "service", '                invalid.add(f"device_registry.{field_name}")\n', "                pass\n"),
+    "overview_entity_area_invalid_unnamed": (
+        "service", '                    invalid.add(f"entity_registry.{field_name}")\n', "                    pass\n"),
+    "overview_device_area_ignored": (
+        "service", "            area_id = effective_entity_area_id(entity, device_areas)\n",
+        '            area_id = entity.get("area_id")\n'),
+    "overview_unknown_area_not_unassigned": (
+        "service", "        if area_id in counts:\n            counts[area_id] += 1\n        else:\n            unassigned += 1\n",
+        "        if area_id in counts:\n            counts[area_id] += 1\n        elif area_id is None:\n"
+        "            unassigned += 1\n"),
+    "overview_areas_truncation_unreported": (
+        "service", '            reasons.add("areas_truncated")\n            area_analysis = area_analysis[',
+        "            area_analysis = area_analysis["),
+    "overview_areas_uncapped": (
+        "service", "            area_analysis = area_analysis[:c.MAX_OVERVIEW_AREAS]\n", ""),
+    "overview_area_id_unsanitized": (
+        "service", '            area_analysis.append({"area_id": clean_id, "count": count})\n',
+        '            area_analysis.append({"area_id": _raw_id, "count": count})\n'),
+    "overview_uncleaned": (
+        "service", "    tally = _Tally()\n    clean = _Cleaner(known_secrets)\n    area_analysis = None\n",
+        "    tally = _Tally()\n    clean = _Cleaner(())\n    area_analysis = None\n"),
+    "overview_withheld_unlisted": (
+        "service", '        "withheld": list(c.OVERVIEW_WITHHELD),\n', '        "withheld": [],\n'),
+    "overview_budget_unchecked": (
+        "service", '        "withheld": list(c.OVERVIEW_WITHHELD),\n        "invalid_fields": sorted(invalid),\n    }\n'
+        '    if len(_compact(reply)) > budget:\n        raise c.refusal("sources_unavailable")\n',
+        '        "withheld": list(c.OVERVIEW_WITHHELD),\n        "invalid_fields": sorted(invalid),\n    }\n'),
+    "overview_registered_open_world": (
+        "tool", "    return _registered(get_overview)\n", "    return _registered(get_overview, _HEALTH_ANNOTATIONS)\n"),
 }
 
 EQUIVALENT: dict = {
