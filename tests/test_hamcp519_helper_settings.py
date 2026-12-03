@@ -554,8 +554,12 @@ class PagingTests(Base):
     async def test_tampered_cursor_is_refused_before_any_read(self):
         first = await self.report(domains=["input_button"], limit=10)
         self.calls.clear()
+        cursor = first["next_cursor"]
+        # HAMCP-591: change one signature character (``+ "AA"`` was a no-op
+        # about once in 1024 runs); the last stays canonical.
+        tampered = cursor[:-2] + ("B" if cursor[-2] != "B" else "C") + cursor[-1]
         with self.assertRaises(GovernanceError) as error:
-            await self.report(domains=["input_button"], cursor=first["next_cursor"][:-2] + "AA")
+            await self.report(domains=["input_button"], cursor=tampered)
         self.assertEqual(error.exception.code, ErrorCode.INVALID_CURSOR)
         self.assertEqual(self.calls, [])
 
