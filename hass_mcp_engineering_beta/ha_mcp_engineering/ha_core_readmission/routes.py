@@ -360,6 +360,12 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # HAMCP-591 B4: the one bounded system_health/info subscription
     # (native_reads.contracts.SYSTEM_HEALTH.requirements).
     "get_system_health": ("core.basic_websocket_read",),
+    # HAMCP-591 C8: GET /api/states, get_config, the area, entity and device
+    # registries and repairs/list_issues (native_reads.contracts.OVERVIEW.requirements).
+    "get_overview": (
+        "core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",
+        "core.direct_device_registry_read",
+    ),
     # HAMCP-225: trace/list and trace/get with domain automation only.
     "capture_automation_trace": ("core.automation_trace_read",),
     "render_template": ("core.template_semantics",),

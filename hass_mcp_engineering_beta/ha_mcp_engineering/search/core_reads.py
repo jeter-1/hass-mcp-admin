@@ -125,6 +125,8 @@ def _kind_valid(kind: str, value: Any) -> bool:
         return type(value) is bool
     if kind == c.OPTIONAL_INT:
         return value is None or type(value) is int
+    if kind == c.OPTIONAL_BOOL:
+        return value is None or type(value) is bool
     raise AssertionError(kind)
 
 
@@ -370,6 +372,41 @@ def project_todo_items(raw: Any) -> ReadResult:
         counts[key] += 1
         counts["total"] += 1
     return _finished(name, MappingProxyType(counts), partial)
+
+
+def project_repair_issues(raw: Any) -> ReadResult:
+    """HAMCP-591: the ``repairs/list_issues`` reply, each issue reduced to
+    its ``ROW_FIELDS`` in Core's order. An issue whose ``domain`` and
+    ``issue_id`` are not both row ids is dropped (``malformed_rows``); a
+    second issue with the same pair is dropped (``duplicate_rows``)."""
+
+    name = "repair_issues"
+    issues = raw.get("issues") if type(raw) is dict else None
+    if type(issues) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(issues) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(issues))
+    # Other reply keys are ignored, like a row's unread keys.
+    partial: set[str] = set()
+    kept: list[MappingProxyType] = []
+    seen: set[tuple[str, str]] = set()
+    dropped = 0
+    for issue in issues:
+        pair = (issue.get("domain"), issue.get("issue_id")) if type(issue) is dict else (None, None)
+        if not all(type(part) is str and c.ROW_ID.fullmatch(part) for part in pair):
+            partial.add("malformed_rows")
+            dropped += 1
+            continue
+        if pair in seen:
+            # Never a guess between two issues that claim one identity.
+            partial.add("duplicate_rows")
+            dropped += 1
+            continue
+        seen.add(pair)
+        kept.append(MappingProxyType(_reduced(name, issue, partial)))
+    if issues and not kept:
+        return _unavailable(name, "invalid_response")
+    return _finished(name, tuple(kept), partial, dropped)
 
 
 _HEALTH_STATUSES = frozenset({"pending", "failed"})
@@ -700,6 +737,13 @@ class CoreReadSession:
         if any(outcome.status == c.PARTIAL for outcome in outcomes.values()):
             partial.add("field_drift")
         return self._record(_finished(name, None, partial, items=outcomes))
+
+    async def repair_issues(self) -> ReadResult:
+        """HAMCP-591: the active, not hidden repair issues."""
+
+        read = self._declared("repair_issues", "issues")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(read.name, reason) if reason else project_repair_issues(raw))
 
     async def system_health(self) -> ReadResult:
         """HAMCP-591 B4: the one bounded ``system_health/info``
