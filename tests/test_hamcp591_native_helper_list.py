@@ -654,6 +654,13 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("Read-only", tool.description)
         self.assertIn("Never creates, changes", tool.description)
         self.assertIn("ha_config_list_helpers", tool.description)
+        # HAMCP-591 #613 r1: the description says where settings can and cannot be read,
+        # and that original_name is set only when resolved.
+        description = " ".join(tool.description.split())
+        self.assertIn("original_name (the stored name, only when resolved; otherwise null)", description)
+        self.assertIn("get_helper_settings reads the settings of the input_* types, timer and counter", description)
+        self.assertIn("schedule, zone and tag settings have no native read", description)
+        self.assertNotIn("get_helper_settings reads them", description)
 
     def test_registered_routed_and_cataloged(self):
         name = HELPERS.name
