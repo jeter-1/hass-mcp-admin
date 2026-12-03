@@ -678,6 +678,8 @@ SANITIZER_SITES = {
     ("state_runs/service.py", "_finish", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-231: the native get_thread_matter_topology free-text screen.
     ("thread_matter_topology.py", "_Screen.apply", "sanitize_untrusted_data"): (1, "identifier"),
+    # HAMCP-592 PR-6: get_blueprint's parsed fields and, per Q-N 1, its source text.
+    ("tools/compatibility.py", "_blueprint_reply", "sanitize_untrusted_data"): (2, "analysis"),
     ("tools/compatibility.py", "get_error_log.action", "sanitize_untrusted_data"): (1, "logs"),
     ("tools/governance.py", "_identifier_is_safe", "sanitize_untrusted_data"): (1, "identifier"),
     ("trace_normalization.py", "fetch_normalized_trace_list", "sanitize_untrusted_data"): (1, "analysis"),
