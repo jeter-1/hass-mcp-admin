@@ -203,6 +203,25 @@ class RealToolGatewayAuditTests(unittest.TestCase):
         self.assertIsNone(parameters["card_path"])
         self.assertNotIn(marker, text)
 
+    def test_the_refusal_row_never_records_a_url_path_value(self):
+        # #609 review r2 (594-R2-01): Q-E adds only view and card_path to the
+        # refusal row. The helper's url_path is not canonicalized, so the row
+        # must keep only the field name, never the value.
+        marker = "Synthetic-594 URL-Marker"
+        payload, dispatched, record, text = self.read(
+            {"url_path": marker, "view": 0, "card_path": "/cards/0"},
+            "hamcp594-real-noncanonical-url")
+        self.assertFalse(payload["success"])
+        self.assertEqual(payload["error_code"], "invalid_request")
+        self.assertEqual(dispatched, 0)
+        parameters = record["parameters"]
+        self.assertEqual(parameters["validation"], "rejected")
+        self.assertIn("url_path", parameters["argument_fields"])
+        self.assertNotIn("url_path", parameters)
+        self.assertEqual(parameters["view"], 0)
+        self.assertEqual(parameters["card_path"], "/cards/0")
+        self.assertNotIn(marker, text)
+
 
 if __name__ == "__main__":
     unittest.main()
