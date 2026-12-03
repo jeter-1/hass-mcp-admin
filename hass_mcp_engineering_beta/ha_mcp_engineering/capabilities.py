@@ -1258,7 +1258,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
-        "security_justification": "Two fixed reads from search.core_contracts.READS: GET /api/states (zone rows only) and config/entity_registry/list; latitude, longitude and person and tracker ids never read out, zone.home's name withheld; shared sanitizer; no create, update, delete, service call or fallback.",
+        "security_justification": "Two fixed reads from search.core_contracts.READS: GET /api/states (zone rows only) and config/entity_registry/list; latitude, longitude and person and tracker ids never read out; shared sanitizer; no create, update, delete, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "zone-list-read-v1",
     },
     {

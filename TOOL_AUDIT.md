@@ -26,8 +26,8 @@ registry. Each zone returns `entity_id`, `name`, `icon`, `radius`, `passive`,
 a YAML zone or `zone.home`, null when the registry cannot say) and
 `person_count` and `device_tracker_count`. Latitude, longitude and the
 person and device tracker ids are never returned (sheet C3: "withhold
-latitude/longitude and person/tracker ids"); `zone.home`'s name is the
-home's location name and is withheld (`name_withheld`). It never creates,
+latitude/longitude and person/tracker ids"). `zone.home`'s name is
+returned like every other zone's (Josh, Q-F: "QF 2"). It never creates,
 changes or deletes a zone.
 
 `list_todo_lists` reads the `todo.*` rows of `GET /api/states` and, for the

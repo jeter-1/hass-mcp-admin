@@ -4622,7 +4622,7 @@
      "purpose_binding": "zone_list_read_v1",
      "admission": "native; core.basic_rest_read + core.non_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 4: Engineering-native list of every zone (storage, YAML and zone.home) from the zone.* rows of GET /api/states and config/entity_registry/list (search.core_contracts states and entity_registry) under the request's Core lease. Returns entity_id, zone_id, source (storage, not_stored or null), name, icon, radius, passive, editable, person_count, device_tracker_count and invalid_fields. Latitude, longitude and the person and device tracker ids are never returned (decision C3); zone.home's name is withheld because it is the home's location name (name_withheld). Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. No create, update or delete is reachable. The delegated ha_get_zone stays until 2.15 (decision B1).",
+     "detail": "HAMCP-591 PR 4: Engineering-native list of every zone (storage, YAML and zone.home) from the zone.* rows of GET /api/states and config/entity_registry/list (search.core_contracts states and entity_registry) under the request's Core lease. Returns entity_id, zone_id, source (storage, not_stored or null), name, icon, radius, passive, editable, person_count, device_tracker_count and invalid_fields. Latitude, longitude and the person and device tracker ids are never returned (decision C3); zone.home's name is returned like every other zone's (Q-F). Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. No create, update or delete is reachable. The delegated ha_get_zone stays until 2.15 (decision B1).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7513,7 +7513,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "005ed6f5cf1098dd0058b2bfa63ac873cd22c641f0373d026a6e16a332587387",
+   "fingerprint": "5b92456ab66b3f64305955652fc767663eecd2f6f8d6a63c30374c4c70d39d4b",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7548,7 +7548,7 @@
     "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
     "analytical_policy:list_todo_lists": "7595ade32008e39e",
-    "analytical_policy:list_zones": "299e0e42639630b8",
+    "analytical_policy:list_zones": "6ab603911a9a6360",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
     "direct_read_policy:get_automation_config": "5e16eaf0928110b0",
@@ -7612,7 +7612,7 @@
     "provider_matrix:list_services": "ccad9f364543778c",
     "provider_matrix:list_todo_lists": "3491407bbdcbfda4",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
-    "provider_matrix:list_zones": "73a442606413f952",
+    "provider_matrix:list_zones": "ea0f34c2feb7b863",
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
     "provider_matrix:search_entities": "3182271b806aa7b6",
     "provider_matrix:search_services": "486f6d5fa8212689",

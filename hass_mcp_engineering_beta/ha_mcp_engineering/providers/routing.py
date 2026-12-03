@@ -414,7 +414,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "list_zones": {
         "policy_id": "zone_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "GET /api/states (zone rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; no coordinates and no person or tracker ids (counts only), zone.home's name withheld, shared sanitizer, PC-1 cursor paging",
+        "scope": "GET /api/states (zone rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; no coordinates and no person or tracker ids (counts only), shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_todo_lists": {

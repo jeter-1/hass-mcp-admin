@@ -268,8 +268,8 @@ async def list_zones(
     editable, source (storage with its stored zone_id, not_stored for a
     YAML zone or zone.home, null when the entity registry cannot say) and
     how many persons and device trackers are in it. Latitude, longitude
-    and the person and tracker ids are never returned; zone.home's name
-    is withheld (name_withheld). Pages in entity_id order: pass
+    and the person and tracker ids are never returned. Pages in
+    entity_id order: pass
     next_cursor back as cursor while has_more is true; a changed zone set
     refuses the cursor. An unreadable entity registry or an unexpected
     field makes the result partial with reasons. Never creates, changes

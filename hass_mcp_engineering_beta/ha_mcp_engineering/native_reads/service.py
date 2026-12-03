@@ -596,7 +596,7 @@ async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple
     rows = ((entity_id, row) for entity_id, row in zone_states.value.items() if entity_id.startswith("zone."))
 
     def project(entity_id, row):
-        fields, drifted = project_zone(entity_id, row)
+        fields, drifted = project_zone(row)
         invalid = set(drifted)
         drift: list[str] = []
         platform, status = _platform(entity_id, entities, drift)

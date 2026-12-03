@@ -50,8 +50,8 @@ reply, not a paged list.
 ``config/entity_registry/list``: a stored zone's entity is registered on
 the ``zone`` platform with its stored id as ``unique_id``; a YAML zone and
 ``zone.home`` are not registered. Sheet B1/C3: the coordinates and the
-person and tracker ids are withheld, and only their counts are returned;
-``zone.home``'s name is the home's name, so it is withheld too.
+person and tracker ids are withheld, and only their counts are returned.
+``zone.home``'s name is returned like every other zone's (Q-F).
 
 ``list_todo_lists`` lists ``todo.*`` rows of ``GET /api/states`` and, for
 the page's lists only, each list's item counts by status from

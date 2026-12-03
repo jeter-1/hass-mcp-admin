@@ -54,8 +54,8 @@ TODO = contracts.TODO_LISTS
 STATES = "/states"
 REGISTRY = "config/entity_registry/list"
 TODO_ITEMS = "todo/item/list"
+HOME_NAME = "Synthetic home name"
 # Values that must never reach a reply.
-HOME_NAME_NEEDLE = "Synthetic Home Name Needle"
 LATITUDE_NEEDLE = 12.3456789
 LONGITUDE_NEEDLE = -98.7654321
 PERSON_NEEDLE = "person.synthetic_occupant_needle"
@@ -64,7 +64,7 @@ SUMMARY_NEEDLE = "synthetic item summary needle"
 DESCRIPTION_NEEDLE = "synthetic item description needle"
 DUE_NEEDLE = "2026-12-24"
 STORED_ID = "0123456789abcdef0123456789abcdef"
-ZONE_KEYS = {"entity_id", "zone_id", "source", "name", "name_withheld", "icon", "radius", "passive", "editable",
+ZONE_KEYS = {"entity_id", "zone_id", "source", "name", "icon", "radius", "passive", "editable",
              "person_count", "device_tracker_count", "invalid_fields"}
 TODO_KEYS = {"entity_id", "name", "icon", "supported_features", "item_counts", "invalid_fields"}
 COUNT_KEYS = ("total", "needs_action", "completed", "no_status", "unrecognized")
@@ -96,7 +96,7 @@ class ZoneBase(Base):
     def setUp(self):
         super().setUp()
         self.values[STATES] = [
-            zone("home", HOME_NAME_NEEDLE, icon="mdi:home", radius=100, persons=[PERSON_NEEDLE]),
+            zone("home", HOME_NAME, icon="mdi:home", radius=100, persons=[PERSON_NEEDLE]),
             zone("synthetic_office", radius=150.5, persons=[PERSON_NEEDLE, "person.synthetic_b"],
                  device_trackers=[TRACKER_NEEDLE]),
             zone("synthetic_yaml", editable=False, passive=True),
@@ -132,12 +132,12 @@ class ZoneProjectionTests(ZoneBase):
         rows = self.rows(reply)
         self.assertEqual(list(rows), ["zone.home", "zone.synthetic_office", "zone.synthetic_yaml"])
         self.assertEqual(rows["zone.home"], {
-            "entity_id": "zone.home", "zone_id": None, "source": "not_stored", "name": None, "name_withheld": True,
+            "entity_id": "zone.home", "zone_id": None, "source": "not_stored", "name": HOME_NAME,
             "icon": "mdi:home", "radius": 100, "passive": False, "editable": True, "person_count": 1,
             "device_tracker_count": 0, "invalid_fields": []})
         self.assertEqual(rows["zone.synthetic_office"], {
             "entity_id": "zone.synthetic_office", "zone_id": STORED_ID, "source": "storage",
-            "name": "Synthetic synthetic_office", "name_withheld": False, "icon": "mdi:map-marker",
+            "name": "Synthetic synthetic_office", "icon": "mdi:map-marker",
             "radius": 150.5, "passive": False, "editable": True, "person_count": 2, "device_tracker_count": 1,
             "invalid_fields": []})
         self.assertEqual(rows["zone.synthetic_yaml"]["source"], "not_stored")
@@ -147,10 +147,27 @@ class ZoneProjectionTests(ZoneBase):
             self.assertEqual(set(row), ZONE_KEYS)
         self.assertEqual([source["source"] for source in reply["sources"]], ["states", "entity_registry"])
 
-    async def test_coordinates_member_ids_state_and_home_name_never_reach_the_reply(self):
+    async def test_coordinates_member_ids_and_state_never_reach_the_reply(self):
         rendered = json.dumps(await self.run_list())
         for needle in (str(LATITUDE_NEEDLE), str(LONGITUDE_NEEDLE), PERSON_NEEDLE, TRACKER_NEEDLE,
-                       HOME_NAME_NEEDLE, "latitude", "longitude", "persons", "device_trackers"):
+                       "latitude", "longitude", "persons", "device_trackers", "name_withheld"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, rendered)
+
+    async def test_home_returns_its_name_and_withholds_its_location_and_members(self):
+        # Q-F ("QF 2"): zone.home's name is returned like every other zone's;
+        # its coordinates and member ids stay withheld (B1, C3).
+        self.values[STATES] = [zone("home", HOME_NAME, persons=[PERSON_NEEDLE, "person.synthetic_b"],
+                                    device_trackers=[TRACKER_NEEDLE])]
+        reply = await self.run_list()
+        [row] = reply["zones"]
+        self.assertEqual((row["entity_id"], row["name"], row["person_count"], row["device_tracker_count"]),
+                         ("zone.home", HOME_NAME, 2, 1))
+        self.assertNotIn("name_withheld", row)
+        self.assertEqual(set(row), ZONE_KEYS)
+        rendered = json.dumps(reply)
+        for needle in (str(LATITUDE_NEEDLE), str(LONGITUDE_NEEDLE), PERSON_NEEDLE, TRACKER_NEEDLE,
+                       "latitude", "longitude", "persons", "device_trackers", "name_withheld"):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, rendered)
 
@@ -192,10 +209,12 @@ class ZoneProjectionTests(ZoneBase):
         self.assertEqual(row["invalid_fields"], ["attributes"])
         self.assertEqual((row["name"], row["radius"], row["source"]), (None, None, "storage"))
 
-    async def test_home_name_is_withheld_even_when_malformed(self):
-        self.values[STATES] = [zone("home", 7)]
-        [row] = (await self.run_list())["zones"]
-        self.assertEqual((row["name"], row["name_withheld"], row["invalid_fields"]), (None, True, []))
+    async def test_a_malformed_home_name_is_drift(self):
+        self.values[STATES] = [zone("home", friendly_name=7)]
+        reply = await self.run_list()
+        [row] = reply["zones"]
+        self.assertEqual((row["name"], row["invalid_fields"]), (None, ["name"]))
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["field_drift"]))
 
     async def test_only_zone_rows_are_listed(self):
         self.values[STATES].append(state("zonex.synthetic", "0"))
@@ -947,8 +966,8 @@ class ParityTests(unittest.TestCase):
 
 class ProjectionUnitTests(unittest.TestCase):
     def test_zone_projection_does_not_depend_on_location_or_member_ids(self):
-        first = projections.project_zone("zone.synthetic_a", zone("synthetic_a", persons=["person.a"]))
-        second = projections.project_zone("zone.synthetic_a", zone(
+        first = projections.project_zone(zone("synthetic_a", persons=["person.a"]))
+        second = projections.project_zone(zone(
             "synthetic_a", latitude=1.0, longitude=2.0, persons=["person.b"], device_trackers=[]))
         self.assertEqual(first, second)
         fields, invalid = first
@@ -964,8 +983,8 @@ class ProjectionUnitTests(unittest.TestCase):
         # attributes value that is not a mapping into INVALID.
         for attributes in (["synthetic"], "synthetic", 7, None):
             with self.subTest(attributes=attributes):
-                self.assertEqual(projections.project_zone("zone.synthetic_a", {"attributes": attributes}), (
-                    {"name": None, "name_withheld": False, "icon": None, "radius": None, "passive": None,
+                self.assertEqual(projections.project_zone({"attributes": attributes}), (
+                    {"name": None, "icon": None, "radius": None, "passive": None,
                      "editable": None, "person_count": None, "device_tracker_count": None}, ["attributes"]))
                 self.assertEqual(projections.project_todo_list({"attributes": attributes}),
                                  ({"name": None, "icon": None, "supported_features": None}, ["attributes"]))

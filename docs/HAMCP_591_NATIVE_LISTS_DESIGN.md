@@ -314,12 +314,12 @@ and `hamcp501` pins pass).
 
 ### 12.3 Projections
 
-`list_zones(limit?, cursor?)`: rows of `entity_id`, `zone_id`, `source`, `name`, `name_withheld`, `icon`,
-`radius`, `passive`, `editable`, `person_count`, `device_tracker_count` and `invalid_fields`. `source` is
+`list_zones(limit?, cursor?)`: rows of `entity_id`, `zone_id`, `source`, `name`, `icon`, `radius`,
+`passive`, `editable`, `person_count`, `device_tracker_count` and `invalid_fields`. `source` is
 `storage` (with `zone_id`, the registry `unique_id`) for a `zone`-platform entry, `not_stored` for an entity
 that is unregistered or another platform's, and null when the registry cannot say (partial
 `entity_registry_unavailable`). Latitude, longitude, the person and tracker ids and the state are never
-read; `zone.home`'s name is null with `name_withheld` true. Admission: `core.basic_rest_read` and
+read; `zone.home`'s name is returned like every other zone's (Q-F). Admission: `core.basic_rest_read` and
 `core.non_device_registry_read`.
 
 `list_todo_lists(limit?, cursor?)`: rows of `entity_id`, `name`, `icon`, `supported_features`, `item_counts`
@@ -340,8 +340,9 @@ item filter (C4). Parity therefore fails by decision and both twins stay.
 
 ### 12.5 Disclosed choices (beyond the sheet's words)
 
-- [JOSH] `zone.home`'s name is withheld because it is the home's location name (B1 withholds the overview
-  location); C3 lists `name`. Every other zone's name is returned.
+- `zone.home`'s name: the design proposed withholding it as the home's location name (B1 withholds the
+  overview location); Josh decided Q-F ("QF 2"): it is returned like every other zone's name, with no
+  `name_withheld` field. Coordinates and member ids stay withheld (B1, C3).
 - The tool is named `list_todo_lists`, not a to-do items tool, because it returns lists, not items.
 - `source` vocabulary `storage`, `not_stored` or null; the twin's YAML/home split is not reproduced.
 - Up to 200 sequential `todo/item/list` reads per page, made only for the page's window.

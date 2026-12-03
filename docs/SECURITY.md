@@ -1715,7 +1715,8 @@ fallback or write path.
 - **Personal data withheld (sheet B1).** A zone's latitude and longitude
   and the ids of the persons and device trackers in it are never read out;
   only `person_count` and `device_tracker_count` are returned (C3).
-  `zone.home`'s name is the home's location name and is withheld. No
+  `zone.home`'s name is returned like every other zone's (Josh, Q-F:
+  "QF 2"). No
   to-do item's text, uid, due date or description is returned; each list
   returns only its item counts by status (C4). The counts are computed in
   `search/core_reads.py` (`project_todo_items`), so no item text reaches
@@ -1734,7 +1735,7 @@ fallback or write path.
   unchanged. Reads run through native search's Core read session under
   the request's Core lease, as the lists above.
 - **Allowlist projection.** A zone returns `entity_id`, `zone_id`,
-  `source`, `name`, `name_withheld`, `icon`, `radius`, `passive`,
+  `source`, `name`, `icon`, `radius`, `passive`,
   `editable`, the two counts and `invalid_fields`. A to-do list returns
   `entity_id`, `name`, `icon`, `supported_features`, `item_counts` and
   `invalid_fields`; its state (the open item count) is not read.

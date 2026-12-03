@@ -245,22 +245,21 @@ def _id_count(attributes: dict, key: str, field: str, invalid: list[str]) -> int
     return None
 
 
-def project_zone(entity_id: str, row: dict) -> tuple[dict[str, Any], list[str]]:
+def project_zone(row: dict) -> tuple[dict[str, Any], list[str]]:
     """A ``zone.*`` state row's allowlisted attributes and sorted invalid
     names.
 
     ``latitude``, ``longitude``, the ``persons`` and ``device_trackers`` ids
     and the state are never read (sheet C3); only the two id counts are.
-    ``zone.home``'s name is the home's location name, so it is withheld.
+    ``zone.home``'s name is returned like every other zone's (Q-F).
     """
 
     attributes = row.get("attributes")
-    withheld = entity_id == "zone.home"
     if attributes is INVALID or type(attributes) is not dict:
-        return ({"name": None, "name_withheld": withheld, "icon": None, "radius": None, "passive": None,
+        return ({"name": None, "icon": None, "radius": None, "passive": None,
                  "editable": None, "person_count": None, "device_tracker_count": None}, ["attributes"])
     invalid: list[str] = []
-    name = None if withheld else _optional_str(attributes, "friendly_name", "name", invalid)
+    name = _optional_str(attributes, "friendly_name", "name", invalid)
     icon = _optional_str(attributes, "icon", "icon", invalid)
     radius = attributes.get("radius")
     if radius is not None and type(radius) not in (int, float):
@@ -273,7 +272,7 @@ def project_zone(entity_id: str, row: dict) -> tuple[dict[str, Any], list[str]]:
             invalid.append(key)
             value = None
         flags[key] = value
-    return ({"name": name, "name_withheld": withheld, "icon": icon, "radius": radius, **flags,
+    return ({"name": name, "icon": icon, "radius": radius, **flags,
              "person_count": _id_count(attributes, "persons", "person_count", invalid),
              "device_tracker_count": _id_count(attributes, "device_trackers", "device_tracker_count", invalid)},
             sorted(invalid))
