@@ -338,8 +338,30 @@
    "name": "Scripts",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "No Engineering-native client tool returns a script config; the delegated ha_config_get_script reads one script by id. Enumeration beyond the state+registry inventory reads configuration.yaml and its inline packages only, through the dependency_index YAML reader (HAMCP-264); scripts.yaml, other includes and labeled keys are not read. Writes: governed create/update and delete via profiles.",
+   "completeness_reason": "The Engineering-native get_script_config (HAMCP-592 PR-5) reads one script's stored config, or its loaded config when nothing is stored; the delegated ha_config_get_script also reads one script by id and stays until its config_hash gap closes (decision B8). Enumeration beyond the state+registry inventory reads configuration.yaml and its inline packages only, through the dependency_index YAML reader (HAMCP-264); scripts.yaml, other includes and labeled keys are not read. Writes: governed create/update and delete via profiles.",
    "read_paths": [
+    {
+     "tool": "get_script_config",
+     "provider": "direct_ha_api",
+     "purpose_binding": "script_config_read_v1",
+     "admission": "native; core.basic_rest_read + core.basic_websocket_read compiled-active (neither profile attests the script config reads themselves); the script's entity registry row only under the tool's own enrichment lease (core.basic_websocket_read + core.non_device_registry_read)",
+     "completeness": "partial",
+     "detail": "HAMCP-592 PR-5: Engineering-native read of one script by key or script.<key>. Reads GET /config/script/config/<storage key>, where the storage key is the unique_id of the script's entity registry row (config/entity_registry/get_entries under the lease), so a renamed script still reads; when nothing is stored (a 404), WS script/config returns the loaded config, and a script in neither place is entity_not_found. data is Core's document with nothing added; metadata has config_source, config_hash (stored and unredacted only, else null with a closed reason, decision B6), category, script_id and entity_id. Partial: when the lease is not admitted the key passed is read with no category, and a config over the response limit is cut with data.response_completeness. No fallback to a delegated read; no run, change, reload or delete is reachable. The script dependency reader still uses the delegated ha_config_get_script.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/script_config.py",
+       "anchor": "async def get_script_config("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"get_script_config\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"get_script_config\": (\"core.basic_rest_read\""
+      }
+     ]
+    },
     {
      "tool": "ha_config_get_script",
      "provider": "upstream_read_gateway",
@@ -7250,7 +7272,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "1ed67e7040d1664167a5ce0be7fdab759a4a601cf5cf3d4fe5d1a03215fa874d",
+   "fingerprint": "5c511cd1623148a6cb7142b875ce0ea620c2ee740e636eb8c1ec91bfadf971b0",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7412,6 +7434,7 @@
     "native:get_logbook": "05f65dbd69c7bed9",
     "native:get_marketplace_inventory": "a6a182902ecb1bf7",
     "native:get_recorder_settings": "eb7d57a69138d2b9",
+    "native:get_script_config": "2a10c1b58d7c5525",
     "native:get_script_trace": "bdcc56fc9240073d",
     "native:get_security_metadata": "c8b8e10861cd264f",
     "native:get_server_health": "651f3ed8e2147c3b",
@@ -7513,7 +7536,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "5b92456ab66b3f64305955652fc767663eecd2f6f8d6a63c30374c4c70d39d4b",
+   "fingerprint": "0b1bbfe642e2103e3b5d5f88eca4dfcf916aab25fe19f1e0fec1d85d232def32",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7531,6 +7554,7 @@
     "analytical_policy:get_integration_inspection": "85402013290ea72e",
     "analytical_policy:get_marketplace_inventory": "ea56f36e53cd76cd",
     "analytical_policy:get_recorder_settings": "6a0227c762f9894c",
+    "analytical_policy:get_script_config": "4169b221c1666e86",
     "analytical_policy:get_script_trace": "877fb353e476a1fc",
     "analytical_policy:get_security_metadata": "77ed729169da7643",
     "analytical_policy:get_state_runs": "5fb63e606a16b355",
@@ -7590,6 +7614,7 @@
     "provider_matrix:get_incident_logs": "835913ae0566d5a0",
     "provider_matrix:get_integration_inspection": "03c06ab7e5d46b33",
     "provider_matrix:get_recorder_settings": "65cf21ccb99937ff",
+    "provider_matrix:get_script_config": "b1d65a063261ecab",
     "provider_matrix:get_state_runs": "2be8f085740cd42f",
     "provider_matrix:get_statistics": "97ad865bb913b950",
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
@@ -7733,6 +7758,7 @@
     "tool_capability:get_logbook": "6c96399df18834d6",
     "tool_capability:get_marketplace_inventory": "c993be39e595d73d",
     "tool_capability:get_recorder_settings": "88b3868eba1c789f",
+    "tool_capability:get_script_config": "f51fc2e30ae1c558",
     "tool_capability:get_script_trace": "8171d54e0e02451e",
     "tool_capability:get_security_metadata": "ddbbbb6f1b128c38",
     "tool_capability:get_server_health": "8855233a0eba6936",

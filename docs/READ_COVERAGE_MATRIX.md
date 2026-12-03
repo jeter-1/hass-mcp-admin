@@ -140,7 +140,7 @@ Do not edit the generated block by hand.
 | Group | Source | Completeness | Read paths | Write paths | Gaps |
 |---|---|---|---|---|---|
 | Automations, scripts, scenes, groups and blueprints | [Automations (UI-managed storage and YAML-defined)](#automations) | partial | 6 | 6 | RCG-001 |
-| Automations, scripts, scenes, groups and blueprints | [Scripts](#scripts) | partial | 5 | 3 | RCG-002, RCG-003 |
+| Automations, scripts, scenes, groups and blueprints | [Scripts](#scripts) | partial | 6 | 3 | RCG-002, RCG-003 |
 | Automations, scripts, scenes, groups and blueprints | [Scenes](#scenes) | partial | 4 | 2 | RCG-004, RCG-005, RCG-006, RCG-007 |
 | Automations, scripts, scenes, groups and blueprints | [Groups (YAML group: and group helpers)](#groups) | partial | 6 | 1 | RCG-008, RCG-009, RCG-010 |
 | Automations, scripts, scenes, groups and blueprints | [Blueprints](#blueprints) | partial | 5 | 0 | RCG-011, RCG-012 |
@@ -264,10 +264,11 @@ Completeness: **partial**. Stored config readable one automation at a time for U
 <a id="scripts"></a>
 #### Scripts (`scripts`)
 
-Completeness: **partial**. No Engineering-native client tool returns a script config; the delegated ha_config_get_script reads one script by id. Enumeration beyond the state+registry inventory reads configuration.yaml and its inline packages only, through the dependency_index YAML reader (HAMCP-264); scripts.yaml, other includes and labeled keys are not read. Writes: governed create/update and delete via profiles.
+Completeness: **partial**. The Engineering-native get_script_config (HAMCP-592 PR-5) reads one script's stored config, or its loaded config when nothing is stored; the delegated ha_config_get_script also reads one script by id and stays until its config_hash gap closes (decision B8). Enumeration beyond the state+registry inventory reads configuration.yaml and its inline packages only, through the dependency_index YAML reader (HAMCP-264); scripts.yaml, other includes and labeled keys are not read. Writes: governed create/update and delete via profiles.
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
+| `get_script_config` | direct_ha_api | script_config_read_v1 | native; core.basic_rest_read + core.basic_websocket_read compiled-active (neither profile attests the script config reads themselves); the script's entity registry row only under the tool's own enrichment lease (core.basic_websocket_read + core.non_device_registry_read) | partial | HAMCP-592 PR-5: Engineering-native read of one script by key or script.<key>. Reads GET /config/script/config/<storage key>, where the storage key is the unique_id of the script's entity registry row (config/entity_registry/get_entries under the lease), so a renamed script still reads; when nothing is stored (a 404), WS script/config returns the loaded config, and a script in neither place is entity_not_found. data is Core's document with nothing added; metadata has config_source, config_hash (stored and unredacted only, else null with a closed reason, decision B6), category, script_id and entity_id. Partial: when the lease is not admitted the key passed is read with no category, and a config over the response limit is cut with data.response_completeness. No fallback to a delegated read; no run, change, reload or delete is reachable. The script dependency reader still uses the delegated ha_config_get_script. | `script_config.py` `async def get_script_config(`<br>`routing.py` `"get_script_config": ProviderCapability`<br>`routes.py` `"get_script_config": ("core.basic_rest_read"` |
 | `ha_config_get_script` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 (automatic_read) | upstream:ha_config_get_script (automatic_read in stock policies 7.14.2 through 8.6.0; reviewed pairing 8.4.3/8.5.0); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown)) | complete | Delegated exact read of one script's stored config. | `upstream_tool_policy_9_2_0.json` `"ha_config_get_script"`<br>`upstream_reads_8_6.py` `'ha_config_get_script': '`<br>`routes.py` `"ha_config_get_script"` |
 | `internal:dependency_script_loaded_reader` | direct_ha_api | script_sources LOADED_SCRIPT_SOURCE loaded_websocket (script/config + search/related) | native; core.basic_websocket_read | partial | Scripts read from loaded WebSocket config only for script entities present in state and not unavailable; MAX_SCRIPT_SOURCES=1000 and SCRIPT_SCAN_SECONDS=60 bound it. configuration_integrity_analysis consumes the visible diagnostic (HAMCP-482) within MAX_SCRIPT_REFERENCES=10000 and MAX_SCRIPT_DYNAMIC_REFERENCES=1000; withdrawn provider authority withholds it. | `script_sources.py` `LOADED_SCRIPT_SOURCE =`<br>`script_sources.py` `MAX_SCRIPT_SOURCES =`<br>`provider.py` `batch_command_allowed({"type": "script/config"` |
 | `internal:script_dependency_reader` | upstream_read_gateway | script_dependency_reader (ha_config_get_script), STORED_SCRIPT_SOURCE stored_delegated [gateway_reader:script_dependency_reader] | upstream:ha_config_get_script (automatic_read in stock policies 7.14.2 through 8.6.0); core.basic_websocket_read | partial | Internal purpose-bound stored read used as fallback to the loaded read (HAMCP-212) with require_unmodified_script checks; no client-visible tool binds to it directly. | `script_sources.py` `STORED_SCRIPT_SOURCE =`<br>`upstream_read_gateway.py` `require_unmodified_script=True,` |
@@ -1246,9 +1247,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 203 | `1ed67e7040d16641` |
+| tool_catalog | 204 | `5c511cd1623148a6` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 261 | `5b92456ab66b3f64` |
+| provider_registry | 264 | `0b1bbfe642e2103e` |
 
 <!-- END GENERATED -->

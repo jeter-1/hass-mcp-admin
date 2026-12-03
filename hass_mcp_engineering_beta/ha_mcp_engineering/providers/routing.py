@@ -163,6 +163,9 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "get_assistant_exposure": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_zones": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_todo_lists": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-592 PR-5: a script's stored or loaded configuration is a
+    # configuration definition; the existing capability is reused.
+    "get_script_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -420,6 +423,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "list_todo_lists": {
         "policy_id": "todo_list_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status only, no item text, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_script_config": {
+        "policy_id": "script_config_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/config/script/config/<key>, then script/config for script.<key> only when nothing is stored (404); config/entity_registry/get_entries for that one entity id under the tool's own Core lease (storage key and category only); config hash only over a stored body the reply does not redact",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -706,6 +714,18 @@ def native_search_policy_allows_read() -> bool:
 def helper_settings_policy_allows_read() -> bool:
     """HAMCP-519: fixed Core helper collection and registry reads only; no fallback."""
     decision = routing_for_tool("get_helper_settings")
+    return (
+        decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
+        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
+
+
+def script_config_policy_allows_read() -> bool:
+    """HAMCP-592 PR-5: fixed script config and registry reads only; no fallback."""
+    decision = routing_for_tool("get_script_config")
     return (
         decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
         and decision.route == CapabilityRoute.ENGINEERING_NATIVE

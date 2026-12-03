@@ -357,6 +357,11 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # TODO_LISTS requirements).
     "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),
     "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),
+    # HAMCP-592 PR-5: GET /api/config/script/config/<key>, script/config
+    # after a 404, and one entity's config/entity_registry/get_entries (that
+    # one under the tool's own enrichment lease). The script config routes are
+    # unattested by the basic profiles (disclosed in the tool description).
+    "get_script_config": ("core.basic_rest_read", "core.basic_websocket_read"),
     # HAMCP-225: trace/list and trace/get with domain automation only.
     "capture_automation_trace": ("core.automation_trace_read",),
     "render_template": ("core.template_semantics",),
