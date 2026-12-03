@@ -566,6 +566,71 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
     return reply
 
 
+async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                            known_secrets: tuple, budget: int) -> dict:
+    """Core's system health in ``ha_get_system_health``'s ``platform``
+    shape, or a closed ``contracts.refusal``.
+
+    ``domain_status`` is each kept domain's status (``ok``, ``failed`` or
+    ``invalid``); a failed or invalid domain has no values. A value of an
+    unexpected kind is omitted and named in ``invalid_fields``.
+    """
+
+    contract = c.SYSTEM_HEALTH
+    session, health = await _read(contract, session_factory, lambda session: session.system_health())
+    reasons = {"malformed_domains" if reason == "malformed_rows" else reason for reason in health.partial}
+    value = health.value
+    platform: dict[str, Any] = {}
+    invalid: list[str] = []
+    for domain, values in value["platform"].items():
+        kept = {}
+        for key, item in values.items():
+            if item is INVALID:
+                invalid.append(f"{domain}.{key}")
+            else:
+                kept[key] = item
+        platform[domain] = kept
+    statuses = dict(value["domains"])
+    invalid.extend(domain for domain, status in statuses.items() if status == "invalid")
+    if any(status == "failed" for status in statuses.values()):
+        reasons.add("domain_failed")
+    if any(item == "pending" for kept in platform.values() for item in kept.values()):
+        reasons.add("values_pending")
+    if not value["finished"]:
+        reasons.add("stream_unfinished")
+    if invalid:
+        reasons.add("field_drift")
+    other = list(value["other"])
+    platform["other_domains"] = other[:c.MAX_OTHER_DOMAINS]
+    platform["other_domains_total_count"] = len(other)
+    platform["other_domains_truncated"] = len(other) > c.MAX_OTHER_DOMAINS
+    if platform["other_domains_truncated"]:
+        reasons.add("other_domains_truncated")
+
+    tally = _Tally()
+    platform = _Cleaner(known_secrets)(platform, dict, tally)
+    if tally.redacted:
+        reasons.add("redacted_by_policy")
+    if tally.truncated:
+        reasons.add("truncated_text")
+    reasons &= contract.partial_reasons
+    reply = {
+        "schema": contract.schema,
+        "completeness": "partial" if reasons else "complete",
+        "partial_reasons": sorted(reasons),
+        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                      "truncated_field_count": tally.truncated},
+        "sources": [dict(source) for source in session.sources],
+        "stream": "finished" if value["finished"] else "unfinished",
+        "platform": platform,
+        "domain_status": statuses,
+        "invalid_fields": sorted(invalid),
+    }
+    if len(_compact(reply)) > budget:
+        raise c.refusal("sources_unavailable")
+    return reply
+
+
 async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                      known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
     """One page of zones, or a closed ``contracts.refusal``.

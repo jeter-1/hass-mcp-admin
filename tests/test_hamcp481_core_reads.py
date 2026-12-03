@@ -94,6 +94,8 @@ EXPECTED_TABLE = {
                                 False, "exposure_entries"),
     # HAMCP-591 (Q-A, additive): list_todo_lists' per-list item read (counts only).
     "todo_items": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_items"),
+    # HAMCP-591 (Q-A, additive; B4): get_system_health's one bounded subscription.
+    "system_health": ("websocket", "system_health/info", "core.basic_websocket_read", False, "subscription"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -357,10 +359,12 @@ class ContractTableTests(unittest.TestCase):
         # HAMCP-591: ``scoped_rows`` is the category registry list by scope;
         # ``listed``, ``info`` and ``exposure_entries`` are the dashboard
         # resource list, the resource mode and one entity's exposure;
-        # ``todo_items`` is one to-do list's items, kept only as counts.
+        # ``todo_items`` is one to-do list's items, kept only as counts;
+        # ``subscription`` is the bounded system health read (allowlisted
+        # values only).
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
-                          "exposure_entries", "todo_items"})
+                          "exposure_entries", "todo_items", "subscription"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config", "GET /config/scene/config/{}"})
 
