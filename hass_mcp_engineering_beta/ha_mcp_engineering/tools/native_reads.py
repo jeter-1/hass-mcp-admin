@@ -1,5 +1,6 @@
 """Public native read-only lists (HAMCP-591: labels, categories, groups,
-storage helpers; scenes, HAMCP-445).
+storage helpers, dashboard resources and one entity's assistant exposure;
+scenes, HAMCP-445).
 
 The input boundary validates the raw arguments before SDK coercion and never
 reflects a refused value. Each report reuses native search's Core read
@@ -31,6 +32,7 @@ LABEL_CURSORS = CursorCodec(contracts.LABELS.name)
 CATEGORY_CURSORS = CursorCodec(contracts.CATEGORIES.name)
 GROUP_CURSORS = CursorCodec(contracts.GROUPS.name)
 HELPER_CURSORS = CursorCodec(contracts.HELPERS.name)
+RESOURCE_CURSORS = CursorCodec(contracts.DASHBOARD_RESOURCES.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -43,6 +45,10 @@ _GROUPS_PARTIAL = ("The group list is partial: see partial_reasons, each group's
                    "and entity_ids_truncated.")
 _HELPERS_PARTIAL = ("The helper list is partial: see partial_reasons and each helper's invalid_fields "
                     "and entity_status.")
+_RESOURCES_PARTIAL = ("The resource list is partial: see partial_reasons and each resource's "
+                      "invalid_fields.")
+_EXPOSURE_PARTIAL = ("The exposure answer is partial: see partial_reasons, entity_status and "
+                     "invalid_fields.")
 _REDACTED = ("Engineering withheld credential-like text or shortened long strings; see "
              "redaction.")
 
@@ -203,6 +209,49 @@ async def list_helpers(
                       lambda request, **kwargs: service.list_helpers(request, codec=HELPER_CURSORS, **kwargs))
 
 
+async def list_dashboard_resources(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant dashboard resources (custom cards and styles). Read-only.
+
+    resource_mode is storage or yaml (null when Core's resource mode cannot
+    be read). Each resource's resource_id (Core's stored id, or
+    position-NNNNN for a YAML resource, with id_kind), type (js, css,
+    module or html) and url. A URL's query string, fragment and user
+    information are never returned; url_withheld names the parts removed.
+    In safe mode Core lists no resources. Pages in resource_id order: pass
+    next_cursor back as cursor while has_more is true; a changed resource
+    set refuses the cursor. An unexpected field makes the result partial
+    with reasons. Never creates, changes or deletes a resource.
+    """
+
+    return await _run(contracts.DASHBOARD_RESOURCES, "Returned dashboard resources.", _RESOURCES_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_dashboard_resources(
+                          request, codec=RESOURCE_CURSORS, **kwargs))
+
+
+async def get_assistant_exposure(
+    entity_id: Annotated[str, Field(strict=True, max_length=255, pattern=r"^[a-z0-9_]+\.[a-z0-9_]+$")],
+) -> str:
+    """Read whether one entity is exposed to each voice assistant. Read-only.
+
+    exposed_to has cloud.alexa, cloud.google_assistant and conversation
+    (Assist): true or false as stored in the entity registry, or null when
+    nothing is stored there (Core then decides on the assistant's first
+    use, by its default rules). is_exposed_anywhere is
+    true when any value is true, false when all are false, else null. An
+    entity without a registry entry (entity_status not_registered) keeps
+    its settings outside the registry, which this tool does not read: every
+    value is null and the result is partial. Lists no other entity. Never
+    changes exposure.
+    """
+
+    return await _run(contracts.ASSISTANT_EXPOSURE, "Returned assistant exposure.", _EXPOSURE_PARTIAL,
+                      {"entity_id": entity_id}, service.get_assistant_exposure)
+
+
 class NativeListTool(Tool):
     async def run(self, arguments, context=None, convert_result=False):
         try:
@@ -242,3 +291,11 @@ def registered_groups_tool() -> Tool:
 
 def registered_helpers_tool() -> Tool:
     return _registered(list_helpers)
+
+
+def registered_dashboard_resources_tool() -> Tool:
+    return _registered(list_dashboard_resources)
+
+
+def registered_assistant_exposure_tool() -> Tool:
+    return _registered(get_assistant_exposure)

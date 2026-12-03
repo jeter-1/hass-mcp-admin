@@ -3304,7 +3304,7 @@
    "name": "Dashboard resources (Lovelace resource list)",
    "group": "Dashboards",
    "completeness": "partial",
-   "completeness_reason": "Readable; writes unreachable by design.",
+   "completeness_reason": "Native resource list (list_dashboard_resources, HAMCP-591): ids, types and URLs without query, fragment or user information, with the resource mode. Readable; writes unreachable by design.",
    "read_paths": [
     {
      "tool": "ha_config_list_dashboard_resources",
@@ -3325,6 +3325,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
        "anchor": "'ha_config_list_dashboard_resources': '"
+      }
+     ]
+    },
+    {
+     "tool": "list_dashboard_resources",
+     "provider": "direct_ha_api",
+     "purpose_binding": "dashboard_resource_list_read_v1",
+     "admission": "native; core.basic_websocket_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 3: Engineering-native list of the dashboard resources from lovelace/resources and the resource mode from lovelace/info (search.core_contracts dashboard_resources and dashboard_resource_mode) under the request's Core lease. Returns resource_id (Core's stored id, or position-NNNNN for a YAML resource, its 1-based position in Core's reply) with id_kind, type (js, css, module or html), url with the query string, fragment and user information removed (decision B2: tokens can live there), url_withheld naming the parts removed and invalid_fields, plus resource_mode (storage or yaml). Safe mode returns no resources, as Core does. Pages of at most 200 by resource_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the resource mode cannot be read. No create, update or delete is reachable. The delegated ha_config_list_dashboard_resources stays until 2.15 (decision B8).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_dashboard_resources\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"list_dashboard_resources\": (\"core.basic_websocket_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_dashboard_resources("
       }
      ]
     }
@@ -3490,6 +3512,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "\"ha_get_entity_exposure\","
+      }
+     ]
+    },
+    {
+     "tool": "get_assistant_exposure",
+     "provider": "direct_ha_api",
+     "purpose_binding": "assistant_exposure_read_v1",
+     "admission": "native; core.basic_websocket_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 3: Engineering-native read of one entity's assistant exposure from config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) under the request's Core lease, for one strict entity_id. Returns should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored; no other registry field. homeassistant/expose_entity/list is never sent (decision B3: per-entity reads only). Partial when the entity has no registry entry (Core keeps its exposure elsewhere) or a stored setting drifts. No exposure change is reachable. The delegated ha_get_entity_exposure stays until 2.15 (decision B8).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"get_assistant_exposure\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"get_assistant_exposure\": (\"core.basic_websocket_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def get_assistant_exposure("
       }
      ]
     }
@@ -7162,7 +7206,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "b9185c99620ce4a6cb1e9931b9c4bf023fd1b38af5dc3a57f5e7ce812f5be22b",
+   "fingerprint": "f005d061acee24052bf8f60c22d44555303877e8a9059a6b78df517b94f14bd2",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7302,6 +7346,7 @@
     "native:dashboard_integrity_analysis": "f87f9bea7b99e4d2",
     "native:delete_automation": "3be2d494a6f61bdd",
     "native:entity_dependency_analysis": "410640103e0ff7fc",
+    "native:get_assistant_exposure": "88ebebd3337e6538",
     "native:get_audit_log": "69a37d6957bb51d7",
     "native:get_automation_config": "293b9668e08b7f80",
     "native:get_automation_run_counts": "d05c6e31c4f38d05",
@@ -7342,6 +7387,7 @@
     "native:list_capabilities": "cc6257881ccd303d",
     "native:list_categories": "8331dab7c57a8a4d",
     "native:list_change_plans": "9aeb83607b2444d3",
+    "native:list_dashboard_resources": "4d4f19b29361f3db",
     "native:list_dashboards": "af083aaebb2eeb41",
     "native:list_devices": "ede1c3a4074fe97e",
     "native:list_entity_registry": "b09acf9c0fda16dd",
@@ -7421,7 +7467,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "0ae8cadec963848383d8c45df3ce7b53dff506df6d619e294504e902aa330f6e",
+   "fingerprint": "5d1028895913a300f3cb407cf34ffe0bca8e887e3289d436991708e429672231",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7430,6 +7476,7 @@
     "analytical_policy:change_impact_analysis": "e286b46106c3c5b5",
     "analytical_policy:configuration_integrity_analysis": "48f9003855f1d0e9",
     "analytical_policy:dashboard_integrity_analysis": "52b6585ef2a8aaeb",
+    "analytical_policy:get_assistant_exposure": "8a08ea06334e856a",
     "analytical_policy:get_automation_run_counts": "350f1a4f149e30d8",
     "analytical_policy:get_backup_inventory": "430e24fc736585fc",
     "analytical_policy:get_configuration_definitions": "c7ff1c23f46b9db9",
@@ -7448,6 +7495,7 @@
     "analytical_policy:handoff_generation": "56fedd8926eb442c",
     "analytical_policy:incident_correlation": "294ec14845704317",
     "analytical_policy:list_categories": "94cd5f76040b22f8",
+    "analytical_policy:list_dashboard_resources": "f88de5293f29ee44",
     "analytical_policy:list_groups": "f552a79a7d2fbec9",
     "analytical_policy:list_helpers": "36d119c9ecc8e36c",
     "analytical_policy:list_labels": "bf7f506fce77db77",
@@ -7482,6 +7530,7 @@
     "provider_matrix:control_helper": "1fe7658d73bda4fe",
     "provider_matrix:control_power": "07107e880ef9495d",
     "provider_matrix:dashboard_integrity_analysis": "672e9d35dfc77afa",
+    "provider_matrix:get_assistant_exposure": "46c7ef281c5cb607",
     "provider_matrix:get_automation_run_counts": "f4939a817bc72fc2",
     "provider_matrix:get_backup_inventory": "5f1b549a3648492a",
     "provider_matrix:get_configuration_definitions": "cf7bae4a78afe9d2",
@@ -7506,6 +7555,7 @@
     "provider_matrix:incident_correlation": "333171d6247e731f",
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
     "provider_matrix:list_categories": "4abe2b2488b9baba",
+    "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
     "provider_matrix:list_dashboards": "d14feb2fbc9d8c95",
     "provider_matrix:list_groups": "f9324722adf38e79",
     "provider_matrix:list_helpers": "c3e9a576044a707d",
@@ -7611,6 +7661,7 @@
     "tool_capability:dashboard_integrity_analysis": "301f36a3a23f7e55",
     "tool_capability:delete_automation": "db0f810d269a8372",
     "tool_capability:entity_dependency_analysis": "9872767068e5f7fa",
+    "tool_capability:get_assistant_exposure": "f51fc2e30ae1c558",
     "tool_capability:get_audit_log": "8855233a0eba6936",
     "tool_capability:get_automation_config": "8d4ea4c1510f0bcb",
     "tool_capability:get_automation_run_counts": "0acdecdf6e6aff08",
@@ -7651,6 +7702,7 @@
     "tool_capability:list_capabilities": "bae446938ecf8e89",
     "tool_capability:list_categories": "f51fc2e30ae1c558",
     "tool_capability:list_change_plans": "bbf1fc33a8c96874",
+    "tool_capability:list_dashboard_resources": "f51fc2e30ae1c558",
     "tool_capability:list_dashboards": "faec9ca7a604bab6",
     "tool_capability:list_devices": "cf815b121c56897a",
     "tool_capability:list_entity_registry": "a3ac76396a8450a2",

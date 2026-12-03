@@ -87,6 +87,29 @@ without an admin check (``helpers/collection.py``
 ``DictStorageCollectionWebsocket``); ``tag/list`` lists a tag's ``name``
 only when the tag has an entity (``components/tag/__init__.py`` 214-232),
 so its row names no required field and the projection checks the name.
+
+HAMCP-591 (Q-A, additive only): ``dashboard_resources``,
+``dashboard_resource_mode`` and ``entity_exposure_entries`` for
+``list_dashboard_resources`` and ``get_assistant_exposure``, which native
+search never declares. Core 2026.11.3:
+
+- ``lovelace/resources`` is registered in both resource modes without an
+  admin check (``components/lovelace/__init__.py`` 137-165;
+  ``resources.py`` 160-184). It replies ``[]`` in safe mode, else the
+  resource dicts (``websocket.py`` 92-113): a storage resource's ``id``,
+  ``type`` and ``url``; a YAML resource has ``type`` and ``url`` and no
+  ``id`` (``const.py`` 36-41). It is a ``listed`` read: rows are kept in
+  Core's order, with ``id`` optional.
+- ``lovelace/info`` (``websocket.py`` 116-127, no admin check) replies
+  ``{"resource_mode": "storage" | "yaml"}``. It is an ``info`` read: one
+  mapping reduced to its fields.
+- ``entity_exposure_entries`` is ``config/entity_registry/get_entries`` for
+  one entity, projected to each assistant's stored ``should_expose`` in the
+  entry's ``options`` (``components/homeassistant/exposed_entities.py``
+  ``KNOWN_ASSISTANTS`` 25; ``async_get_entity_settings`` 227-245). The
+  ``homeassistant/expose_entity/list`` command is still never sent (sheet
+  B3). The existing ``entity_registry_entries`` row and its alias
+  projection are unchanged.
 """
 
 from __future__ import annotations
@@ -150,7 +173,9 @@ class CoreRead:
     command: str
     requirement: str
     attested: bool
-    shape: str  # "rows", "scoped_rows", "related", "entries" or "config"
+    # "rows", "scoped_rows", "related", "entries" or "config"; HAMCP-591 adds
+    # "listed", "info" and "exposure_entries".
+    shape: str
     key: str | None = None  # the identity field of a row
     argument: re.Pattern[str] | None = None  # the grammar of one argument
 
@@ -171,6 +196,9 @@ HELPER_SETTINGS_DOMAINS = (*INPUT_DOMAINS, *SETTINGS_ONLY_DOMAINS)
 LIST_ONLY_DOMAINS = ("schedule", "zone", "tag")
 # Every ``<domain>/list`` row in the table, in table order.
 HELPER_LIST_DOMAINS = (*HELPER_SETTINGS_DOMAINS, *LIST_ONLY_DOMAINS)
+# HAMCP-591: Core 2026.11.3 ``exposed_entities.KNOWN_ASSISTANTS`` (a test
+# binds it to ``security_metadata.KNOWN_ASSISTANTS``).
+EXPOSURE_ASSISTANTS = ("cloud.alexa", "cloud.google_assistant", "conversation")
 
 READS = MappingProxyType({
     read.name: read for read in (
@@ -196,6 +224,11 @@ READS = MappingProxyType({
                  "scoped_rows", "category_id", argument=CATEGORY_SCOPE),
         *(_rows(f"{domain}_list", f"{domain}/list", BASIC_WEBSOCKET, False, "id")
           for domain in LIST_ONLY_DOMAINS),
+        CoreRead("dashboard_resources", "websocket", "lovelace/resources", BASIC_WEBSOCKET, False,
+                 "listed", "id"),
+        CoreRead("dashboard_resource_mode", "websocket", "lovelace/info", BASIC_WEBSOCKET, False, "info"),
+        CoreRead("entity_exposure_entries", "websocket", "config/entity_registry/get_entries",
+                 BASIC_WEBSOCKET, False, "exposure_entries", argument=STRICT_ENTITY_ID),
     )
 })
 
@@ -270,6 +303,9 @@ ROW_FIELDS = MappingProxyType({
     "zone_list": MappingProxyType({"name": STR}),
     # A tag's name may be absent or null; the projection checks it.
     "tag_list": MappingProxyType({}),
+    # A YAML resource has no ``id``; the native projection checks ``type``.
+    "dashboard_resources": MappingProxyType({"id": STR, "type": STR, "url": STR}),
+    "dashboard_resource_mode": MappingProxyType({"resource_mode": STR}),
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
 # (HAMCP-251); a present value must still be a bool. Core 2026.11.3 sends
@@ -279,6 +315,7 @@ ROW_FIELDS = MappingProxyType({
 OPTIONAL_FIELDS = MappingProxyType({
     "entity_registry": frozenset({"has_entity_name", "next_name_part"}),
     "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
+    "dashboard_resources": frozenset({"id"}),
 })
 # Rows whose reply is reduced to the fields above; the others keep every field.
 WHOLE_ROWS = frozenset({
@@ -351,6 +388,16 @@ def entries_payload(entity_ids) -> dict:
             or not all(type(item) is str and STRICT_ENTITY_ID.fullmatch(item) for item in entity_ids)):
         raise CoreReadError("invalid_arguments")
     return {"type": READS["entity_registry_entries"].command, "entity_ids": list(entity_ids)}
+
+
+def exposure_payload(entity_id) -> dict:
+    """HAMCP-591: one ``get_entries`` read for one entity; refuses a
+    malformed entity id."""
+
+    read = READS["entity_exposure_entries"]
+    if type(entity_id) is not str or read.argument.fullmatch(entity_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entity_ids": [entity_id]}
 
 
 def config_payload(url_path) -> dict:

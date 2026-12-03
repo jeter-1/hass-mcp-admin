@@ -206,3 +206,79 @@ utility_meter and others) are outside this tool; that gap is why the twin stays.
 
 - Live reply shapes (no live Home Assistant).
 - `schedule/list`, `zone/list` and `tag/list` shapes on Core releases other than 2026.11.3.
+
+## 11. PR 3: dashboard resources (`list_dashboard_resources`) and assistant exposure (`get_assistant_exposure`)
+
+Twins: `ha_config_list_dashboard_resources` and `ha_get_entity_exposure`, which stay (named-OKs record, B8: "keep
+the rest until their gaps close in 2.15").
+
+### 11.1 Core facts (2026.11.3)
+
+- `lovelace/resources` and `lovelace/info` are registered in both resource modes without an admin check
+  (`components/lovelace/__init__.py` 137-165, `resources.py` 160-184, `websocket.py` 92-127).
+  `lovelace/resources` replies `[]` in safe mode, else the resource dicts: a storage resource has `id`, `type`
+  and `url`; a YAML resource has `type` and `url` and no `id` (`const.py` 36-41). `lovelace/info` replies
+  `{"resource_mode": "storage" | "yaml"}`.
+- An entity's exposure is stored in its registry entry's `options` under each assistant
+  (`components/homeassistant/exposed_entities.py`: `KNOWN_ASSISTANTS` 25, `async_get_entity_settings`
+  227-245). `config/entity_registry/get_entries` returns the entry with `options`
+  (`helpers/entity_registry.py` 420). An entity without a registry entry keeps its settings in the exposed
+  entities store, which this tool does not read.
+- `homeassistant/expose_entity/list` is never sent (sheet B3: "per-entity reads only now").
+
+### 11.2 Reads (Q-A, additive)
+
+Three new rows: `dashboard_resources` (`lovelace/resources`, shape `listed`, identity `id`, optional),
+`dashboard_resource_mode` (`lovelace/info`, shape `info`) and `entity_exposure_entries`
+(`config/entity_registry/get_entries`, shape `exposure_entries`, argument `STRICT_ENTITY_ID`), all
+`basic_websocket`, not attested. New session methods `listed`, `info` and `exposure_entry`. A `listed` row that
+is not a mapping is dropped and leaves `None` in its place, so positions never shift; all rows malformed is
+unavailable. `exposure_entry` keeps only each known assistant's `should_expose` (`EXPOSURE_ASSISTANTS`, bound
+by a test to `security_metadata.KNOWN_ASSISTANTS`). Native search never declares the rows; native search output
+is unchanged (existing pins in `tests/test_hamcp481_*` and `tests/test_hamcp501_w6b_component_parity.py`
+pass, and a new test pins that native search and `get_helper_settings` never declare them).
+
+### 11.3 Projections
+
+`list_dashboard_resources(limit?, cursor?)`: `resource_mode` (null and partial `resource_mode_unavailable`
+when `lovelace/info` is unreadable or drifted), then rows of `resource_id`, `id_kind` (`stored` or
+`position`), `type` (js, css, module or html; another value is null in `invalid_fields`), `url`,
+`url_withheld` and `invalid_fields`. A resource without an id is named `position-NNNNN` (its 1-based position
+in Core's reply) only when the mode reads `yaml`; otherwise it is dropped as malformed. URLs: the query string
+(B2), the fragment and the user information are removed after browser normalization; nothing is decoded.
+Pages of 1-200 (default 100) by `resource_id`, PC-1 cursor. An unreadable resource list refuses
+(`sources_unavailable`) before the mode is read.
+
+`get_assistant_exposure(entity_id)`: one reply, no paging. `entity_status` `registered` or `not_registered`;
+`exposed_to` maps `cloud.alexa`, `cloud.google_assistant` and `conversation` to the stored bool, or null when
+nothing is stored; `is_exposed_anywhere` true when any value is true, false when all are false, else null;
+`invalid_fields` names a stored value that is not a bool. `not_registered` is partial
+(`not_in_entity_registry`), never "not exposed".
+
+Admission: both `core.basic_websocket_read` only (`ha_core_readmission/routes.py`), as the existing
+`entity_registry_entries` row. Policies `dashboard_resource_list_read_v1` and `assistant_exposure_read_v1`,
+capability `configuration_definitions`.
+
+### 11.4 Parity and gaps
+
+Against the twins' admitted keys (`providers/upstream_reads_9_2_keys.py` rows 7 and 15):
+
+- Resources: native returns `resource_mode`, each resource's id, `type` and `url`, and pages. The twin's `url`
+  keeps the query (B2 withholds it by decision), and it adds `by_type`, `inline_count` and inline-content
+  truncation notes, which native does not. The twin stays.
+- Exposure: native returns `exposed_to` and `is_exposed_anywhere` for one entity. The twin also returns
+  `has_custom_settings`, `friendly_name`, `state`, `area`, `floor` and `labels`, answers for an entity outside
+  the registry, and lists many entities (`exposed_entities`, from `expose_entity/list`, not sent under B3).
+  The twin stays.
+
+### 11.5 Disclosed choices (beyond the sheet's words)
+
+- Fragment and user information are withheld as well as the query (B2 names the query).
+- YAML resources get positional ids; a dropped row never renumbers the rest.
+- Exposure null means nothing is stored, not "not exposed"; Core's default rules then apply.
+
+### 11.6 Not checked
+
+- Live reply shapes (no live Home Assistant).
+- The lovelace and `get_entries` shapes on Core releases other than 2026.11.3.
+- Exposure of entities outside the registry (that store is not read).

@@ -27,7 +27,9 @@ from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts as core
 from ..search.core_reads import INVALID
 from . import contracts as c
-from .projections import project_category, project_group, project_helper, project_label, project_scene
+from .projections import (
+    project_category, project_group, project_helper, project_label, project_resource, project_scene,
+)
 
 
 def _compact(value: Any) -> str:
@@ -424,3 +426,128 @@ async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tup
     return _list(contract, request, ((helper_id, row) for helper_id, row in stored.value.items()),
                  project, reasons, session, position=position, fingerprint=fingerprint,
                  known_secrets=known_secrets, codec=codec, budget=budget)
+
+
+def _resource_identities(resources, mode: str | None, reasons: set[str]) -> list[tuple[str, dict]]:
+    """``(resource_id, row)`` in Core's order. A stored resource keeps
+    Core's ``id``; a row without one is named by its 1-based position only
+    when the mode is known to be ``yaml`` (Core's YAML resources have no
+    id), else it is dropped as malformed. Positions count every row Core
+    sent, so a dropped row never renumbers the rest."""
+
+    rows = []
+    for position, row in enumerate(resources.value, start=1):
+        if row is None:
+            continue  # dropped by the projection; already malformed_rows
+        resource_id = row.get("id")
+        if resource_id is None and mode == "yaml":
+            rows.append((f"position-{position:05d}", {**row, "id_kind": "position"}))
+        elif type(resource_id) is str and core.ROW_ID.fullmatch(resource_id):
+            rows.append((resource_id, {**row, "id_kind": "stored"}))
+        else:
+            reasons.add("malformed_rows")
+    return rows
+
+
+async def list_dashboard_resources(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                                   known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of dashboard resources, or a closed ``contracts.refusal``.
+
+    The resources are read first; an unreadable list refuses before the
+    mode is read. An unreadable or drifted mode leaves ``resource_mode``
+    null and the result partial.
+    """
+
+    contract = c.DASHBOARD_RESOURCES
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    try:
+        session = session_factory(contract.reads)
+        resources = await session.listed("dashboard_resources")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    if resources.status == core.UNAVAILABLE:
+        raise c.refusal("sources_unavailable")
+    try:
+        info = await session.info("dashboard_resource_mode")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+
+    reasons = _source_reasons(resources)
+    mode = None if info.status == core.UNAVAILABLE else info.value.get("resource_mode")
+    if mode not in c.RESOURCE_MODES:
+        reasons.add("resource_mode_unavailable")
+        mode = None
+    rows = _resource_identities(resources, mode, reasons)
+
+    def project(_resource_id, row):
+        fields, invalid = project_resource(row)
+        return {"id_kind": row["id_kind"], **fields}, invalid, set()
+
+    head = {"resource_mode": mode}
+    page = _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget - len(_compact(head)))
+    return {**head, **page}
+
+
+async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                                 known_secrets: tuple, budget: int) -> dict:
+    """One entity's stored assistant exposure, or a closed
+    ``contracts.refusal``.
+
+    Each known assistant's value is the registry's stored ``should_expose``,
+    or ``None`` when nothing is stored. An entity without a registry entry
+    has every value ``None``: Core keeps its settings outside the registry,
+    which this read does not reach.
+    """
+
+    contract = c.ASSISTANT_EXPOSURE
+    entity_id = request.get("entity_id")
+    session, entry = await _read(contract, session_factory,
+                                 lambda session: session.exposure_entry(entity_id))
+    # One entry: its drift is the reply's own, never another row's.
+    reasons = set(entry.partial)
+    invalid: list[str] = []
+    if entry.value is None:
+        status = "not_registered"
+        reasons.add("not_in_entity_registry")
+        exposed_to = {assistant: None for assistant in core.EXPOSURE_ASSISTANTS}
+    else:
+        status = "registered"
+        exposed_to = {}
+        for assistant in core.EXPOSURE_ASSISTANTS:
+            value = entry.value[assistant]
+            if value is INVALID:
+                invalid.append(assistant)
+                value = None
+            exposed_to[assistant] = value
+    if invalid:
+        reasons.add("field_drift")
+    values = list(exposed_to.values())
+    anywhere = True if True in values else False if all(value is False for value in values) else None
+
+    tally = _Tally()
+    clean = _Cleaner(known_secrets)
+    clean_id = clean(entity_id, str, tally)
+    if tally.redacted:
+        reasons.add("redacted_by_policy")
+    if tally.truncated:
+        reasons.add("truncated_text")
+    reasons &= contract.partial_reasons
+    reply = {
+        "schema": contract.schema,
+        "completeness": "partial" if reasons else "complete",
+        "partial_reasons": sorted(reasons),
+        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                      "truncated_field_count": tally.truncated},
+        "sources": [dict(source) for source in session.sources],
+        "entity_id": clean_id,
+        "entity_status": status,
+        "exposed_to": exposed_to,
+        "is_exposed_anywhere": anywhere,
+        "invalid_fields": sorted(invalid),
+    }
+    if len(_compact(reply)) > budget:
+        raise c.refusal("sources_unavailable")
+    return reply

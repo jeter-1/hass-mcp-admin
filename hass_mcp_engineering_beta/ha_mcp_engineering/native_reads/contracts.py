@@ -32,6 +32,16 @@ a registry row matches when its ``platform`` is the helper type and its
 returned; every stored setting is withheld. ``person`` is not a type: the
 delegated ``ha_config_list_helpers`` stays routed for it and for flow
 helpers (named-OKs record).
+
+``list_dashboard_resources`` lists ``lovelace/resources`` with the resource
+mode from ``lovelace/info`` (Core 2026.11.3 ``components/lovelace``
+``websocket.py`` 92-127). A storage resource keeps Core's ``id``; a YAML
+resource has none and is named by its 1-based position. A URL's query,
+fragment and user information are withheld (sheet B2: "query string
+stripped (tokens can live there)"). ``get_assistant_exposure`` reads one
+entity's registry entry and returns each known assistant's stored
+``should_expose`` (sheet B3: "per-entity reads only now"); it is one
+reply, not a paged list.
 """
 
 from __future__ import annotations
@@ -40,6 +50,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from ..entity_ids import STRICT_ENTITY_ID
 from ..errors import ErrorCode, GovernanceError
 from ..paging import MAX_CURSOR_CHARS
 from ..search import core_contracts as core
@@ -82,6 +93,7 @@ class ListContract:
     identity: str  # each row's identity field
     partial_reasons: frozenset[str]
     filters: tuple[Filter, ...] = ()
+    paged: bool = True  # False: no limit or cursor; one reply
 
 
 _ROW_REASONS = frozenset({
@@ -155,7 +167,38 @@ HELPERS = ListContract(
     partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # entities could not be resolved
     filters=(Filter("helper_type", HELPER_TYPE, True),),
 )
-CONTRACTS = {contract.name: contract for contract in (LABELS, CATEGORIES, GROUPS, SCENES, HELPERS)}
+DASHBOARD_RESOURCES = ListContract(
+    name="list_dashboard_resources",
+    schema="dashboard-resource-list-v1",
+    profile="dashboard-resource-list-read-v1",
+    reads=("dashboard_resources", "dashboard_resource_mode"),
+    requirements=core.requirements_for(("dashboard_resources", "dashboard_resource_mode")),
+    row_key="resources",
+    identity="resource_id",
+    partial_reasons=_ROW_REASONS | {"resource_mode_unavailable"},  # lovelace/info unreadable or drifted
+)
+ASSISTANT_EXPOSURE = ListContract(
+    name="get_assistant_exposure",
+    schema="assistant-exposure-v1",
+    profile="assistant-exposure-read-v1",
+    reads=("entity_exposure_entries",),
+    requirements=core.requirements_for(("entity_exposure_entries",)),
+    row_key="",
+    identity="entity_id",
+    partial_reasons=frozenset({
+        "field_drift",               # a stored setting had an unexpected kind
+        "not_in_entity_registry",    # Core keeps this entity's exposure outside the registry
+        "redacted_by_policy",
+        "truncated_text",
+    }),
+    filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),
+    paged=False,
+)
+CONTRACTS = {contract.name: contract for contract in (
+    LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE)}
+# Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
+RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
+RESOURCE_MODES = frozenset({"storage", "yaml"})
 
 
 def helper_reads(helper_type: str) -> tuple[str, str]:
@@ -207,7 +250,8 @@ def validate_list_arguments(arguments: Any, contract: ListContract) -> ListReque
     ``invalid_arguments`` reason. An optional filter may be null (absent).
     """
 
-    allowed = ALLOWED_LIST_ARGUMENTS | {rule.name for rule in contract.filters}
+    paging_arguments = ALLOWED_LIST_ARGUMENTS if contract.paged else frozenset()
+    allowed = paging_arguments | {rule.name for rule in contract.filters}
     if type(arguments) is not dict or not set(arguments) <= allowed:
         raise refusal("invalid_arguments")
     limit = arguments.get("limit", DEFAULT_LIMIT)

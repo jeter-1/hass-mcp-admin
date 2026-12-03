@@ -8,6 +8,7 @@ attribute is ``None`` and is not drift.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..search.core_reads import INVALID
@@ -166,3 +167,66 @@ def project_helper(row: Any) -> tuple[str | None, list[str]]:
     if name is None or type(name) is str:
         return name, []
     return None, ["name"]
+
+
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
+_SLASHES = "/\\"
+# WHATWG URL parsing drops tabs and newlines anywhere and C0 controls and
+# spaces at either end, so a browser reads past them.
+_DROPPED = str.maketrans("", "", "\t\n\r")
+_EDGES = "".join(chr(code) for code in range(0x21))
+
+
+def strip_url(url: str) -> tuple[str, list[str]]:
+    """``url`` without its fragment, query and user information, and the
+    sorted names of the parts withheld.
+
+    Sheet B2 names the query ("tokens can live there"); a fragment or user
+    information can carry a credential too. The URL is first normalized as
+    a browser reads it (tabs and newlines removed, C0 controls and spaces
+    trimmed). It is cut at the first ``#``, then the first ``?``. The
+    authority follows a scheme (after any slashes, as a browser reads
+    ``http:user@host``) or a leading ``//``, and runs to the next ``/`` or
+    ``\\``; everything up to its last ``@`` is withheld. Nothing is decoded
+    or resolved.
+    """
+
+    withheld = []
+    head = url.translate(_DROPPED).strip(_EDGES)
+    head, separator, _ = head.partition("#")
+    if separator:
+        withheld.append("fragment")
+    head, separator, _ = head.partition("?")
+    if separator:
+        withheld.append("query")
+    scheme = _SCHEME.match(head)
+    start = scheme.end() if scheme else 0
+    if scheme or head[:2] in ("//", "\\\\", "/\\", "\\/"):
+        while start < len(head) and head[start] in _SLASHES:
+            start += 1
+        end = min((position for position in (head.find("/", start), head.find("\\", start))
+                   if position >= 0), default=len(head))
+        at = head.rfind("@", start, end)
+        if at >= 0:
+            withheld.append("userinfo")
+            head = head[:start] + head[at + 1:]
+    return head, sorted(withheld)
+
+
+def project_resource(row: Any) -> tuple[dict[str, Any], list[str]]:
+    """A dashboard resource's type and stripped URL; ``url_withheld`` names
+    the URL parts removed. A type outside Core's set is withheld."""
+
+    invalid: list[str] = []
+    resource_type = row.get("type") if type(row) is dict else None
+    if type(resource_type) is not str or resource_type not in c.RESOURCE_TYPES:
+        invalid.append("type")
+        resource_type = None
+    url = row.get("url") if type(row) is dict else None
+    withheld: list[str] = []
+    if type(url) is str:
+        url, withheld = strip_url(url)
+    else:
+        invalid.append("url")
+        url = None
+    return {"type": resource_type, "url": url, "url_withheld": withheld}, sorted(invalid)

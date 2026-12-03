@@ -1,4 +1,4 @@
-"""HAMCP-445 / HAMCP-591 PR 1 and PR 2: guard mutants of the native lists.
+"""HAMCP-445 / HAMCP-591 PR 1 to PR 3: guard mutants of the native lists.
 
 One mutant per guard of ``list_scenes``, ``list_labels``,
 ``list_categories``, ``list_groups`` and ``list_helpers``: the closed argument boundary and
@@ -15,7 +15,12 @@ Q-A guards of ``search/core_contracts.py`` and ``search/core_reads.py``
 rows and the three list-only helper rows). PR 2 adds the helper type
 boundary, the two declared reads and their order, the collection refusal,
 the registry index and its uncertainty, the entity resolution and the name
-fallbacks.
+fallbacks. PR 3 adds ``list_dashboard_resources`` and
+``get_assistant_exposure``: the paging-free argument boundary, the three
+Q-A rows and their projections (``listed`` positions, ``info``, the strict
+exposure payload and the stored ``should_expose`` kinds), the URL
+stripping, the resource identities, the mode and exposure reasons, and the
+declarations of both tools.
 
 Each mutant is one textual edit of one module, served by an in-memory import
 hook (the files on disk are not changed; the pattern of
@@ -57,6 +62,7 @@ SUITES = (
     "tests.test_hamcp481_core_reads",
     "tests.test_hamcp591_native_helper_list",
     "tests.test_hamcp519_helper_settings",
+    "tests.test_hamcp591_native_resources_exposure",
 )
 # module key -> (module, file)
 TARGETS = {
@@ -75,6 +81,9 @@ TARGETS = {
 }
 SOURCES = {key: path.read_text(encoding="utf-8") for key, (_, path) in TARGETS.items()}
 LISTS = ("list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers")
+# PR 3: one paged list and one single-entity read.
+TOOLS = (*LISTS, "list_dashboard_resources", "get_assistant_exposure")
+PAGED = (*LISTS, "list_dashboard_resources")
 
 # The policy gate: each clause is removed on its own.
 _GATE_HEAD = "    decision = routing_for_tool(tool)\n    return (\n"
@@ -97,13 +106,14 @@ def _gate_without(index: int) -> str:
 # The two cursor-audit lists of ``routing.py``; each tool is dropped from each.
 _CURSOR_ARGUMENTS = (
     '"incident_correlation", "list_automations", "list_categories",\n'
-    '            "list_change_plans", "list_dashboards", "list_devices",\n'
+    '            "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",\n'
     '            "list_entity_registry", "list_execution_tasks", "list_groups",\n'
     '            "list_helpers", "list_labels", "list_scenes", "list_trace_snapshots",\n'
 )
 _CURSOR_MAX_CHARS = (
     '"get_unregistered_entities", "list_automations", "list_categories",\n'
-    '            "list_change_plans", "list_dashboards", "list_devices", "list_entity_registry",\n'
+    '            "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",\n'
+    '            "list_entity_registry",\n'
     '            "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_scenes",\n'
 )
 _ROUTES = {
@@ -112,7 +122,12 @@ _ROUTES = {
     "list_categories": '    "list_categories": ("core.basic_websocket_read",),\n',
     "list_groups": '    "list_groups": ("core.basic_rest_read",),\n',
     "list_helpers": '    "list_helpers": ("core.basic_websocket_read", "core.non_device_registry_read"),\n',
+    "list_dashboard_resources": '    "list_dashboard_resources": ("core.basic_websocket_read",),\n',
+    "get_assistant_exposure": '    "get_assistant_exposure": ("core.basic_websocket_read",),\n',
 }
+_GATE_MEMBERS = ('NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", '
+                 '"list_groups", "list_helpers",\n'
+                 '                               "list_dashboard_resources", "get_assistant_exposure"})')
 _WHOLE = '    "label_rows", "state_rows", "category_rows",\n    *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),\n})'
 _HELPER_FINGERPRINT = ('    helper_type = request.get("helper_type")\n'
                        "    fingerprint = codec.fingerprint(dict(request.filters))\n")
@@ -120,7 +135,9 @@ _HELPER_GUESS = "            if len(claims) == 1 and helper_id not in index.unce
 _HELPER_UNCERTAIN = "            elif claims or helper_id in index.uncertain_ids or index.uncertain_all:\n"
 _REGISTRY_NAME_KIND = ('        if value is not None and type(value) is not str:\n'
                        '            invalid.add("name")\n            return None\n')
-_REGISTERED = {name: f'                    "{name}": registered_{name[5:]}_tool(),\n' for name in LISTS}
+_REGISTERED = {name: f'                    "{name}": registered_{tool}_tool(),\n' for name, tool in (
+    *((name, name[5:]) for name in LISTS), ("list_dashboard_resources", "dashboard_resources"),
+    ("get_assistant_exposure", "assistant_exposure"))}
 
 _LABEL_FILTER = ("    rows = ((label_id, row) for label_id, row in labels.value.items()\n"
                  "            if wanted is None or label_id == wanted)\n")
@@ -138,8 +155,8 @@ MUTANTS = {
         "contracts", "if type(arguments) is not dict or not set(arguments) <= allowed:",
         "if type(arguments) is not dict:"),
     "filter_names_admitted_everywhere": (
-        "contracts", "allowed = ALLOWED_LIST_ARGUMENTS | {rule.name for rule in contract.filters}",
-        'allowed = ALLOWED_LIST_ARGUMENTS | {"label_id", "scope", "category_id"}'),
+        "contracts", "allowed = paging_arguments | {rule.name for rule in contract.filters}",
+        'allowed = paging_arguments | {"label_id", "scope", "category_id", "entity_id"}'),
     "limit_kind_unchecked": (
         "contracts", "if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:",
         "if not 1 <= limit <= MAX_LIMIT:"),
@@ -196,12 +213,13 @@ MUTANTS = {
        for index in range(len(_GATE_CLAUSES))},
     **{f"capability_changed_{name}": (
         "providers", f'    "{name}": ProviderCapability.CONFIGURATION_DEFINITIONS,\n',
-        f'    "{name}": ProviderCapability.BROAD_ENTITY_SEARCH,\n') for name in LISTS},
+        f'    "{name}": ProviderCapability.BROAD_ENTITY_SEARCH,\n') for name in TOOLS},
     **{f"gate_member_dropped_{name}": (
         "providers",
-        'NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers"})',
-        "NATIVE_LIST_TOOLS = frozenset({%s})" % ", ".join(f'"{other}"' for other in LISTS if other != name))
-       for name in LISTS},
+        _GATE_MEMBERS, _GATE_MEMBERS.replace(f'"{name}"', '"list_scenes"', 1)) for name in TOOLS
+       if name != "list_scenes"},
+    "gate_member_dropped_list_scenes": (
+        "providers", _GATE_MEMBERS, _GATE_MEMBERS.replace('"list_scenes", ', "", 1)),
     "core_requirement_dropped_list_scenes": (
         "routes", _ROUTES["list_scenes"], '    "list_scenes": ("core.basic_rest_read",),\n'),
     **{f"core_requirement_changed_{name}": (
@@ -210,10 +228,10 @@ MUTANTS = {
     "core_requirement_dropped_list_helpers": (
         "routes", _ROUTES["list_helpers"], '    "list_helpers": ("core.basic_websocket_read",),\n'),
     **{f"cursor_argument_dropped_{name}": (
-        "cursors", _CURSOR_ARGUMENTS, _CURSOR_ARGUMENTS.replace(f'"{name}",', "", 1)) for name in LISTS},
+        "cursors", _CURSOR_ARGUMENTS, _CURSOR_ARGUMENTS.replace(f'"{name}",', "", 1)) for name in PAGED},
     **{f"cursor_max_chars_dropped_{name}": (
-        "cursors", _CURSOR_MAX_CHARS, _CURSOR_MAX_CHARS.replace(f'"{name}",', "", 1)) for name in LISTS},
-    **{f"unregistered_{name}": ("registry", _REGISTERED[name], "") for name in LISTS},
+        "cursors", _CURSOR_MAX_CHARS, _CURSOR_MAX_CHARS.replace(f'"{name}",', "", 1)) for name in PAGED},
+    **{f"unregistered_{name}": ("registry", _REGISTERED[name], "") for name in TOOLS},
     # Core authority and sources.
     "scene_authority_error_uncaught": (
         "service", '        registry = await session.inventory("entity_registry")\n    except core.CoreReadError:\n',
@@ -287,7 +305,9 @@ MUTANTS = {
         "service", '        if counted.redacted:\n            page_reasons.add("redacted_by_policy")\n', ""),
     "truncation_not_partial": (
         "service", '        if counted.truncated:\n            page_reasons.add("truncated_text")\n', ""),
-    "page_budget_unchecked": ("service", "    if len(_compact(reply)) > budget:\n", "    if False:\n"),
+    "page_budget_unchecked": (
+        "service", "    if len(_compact(reply)) > budget:\n        raise paging.page_exceeds_limit(",
+        "    if False:\n        raise paging.page_exceeds_limit("),
     "cursor_set_unchecked": (
         "service", "    offset = position.require_set(codec, digest, len(entries))\n",
         "    offset = position.offset\n"),
@@ -434,6 +454,176 @@ MUTANTS = {
     "helper_name_kind_unchecked": (
         "projections", "    if name is None or type(name) is str:\n        return name, []\n",
         "    if True:\n        return name, []\n"),
+    # PR 3: Core rows and reads (Q-A, additive).
+    "exposure_payload_unchecked": (
+        "core_contracts",
+        '    if type(entity_id) is not str or read.argument.fullmatch(entity_id) is None:\n'
+        '        raise CoreReadError("invalid_arguments")\n    return {"type": read.command, "entity_ids": [entity_id]}\n',
+        '    return {"type": read.command, "entity_ids": [entity_id]}\n'),
+    "resource_id_required": ("core_contracts", '    "dashboard_resources": frozenset({"id"}),\n', ""),
+    "exposure_assistant_dropped": (
+        "core_contracts", 'EXPOSURE_ASSISTANTS = ("cloud.alexa", "cloud.google_assistant", "conversation")',
+        'EXPOSURE_ASSISTANTS = ("cloud.alexa", "cloud.google_assistant")'),
+    "listed_not_list_admitted": (
+        "core_reads",
+        '    if type(raw) is not list:\n        return _unavailable(name, "invalid_response")\n'
+        '    if len(raw) > c.MAX_ITEMS:\n        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", '
+        'observed=len(raw))\n    rows: list[Any] = []\n',
+        '    if len(raw) > c.MAX_ITEMS:\n        return ReadResult(name, c.UNAVAILABLE, '
+        '"inventory_bound_exceeded", observed=len(raw))\n    rows: list[Any] = []\n'),
+    "listed_bound_dropped": (
+        "core_reads",
+        '    if len(raw) > c.MAX_ITEMS:\n        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", '
+        'observed=len(raw))\n    rows: list[Any] = []\n',
+        "    rows: list[Any] = []\n"),
+    "listed_placeholder_dropped": (
+        "core_reads", "            dropped += 1\n            rows.append(None)\n", "            dropped += 1\n"),
+    "listed_all_dropped_complete": (
+        "core_reads", '    if raw and dropped == len(raw):\n        return _unavailable(name, "invalid_response")\n'
+        "    return _finished(name, tuple(rows), partial, dropped)\n",
+        "    return _finished(name, tuple(rows), partial, dropped)\n"),
+    "info_not_dict_admitted": (
+        "core_reads", '    if type(raw) is not dict:\n        return _unavailable(name, "invalid_response")\n'
+        "    partial: set[str] = set()\n    return _finished(name, MappingProxyType(_reduced(",
+        "    partial: set[str] = set()\n    return _finished(name, MappingProxyType(_reduced("),
+    "reduced_missing_required_admitted": (
+        "core_reads", "            if field_name not in optional:\n                projected[field_name] = INVALID\n"
+        '                partial.add("field_drift")\n            continue\n', "            continue\n"),
+    "reduced_kind_unchecked": (
+        "core_reads", "        if _kind_valid(kind, value):\n            projected[field_name] = value\n"
+        '        else:\n            projected[field_name] = INVALID\n            partial.add("field_drift")\n'
+        "    return projected\n", "        projected[field_name] = value\n    return projected\n"),
+    "should_expose_settings_kind_unchecked": (
+        "core_reads", "    if type(settings) is not dict:\n        return INVALID\n    if \"should_expose\" not in settings:\n",
+        "    if \"should_expose\" not in settings:\n"),
+    "should_expose_missing_as_invalid": (
+        "core_reads", "    if \"should_expose\" not in settings:\n        return None\n",
+        "    if \"should_expose\" not in settings:\n        return INVALID\n"),
+    "should_expose_value_kind_unchecked": (
+        "core_reads", "    return value if type(value) is bool else INVALID\n", "    return value\n"),
+    "exposure_entity_absent_admitted": (
+        "core_reads", '    if type(raw) is not dict or entity_id not in raw:\n        return _unavailable(name, "invalid_response")\n',
+        '    if type(raw) is not dict:\n        return _unavailable(name, "invalid_response")\n'),
+    "exposure_extra_keys_unreported": (
+        "core_reads", '    if set(raw) != {entity_id}:\n        partial.add("field_drift")\n', ""),
+    "exposure_null_entry_refused": (
+        "core_reads", "    if entry is None:\n        return _finished(name, None, partial)\n", ""),
+    "exposure_entry_kind_unchecked": (
+        "core_reads", '    if type(entry) is not dict:\n        return _unavailable(name, "invalid_response")\n'
+        "    # Core 2026.11.3 always sends ``options``", "    # Core 2026.11.3 always sends ``options``"),
+    "exposure_bad_options_as_nothing_stored": (
+        "core_reads", "        settings = {assistant: INVALID for assistant in c.EXPOSURE_ASSISTANTS}\n",
+        "        settings = {assistant: None for assistant in c.EXPOSURE_ASSISTANTS}\n"),
+    "exposure_bad_options_unreported": (
+        "core_reads", '    if type(options) is not dict:\n        partial.add("field_drift")\n',
+        "    if type(options) is not dict:\n"),
+    "exposure_invalid_setting_unreported": (
+        "core_reads", '        if any(value is INVALID for value in settings.values()):\n            partial.add("field_drift")\n',
+        ""),
+    "listed_read_undeclared": (
+        "core_reads", '        read = self._declared(name, "listed")\n', "        read = c.READS[name]\n"),
+    "info_read_undeclared": (
+        "core_reads", '        read = self._declared(name, "info")\n', "        read = c.READS[name]\n"),
+    "exposure_read_undeclared": ("core_reads", '        self._declared(name, "exposure_entries")\n', ""),
+    # PR 3: the URL and the resource projection.
+    "url_fragment_kept": ("projections", '    head, separator, _ = head.partition("#")\n', '    separator = ""\n'),
+    "url_query_kept": ("projections", '    head, separator, _ = head.partition("?")\n', '    separator = ""\n'),
+    "url_userinfo_kept": (
+        "projections", '        if at >= 0:\n            withheld.append("userinfo")\n'
+        "            head = head[:start] + head[at + 1:]\n", ""),
+    "url_userinfo_cut_at_first_at": ("projections", 'at = head.rfind("@", start, end)', 'at = head.find("@", start, end)'),
+    "url_tabs_and_newlines_kept": (
+        "projections", "    head = url.translate(_DROPPED).strip(_EDGES)\n", "    head = url.strip(_EDGES)\n"),
+    "url_edges_kept": ("projections", "    head = url.translate(_DROPPED).strip(_EDGES)\n", "    head = url.translate(_DROPPED)\n"),
+    "url_scheme_ignored": ("projections", "    scheme = _SCHEME.match(head)\n", "    scheme = None\n"),
+    "url_leading_slashes_ignored": (
+        "projections", r'    if scheme or head[:2] in ("//", "\\\\", "/\\", "\\/"):' + "\n", "    if scheme:\n"),
+    "url_backslash_slash_not_skipped": ("projections", r'_SLASHES = "/\\"', '_SLASHES = "/"'),
+    "url_backslash_not_authority_end": (
+        "projections", r'(head.find("/", start), head.find("\\", start))', '(head.find("/", start),)'),
+    "resource_type_outside_set_admitted": (
+        "projections", "    if type(resource_type) is not str or resource_type not in c.RESOURCE_TYPES:\n",
+        "    if type(resource_type) is not str:\n"),
+    "resource_url_unstripped": ("projections", "        url, withheld = strip_url(url)\n", "        pass\n"),
+    "resource_url_kind_unchecked": (
+        "projections", '    else:\n        invalid.append("url")\n        url = None\n    return {"type": resource_type',
+        '    return {"type": resource_type'),
+    # PR 3: contracts.
+    "resource_types_narrowed": (
+        "contracts", 'RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})',
+        'RESOURCE_TYPES = frozenset({"js", "css", "module"})'),
+    "resource_modes_widened": (
+        "contracts", 'RESOURCE_MODES = frozenset({"storage", "yaml"})',
+        'RESOURCE_MODES = frozenset({"storage", "yaml", "auto", "safe"})'),
+    "exposure_paged": ("contracts", "    paged=False,\n", "    paged=True,\n"),
+    "paging_arguments_everywhere": (
+        "contracts", "    paging_arguments = ALLOWED_LIST_ARGUMENTS if contract.paged else frozenset()\n",
+        "    paging_arguments = ALLOWED_LIST_ARGUMENTS\n"),
+    "exposure_entity_optional": (
+        "contracts", '    filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),',
+        '    filters=(Filter("entity_id", STRICT_ENTITY_ID, False),),'),
+    "exposure_not_registered_reason_closed": ("contracts", '        "not_in_entity_registry",', ""),
+    "resource_mode_reason_closed": (
+        "contracts", '    partial_reasons=_ROW_REASONS | {"resource_mode_unavailable"},',
+        "    partial_reasons=_ROW_REASONS,"),
+    # PR 3: the resource list.
+    "resource_position_in_any_mode": (
+        "service", '        if resource_id is None and mode == "yaml":\n', "        if resource_id is None:\n"),
+    "resource_id_grammar_unchecked": (
+        "service", "        elif type(resource_id) is str and core.ROW_ID.fullmatch(resource_id):\n",
+        "        elif type(resource_id) is str:\n"),
+    "resource_malformed_unreported": (
+        "service", '        else:\n            reasons.add("malformed_rows")\n    return rows\n', "    return rows\n"),
+    "resource_positions_renumbered": (
+        "service", "    for position, row in enumerate(resources.value, start=1):\n        if row is None:\n",
+        "    for position, row in enumerate((row for row in resources.value if row is not None), start=1):\n"
+        "        if row is None:\n"),
+    "resource_unavailable_listed": (
+        "service", '    if resources.status == core.UNAVAILABLE:\n        raise c.refusal("sources_unavailable")\n', ""),
+    "resource_list_authority_uncaught": (
+        "service", "    try:\n        session = session_factory(contract.reads)\n"
+        '        resources = await session.listed("dashboard_resources")\n    except core.CoreReadError:\n'
+        '        raise c.refusal("authority_unavailable") from None\n',
+        "    session = session_factory(contract.reads)\n"
+        '    resources = await session.listed("dashboard_resources")\n'),
+    "resource_mode_authority_uncaught": (
+        "service", '    try:\n        info = await session.info("dashboard_resource_mode")\n    except core.CoreReadError:\n'
+        '        raise c.refusal("authority_unavailable") from None\n',
+        '    info = await session.info("dashboard_resource_mode")\n'),
+    "resource_mode_unchecked": (
+        "service", '    if mode not in c.RESOURCE_MODES:\n        reasons.add("resource_mode_unavailable")\n'
+        "        mode = None\n", ""),
+    "resource_mode_unavailable_unreported": (
+        "service", '    if mode not in c.RESOURCE_MODES:\n        reasons.add("resource_mode_unavailable")\n',
+        "    if mode not in c.RESOURCE_MODES:\n"),
+    "resource_head_unbudgeted": (
+        "service", "codec=codec, budget=budget - len(_compact(head)))", "codec=codec, budget=budget)"),
+    "resource_cursor_codec_shared": ("tool", "request, codec=RESOURCE_CURSORS, **kwargs))",
+                                     "request, codec=HELPER_CURSORS, **kwargs))"),
+    # PR 3: assistant exposure.
+    "exposure_not_registered_unreported": ("service", '        reasons.add("not_in_entity_registry")\n', ""),
+    "exposure_invalid_value_kept": (
+        "service", "            if value is INVALID:\n                invalid.append(assistant)\n"
+        "                value = None\n", ""),
+    "exposure_invalid_not_named": (
+        "service", "            if value is INVALID:\n                invalid.append(assistant)\n",
+        "            if value is INVALID:\n"),
+    "exposure_unknown_as_not_anywhere": (
+        "service", "    anywhere = True if True in values else False if all(value is False for value in values) else None\n",
+        "    anywhere = True in values\n"),
+    "exposure_unknown_overrides_true": (
+        "service", "    anywhere = True if True in values else False if all(value is False for value in values) else None\n",
+        "    anywhere = None if None in values else True in values\n"),
+    "exposure_redaction_unreported": (
+        "service", '    clean_id = clean(entity_id, str, tally)\n    if tally.redacted:\n        reasons.add("redacted_by_policy")\n',
+        "    clean_id = clean(entity_id, str, tally)\n    if tally.redacted:\n        pass\n"),
+    "exposure_entity_id_uncleaned": ("service", '        "entity_id": clean_id,\n', '        "entity_id": entity_id,\n'),
+    "exposure_reasons_unfiltered": (
+        "service", '    reasons &= contract.partial_reasons\n    reply = {\n        "schema": contract.schema,\n        "completeness"',
+        '    reply = {\n        "schema": contract.schema,\n        "completeness"'),
+    "exposure_budget_unchecked": (
+        "service", '    if len(_compact(reply)) > budget:\n        raise c.refusal("sources_unavailable")\n    return reply\n',
+        "    return reply\n"),
 }
 
 EQUIVALENT: dict = {
