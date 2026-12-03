@@ -181,7 +181,7 @@ Do not edit the generated block by hand.
 | History, recorder and statistics | [Energy dashboard preferences](#energy-prefs) | unavailable | 0 | 0 | RCG-081 |
 | Supervisor and system | [Add-ons](#addons) | partial | 2 | 1 | RCG-082, RCG-083, RCG-084 |
 | Supervisor and system | [Backups](#backups) | partial | 1 | 1 | RCG-085, RCG-086 |
-| Supervisor and system | [System health](#system-health) | partial | 3 | 0 | RCG-087 |
+| Supervisor and system | [System health](#system-health) | partial | 4 | 0 | RCG-087 |
 | Supervisor and system | [Security posture metadata](#security-metadata) | partial | 1 | 0 | RCG-094 |
 | Supervisor and system | [Repairs](#repairs) | partial | 1 | 0 | RCG-088 |
 | Supervisor and system | [Updates](#updates) | partial | 1 | 0 | RCG-089, RCG-090 |
@@ -917,8 +917,8 @@ Completeness: **partial**. Live traces are limited to what Core still retains; s
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
-| `list_automation_traces` | direct_ha_api | DIRECT_HA_READ_POLICIES bounded_automation_trace_list_read | native; core.automation_trace_read compiled-active (CORE_CAPABILITY_PROFILES) | partial | WS trace/list domain automation, bounded. Returns an object (breaking, HAMCP-508 SI-5): `traces`, `returned`, `source_truncated` and `retention` (Core's stored ring, default 5 per ring; older runs are not listed). | `routing.py` `"list_automation_traces": ProviderCapability.AUTOMATION_TRACE,`<br>`compatibility.py` `async def list_automation_traces` |
-| `get_automation_trace` | direct_ha_api | DIRECT_HA_READ_POLICIES bounded_automation_trace_read | native; core.automation_trace_read compiled-active | partial | WS trace/get domain automation for one run_id; bounded/sanitized. | `routing.py` `"get_automation_trace": ProviderCapability.AUTOMATION_TRACE,`<br>`compatibility.py` `async def get_automation_trace` |
+| `list_automation_traces` | direct_ha_api | DIRECT_HA_READ_POLICIES bounded_automation_trace_list_read | native; core.automation_trace_read compiled-active (CORE_CAPABILITY_PROFILES); an automation entity_id adds core.basic_websocket_read (HAMCP-592 B5) | partial | WS trace/list domain automation, bounded. Returns an object (breaking, HAMCP-508 SI-5): `traces`, `returned`, `source_truncated` and `retention` (Core's stored ring, default 5 per ring; older runs are not listed). HAMCP-592 B5: `limit` (1-100), `offset` and `order` page it (`total_available`, `has_more`); an automation entity_id is resolved by one config/entity_registry/get_entries read. | `routing.py` `"list_automation_traces": ProviderCapability.AUTOMATION_TRACE,`<br>`compatibility.py` `async def list_automation_traces` |
+| `get_automation_trace` | direct_ha_api | DIRECT_HA_READ_POLICIES bounded_automation_trace_read | native; core.automation_trace_read compiled-active; an automation entity_id adds core.basic_websocket_read (HAMCP-592 B5) | partial | WS trace/get domain automation for one run_id; bounded/sanitized. HAMCP-592 B5: the full view takes `sections` and `deduplicate`; an automation entity_id is resolved by one config/entity_registry/get_entries read. | `routing.py` `"get_automation_trace": ProviderCapability.AUTOMATION_TRACE,`<br>`compatibility.py` `async def get_automation_trace` |
 | `ha_get_automation_traces` | upstream_read_gateway | adapter token ha-mcp-8.6.0-public-reads-v1 | upstream:ha_get_automation_traces 8.6.0 adapter public-reads-v1 | partial | Delegated trace read via reviewed adapter; Core requirement automation_trace_read. | `routes.py` `ha_get_automation_traces`<br>`upstream_reads_8_6.py` `def is_adapter` |
 | `capture_automation_trace` | engineering trace_snapshots | automation-trace-snapshot-v1 | native; signed:core.automation_trace_read (compiled-active) | partial | Durable local snapshot of a trace (262144 B per snapshot, 500-snapshot 128 MiB store, 90-day retention, max 5 captures per call). | `trace_snapshots.py` `def capture_automation_trace`<br>`contracts.py` `MAX_SNAPSHOTS = 500` |
 | `list_trace_snapshots` | engineering trace_snapshots | CORE_INDEPENDENT_STATIC_TOOLS (local state) | native | complete | Lists locally stored snapshots. | `trace_snapshots.py` `def list_trace_snapshots` |
@@ -1077,11 +1077,12 @@ Completeness: **partial**. Inventory readable; create only on admitted upstream 
 <a id="system-health"></a>
 #### System health (`system_health`)
 
-Completeness: **partial**. Curated subset only.
+Completeness: **partial**. Curated subset only. Native system health (get_system_health, HAMCP-591): the homeassistant, hassio and cloud values ha_get_system_health returns, read directly from Core (direct_ha_api) through one bounded system_health/info subscription; ha_get_system_health stays (decision B8).
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
 | `ha_get_system_health` | upstream_read_gateway | adapter token ha-mcp-8.6.0-platform-health-v1 | upstream:ha_get_system_health 8.6.0 platform-health-v1 | partial | Projected sections with caps; excluded keys diagnostics/config_check/zha_network_full; baseline keys for homeassistant, hassio, cloud. | `upstream_platform_reads.py` `_EXCLUDED_KEYS =`<br>`routes.py` `ha_get_system_health` |
+| `get_system_health` | direct_ha_api | system_health_read_v1 | native; core.basic_websocket_read compiled-active | partial | HAMCP-591 PR 5: Engineering-native system health from one system_health/info subscription (search.core_contracts system_health) under the request's Core lease, bounded in the WebSocket client (clients/websocket.py read_system_health: 10 s, 256 frames, 256 KiB per frame, 1 MiB in all, one command, no unsubscribe, the connection closed on every exit; decision B4). Returns ha_get_system_health's platform shape: the SYSTEM_HEALTH_KEYS values of homeassistant, hassio and cloud, typed values reduced to pending, failed or ok, each domain's status and the other domains' names (first 64). No URL, date, error text, manage_url or other domain's info is returned. Partial with reasons when the stream is unfinished, a value is pending, a domain failed or a field drifts. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed). No write is reachable. The delegated ha_get_system_health stays (decision B8). | `routing.py` `"get_system_health": ProviderCapability`<br>`routes.py` `"get_system_health": ("core.basic_websocket_read"`<br>`websocket.py` `async def read_system_health(` |
 | `get_server_health` | direct_ha_api | CONDITIONAL_CORE_STATIC_TOOLS | native | partial | GET /config probe plus Engineering health. | `compatibility.py` `async def get_server_health` |
 | `server_info` | engineering | CONDITIONAL_CORE_STATIC_TOOLS | native | partial | Engineering info; probes HA only when check_ha=True. | `compatibility.py` `async def server_info` |
 
@@ -1246,9 +1247,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 203 | `1ed67e7040d16641` |
+| tool_catalog | 204 | `a2cb0b7d0efd994f` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 261 | `5b92456ab66b3f64` |
+| provider_registry | 264 | `e52879779c5b8eeb` |
 
 <!-- END GENERATED -->

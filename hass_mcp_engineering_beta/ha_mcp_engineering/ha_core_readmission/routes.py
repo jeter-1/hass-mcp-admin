@@ -357,6 +357,9 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # TODO_LISTS requirements).
     "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),
     "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),
+    # HAMCP-591 B4: the one bounded system_health/info subscription
+    # (native_reads.contracts.SYSTEM_HEALTH.requirements).
+    "get_system_health": ("core.basic_websocket_read",),
     # HAMCP-225: trace/list and trace/get with domain automation only.
     "capture_automation_trace": ("core.automation_trace_read",),
     "render_template": ("core.template_semantics",),
@@ -875,6 +878,13 @@ def static_tool_requirements(
         # itself is refused.
         requirements = (*requirements, "core.non_device_registry_read")
 
+    elif (tool_name in ("list_automation_traces", "get_automation_trace")
+          and _automation_entity_form(arguments)):
+        # HAMCP-592 B5: an automation entity_id is resolved to its trace
+        # store id through get_entries before the trace read. A malformed
+        # dotted id is refused before any read.
+        requirements = (*requirements, "core.basic_websocket_read")
+
     elif (tool_name == "get_history" and isinstance(arguments, dict)
           and arguments.get("source") == "statistics"):
         # HAMCP-592 (A2): the statistics source reads the recorder over the
@@ -904,6 +914,13 @@ def _entity_registry_lookup(arguments: Any) -> bool:
     if not isinstance(arguments, dict):
         return False
     return arguments.get("entity_ids") is not None or arguments.get("unique_id") not in (None, "")
+
+
+def _automation_entity_form(arguments: Any) -> bool:
+    if not isinstance(arguments, dict):
+        return False
+    automation_id = arguments.get("automation_id")
+    return isinstance(automation_id, str) and "." in automation_id
 
 
 def _device_entities_read(arguments: Any) -> bool:

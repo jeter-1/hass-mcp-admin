@@ -5045,9 +5045,9 @@
      "tool": "list_automation_traces",
      "provider": "direct_ha_api",
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_automation_trace_list_read",
-     "admission": "native; core.automation_trace_read compiled-active (CORE_CAPABILITY_PROFILES)",
+     "admission": "native; core.automation_trace_read compiled-active (CORE_CAPABILITY_PROFILES); an automation entity_id adds core.basic_websocket_read (HAMCP-592 B5)",
      "completeness": "partial",
-     "detail": "WS trace/list domain automation, bounded. Returns an object (breaking, HAMCP-508 SI-5): `traces`, `returned`, `source_truncated` and `retention` (Core's stored ring, default 5 per ring; older runs are not listed).",
+     "detail": "WS trace/list domain automation, bounded. Returns an object (breaking, HAMCP-508 SI-5): `traces`, `returned`, `source_truncated` and `retention` (Core's stored ring, default 5 per ring; older runs are not listed). HAMCP-592 B5: `limit` (1-100), `offset` and `order` page it (`total_available`, `has_more`); an automation entity_id is resolved by one config/entity_registry/get_entries read.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -5063,9 +5063,9 @@
      "tool": "get_automation_trace",
      "provider": "direct_ha_api",
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_automation_trace_read",
-     "admission": "native; core.automation_trace_read compiled-active",
+     "admission": "native; core.automation_trace_read compiled-active; an automation entity_id adds core.basic_websocket_read (HAMCP-592 B5)",
      "completeness": "partial",
-     "detail": "WS trace/get domain automation for one run_id; bounded/sanitized.",
+     "detail": "WS trace/get domain automation for one run_id; bounded/sanitized. HAMCP-592 B5: the full view takes `sections` and `deduplicate`; an automation entity_id is resolved by one config/entity_registry/get_entries read.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -5828,7 +5828,7 @@
    "name": "System health",
    "group": "Supervisor and system",
    "completeness": "partial",
-   "completeness_reason": "Curated subset only.",
+   "completeness_reason": "Curated subset only. Native system health (get_system_health, HAMCP-591): the homeassistant, hassio and cloud values ha_get_system_health returns, read directly from Core (direct_ha_api) through one bounded system_health/info subscription; ha_get_system_health stays (decision B8).",
    "read_paths": [
     {
      "tool": "ha_get_system_health",
@@ -5845,6 +5845,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "ha_get_system_health"
+      }
+     ]
+    },
+    {
+     "tool": "get_system_health",
+     "provider": "direct_ha_api",
+     "purpose_binding": "system_health_read_v1",
+     "admission": "native; core.basic_websocket_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 5: Engineering-native system health from one system_health/info subscription (search.core_contracts system_health) under the request's Core lease, bounded in the WebSocket client (clients/websocket.py read_system_health: 10 s, 256 frames, 256 KiB per frame, 1 MiB in all, one command, no unsubscribe, the connection closed on every exit; decision B4). Returns ha_get_system_health's platform shape: the SYSTEM_HEALTH_KEYS values of homeassistant, hassio and cloud, typed values reduced to pending, failed or ok, each domain's status and the other domains' names (first 64). No URL, date, error text, manage_url or other domain's info is returned. Partial with reasons when the stream is unfinished, a value is pending, a domain failed or a field drifts. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed). No write is reachable. The delegated ha_get_system_health stays (decision B8).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"get_system_health\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"get_system_health\": (\"core.basic_websocket_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/clients/websocket.py",
+       "anchor": "async def read_system_health("
       }
      ]
     },
@@ -7250,7 +7272,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "1ed67e7040d1664167a5ce0be7fdab759a4a601cf5cf3d4fe5d1a03215fa874d",
+   "fingerprint": "a2cb0b7d0efd994f953e214d89b3e58656f38640f78bd0a386d9f0409cde8346",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7417,6 +7439,7 @@
     "native:get_server_health": "651f3ed8e2147c3b",
     "native:get_state_runs": "d4338f3dc7b9516a",
     "native:get_statistics": "8818611dbbc2f2fa",
+    "native:get_system_health": "9242b12c1a7108e0",
     "native:get_thread_matter_topology": "fa2b26ee9e4f780e",
     "native:get_trace_snapshot": "f0a0ea0a51834d97",
     "native:get_unregistered_entities": "0900bfb5774b2aa4",
@@ -7513,7 +7536,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "5b92456ab66b3f64305955652fc767663eecd2f6f8d6a63c30374c4c70d39d4b",
+   "fingerprint": "e52879779c5b8eeb76288974657f84ac2041d891c9b713d2d93ce51d0b0b905a",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7535,6 +7558,7 @@
     "analytical_policy:get_security_metadata": "77ed729169da7643",
     "analytical_policy:get_state_runs": "5fb63e606a16b355",
     "analytical_policy:get_statistics": "cafc993f8baec3b9",
+    "analytical_policy:get_system_health": "2ad5c53be6ebf749",
     "analytical_policy:get_thread_matter_topology": "3bcb9754a1ba2abb",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",
     "analytical_policy:ha_search": "daf182355db4ceb9",
@@ -7592,6 +7616,7 @@
     "provider_matrix:get_recorder_settings": "65cf21ccb99937ff",
     "provider_matrix:get_state_runs": "2be8f085740cd42f",
     "provider_matrix:get_statistics": "97ad865bb913b950",
+    "provider_matrix:get_system_health": "7ed3a7b301425b67",
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
     "provider_matrix:get_unregistered_entities": "8fe52b963d3faa93",
     "provider_matrix:ha_config_get_yaml": "e86641ff5957e4df",
@@ -7738,6 +7763,7 @@
     "tool_capability:get_server_health": "8855233a0eba6936",
     "tool_capability:get_state_runs": "2de4f387f82c16ea",
     "tool_capability:get_statistics": "2de4f387f82c16ea",
+    "tool_capability:get_system_health": "f51fc2e30ae1c558",
     "tool_capability:get_thread_matter_topology": "d9827365b7d7422b",
     "tool_capability:get_trace_snapshot": "4d89a17bb1fec68b",
     "tool_capability:get_unregistered_entities": "de7bb70e9907028d",

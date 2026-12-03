@@ -65,6 +65,7 @@ from ..search import core_contracts
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..statistics_read import contracts as STATISTICS
 from ..trace_normalization import (
+    MAX_TRACE_HEADERS,
     fetch_normalized_trace_list,
     sanitize_trace_detail,
     trace_sanitization_evidence,
@@ -1353,19 +1354,84 @@ async def render_template(template: str) -> str:
     return dump({"success": True, "result": text, "template": template})
 
 
+# HAMCP-592 B5: the trace list pages. The bound and the default are the
+# headers one read keeps (100), so an omitted limit returns what it did
+# before; ha-mcp 9.2.0's limit (1..50, tools_traces.py) is inside it.
+TRACE_LIST_MAX_LIMIT = MAX_TRACE_HEADERS
+TRACE_LIST_ORDERS = ("newest", "oldest")
+# HAMCP-592 B5: the detail sections ha-mcp 9.2.0 names; each selects Core keys
+# of the full view or step groups of its ``trace``. The header is always kept.
+TRACE_SECTIONS = ("trigger", "conditions", "actions", "config", "error", "logbook", "context")
+TRACE_SECTIONS_MAX_CHARS = 256
+_TRACE_HEADER_KEYS = frozenset({
+    "run_id", "state", "script_execution", "timestamp", "domain", "item_id", "last_step", "trigger",
+})
+_TRACE_SECTION_KEYS = {
+    "config": ("config", "blueprint_inputs"),
+    "error": ("error",),
+    "logbook": ("logbook_entries",),
+    "context": ("context",),
+}
+_TRACE_STEP_GROUPS = {"trigger": "trigger", "condition": "conditions", "action": "actions",
+                      "sequence": "actions"}
+
+
+async def _trace_item_id(automation_id: Any) -> tuple[Any, str | None]:
+    """The trace store's item id for an argument, and the entity_id it names.
+
+    A storage id (no dot) passes unchanged, with no read. An automation
+    entity_id is resolved through the entity registry, as ha-mcp 9.2.0 does:
+    Core keeps traces under the automation's unique_id. A registered entity
+    without a usable unique_id falls back to its object id; an unregistered
+    one too, and then nothing is echoed. Any other dotted id (a script) is
+    refused before any read.
+    """
+    if type(automation_id) is not str or "." not in automation_id:
+        return automation_id, None
+    if not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
+        raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
+    entry = (await _entity_entries([automation_id]))[automation_id]
+    unique_id = entry.get("unique_id") if entry is not None else None
+    if type(unique_id) is str and AUTOMATION_CONFIG_ID_PATTERN.fullmatch(unique_id):
+        item_id = unique_id
+    else:
+        item_id = automation_id.split(".", 1)[1]
+    return item_id, (automation_id if entry is not None else None)
+
+
 @mcp.tool()
-async def list_automation_traces(automation_id: str) -> str:
-    """List recent execution traces for an automation. automation_id is the
-    internal id (the 'id' attribute, not the entity_id) — get it from
-    list_automations. Returns run_ids, timestamps, and last_step, with each
-    run's trigger description (credential-screened, at most 200 characters)
-    and not_triggered.
-    Returns an object: traces, returned, source_truncated and retention. Core
-    keeps only each automation's newest traces (default 5), so older runs are
-    not listed."""
+async def list_automation_traces(
+    automation_id: str,
+    limit: int | None = None,
+    offset: int | None = None,
+    order: Literal[TRACE_LIST_ORDERS] | None = None,
+) -> str:
+    """List recent execution traces for an automation, by internal id (the
+    'id' attribute) or by entity_id (automation.<object_id>, resolved through
+    the entity registry). Returns run_ids, timestamps, and last_step, with
+    each run's trigger description (credential-screened, at most 200
+    characters) and not_triggered.
+    Pages: limit (1-100, default 100), offset (default 0) and order ('newest',
+    the default, or 'oldest'); has_more says whether runs remain past this
+    page.
+    Returns an object: automation_id (the entity_id passed, when the
+    registry knows it, else null), traces, returned, total_available,
+    offset, order, has_more, source_truncated and retention. Core keeps only
+    each automation's newest traces (default 5), so older runs are not
+    listed."""
+    limit = TRACE_LIST_MAX_LIMIT if limit is None else limit
+    if type(limit) is not int or not 1 <= limit <= TRACE_LIST_MAX_LIMIT:
+        raise _refuse("limit", "out_of_range")
+    offset = 0 if offset is None else offset
+    if type(offset) is not int or offset < 0:
+        raise _refuse("offset", "out_of_range")
+    order = "newest" if order is None else order
+    if order not in TRACE_LIST_ORDERS:
+        raise _refuse("order", "not_an_order")
+    item_id, entity_id = await _trace_item_id(automation_id)
     normalized = await fetch_normalized_trace_list(
         ws_command,
-        automation_id,
+        item_id,
         known_secrets=(ACCESS_SECRET, HA_TOKEN),
         with_trigger=True,
     )
@@ -1373,9 +1439,17 @@ async def list_automation_traces(automation_id: str) -> str:
     # HAMCP-508 SI-5: the list is Core's stored ring, not every recent run.
     runs = sum(not header.not_triggered for header in normalized.headers)
     not_triggered = len(slim) - runs
+    # The headers come newest first; a page is a window over them.
+    ordered = slim if order == "newest" else slim[::-1]
+    page = ordered[offset : offset + limit]
     return dump({
-        "traces": slim,
-        "returned": len(slim),
+        "automation_id": entity_id,
+        "traces": page,
+        "returned": len(page),
+        "total_available": len(slim),
+        "offset": offset,
+        "order": order,
+        "has_more": offset + len(page) < len(slim),
         "source_truncated": normalized.source_truncated,
         "retention": {
             "source": "core_stored_trace_ring",
@@ -1393,6 +1467,77 @@ async def list_automation_traces(automation_id: str) -> str:
     })
 
 
+def _trace_step_group(path: Any) -> str | None:
+    """A step path's section, as ha-mcp 9.2.0 groups them (trigger,
+    condition, action or sequence by the first path segment)."""
+    if type(path) is not str:
+        return None
+    return _TRACE_STEP_GROUPS.get(path.split("/", 1)[0])
+
+
+def _trace_sections_arg(sections: Any) -> frozenset | None:
+    """The requested sections: None for all, else a closed set; refused
+    before any read when malformed or naming an unknown section."""
+    if sections is None or sections == "":
+        return None
+    if type(sections) is not str or len(sections) > TRACE_SECTIONS_MAX_CHARS:
+        raise _refuse("sections", "not_a_section_list")
+    names = [part.strip().lower() for part in sections.split(",")]
+    if not all(name in TRACE_SECTIONS for name in names):
+        raise _refuse("sections", "not_a_section")
+    return frozenset(names)
+
+
+def _trace_selected(detail: Any, sections: frozenset | None, deduplicate: bool) -> Any:
+    """Core's trace cut to the requested sections, before the trace exit.
+
+    The run's header keys always stay. ``config`` also keeps
+    ``blueprint_inputs``; the step groups keep only their paths of
+    ``trace``, which is dropped when no step group is requested. With
+    ``deduplicate`` an action step's ``changed_variables`` equal to the
+    previous action step's is left out. Nothing is added to the trace.
+    """
+    if not isinstance(detail, dict):
+        return detail
+    selected = detail
+    if sections is not None:
+        selected = {key: value for key, value in detail.items() if key in _TRACE_HEADER_KEYS}
+        for name in sections:
+            for key in _TRACE_SECTION_KEYS.get(name, ()):
+                if key in detail:
+                    selected[key] = detail[key]
+        steps = sections & {"trigger", "conditions", "actions"}
+        trace = detail.get("trace")
+        if steps and "trace" in detail:
+            selected["trace"] = (
+                {path: value for path, value in trace.items() if _trace_step_group(path) in steps}
+                if isinstance(trace, dict) else trace
+            )
+    if deduplicate and isinstance(selected.get("trace"), dict):
+        selected = {**selected, "trace": _deduplicated_steps(selected["trace"])}
+    return selected
+
+
+def _deduplicated_steps(trace: dict) -> dict:
+    last = None
+    out = {}
+    for path, steps in trace.items():
+        if _trace_step_group(path) != "actions" or not isinstance(steps, list):
+            out[path] = steps
+            continue
+        kept = []
+        for step in steps:
+            if isinstance(step, dict) and "changed_variables" in step:
+                mark = json.dumps(step["changed_variables"], sort_keys=True, default=str)
+                if mark == last:
+                    step = {key: value for key, value in step.items() if key != "changed_variables"}
+                else:
+                    last = mark
+            kept.append(step)
+        out[path] = kept
+    return out
+
+
 @mcp.tool()
 async def get_automation_trace(
     automation_id: str,
@@ -1401,16 +1546,26 @@ async def get_automation_trace(
         {"type": "string", "enum": list(trace_path_summary.VIEWS), "default": "summary"}
     )] = trace_path_summary.DEFAULT_VIEW,
     cursor: ListCursor = "",
+    sections: str = "",
+    deduplicate: bool = False,
 ) -> str:
     """Step-by-step trace of one automation run: which trigger fired, how each
     condition evaluated, which branch each choose or if took, and where
-    execution stopped. The single best debugging tool here. For one run's
-    steps and branch path, use this tool; the delegated
-    ha_get_automation_traces returns no step detail.
+    execution stopped. The single best debugging tool here: it returns each
+    step's path and result, and with view="full" its variables.
+    automation_id is the internal id or the entity_id
+    (automation.<object_id>, resolved through the entity registry and echoed
+    as metadata.automation_id).
     view="summary" (the default) returns the trigger, the branches taken and
     one bounded row per step, without variable values, service data or
     config; a long summary pages, so pass integrity.next_cursor until it is
     null. view="full" returns Core's whole trace as 2.11.0 did.
+    With view="full" only: sections (comma-separated: trigger, conditions,
+    actions, config, error, logbook, context) keeps just those parts plus
+    the run's header, which always stays: run_id, state, script_execution,
+    timestamp, domain, item_id, last_step and the top-level trigger; config
+    also keeps blueprint_inputs. deduplicate=true leaves out an action
+    step's changed_variables when they equal the previous action step's.
     Engineering withholds credential-like and known-secret values and
     shortens strings over 2,000 characters; such a trace is marked partial
     and names the withheld categories. A value an automation resolved from
@@ -1422,13 +1577,25 @@ async def get_automation_trace(
             ErrorCode.VALIDATION_FAILURE,
             details={"field": "view", "reason": "not_a_view"},
         )
+    selected = _trace_sections_arg(sections)
+    if type(deduplicate) is not bool:
+        raise _refuse("deduplicate", "not_a_boolean")
     if view == "full":
         if cursor:
             raise GovernanceError(
                 ErrorCode.VALIDATION_FAILURE,
                 details={"field": "cursor", "reason": "not_allowed_with_full_view"},
             )
-        return await _automation_trace_full(automation_id, run_id)
+        return await _automation_trace_full(automation_id, run_id, selected, deduplicate)
+    # HAMCP-592 B5: sections and deduplicate shape the full view only.
+    if selected is not None:
+        raise _refuse("sections", "not_allowed_with_summary_view")
+    if deduplicate:
+        raise _refuse("deduplicate", "not_allowed_with_summary_view")
+    if type(automation_id) is str and "." in automation_id \
+            and not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
+        raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
+    # The cursor binds the argument as passed; it is opened before any read.
     query = trace_path_summary.summary_query(
         GET_AUTOMATION_TRACE_CURSORS,
         tool="get_automation_trace",
@@ -1436,11 +1603,12 @@ async def get_automation_trace(
         run_id=run_id,
     )
     position = trace_path_summary.open_summary_cursor(GET_AUTOMATION_TRACE_CURSORS, cursor, query)
+    item_id, entity_id = await _trace_item_id(automation_id)
     result = await ws_command(
         {
             "type": "trace/get",
             "domain": "automation",
-            "item_id": automation_id,
+            "item_id": item_id,
             "run_id": run_id,
         }
     )
@@ -1458,6 +1626,12 @@ async def get_automation_trace(
         run_id=detail.get("run_id"),
         partial=partial,
     )
+    metadata = {
+        "completeness": "partial" if partial else "complete",
+        "sanitization": trace_sanitization_evidence(sanitized),
+    }
+    if entity_id is not None:
+        metadata["automation_id"] = entity_id
     return json.dumps(
         {
             "success": True,
@@ -1468,30 +1642,42 @@ async def get_automation_trace(
             "warnings": (
                 [trace_sanitization_warning(sanitized)] if partial else []
             ),
-            "metadata": {
-                "completeness": "partial" if partial else "complete",
-                "sanitization": trace_sanitization_evidence(sanitized),
-            },
+            "metadata": metadata,
         },
         default=str,
     )
 
 
-async def _automation_trace_full(automation_id: str, run_id: str) -> str:
-    # HAMCP-446 (C1): the 2.11.0 body, byte for byte
-    # (tests/fixtures/hamcp446/full_view_goldens.json pins it).
+async def _automation_trace_full(
+    automation_id: str, run_id: str, sections: frozenset | None = None, deduplicate: bool = False,
+) -> str:
+    # HAMCP-446 (C1): the 2.11.0 body, byte for byte, for a storage id with
+    # no sections or deduplicate (tests/fixtures/hamcp446/full_view_goldens.json
+    # pins it). HAMCP-592 B5: the selection is cut before the trace exit, so
+    # a value outside it never reaches the sanitizer or the reply.
+    item_id, entity_id = await _trace_item_id(automation_id)
     result = await ws_command(
         {
             "type": "trace/get",
             "domain": "automation",
-            "item_id": automation_id,
+            "item_id": item_id,
             "run_id": run_id,
         }
     )
     sanitized = sanitize_trace_detail(
-        result, known_secrets=(ACCESS_SECRET, HA_TOKEN)
+        _trace_selected(result, sections, deduplicate), known_secrets=(ACCESS_SECRET, HA_TOKEN)
     )
     partial = trace_sanitization_partial(sanitized)
+    metadata = {
+        "completeness": "partial" if partial else "complete",
+        "sanitization": trace_sanitization_evidence(sanitized),
+    }
+    if entity_id is not None:
+        metadata["automation_id"] = entity_id
+    if sections is not None:
+        metadata["sections"] = sorted(sections)
+    if deduplicate:
+        metadata["deduplicated"] = True
     return json.dumps(
         {
             "success": True,
@@ -1500,10 +1686,7 @@ async def _automation_trace_full(automation_id: str, run_id: str) -> str:
             "warnings": (
                 [trace_sanitization_warning(sanitized)] if partial else []
             ),
-            "metadata": {
-                "completeness": "partial" if partial else "complete",
-                "sanitization": trace_sanitization_evidence(sanitized),
-            },
+            "metadata": metadata,
         },
         default=str,
     )
