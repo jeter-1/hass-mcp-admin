@@ -3286,10 +3286,10 @@ sequence:
 class _ScriptDependencyReadCapture:
     """Feature-boundary calls, not a claim of an upstream network/wire capture."""
 
-    def __init__(self, rest, websocket, transport):
+    def __init__(self, rest, websocket, transport=None):
+        # ``transport`` is unused: no upstream read is forwarded (HAMCP-592).
         self.rest = rest
         self.websocket = websocket
-        self.transport_read = transport.execute_read
         self.calls = []
         self.violations = []
 
@@ -3310,7 +3310,19 @@ class _ScriptDependencyReadCapture:
         "config/label_registry/list",
     })
 
+    # HAMCP-592: the native stored-script read (get_script_config) resolves the
+    # storage key from the script's own registry row, one entity per frame.
+    NATIVE_SCRIPT_READ_COMMANDS = frozenset({"config/entity_registry/get_entries"})
+
     async def command(self, payload):
+        if payload.get("type") in self.NATIVE_SCRIPT_READ_COMMANDS:
+            ids = payload.get("entity_ids")
+            if (set(payload) != {"type", "entity_ids"} or not isinstance(ids, list)
+                    or len(ids) != 1 or not isinstance(ids[0], str)):
+                self.violations.append("unreviewed WebSocket command shape")
+                raise AssertionError("Script dependency feature attempted an unreviewed registry read shape")
+            self.calls.append(("websocket", payload["type"], ids[0]))
+            return await self.websocket.command(payload)
         if payload.get("type") not in self.REVIEWED_WEBSOCKET_COMMANDS:
             self.violations.append("unreviewed WebSocket command")
             raise AssertionError("Script dependency feature attempted an unreviewed WebSocket command")
@@ -3318,12 +3330,11 @@ class _ScriptDependencyReadCapture:
         return await self.websocket.command(payload)
 
     async def execute_read(self, tool_name, arguments, **kwargs):
-        if tool_name != "ha_config_get_script" or set(arguments) != {"script_id"}:
-            self.violations.append("unreviewed upstream operation")
-            raise AssertionError("Script dependency feature attempted another upstream operation")
-        self.calls.append(("upstream", tool_name, arguments["script_id"]))
-        # Preserve catalog validation, dispatch ownership and all transport options.
-        return await self.transport_read(tool_name, arguments, **kwargs)
+        # HAMCP-592 (Q-I): stored scripts are read natively. Any upstream read,
+        # ha_config_get_script included, is a violation and is never sent.
+        self.calls.append(("upstream", "ha_config_get_script" if tool_name == "ha_config_get_script" else "other"))
+        self.violations.append("upstream read")
+        raise AssertionError("Script dependency feature attempted an upstream read")
 
 
 async def _remove_disposable_script_package_entry(rest, websocket, rows, key, entity):
@@ -3353,10 +3364,13 @@ async def _remove_disposable_script_package_entry(rest, websocket, rows, key, en
 
 
 async def _run_script_dependency_contract(configured, core_runtime, read_gateway):
-    """Exact disposable Core/upstream success, limitations, fault isolation and cleanup."""
+    """Exact disposable Core/native-read success, limitations, fault isolation and cleanup."""
     import inspect
     from dataclasses import replace
+    from types import SimpleNamespace
     from unittest.mock import patch
+
+    from ha_mcp_engineering.tools import compatibility, script_config
 
     rest = HomeAssistantRestClient(configured)
     websocket = HomeAssistantWebSocketClient(configured)
@@ -3459,11 +3473,32 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
         script_services = next(row["services"] for row in services if row["domain"] == "script")
         assert keys[1] in script_services
         assert renamed.split(".", 1)[1] not in script_services
-        capture = _ScriptDependencyReadCapture(rest, websocket, read_gateway._transport)
+        capture = _ScriptDependencyReadCapture(rest, websocket)
         runtime.configure(capture, capture, secret=configured.ha_token, core_runtime=core_runtime)
         service = runtime.require()
-        service.index.provider.script_reader_factory = read_gateway.script_dependency_reader
-        with patch.object(read_gateway._transport, "execute_read", capture.execute_read):
+        # HAMCP-592 (Q-I): the production native stored-script reader, composed as
+        # application.py composes it, on this lane's Core runtime and captured clients.
+        native_audit = []
+
+        def native_reader():
+            return script_config.script_dependency_reader(audit=SimpleNamespace(write=native_audit.append))
+
+        def script_reads():
+            return [call for call in capture.calls if call[:2] == ("rest", "GET")
+                    and str(call[2]).startswith("/config/script/config/")]
+
+        def package_read_observed():
+            # The stored read under the package key, after its registry row was read.
+            return (("rest", "GET", rest_path("/config/script/config/{}", package_key)) in capture.calls
+                    and ("websocket", "config/entity_registry/get_entries", identities.get(package_key))
+                    in capture.calls)
+
+        service.index.provider.script_reader_factory = native_reader
+        with (patch.object(compatibility, "CORE_READMISSION", core_runtime),
+              patch.object(compatibility, "REST_CLIENT", capture),
+              patch.object(compatibility, "WEBSOCKET_CLIENT", capture),
+              # No upstream read may be sent: the capture refuses and records any.
+              patch.object(read_gateway._transport, "execute_read", capture.execute_read)):
             # The failure reporter never prints assertion text, so a failing check
             # below carries a bounded contract_diagnostic instead: its name plus
             # counts, booleans, coverage identifiers and fixture keys only.
@@ -3475,8 +3510,11 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
                 try:
                     view["violations"] = len(capture.violations)
                     view["upstream_reads"] = sum(1 for call in capture.calls if call[0] == "upstream")
-                    view["package_read_call"] = (
-                        ("upstream", "ha_config_get_script", identities.get(package_key)) in capture.calls)
+                    view["native_script_reads"] = len(script_reads())
+                    view["registry_row_reads"] = sum(
+                        1 for call in capture.calls if call[:2] == ("websocket", "config/entity_registry/get_entries"))
+                    view["native_audit_events"] = len(native_audit)
+                    view["package_read_call"] = package_read_observed()
                     if result is not None:
                         rows = result.data.get("findings", [])
                         view["findings_total"] = len(rows)
@@ -3545,6 +3583,9 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
 
             try:
                 stage = "useful_script_analysis"
+                check = "native_reader_admitted"
+                assert native_reader() is not None
+                check = "analyze"
                 result = await service.analyze(entity_id=target, source_types=["automation", "blueprint", "script"], detail_level="evidence")
                 findings = result.data["findings"]
                 for key in keys:
@@ -3559,7 +3600,7 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
                 assert any(item.source_id == keys[4] for item in diagnostic.dynamic_references)
                 coverage = script_coverage(result)
                 check = "coverage_provider"
-                assert coverage["provider"] == "upstream_read_gateway"
+                assert coverage["provider"] == "direct_ha_api"
                 check = "coverage_partial_no_fallback"
                 assert coverage["completeness"] == "partial" and not coverage["fallback_occurred"]
                 check = "coverage_failed_items"
@@ -3569,7 +3610,13 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
                 check = "blueprint_evidence_zero"
                 assert next(row for row in result.data["source_coverage"] if row["source_type"] == "blueprint")["evidence_count"] == 0
                 check = "package_read_call"
-                assert ("upstream", "ha_config_get_script", identities[package_key]) in capture.calls
+                assert package_read_observed()
+                check = "no_upstream_read"
+                assert not any(call[0] == "upstream" for call in capture.calls)
+                check = "native_read_audit"
+                assert len(native_audit) == len(script_reads()) >= len(keys) + 1
+                assert all(event["event"] == "dependency_script_read" and event["provider"] == "direct_ha_api"
+                           and event["native_tool"] == "get_script_config" for event in native_audit)
                 stage = "script_call_paths"
                 check = "graph_analyze"
                 graph = await service.analyze(entity_id=target, source_types=["script"],
@@ -3592,7 +3639,7 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
 
             # Fault injection follows a real admitted read; no admission is fabricated.
             def mismatched_reader():
-                reader = read_gateway.script_dependency_reader()
+                reader = native_reader()
                 assert reader is not None
                 async def read(entity):
                     response = await reader.read(entity)
@@ -3611,23 +3658,24 @@ async def _run_script_dependency_contract(configured, core_runtime, read_gateway
             assert "script_response_incomplete_or_identity_mismatch: 1" in script_coverage(mismatch)["warnings"]
 
             stage = "provider_loss_injection"
-            before_loss = len([call for call in capture.calls if call[0] == "upstream"])
+            before_loss = len(script_reads())
             service.index.provider.script_reader_factory = lambda: None
             runtime.invalidate("disposable_script_provider_loss")
             lost = await service.analyze(entity_id=target, source_types=["script"], detail_level="evidence")
             assert script_coverage(lost)["completeness"] == "unavailable" and not lost.data["findings"]
-            assert len([call for call in capture.calls if call[0] == "upstream"]) == before_loss
+            assert len(script_reads()) == before_loss
             assert tuple(service.index.snapshot.findings) == shared_findings
             assert tuple(service.index.snapshot.obligations) == shared_obligations
             stage = "provider_recovery"
             # Restore the real factory and prove useful recovery through the same route.
-            service.index.provider.script_reader_factory = read_gateway.script_dependency_reader
+            service.index.provider.script_reader_factory = native_reader
             runtime.invalidate("disposable_script_provider_restored")
             recovered = await service.analyze(entity_id=target, source_types=["script"], detail_level="evidence")
             assert any(item["source_id"] == keys[0] for item in recovered.data["findings"])
         stage = "read_capture_verification"
         assert not capture.violations
-        assert all(any(call[0] == family for call in capture.calls) for family in ("rest", "websocket", "upstream"))
+        assert all(any(call[0] == family for call in capture.calls) for family in ("rest", "websocket"))
+        assert not any(call[0] == "upstream" for call in capture.calls)
     except Exception as exc:
         setattr(exc, "contract_scenario", "script_dependency")
         diagnostic = getattr(exc, "contract_diagnostic", {})

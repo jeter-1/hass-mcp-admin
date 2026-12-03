@@ -165,6 +165,9 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_todo_lists": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_system_health": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_overview": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-592 PR-5: a script's stored or loaded configuration is a
+    # configuration definition; the existing capability is reused.
+    "get_script_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -432,6 +435,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_overview": {
         "policy_id": "overview_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/states, get_config, config/area_registry/list, config/entity_registry/list, config/device_registry/list and repairs/list_issues in search.core_contracts.READS only, under the request's Core lease; Core version, counts, repair issue fields and update entity ids only; no location, URL, name, state text or attribute; shared sanitizer",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_script_config": {
+        "policy_id": "script_config_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/config/script/config/<key>, then script/config for script.<key> only when nothing is stored (404); config/entity_registry/get_entries for that one entity id under the tool's own Core lease (storage key and category only); config hash only over a stored body the reply does not redact",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {

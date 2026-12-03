@@ -588,6 +588,7 @@ SANITIZER_SITES = {
     ("dependency/script_calls.py", "extract_script_calls", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/script_calls.py", "extract_script_calls.add", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/script_sources.py", "select_script_candidates", "sanitize_untrusted_data"): (1, "analysis"),
+    ("dependency/service.py", "_exit_text", "sanitize_untrusted_data"): (1, "analysis"),
     ("entity_reconciliation/service.py", "EntityReconciliationService._finish", "sanitize_untrusted_data"): (1, "analysis"),
     ("f3_dashboard/approval_projection.py", "validate_dashboard_approval_projection", "sanitize_untrusted_data"): (1, "governance"),
     ("governance/config_validation.py", "normalize_configuration_validation", "sanitize_untrusted_data"): (2, "governance"),

@@ -461,7 +461,10 @@ def _mcp_error_code(payload: dict) -> str | None:
         for item in result.get("content", [])
         if isinstance(item, dict) and item.get("type") == "text"
     ).lower()
-    if "validation error for" in text or "unknown tool" in text:
+    # HAMCP-582 (Q-H): the SDK says "N validation errors for" when more than
+    # one field fails; that refusal is also value-free in the audit.
+    if ("validation error for" in text or "validation errors for" in text
+            or "unknown tool" in text):
         return ErrorCode.INVALID_REQUEST.value
     return ErrorCode.INTERNAL_SERVER_ERROR.value
 

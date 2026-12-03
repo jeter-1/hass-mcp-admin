@@ -567,3 +567,56 @@ stays (B1, B8).
   `ha_get_overview` (`smart_search/_overview.py` `load_hidden_set`); the native overview does not read that
   set, so in a house with the filter on, hidden entities are counted and a hidden `update.*` entity that is
   `on` is named (HAMCP-499).
+
+## 15. B8 close: twin parity and the visibility filter
+
+### 15.1 Parity at the release tip
+
+Re-checked on `release/2.14.0` at `87ce9712` (#619 merged): `tests/test_hamcp591_native_registry_lists.py`
+57 tests pass, `ParityTests` among them, and `tests/read_coverage_inventory.py --check` returns 0. Every key
+`ha_config_get_label`, `ha_config_get_category` and `ha_config_list_groups` admit maps to a native field, a
+reply key or a named exclusion (the group twin's `limit`, `offset` and `next_offset`: PC-1 cursor paging).
+These three are at full parity for the A4 retirement PR. That PR is B3's, under sheet A4's file scope; this
+section changes no route, registration or retirement list.
+
+The other HAMCP-591 twins stay: `ha_config_list_helpers` (named-OKs record), `ha_config_get_scene` (the
+single-scene body read), `ha_config_list_dashboard_resources`, `ha_get_entity_exposure`, `ha_get_zone`,
+`ha_get_todo` and `ha_get_overview` (until 2.15), and `ha_get_system_health`.
+
+### 15.2 The ha-mcp visibility filter, per tool
+
+ha-mcp 9.2.0's opt-in filter only declutters `ha_search` and `ha_get_overview`. Its opt-in `enforce` mode
+also refuses a delegated read whose arguments name a hidden entity exactly (`ENTITY_NOT_FOUND`) or whose
+arguments embed or output would name one (`ENTITY_VISIBILITY_ENFORCED`), with these exceptions
+(`visibility/enforcement.py`; `enforce` defaults to false in `visibility/model.py`):
+
+- `ha_get_state` omits the hidden parts of a visible entity's JSON and adds a warning (the outbound scrub).
+  The scrub applies only to that output: output that cannot carry the warning or still names a hidden
+  entity is refused, and an exact hidden id in its arguments is concealed as `ENTITY_NOT_FOUND` before the
+  tool runs, as for any other tool;
+- `ha_get_skill_guide`, `ha_search_tools` and `ha_dev_*` are never gated (`_UNGATED_TOOLS`,
+  `_UNGATED_PREFIX`, checked first in `_active_config`);
+- `ha_report_issue` is not gated unless `restrict_report_issue` is set.
+
+No native tool reads the hidden set, as before (HAMCP-499). In a house with the filter on:
+
+| Native tool | What a hidden entity changes |
+|---|---|
+| `list_scenes` | A hidden scene, or a scene with a hidden member, is listed. |
+| `list_labels`, `list_categories` | No entity-id field; an entity id written in a label's name, description or icon, or a category's name or icon, is returned as text (a category has no description field). |
+| `list_groups` | A hidden group and hidden member ids are listed. |
+| `list_helpers` | A hidden helper's entity id is listed. |
+| `list_dashboard_resources` | No entity-id field; an id in a resource URL's path is returned; one only in the query, fragment or user information is stripped with that part. |
+| `get_assistant_exposure` | Answers for a hidden entity id; the twin returns `ENTITY_NOT_FOUND` under enforce. |
+| `list_zones`, `list_todo_lists` | Hidden `zone.*` and `todo.*` entities are listed. |
+| `get_system_health` | No entity id or Core free text; nothing to hide. |
+| `get_overview` | Hidden entities are counted; a hidden `update.*` that is `on` is named (14.6). |
+
+Parity in 15.1 is field parity with the filter off. Each tool's section in `docs/SECURITY.md` and
+`TOOL_AUDIT.md` carries the same disclosure.
+
+### 15.3 Not checked
+
+- Enforce mode was read from ha-mcp 9.2.0 source (`51e3aac`), not run; which twin outputs it would match
+  (it also matches script, scene and automation storage-key aliases) is not tested here.
+- Live reply shapes (no live Home Assistant).

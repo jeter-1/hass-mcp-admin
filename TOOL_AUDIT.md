@@ -28,7 +28,8 @@ attribute or translation placeholder is returned (sheet B1). The first 100
 domains and areas, 50 repairs and 64 update entity ids are returned; the
 rest are counted and the result is partial. It does not read ha-mcp's
 opt-in visibility filter (HAMCP-499), so in a house with that filter on,
-hidden entities are counted. It never changes, dismisses or ignores a
+hidden entities are counted and a hidden `update.*` entity that is `on` is
+named. It never changes, dismisses or ignores a
 repair or installs an update. The delegated `ha_get_overview` stays until
 2.15 (sheet C8; B8: "the twins stay").
 
@@ -54,8 +55,9 @@ values `ha_get_system_health` returns, typed values reduced to `pending`,
 No URL, date, error text, `manage_url` or other domain's info is returned.
 It is open world because Core, when asked for system health, checks that
 it can reach the Home Assistant Cloud and version servers; Engineering
-itself contacts only Core. The delegated `ha_get_system_health` stays
-(sheet B8).
+itself contacts only Core. It does not read ha-mcp's opt-in visibility
+filter (HAMCP-499); it returns no entity id, so the filter has nothing to
+hide in it. The delegated `ha_get_system_health` stays (sheet B8).
 
 ## Zone list and to-do list list (2.14.0 build, HAMCP-591)
 
@@ -95,7 +97,9 @@ A list whose items cannot be read has `item_counts` null and the result is
 partial. It never adds, changes, moves or removes an item.
 
 Both page up to 200 (default 100) by `entity_id` with the shared PC-1
-cursor. The delegated `ha_get_zone` and `ha_get_todo` stay (sheet B1: "keep
+cursor. Neither reads ha-mcp's opt-in visibility filter (HAMCP-499), so in
+a house with that filter's enforce mode on, hidden zones and to-do lists are
+listed. The delegated `ha_get_zone` and `ha_get_todo` stay (sheet B1: "keep
 ha_get_zone, ha_get_todo, ha_get_overview until 2.15").
 
 ## Dashboard resource list and assistant exposure (2.14.0 build, HAMCP-591)
@@ -136,7 +140,12 @@ the stored `should_expose` (true, false, or null when nothing is stored),
 with `is_exposed_anywhere`. No other registry field is returned. An entity
 without a registry entry is `not_registered`, every value null and the
 result partial. `homeassistant/expose_entity/list` is never sent (sheet B3:
-"per-entity reads only now"). It never changes exposure.
+"per-entity reads only now"). It never changes exposure. Neither tool
+reads ha-mcp's opt-in visibility filter (HAMCP-499), so in a house with that
+filter's enforce mode on, `get_assistant_exposure` answers for a hidden
+entity; `list_dashboard_resources` returns no entity id field, but a
+hidden entity id in a resource URL's path is returned (one only in the
+stripped query, fragment or user information is not).
 
 The delegated `ha_config_list_dashboard_resources` and
 `ha_get_entity_exposure` stay (named-OKs record, B8: "keep the rest until
@@ -176,7 +185,9 @@ latitude, longitude and radius). A drifted field is null and named in `invalid_f
 with the shared PC-1 cursor, bound to `helper_type`. An unreadable entity
 registry, a drifted field or dropped rows make the result partial with
 reasons; an unreadable helper collection refuses the call. It never creates,
-changes, reloads or deletes a helper. The delegated `ha_config_list_helpers`
+changes, reloads or deletes a helper. It does not read ha-mcp's opt-in
+visibility filter (HAMCP-499), so in a house with that filter's enforce mode
+on, hidden helpers are listed. The delegated `ha_config_list_helpers`
 stays: it also lists `person` and config-flow helpers, which this tool does
 not read (named-OKs record beside Q-A: "ha_config_list_helpers stays").
 
@@ -213,7 +224,12 @@ read. A drifted field is null and named in `invalid_fields`. Pages of up to
 filters. A drifted field, dropped rows, a capped member list, or a redaction
 or truncation makes the result partial with reasons; an unreadable source
 refuses the call. None of them creates, changes, reloads or deletes
-anything. The delegated `ha_config_get_label`, `ha_config_get_category` and
+anything. None reads ha-mcp's opt-in visibility filter (HAMCP-499), so in a
+house with that filter's enforce mode on, `list_groups` lists hidden groups
+and hidden member ids. Labels and categories have no entity id field, but
+an entity id written in a label's name, description or icon, or a
+category's name or icon, is returned as text. The delegated
+`ha_config_get_label`, `ha_config_get_category` and
 `ha_config_list_groups` are unchanged; their retirement is a later PR
 (sheet B8).
 
@@ -243,8 +259,10 @@ a drifted field is null and named in `invalid_fields`. Pages of up to 200
 entity registry, a drifted field, a capped member list, or a redaction or
 truncation makes the result partial with reasons; unreadable states refuse
 the call. It never activates, creates, changes, reloads or deletes a scene,
-and never reads a scene body. The delegated `ha_config_get_scene` is
-unchanged.
+and never reads a scene body. It does not read ha-mcp's opt-in visibility
+filter (HAMCP-499), so in a house with that filter's enforce mode on, hidden
+scenes and hidden members are listed. The delegated `ha_config_get_scene`
+is unchanged.
 
 ## Dashboard view and card slices (2.14.0 build, HAMCP-594)
 
@@ -429,6 +447,14 @@ search row below.
   as well as an internal id, returns the structured envelope with
   `metadata.automation_id` and `metadata.config_source`, and marks a cut
   configuration with `data.response_completeness`.
+- **`get_entity` and `get_automation_config` (HAMCP-582).** `get_entity`
+  takes up to 50 entity_ids and `fields`/`attribute_keys` projections.
+  `get_automation_config` adds `metadata.config_hash` (null with a reason when
+  the loaded config is served or a value is redacted), the entity registry
+  row, category, references and `search/related`, read under a separate
+  enrichment lease; when that is not admitted they are null with
+  `enrichment_not_admitted`. `tests/test_hamcp541_parity_matrix.py` marks
+  each delegated field parity, equivalent, gap or accepted.
 - **`list_entity_registry` (HAMCP-578).** Each row adds `entity_category`,
   as Core sends it. No new read.
 - **`get_logbook` (HAMCP-577).** Name mode also matches a row by its own
