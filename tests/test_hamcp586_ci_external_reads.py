@@ -238,7 +238,7 @@ class CachedDownloadTests(unittest.TestCase):
         self.cache = self.root / "codeload-cache"
         self.output = self.root / "work" / "core.tar.gz"
         self.output.parent.mkdir()
-        self.entry = self.cache / f"{BODY_SHA}.tar.gz"
+        self.entry = self.cache / f"{BODY_SHA}-{hashlib.sha256(CORE_URL.encode()).hexdigest()[:16]}.tar.gz"
         self.clock = Clock()
 
     def fetch(self, opener, sha256=BODY_SHA, url=CORE_URL, token=SYNTHETIC_TOKEN):
@@ -273,6 +273,49 @@ class CachedDownloadTests(unittest.TestCase):
         self.assertEqual(len(opener.requests), 1)
         # The rejected copy leaves no partial file beside the output.
         self.assertEqual(sorted(p.name for p in self.output.parent.iterdir()), ["core.tar.gz"])
+
+    def test_an_entry_stored_through_one_url_form_is_not_a_hit_for_another(self):
+        # #611 r1 F1: the Core probe tries legacy.tar.gz, then tar.gz, with one
+        # pin. A tar.gz store must not answer the legacy URL from the cache.
+        self.assertEqual(self.fetch(FakeOpener(FakeResponse()))["cache"], "stored")
+        legacy = CORE_URL.replace("/tar.gz/", "/legacy.tar.gz/")
+        self.assertNotEqual(legacy, CORE_URL)
+        opener = FakeOpener(FakeResponse(b"synthetic legacy-form bytes"))
+        with self.assertRaises(retry.GitHubReadError):
+            self.fetch(opener, url=legacy)
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(opener.requests[0][0].full_url, legacy)
+        # The form that produced the bytes is still a hit.
+        hit = FakeOpener()
+        self.assertEqual(self.fetch(hit)["cache"], "hit")
+        self.assertEqual(hit.requests, [])
+        self.assertEqual(sorted(p.name for p in self.cache.iterdir()), [self.entry.name])
+
+    def test_a_digest_only_entry_from_an_earlier_format_is_never_a_hit(self):
+        # A file named only by the digest is not this URL's entry: it is never
+        # read, and the archive is downloaded and checked against the pin.
+        self.cache.mkdir()
+        old_format = self.cache / f"{BODY_SHA}.tar.gz"
+        old_format.write_bytes(BODY)
+        opener = FakeOpener(FakeResponse())
+        self.assertEqual(self.fetch(opener)["cache"], "stored")
+        self.assertEqual(len(opener.requests), 1)
+        self.assertEqual(self.output.read_bytes(), BODY)
+        self.assertEqual(self.entry.read_bytes(), BODY)
+
+    def test_every_hit_checks_the_digest(self):
+        self.cache.mkdir()
+        self.entry.write_bytes(BODY)
+        checked = []
+        restore = retry.restore_cached
+
+        def recording(entry, output, sha256):
+            checked.append((entry, sha256))
+            return restore(entry, output, sha256)
+
+        with patch.object(retry, "restore_cached", recording):
+            self.assertEqual(self.fetch(FakeOpener())["cache"], "hit")
+        self.assertEqual(checked, [(self.entry, BODY_SHA)])
 
     def test_a_directory_entry_is_a_miss(self):
         self.entry.mkdir(parents=True)

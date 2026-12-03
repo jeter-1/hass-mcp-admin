@@ -12,9 +12,10 @@ One retry policy serves two read-only transports:
   fetched tokenless, and then only against a required pinned SHA-256
   (HAMCP-309).  The mode is logged; with a token present nothing changes.
   With ``--cache-dir`` (HAMCP-586) the exact pin is required: an entry named
-  by that digest is used only when it is a regular file (never through a
-  symlink) whose bytes match, and then no request is made; anything else is
-  discarded and downloaded as before, and the verified archive is stored.
+  by that digest and the URL is used only when it is a regular file (never
+  through a symlink) whose bytes match, and then no request is made; anything
+  else is discarded and downloaded as before, and the verified archive is
+  stored.
 * ``api-get`` runs one repository-relative ``gh api`` GET (gh authenticates
   with ``GH_TOKEN``); ``--include`` exposes the HTTP status and Retry-After.
 
@@ -560,7 +561,9 @@ def cached_download(url, output, token, sha256, cache_dir, opener=None, tokenles
     if not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise ValueError("cache_pin_missing")
     output = Path(output)
-    entry = Path(cache_dir) / f"{sha256}.tar.gz"
+    # Bound to the URL too: one pin probed through two URL forms must not let
+    # a hit stand for the form that did not produce those bytes (#611 r1 F1).
+    entry = Path(cache_dir) / f"{sha256}-{hashlib.sha256(url.encode()).hexdigest()[:16]}.tar.gz"
     size = restore_cached(entry, output, sha256)
     if size is not None:
         return {"bytes": size, "sha256": sha256, "cache": "hit"}
