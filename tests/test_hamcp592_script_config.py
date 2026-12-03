@@ -33,7 +33,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
 
-from ha_mcp_engineering import secret_paths  # noqa: E402
+from ha_mcp_engineering import capabilities, secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
@@ -198,6 +198,12 @@ class StoredReadTests(unittest.IsolatedAsyncioTestCase):
                     entry(categories=categories))})
                 self.assertIsNone(reply["metadata"]["category"])
                 self.assertEqual(reply["metadata"]["enrichment_notes"], [])
+        for value in (7, None, ["synthetic"]):
+            with self.subTest(category=value):
+                reply, _, _, _ = await run(frames={"config/entity_registry/get_entries": entries(
+                    entry(categories={"script": value}))})
+                self.assertIsNone(reply["metadata"]["category"])
+                self.assertEqual(reply["metadata"]["enrichment_notes"], ["entity_row_unavailable"])
 
     async def test_a_hash_golden_over_another_body(self):
         body = {"alias": "Café ☕", "fields": {"level": {"selector": {"number": {"min": 0.5}}}},
@@ -325,6 +331,25 @@ class LeaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply["metadata"]["enrichment_notes"], ["enrichment_not_admitted"])
                 self.assertEqual(steps(lease)[-1], "finish")
 
+    async def test_a_read_that_completed_but_was_not_admitted_serves_nothing_leased(self):
+        # Pins the contract, not the lease internals: whatever the read set is
+        # dropped when the lease reports it was not admitted.
+        renamed = "script.synthetic_renamed"
+
+        async def completed_then_refused(read):
+            await read(compatibility.ws_command)
+            return False
+
+        frames = {"config/entity_registry/get_entries": entries(entry(renamed), renamed)}
+        with patch.object(compatibility, "_under_enrichment_lease", completed_then_refused):
+            reply, rest, ws, _ = await run(
+                renamed, rest={"/config/script/config/synthetic_renamed": BODY}, frames=frames)
+        self.assertEqual(ws.await_count, 1)
+        self.assertEqual(paths(rest), ["/config/script/config/synthetic_renamed"])
+        self.assertEqual(reply["metadata"]["script_id"], "synthetic_renamed")
+        self.assertIsNone(reply["metadata"]["category"])
+        self.assertEqual(reply["metadata"]["enrichment_notes"], ["enrichment_not_admitted"])
+
     async def test_the_gateway_authorizer_must_also_admit_the_frame(self):
         lease = Lease()
 
@@ -419,7 +444,9 @@ class RefusalTests(unittest.IsolatedAsyncioTestCase):
 
     BAD = ("", "script.", "Script.synthetic", "SYNTHETIC", "light.synthetic", "script.script.synthetic",
            "a" * 122, "script." + "a" * 122, "synthetic/../x", "synthetic%2Fx", " synthetic",
-           "synthetic\n", "synthétic", "synthetic-key", "script.synthetic.x")
+           "synthetic\n", "synthétic", "synthetic-key", "script.synthetic.x",
+           # Each has one character outside [a-z0-9_] and nothing else to refuse.
+           "synthetic/x", "script.synthetic/x", "synthetic x", "synthetic:x")
 
     async def test_a_bad_identifier_is_refused_before_any_read(self):
         for value in (*self.BAD, None, 7, ["synthetic"], {"script_id": "synthetic"}):
@@ -527,6 +554,20 @@ class OverLimitTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply["metadata"]["script_id"], KEY)
                 self.assertLessEqual(len(json.dumps(reply)), 60_000)
 
+    async def test_a_reply_that_cannot_carry_the_cut_configuration_fails(self):
+        # As get_automation_config (test_hamcp541_native_q19a_class): no room
+        # once the dispatcher's metadata is reserved, or a reserve so small the
+        # cut configuration no longer fits, fails the call.
+        for reserve in (60_000, -40_000):
+            with self.subTest(reserve=reserve), \
+                    patch.object(compatibility, "_DISPATCH_METADATA_RESERVE", reserve):
+                reply, _, _, _ = await run(rest={STORED: BIG})
+                self.assertFalse(reply["success"], reply)
+                self.assertEqual(reply["error_code"], "internal_invariant_violation")
+                self.assertEqual(reply["metadata"]["script_id"], KEY)
+                self.assertNotIn("config_source", reply["metadata"])
+                self.assertIsNone(reply.get("data"))
+
     async def test_a_body_within_the_limit_is_whole_and_complete(self):
         body = {**BODY, "description": "d" * 50_000}
         reply, _, _, _ = await run(rest={STORED: body})
@@ -571,6 +612,19 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(policy["policy_id"], "script_config_read_v1")
         self.assertEqual((policy["access"], policy["orchestrator"], policy["writes_allowed"],
                           policy["fallback_policy"]), ("read", "engineering", "none", "none"))
+
+    def test_the_capability_entries_are_native_reads_without_fallback(self):
+        entry = capabilities.capability_for_tool("get_script_config")
+        self.assertEqual((entry["status"], entry["risk"], entry["operation_class"], entry["routing"],
+                          entry["provider"], entry["data_providers"], entry["fallback"], entry["policy"],
+                          entry["direct_write_allowed"]),
+                         ("beta_native", "read", "read", "engineering_native", "engineering",
+                          ["direct_ha_api"], "none", "script_config_read_v1", False))
+        [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == "get_script_config"]
+        self.assertEqual((matrix["capability"], matrix["selected_provider"], matrix["fallback_policy"],
+                          matrix["trust_mode"], matrix["trust_profile"]),
+                         ("configuration_definitions", "engineering", "none", "reviewed_native_read",
+                          "script-config-read-v1"))
 
     def test_the_core_requirement_is_the_basic_read_pair(self):
         self.assertEqual(static_tool_requirements("get_script_config"),

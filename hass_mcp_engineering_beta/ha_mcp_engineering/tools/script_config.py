@@ -84,8 +84,8 @@ async def _resolve(entity_id: str, key: str, notes: list[str]) -> tuple[str, str
         if entry is None or entry.get("platform") != "script":
             notes.append("entity_row_unavailable")
             return
-        category = entry.get("categories", {}).get("script")
-        leased["category"] = category if type(category) is str else None
+        # _checked_entry refused any category value that is not a string.
+        leased["category"] = entry.get("categories", {}).get("script")
         stored = _storage_key(entry)
         if stored is None:
             notes.append("storage_key_not_resolved")
