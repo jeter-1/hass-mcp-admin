@@ -42,6 +42,7 @@ from unittest.mock import AsyncMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
+from ha_mcp_engineering import sanitization  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 KNOWN_SECRET = "hamcp592-synthetic-known-secret-7f3a91c2"
@@ -254,6 +255,27 @@ class SecretTests(BlueprintCase):
         self.assertIn("One or more unsafe fields were replaced because sanitization failed.",
                       payload["warnings"])
 
+    async def test_field_sanitization_failure_is_warned(self):
+        # One parsed field whose scan fails is replaced; the clean text in
+        # ``data`` is unaffected, and the reply still says a field was replaced.
+        planted = "hamcp592-synthetic-unscannable-field"
+        text = f"blueprint:\n  name: Synthetic\n  description: {planted}\n"
+        scan = sanitization._Sanitizer._sanitize_string
+
+        def fail_on_planted(sanitizer, value):
+            if value == planted:
+                raise RuntimeError("synthetic scan failure")
+            return scan(sanitizer, value)
+
+        with patch.object(sanitization._Sanitizer, "_sanitize_string", fail_on_planted):
+            payload = await self.payload(text)
+        self.assertEqual(payload["data"], text)
+        self.assertEqual(payload["metadata"]["blueprint_metadata"]["description"],
+                         sanitization.SANITIZATION_FAILURE_MARKER)
+        self.assertNotIn(planted, json.dumps(payload["metadata"]))
+        self.assertIn("One or more unsafe fields were replaced because sanitization failed.",
+                      payload["warnings"])
+
     def test_truncation_marker_is_appended_after_the_pass(self):
         prefix = "blueprint:\n  name: Long\n  description: "
         text = prefix + KNOWN_SECRET + " " + "y" * compatibility.MAX_CHARS
@@ -446,6 +468,23 @@ class BoundTests(BlueprintCase):
         meta = (await self.payload(text))["metadata"]
         self.assertIn("config", meta)
 
+    async def test_shared_node_depth_bound_is_exact(self):
+        # ``a`` anchors n nested lists at level 1, so its innermost list is n
+        # levels below the root. The alias under m nested lists sits at level
+        # m + 1 and reaches n - 1 levels further: its innermost list is at
+        # level m + n, which must not pass the bound.
+        bound = compatibility.MAX_BLUEPRINT_DEPTH
+        n = 30
+
+        def shape(m: int) -> str:
+            return f"a: &a {'[' * n}{']' * n}\nb: {'[' * m}*a{']' * m}\n"
+
+        within, over = shape(bound - n), shape(bound - n + 1)
+        self.assertIn("config", (await self.payload(within))["metadata"])
+        payload = await self.payload(over)
+        self.assertIn(compatibility.BLUEPRINT_STRUCTURE_WARNING, payload["warnings"])
+        self.assertNotIn("config", payload["metadata"])
+
     async def test_recursive_alias_is_refused(self):
         for text in ("a: &a [*a]\n", "blueprint:\n  name: R\n  input: &i {x: *i}\n"):
             with self.subTest(text=text):
@@ -498,6 +537,19 @@ class BoundTests(BlueprintCase):
                 self.assertNotIn("config", payload["metadata"])
                 self.assertNotIn("inputs", payload["metadata"])
                 self.assertIsNone(payload["metadata"]["name"])
+
+
+    async def test_non_mapping_root_is_refused_before_the_bounds_walk_and_construction(self):
+        # A recursive sequence root would also fail the bounds walk; it is
+        # refused as not a mapping first, and nothing is constructed.
+        for text in ("&a [*a]\n", "- just\n- a list\n", "plain scalar\n"):
+            with self.subTest(text=text), \
+                    patch.object(compatibility._BlueprintLoader, "construct_document") as construct:
+                payload = await self.payload(text)
+            construct.assert_not_called()
+            self.assertEqual(payload["data"], text)
+            self.assertIn(compatibility.BLUEPRINT_PARSE_WARNING, payload["warnings"])
+            self.assertNotIn(compatibility.BLUEPRINT_STRUCTURE_WARNING, payload["warnings"])
 
 
 class RefusalTests(BlueprintCase):
