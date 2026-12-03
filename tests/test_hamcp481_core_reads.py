@@ -92,6 +92,8 @@ EXPECTED_TABLE = {
     "dashboard_resource_mode": ("websocket", "lovelace/info", "core.basic_websocket_read", False, "info"),
     "entity_exposure_entries": ("websocket", "config/entity_registry/get_entries", "core.basic_websocket_read",
                                 False, "exposure_entries"),
+    # HAMCP-591 (Q-A, additive): list_todo_lists' per-list item read (counts only).
+    "todo_items": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_items"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -354,10 +356,11 @@ class ContractTableTests(unittest.TestCase):
         # HAMCP-447: a dashboard configuration is scored and dropped, never kept.
         # HAMCP-591: ``scoped_rows`` is the category registry list by scope;
         # ``listed``, ``info`` and ``exposure_entries`` are the dashboard
-        # resource list, the resource mode and one entity's exposure.
+        # resource list, the resource mode and one entity's exposure;
+        # ``todo_items`` is one to-do list's items, kept only as counts.
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
-                          "exposure_entries"})
+                          "exposure_entries", "todo_items"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config", "GET /config/scene/config/{}"})
 

@@ -29,6 +29,7 @@ from ..search.core_reads import INVALID
 from . import contracts as c
 from .projections import (
     project_category, project_group, project_helper, project_label, project_resource, project_scene,
+    project_todo_list, project_zone,
 )
 
 
@@ -162,6 +163,18 @@ def _platform(entity_id: str, registry, invalid: list[str]) -> tuple[str | None,
     return platform, "resolved"
 
 
+def _listing(rows: Iterable[tuple[str, Any]], reasons: set[str], position, *,
+             known_secrets: tuple, codec: CursorCodec) -> tuple:
+    """``(clean, entries, digest, offset)``: the sanitized identities and the
+    cursor's checked position in them."""
+
+    clean = _Cleaner(known_secrets)
+    entries = _identities(clean, rows, reasons)
+    digest = paging.set_digest(codec, [entry[0] for entry in entries])
+    offset = position.require_set(codec, digest, len(entries))
+    return clean, entries, digest, offset
+
+
 def _list(
     contract: c.ListContract,
     request: c.ListRequest,
@@ -175,18 +188,18 @@ def _list(
     known_secrets: tuple,
     codec: CursorCodec,
     budget: int,
+    listing: tuple | None = None,
 ) -> dict:
     """One page of ``rows`` (``(raw_id, row)``), each projected only when
     it falls in the page's window.
 
     ``project`` returns a row's fields, its sorted invalid field names and
-    its own reasons beside ``field_drift``.
+    its own reasons beside ``field_drift``. ``listing`` is ``_listing``'s
+    result when the caller needed the window before projecting.
     """
 
-    clean = _Cleaner(known_secrets)
-    entries = _identities(clean, rows, reasons)
-    digest = paging.set_digest(codec, [entry[0] for entry in entries])
-    offset = position.require_set(codec, digest, len(entries))
+    clean, entries, digest, offset = listing or _listing(rows, reasons, position,
+                                                         known_secrets=known_secrets, codec=codec)
 
     window, tallies, row_reasons = [], {}, {}
     for key, raw_id, row, id_tally in entries[offset: offset + request.limit]:
@@ -551,3 +564,98 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
     return reply
+
+
+async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                     known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of zones, or a closed ``contracts.refusal``.
+
+    A zone's ``source`` is ``storage`` when its entity is registered on the
+    ``zone`` platform (its stored id is the ``unique_id``), ``not_stored``
+    when it is not registered or is another platform's (a YAML zone,
+    ``zone.home``), and ``None`` when the registry cannot say.
+    """
+
+    contract = c.ZONES
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, zone_states = await _read(contract, session_factory,
+                                       lambda session: session.inventory("states"))
+    try:
+        entities = await session.inventory("entity_registry")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+
+    # A dropped state row may have been a zone.
+    reasons = _source_reasons(zone_states)
+    if entities.status == core.UNAVAILABLE:
+        reasons.add("entity_registry_unavailable")
+    else:
+        # Registry drift counts only through a zone's own source.
+        reasons |= _source_reasons(entities)
+    rows = ((entity_id, row) for entity_id, row in zone_states.value.items() if entity_id.startswith("zone."))
+
+    def project(entity_id, row):
+        fields, drifted = project_zone(entity_id, row)
+        invalid = set(drifted)
+        drift: list[str] = []
+        platform, status = _platform(entity_id, entities, drift)
+        source = zone_id = None
+        if drift:
+            invalid.add("source")
+        elif status == "not_registered" or (status == "resolved" and platform != "zone"):
+            source = "not_stored"
+        elif status == "resolved":
+            unique_id = entities.value[entity_id].get("unique_id")
+            if type(unique_id) is str:
+                source, zone_id = "storage", unique_id
+            else:
+                invalid.add("zone_id")
+        return {"zone_id": zone_id, "source": source, **fields}, sorted(invalid), set()
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                          known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of to-do lists with their item counts by status, or a
+    closed ``contracts.refusal``.
+
+    Item counts are read only for the page's window, one ``todo/item/list``
+    read per list, after the cursor is checked. A list whose read fails has
+    ``item_counts`` null and the result is partial; no item's text is read
+    out (sheet C4).
+    """
+
+    contract = c.TODO_LISTS
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, todo_states = await _read(contract, session_factory,
+                                       lambda session: session.inventory("states"))
+    # A dropped state row may have been a to-do list.
+    reasons = _source_reasons(todo_states)
+    rows = [(entity_id, row) for entity_id, row in todo_states.value.items() if entity_id.startswith("todo.")]
+    listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
+    _clean, entries, _digest, offset = listing
+    try:
+        counts = await session.todo_item_counts([entry[1] for entry in entries[offset: offset + request.limit]])
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+
+    def project(entity_id, row):
+        fields, invalid = project_todo_list(row)
+        outcome = None if counts.status == core.UNAVAILABLE else counts.items.get(entity_id)
+        if outcome is None or outcome.status == core.UNAVAILABLE:
+            return {**fields, "item_counts": None}, invalid, {"item_counts_unavailable"}
+        own = set()
+        if outcome.value["unrecognized"]:
+            own.add("unrecognized_item_status")
+        elif outcome.status == core.PARTIAL:
+            own.add("field_drift")
+        return {**fields, "item_counts": dict(outcome.value)}, invalid, own
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget, listing=listing)

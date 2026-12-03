@@ -1,6 +1,6 @@
 """Public native read-only lists (HAMCP-591: labels, categories, groups,
-storage helpers, dashboard resources and one entity's assistant exposure;
-scenes, HAMCP-445).
+storage helpers, dashboard resources, one entity's assistant exposure, zones
+and to-do lists; scenes, HAMCP-445).
 
 The input boundary validates the raw arguments before SDK coercion and never
 reflects a refused value. Each report reuses native search's Core read
@@ -33,6 +33,8 @@ CATEGORY_CURSORS = CursorCodec(contracts.CATEGORIES.name)
 GROUP_CURSORS = CursorCodec(contracts.GROUPS.name)
 HELPER_CURSORS = CursorCodec(contracts.HELPERS.name)
 RESOURCE_CURSORS = CursorCodec(contracts.DASHBOARD_RESOURCES.name)
+ZONE_CURSORS = CursorCodec(contracts.ZONES.name)
+TODO_CURSORS = CursorCodec(contracts.TODO_LISTS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -49,6 +51,10 @@ _RESOURCES_PARTIAL = ("The resource list is partial: see partial_reasons and eac
                       "invalid_fields.")
 _EXPOSURE_PARTIAL = ("The exposure answer is partial: see partial_reasons, entity_status and "
                      "invalid_fields.")
+_ZONES_PARTIAL = ("The zone list is partial: see partial_reasons and each zone's invalid_fields "
+                  "and source.")
+_TODO_PARTIAL = ("The to-do list list is partial: see partial_reasons and each list's invalid_fields "
+                 "and item_counts.")
 _REDACTED = ("Engineering withheld credential-like text or shortened long strings; see "
              "redaction.")
 
@@ -252,6 +258,49 @@ async def get_assistant_exposure(
                       {"entity_id": entity_id}, service.get_assistant_exposure)
 
 
+async def list_zones(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant zones without their locations. Read-only.
+
+    Each zone's entity_id, name, icon, radius (meters), passive and
+    editable, source (storage with its stored zone_id, not_stored for a
+    YAML zone or zone.home, null when the entity registry cannot say) and
+    how many persons and device trackers are in it. Latitude, longitude
+    and the person and tracker ids are never returned; zone.home's name
+    is withheld (name_withheld). Pages in entity_id order: pass
+    next_cursor back as cursor while has_more is true; a changed zone set
+    refuses the cursor. An unreadable entity registry or an unexpected
+    field makes the result partial with reasons. Never creates, changes
+    or deletes a zone.
+    """
+
+    return await _run(contracts.ZONES, "Returned zones.", _ZONES_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_zones(request, codec=ZONE_CURSORS, **kwargs))
+
+
+async def list_todo_lists(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant to-do lists with item counts. Read-only.
+
+    Each list's entity_id, name, icon, supported_features and item_counts
+    (total, needs_action, completed, no_status, unrecognized), read for
+    the page's lists only. No item's text, due date or description is
+    returned. A list whose items cannot be read has item_counts null and
+    the result is partial. Pages in entity_id order: pass next_cursor back
+    as cursor while has_more is true; a changed set of lists refuses the
+    cursor. Never adds, changes, moves or removes an item.
+    """
+
+    return await _run(contracts.TODO_LISTS, "Returned to-do lists.", _TODO_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_todo_lists(request, codec=TODO_CURSORS, **kwargs))
+
+
 class NativeListTool(Tool):
     async def run(self, arguments, context=None, convert_result=False):
         try:
@@ -299,3 +348,11 @@ def registered_dashboard_resources_tool() -> Tool:
 
 def registered_assistant_exposure_tool() -> Tool:
     return _registered(get_assistant_exposure)
+
+
+def registered_zones_tool() -> Tool:
+    return _registered(list_zones)
+
+
+def registered_todo_lists_tool() -> Tool:
+    return _registered(list_todo_lists)

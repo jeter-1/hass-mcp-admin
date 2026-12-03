@@ -230,3 +230,67 @@ def project_resource(row: Any) -> tuple[dict[str, Any], list[str]]:
         invalid.append("url")
         url = None
     return {"type": resource_type, "url": url, "url_withheld": withheld}, sorted(invalid)
+
+
+def _id_count(attributes: dict, key: str, field: str, invalid: list[str]) -> int | None:
+    """How many ids a list attribute holds; the ids are never read out.
+    Absent or null is ``None``, not drift."""
+
+    ids = attributes.get(key)
+    if ids is None:
+        return None
+    if type(ids) is list and all(type(item) is str for item in ids):
+        return len(ids)
+    invalid.append(field)
+    return None
+
+
+def project_zone(entity_id: str, row: dict) -> tuple[dict[str, Any], list[str]]:
+    """A ``zone.*`` state row's allowlisted attributes and sorted invalid
+    names.
+
+    ``latitude``, ``longitude``, the ``persons`` and ``device_trackers`` ids
+    and the state are never read (sheet C3); only the two id counts are.
+    ``zone.home``'s name is the home's location name, so it is withheld.
+    """
+
+    attributes = row.get("attributes")
+    withheld = entity_id == "zone.home"
+    if attributes is INVALID or type(attributes) is not dict:
+        return ({"name": None, "name_withheld": withheld, "icon": None, "radius": None, "passive": None,
+                 "editable": None, "person_count": None, "device_tracker_count": None}, ["attributes"])
+    invalid: list[str] = []
+    name = None if withheld else _optional_str(attributes, "friendly_name", "name", invalid)
+    icon = _optional_str(attributes, "icon", "icon", invalid)
+    radius = attributes.get("radius")
+    if radius is not None and type(radius) not in (int, float):
+        invalid.append("radius")
+        radius = None
+    flags = {}
+    for key in ("passive", "editable"):
+        value = attributes.get(key)
+        if value is not None and type(value) is not bool:
+            invalid.append(key)
+            value = None
+        flags[key] = value
+    return ({"name": name, "name_withheld": withheld, "icon": icon, "radius": radius, **flags,
+             "person_count": _id_count(attributes, "persons", "person_count", invalid),
+             "device_tracker_count": _id_count(attributes, "device_trackers", "device_tracker_count", invalid)},
+            sorted(invalid))
+
+
+def project_todo_list(row: dict) -> tuple[dict[str, Any], list[str]]:
+    """A ``todo.*`` state row's allowlisted attributes and sorted invalid
+    names. The state (the open item count) is never read."""
+
+    attributes = row.get("attributes")
+    if attributes is INVALID or type(attributes) is not dict:
+        return {"name": None, "icon": None, "supported_features": None}, ["attributes"]
+    invalid: list[str] = []
+    name = _optional_str(attributes, "friendly_name", "name", invalid)
+    icon = _optional_str(attributes, "icon", "icon", invalid)
+    features = attributes.get("supported_features")
+    if features is not None and type(features) is not int:
+        invalid.append("supported_features")
+        features = None
+    return {"name": name, "icon": icon, "supported_features": features}, sorted(invalid)

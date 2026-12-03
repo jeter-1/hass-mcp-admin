@@ -151,7 +151,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "list_scenes",  # + HAMCP-445
                           "list_labels", "list_categories", "list_groups",  # + HAMCP-591
                           "list_helpers",  # + HAMCP-591
-                          "list_dashboard_resources", "get_assistant_exposure"})  # + HAMCP-591
+                          "list_dashboard_resources", "get_assistant_exposure",  # + HAMCP-591
+                          "list_zones", "list_todo_lists"})  # + HAMCP-591
         # HAMCP-541 is undone first: it is newer than every other change to its two tools.
         from hamcp541_descriptor_changes import without_hamcp541_descriptor_changes  # + HAMCP-541
         current = without_hamcp541_descriptor_changes(self, current)
