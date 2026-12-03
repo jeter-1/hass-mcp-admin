@@ -10,9 +10,12 @@ inputs (``device_id``, ``entity_id``, ``area_id``, ``integration``,
 its first paragraph. A2 adds the structured history and statistics inputs to
 ``get_history`` and makes ``entity_id`` optional (default ""); A9 adds
 paging, filters and projections to ``list_services``; A3 appends the reply
-shape to ``render_template``'s description. Historical descriptor pins remove
-exactly those inputs and that text (and restore ``entity_id``), asserting each
-is present once, so every other byte stays pinned. Undo this first: it is
+shape to ``render_template``'s description. B5 adds paging (``limit``,
+``offset``, ``order``) to ``list_automation_traces`` and ``sections`` and
+``deduplicate`` to ``get_automation_trace``, and rewrites both descriptions.
+Historical descriptor pins remove exactly those inputs and that text (and
+restore ``entity_id``, and B5's earlier descriptions whole), asserting each is
+present once, so every other byte stays pinned. Undo this first: it is
 newer than every other pinned change to these descriptors.
 """
 
@@ -92,6 +95,15 @@ HAMCP592_ADDED_INPUTS = {
         "offset": {**INTEGER_OR_NULL, "title": "Offset"},
     },
     "render_template": {},
+    "list_automation_traces": {
+        "limit": {**INTEGER_OR_NULL, "title": "Limit"},
+        "offset": {**INTEGER_OR_NULL, "title": "Offset"},
+        "order": {**enum_or_null("newest", "oldest"), "title": "Order"},
+    },
+    "get_automation_trace": {
+        "sections": {"default": "", "title": "Sections", "type": "string"},
+        "deduplicate": {"default": False, "title": "Deduplicate", "type": "boolean"},
+    },
 }
 # A2: entity_id was required with no default; a structured read may name
 # entity_ids instead.
@@ -185,7 +197,77 @@ HAMCP592_ANCHORS = {
     "list_services": "    filter) when you need complete field metadata.",
     "render_template": "    template logic before putting it in an automation.",
 }
-HAMCP592_TOOLS = tuple(HAMCP592_INSERTED_TEXT)
+# HAMCP-592 B5 rewrites the two automation trace descriptions (entity_id
+# input, paging, sections); historical pins restore the whole earlier text.
+HAMCP592_REPLACED_DESCRIPTIONS = {
+    "list_automation_traces": {
+        "before": (
+            'List recent execution traces for an automation. automation_id is the\n'
+            "    internal id (the 'id' attribute, not the entity_id) — get it from\n"
+            '    list_automations. Returns run_ids, timestamps, and last_step, with each\n'
+            "    run's trigger description (credential-screened, at most 200 characters)\n"
+            '    and not_triggered.\n'
+            '    Returns an object: traces, returned, source_truncated and retention. Core\n'
+            "    keeps only each automation's newest traces (default 5), so older runs are\n"
+            '    not listed.'
+        ),
+        "after": (
+            'List recent execution traces for an automation, by internal id (the\n'
+            "    'id' attribute) or by entity_id (automation.<object_id>, resolved through\n"
+            '    the entity registry). Returns run_ids, timestamps, and last_step, with\n'
+            "    each run's trigger description (credential-screened, at most 200\n"
+            '    characters) and not_triggered.\n'
+            "    Pages: limit (1-100, default 100), offset (default 0) and order ('newest',\n"
+            "    the default, or 'oldest'); has_more says whether runs remain past this\n"
+            '    page.\n'
+            '    Returns an object: automation_id (the entity_id passed, when the\n'
+            '    registry knows it, else null), traces, returned, total_available,\n'
+            '    offset, order, has_more, source_truncated and retention. Core keeps only\n'
+            "    each automation's newest traces (default 5), so older runs are not\n"
+            '    listed.'
+        ),
+    },
+    "get_automation_trace": {
+        "before": (
+            'Step-by-step trace of one automation run: which trigger fired, how each\n'
+            '    condition evaluated, which branch each choose or if took, and where\n'
+            "    execution stopped. The single best debugging tool here. For one run's\n"
+            '    steps and branch path, use this tool; the delegated\n'
+            '    ha_get_automation_traces returns no step detail.\n'
+            '    view="summary" (the default) returns the trigger, the branches taken and\n'
+            '    one bounded row per step, without variable values, service data or\n'
+            '    config; a long summary pages, so pass integrity.next_cursor until it is\n'
+            '    null. view="full" returns Core\'s whole trace as 2.11.0 did.\n'
+            '    Engineering withholds credential-like and known-secret values and\n'
+            '    shortens strings over 2,000 characters; such a trace is marked partial\n'
+            '    and names the withheld categories. A value an automation resolved from\n'
+            '    !secret is withheld only when it matches a credential pattern.'
+        ),
+        "after": (
+            'Step-by-step trace of one automation run: which trigger fired, how each\n'
+            '    condition evaluated, which branch each choose or if took, and where\n'
+            '    execution stopped. The single best debugging tool here: it returns each\n'
+            "    step's path, result and variables.\n"
+            '    automation_id is the internal id or the entity_id\n'
+            '    (automation.<object_id>, resolved through the entity registry and echoed\n'
+            '    as metadata.automation_id).\n'
+            '    view="summary" (the default) returns the trigger, the branches taken and\n'
+            '    one bounded row per step, without variable values, service data or\n'
+            '    config; a long summary pages, so pass integrity.next_cursor until it is\n'
+            '    null. view="full" returns Core\'s whole trace as 2.11.0 did.\n'
+            '    With view="full" only: sections (comma-separated: trigger, conditions,\n'
+            '    actions, config, error, logbook, context) keeps just those parts plus\n'
+            "    the run's header (run_id, state, timestamps, last_step); deduplicate=true\n"
+            "    leaves out an action step's changed_variables when they equal the\n"
+            "    previous action step's.\n"
+            '    Engineering withholds credential-like and known-secret values and\n'
+            '    shortens strings over 2,000 characters; such a trace is marked partial\n'
+            '    and names the withheld categories. A value an automation resolved from\n'
+            '    !secret is withheld only when it matches a credential pattern.'
+        ),
+    },
+}
+HAMCP592_TOOLS = (*HAMCP592_INSERTED_TEXT, *HAMCP592_REPLACED_DESCRIPTIONS)
 
 
 def without_hamcp592_inputs(case, name, schema):
@@ -209,6 +291,11 @@ def without_hamcp592_descriptor_change(case, name, descriptor):
 
     descriptor = json.loads(json.dumps(descriptor))
     descriptor["inputSchema"] = without_hamcp592_inputs(case, name, descriptor["inputSchema"])
+    if name in HAMCP592_REPLACED_DESCRIPTIONS:
+        texts = HAMCP592_REPLACED_DESCRIPTIONS[name]
+        case.assertEqual(descriptor["description"], texts["after"])
+        descriptor["description"] = texts["before"]
+        return descriptor
     text, anchor = HAMCP592_INSERTED_TEXT[name], HAMCP592_ANCHORS[name]
     description = descriptor["description"]
     case.assertEqual(description.count(text), 1)

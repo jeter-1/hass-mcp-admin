@@ -137,7 +137,15 @@ class TraceListShape(unittest.IsolatedAsyncioTestCase):
     async def test_the_reply_is_an_object_whose_traces_are_the_unchanged_headers(self):
         rows = _trace_rows(2)
         payload = await self.call(rows)
-        self.assertEqual(set(payload), {"traces", "returned", "source_truncated", "retention"})
+        # HAMCP-592 B5 adds the paging keys; with no paging input the page is
+        # every header, as before.
+        self.assertEqual(set(payload), {"traces", "returned", "source_truncated", "retention",
+                                        "automation_id", "total_available", "offset", "order",
+                                        "has_more"})
+        self.assertEqual({key: payload[key] for key in (
+            "automation_id", "total_available", "offset", "order", "has_more")},
+            {"automation_id": None, "total_available": 2, "offset": 0, "order": "newest",
+             "has_more": False})
         # The headers are exactly what the bare list held before SI-5, plus
         # (HAMCP-446) the screened trigger and not_triggered on each row.
         self.assertEqual([{key: row[key] for key in row if key not in ("trigger", "not_triggered")}

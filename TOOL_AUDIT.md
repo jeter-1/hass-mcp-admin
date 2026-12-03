@@ -225,6 +225,49 @@ are added to one read tool.
   provider's canonical `url_path` check accepts it, else `null`; rejected
   text is never copied.
 
+## Automation trace paging, sections and entity ids (2.14.0 build, HAMCP-592)
+
+There is no new tool, route, permission or Home Assistant write (Josh,
+decision sheet B5: "traces: paging, counts, sections, dedupe"). Public inputs
+are added to two read tools, and `list_automation_traces` adds reply keys.
+
+**Both tools**
+- `automation_id` also takes an automation entity_id
+  (`automation.<object_id>`). It is resolved to Core's trace id by one
+  `config/entity_registry/get_entries` read, as ha-mcp 9.2.0 does: the
+  entry's `unique_id` when it is a storage id, else the object id. That read
+  adds the requirement `core.basic_websocket_read` for the entity_id form
+  only; a storage id makes no extra read. The entity_id is echoed only when
+  the registry has an entry. Any other dotted id (such as a `script.` id) is
+  refused as `invalid_identifier` before any read. ha-mcp's tool also takes
+  script ids; that stays a parity gap, so `ha_get_automation_traces` is not
+  retired.
+
+**`list_automation_traces`**
+- New optional `limit` (1 to 100, default 100: the headers one read keeps;
+  ha-mcp's 1 to 50 is inside it), `offset` (from 0) and `order` (`newest`,
+  the default, or `oldest`). Values outside these are refused as
+  `invalid_request` before any read. Without them the page is what the tool
+  returned before.
+- The reply adds `automation_id`, `total_available`, `offset`, `order` and
+  `has_more`. `returned` counts the page; `retention` still counts every
+  stored run.
+
+**`get_automation_trace`**
+- New optional `sections` (comma-separated, from `trigger`, `conditions`,
+  `actions`, `config`, `error`, `logbook` and `context`) and `deduplicate`
+  (boolean), with `view="full"` only; the summary view refuses them. The
+  run's header always stays. The cut is made before the trace sanitizer, so a
+  value outside the selection never reaches the reply. Core's `trace/get`
+  sends no logbook entries, so `logbook` selects nothing.
+- `deduplicate` leaves out an action step's `changed_variables` when they
+  equal the previous action step's.
+- Metadata adds `automation_id`, `sections` and `deduplicated` when they
+  apply. With none of the new inputs and a storage id, the full view is still
+  the 2.11.0 body byte for byte.
+- The `tool_call` audit row keeps `sections` and `deduplicate` as passed,
+  like the tool's other arguments, under the audit sanitizer and payload cap.
+
 ## Stuck watch snapshots (2.13.0 build, HAMCP-389)
 
 There is no new tool, route, permission or Home Assistant write (Josh, B6:
