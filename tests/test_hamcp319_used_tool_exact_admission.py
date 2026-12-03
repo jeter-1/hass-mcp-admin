@@ -173,7 +173,7 @@ class Scope(unittest.TestCase):
         expected_reads = {
             'ha_config_get_automation', 'ha_config_get_calendar_events',
             'ha_config_get_scene', 'ha_config_get_script',
-            'ha_config_list_dashboard_resources', 'ha_config_list_groups',
+            'ha_config_list_dashboard_resources',
             'ha_config_list_helpers', 'ha_eval_template',
             'ha_get_app', 'ha_get_automation_traces', 'ha_get_device', 'ha_get_entity',
             'ha_get_entity_exposure', 'ha_get_history', 'ha_get_integration',
@@ -186,11 +186,13 @@ class Scope(unittest.TestCase):
         # dispatched); 9.2.0 classifies it unsupported.  HAMCP-591: the label
         # and category native twins retire their ha-mcp reads the same way.
         self.assertEqual(RETIRED_DELEGATED_READS, frozenset({
-            'ha_get_hacs_info', 'ha_config_get_category', 'ha_config_get_label'}))
-        # HAMCP-591: the policy still classifies label and category automatic_read;
+            'ha_get_hacs_info', 'ha_config_get_category', 'ha_config_get_label',
+            'ha_config_list_groups'}))
+        # HAMCP-591: the policy still classifies label, category and groups automatic_read;
         # the gateway withholds them as retired (RETIRED_DELEGATED_READS above).
         self.assertEqual(set(policy_read_routes('9.2.0')),
-                         expected_reads | {'ha_config_get_category', 'ha_config_get_label'})
+                         expected_reads | {'ha_config_get_category', 'ha_config_get_label',
+                                         'ha_config_list_groups'})
         self.assertEqual(REQUIRED_TOOLS, ('ha_list_services', 'ha_get_state', 'ha_call_service'))
         self.assertEqual((GETTER, GUIDE, SETTER), (
             'ha_config_get_dashboard', 'ha_get_skill_guide', 'ha_config_set_dashboard'))
@@ -301,13 +303,13 @@ class ReadGatewayExactAdmission(adm.Harness):
     def assert_exact_exposure(self, version, exposed, base):
         self.assertEqual(exposed, base)
         self.assertEqual(exposed - {YAML_TOOL}, self.stock_reads(version))
-        self.assertEqual(len(exposed - {YAML_TOOL}), 25)
+        self.assertEqual(len(exposed - {YAML_TOOL}), 24)
         self.assertNotIn(EXTRA, exposed)
 
     async def test_reordered_catalog_is_admitted(self):
         for version in VERSIONS:
             base = await self.baseline(version)
-            self.assertEqual(len(base), 26)
+            self.assertEqual(len(base), 25)
             self.assertIn(YAML_TOOL, base)
             tools = gateway_catalog(version)
             variants = {

@@ -80,7 +80,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
 INTERNAL_COUNT = len(INTERNAL_ONLY_DELEGATED_READS)
 # HAMCP-591 (B8): the label and category reads are shipped in 9.2.0 and
 # retired, so they are matched but never dynamically exposed (groups: own commit).
-RETIRED_ON_920 = 2
+RETIRED_ON_920 = 3
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.application import validate_settings  # noqa: E402
 from ha_mcp_engineering.errors import ConfigurationError  # noqa: E402
@@ -2731,7 +2731,7 @@ class SignedGatewayReadmissionTests(
         self.assertFalse(set(registered) & INTERNAL_ONLY_DELEGATED_READS)
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertFalse(set(registered) & RETIRED_DELEGATED_READS)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 124)  # HAMCP-591: - retired label, category reads; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 123)  # HAMCP-591: - retired label, category reads; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertNotIn("ha_get_operation_status", registered)
         for policy_entry in self.release.policy.tools:
             if (policy_entry.classification != "automatic_read"

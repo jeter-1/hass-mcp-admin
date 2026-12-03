@@ -101,8 +101,8 @@ def _events(records, event):
 # counted as Core withdrawals or restorations. HAMCP-437: the reviewed 9.2.0
 # policy blocks ha_get_hacs_info as unsupported, so it is never matched.
 CORE_WITHHELD_920 = 28
-CORE_WITHDRAWN_920 = CORE_WITHHELD_920 - 2  # HAMCP-591: label, category
-RETIRED_WITHHELD_920 = frozenset({"ha_config_get_category", "ha_config_get_label"})  # HAMCP-591
+CORE_WITHDRAWN_920 = CORE_WITHHELD_920 - 3  # HAMCP-591: label, category, groups
+RETIRED_WITHHELD_920 = frozenset({"ha_config_get_category", "ha_config_get_label", "ha_config_list_groups"})  # HAMCP-591
 
 
 def assert_retired_reads_blocked(case, gateway):

@@ -260,11 +260,13 @@ THREAD_MATTER_TOPOLOGY_RESOURCE_TYPE = "thread_matter_topology"
 # HAMCP-591 (B8, Josh 2026-12-02 "All as recommended"): the label and category
 # native twins are at full parity, so their ha-mcp reads are retired too.  A
 # retired name is withheld and refused like the HAMCP-290 read.  No alias, no
-# fallback.
+# fallback.  The groups read is retired in its own commit (HAMCP-591 groups
+# split, pending Josh's keep-or-retire answer on its parity gap).
 RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     "ha_get_hacs_info",
     "ha_config_get_category",
     "ha_config_get_label",
+    "ha_config_list_groups",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -290,7 +292,6 @@ DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # routes it reaches are unattested by the basic profiles (disclosed).
     "ha_config_get_yaml": ("core.basic_rest_read", "core.basic_websocket_read"),
     "ha_config_list_dashboard_resources": ("core.dashboard_configuration_read",),
-    "ha_config_list_groups": ("core.basic_websocket_read",),
     "ha_config_list_helpers": ("core.basic_websocket_read",),
     "ha_eval_template": ("core.template_semantics",),
     "ha_get_automation_traces": ("core.automation_trace_read",),

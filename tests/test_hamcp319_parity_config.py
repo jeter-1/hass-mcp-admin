@@ -282,27 +282,11 @@ class Parity92Tests(_Base):
             await self.assert_invalid_response(RESOURCES, arguments, broken)
 
     async def test_92_parity_row_8_groups(self):
-        arguments, payload = self.fixture("row_8_groups")
-        result = await self.call(GROUPS, arguments, ok(payload))
-        # The second record's reported all field is withheld (KeySet92Tests row 8).
-        data = self.succeeded(result, complete=False, counts=WITHHELD_ONE)
-        self.assertEqual(result["warnings"], [keys.TEXTS[config.GROUP_FIELDS_UNAVAILABLE_WARNING]])
-        first, _ = data["groups"]
-        self.assertEqual(first["unavailable_fields"], ["all"])
-        self.assertNotIn("all", first)
-        self.assertEqual(self.last_sent(GROUPS), arguments)
-        await self.assert_refused_unsent(GROUPS, {"group_id": "x"})
-        await self.assert_refused_unsent(GROUPS, arguments | {"group_id": "x"})
-        record = payload["groups"][0]
-        # The upstream unavailable_fields case is KeySet92Tests row 8.
-        for broken in (
-            payload | {"groups": [record | {"entity_id": "light.x"}, payload["groups"][1]]},
-            payload | {"groups": [record | {"object_id": "other"}, payload["groups"][1]]},
-            payload | {"groups": [{k: v for k, v in record.items() if k != "entity_ids"}, payload["groups"][1]]},
-            payload | {"count": 1},
-            payload | {"total_count": 9},
-        ):
-            await self.assert_invalid_response(GROUPS, arguments, broken)
+        # HAMCP-591 retires ha_config_list_groups (its own commit): the name is no
+        # longer registered, so the dispatch and validator checks for this row
+        # cannot run. The groups reads are served by the native list_groups twin.
+        # The fixture rows stay documented here pending Josh's parity-gap answer.
+        self.assertNotIn(GROUPS, self.gateway._registered_tool_registry.snapshot())
 
     async def test_92_parity_row_9_helpers(self):
         arguments, payload = self.fixture("row_9_helpers")
@@ -400,7 +384,7 @@ class Parity92Tests(_Base):
         result = await self.call(SCENE, arguments, error({
             "success": False, "error": {"code": "ENTITY_NOT_FOUND", "message": CANARY}}))
         self.refused(result, dispatched=True, category="entity_not_found")
-        for tool, key in ((CALENDAR, "row_2_calendar"), (GROUPS, "row_8_groups"), (TRACES, "row_11_traces_list")):
+        for tool, key in ((CALENDAR, "row_2_calendar"), (TRACES, "row_11_traces_list")):
             arguments, _ = self.fixture(key)
             result = await self.call(tool, arguments, error({
                 "success": False, "error": {"code": "INTERNAL_ERROR", "message": CANARY}}))
@@ -475,48 +459,14 @@ class KeySet92Tests(_Base):
         self.assertEqual(data["resources"], [row])
         self.assertNotIn("abc", json.dumps(result))
 
-    async def test_92_keyset_row_8_group_all_withheld_and_listed_unavailable(self):
-        """Known gap HAMCP-450 (2.9.1 K1, list_groups `all`).
 
-        The second record reports all=true; 9.2.0 withholds it and lists it
-        unavailable although upstream sent it. HAMCP-450 flips this assertion.
-        """
-        arguments, payload = self.fixture("row_8_groups")
-        self.assertIs(payload["groups"][1]["all"], True)
-        result = await self.call(GROUPS, arguments, ok(payload))
-        data = self.succeeded(result, complete=False, counts=WITHHELD_ONE)
-        self.assertEqual(result["warnings"], [keys.TEXTS[config.GROUP_FIELDS_UNAVAILABLE_WARNING]])
-        for record in data["groups"]:
-            self.assertEqual(record["unavailable_fields"], ["all"])
-            self.assertNotIn("all", record)
-        # 9.1.0: the second record kept all=true and no unavailable_fields.
 
-    async def test_92_keyset_row_8_full_records_partial(self):
-        """Known gap HAMCP-450 (2.9.1 K1, list_groups `all`).
-
-        Both records report all; 9.1.0 was complete and undisclosed. 9.2.0
-        withholds all on both and lists it unavailable. HAMCP-450 flips this.
-        """
-        arguments, payload = self.fixture("row_8_groups")
-        full = deepcopy(payload)
-        full["groups"][0]["all"] = False
-        result = await self.call(GROUPS, arguments, ok(full))
-        data = self.succeeded(result, complete=False, counts=WITHHELD_ONE)
-        self.assertEqual(result["warnings"], [keys.TEXTS[config.GROUP_FIELDS_UNAVAILABLE_WARNING]])
-        self.assertEqual([record["unavailable_fields"] for record in data["groups"]], [["all"], ["all"]])
-
-    async def test_92_keyset_row_8_upstream_unavailable_fields_withheld(self):
-        arguments, payload = self.fixture("row_8_groups")
-        record = payload["groups"][0]
-        # 9.1.0: invalid_response.
-        result = await self.call(GROUPS, arguments, ok(payload | {
-            "groups": [record | {"unavailable_fields": []}, payload["groups"][1]]}))
-        # Two distinct unadmitted names: unavailable_fields (first record) and
-        # all (second record); _names counts distinct names, not occurrences.
-        data = self.succeeded(result, complete=False, counts=NONE_WITHHELD | {"fields_withheld": 2})
-        self.assertEqual(result["warnings"], [keys.TEXTS[config.GROUP_FIELDS_UNAVAILABLE_WARNING]])
-        # The gateway's own list replaces the upstream one.
-        self.assertEqual([r["unavailable_fields"] for r in data["groups"]], [["all"], ["all"]])
+    async def test_92_keyset_row_8_groups_retired(self):
+        # HAMCP-591: the delegated list_groups read is retired, so the reported
+        # `all` withholding and the upstream unavailable-field replacement are not
+        # reachable through the gateway. HAMCP-450 stays open for the native twin
+        # (its 200-member cap and entity-id order differ; parity-gap [JOSH]).
+        self.assertNotIn(GROUPS, self.gateway._registered_tool_registry.snapshot())
 
     async def test_92_keyset_row_10_upstream_template_fields_withheld(self):
         """Known gap HAMCP-450 (template row).

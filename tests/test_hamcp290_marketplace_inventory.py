@@ -271,10 +271,11 @@ class ContractTests(unittest.TestCase):
         self.assertEqual((properties["offset"]["minimum"], properties["offset"]["maximum"]), (0, 20000))
 
     def test_delegated_hacs_read_is_retired_from_every_engineering_table(self):
-        # HAMCP-591: the label and category native twins retire their ha-mcp
-        # reads alongside the HAMCP-290 HACS read (groups: own commit).
+        # HAMCP-591: the label, category and groups native twins retire their ha-mcp
+        # reads alongside the HAMCP-290 HACS read.
         self.assertEqual(RETIRED_DELEGATED_READ_TOOLS,
-                         (RETIRED, "ha_config_get_category", "ha_config_get_label"))
+                         (RETIRED, "ha_config_get_category", "ha_config_get_label",
+                          "ha_config_list_groups"))
         self.assertEqual(RETIRED_DELEGATED_READS, frozenset(RETIRED_DELEGATED_READ_TOOLS))
         for retired in RETIRED_DELEGATED_READ_TOOLS:
             self.assertNotIn(retired, ENGINEERING_STATIC_TOOL_NAMES)
@@ -1503,9 +1504,9 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                                      health["exact_matched_automatic_read_count"]
                                      - health["core_withheld_read_count"] + optional
                                      - len(INTERNAL_ONLY_DELEGATED_READS))
-                    # HAMCP-591: the label and category reads are on every
-                    # capture and withheld as retired (groups: own commit).
-                    self.assertEqual(health["core_withheld_read_count"], 2)
+                    # HAMCP-591: the label, category and groups reads are on every
+                    # capture and withheld as retired.
+                    self.assertEqual(health["core_withheld_read_count"], 3)
                     if native:
                         self.assertIsNotNone(registered_tools(server).get(TOOL))
                     self.assertEqual(transport.sent, [])
