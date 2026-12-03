@@ -495,8 +495,11 @@ or write path. The native search row is the last one below.
     (numeric values included), then dropped; `metadata.config_bodies` is
     `files_as_saved`. A failed read leaves those rows name-only
     (`not_searched` `body_source_failed`); a file item with no loaded entity
-    raises the `config_files_differ` warning. Scenes are matched from their
-    Core state attributes. Neither has a fallback.
+    raises the `config_files_differ` warning. A file item whose automation
+    id or script key was withheld is never tied or shown and is counted as
+    `not_searched` `body_id_withheld` (HAMCP-596, 2.14.0); that count is in
+    file items, while `body_not_read` counts entities. Scenes are matched
+    from their Core state attributes. Neither has a fallback.
   - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
     `search_types` asks for them. The engine reads
     `lovelace/dashboards/list` and each chosen storage dashboard's

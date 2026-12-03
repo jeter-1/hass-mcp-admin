@@ -147,7 +147,7 @@ REASON_CODES = {
         "body_numeric_query", "body_scrub_degraded", "body_scrub_unverified",
         # HAMCP-537 (design section 3.10): automation, script and scene rows
         # matched by name only, every row of the type or a counted few.
-        "body_source_failed", "body_not_read",
+        "body_source_failed", "body_not_read", "body_id_withheld",
     }),
     "source_unavailable": frozenset({
         "helper_subcall_incomplete", "subcall_not_admitted",
