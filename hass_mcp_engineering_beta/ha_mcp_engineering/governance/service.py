@@ -313,6 +313,8 @@ EXECUTION_TASK_CURSORS = CursorCodec("list_execution_tasks")
 PLAN_LIST_CURSORS = CursorCodec("list_change_plans")
 
 
+# A stored refusal code outside this set is reported as "unrecognized".
+KNOWN_ERROR_CODE_VALUES = frozenset(code.value for code in ErrorCode)
 APPROVAL_AUTHORITY_VERSION = 3
 APPROVAL_CHANNEL = "home_assistant_ingress"
 APPROVAL_CHALLENGE_TTL = timedelta(minutes=60)
@@ -3748,6 +3750,7 @@ class ChangeGovernanceService:
         value["approval_bundle_state"] = self._effective_approval_bundle_state(
             plan
         )
+        value["approval_effect"] = self._approval_effect(plan)
         value["status_is_legacy"] = not prohibited
         value["authoritative_lifecycle_field"] = "approval_lifecycle"
         value["approval_actionable"] = self._approval_is_actionable(plan)
@@ -3870,6 +3873,43 @@ class ChangeGovernanceService:
             if self._is_effectively_prohibited_plan(plan)
             else self._approval_bundle_state(plan)
         )
+
+    def _approval_effect(self, plan: ChangePlan) -> dict[str, Any] | None:
+        """Say whether a fully approved record still authorizes dispatch.
+
+        HAMCP-574. Computed at read time from the approval check for the
+        stored approval kind: the check apply runs for an apply approval, the
+        check rollback runs for a rollback approval (R1-574-01). The stored
+        bundle state and the record are never rewritten. The last
+        apply refusal since the latest grant is named so an apply that
+        stopped before dispatch is visible. Null for every other bundle state.
+        """
+
+        if self._effective_approval_bundle_state(plan) != "fully_approved":
+            return None
+        error = self._approval_requirement_error(
+            plan, plan.approval.approval_kind
+        )
+        last_refusal = None
+        for event in reversed(plan.events):
+            if event.event == "external_approval_granted":
+                break
+            if event.event == "change_apply_rejected":
+                last_refusal = (
+                    event.error_code
+                    if event.error_code in KNOWN_ERROR_CODE_VALUES
+                    else "unrecognized"
+                )
+                break
+        return {
+            "effect": (
+                "dispatch_authorized"
+                if error is None
+                else "approved_not_dispatchable"
+            ),
+            "reason": None if error is None else error.value,
+            "last_apply_refusal": last_refusal,
+        }
 
     def _approval_lifecycle(self, plan: ChangePlan) -> str:
         bundle_state = self._effective_approval_bundle_state(plan)
@@ -4054,6 +4094,7 @@ class ChangeGovernanceService:
             "approval_bundle_state": self._effective_approval_bundle_state(
                 plan
             ),
+            "approval_effect": self._approval_effect(plan),
             "status_is_legacy": not self._is_effectively_prohibited_plan(
                 plan
             ),
@@ -9658,6 +9699,7 @@ class ChangeGovernanceService:
             "policy_decision",
             "approval_lifecycle",
             "approval_bundle_state",
+            "approval_effect",
             "status_is_legacy",
             "authoritative_lifecycle_field",
             "approval_actionable",

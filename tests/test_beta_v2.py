@@ -699,6 +699,10 @@ class ToolParityTests(unittest.TestCase):
         # HAMCP-425 adds exactly one optional cursor input to search_entities,
         # list_automations, list_devices and list_entity_registry; their other
         # inputs are unchanged (asserted by the helper).
+        # HAMCP-592 adds the exact-lookup inputs to list_entity_registry and the
+        # floors-view inputs to list_areas (asserted by the helper); undone first.
+        from tests.hamcp592_descriptor_changes import without_hamcp592_schema_changes
+        beta_schemas = without_hamcp592_schema_changes(self, beta_schemas)
         from tests.hamcp425_descriptor_changes import without_hamcp425_schema_changes
         beta_schemas = without_hamcp425_schema_changes(self, beta_schemas)
         # HAMCP-446 adds optional view and cursor inputs to get_automation_trace
