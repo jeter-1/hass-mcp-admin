@@ -264,8 +264,8 @@ planned for 2.15.
   also applied to stored scripts. Those values, the script call graph's
   path evidence and the dynamic-reference warning path now leave through
   the strict sanitizer; a value it would change is shown as a `sha256:`
-  digest. The entity is still reported. The exit check does not yet cover
-  every secret or length; see Known limitations.
+  digest. The entity is still reported. The exit check itself has no
+  known secrets and no length bound; see Known limitations.
 - **Security: `get_blueprint` raw file text (HAMCP-592, #623).** The
   blueprint file's raw text was returned, so a credential written in the
   file was returned as is. The file now passes the strict sanitizer before
@@ -333,13 +333,14 @@ planned for 2.15.
   #621 ("QM 2") checks configuration paths, blueprint input names, call
   graph path evidence and the dynamic-reference warning path against the
   fixed secret patterns only. It is not given the access secret or the
-  Home Assistant token, and it has no length bound. A script mapping key
-  that contains one of those secrets without matching a fixed pattern, or
-  an oversized path, can therefore leave `entity_dependency_analysis`
-  unchanged. The reply screen later withholds the access secret; the Home
-  Assistant token is not checked there. Found by the 2.14 integration
-  review (finding R1-H1). Josh accepted it for 2.14; 2.15 is planned to
-  give these exits the same secrets and bound as the impact tools
+  Home Assistant token, and it has no length bound. The tool's final
+  reply screen checks both of those secrets and withholds a value that
+  contains either one. An oversized path, and a secret other than those
+  two that matches no screen rule, can still leave
+  `entity_dependency_analysis` unchanged. Found by the 2.14 integration
+  review (finding R1-H1); the #626 review found the final reply screen's
+  withhold of the Home Assistant token. Josh accepted it for 2.14; 2.15 is
+  planned to give these exits both secrets and a length bound
   (HAMCP-607).
 - **Visibility filter (HAMCP-591, #619, #622).** Every new native read
   ignores ha-mcp's opt-in visibility filter, so hidden entities are listed

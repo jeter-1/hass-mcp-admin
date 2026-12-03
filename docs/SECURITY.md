@@ -1939,13 +1939,19 @@ Known issues in 2.14.0:
 - **Dependency analysis exit (Josh, "3 and then in 2.15 do the recommendation from 2").** The
   `entity_dependency_analysis` exit sanitizer (`dependency/service.py`
   `_exit_text`, "QM 2") runs the strict sanitizer without known secrets
-  and without a length bound. A body key that contains the access secret
-  or the Home Assistant token but matches no fixed secret pattern, or an
-  oversized path, leaves the exit unchanged. The reply screen
-  (`screen_tree`) then withholds the access secret, but not the Home
-  Assistant token. The impact tools pass both secrets and
-  `max_string=500`. Found by the 2.14 integration review (R1-H1); 2.15 is
-  planned to give this exit the same secrets and bound (HAMCP-607).
+  and without a length bound, so a value that matches no fixed secret
+  pattern leaves the exit unchanged. The service's own screen
+  (`screen_tree`) then withholds the access secret only. The tool's final
+  reply screen (`tools/analysis.py` `_final_screen`) checks both the
+  access secret and the Home Assistant token and withholds either one.
+  What can still leave the tool is an oversized path, because nothing on
+  this path bounds a single value's length, and a secret other than those
+  two that matches no screen rule. The impact tools pass both secrets with
+  a length bound at each call (500 on their dependency path calls, other
+  values elsewhere). Found by the 2.14 integration review (R1-H1); the
+  #626 review (Cursor r1) found that the final reply screen withholds the
+  Home Assistant token. 2.15 is planned to give this exit both secrets
+  and a length bound (HAMCP-607).
 - **Debug logging (pre-existing).** When the process root logger is at
   DEBUG, `sse_starlette` logs every SSE body, including successful tool
   results. The add-on's `log_level` option sets only Engineering's own
