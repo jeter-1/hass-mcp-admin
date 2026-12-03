@@ -163,6 +163,7 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "get_assistant_exposure": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_zones": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_todo_lists": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_system_health": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -420,6 +421,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "list_todo_lists": {
         "policy_id": "todo_list_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status only, no item text, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_system_health": {
+        "policy_id": "system_health_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one bounded system_health/info subscription (search.core_contracts.READS, clients/websocket.py read_system_health: capped time, frames and bytes, always closed) under the request's Core lease; SYSTEM_HEALTH_KEYS values only, typed values reduced to pending, failed or ok, other domains by name only, shared sanitizer",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -717,7 +723,7 @@ def helper_settings_policy_allows_read() -> bool:
 
 NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
                                "list_dashboard_resources", "get_assistant_exposure", "list_zones",
-                               "list_todo_lists"})
+                               "list_todo_lists", "get_system_health"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:

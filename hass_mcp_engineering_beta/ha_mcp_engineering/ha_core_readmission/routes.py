@@ -357,6 +357,9 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # TODO_LISTS requirements).
     "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),
     "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),
+    # HAMCP-591 B4: the one bounded system_health/info subscription
+    # (native_reads.contracts.SYSTEM_HEALTH.requirements).
+    "get_system_health": ("core.basic_websocket_read",),
     # HAMCP-225: trace/list and trace/get with domain automation only.
     "capture_automation_trace": ("core.automation_trace_read",),
     "render_template": ("core.template_semantics",),
