@@ -96,6 +96,9 @@ EXPECTED_TABLE = {
     "todo_items": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_items"),
     # HAMCP-591 (Q-A, additive; B4): get_system_health's one bounded subscription.
     "system_health": ("websocket", "system_health/info", "core.basic_websocket_read", False, "subscription"),
+    # HAMCP-591 (Q-A, additive; C8): get_overview's Core version and repair issues.
+    "core_config": ("websocket", "get_config", "core.basic_websocket_read", False, "info"),
+    "repair_issues": ("websocket", "repairs/list_issues", "core.basic_websocket_read", False, "issues"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -305,7 +308,11 @@ class ContractTableTests(unittest.TestCase):
             # HAMCP-591: ``lovelace/resources`` lists the resources and
             # ``lovelace/info`` reads the resource mode (Core 2026.11.3
             # ``components/lovelace/websocket.py``; both only read).
-            self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info"},
+            # HAMCP-591 C8: ``get_config`` and ``repairs/list_issues`` only
+            # read (Core 2026.11.3 ``websocket_api/commands.py`` and
+            # ``components/repairs/websocket_api.py``; no admin check).
+            self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
+                                 "get_config", "list_issues"},
                           read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -361,10 +368,10 @@ class ContractTableTests(unittest.TestCase):
         # resource list, the resource mode and one entity's exposure;
         # ``todo_items`` is one to-do list's items, kept only as counts;
         # ``subscription`` is the bounded system health read (allowlisted
-        # values only).
+        # values only); ``issues`` is the repairs list (HAMCP-591 C8).
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
-                          "exposure_entries", "todo_items", "subscription"})
+                          "exposure_entries", "todo_items", "subscription", "issues"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config", "GET /config/scene/config/{}"})
 
@@ -928,6 +935,12 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-591 C8: the overview counts areas with the same effective
+            # device and entity area rules (pure functions, no I/O).
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search.entities",
+                "ha_mcp_engineering.search.entities.effective_device_area_id",
+                "ha_mcp_engineering.search.entities.effective_entity_area_id")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",

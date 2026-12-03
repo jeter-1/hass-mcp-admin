@@ -1791,6 +1791,46 @@ upstream route, fallback or write path.
   as `pending` with `stream` `unfinished`; a failed domain has no values.
   Each makes the result partial with a reason.
 
+The 2.14.0 overview read (HAMCP-591 PR 6) adds one read-only native tool,
+`get_overview`, the cautious subset of the delegated `ha_get_overview`,
+which stays until 2.15 (sheet C8: "version, counts, repairs,
+update_available only"; B8). It adds no permission, add-on option, client
+path, Supervisor call, upstream route, fallback or write path.
+
+- **Two new Core commands, both reads.** Q-A adds two `READS` rows only:
+  `core_config` (`get_config`) and `repair_issues`
+  (`repairs/list_issues`). Core 2026.11.3 registers both without an admin
+  check and neither changes state. The other reads are the existing
+  `states`, area, entity and device registry rows. Existing rows,
+  projections and the Core-authority checks are unchanged, and native
+  search output is unchanged (test-bound).
+- **Allowlist projection, no personal data (sheet B1).** `get_config` is
+  reduced to `version` in `search/core_reads.py`, so no location,
+  coordinate, time zone, URL, allowlist, path or component list reaches the
+  native read layer. A repair issue is reduced to ha-mcp 9.2.0's projection
+  fields; Core's `translation_placeholders` and `learn_more_url` are
+  withheld. From the states only the entity id and state are used: no
+  attribute, friendly name or entity sample is returned. Areas are returned
+  by id with a count; no area or device name is returned.
+- **Authority.** Admission is `core.basic_rest_read`,
+  `core.basic_websocket_read`, `core.non_device_registry_read` and
+  `core.direct_device_registry_read`, under the request's Core lease. A
+  Core read error after the states refuses as `authority_unavailable` with
+  nothing returned.
+- **Bounded reply.** The first 100 domains and areas, 50 repairs and 64
+  update entity ids are returned; the rest are counted and the result is
+  partial with a reason. At these caps a reply with realistic id lengths
+  uses 38,671 of the 55,904-character reply budget (test-bound below
+  75 %); a larger reply refuses as `sources_unavailable` rather than
+  truncating silently. Every returned string passes the sanitizer.
+- **No guessed value.** A drifted field is withheld and named in
+  `invalid_fields`; an unreadable config, registry or repair list leaves
+  its part null with a partial reason.
+- **No ha-mcp visibility filter.** ha-mcp 9.2.0 drops the entities in its
+  opt-in hidden set from `ha_get_overview`; the native overview does not
+  read that set. In a house with the filter on, hidden entities are counted,
+  and a hidden `update.*` entity that is `on` is named (HAMCP-499).
+
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,
 Supervisor call, upstream route, fallback or write path, and no new Core

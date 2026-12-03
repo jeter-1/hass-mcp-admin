@@ -26,6 +26,7 @@ from ..incident_logs.cursor import CursorCodec
 from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts as core
 from ..search.core_reads import INVALID
+from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
 from .projections import (
     project_category, project_group, project_helper, project_label, project_resource, project_scene,
@@ -724,3 +725,189 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget, listing=listing)
+
+
+def _area_counts(state_ids, entities, devices, areas, invalid: set[str]) -> tuple[dict, int]:
+    """Entity counts by effective registry area, and the entities counted
+    in none (ha-mcp 9.2.0 ``_record_entity_area``). An invalid ``area_id``,
+    ``device_id`` or ``parent_device_id`` counts as absent and is named."""
+
+    for device in devices.values():
+        for field_name in ("area_id", "parent_device_id"):
+            if device.get(field_name) is INVALID:
+                invalid.add(f"device_registry.{field_name}")
+    device_areas = {device_id: effective_device_area_id(row, devices) for device_id, row in devices.items()}
+    counts = dict.fromkeys(areas, 0)
+    unassigned = 0
+    for entity_id in state_ids:
+        entity = entities.get(entity_id)
+        area_id = None
+        if entity is not None:
+            for field_name in ("area_id", "device_id"):
+                if entity.get(field_name) is INVALID:
+                    invalid.add(f"entity_registry.{field_name}")
+            area_id = effective_entity_area_id(entity, device_areas)
+        if area_id in counts:
+            counts[area_id] += 1
+        else:
+            unassigned += 1
+    return counts, unassigned
+
+
+def _repairs(issues, invalid: set[str]) -> tuple[list[dict], int]:
+    """The issues that are not ignored, in Core's order, each in the twin's
+    field order with invalid values withheld; and the ignored count."""
+
+    active: list[dict] = []
+    dismissed = 0
+    for issue in issues:
+        ignored = issue["ignored"]
+        if ignored is INVALID:
+            invalid.add("repair_issues.ignored")
+            continue
+        if ignored:
+            dismissed += 1
+            continue
+        position = len(active)
+        kept = {}
+        for field_name, value in issue.items():
+            if value is INVALID or (field_name == "severity" and value is not None
+                                    and value not in c.REPAIR_SEVERITIES):
+                if position < c.MAX_REPAIRS:
+                    # Only a returned issue's fields are named.
+                    invalid.add(f"repairs[{position}].{field_name}")
+            else:
+                kept[field_name] = value
+        active.append(kept)
+    return active, dismissed
+
+
+async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, budget: int) -> dict:
+    """The cautious system overview (sheet C8), or a closed
+    ``contracts.refusal``.
+
+    Only the states are required. An unreadable ``get_config``, registry or
+    repair list leaves its part null with a partial reason; the rest is
+    returned. Counts cover every entity in the states; the twin's
+    visibility filter is not applied.
+    """
+
+    contract = c.OVERVIEW
+    session, entity_states = await _read(contract, session_factory,
+                                         lambda session: session.inventory("states"))
+    try:
+        config = await session.info("core_config")
+        registries = {name: await session.inventory(name)
+                      for name in ("area_registry", "entity_registry", "device_registry")}
+        issues = await session.repair_issues()
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+
+    reasons = _source_reasons(entity_states)
+    invalid: set[str] = set()
+    domains: dict[str, dict[str, int]] = {}
+    updates: list[str] = []
+    for entity_id, row in entity_states.value.items():
+        domain = entity_id.split(".", 1)[0]
+        stats = domains.setdefault(domain, {"count": 0, "unavailable_count": 0, "unknown_count": 0})
+        stats["count"] += 1
+        value = row["state"]
+        if value is INVALID:
+            invalid.add("states.state")
+        elif value in ("unavailable", "unknown"):
+            stats[f"{value}_count"] += 1
+        elif domain == "update" and value == "on":
+            updates.append(entity_id)
+    ordered = sorted(domains.items(), key=lambda item: (-item[1]["count"], item[0]))
+    domain_stats = [{"domain": domain, **stats} for domain, stats in ordered[:c.MAX_OVERVIEW_DOMAINS]]
+    if len(ordered) > c.MAX_OVERVIEW_DOMAINS:
+        reasons.add("domains_truncated")
+    updates.sort()
+    if len(updates) > c.MAX_UPDATE_IDS:
+        reasons.add("updates_truncated")
+
+    system_info = None
+    if config.status == core.UNAVAILABLE:
+        reasons.add("system_info_unavailable")
+    else:
+        version = config.value["version"]
+        if version is INVALID:
+            invalid.add("core_config.version")
+            version = None
+        system_info = {"version": version}
+
+    areas = registries["area_registry"]
+    area_counts = unassigned = None
+    if any(result.status == core.UNAVAILABLE for result in registries.values()):
+        reasons.add("areas_unavailable")
+    else:
+        # Registry drift counts only through a field the counts use.
+        for result in registries.values():
+            reasons |= _source_reasons(result)
+        area_counts, unassigned = _area_counts(entity_states.value, registries["entity_registry"].value,
+                                               registries["device_registry"].value, areas.value, invalid)
+
+    repair_count = dismissed = repairs = None
+    if issues.status == core.UNAVAILABLE:
+        reasons.add("repairs_unavailable")
+    else:
+        reasons |= _source_reasons(issues)
+        active, dismissed = _repairs(issues.value, invalid)
+        repair_count = len(active)
+        repairs = active[:c.MAX_REPAIRS]
+        if len(active) > c.MAX_REPAIRS:
+            reasons.add("repairs_truncated")
+
+    tally = _Tally()
+    clean = _Cleaner(known_secrets)
+    area_analysis = None
+    if area_counts is not None:
+        area_analysis = []
+        for clean_id, _raw_id, count, id_tally in _identities(clean, area_counts.items(), reasons):
+            tally.add(id_tally)
+            area_analysis.append({"area_id": clean_id, "count": count})
+        if len(area_analysis) > c.MAX_OVERVIEW_AREAS:
+            reasons.add("areas_truncated")
+            area_analysis = area_analysis[:c.MAX_OVERVIEW_AREAS]
+    body = clean({
+        "system_info": system_info,
+        "system_summary": {"total_entities": len(entity_states.value), "total_domains": len(domains),
+                           "total_areas": None if areas.status == core.UNAVAILABLE else len(areas.value)},
+        "domain_stats": domain_stats,
+        "repairs": repairs,
+        "updates": {"count": len(updates), "entity_ids": updates[:c.MAX_UPDATE_IDS],
+                    "entity_ids_truncated": len(updates) > c.MAX_UPDATE_IDS},
+    }, dict, tally)
+    if invalid:
+        reasons.add("field_drift")
+    if tally.redacted:
+        reasons.add("redacted_by_policy")
+    if tally.truncated:
+        reasons.add("truncated_text")
+    reasons &= contract.partial_reasons
+    reply = {
+        "schema": contract.schema,
+        "completeness": "partial" if reasons else "complete",
+        "partial_reasons": sorted(reasons),
+        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                      "truncated_field_count": tally.truncated},
+        "sources": [dict(source) for source in session.sources],
+        "system_info": body["system_info"],
+        "system_summary": body["system_summary"],
+        "domain_stats": body["domain_stats"],
+        "domains_truncated": len(ordered) > c.MAX_OVERVIEW_DOMAINS,
+        "area_analysis": area_analysis,
+        "areas_truncated": "areas_truncated" in reasons,
+        "unassigned_entity_count": unassigned,
+        "repair_count": repair_count,
+        "dismissed_repair_count": dismissed,
+        "repairs": body["repairs"],
+        "repairs_truncated": "repairs_truncated" in reasons,
+        "updates": body["updates"],
+        "withheld": list(c.OVERVIEW_WITHHELD),
+        "invalid_fields": sorted(invalid),
+    }
+    if len(_compact(reply)) > budget:
+        raise c.refusal("sources_unavailable")
+    return reply

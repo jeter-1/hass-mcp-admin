@@ -280,6 +280,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_history",
         "get_history_slices",
         "get_logbook",
+        "get_overview",  # HAMCP-591
         "get_recorder_settings",
         "get_script_config",  # HAMCP-592 PR-5
         "get_state_runs",  # HAMCP-547
@@ -300,6 +301,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_error_log",
         "get_helper_settings",  # HAMCP-519
         "get_integration_inspection",
+        "get_overview",  # HAMCP-591
         "get_recorder_settings",
         "get_script_config",  # HAMCP-592 PR-5
         "get_state_runs",  # HAMCP-547
@@ -351,6 +353,7 @@ EXPECTED_AFFECTED_TOOLS = {
     ],
     "core.direct_device_registry_read": [
         "capture_automation_baseline",
+        "get_overview",  # HAMCP-591
         "ha_search",  # HAMCP-501 W6
         "list_devices",
     ],
@@ -372,6 +375,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "dashboard_integrity_analysis",
         "get_configuration_definitions",
         "get_helper_settings",  # HAMCP-519
+        "get_overview",  # HAMCP-591
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
         "list_areas",

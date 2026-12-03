@@ -4275,7 +4275,7 @@
    "name": "Entity states, search, overview and templates",
    "group": "Integrations, states and services",
    "completeness": "complete",
-   "completeness_reason": "Current state of any entity is exactly readable (get_entity, ha_get_state); bulk search is bounded/truncating by design.",
+   "completeness_reason": "Current state of any entity is exactly readable (get_entity, ha_get_state); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only), read directly from Core (direct_ha_api); ha_get_overview stays until 2.15 (decision B8).",
    "read_paths": [
     {
      "tool": "get_entity",
@@ -4380,6 +4380,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "\"ha_get_overview\","
+      }
+     ]
+    },
+    {
+     "tool": "get_overview",
+     "provider": "direct_ha_api",
+     "purpose_binding": "overview_read_v1",
+     "admission": "native; core.basic_rest_read + core.basic_websocket_read + core.non_device_registry_read + core.direct_device_registry_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 6: Engineering-native overview under the request's Core lease from GET /api/states, get_config (version only), the area, entity and device registries and repairs/list_issues (native_reads.contracts.OVERVIEW). Decision C8, the cautious option: Core version, entity, domain and area totals, per-domain counts with unavailable and unknown counts (first 100 domains by count), entity counts by effective registry area (first 100 areas) and the unassigned count, the repairs that are not ignored (first 50, twin field order, Core's learn_more_url and translation_placeholders withheld) with the ignored count, and the update entity ids whose state is on (first 64). No attribute, name, location, unit, time zone, component list or entity sample is returned. Only the states are required: an unreadable config, registry or repair list leaves its part null with a partial reason; a later read error refuses as authority_unavailable. Drifted fields are named in invalid_fields. Counts cover every entity in the states; the twin's visibility filter is not applied. No write is reachable. The delegated ha_get_overview stays until 2.15 (decision B8).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"get_overview\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"get_overview\": ("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def get_overview("
       }
      ]
     },
@@ -7298,7 +7320,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "b2a97107c8e8f89e5e7efb7ef954c361f9dc5a31825009fef3b945be14e92f01",
+   "fingerprint": "16c46fee2113d8b965d4ecf0f0604df96ef48cf27087a20c8371f1b00791eef0",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7459,6 +7481,7 @@
     "native:get_integration_inspection": "3cae7ee06e0f3375",
     "native:get_logbook": "05f65dbd69c7bed9",
     "native:get_marketplace_inventory": "a6a182902ecb1bf7",
+    "native:get_overview": "f92c3877928cecd5",
     "native:get_recorder_settings": "eb7d57a69138d2b9",
     "native:get_script_config": "2a10c1b58d7c5525",
     "native:get_script_trace": "bdcc56fc9240073d",
@@ -7563,7 +7586,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "893e79b57aae30f77b8db22d59fba57170f3403363b4bac53c0dcc7deb3d9ceb",
+   "fingerprint": "1faa4ec419a169acff4dc20c85d79a8c96c2a8c462da9beb8c73e09c34c4e69c",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7580,6 +7603,7 @@
     "analytical_policy:get_history_slices": "2f410fee7f655a1c",
     "analytical_policy:get_integration_inspection": "85402013290ea72e",
     "analytical_policy:get_marketplace_inventory": "ea56f36e53cd76cd",
+    "analytical_policy:get_overview": "a774779ab0512185",
     "analytical_policy:get_recorder_settings": "6a0227c762f9894c",
     "analytical_policy:get_script_config": "4169b221c1666e86",
     "analytical_policy:get_script_trace": "877fb353e476a1fc",
@@ -7641,6 +7665,7 @@
     "provider_matrix:get_history_slices": "12826be3f0519669",
     "provider_matrix:get_incident_logs": "835913ae0566d5a0",
     "provider_matrix:get_integration_inspection": "03c06ab7e5d46b33",
+    "provider_matrix:get_overview": "47d8e73e5da9657f",
     "provider_matrix:get_recorder_settings": "65cf21ccb99937ff",
     "provider_matrix:get_script_config": "b1d65a063261ecab",
     "provider_matrix:get_state_runs": "2be8f085740cd42f",
@@ -7786,6 +7811,7 @@
     "tool_capability:get_integration_inspection": "90ba46d3c966adb0",
     "tool_capability:get_logbook": "6c96399df18834d6",
     "tool_capability:get_marketplace_inventory": "c993be39e595d73d",
+    "tool_capability:get_overview": "f51fc2e30ae1c558",
     "tool_capability:get_recorder_settings": "88b3868eba1c789f",
     "tool_capability:get_script_config": "f51fc2e30ae1c558",
     "tool_capability:get_script_trace": "8171d54e0e02451e",

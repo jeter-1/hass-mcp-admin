@@ -164,6 +164,7 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_zones": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_todo_lists": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_system_health": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_overview": ProviderCapability.CONFIGURATION_DEFINITIONS,
     # HAMCP-592 PR-5: a script's stored or loaded configuration is a
     # configuration definition; the existing capability is reused.
     "get_script_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
@@ -429,6 +430,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_system_health": {
         "policy_id": "system_health_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "one bounded system_health/info subscription (search.core_contracts.READS, clients/websocket.py read_system_health: capped time, frames and bytes, always closed) under the request's Core lease; SYSTEM_HEALTH_KEYS values only, typed values reduced to pending, failed or ok, other domains by name only, shared sanitizer",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_overview": {
+        "policy_id": "overview_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states, get_config, config/area_registry/list, config/entity_registry/list, config/device_registry/list and repairs/list_issues in search.core_contracts.READS only, under the request's Core lease; Core version, counts, repair issue fields and update entity ids only; no location, URL, name, state text or attribute; shared sanitizer",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_script_config": {
@@ -731,7 +737,7 @@ def helper_settings_policy_allows_read() -> bool:
 
 NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
                                "list_dashboard_resources", "get_assistant_exposure", "list_zones",
-                               "list_todo_lists", "get_system_health"})
+                               "list_todo_lists", "get_system_health", "get_overview"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:

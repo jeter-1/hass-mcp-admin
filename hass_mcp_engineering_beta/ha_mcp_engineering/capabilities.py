@@ -274,6 +274,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "system_health_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "get_overview", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "overview_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_script_config", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1292,6 +1299,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_unfinished_pending_failed_or_field_drifts",
         "security_justification": "One fixed non-admin read from search.core_contracts.READS: one system_health/info subscription bounded in time, frames and bytes and always closed (clients/websocket.py read_system_health); SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info read out; shared sanitizer; no other command, service call or fallback. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed).",
         "trust_mode": "reviewed_native_read", "trust_profile": "system-health-read-v1",
+    },
+    {
+        "tool": "get_overview", "capability": "configuration_definitions",
+        "required_semantics": "The Core version, entity counts by domain with unavailable and unknown counts, entity counts by registry area, active repair issues with the dismissed count and the update entities that are on, as ha_get_overview summarizes them, without location, URL, name, state text or attribute (sheet C8); partial when a read is unavailable, a field drifts or a list is capped.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_read_unavailable_field_drifts_or_capped",
+        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states reduced to counts and update entity ids, get_config reduced to the version, the area, entity and device registries reduced to area counts, and repairs/list_issues reduced to ten fixed fields; no location, coordinate, URL, allowlist, path, component list, name, state text, attribute or translation placeholder read out; shared sanitizer; no service call or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "overview-read-v1",
     },
     {
         "tool": "get_script_config", "capability": "configuration_definitions",
