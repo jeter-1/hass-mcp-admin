@@ -188,10 +188,10 @@ class OverviewBase(Base):
             ISSUES: {"issues": [ISSUE_A, ISSUE_IGNORED, ISSUE_C]},
         })
 
-    async def read(self, budget=BUDGET, factory=None):
+    async def read(self, budget=BUDGET, factory=None, known_secrets=(SECRET, ID_SECRET)):
         request = contracts.validate_list_arguments({}, OVERVIEW)
         return await service.get_overview(request, session_factory=factory or self.factory,
-                                          known_secrets=(SECRET, ID_SECRET), budget=budget)
+                                          known_secrets=known_secrets, budget=budget)
 
     async def refused(self, reason, **kwargs):
         with self.assertRaises(GovernanceError) as error:
@@ -406,6 +406,25 @@ class ReplyTests(OverviewBase):
         rendered = json.dumps(reply := await self.read())
         self.assertNotIn(ID_SECRET, rendered)
         self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+    async def test_a_plain_known_secret_is_redacted_by_known_secret_matching(self):
+        # A value with no credential shape: only the known-secret match can
+        # remove it, so the run without it proves the plant reaches the reply.
+        plain = "synthetic plain value 591"
+        plants = {
+            "issue_id": lambda: {"issues": [issue("synthetic_integration", plain)]},
+            "translation_key": lambda: {"issues": [issue("synthetic_integration", "synthetic_issue_a",
+                                                         translation_key=plain)]},
+            "area_id": lambda: [area("synthetic_office"), area(plain)],
+        }
+        for field, plant in plants.items():
+            with self.subTest(field=field):
+                self.setUp()
+                self.values[AREAS if field == "area_id" else ISSUES] = plant()
+                self.assertIn(plain, json.dumps(await self.read(known_secrets=())))
+                rendered = json.dumps(reply := await self.read(known_secrets=(plain,)))
+                self.assertNotIn(plain, rendered)
+                self.assertIn("redacted_by_policy", reply["partial_reasons"])
 
 
 class CapTests(OverviewBase):
