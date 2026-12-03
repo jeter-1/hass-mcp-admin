@@ -254,6 +254,18 @@ class ReplyTests(OverviewBase):
                 self.assertEqual((reply["domain_stats"], reply["repairs"], reply["system_info"]),
                                  (EXPECTED["domain_stats"], EXPECTED["repairs"], EXPECTED["system_info"]))
 
+    async def test_dropped_registry_rows_are_reported(self):
+        # Each registry alone, so the service's own reason is what is tested.
+        for path in (AREAS, ENTITIES, DEVICES):
+            with self.subTest(path=path):
+                self.setUp()
+                rows = self.values[path]
+                rows.extend([dict(rows[0]), {"synthetic": "row"}])
+                reply = await self.read()
+                self.assertPartial(reply, {"malformed_rows", "duplicate_rows"})
+                self.assertEqual((reply["area_analysis"], reply["unassigned_entity_count"]),
+                                 (EXPECTED["area_analysis"], EXPECTED["unassigned_entity_count"]))
+
     async def test_an_unreadable_repair_list_leaves_the_repairs_null(self):
         for value in (HomeAssistantApiError(NEEDLES["error"]), [ISSUE_A], {"issues": "synthetic"},
                       {"issues": None}, "synthetic", {"issues": [ISSUE_A] * 0 + ["synthetic"]}):
