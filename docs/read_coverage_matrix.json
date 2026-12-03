@@ -4165,7 +4165,7 @@
      "purpose_binding": "bounded_template_render_read",
      "admission": "transitional_direct exception; signed:core.template_semantics compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Renders an arbitrary Jinja template against live state (read-only semantics); output is bounded by the provider policy. Template side effects are none in HA's template API.",
+     "detail": "Renders an arbitrary Jinja template against live state (read-only semantics); output is bounded by the provider policy. Template side effects are none in HA's template API. HAMCP-592 A3: replies {success, result, template}; result is Core's rendered text, never parsed (before 2.14 the reply was the raw text). Core's REST render reports no listeners and takes no timeout or error-report options; those stay accepted differences from ha_eval_template.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -4303,7 +4303,7 @@
    "name": "Service catalog",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Bounded discovery with explicit truncation; listing every service schema takes multiple domain-filtered calls.",
+   "completeness_reason": "Bounded discovery with explicit paging: limit 1-200 and offset (HAMCP-592 A9) enumerate every service across calls; a service too large for any page is named in omitted_services instead of returned.",
    "read_paths": [
     {
      "tool": "list_services",
@@ -4311,7 +4311,7 @@
      "purpose_binding": "bounded_service_schema_read",
      "admission": "transitional_direct exception; signed:core.state_service_discovery compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Full field schemas, optional domain filter, hard cap maximum_services = 50 services per call with disclosure.",
+     "detail": "Full field schemas, optional domain filter. HAMCP-592 A9: query (id, name or description, case insensitive), detail_level summary|full (default full), service_fields and fields closed projections, limit 1-200 (default 50) and offset paging in Core's order with has_more and next_offset; a page that would exceed the response size limit ends early with has_more set, and a service too large for any page is skipped and named in omitted_services. Translations are an accepted difference from ha_list_services.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -4322,12 +4322,12 @@
        "anchor": "async def list_services"
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "anchor": "maximum_services = 50"
-      },
-      {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
        "anchor": "\"policy_id\": \"bounded_service_schema_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
+       "anchor": "SERVICES_MAX_LIMIT = 200"
       }
      ]
     },
@@ -4378,12 +4378,12 @@
      "id": "RCG-063",
      "missing": "Complete service catalog in one read",
      "requirement_type": "feature_work",
-     "requirement": "list_services hard-caps at 50 services; a paged cursor would give complete enumeration.",
+     "requirement": "list_services pages with limit (at most 200) and offset (HAMCP-592 A9), so every service is reachable across calls; one read still returns at most 200 services and ends early at the response size limit.",
      "register": [],
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "anchor": "maximum_services = 50"
+       "anchor": "SERVICES_MAX_LIMIT = 200"
       }
      ]
     }
@@ -5001,9 +5001,9 @@
      "tool": "get_history",
      "provider": "direct_ha_api",
      "purpose_binding": "bounded_entity_history_read",
-     "admission": "native; core.basic_rest_read compiled-active",
+     "admission": "native; core.basic_rest_read compiled-active; source=\"statistics\" also requires core.basic_websocket_read (static_tool_requirements, HAMCP-592)",
      "completeness": "partial",
-     "detail": "REST /history/period; hours<=168; minimal flag; bounded entities and size.",
+     "detail": "REST /history/period; hours<=168; minimal flag; bounded entities and size. HAMCP-592 A2: entity_ids (1-8), start_time/end_time (at most 168 hours), significant_changes_only, limit/offset per entity, order and fields return the structured reply (entities with states and paging; Core's UTC times with a local copy; metadata.home_assistant_timezone, null when the zone cannot be read). source=\"statistics\" reads the recorder's long-term statistics through the get_statistics reader, refused before any read while the statistics policy does not admit it, 1-8 ids, at most 168 hours and 10,000 planned rows. A row too large for any page is skipped and its offset named in the entity's omitted_offsets.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -5012,6 +5012,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
        "anchor": "async def get_history"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "elif (tool_name == \"get_history\" and isinstance(arguments, dict)"
       }
      ]
     },
@@ -5241,7 +5245,7 @@
    "name": "Long-term statistics",
    "group": "History, recorder and statistics",
    "completeness": "partial",
-   "completeness_reason": "Native bounded reader get_statistics (HAMCP-547): metadata, rows and the id inventory through three fixed recorder WebSocket reads; validate_statistics, energy-grade periods and statistics writes have no path. The delegated ha_get_history source=statistics pass-through stays, unreviewed.",
+   "completeness_reason": "Native bounded reader get_statistics (HAMCP-547): metadata, rows and the id inventory through three fixed recorder WebSocket reads; validate_statistics, energy-grade periods and statistics writes have no path. get_history source=\"statistics\" (HAMCP-592 A2) serves the delegated ha_get_history statistics shape through the same reader; the delegated pass-through stays until its retirement decision.",
    "read_paths": [
     {
      "tool": "get_statistics",
@@ -7236,7 +7240,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "ec46665e69cdebc4dc2d31d553c38f733c9ff55e75369a76627a40e8672091ee",
+   "fingerprint": "1e16608ccb000f251c823a2ec0d3bbc2ee77e46105e651a33faf1c7a4081c3bf",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7270,7 +7274,7 @@
     "direct_read_policy:get_blueprint": "35d70c30aa58878f",
     "direct_read_policy:get_entity": "5a71fc8ee4f1b92a",
     "direct_read_policy:get_error_log": "0eb69919635b7a06",
-    "direct_read_policy:get_history": "7abc3b4eaef83530",
+    "direct_read_policy:get_history": "fbe21d656d591818",
     "direct_read_policy:get_logbook": "4cd7657306a4e9b2",
     "direct_read_policy:list_areas": "d8f0560e9c63f6f4",
     "direct_read_policy:list_automation_traces": "3b0d2c121c8422b3",
