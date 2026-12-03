@@ -5,7 +5,9 @@ the ``view`` and ``card_path`` inputs (Josh, Q-E: "QE yes"); a slice read must
 be audited as the slice it asked for. Each is kept only when the provider's own
 checks accept it (``card_path`` also needs a valid ``view``); anything else is
 ``None`` and never copied. The class: every input of the tool, as HAMCP-585
-did for the trace snapshot tools. Synthetic arguments only.
+did for the trace snapshot tools. A refused read's row also records
+``url_path`` (Josh, Q-E2: "QE2 a") only when the provider's canonical check
+accepts it, else ``None``. Synthetic arguments only.
 """
 
 from __future__ import annotations
@@ -22,7 +24,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
-from ha_mcp_engineering.routing import _dashboard_config_audit_parameters  # noqa: E402
+from ha_mcp_engineering.routing import (  # noqa: E402
+    _dashboard_config_audit_parameters,
+    _dashboard_refusal_url_path,
+)
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
 # A module import, so its test classes are not collected again here.
@@ -95,6 +100,21 @@ class AuditFieldClassTests(unittest.TestCase):
         audit = _dashboard_config_audit_parameters({"url_path": "u" * 300, "force_reload": False})
         self.assertEqual(audit["url_path"], "u" * 256)
         self.assertIs(audit["force_reload"], False)
+
+
+class RefusalUrlPathTests(unittest.TestCase):
+    """Q-E2: the refusal row's url_path goes through the provider's own check."""
+
+    def test_an_accepted_url_path_is_kept(self):
+        for url_path in ("a", "fixture-dashboard", "synthetic_594-dash", "0", "x" * 256):
+            with self.subTest(url_path=url_path):
+                self.assertEqual(_dashboard_refusal_url_path(url_path), url_path)
+
+    def test_a_rejected_url_path_is_none(self):
+        for url_path in (None, "", " a", "a ", "a\n", "A", "Fixture", "a/b", "a.b", "x" * 257,
+                         "synthetic 594", 3, True, ["a"], {"a": 1}):
+            with self.subTest(url_path=url_path):
+                self.assertIsNone(_dashboard_refusal_url_path(url_path))
 
 
 class GatewayAuditRowTests(unittest.IsolatedAsyncioTestCase):
@@ -183,6 +203,7 @@ class RealToolGatewayAuditTests(unittest.TestCase):
         self.assertEqual(dispatched, 1)
         parameters = record["parameters"]
         self.assertEqual(parameters["validation"], "rejected")
+        self.assertEqual(parameters["url_path"], "fixture-dashboard")
         self.assertEqual(parameters["view"], 7)
         self.assertIs(type(parameters["view"]), int)
         self.assertEqual(parameters["card_path"], "/cards/0")
@@ -199,14 +220,28 @@ class RealToolGatewayAuditTests(unittest.TestCase):
         self.assertEqual(parameters["validation"], "rejected")
         self.assertIn("view", parameters)
         self.assertIn("card_path", parameters)
+        self.assertEqual(parameters["url_path"], "fixture-dashboard")
         self.assertIsNone(parameters["view"])
         self.assertIsNone(parameters["card_path"])
         self.assertNotIn(marker, text)
 
-    def test_the_refusal_row_never_records_a_url_path_value(self):
-        # #609 review r2 (594-R2-01): Q-E adds only view and card_path to the
-        # refusal row. The helper's url_path is not canonicalized, so the row
-        # must keep only the field name, never the value.
+    def test_an_accepted_url_path_is_recorded_on_the_refusal_row(self):
+        # Q-E2 a: the provider's canonical check accepts it, so it is kept.
+        payload, dispatched, record, _text = self.read(
+            {"url_path": "synthetic-594-refused", "view": "bad\nview"},
+            "hamcp594-real-accepted-url")
+        self.assertFalse(payload["success"])
+        self.assertEqual(payload["error_code"], "invalid_request")
+        self.assertEqual(dispatched, 0)
+        parameters = record["parameters"]
+        self.assertEqual(parameters["validation"], "rejected")
+        self.assertEqual(parameters["url_path"], "synthetic-594-refused")
+        self.assertIsNone(parameters["view"])
+
+    def test_a_rejected_url_path_is_none_and_never_copied(self):
+        # #609 review r2 (594-R2-01) and Q-E2 a: a url_path the provider's
+        # canonical check rejects is recorded as None; its text appears
+        # nowhere in the audit record.
         marker = "Synthetic-594 URL-Marker"
         payload, dispatched, record, text = self.read(
             {"url_path": marker, "view": 0, "card_path": "/cards/0"},
@@ -217,7 +252,8 @@ class RealToolGatewayAuditTests(unittest.TestCase):
         parameters = record["parameters"]
         self.assertEqual(parameters["validation"], "rejected")
         self.assertIn("url_path", parameters["argument_fields"])
-        self.assertNotIn("url_path", parameters)
+        self.assertIn("url_path", parameters)
+        self.assertIsNone(parameters["url_path"])
         self.assertEqual(parameters["view"], 0)
         self.assertEqual(parameters["card_path"], "/cards/0")
         self.assertNotIn(marker, text)
