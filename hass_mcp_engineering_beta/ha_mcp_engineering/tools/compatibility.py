@@ -2305,7 +2305,7 @@ def _blueprint_reply(path: str, domain: str, text: str) -> tuple[Optional[str], 
     else:
         warnings.append(failure)
     sanitation = sanitize_untrusted_data(
-        fields,
+        _scalar_literals(fields),
         known_secrets=(ACCESS_SECRET, HA_TOKEN),
         max_string=2_048,
     )
@@ -2315,7 +2315,38 @@ def _blueprint_reply(path: str, domain: str, text: str) -> tuple[Optional[str], 
         data = data[:MAX_CHARS] + BLUEPRINT_TRUNCATION_MARKER
     if sanitation.failed_closed or source.failed_closed:
         warnings.append("One or more unsafe fields were replaced because sanitization failed.")
-    return data, _fit_blueprint_fields(sanitation.value, data, warnings), warnings
+    fields = _restore_scalars(fields, sanitation.value)
+    return data, _fit_blueprint_fields(fields, data, warnings), warnings
+
+
+# The sanitizer passes booleans and numbers unread, and YAML reads unquoted
+# digits (``482910376655``, ``4829_1037_6655``, ``0x1F``) as numbers. So the
+# parsed fields are scanned with each boolean and number as the JSON literal
+# the reply would carry; a literal the scan leaves unchanged goes back as its
+# value, and a changed one keeps the sanitized text.
+def _scalar_literals(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _scalar_literals(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scalar_literals(item) for item in value]
+    if isinstance(value, (bool, int, float)):
+        return json.dumps(value)
+    return value
+
+
+def _restore_scalars(original: Any, sanitized: Any) -> Any:
+    if isinstance(original, (bool, int, float)):
+        return original if sanitized == json.dumps(original) else sanitized
+    # The sanitizer keeps a mapping's order; a changed length means a key
+    # collided, and then the sanitized value is kept as it is.
+    if isinstance(original, dict) and isinstance(sanitized, dict) and len(original) == len(sanitized):
+        return {
+            key: _restore_scalars(item, safe)
+            for item, (key, safe) in zip(original.values(), sanitized.items())
+        }
+    if isinstance(original, list) and isinstance(sanitized, list) and len(original) == len(sanitized):
+        return [_restore_scalars(item, safe) for item, safe in zip(original, sanitized)]
+    return sanitized
 
 
 def _compact_size(value: Any) -> int:

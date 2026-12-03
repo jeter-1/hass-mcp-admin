@@ -276,6 +276,96 @@ class SecretTests(BlueprintCase):
         self.assertIn("One or more unsafe fields were replaced because sanitization failed.",
                       payload["warnings"])
 
+    # YAML reads an unquoted secret made of digits as a number, and the
+    # sanitizer passes numbers unread; each spelling below must still leave
+    # the whole reply without the secret.
+    NUMERIC_SECRETS = (
+        ("int", "482910376655", "482910376655"),
+        ("underscore", "482910376655", "4829_1037_6655"),
+        ("hex", "305419896", "0x12345678"),
+        ("float", "15.5", "15.5"),
+        ("substring", "910376", "482910376655"),
+    )
+
+    async def test_numeric_known_secret_is_absent_from_the_whole_reply(self):
+        for label, secret, spelling in self.NUMERIC_SECRETS:
+            with self.subTest(label):
+                text = ("blueprint:\n  name: Synthetic Numeric\n"
+                        f"  description: {spelling}\n  domain: automation\n"
+                        f"  input:\n    code:\n      default: {spelling}\n")
+                rendered = await self.read(text, secret=secret)
+                payload = json.loads(rendered)
+                self.assertTrue(payload["success"], payload)
+                self.assertNotIn(secret, rendered)
+                meta = payload["metadata"]
+                for value in (meta["blueprint_metadata"]["description"],
+                              meta["config"]["blueprint"]["description"],
+                              meta["inputs"]["code"]["default"],
+                              meta["config"]["blueprint"]["input"]["code"]["default"]):
+                    self.assertIsInstance(value, str)
+                    self.assertIn("[REDACTED:", value)
+
+    async def test_numeric_secret_spelled_differently_stays_in_data_as_file_text(self):
+        # The file text holds the spelling, not the secret's digits, so data
+        # keeps it as at base; the parsed fields do not.
+        text = "blueprint:\n  name: H\n  description: 0x12345678\n"
+        payload = await self.payload(text, secret="305419896")
+        self.assertEqual(payload["data"], text)
+        self.assertEqual(payload["metadata"]["blueprint_metadata"]["description"], "[REDACTED:token]")
+
+    async def test_quoted_numeric_secret_stays_redacted(self):
+        secret = "482910376655"
+        text = f'blueprint:\n  name: Q\n  description: "{secret}"\n'
+        rendered = await self.read(text, secret=secret)
+        self.assertNotIn(secret, rendered)
+        self.assertEqual(json.loads(rendered)["metadata"]["blueprint_metadata"]["description"],
+                         "[REDACTED:token]")
+
+    async def test_ordinary_numbers_and_booleans_keep_their_types(self):
+        text = ("blueprint:\n  name: Plain\n  input:\n    count:\n      default: 15\n"
+                "    ratio:\n      default: 0.5\n    enabled:\n      default: true\n"
+                "    disabled:\n      default: false\n    big:\n      default: 482910376655\n"
+                "flag: yes\n7: seven\nmixed: [1, 2.5, true, word]\n")
+        meta = (await self.payload(text))["metadata"]
+        inputs = meta["inputs"]
+        self.assertEqual(inputs["count"]["default"], 15)
+        self.assertIsInstance(inputs["count"]["default"], int)
+        self.assertEqual(inputs["ratio"]["default"], 0.5)
+        self.assertIs(inputs["enabled"]["default"], True)
+        self.assertIs(inputs["disabled"]["default"], False)
+        self.assertEqual(inputs["big"]["default"], 482910376655)
+        self.assertIs(meta["config"]["flag"], True)
+        self.assertEqual(meta["config"]["7"], "seven")
+        self.assertEqual(meta["config"]["mixed"], [1, 2.5, True, "word"])
+        self.assertIs(meta["config"]["mixed"][2], True)
+
+    async def test_boolean_literal_known_secret_is_redacted(self):
+        # A known secret equal to a boolean's JSON literal is still scanned.
+        meta = (await self.payload("blueprint:\n  name: B\nflag: true\n", secret="true"))["metadata"]
+        self.assertEqual(meta["config"]["flag"], "[REDACTED:token]")
+
+    async def test_numeric_value_under_a_password_key_is_a_marker(self):
+        for secret in ("482910376655", KNOWN_SECRET):
+            with self.subTest(secret=secret):
+                rendered = await self.read("blueprint:\n  name: P\npassword: 482910376655\n",
+                                           secret=secret)
+                payload = json.loads(rendered)
+                self.assertTrue(payload["success"], payload)
+                self.assertTrue(payload["metadata"]["config"]["password"].startswith("[REDACTED:"))
+
+    def test_keys_merged_by_the_scan_keep_the_scanned_values(self):
+        # Two keys holding different known secrets scan to one key. The
+        # mapping is then returned as scanned, its numbers as their literals,
+        # and no value is paired with another key's number.
+        other = "hamcp592-synthetic-other-secret-0b61de44"
+        text = f"blueprint:\n  name: K\nmerged:\n  a{KNOWN_SECRET}: 1\n  a{other}: 3\n  c: 3\n"
+        with (patch.object(compatibility, "ACCESS_SECRET", KNOWN_SECRET),
+              patch.object(compatibility, "HA_TOKEN", other)):
+            data, fields, warnings = compatibility._blueprint_reply("synthetic/k.yaml", "automation", text)
+        self.assertEqual(fields["config"]["merged"], {"a[REDACTED:token]": "3", "c": "3"})
+        self.assertNotIn(KNOWN_SECRET, json.dumps([data, fields, warnings]))
+        self.assertNotIn(other, json.dumps([data, fields, warnings]))
+
     def test_truncation_marker_is_appended_after_the_pass(self):
         prefix = "blueprint:\n  name: Long\n  description: "
         text = prefix + KNOWN_SECRET + " " + "y" * compatibility.MAX_CHARS
