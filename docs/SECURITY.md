@@ -1745,6 +1745,52 @@ fallback or write path.
   result partial with a reason.
 - **Sanitization and paging.** As the lists above, ordered by `entity_id`.
 
+The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
+tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,
+which stays (sheet B8). It adds the one WebSocket subscription in the
+client (sheet B4: "bounded subscription in the WebSocket client, with a
+security section"). It adds no permission, add-on option, Supervisor call,
+upstream route, fallback or write path.
+
+- **One bounded subscription.** `clients/websocket.py`
+  `read_system_health` opens one connection of its own (no proxy from the
+  environment, no redirect, no retry, no compression), authenticates and
+  sends one fixed command, `{"id": 1, "type": "system_health/info"}`. It
+  takes no caller value but a lower deadline. Caps: 10 s in all, 256
+  frames (the auth frames included), 4 KiB per auth frame, 256 KiB per
+  frame (checked before decoding) and 1 MiB in all. It stops at Core's
+  `finish` event, at the deadline or at the first frame past a cap, and
+  every exit, error and timeout included, closes the connection, which
+  ends the subscription in Core; no unsubscribe or other command is sent.
+  The other client paths are unchanged (the diff only adds). The command
+  allowlist for batches is unchanged.
+- **Closed message grammar.** Every frame must be one JSON text object
+  with no duplicate key or non-finite number; the result must answer id 1;
+  every later frame must be exactly an `event` for id 1, the first
+  `initial` and the rest `update` until `finish`. A binary frame, a close,
+  an oversize frame or any other shape is `HA_API_ERROR` and Core's text is
+  not reflected. A refused authentication writes no command frame.
+- **Authority.** The request's Core dispatch authority is checked before
+  connecting, after authentication and before the result is published;
+  losing it refuses with nothing returned. Admission is
+  `core.basic_websocket_read`; Core 2026.11.3 registers
+  `system_health/info` without an admin check.
+- **Allowlist projection, no personal data (sheet B1).** Only the
+  `SYSTEM_HEALTH_KEYS` values of `homeassistant`, `hassio` and `cloud` (the
+  twin's keys, test-bound) and the other domains' names are kept. A typed
+  value is reduced to `pending`, `failed` or `ok` in `search/core_reads.py`,
+  so no URL, date, error text, `manage_url` or other domain's info reaches
+  the native read layer, the sanitizer or the reply. The kept values are
+  versions, installation and status flags; the cloud account, instance
+  URLs, region and time zone are not among them.
+- **Open world, disclosed.** As with `ha_get_system_health`, reading Core's
+  system health makes Core check that it can reach the Home Assistant
+  Cloud and version servers. Engineering itself contacts only Core. The
+  tool is annotated `openWorldHint` true and says so in its description.
+- **No guessed value.** A value still pending at the deadline is returned
+  as `pending` with `stream` `unfinished`; a failed domain has no values.
+  Each makes the result partial with a reason.
+
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,
 Supervisor call, upstream route, fallback or write path, and no new Core

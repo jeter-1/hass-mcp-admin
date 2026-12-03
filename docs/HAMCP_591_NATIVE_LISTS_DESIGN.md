@@ -353,3 +353,86 @@ item filter (C4). Parity therefore fails by decision and both twins stay.
 - Live reply shapes (no live Home Assistant).
 - Zone and to-do shapes on Core releases other than 2026.11.3.
 - Time taken by 200 sequential item reads against a real Core.
+
+## 13. PR 5: system health (`get_system_health`)
+
+Twin: `ha_get_system_health`, which stays (sheet B8: the twins stay). Sheet B4/C6: "bounded subscription in the
+WebSocket client, with a security section (ha_get_system_health stays either way)".
+
+### 13.1 Core facts (2026.11.3)
+
+- `system_health/info` (`components/system_health/__init__.py` `handle_info`, no admin check) is a
+  subscription: a `result`, then an `initial` event holding each registered domain's `info` (and an optional
+  `manage_url`), one `update` event per value that was pending (`success` with `data`, or not with `error`),
+  then `finish`. Each pending value has its own 5 s timeout in Core. A domain whose info callback failed or timed
+  out has `info` `{"error": {...}}`; a typed value is a mapping with a `type` (`pending`, `failed` or `date`).
+- Core ends the subscription when the connection closes. Core coalesces messages only after a client sends
+  `supported_features` (`websocket_api/http.py`), which this client never does, so each message is its own
+  frame.
+- The `cloud` and `hassio` callbacks check that the cloud and version servers can be reached
+  (`system_health.async_check_can_reach_url`), so reading system health makes Core send those requests. The
+  twin does the same; the native tool is annotated open world and says so in its description.
+
+### 13.2 Reads (Q-A, additive) and the bounded subscription (B4)
+
+One row, `system_health` (`system_health/info`, shape `subscription`, `basic_websocket`, not attested), which
+native search and helper settings never declare. `CoreReadSession.system_health` dispatches it only through
+`clients/websocket.py` `read_system_health`, the one subscription in the client:
+
+- one connection with its own session (`trust_env` off, no redirect, no retry, no compression), one `auth`
+  frame and one `{"id": 1, "type": "system_health/info"}` command; no unsubscribe or other command is sent;
+- caps: 10 s in all (`SYSTEM_HEALTH_SECONDS`; a caller may only lower it), 256 frames counting the two auth
+  frames (`SYSTEM_HEALTH_FRAMES`), 4 KiB per auth frame, 256 KiB per frame (`SYSTEM_HEALTH_FRAME_BYTES`,
+  checked before decoding, with aiohttp's own `max_msg_size` one byte above) and 1 MiB in all
+  (`SYSTEM_HEALTH_BYTES`);
+- it stops at `finish`, at the deadline or at the first frame past a cap, and every exit closes the
+  connection (`async with`); Core then ends the subscription;
+- every frame must be a JSON text object with no duplicate key or non-finite number; the result must be `id`
+  1 with a boolean `success`; every later frame must be exactly `{id: 1, type: "event", event: {...}}`, the
+  first event `initial` and the rest `update` until `finish`. Anything else, a binary frame, a close or an
+  oversize frame is `HA_API_ERROR` with no Core text reflected;
+- the request's Core dispatch authority is checked before connecting, after authentication (no command frame
+  is written without it) and before the result is returned;
+- the deadline before `initial` is `HA_TIMEOUT`; after it, what arrived is returned with `finished` false.
+
+`project_system_health` (in `search/core_reads.py`) keeps only the `SYSTEM_HEALTH_KEYS` values of `homeassistant`,
+`hassio` and `cloud` (the twin's `_PLATFORM_KEYS`, test-bound), resolves pending values from the updates, reduces
+each typed value to `pending`, `failed` or `ok`, and keeps the other domains' names only. A domain name outside
+`SYSTEM_HEALTH_DOMAIN` is dropped (`malformed_rows`); any other unexpected shape is `field_drift`. No URL, date,
+error text or `manage_url` leaves `core_reads`. Native search output is unchanged (`hamcp481` and `hamcp501`
+pins and `test_hamcp591_search_unchanged` pass).
+
+### 13.3 Projection
+
+`get_system_health()` takes no argument and is one reply, not a paged list: `schema` `system-health-v1`,
+`completeness`, `partial_reasons`, `redaction`, `sources`, `stream` (`finished` or `unfinished`), `platform`
+(the twin's `platform` shape: the three domains' kept values, `other_domains` (first 64, the twin's
+`CAPS["other_domains"]`), `other_domains_total_count` and `other_domains_truncated`), `domain_status` (`ok`,
+`failed` or `invalid` per kept domain) and `invalid_fields`. Partial reasons: `stream_unfinished`,
+`values_pending`, `domain_failed`, `field_drift`, `malformed_domains`, `other_domains_truncated`,
+`redacted_by_policy` and `truncated_text`. Admission: `core.basic_websocket_read`. Policy
+`system_health_read_v1`, capability `configuration_definitions`. Annotations: read-only, idempotent, open
+world.
+
+### 13.4 Parity and gaps
+
+With every value resolved, the native `platform` equals the twin's `_project_platform` output for the same
+Core event (`tests/test_hamcp591_native_system_health.py` `TwinParityTests`: default, typed, many other
+domains, a failed domain, only other domains). The twin's `sections` (`repairs`, `zha_network`,
+`zwave_network`, `thread_network`, `matter_network`, `dead_entities`, `themes`) and `baseline_available` have no
+native counterpart, so parity is platform-only and the twin stays (B8).
+
+### 13.5 Disclosed choices (beyond the sheet's words)
+
+- The client closes the connection instead of sending `unsubscribe_events`; Core ends the subscription on
+  close, and no second command is sent.
+- A value still pending at the deadline is returned as `pending` with `stream` `unfinished`, not refused.
+- `domain_status` and `invalid_fields` are native additions; the twin's `platform` shape is otherwise kept.
+- A scalar string `"pending"` is indistinguishable from the typed pending value once reduced; the twin has the
+  same reduction.
+
+### 13.6 Not checked
+
+- Live reply shapes and timing (no live Home Assistant).
+- The `system_health/info` shape on Core releases other than 2026.11.3.
+- How long a real Core's pending values take; the 10 s cap is above Core's 5 s per-value timeout.

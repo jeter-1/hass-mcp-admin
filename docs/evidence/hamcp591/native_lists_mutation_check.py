@@ -1,4 +1,4 @@
-"""HAMCP-445 / HAMCP-591 PR 1 to PR 4: guard mutants of the native lists.
+"""HAMCP-445 / HAMCP-591 PR 1 to PR 5: guard mutants of the native lists.
 
 One mutant per guard of ``list_scenes``, ``list_labels``,
 ``list_categories``, ``list_groups`` and ``list_helpers``: the closed argument boundary and
@@ -23,8 +23,14 @@ stripping, the resource identities, the mode and exposure reasons, and the
 declarations of both tools. PR 4 adds ``list_zones`` and
 ``list_todo_lists``: the Q-A ``todo_items`` row, its strict payload, its
 count projection and the bounded per-list session read; the withheld zone
-coordinates, member ids and home name; the zone source; the per-list
-outcomes and reasons; and the declarations of both tools.
+coordinates and member ids; the zone source; the per-list outcomes and
+reasons; and the declarations of both tools. PR 5 adds
+``get_system_health``: the bounded subscription in ``clients/websocket.py``
+(its frame, byte, time and argument caps, the redirect and environment
+proxy refusals, the auth and authority checks, the closed message grammar),
+the Q-A ``system_health`` row, its kept keys and domain pattern, its
+projection (typed value reduction, failed domains, update matching), the
+reply's reasons and other-domain cap, and the tool's declarations.
 
 Each mutant is one textual edit of one module, served by an in-memory import
 hook (the files on disk are not changed; the pattern of
@@ -68,6 +74,8 @@ SUITES = (
     "tests.test_hamcp519_helper_settings",
     "tests.test_hamcp591_native_resources_exposure",
     "tests.test_hamcp591_native_zones_todo",
+    "tests.test_hamcp591_native_system_health",
+    "tests.test_hamcp591_system_health_transport",
 )
 # module key -> (module, file)
 TARGETS = {
@@ -83,12 +91,14 @@ TARGETS = {
     "cursors": ("ha_mcp_engineering.routing", ENGINEERING / "routing.py"),
     "core_contracts": ("ha_mcp_engineering.search.core_contracts", ENGINEERING / "search/core_contracts.py"),
     "core_reads": ("ha_mcp_engineering.search.core_reads", ENGINEERING / "search/core_reads.py"),
+    "websocket": ("ha_mcp_engineering.clients.websocket", ENGINEERING / "clients/websocket.py"),
 }
 SOURCES = {key: path.read_text(encoding="utf-8") for key, (_, path) in TARGETS.items()}
 LISTS = ("list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers")
 # PR 3: one paged list and one single-entity read.
-# PR 4: two paged lists.
-TOOLS = (*LISTS, "list_dashboard_resources", "get_assistant_exposure", "list_zones", "list_todo_lists")
+# PR 4: two paged lists. PR 5: one unpaged read.
+TOOLS = (*LISTS, "list_dashboard_resources", "get_assistant_exposure", "list_zones", "list_todo_lists",
+         "get_system_health")
 PAGED = (*LISTS, "list_dashboard_resources", "list_zones", "list_todo_lists")
 
 # The policy gate: each clause is removed on its own.
@@ -134,11 +144,12 @@ _ROUTES = {
     "get_assistant_exposure": '    "get_assistant_exposure": ("core.basic_websocket_read",),\n',
     "list_zones": '    "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),\n',
     "list_todo_lists": '    "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),\n',
+    "get_system_health": '    "get_system_health": ("core.basic_websocket_read",),\n',
 }
 _GATE_MEMBERS = ('NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", '
                  '"list_groups", "list_helpers",\n'
                  '                               "list_dashboard_resources", "get_assistant_exposure", "list_zones",\n'
-                 '                               "list_todo_lists"})')
+                 '                               "list_todo_lists", "get_system_health"})')
 _WHOLE = '    "label_rows", "state_rows", "category_rows",\n    *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),\n})'
 _HELPER_FINGERPRINT = ('    helper_type = request.get("helper_type")\n'
                        "    fingerprint = codec.fingerprint(dict(request.filters))\n")
@@ -148,7 +159,8 @@ _REGISTRY_NAME_KIND = ('        if value is not None and type(value) is not str:
                        '            invalid.add("name")\n            return None\n')
 _REGISTERED = {name: f'                    "{name}": registered_{tool}_tool(),\n' for name, tool in (
     *((name, name[5:]) for name in LISTS), ("list_dashboard_resources", "dashboard_resources"),
-    ("get_assistant_exposure", "assistant_exposure"), ("list_zones", "zones"), ("list_todo_lists", "todo_lists"))}
+    ("get_assistant_exposure", "assistant_exposure"), ("list_zones", "zones"), ("list_todo_lists", "todo_lists"),
+    ("get_system_health", "system_health"))}
 
 _LABEL_FILTER = ("    rows = ((label_id, row) for label_id, row in labels.value.items()\n"
                  "            if wanted is None or label_id == wanted)\n")
@@ -240,7 +252,8 @@ MUTANTS = {
         "routes", _ROUTES["list_helpers"], '    "list_helpers": ("core.basic_websocket_read",),\n'),
     **{f"core_requirement_changed_{name}": (
         "routes", _ROUTES[name], f'    "{name}": ("core.basic_rest_read",),\n')
-       for name in ("list_dashboard_resources", "get_assistant_exposure", "list_zones", "list_todo_lists")},
+       for name in ("list_dashboard_resources", "get_assistant_exposure", "list_zones", "list_todo_lists",
+                    "get_system_health")},
     "core_requirement_swapped_list_zones": (
         "routes", _ROUTES["list_zones"], '    "list_zones": ("core.basic_rest_read", "core.basic_websocket_read"),\n'),
     "core_requirement_swapped_list_todo_lists": (
@@ -575,7 +588,9 @@ MUTANTS = {
     "resource_modes_widened": (
         "contracts", 'RESOURCE_MODES = frozenset({"storage", "yaml"})',
         'RESOURCE_MODES = frozenset({"storage", "yaml", "auto", "safe"})'),
-    "exposure_paged": ("contracts", "    paged=False,\n", "    paged=True,\n"),
+    "exposure_paged": (
+        "contracts", '    filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),\n    paged=False,\n',
+        '    filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),\n    paged=True,\n'),
     "paging_arguments_everywhere": (
         "contracts", "    paging_arguments = ALLOWED_LIST_ARGUMENTS if contract.paged else frozenset()\n",
         "    paging_arguments = ALLOWED_LIST_ARGUMENTS\n"),
@@ -639,11 +654,14 @@ MUTANTS = {
         "    clean_id = clean(entity_id, str, tally)\n    if tally.redacted:\n        pass\n"),
     "exposure_entity_id_uncleaned": ("service", '        "entity_id": clean_id,\n', '        "entity_id": entity_id,\n'),
     "exposure_reasons_unfiltered": (
-        "service", '    reasons &= contract.partial_reasons\n    reply = {\n        "schema": contract.schema,\n        "completeness"',
-        '    reply = {\n        "schema": contract.schema,\n        "completeness"'),
+        "service", '    clean_id = clean(entity_id, str, tally)\n    if tally.redacted:\n        reasons.add("redacted_by_policy")\n'
+        '    if tally.truncated:\n        reasons.add("truncated_text")\n    reasons &= contract.partial_reasons\n',
+        '    clean_id = clean(entity_id, str, tally)\n    if tally.redacted:\n        reasons.add("redacted_by_policy")\n'
+        '    if tally.truncated:\n        reasons.add("truncated_text")\n'),
     "exposure_budget_unchecked": (
-        "service", '    if len(_compact(reply)) > budget:\n        raise c.refusal("sources_unavailable")\n    return reply\n',
-        "    return reply\n"),
+        "service", '        "is_exposed_anywhere": anywhere,\n        "invalid_fields": sorted(invalid),\n    }\n'
+        '    if len(_compact(reply)) > budget:\n        raise c.refusal("sources_unavailable")\n',
+        '        "is_exposed_anywhere": anywhere,\n        "invalid_fields": sorted(invalid),\n    }\n'),
     # PR 4: the todo_items row and its reads (Q-A, additive).
     "todo_payload_any_domain": (
         "core_contracts", '    if (type(entity_id) is not str or not entity_id.startswith("todo.")\n'
@@ -691,7 +709,6 @@ MUTANTS = {
         '            return self._record(_unavailable(name, failed[0].reason))\n'
         '        partial = {"item_failures"} if failed else set()\n'),
     # PR 4: the zone and to-do projections.
-    "zone_home_name_kept": ("projections", '    withheld = entity_id == "zone.home"\n', "    withheld = False\n"),
     "zone_member_ids_returned": ("projections", "        return len(ids)\n", "        return ids\n"),
     "zone_member_id_kinds_unchecked": (
         "projections", "    if type(ids) is list and all(type(item) is str for item in ids):\n",
@@ -700,12 +717,12 @@ MUTANTS = {
         "projections", "        return len(ids)\n    invalid.append(field)\n    return None\n",
         "        return len(ids)\n    return None\n"),
     "zone_coordinates_returned": (
-        "projections", '    return ({"name": name, "name_withheld": withheld, "icon": icon, "radius": radius, **flags,\n',
-        '    return ({"name": name, "name_withheld": withheld, "icon": icon, "radius": radius, **flags,\n'
+        "projections", '    return ({"name": name, "icon": icon, "radius": radius, **flags,\n',
+        '    return ({"name": name, "icon": icon, "radius": radius, **flags,\n'
         '             "latitude": attributes.get("latitude"), "longitude": attributes.get("longitude"),\n'),
     "zone_attributes_kind_unchecked": (
-        "projections", '    if attributes is INVALID or type(attributes) is not dict:\n        return ({"name": None, "name_withheld"',
-        '    if attributes is INVALID:\n        return ({"name": None, "name_withheld"'),
+        "projections", '    if attributes is INVALID or type(attributes) is not dict:\n        return ({"name": None, "icon": None, "radius"',
+        '    if attributes is INVALID:\n        return ({"name": None, "icon": None, "radius"'),
     "todo_attributes_kind_unchecked": (
         "projections", '    if attributes is INVALID or type(attributes) is not dict:\n        return {"name": None, "icon": None, "supported_features"',
         '    if attributes is INVALID:\n        return {"name": None, "icon": None, "supported_features"'),
@@ -764,6 +781,186 @@ MUTANTS = {
     "todo_drift_unreported": (
         "service", '        elif outcome.status == core.PARTIAL:\n            own.add("field_drift")\n', ""),
     "todo_cursor_codec_shared": ("tool", "request, codec=TODO_CURSORS, **kwargs))", "request, codec=HELPER_CURSORS, **kwargs))"),
+    # PR 5: the bounded subscription (clients/websocket.py, sheet B4).
+    "health_frame_cap_dropped": ("websocket", "                            if frames > SYSTEM_HEALTH_FRAMES:\n",
+                                 "                            if False:\n"),
+    "health_frame_cap_widened": ("websocket", "SYSTEM_HEALTH_FRAMES = 256", "SYSTEM_HEALTH_FRAMES = 100_000"),
+    "health_frame_size_unchecked": (
+        "websocket", "                            if size > limit or consumed > SYSTEM_HEALTH_BYTES:\n",
+        "                            if consumed > SYSTEM_HEALTH_BYTES:\n"),
+    "health_total_bytes_unchecked": (
+        "websocket", "                            if size > limit or consumed > SYSTEM_HEALTH_BYTES:\n",
+        "                            if size > limit:\n"),
+    "health_total_bytes_widened": ("websocket", "SYSTEM_HEALTH_BYTES = 1_048_576", "SYSTEM_HEALTH_BYTES = 104_857_600"),
+    "health_frame_bytes_widened": ("websocket", "SYSTEM_HEALTH_FRAME_BYTES = 262_144", "SYSTEM_HEALTH_FRAME_BYTES = 262_145"),
+    "health_auth_bytes_widened": ("websocket", "SYSTEM_HEALTH_AUTH_BYTES = 4_096", "SYSTEM_HEALTH_AUTH_BYTES = 262_144"),
+    "health_auth_frame_limit_dropped": (
+        "websocket", "                        greeting = await receive(SYSTEM_HEALTH_AUTH_BYTES)\n",
+        "                        greeting = await receive()\n"),
+    "health_deadline_dropped": ("websocket", "            async with asyncio.timeout(seconds):\n",
+                                "            async with asyncio.timeout(None):\n"),
+    "health_seconds_unbounded": (
+        "websocket", "not math.isfinite(seconds) or not 0 < seconds <= SYSTEM_HEALTH_SECONDS:",
+        "not math.isfinite(seconds) or not 0 < seconds:"),
+    "health_seconds_kind_unchecked": (
+        "websocket", "        if type(seconds) not in (int, float) or not math.isfinite(seconds)",
+        "        if not math.isfinite(seconds)"),
+    "health_redirect_followed": (
+        "websocket", "        trace.on_request_redirect.append(reject_redirect)\n        frames = 0\n", "        frames = 0\n"),
+    "health_environment_proxy_used": (
+        "websocket", "                    timeout=aiohttp.ClientTimeout(total=seconds), trust_env=False,\n",
+        "                    timeout=aiohttp.ClientTimeout(total=seconds), trust_env=True,\n"),
+    "health_binary_frame_admitted": (
+        "websocket", "                            if frame.type != aiohttp.WSMsgType.TEXT:\n"
+        "                                # MESSAGE_TOO_BIG, a close or a binary frame.\n",
+        "                            if frame.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):\n"
+        "                                # MESSAGE_TOO_BIG, a close or a binary frame.\n"),
+    "health_duplicate_keys_admitted": (
+        "websocket", "                                data = json.loads(frame.data, object_pairs_hook=pairs,\n",
+        "                                data = json.loads(frame.data,\n"),
+    "health_non_finite_admitted": (
+        "websocket", "                                                  parse_constant=constant, parse_float=float_value)\n",
+        "                                                  parse_float=float)\n"),
+    "health_non_object_admitted": (
+        "websocket", "                            if type(data) is not dict:\n                                raise malformed()\n"
+        "                            return data\n", "                            return data\n"),
+    "health_greeting_unchecked": (
+        "websocket", '                        greeting = await receive(SYSTEM_HEALTH_AUTH_BYTES)\n'
+        '                        if greeting.get("type") != "auth_required":\n',
+        "                        greeting = await receive(SYSTEM_HEALTH_AUTH_BYTES)\n                        if False:\n"),
+    "health_auth_unchecked": (
+        "websocket", '                        auth = await receive(SYSTEM_HEALTH_AUTH_BYTES)\n'
+        '                        if auth.get("type") != "auth_ok":\n',
+        "                        auth = await receive(SYSTEM_HEALTH_AUTH_BYTES)\n                        if False:\n"),
+    "health_authority_after_auth_dropped": (
+        "websocket", '                        authorized()\n                        await websocket.send_json({"id": 1, "type": SYSTEM',
+        '                        await websocket.send_json({"id": 1, "type": SYSTEM'),
+    "health_authority_before_connect_dropped": (
+        "websocket", "        authorized()\n        started = time.perf_counter()\n        telemetry.begin_ha_attempt(started)\n"
+        "        trace = aiohttp.TraceConfig()\n        trace.on_request_redirect.append(reject_redirect)\n        frames = 0\n",
+        "        started = time.perf_counter()\n        if telemetry is not None:\n            telemetry.begin_ha_attempt(started)\n"
+        "        trace = aiohttp.TraceConfig()\n        trace.on_request_redirect.append(reject_redirect)\n        frames = 0\n"),
+    "health_authority_before_publication_dropped": (
+        "websocket", '        authorized()\n        return {"initial": initial', '        return {"initial": initial'),
+    "health_result_id_unchecked": (
+        "websocket", '"type": SYSTEM_HEALTH_COMMAND})\n                        message = await receive()\n'
+        '                        if (message.get("type") != "result" or type(message.get("id")) is not int\n'
+        '                                or message["id"] != 1 or type(message.get("success")) is not bool):\n',
+        '"type": SYSTEM_HEALTH_COMMAND})\n                        message = await receive()\n'
+        '                        if (message.get("type") != "result"\n'
+        '                                or type(message.get("success")) is not bool):\n'),
+    "health_result_shape_unchecked": (
+        "websocket", '                        if "result" not in message or "error" in message:\n                            raise malformed()\n', ""),
+    "health_command_failure_unauthorized_unmapped": (
+        "websocket", '                            if code in ("unauthorized", "forbidden"):\n', "                            if False:\n"),
+    "health_event_keys_unchecked": (
+        "websocket", '                            if (frozenset(message) != _EVENT_KEYS or message["type"] != "event"\n',
+        '                            if (not {"id", "type"} <= frozenset(message) or message["type"] != "event"\n'),
+    "health_event_id_unchecked": (
+        "websocket", '                                    or type(message["id"]) is not int or message["id"] != 1\n', ""),
+    "health_initial_not_first": (
+        "websocket", '                                if kind != "initial":\n                                    raise malformed()\n', ""),
+    "health_unknown_event_admitted": (
+        "websocket", '                                break\n                            else:\n                                raise malformed()\n',
+        '                                break\n'),
+    "health_finish_ignored": (
+        "websocket", '                            elif kind == "finish":\n                                break\n',
+        '                            elif kind == "finish":\n                                pass\n'),
+    "health_timeout_before_initial_returned": (
+        "websocket", "            timed_out = True\n            if initial is None:\n",
+        "            timed_out = True\n            if False:\n"),
+    # PR 5: the system_health row and its projection (Q-A, additive).
+    "health_kept_key_added": (
+        "core_contracts", '        "python_version", "os_name", "os_version", "arch",\n',
+        '        "python_version", "os_name", "os_version", "arch", "timezone",\n'),
+    "health_domain_pattern_widened": (
+        "core_contracts", 'SYSTEM_HEALTH_DOMAIN = re.compile(r"[a-z0-9_]{1,64}\\Z")',
+        'SYSTEM_HEALTH_DOMAIN = re.compile(r"[^\\x00]{1,64}\\Z")'),
+    "health_domain_length_unbounded": (
+        "core_contracts", 'SYSTEM_HEALTH_DOMAIN = re.compile(r"[a-z0-9_]{1,64}\\Z")',
+        'SYSTEM_HEALTH_DOMAIN = re.compile(r"[a-z0-9_]{1,}\\Z")'),
+    "health_row_kind_changed": (
+        "core_contracts", '        CoreRead("system_health", "websocket", "system_health/info", BASIC_WEBSOCKET, False,\n'
+        '                 "subscription"),\n',
+        '        CoreRead("system_health", "websocket", "system_health/info", BASIC_WEBSOCKET, False,\n'
+        '                 "listed"),\n'),
+    "health_raw_shape_unchecked": (
+        "core_reads", '    if (type(raw) is not dict or frozenset(raw) != _HEALTH_RAW or type(raw["initial"]) is not dict\n',
+        '    if (type(raw) is not dict or type(raw["initial"]) is not dict\n'),
+    "health_initial_extra_keys_unreported": (
+        "core_reads", '    if frozenset(raw["initial"]) != {"type", "data"}:\n        partial.add("field_drift")\n', ""),
+    "health_domain_pattern_unchecked": (
+        "core_reads", "        if type(domain) is not str or c.SYSTEM_HEALTH_DOMAIN.fullmatch(domain) is None:\n",
+        "        if type(domain) is not str:\n"),
+    "health_every_key_kept": (
+        "core_reads", "        for key in keys:\n            if key in info:\n", "        for key in info:\n            if True:\n"),
+    "health_typed_value_kept": (
+        "core_reads", '        return kind if kind in _HEALTH_STATUSES else "ok"\n', "        return value\n"),
+    "health_typed_kind_unchecked": (
+        "core_reads", "        if type(kind) is not str:\n            return INVALID\n        return kind if kind",
+        "        return kind if kind"),
+    "health_container_value_kept": (
+        "core_reads", "    if value is None or type(value) in (str, bool, int):\n",
+        "    if value is None or type(value) in (str, bool, int, list):\n"),
+    "health_non_finite_value_kept": (
+        "core_reads", "    if type(value) is float and value == value and value not in (float(\"inf\"), float(\"-inf\")):\n",
+        "    if type(value) is float:\n"),
+    "health_failed_domain_read": (
+        "core_reads", '        if "error" in info:\n            statuses[domain] = "failed"\n            continue\n', ""),
+    "health_block_keys_unchecked": (
+        "core_reads", '        if not frozenset(block) <= _HEALTH_BLOCK:\n            partial.add("field_drift")\n', ""),
+    "health_invalid_info_unreported": (
+        "core_reads", '            statuses[domain] = "invalid"\n            partial.add("field_drift")\n',
+        '            statuses[domain] = "invalid"\n'),
+    "health_invalid_value_unreported": (
+        "core_reads", "                platform[domain][key] = value\n                if value is INVALID:\n"
+        '                    partial.add("field_drift")\n', "                platform[domain][key] = value\n"),
+    "health_update_keys_unchecked": (
+        "core_reads", "        if (type(success) is not bool or frozenset(update) != _UPDATE_KEYS[success]\n",
+        "        if (type(success) is not bool\n"),
+    "health_update_unpending_applied": (
+        "core_reads", '        if values is None or values.get(key) != "pending":\n', "        if values is None:\n"),
+    "health_failed_update_ok": (
+        "core_reads", '        value = _health_value(update["data"]) if success else "failed"\n',
+        '        value = _health_value(update["data"]) if success else "ok"\n'),
+    "health_read_undeclared": ("core_reads", '        self._declared(name, "subscription")\n', ""),
+    # PR 5: contracts, the reply and the tool.
+    "health_other_domains_cap_widened": ("contracts", "MAX_OTHER_DOMAINS = 64", "MAX_OTHER_DOMAINS = 65"),
+    "health_paged": (
+        "contracts", '        "truncated_text",\n    }),\n    paged=False,\n)\nCONTRACTS',
+        '        "truncated_text",\n    }),\n    paged=True,\n)\nCONTRACTS'),
+    "health_unfinished_reason_closed": (
+        "contracts", "        \"stream_unfinished\",        # the deadline came before Core's finish event\n", ""),
+    "health_other_domains_uncapped": (
+        "service", '    platform["other_domains"] = other[:c.MAX_OTHER_DOMAINS]\n', '    platform["other_domains"] = other\n'),
+    "health_truncation_unreported": (
+        "service", '    if platform["other_domains_truncated"]:\n        reasons.add("other_domains_truncated")\n', ""),
+    "health_unfinished_unreported": ("service", '    if not value["finished"]:\n        reasons.add("stream_unfinished")\n', ""),
+    "health_pending_unreported": (
+        "service", '    if any(item == "pending" for kept in platform.values() for item in kept.values()):\n'
+        '        reasons.add("values_pending")\n', ""),
+    "health_failed_domain_unreported": (
+        "service", '    if any(status == "failed" for status in statuses.values()):\n        reasons.add("domain_failed")\n', ""),
+    "health_invalid_value_kept": (
+        "service", "            if item is INVALID:\n                invalid.append(f\"{domain}.{key}\")\n            else:\n"
+        "                kept[key] = item\n", "            kept[key] = item\n"),
+    "health_drift_unreported": ("service", '    if invalid:\n        reasons.add("field_drift")\n    other = list(value["other"])\n',
+                                '    other = list(value["other"])\n'),
+    "health_invalid_domain_unnamed": (
+        "service", '    invalid.extend(domain for domain, status in statuses.items() if status == "invalid")\n', ""),
+    "health_malformed_domains_unmapped": (
+        "service", '    reasons = {"malformed_domains" if reason == "malformed_rows" else reason for reason in health.partial}\n',
+        "    reasons = set(health.partial)\n"),
+    "health_uncleaned": ("service", "    platform = _Cleaner(known_secrets)(platform, dict, tally)\n", ""),
+    "health_budget_unchecked": (
+        "service", '        "domain_status": statuses,\n        "invalid_fields": sorted(invalid),\n    }\n'
+        '    if len(_compact(reply)) > budget:\n        raise c.refusal("sources_unavailable")\n',
+        '        "domain_status": statuses,\n        "invalid_fields": sorted(invalid),\n    }\n'),
+    "health_closed_world_annotated": (
+        "tool", "    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True,\n",
+        "    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,\n"),
+    "health_registered_with_list_annotations": (
+        "tool", "    return _registered(get_system_health, _HEALTH_ANNOTATIONS)\n", "    return _registered(get_system_health)\n"),
 }
 
 EQUIVALENT: dict = {
@@ -778,6 +975,15 @@ EQUIVALENT: dict = {
     "category_scope_newline_admitted": (
         "core_contracts", 'CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\\Z")',
         'CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}$")'),
+    # A failed or invalid kept domain's ``platform`` entry is always empty
+    # (``project_system_health`` keeps values only for an ``ok`` domain), so
+    # its update is already refused as drift by the ``!= "pending"`` check;
+    # the status check is a second bound.
+    # ``test_an_update_for_a_failed_domain_is_drift`` still passes under
+    # this edit.
+    "health_update_failed_domain_applied": (
+        "core_reads", '        values = platform.get(domain) if statuses.get(domain) == "ok" else None\n',
+        "        values = platform.get(domain)\n"),
 }
 
 # A failing child's stderr is shown only with these lines removed.

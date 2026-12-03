@@ -88,6 +88,24 @@ def batch_command_allowed(payload: Any) -> bool:
     return pattern is not None and isinstance(identity, str) and pattern.fullmatch(identity) is not None
 
 
+# HAMCP-591 B4 (release 2.14.0 decision sheet, approved): the one bounded
+# subscription, ``system_health/info``. Core 2026.11.3
+# ``components/system_health/__init__.py`` ``handle_info`` sends a result,
+# an ``initial`` event, one ``update`` event per pending value, then
+# ``finish``; each pending value has its own 5 s timeout there. Core ends the
+# subscription when the connection closes, so the client never sends an
+# unsubscribe: it closes. Core coalesces messages only after a client sends
+# ``supported_features`` (``websocket_api/http.py``), which this client never
+# does, so every message is its own frame.
+SYSTEM_HEALTH_COMMAND = "system_health/info"
+SYSTEM_HEALTH_SECONDS = 10.0
+SYSTEM_HEALTH_AUTH_BYTES = 4_096
+SYSTEM_HEALTH_FRAME_BYTES = 262_144
+SYSTEM_HEALTH_BYTES = 1_048_576
+SYSTEM_HEALTH_FRAMES = 256  # every frame, the two auth frames included
+_EVENT_KEYS = frozenset({"id", "type", "event"})
+
+
 class HomeAssistantWebSocketClient:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -269,6 +287,177 @@ class HomeAssistantWebSocketClient:
             METRICS.inspection_response_bytes += consumed
             METRICS.inspection_timeout_count += int(timed_out)
             self._record(started, "alarmo_inspection_" + kind.value, timeout=timed_out)
+
+    async def read_system_health(self, *, seconds: float = SYSTEM_HEALTH_SECONDS) -> dict:
+        """HAMCP-591 B4: one bounded ``system_health/info`` subscription.
+
+        One connection and one command; no retry, redirect, unsubscribe or
+        other command. The read stops at ``finish``, at ``seconds`` or at
+        the first frame past a cap, and every exit closes the connection.
+        Returns ``{"initial", "updates", "finished"}``: the ``initial``
+        event, the ``update`` events in order, and whether ``finish``
+        arrived. The deadline passing after the ``initial`` event returns
+        what arrived with ``finished`` false; before it, it is a timeout.
+        """
+
+        import math
+
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 < seconds <= SYSTEM_HEALTH_SECONDS:
+            raise ValueError("seconds")
+        category = SYSTEM_HEALTH_COMMAND
+        telemetry = current_telemetry()
+
+        def authorized():
+            if (telemetry is None or telemetry.core_dispatch_authorizer is None
+                    or not telemetry.authorize_core_dispatch()):
+                if telemetry is not None:
+                    telemetry.error_code = ErrorCode.PROVIDER_UNAVAILABLE.value
+                raise HomeAssistantUnavailableError(details=self._error_details(category))
+
+        def malformed():
+            self._set_error(ErrorCode.HA_API_ERROR)
+            return HomeAssistantApiError(
+                details=self._error_details(category, provider_response_received=True))
+
+        def pairs(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError("duplicate key")
+                result[key] = value
+            return result
+
+        def constant(_value):
+            raise ValueError("constant")
+
+        def float_value(value):
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise ValueError("float")
+            return parsed
+
+        async def no_retry(request, handler):
+            try:
+                return await handler(request)
+            except (aiohttp.ClientOSError, aiohttp.ServerDisconnectedError):
+                raise aiohttp.ClientConnectionError() from None
+
+        async def reject_redirect(*_args):
+            raise aiohttp.ClientConnectionError()
+
+        authorized()
+        started = time.perf_counter()
+        telemetry.begin_ha_attempt(started)
+        trace = aiohttp.TraceConfig()
+        trace.on_request_redirect.append(reject_redirect)
+        frames = 0
+        consumed = 0
+        initial = None
+        updates: list = []
+        timed_out = False
+        try:
+            async with asyncio.timeout(seconds):
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=seconds), trust_env=False,
+                    auto_decompress=False, middlewares=(no_retry,), trace_configs=[trace],
+                ) as session:
+                    async with session.ws_connect(
+                        # aiohttp rejects at >= max_msg_size; the frame cap
+                        # stays inclusive and is checked before decoding.
+                        self.settings.websocket_url, max_msg_size=SYSTEM_HEALTH_FRAME_BYTES + 1,
+                        autoping=False, compress=0,
+                        timeout=aiohttp.ClientWSTimeout(ws_receive=seconds, ws_close=min(1, seconds)),
+                    ) as websocket:
+                        async def receive(limit=SYSTEM_HEALTH_FRAME_BYTES):
+                            nonlocal frames, consumed
+                            frames += 1
+                            if frames > SYSTEM_HEALTH_FRAMES:
+                                raise malformed()
+                            frame = await websocket.receive()
+                            if frame.type != aiohttp.WSMsgType.TEXT:
+                                # MESSAGE_TOO_BIG, a close or a binary frame.
+                                raise malformed()
+                            size = len(frame.data.encode("utf-8"))
+                            consumed += size
+                            if size > limit or consumed > SYSTEM_HEALTH_BYTES:
+                                raise malformed()
+                            try:
+                                data = json.loads(frame.data, object_pairs_hook=pairs,
+                                                  parse_constant=constant, parse_float=float_value)
+                            except (ValueError, TypeError, RecursionError):
+                                raise malformed() from None
+                            if type(data) is not dict:
+                                raise malformed()
+                            return data
+
+                        greeting = await receive(SYSTEM_HEALTH_AUTH_BYTES)
+                        if greeting.get("type") != "auth_required":
+                            raise malformed()
+                        await websocket.send_json({"type": "auth", "access_token": self.settings.ha_token})
+                        auth = await receive(SYSTEM_HEALTH_AUTH_BYTES)
+                        if auth.get("type") != "auth_ok":
+                            self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                            # HAMCP-181 b2-A: the command frame is not written.
+                            raise AuthorizationError(details=self._error_details(category), call_not_sent=True)
+                        authorized()
+                        await websocket.send_json({"id": 1, "type": SYSTEM_HEALTH_COMMAND})
+                        message = await receive()
+                        if (message.get("type") != "result" or type(message.get("id")) is not int
+                                or message["id"] != 1 or type(message.get("success")) is not bool):
+                            raise malformed()
+                        if message["success"] is False:
+                            error = message.get("error")
+                            code = error.get("code") if type(error) is dict else None
+                            if code in ("unauthorized", "forbidden"):
+                                self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                                raise AuthorizationError(
+                                    details=self._error_details(category, provider_response_received=True))
+                            raise malformed()
+                        if "result" not in message or "error" in message:
+                            raise malformed()
+                        while True:
+                            message = await receive()
+                            body = message.get("event")
+                            if (frozenset(message) != _EVENT_KEYS or message["type"] != "event"
+                                    or type(message["id"]) is not int or message["id"] != 1
+                                    or type(body) is not dict):
+                                raise malformed()
+                            kind = body.get("type")
+                            if initial is None:
+                                if kind != "initial":
+                                    raise malformed()
+                                initial = body
+                            elif kind == "update":
+                                updates.append(body)
+                            elif kind == "finish":
+                                break
+                            else:
+                                raise malformed()
+        except EngineeringServerError:
+            raise
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            timed_out = True
+            if initial is None:
+                self._set_error(ErrorCode.HA_TIMEOUT)
+                raise HomeAssistantTimeoutError(details=self._error_details(category)) from exc
+        except aiohttp.WSServerHandshakeError as exc:
+            status = int(exc.status)
+            if status in {401, 403}:
+                self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                raise AuthorizationError(details=self._error_details(category, status=status),
+                                         call_not_sent=True) from None
+            self._set_error(ErrorCode.HA_API_ERROR)
+            raise HomeAssistantApiError(details=self._error_details(category, status=status)) from None
+        except (aiohttp.ClientError, OSError) as exc:
+            self._set_error(ErrorCode.HA_UNAVAILABLE)
+            raise HomeAssistantUnavailableError(details=self._error_details(category)) from exc
+        except (ValueError, TypeError, RecursionError):
+            raise malformed() from None
+        finally:
+            self._record(started, category, timeout=timed_out)
+        # The connection is closed; nothing is published without authority.
+        authorized()
+        return {"initial": initial, "updates": updates, "finished": not timed_out}
 
     async def command(self, payload: dict) -> Any:
         category = self._category(payload)
