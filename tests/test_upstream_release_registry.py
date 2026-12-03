@@ -923,7 +923,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
         # 9.2.0 policy: 27 automatic reads; ha_get_hacs_info is unsupported
         # there, so no retired read is among them (HAMCP-290).
         first = gateway.health_snapshot()
-        self.assertEqual(first["dynamically_exposed_count"], 27 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(first["dynamically_exposed_count"], 27 - 2 - INTERNAL_COUNT)  # HAMCP-501 W6; HAMCP-591: - label, category
         self.assertEqual(
             first["selected_compatibility_entry_id"],
             "ha-mcp-v9.2.0-9de5bf6c",
@@ -948,7 +948,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
         )
         await gateway.initialize(server)
         candidate = gateway.health_snapshot()
-        self.assertEqual(candidate["dynamically_exposed_count"], 27 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(candidate["dynamically_exposed_count"], 27 - 2 - INTERNAL_COUNT)  # HAMCP-501 W6; HAMCP-591: - label, category
         self.assertEqual(
             candidate["selected_compatibility_entry_id"],
             "ha-mcp-v9.2.0-9de5bf6c",
@@ -999,7 +999,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             min(second_generation) > max(first_generation)
         )
-        self.assertEqual(len(gateway._registered_names), 27 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(len(gateway._registered_names), 27 - 2 - INTERNAL_COUNT)  # HAMCP-501 W6; HAMCP-591: - label, category
         self.assertFalse(RETIRED_DELEGATED_READS & gateway._registered_names)
 
     async def test_unknown_version_fails_closed_with_operator_action(self):
@@ -1030,7 +1030,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
             "9.2.0", changed
         )
         health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 26 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(health["dynamically_exposed_count"], 26 - 2 - INTERNAL_COUNT)  # HAMCP-501 W6; HAMCP-591: - label, category
         self.assertEqual(
             health["quarantined_automatic_read_count"], 1
         )
@@ -1043,7 +1043,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
             "9.2.0", removed
         )
         health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 26 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(health["dynamically_exposed_count"], 26 - 2 - INTERNAL_COUNT)  # HAMCP-501 W6; HAMCP-591: - label, category
         self.assertEqual(health["missing_automatic_read_count"], 1)
 
         added = [
@@ -1063,7 +1063,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
             "9.2.0", added
         )
         health = gateway.health_snapshot()
-        self.assertEqual(health["dynamically_exposed_count"], 27 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(health["dynamically_exposed_count"], 27 - 2 - INTERNAL_COUNT)  # HAMCP-501 W6; HAMCP-591: - label, category
         self.assertEqual(health["unreviewed_observed_tool_count"], 1)
         self.assertNotIn(
             "ha_new_unreviewed_read", gateway._registered_names
@@ -1075,7 +1075,7 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
             "9.2.0"
         )
         # Admitted, so the exclusions below are not vacuous.
-        self.assertEqual(len(gateway._registered_names), 27 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(len(gateway._registered_names), 27 - 2 - INTERNAL_COUNT)  # HAMCP-501 W6; HAMCP-591: - label, category
         policy = gateway._policy
         self.assertIsNotNone(policy)
         assert policy is not None

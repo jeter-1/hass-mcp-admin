@@ -4208,20 +4208,8 @@ class DelegationTests(unittest.IsolatedAsyncioTestCase):
                 "entity_not_found",
                 "The requested calendar entity was not found.",
             ),
-            (
-                "ha_config_get_category",
-                "RESOURCE_NOT_FOUND",
-                "resource_not_found",
-                "resource_not_found",
-                "The requested category configuration was not found.",
-            ),
-            (
-                "ha_config_get_label",
-                "RESOURCE_NOT_FOUND",
-                "resource_not_found",
-                "resource_not_found",
-                "The requested label configuration was not found.",
-            ),
+            # HAMCP-591: ha_config_get_category and ha_config_get_label are
+            # retired and unregistered, so they have no outcome case here.
             (
                 "ha_config_get_scene",
                 "ENTITY_NOT_FOUND",

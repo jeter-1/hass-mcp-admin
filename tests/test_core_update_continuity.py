@@ -562,12 +562,12 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-290: the delegated ha_get_hacs_info is retired (Josh,
         # 2026-11-08) and never exposed. HAMCP-501 W6 (G1, as relayed by the
         # architect): the delegated ha_search is internal-only, so 28 matched
-        # reads expose 26.
-        self.assertEqual(len(tools), 26)
+        # reads expose 26; HAMCP-591 retires label and category, so 24.
+        self.assertEqual(len(tools), 24)
         self.assertNotIn("ha_get_hacs_info", tools)
         self.assertNotIn("ha_search", tools)
         self.assertIn("ha_search", gateway._internal)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 129)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 127)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertNotIn("ha_get_operation_status", tools)
         result = json.loads(await tools["ha_get_state"].run(dict(STATE_ARGUMENTS)))
         self.assertTrue(result["success"])

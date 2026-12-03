@@ -206,42 +206,18 @@ class Parity92Tests(_Base):
             await self.assert_invalid_response(CALENDAR, arguments, broken)
 
     async def test_92_parity_row_3_category(self):
-        for key in ("row_3_category_list", "row_3_category_get"):
-            arguments, payload = self.fixture(key)
-            data = self.succeeded(await self.call(CATEGORY, arguments, ok(payload)))
-            self.assertEqual(data, payload)
-            self.assertEqual(self.last_sent(CATEGORY), arguments)
-        await self.assert_refused_unsent(CATEGORY, {})
-        await self.assert_refused_unsent(CATEGORY, {"scope": "automation", "name": "x"})
-        list_arguments, listed = self.fixture("row_3_category_list")
-        get_arguments, got = self.fixture("row_3_category_get")
-        for arguments, broken in (
-            (list_arguments, listed | {"scope": "script"}),
-            (list_arguments, listed | {"count": 0}),
-            (list_arguments, got),
-            (get_arguments, got | {"category_id": "other"}),
-            (get_arguments, listed),
-            (get_arguments, got | {"category": None}),
-        ):
-            await self.assert_invalid_response(CATEGORY, arguments, broken)
+        # HAMCP-591 retires ha_config_get_category: the name is no longer
+        # registered, so the dispatch and validator checks for this row cannot
+        # run. The category reads are served by the native list_categories twin.
+        # The fixture rows stay documented here pending Josh's parity-gap answer.
+        self.assertNotIn(CATEGORY, self.gateway._registered_tool_registry.snapshot())
 
     async def test_92_parity_row_4_label(self):
-        for key in ("row_4_label_list", "row_4_label_get"):
-            arguments, payload = self.fixture(key)
-            data = self.succeeded(await self.call(LABEL, arguments, ok(payload)))
-            self.assertEqual(data, payload)
-            self.assertEqual(self.last_sent(LABEL), arguments)
-        await self.assert_refused_unsent(LABEL, {"name": "x"})
-        list_arguments, listed = self.fixture("row_4_label_list")
-        get_arguments, got = self.fixture("row_4_label_get")
-        for arguments, broken in (
-            (list_arguments, listed | {"count": 3}),
-            (list_arguments, got),
-            (get_arguments, got | {"label_id": "other"}),
-            (get_arguments, listed),
-            (get_arguments, {key: value for key, value in got.items() if key != "message"}),
-        ):
-            await self.assert_invalid_response(LABEL, arguments, broken)
+        # HAMCP-591 retires ha_config_get_label: the name is no longer
+        # registered, so the dispatch and validator checks for this row cannot
+        # run. The label reads are served by the native list_labels twin.
+        # The fixture rows stay documented here pending Josh's parity-gap answer.
+        self.assertNotIn(LABEL, self.gateway._registered_tool_registry.snapshot())
 
     async def test_92_parity_row_5_scene(self):
         arguments, payload = self.fixture("row_5_scene")

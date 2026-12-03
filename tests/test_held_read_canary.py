@@ -88,7 +88,9 @@ CURRENT_TAXONOMY_FIXTURE = json.loads(
 READ_ROUTES_920 = 27
 # HAMCP-501 W6 (G1, as relayed by the architect): ha_search is one of the 27
 # matched read routes but is admitted internal-only for the native search.
-EXPOSED_READ_ROUTES_920 = READ_ROUTES_920 - len(INTERNAL_ONLY_DELEGATED_READS)
+# HAMCP-591: ha_config_get_category and ha_config_get_label are policy
+# automatic_read but retired, so the gateway withholds them: minus two more.
+EXPOSED_READ_ROUTES_920 = READ_ROUTES_920 - len(INTERNAL_ONLY_DELEGATED_READS) - 2
 
 
 def captured_tools(version: str = CURRENT_VERSION) -> list[dict]:

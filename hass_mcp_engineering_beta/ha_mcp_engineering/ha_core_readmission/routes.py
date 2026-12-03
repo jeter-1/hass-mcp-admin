@@ -257,7 +257,15 @@ THREAD_MATTER_TOPOLOGY_RESOURCE_TYPE = "thread_matter_topology"
 # read gateway never exposes or dispatches these on any reviewed ha-mcp release,
 # whether or not a native route is registered, and nothing aliases or falls
 # back to them.  A literal tuple so scripts/codex-context.py can read it.
-RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = ("ha_get_hacs_info",)
+# HAMCP-591 (B8, Josh 2026-12-02 "All as recommended"): the label and category
+# native twins are at full parity, so their ha-mcp reads are retired too.  A
+# retired name is withheld and refused like the HAMCP-290 read.  No alias, no
+# fallback.
+RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
+    "ha_get_hacs_info",
+    "ha_config_get_category",
+    "ha_config_get_label",
+)
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
 # replaces.  The read gateway still admits each one (with its own Core gate
@@ -276,8 +284,6 @@ DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_config_get_automation": ("core.automation_configuration_read",),
     "ha_config_get_calendar_events": ("core.basic_websocket_read",),
-    "ha_config_get_category": ("core.non_device_registry_read",),
-    "ha_config_get_label": ("core.non_device_registry_read",),
     "ha_config_get_scene": ("core.basic_websocket_read",),
     "ha_config_get_script": ("core.basic_websocket_read",),
     # HAMCP-162 optional reviewed reader. The ha_mcp_tools component service

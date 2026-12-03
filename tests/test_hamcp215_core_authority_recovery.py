@@ -95,17 +95,26 @@ def _events(records, event):
     return [record for record in records if getattr(record, "event", None) == event]
 
 
-# HAMCP-290: the retired delegated read is never a Core catalog withdrawal or
-# restoration. HAMCP-437: the reviewed 9.2.0 policy blocks it as unsupported,
-# so it is never matched and never recorded beside the 28 Core withholdings.
+# HAMCP-290: a retired delegated read is never a Core catalog withdrawal or
+# restoration. HAMCP-591: label and category are retired on 9.2.0, so they stay
+# in the 28-entry withheld list under the retired disposition but are not
+# counted as Core withdrawals or restorations. HAMCP-437: the reviewed 9.2.0
+# policy blocks ha_get_hacs_info as unsupported, so it is never matched.
 CORE_WITHHELD_920 = 28
+CORE_WITHDRAWN_920 = CORE_WITHHELD_920 - 2  # HAMCP-591: label, category
+RETIRED_WITHHELD_920 = frozenset({"ha_config_get_category", "ha_config_get_label"})  # HAMCP-591
 
 
 def assert_retired_reads_blocked(case, gateway):
     blocked = {item["upstream_name"]: item["classification"]
                for item in gateway.health_snapshot()["blocked_tools"]}
     for name in RETIRED_DELEGATED_READS:
-        case.assertEqual(blocked.get(name), "unsupported")
+        # HAMCP-591: label and category stay 9.2.0 policy reads, so only the
+        # hacs read is policy-blocked; the gateway withholds the other two.
+        if name == "ha_get_hacs_info":
+            case.assertEqual(blocked.get(name), "unsupported")
+        else:
+            case.assertIsNone(blocked.get(name))
         case.assertNotIn(name, yaml_tests.Harness.exposed(gateway))
 
 
@@ -1514,7 +1523,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                         "authority_restorations")},
                     {"verification_attempts": 27, "verification_successes": 26,
                      "verification_failures": 1, "retirements": 1, "reprobes": 26,
-                     "catalog_withdrawals": CORE_WITHHELD_920, "catalog_restorations": 0,  # HAMCP-437
+                     "catalog_withdrawals": CORE_WITHDRAWN_920, "catalog_restorations": 0,  # HAMCP-437, HAMCP-591
                      "authority_restorations": 0})
                 catalog = gateway.health_snapshot()
                 self.assertEqual(len(catalog["core_withheld_tools"]), CORE_WITHHELD_920)  # HAMCP-437
@@ -1536,8 +1545,8 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.recovery()["recovery_state"], "restored")
                 self.assertEqual(self.counters()["recovery_confirmations"],
                                  CORE_RECOVERY_CONFIRMATIONS)
-                self.assertEqual(self.counters()["catalog_restorations"], CORE_WITHHELD_920)  # HAMCP-437
-                self.assertEqual(_withheld_names(gateway), frozenset())  # HAMCP-437
+                self.assertEqual(self.counters()["catalog_restorations"], CORE_WITHDRAWN_920)  # HAMCP-437, HAMCP-591
+                self.assertEqual(_withheld_names(gateway), RETIRED_WITHHELD_920)  # HAMCP-437, HAMCP-591
                 assert_retired_reads_blocked(self, gateway)
                 self.assert_authority_round_trip()
 
@@ -1654,7 +1663,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(gateway_wakes), 2)
             await gateway.initialize(server)
         self.assertEqual(set(yaml_tests.Harness.exposed(gateway)), baseline)
-        self.assertEqual(_withheld_names(gateway), frozenset())  # HAMCP-437
+        self.assertEqual(_withheld_names(gateway), RETIRED_WITHHELD_920)  # HAMCP-437, HAMCP-591
         assert_retired_reads_blocked(self, gateway)
         self.assertEqual(self.counters()["catalog_restorations"], withdrawals)
         withdrawn = _events(logs.records, "core_catalog_tools_withdrawn")

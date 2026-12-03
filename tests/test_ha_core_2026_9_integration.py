@@ -3050,8 +3050,10 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
             {"ha_get_operation_status"},
         )
         # HAMCP-290: Engineering retires ha_get_hacs_info (Josh, 2026-11-08);
-        # the 9.2.0 policy already classifies it unsupported, so no matched
-        # read is withheld for retirement. HAMCP-501 W6 (G1): the delegated
+        # the 9.2.0 policy already classifies it unsupported. HAMCP-591 (B8):
+        # the label and category reads are automatic_read on 9.2.0 and retired
+        # (groups: own commit), so two matched reads are withheld for
+        # retirement. HAMCP-501 W6 (G1): the delegated
         # ha_search stays an automatic_read but is admitted internal-only, so
         # it is never published (91 + 27 - 0 - 1 = 117; HAMCP-519, HAMCP-547 x2).
         retired = {
@@ -3059,19 +3061,19 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
             for item in policy.tools
             if item.classification == "automatic_read"
         } & RETIRED_DELEGATED_READS
-        self.assertEqual(retired, set())
+        self.assertEqual(retired, {"ha_config_get_category", "ha_config_get_label"})
         internal_only = {
             item.upstream_name
             for item in policy.tools
             if item.classification == "automatic_read"
         } & INTERNAL_ONLY_DELEGATED_READS
         self.assertEqual(internal_only, {"ha_search"})
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + counts["automatic_read"] - len(retired) - len(internal_only), 129)  # HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + counts["automatic_read"] - len(retired) - len(internal_only), 127)  # HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         # HAMCP-162: the optional ha_config_get_yaml route is mapped but is
         # never a stock policy entry; HAMCP-290 retired ha_get_hacs_info
         # from the mapping (31 -> 30). The ha_manage_blueprints mapping
         # serves only releases before 8.5.0 and is kept (ANSWER 0305-01 B).
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 30)
+        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 28)  # HAMCP-591: label, category requirements removed
         self.assertEqual(
             {item.upstream_name for item in policy.tools
              if item.is_read_route or item.classification == "held_for_canary"}
@@ -3136,8 +3138,8 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         # already marks it unsupported, so 27 stay and 87 + 27 = 114 (HAMCP-134, HAMCP-297, HAMCP-231, HAMCP-476).
         # HAMCP-501 W6 (G1): the delegated ha_search is internal-only and the
         # native ha_search is static, so 88 + 26 = 114 (89 + 26 = 115 with HAMCP-519; 90 + 26 = 116 with HAMCP-547 get_statistics; 91 + 26 = 117 with get_state_runs; 92 + 26 = 118 with HAMCP-445 list_scenes; 95 + 26 = 121 with HAMCP-591 list_labels, list_categories, list_groups; 96 + 26 = 122 with list_helpers; 98 + 26 = 124 with list_dashboard_resources, get_assistant_exposure; 100 + 26 = 126 with list_zones, list_todo_lists; 101 + 26 = 127 with get_system_health).
-        self.assertEqual(counts["expected_delegated_reads"], 26)
-        self.assertEqual(counts["expected_connector_total"], 129)  # HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(counts["expected_delegated_reads"], 24)
+        self.assertEqual(counts["expected_connector_total"], 127)  # HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
 
     async def test_missing_dashboard_evidence_withholds_only_dashboard_resources(self):
         evidence = [
@@ -3173,9 +3175,12 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-501 W6 (G1): the internal-only ha_search is admitted but
         # never registered.
         self.assertNotIn("ha_get_hacs_info", READS_920)
+        # HAMCP-591 (B8): the retired label and category reads are shipped
+        # in READS_920 and never registered.
         self.assertEqual(
             len(registered_tools(server)),
-            len(READS_920) - 1 - len(INTERNAL_ONLY_DELEGATED_READS),
+            len(READS_920) - 1 - len(INTERNAL_ONLY_DELEGATED_READS)
+            - len(RETIRED_DELEGATED_READS & set(READS_920)),
             msg=json.dumps(health, sort_keys=True),
         )
         self.assertIsNone(registered_tools(server).get("ha_search"))
@@ -3183,7 +3188,9 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(
             registered_tools(server).get("ha_config_list_dashboard_resources")
         )
-        self.assertEqual(health["core_withheld_read_count"], 1)
+        # HAMCP-591: the dashboard read, plus the retired label and category
+        # reads, which the withheld list records under the retired disposition.
+        self.assertEqual(health["core_withheld_read_count"], 3)
         self.assertEqual(health["last_discovery_failure_category"], None)
         self.assertEqual(health["fallback_count"], 0)
 
@@ -3270,9 +3277,11 @@ class Core20269CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             gateway.health_snapshot()["dynamically_exposed_count"],
             # HAMCP-437 I2a-D: 9.2.0 marks ha_get_hacs_info unsupported, so
-            # its whole shipped read set is exposed. HAMCP-501 W6 (G1): but
-            # the internal-only ha_search, which is never published.
-            len(READS_920) - len(INTERNAL_ONLY_DELEGATED_READS),
+            # its shipped read set is exposed, less the HAMCP-591 retired
+            # reads. HAMCP-501 W6 (G1): but the internal-only ha_search,
+            # which is never published.
+            len(READS_920) - len(INTERNAL_ONLY_DELEGATED_READS)
+            - len(RETIRED_DELEGATED_READS & set(READS_920)),
         )
         self.assertIsNone(registered_tools(server).get("ha_search"))
         self.assertIn("ha_search", gateway._internal)

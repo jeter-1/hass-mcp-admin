@@ -78,6 +78,9 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
 # admitted internal-only on every reviewed release (the native ha_search
 # replaces it), so it is matched but never dynamically exposed.
 INTERNAL_COUNT = len(INTERNAL_ONLY_DELEGATED_READS)
+# HAMCP-591 (B8): the label and category reads are shipped in 9.2.0 and
+# retired, so they are matched but never dynamically exposed (groups: own commit).
+RETIRED_ON_920 = 2
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.application import validate_settings  # noqa: E402
 from ha_mcp_engineering.errors import ConfigurationError  # noqa: E402
@@ -2724,11 +2727,11 @@ class SignedGatewayReadmissionTests(
         # HAMCP-501 W6: ha_search is matched internal-only, so 23 are
         # exposed and the native ha_search keeps the total at 111 (112 with
         # HAMCP-519 get_helper_settings; 113 with HAMCP-547 get_statistics; 114 with get_state_runs; 115 with HAMCP-445 list_scenes; 118 with HAMCP-591 list_labels, list_categories, list_groups; 119 with list_helpers; 121 with list_dashboard_resources, get_assistant_exposure; 123 with list_zones, list_todo_lists; 124 with get_system_health).
-        self.assertEqual(len(registered), 24 - INTERNAL_COUNT)
+        self.assertEqual(len(registered), 24 - INTERNAL_COUNT - RETIRED_ON_920)
         self.assertFalse(set(registered) & INTERNAL_ONLY_DELEGATED_READS)
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertFalse(set(registered) & RETIRED_DELEGATED_READS)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 126)  # HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 124)  # HAMCP-591: - retired label, category reads; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertNotIn("ha_get_operation_status", registered)
         for policy_entry in self.release.policy.tools:
             if (policy_entry.classification != "automatic_read"
@@ -3035,7 +3038,7 @@ class SignedGatewayReadmissionTests(
         )
         server = FastMCP("signed-adapter-binding")
         snapshot = await gateway.initialize(server)
-        self.assertEqual(snapshot["dynamically_exposed_count"], 24 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(snapshot["dynamically_exposed_count"], 24 - INTERNAL_COUNT - RETIRED_ON_920)  # HAMCP-501 W6
         self.assertNotIn("ha_get_hacs_info", gateway._exposed)
         route = gateway._exposed["ha_get_state"]
         self.assertEqual(route.server_version, version)
@@ -4160,7 +4163,7 @@ class HaMcp920SignedReuseTests(unittest.IsolatedAsyncioTestCase):
             snapshot["readmission_authority_source"], "compiled_exact"
         )
         self.assertGreater(self.automatic, 0)
-        self.assertEqual(snapshot["dynamically_exposed_count"], self.automatic)
+        self.assertEqual(snapshot["dynamically_exposed_count"], self.automatic - RETIRED_ON_920)
         self.assertTrue(gateway._exposed)
 
     async def test_signed_entry_for_other_version_fails_closed(self):
@@ -4207,7 +4210,7 @@ class CompiledExact920SignedRegistryTests(unittest.IsolatedAsyncioTestCase):
         # 9.2.0 policy: 27 automatic or read-route entries, one held tool;
         # HAMCP-501 W6: ha_search among them is internal-only.
         self.assertEqual(self.automatic, 27 - INTERNAL_COUNT)
-        self.assertEqual(snapshot["dynamically_exposed_count"], self.automatic)
+        self.assertEqual(snapshot["dynamically_exposed_count"], self.automatic - RETIRED_ON_920)
         self.assertEqual(snapshot["held_tools"], ["ha_get_operation_status"])
         self.assertNotIn(
             "ha_get_operation_status",
@@ -4300,7 +4303,7 @@ class CompiledExact920SignedRegistryTests(unittest.IsolatedAsyncioTestCase):
         )
         server = FastMCP("signed-revocation-cache-failure")
         first_snapshot = await gateway.initialize(server)
-        self.assertEqual(first_snapshot["dynamically_exposed_count"], self.automatic)
+        self.assertEqual(first_snapshot["dynamically_exposed_count"], self.automatic - RETIRED_ON_920)
         old_tool = gateway._registered_tool_registry.snapshot()[
             "ha_list_services"
         ]
@@ -4479,7 +4482,7 @@ class CompiledExact920SignedRegistryTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await gateway.initialize(
             FastMCP("signed-initial-outage")
         )
-        self.assertEqual(snapshot["dynamically_exposed_count"], self.automatic)
+        self.assertEqual(snapshot["dynamically_exposed_count"], self.automatic - RETIRED_ON_920)
         self.assertFalse(registry.authority().surface_denied)
         self.assertTrue(registry._lifecycle_witness_path().exists())
         self.assertEqual(transport.calls, 0)

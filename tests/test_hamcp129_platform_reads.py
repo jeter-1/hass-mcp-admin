@@ -599,7 +599,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 # published.
                 self.assertEqual(set(tools), EXACT_READS - RETIRED_DELEGATED_READS - INTERNAL_ONLY_DELEGATED_READS,
                                  g.health_snapshot())
-                self.assertEqual(len(tools), EXACT_READ_COUNT - len(INTERNAL_ONLY_DELEGATED_READS))
+                self.assertEqual(len(tools), EXACT_READ_COUNT - len(INTERNAL_ONLY_DELEGATED_READS)
+                                 - len(EXACT_READS & RETIRED_DELEGATED_READS))
                 self.assertEqual(set(g._internal), set(INTERNAL_ONLY_DELEGATED_READS))
                 upstream = {item["name"]: item for item in capture(version)["tools"]}
                 for name in TOOLS:
@@ -1365,8 +1366,10 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
                 release = registry.by_version[version]
                 reads = {e.exposed_name for e in release.policy.tools if e.is_read_route}
                 # HAMCP-437: 9.2.0 classifies the retired ha_get_hacs_info
-                # unsupported, so it is no read route at all.
-                self.assertEqual(reads, EXACT_READS - RETIRED_DELEGATED_READS)
+                # unsupported, so it is no read route at all.  HAMCP-591: the
+                # label and category reads stay policy read routes; the gateway
+                # withholds them as retired.
+                self.assertEqual(reads, EXACT_READS - {"ha_get_hacs_info"})
                 self.assertEqual(release.policy.classification_counts["automatic_read"], EXACT_READ_COUNT)
                 result = validate_reviewed_release_catalog(
                     release, observed_server_name="ha-mcp", observed_upstream_version=version,
