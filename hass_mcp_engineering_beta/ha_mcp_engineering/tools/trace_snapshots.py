@@ -186,9 +186,12 @@ async def set_automation_trace_watch(
     churning true at 20 or more (server health names churning watches).
     oldest_held_at is the capture time of the watch's oldest held snapshot.
     recent_protected_count counts runs refused as failures_protected in the
-    last hour (runtime only); a watch at its quota with any is stuck (health
-    names stuck watches): its snapshots stay until the 90-day retention
-    unless a new failure replaces one. drop_snapshots (remove only, refused
+    last hour (runtime only). A watch at its quota is stuck (health names
+    stuck watches) when it has any, or when its held snapshots, read from the
+    store, leave nothing its next new non-failure run could replace, so it
+    stays stuck after a restart; stuck_basis says which (observed_refusal or
+    quota_full_unevictable). A stuck watch's snapshots stay until the 90-day
+    retention unless a new failure replaces one. drop_snapshots (remove only, refused
     on another action; default false) also deletes that watch's own held
     snapshots from Engineering's store; manual snapshots, other watches'
     snapshots and Home Assistant data are never touched. The audit row lists

@@ -4,14 +4,16 @@ HAMCP-592 A1 adds the exact lookup to ``list_entity_registry``: four inputs
 (``entity_ids``, ``unique_id``, ``domain``, ``platform``) and one block of
 description text after the HAMCP-578 sentence. A7 adds the floors view to
 ``list_areas``: three inputs (``view``, ``fields``, ``area_fields``) and the
-description text after its first sentence. A2 adds the structured history
-and statistics inputs to ``get_history`` and makes ``entity_id`` optional
-(default ""); A9 adds paging, filters and projections to ``list_services``;
-A3 appends the reply shape to ``render_template``'s description. Historical
-descriptor pins remove exactly those inputs and that text (and restore
-``entity_id``), asserting each is present once, so every other byte stays
-pinned. Undo this first: it is newer than every other pinned change to these
-descriptors.
+description text after its first sentence. A8 extends ``list_devices``: six
+inputs (``device_id``, ``entity_id``, ``area_id``, ``integration``,
+``manufacturer``, ``detail_level``) and one block of description text after
+its first paragraph. A2 adds the structured history and statistics inputs to
+``get_history`` and makes ``entity_id`` optional (default ""); A9 adds
+paging, filters and projections to ``list_services``; A3 appends the reply
+shape to ``render_template``'s description. Historical descriptor pins remove
+exactly those inputs and that text (and restore ``entity_id``), asserting each
+is present once, so every other byte stays pinned. Undo this first: it is
+newer than every other pinned change to these descriptors.
 """
 
 import json
@@ -46,6 +48,15 @@ HAMCP592_ADDED_INPUTS = {
                  "type": "string"},
         "fields": {**STRING_LIST_OR_NULL, "title": "Fields"},
         "area_fields": {**STRING_LIST_OR_NULL, "title": "Area Fields"},
+    },
+    "list_devices": {
+        "device_id": {"default": "", "title": "Device Id", "type": "string"},
+        "entity_id": {"default": "", "title": "Entity Id", "type": "string"},
+        "area_id": {"default": "", "title": "Area Id", "type": "string"},
+        "integration": {"default": "", "title": "Integration", "type": "string"},
+        "manufacturer": {"default": "", "title": "Manufacturer", "type": "string"},
+        "detail_level": {"default": "summary", "enum": ["summary", "full"],
+                         "title": "Detail Level", "type": "string"},
     },
     "get_history": {
         "entity_ids": {**STRING_LIST_OR_NULL, "title": "Entity Ids"},
@@ -108,6 +119,24 @@ HAMCP592_INSERTED_TEXT = {
         "    temperature_entity_id, created_at, modified_at. Unknown keys are\n"
         "    refused."
     ),
+    "list_devices": (
+        "    Each row also has sw_version, via_device_id, integration_type (zha,\n"
+        "    zigbee2mqtt, zwave_js, mqtt, else the first identifier domain or\n"
+        "    unknown), integration_sources (the identifier domains) and\n"
+        "    effective_area_id (the device's area, else its main-device parent's).\n"
+        "    Filters: area_id (the effective area), integration (zigbee2mqtt, zha or\n"
+        "    zwave_js match that type; any other value matches an identifier domain,\n"
+        "    so mqtt includes zigbee2mqtt devices and unknown matches none) and\n"
+        "    manufacturer (substring); the reply echoes them\n"
+        "    and adds total_devices and detail_level. detail_level=\"full\" adds\n"
+        "    name_by_user, default_name, hw_version, serial_number, labels,\n"
+        "    config_entries, connections and identifiers (reviewed formats only;\n"
+        "    registry_pairs_withheld counts the rest), entities and entity_count.\n"
+        "    Exact lookup, not with query or the filters: device_id, or entity_id\n"
+        "    (its device). It serves the full row, errors naming a miss, queried_by\n"
+        "    and queried_entity_id. A cursor needs the same filters, detail_level\n"
+        "    and lookup.\n"
+    ),
     "get_history": (
         "\n"
         "    Any of the arguments below returns the structured reply instead:\n"
@@ -151,6 +180,7 @@ HAMCP592_INSERTED_TEXT = {
 HAMCP592_ANCHORS = {
     "list_entity_registry": "    diagnostic.\n",
     "list_areas": "The area registry: area_id and name for every area.",
+    "list_devices": "    orphaned or stale devices.\n",
     "get_history": "    include attribute changes (much larger output).",
     "list_services": "    filter) when you need complete field metadata.",
     "render_template": "    template logic before putting it in an automation.",

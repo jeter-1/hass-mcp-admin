@@ -28,7 +28,9 @@ Body matching. A configuration files read that failed as a whole leaves
 every automation and script row name-only, ``not_searched``
 ``body_source_failed`` with a null count; a loaded automation, script or
 scene that has no single readable body is name-only and counted as
-``not_searched`` ``body_not_read``; a file item that maps to no loaded entity
+``not_searched`` ``body_not_read``; a file item whose id or key was
+withheld is counted, in file items, as ``not_searched`` ``body_id_withheld``
+(HAMCP-596); a file item that maps to no loaded entity
 raises the closed ``config_files_differ`` warning (HAMCP-501 W6 F1 for the
 helper sub-call: a query the A'+ trigger names, :func:`.subcalls.body_match_unsafe`,
 or a scan whose pages are not ``clean``, keeps only the component name tier
@@ -465,6 +467,13 @@ def _file_entities(search_type: str, request: ConfigRequest, states: StateRows,
             records.append((record, True))
     if read:
         reasons.add("not_searched", search_type, "body_not_read", name_only)
+        # HAMCP-596: file items whose id or key was withheld, counted in
+        # items (body_not_read counts entities). They are still never tied.
+        if search_type == "automation":
+            withheld = sum(item.id_state == "withheld" for item in files.automations)
+        else:
+            withheld = sum(item.key_state == "withheld" for item in files.scripts)
+        reasons.add("not_searched", search_type, "body_id_withheld", withheld)
     return records, read, mapped
 
 

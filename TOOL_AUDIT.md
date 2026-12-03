@@ -26,13 +26,53 @@ deletion becomes reachable.
   the flag.
 - Watch rows add `oldest_held_at` (the capture time of the oldest held
   snapshot, from the index), the runtime-only `recent_protected_count` (runs
-  refused as `failures_protected` in the last hour) and `stuck` (at quota and
-  `recent_protected_count` above 0). `counter_scopes` names the new count.
-- Server health adds `stuck` (at most 10 watches, the most refusals first) and
-  `stuck_count`, refreshed at the next store transaction.
+  refused as `failures_protected` in the last hour) and `stuck`.
+  `counter_scopes` names the new count.
+- Since 2.4.2-beta.18 (HAMCP-595), `stuck` is decided from the persisted
+  index, so it survives a restart and the end of the one-hour window. A watch
+  at its quota is `stuck` when one of two things holds:
+  - it refused a run in the last hour (`stuck_basis: "observed_refusal"`); or
+  - its held snapshots leave nothing the eviction rule would replace for a new
+    non-failure run (`stuck_basis: "quota_full_unevictable"`). An example is an
+    `executed` watch holding only failures.
+  Otherwise `stuck_basis` is null. A store read error reports not stuck.
+  The `set_automation_trace_watch` description and the stuck comment in
+  `trace_snapshots/contracts.py` now state this rule (Q-D, text only).
+- Server health adds `stuck` (at most 10 watches, the most recent refusals
+  first, each with `stuck_basis`) and `stuck_count`, refreshed at the next
+  store transaction.
 
 **Store.** Unchanged: no new stored key, sidecar field or slot model. The new
 counts are held in memory and reset on restart.
+
+## Approval effect on change plans (2.14.0 build, HAMCP-574)
+
+There is no new tool, route, permission, write or stored field (2.14.0
+decision sheet B11, approved by Josh: "additive approval_effect field"). One
+read-only field is added.
+
+**`get_change_plan`, `list_change_plans`**
+- Each plan adds `approval_effect`. It is null unless
+  `approval_bundle_state` is `fully_approved`. Then it holds:
+  - `effect`: `dispatch_authorized` when the approval check for the stored
+    approval kind passes (the check apply runs for an apply approval, the
+    check rollback runs for a rollback approval), or
+    `approved_not_dispatchable` when it fails. Examples of the second are an
+    approval without a named principal, an expired approval window, and an
+    older record whose plan status is no longer `approved`. A fully approved
+    rollback reads `dispatch_authorized` while `apply_allowed` stays false
+    and apply is still refused.
+  - `reason`: null, or the error code that check returns
+    (for example `external_approval_required`).
+  - `last_apply_refusal`: the error code of the last apply refused since the
+    latest approval grant (for example `stale_target_state`), or null. A
+    stored code that is not a known error code reads `unrecognized`.
+- `approval_bundle_state` keeps the stored value. The field is computed on
+  each read; the record is never rewritten, and apply still makes its own
+  check.
+- The compact `get_change_plan` core keeps the field. The
+  `change-plan-observability-v1` canonical summary, pending-approval
+  responses and audit rows are unchanged.
 
 ## Changes without a new tool (2.4.2-beta.17)
 
@@ -495,8 +535,11 @@ or write path. The native search row is the last one below.
     (numeric values included), then dropped; `metadata.config_bodies` is
     `files_as_saved`. A failed read leaves those rows name-only
     (`not_searched` `body_source_failed`); a file item with no loaded entity
-    raises the `config_files_differ` warning. Scenes are matched from their
-    Core state attributes. Neither has a fallback.
+    raises the `config_files_differ` warning. A file item whose automation
+    id or script key was withheld is never tied or shown and is counted as
+    `not_searched` `body_id_withheld` (HAMCP-596, 2.14.0); that count is in
+    file items, while `body_not_read` counts entities. Scenes are matched
+    from their Core state attributes. Neither has a fallback.
   - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
     `search_types` asks for them. The engine reads
     `lovelace/dashboards/list` and each chosen storage dashboard's
