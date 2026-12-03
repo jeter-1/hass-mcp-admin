@@ -242,6 +242,106 @@ def project_entries(chunk: tuple[str, ...], raw: Any) -> tuple[dict[str, Any], s
     return entries, partial
 
 
+def _reduced(name: str, row: dict, partial: set[str]) -> dict:
+    """``row`` reduced to the read's ``ROW_FIELDS``; a required field that is
+    absent, or any field of the wrong kind, is ``INVALID``."""
+
+    optional = c.OPTIONAL_FIELDS.get(name, frozenset())
+    projected: dict[str, Any] = {}
+    for field_name, kind in c.ROW_FIELDS[name].items():
+        if field_name not in row:
+            if field_name not in optional:
+                projected[field_name] = INVALID
+                partial.add("field_drift")
+            continue
+        value = row[field_name]
+        if _kind_valid(kind, value):
+            projected[field_name] = value
+        else:
+            projected[field_name] = INVALID
+            partial.add("field_drift")
+    return projected
+
+
+def project_listed(name: str, raw: Any) -> ReadResult:
+    """HAMCP-591: a list read whose rows may have no identity (a YAML
+    dashboard resource), kept in Core's order. A row that is not a mapping is
+    dropped and leaves None in its place, so a row's index stays its
+    position in Core's reply; the caller decides each row's identity."""
+
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    rows: list[Any] = []
+    partial: set[str] = set()
+    dropped = 0
+    for row in raw:
+        if type(row) is not dict:
+            partial.add("malformed_rows")
+            dropped += 1
+            rows.append(None)
+            continue
+        rows.append(MappingProxyType(_reduced(name, row, partial)))
+    if raw and dropped == len(raw):
+        return _unavailable(name, "invalid_response")
+    return _finished(name, tuple(rows), partial, dropped)
+
+
+def project_info(name: str, raw: Any) -> ReadResult:
+    """HAMCP-591: one mapping reduced to its ``ROW_FIELDS``."""
+
+    if type(raw) is not dict:
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    return _finished(name, MappingProxyType(_reduced(name, raw, partial)), partial)
+
+
+def _should_expose(options: Any, assistant: str) -> Any:
+    """One assistant's stored ``should_expose``: ``None`` when nothing is
+    stored, ``INVALID`` when what is stored is not a bool."""
+
+    settings = options.get(assistant)
+    if settings is None:
+        return None
+    if type(settings) is not dict:
+        return INVALID
+    if "should_expose" not in settings:
+        return None
+    value = settings["should_expose"]
+    return value if type(value) is bool else INVALID
+
+
+def project_exposure(entity_id: str, raw: Any) -> ReadResult:
+    """HAMCP-591: one ``get_entries`` reply reduced to each known assistant's
+    stored ``should_expose``. The value is ``None`` when Core has no registry
+    entry for the entity; nothing else of the entry is kept."""
+
+    name = "entity_exposure_entries"
+    if type(raw) is not dict or entity_id not in raw:
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    if set(raw) != {entity_id}:
+        partial.add("field_drift")
+    entry = raw[entity_id]
+    if entry is None:
+        return _finished(name, None, partial)
+    if type(entry) is not dict:
+        return _unavailable(name, "invalid_response")
+    # Core 2026.11.3 always sends ``options`` (``helpers/entity_registry.py``
+    # 420); an absent or wrong-kind value is drift, never "nothing stored".
+    options = entry.get("options")
+    if type(options) is not dict:
+        partial.add("field_drift")
+        settings = {assistant: INVALID for assistant in c.EXPOSURE_ASSISTANTS}
+    else:
+        settings = {assistant: _should_expose(options, assistant)
+                    for assistant in c.EXPOSURE_ASSISTANTS}
+        if any(value is INVALID for value in settings.values()):
+            partial.add("field_drift")
+    return _finished(name, MappingProxyType(settings), partial)
+
+
 class CoreReadSession:
     """The fixed reads of one search, under one unchanged Core authority."""
 
@@ -403,6 +503,31 @@ class CoreReadSession:
         if reasons:
             partial.add("item_failures")
         return self._record(_finished(name, MappingProxyType(entries), partial))
+
+    async def listed(self, name: str) -> ReadResult:
+        """HAMCP-591: a whole list kept in Core's order (dashboard
+        resources)."""
+
+        read = self._declared(name, "listed")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(name, reason) if reason else project_listed(name, raw))
+
+    async def info(self, name: str) -> ReadResult:
+        """HAMCP-591: one mapping (the dashboard resource mode)."""
+
+        read = self._declared(name, "info")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(name, reason) if reason else project_info(name, raw))
+
+    async def exposure_entry(self, entity_id) -> ReadResult:
+        """HAMCP-591: one entity's stored assistant exposure settings."""
+
+        name = "entity_exposure_entries"
+        self._declared(name, "exposure_entries")
+        payload = c.exposure_payload(entity_id)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason
+                            else project_exposure(entity_id, raw))
 
     async def dashboard_configs(self, targets, measure: Callable[[dict], int], *,
                                 deadline: float | None = None,

@@ -291,6 +291,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "capture_automation_baseline",
         "create_addon_restart_plan",
         "create_backup_plan",
+        "get_assistant_exposure",  # HAMCP-591
         "get_backup_inventory",
         "get_configuration_definitions",
         "get_error_log",
@@ -303,6 +304,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "ha_search",  # HAMCP-501 W6
         "list_blueprints",
         "list_categories",  # HAMCP-591
+        "list_dashboard_resources",  # HAMCP-591
         "list_helpers",  # HAMCP-591
     ],
     "core.config_entry_helper_options_operation": ["create_helper_options_plan"],

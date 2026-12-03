@@ -347,6 +347,11 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # HAMCP-591: one <type>/list storage collection and
     # config/entity_registry/list (native_reads.contracts.HELPERS.requirements).
     "list_helpers": ("core.basic_websocket_read", "core.non_device_registry_read"),
+    # HAMCP-591: lovelace/resources and lovelace/info; one entity's
+    # config/entity_registry/get_entries (native_reads.contracts
+    # DASHBOARD_RESOURCES and ASSISTANT_EXPOSURE requirements).
+    "list_dashboard_resources": ("core.basic_websocket_read",),
+    "get_assistant_exposure": ("core.basic_websocket_read",),
     # HAMCP-225: trace/list and trace/get with domain automation only.
     "capture_automation_trace": ("core.automation_trace_read",),
     "render_template": ("core.template_semantics",),

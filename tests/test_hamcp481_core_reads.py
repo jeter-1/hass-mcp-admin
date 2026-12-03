@@ -87,6 +87,11 @@ EXPECTED_TABLE = {
     # HAMCP-591 (Q-A, additive): list_helpers' list-only collections, kept whole.
     **{f"{domain}_list": ("websocket", f"{domain}/list", "core.basic_websocket_read", False, "rows")
        for domain in ("schedule", "zone", "tag")},
+    # HAMCP-591 (Q-A, additive): list_dashboard_resources and get_assistant_exposure.
+    "dashboard_resources": ("websocket", "lovelace/resources", "core.basic_websocket_read", False, "listed"),
+    "dashboard_resource_mode": ("websocket", "lovelace/info", "core.basic_websocket_read", False, "info"),
+    "entity_exposure_entries": ("websocket", "config/entity_registry/get_entries", "core.basic_websocket_read",
+                                False, "exposure_entries"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -293,7 +298,11 @@ class ContractTableTests(unittest.TestCase):
         for read in c.READS.values():
             last = read.command.rsplit("/", 1)[-1]
             # HAMCP-447: ``lovelace/config`` reads a dashboard configuration.
-            self.assertIn(last, {"states", "list", "related", "get_entries", "config"}, read.name)
+            # HAMCP-591: ``lovelace/resources`` lists the resources and
+            # ``lovelace/info`` reads the resource mode (Core 2026.11.3
+            # ``components/lovelace/websocket.py``; both only read).
+            self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info"},
+                          read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         methods = []
@@ -343,9 +352,12 @@ class ContractTableTests(unittest.TestCase):
             self.assertFalse(hasattr(r, attribute), attribute)
         self.assertFalse(hasattr(CoreReadSession, "scene_config"))
         # HAMCP-447: a dashboard configuration is scored and dropped, never kept.
-        # HAMCP-591: ``scoped_rows`` is the category registry list by scope.
+        # HAMCP-591: ``scoped_rows`` is the category registry list by scope;
+        # ``listed``, ``info`` and ``exposure_entries`` are the dashboard
+        # resource list, the resource mode and one entity's exposure.
         self.assertEqual({read.shape for read in c.READS.values()},
-                         {"rows", "scoped_rows", "related", "entries", "config"})
+                         {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
+                          "exposure_entries"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config", "GET /config/scene/config/{}"})
 

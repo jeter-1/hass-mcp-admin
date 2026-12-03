@@ -159,6 +159,8 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_categories": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_groups": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_helpers": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_dashboard_resources": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_assistant_exposure": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -396,6 +398,16 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "list_helpers": {
         "policy_id": "helper_list_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "one <type>/list storage collection (closed type set, no person) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; id and name projection without stored settings, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_dashboard_resources": {
+        "policy_id": "dashboard_resource_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "lovelace/resources and lovelace/info in search.core_contracts.READS only, under the request's Core lease; id, type and stripped URL projection (no query, fragment or user information), shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_assistant_exposure": {
+        "policy_id": "assistant_exposure_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config/entity_registry/get_entries for one strict entity id in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -691,7 +703,8 @@ def helper_settings_policy_allows_read() -> bool:
     )
 
 
-NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers"})
+NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
+                               "list_dashboard_resources", "get_assistant_exposure"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:

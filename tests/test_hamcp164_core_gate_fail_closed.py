@@ -149,6 +149,8 @@ STATIC_CORE_TABLE = {
     "list_categories": MAPPED,  # HAMCP-591: native, search.core_contracts category_rows
     "list_groups": MAPPED,  # HAMCP-591: native, search.core_contracts state_rows
     "list_helpers": MAPPED,  # HAMCP-591: native, search.core_contracts <type>_list + entity_registry
+    "list_dashboard_resources": MAPPED,  # HAMCP-591: native, search.core_contracts dashboard_resources + dashboard_resource_mode
+    "get_assistant_exposure": MAPPED,  # HAMCP-591: native, search.core_contracts entity_exposure_entries
     "get_server_health": CONDITIONAL,
     "get_trace_snapshot": LOCAL,
     "handoff_generation": MAPPED,
@@ -275,7 +277,7 @@ class StaticCoreTableTests(unittest.TestCase):
     """The complete reviewed inventory is pinned."""
 
     def test_every_static_tool_is_classified_exactly(self):
-        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 96)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list
+        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 98)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure
         self.assertEqual(set(STATIC_CORE_TABLE), set(ENGINEERING_STATIC_TOOL_NAMES))
         for name, expected in sorted(STATIC_CORE_TABLE.items()):
             route = static_tool_core_route(name, {})
