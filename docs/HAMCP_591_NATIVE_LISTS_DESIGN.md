@@ -435,7 +435,10 @@ native counterpart, so parity is platform-only and the twin stays (B8).
 
 - Live reply shapes and timing (no live Home Assistant).
 - The `system_health/info` shape on Core releases other than 2026.11.3.
-- How long a real Core's pending values take; the 10 s cap is above Core's 5 s per-value timeout.
+- How long a real Core's values take. Core 2026.11.3 runs two phases one after the other: it gathers the
+  info callbacks (each capped at about 5 s), then waits for the pending reachability checks (each up to
+  5 s more). The client's 10 s cap also covers connect and auth, so a slow Core can use up the cap; the
+  read then returns a timeout or an unfinished stream with values still pending.
 
 ## 14. PR 6: overview (`get_overview`)
 
@@ -466,18 +469,19 @@ where a field is kept.
 Two rows, which native search never declares:
 
 - `core_config` (`get_config`, shape `info`, `basic_websocket`, not attested). `ROW_FIELDS` keeps `version`
-  and `components` only; every other key is dropped inside `core_reads` (`_reduced`), so no location,
-  coordinate, URL, allowlist or path leaves it.
+  only; every other key, `components` and `state` included, is dropped inside `core_reads` (`_reduced`), so
+  no location, coordinate, URL, allowlist or path leaves it. A missing or non-string `version` is `INVALID`.
 - `repair_issues` (`repairs/list_issues`, shape `issues`, `basic_websocket`, not attested), read by the new
   session method `repair_issues` and projected by `project_repair_issues`: the reply must be a mapping with an
   `issues` list (at most `MAX_ITEMS`); an issue without a usable `domain` and `issue_id` is dropped
   (`malformed_rows`), a second issue with the same pair is dropped (`duplicate_rows`), and each issue is
   reduced to the twin's `_REPAIR_PROJECTION_FIELDS` (`issue_id`, `domain`, `severity`, `translation_key`,
-  `ignored`, `dismissed_version`, `is_fixable`, `breaks_in_ha_version`, `created`, `issue_domain`).
-  `translation_placeholders` and `learn_more_url` never leave `core_reads`. One kind, `bool|None`
-  (`OPTIONAL_BOOL`), is added for `is_fixable`.
+  `ignored`, `dismissed_version`, `is_fixable`, `breaks_in_ha_version`, `created`, `issue_domain`), a field
+  of the wrong kind becoming `INVALID` (`field_drift`). `translation_placeholders`, `learn_more_url` and any
+  other reply key never leave `core_reads`. One kind, `bool|None` (`OPTIONAL_BOOL`), is added for
+  `is_fixable`.
 
-The composite also reads `state_rows`, `area_registry`, `entity_registry` and `device_registry`, unchanged.
+The composite also reads `states`, `area_registry`, `entity_registry` and `device_registry`, unchanged.
 Admission: `core.basic_rest_read`, `core.basic_websocket_read`, `core.non_device_registry_read` and
 `core.direct_device_registry_read`. Native search output is unchanged (`hamcp481` and `hamcp501` pins and
 `test_hamcp591_search_unchanged` pass).
@@ -487,28 +491,38 @@ Admission: `core.basic_rest_read`, `core.basic_websocket_read`, `core.non_device
 `get_overview()` takes no argument and is one reply, not a paged list: `schema` `overview-v1`,
 `completeness`, `partial_reasons`, `redaction`, `sources`, and:
 
-- `system_info`: `version` and `components_loaded` (a count); null with `system_info_unavailable` when
-  `get_config` cannot be read.
+- `system_info`: `{"version": ...}` only; null with `system_info_unavailable` when `get_config` cannot be
+  read. A drifted version is null and named `core_config.version`.
 - `system_summary`: `total_entities`, `total_domains` (from the states) and `total_areas` (null when the area
   registry cannot be read).
-- `domain_stats`: per entity domain, `count`, `unavailable_count` and `unknown_count`; the first 200 domains by
-  count, then name (`domains_truncated`, `domain_total_count`).
-- `area_analysis`: per registry area id, `count` (entities whose effective area it is; empty areas
-  included), the first 200 areas by id (`areas_truncated`); `unassigned_entity_count`. Null with
-  `areas_unavailable` when any of the three registries cannot be read.
+- `domain_stats`: a list of `{domain, count, unavailable_count, unknown_count}` rows, the first 100 domains
+  by count, then name (`domains_truncated`; `system_summary.total_domains` keeps the full count).
+- `area_analysis`: a list of `{area_id, count}` rows, one per registry area (empty areas included), sorted by
+  the sanitized id, the first 100 (`areas_truncated`); `unassigned_entity_count` counts the entities with a
+  state whose effective area is none or not a registry area. Both are null with `areas_unavailable` when
+  any of the three registries cannot be read. The effective area uses the imported `search/entities.py`
+  rules; an `area_id`, `device_id` or `parent_device_id` of the wrong kind counts as absent and is named
+  (`entity_registry.area_id`, `entity_registry.device_id`, `device_registry.area_id`,
+  `device_registry.parent_device_id`).
 - `repair_count`, `dismissed_repair_count` and `repairs` (active issues that are not ignored, in Core's
-  order, the first 50, `repairs_truncated`); null with `repairs_unavailable` when the read fails. A
-  `severity` outside Core's three values is withheld and named in `invalid_fields`.
+  order, the first 50, `repairs_truncated`); null with `repairs_unavailable` when the read fails. A field of
+  the wrong kind, or a `severity` outside Core's three values, is left out of its issue and named
+  `repairs[i].field`, for returned issues only. An issue whose `ignored` drifts is neither listed nor counted
+  and is named `repair_issues.ignored`.
 - `updates`: `count` and `entity_ids` (sorted, the first 64, `entity_ids_truncated`) of `update.*` entities
   whose state is `on`.
-- `withheld`: the fixed names of the twin's fields this tool does not return (14.5).
-- `invalid_fields`.
+- `withheld`: the 17 fixed names (`OVERVIEW_WITHHELD`) of what this tool does not return: 15 for the twin's
+  fields and 2 for Core's repair `learn_more_url` and `translation_placeholders` (14.5).
+- `invalid_fields`: the sorted names above; a state of the wrong kind is named `states.state`.
 
-Only `state_rows` is required; it unreadable refuses (`sources_unavailable`). Partial reasons:
+Only `states` is required; an unreadable states read refuses (`sources_unavailable`). A Core read error on a
+later read, which means the lease changed, refuses (`authority_unavailable`). Partial reasons:
 `malformed_rows`, `duplicate_rows`, `field_drift`, `system_info_unavailable`, `areas_unavailable`,
 `repairs_unavailable`, `domains_truncated`, `areas_truncated`, `repairs_truncated`, `updates_truncated`,
 `redacted_by_policy` and `truncated_text`. Every string from Core passes the shared sanitizer. A reply over the
-response budget refuses (`sources_unavailable`), as the other single-reply tools do. Policy
+response budget refuses (`sources_unavailable`), as the other single-reply tools do. At every cap, with
+realistic id lengths, a reply measures 38,671 of 55,904 characters (test-bound below 75 %); only long ids
+near the 255-character limit at every cap reach the refusal. Policy
 `overview_read_v1`, capability `configuration_definitions`. Annotations: read-only, idempotent, closed world.
 
 ### 14.4 Parity and gaps
@@ -516,15 +530,16 @@ response budget refuses (`sources_unavailable`), as the other single-reply tools
 Every key the twin admits (`providers/upstream_reads_9_2_keys.py` `ha_get_overview`) maps to a native field,
 a reply key or a named exclusion (`tests/test_hamcp591_native_overview.py` `ParityTests`). Kept as the twin's
 default: `system_info.version`, `system_summary` (less `total_services`),
-`domain_stats.count`, `area_analysis` (`{area_id: {count}}`), `repair_count`, `dismissed_repair_count` and the
-`repairs` fields. Parity fails by decision, so the twin stays (B1, B8).
+`domain_stats.count`, `area_analysis` counts (the twin's `{area_id: {count}}` mapping becomes a list of
+rows), `repair_count`, `dismissed_repair_count` and the `repairs` fields. Parity fails by decision, so the twin
+stays (B1, B8).
 
 ### 14.5 Disclosed choices (beyond the sheet's words)
 
 - The sheet approved C8 as recommended: the cautious native overview, "version, counts, repairs,
   update_available only" (the step-1 option), with `ha_get_overview` kept until 2.15. So `system_info` holds
-  `version` and the `components_loaded` count only; the twin's `state` and `language` are withheld with the
-  location fields, as are Core's `safe_mode` and `recovery_mode`. "update_available" is read as Home
+  `version` only; the twin's `state` and `language` are withheld with the location fields, as are Core's
+  `components`, `safe_mode` and `recovery_mode`. "update_available" is read as Home
   Assistant's own `update.*` entities that are `on` (`updates`); the twin's `ha_mcp_update` and its
   `update_available` describe the ha-mcp server, not the household, and are not returned.
 
@@ -537,8 +552,8 @@ default: `system_info.version`, `system_summary` (less `total_services`),
   whose state is `on` are counted and named by entity id.
 - Not read: services (`total_services`, the `full` level's service catalogue), notifications (the twin's
   admitted keys do not include them), `ai_insights`, `device_types`, the `domains` filter and entity paging.
-- `components_loaded` (the twin's `full` level only), `unavailable_count`, `unknown_count`, `updates` and
-  `unassigned_entity_count` are native additions; `dismissed_repair_count` is always present (the twin omits
+- `unavailable_count`, `unknown_count`, `updates`, `unassigned_entity_count` and `invalid_fields` are native
+  additions; `dismissed_repair_count` is always present (the twin omits
   it at zero). Ignored issues are never listed (the twin's default); there is no option to include them.
 
 ### 14.6 Not checked

@@ -9,22 +9,27 @@ value, then ``finish``.
 import asyncio
 import json
 import os
+from pathlib import Path
 import socket
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from aiohttp import web
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
-from ha_mcp_engineering.clients import websocket as ws_module
-from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
-from ha_mcp_engineering.errors import (
+from aiohttp import web  # noqa: E402
+
+from ha_mcp_engineering.clients import websocket as ws_module  # noqa: E402
+from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient  # noqa: E402
+from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError,
     HomeAssistantApiError,
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
-from ha_mcp_engineering.request_context import begin_request, end_request
+from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 
 TOKEN = "SYNTHETIC_SYSTEM_HEALTH_TOKEN"
 COMMAND = {"id": 1, "type": "system_health/info"}
