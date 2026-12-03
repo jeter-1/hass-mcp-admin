@@ -498,6 +498,37 @@ class HistoryTests(Case):
                 if entity["has_more"]:
                     self.assertGreater(entity["next_offset"], offset)
 
+    async def test_a_skipped_row_past_the_trim_is_named_on_the_page_that_reaches_it(self):
+        # Cursor r2 R2-01: the page that stops before the oversized row
+        # neither names it nor warns that it does.
+        self.limited(20_000)
+        rows = [state(HUMIDITY, f"{index}", f"2026-10-19T01:{index:02d}:00+00:00", note="x" * 600)
+                for index in range(30)]
+        rows[29]["attributes"]["note"] = "w" * 30_000
+        first, _, _ = await served(
+            lambda: compatibility.get_history(HUMIDITY, minimal=False, order="asc", **WINDOW),
+            rest_map={"/history/period/": [rows], **CONFIG})
+        [entity] = first["data"]["entities"]
+        self.assertTrue(entity["has_more"], entity)
+        self.assertLess(entity["next_offset"], 29)
+        self.assertNotIn("omitted_offsets", entity)
+        self.assertNotIn("omitted_offsets", " ".join(first["warnings"]))
+        self.assertIn("next_offset", " ".join(first["warnings"]))
+        position, pages = entity["next_offset"], 0
+        while True:
+            reply, _, _ = await served(
+                lambda: compatibility.get_history(HUMIDITY, minimal=False, order="asc",
+                                                  offset=position, **WINDOW),
+                rest_map={"/history/period/": [rows], **CONFIG})
+            [entity] = reply["data"]["entities"]
+            pages += 1
+            if not entity["has_more"]:
+                break
+            self.assertGreater(entity["next_offset"], position)
+            position = entity["next_offset"]
+        self.assertEqual(entity["omitted_offsets"], [29])
+        self.assertIn("omitted_offsets", " ".join(reply["warnings"]))
+
     async def test_one_entitys_skipped_row_leaves_the_others_whole(self):
         self.limited(12_000)
         big = [state(TEMPERATURE, "20", "2026-10-19T01:00:00+00:00", note="z" * 20_000)]

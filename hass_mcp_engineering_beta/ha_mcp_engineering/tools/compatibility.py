@@ -895,7 +895,9 @@ def _fit_history(data: dict, row_key: str, warnings: list) -> None:
         if drop_one() is None:
             raise paging.page_exceeds_limit("get_history")
         trimmed = True
-    if any(omitted):
+    # Only offsets before an entity's next_offset are named on this page; a
+    # later one is named on the page that reaches it.
+    if any(entity.get("omitted_offsets") for entity in entities):
         warnings.append(
             "Some history rows were each larger than the response size limit and were left "
             "out; their offsets are in each entity's omitted_offsets.")
