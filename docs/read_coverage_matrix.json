@@ -338,7 +338,7 @@
    "name": "Scripts",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "The Engineering-native get_script_config (HAMCP-592 PR-5) reads one script's stored config, or its loaded config when nothing is stored; the delegated ha_config_get_script also reads one script by id and stays until its config_hash gap closes (decision B8). Enumeration beyond the state+registry inventory reads configuration.yaml and its inline packages only, through the dependency_index YAML reader (HAMCP-264); scripts.yaml, other includes and labeled keys are not read. Writes: governed create/update and delete via profiles.",
+   "completeness_reason": "The Engineering-native get_script_config (HAMCP-592 PR-5) reads one script's stored config, or its loaded config when nothing is stored; the delegated ha_config_get_script also reads one script by id and stays until its config_hash gap closes (decision B8). Since HAMCP-592 PR-5 (Q-I) the dependency analysis's stored script read is native too (get_script_config's stored read, provider direct_ha_api, label stored_native). Enumeration beyond the state+registry inventory reads configuration.yaml and its inline packages only, through the dependency_index YAML reader (HAMCP-264); scripts.yaml, other includes and labeled keys are not read. Writes: governed create/update and delete via profiles.",
    "read_paths": [
     {
      "tool": "get_script_config",
@@ -346,7 +346,7 @@
      "purpose_binding": "script_config_read_v1",
      "admission": "native; core.basic_rest_read + core.basic_websocket_read compiled-active (neither profile attests the script config reads themselves); the script's entity registry row only under the tool's own enrichment lease (core.basic_websocket_read + core.non_device_registry_read)",
      "completeness": "partial",
-     "detail": "HAMCP-592 PR-5: Engineering-native read of one script by key or script.<key>. Reads GET /config/script/config/<storage key>, where the storage key is the unique_id of the script's entity registry row (config/entity_registry/get_entries under the lease), so a renamed script still reads; when nothing is stored (a 404), WS script/config returns the loaded config, and a script in neither place is entity_not_found. data is Core's document with nothing added; metadata has config_source, config_hash (stored and unredacted only, else null with a closed reason, decision B6), category, script_id and entity_id. Partial: when the lease is not admitted the key passed is read with no category, and a config over the response limit is cut with data.response_completeness. No fallback to a delegated read; no run, change, reload or delete is reachable. The script dependency reader still uses the delegated ha_config_get_script.",
+     "detail": "HAMCP-592 PR-5: Engineering-native read of one script by key or script.<key>. Reads GET /config/script/config/<storage key>, where the storage key is the unique_id of the script's entity registry row (config/entity_registry/get_entries under the lease), so a renamed script still reads; when nothing is stored (a 404), WS script/config returns the loaded config, and a script in neither place is entity_not_found. data is Core's document with nothing added; metadata has config_source, config_hash (stored and unredacted only, else null with a closed reason, decision B6), category, script_id and entity_id. Partial: when the lease is not admitted the key passed is read with no category, and a config over the response limit is cut with data.response_completeness. No fallback to a delegated read; no run, change, reload or delete is reachable. The script dependency reader uses its stored read (HAMCP-592 PR-5, Q-I).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/script_config.py",
@@ -408,19 +408,23 @@
     },
     {
      "tool": "internal:script_dependency_reader",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "script_dependency_reader (ha_config_get_script), STORED_SCRIPT_SOURCE stored_delegated [gateway_reader:script_dependency_reader]",
-     "admission": "upstream:ha_config_get_script (automatic_read in stock policies 7.14.2 through 8.6.0); core.basic_websocket_read",
+     "provider": "direct_ha_api",
+     "purpose_binding": "script_dependency_reader (get_script_config stored read), STORED_SCRIPT_SOURCE stored_native [tools/script_config.py script_dependency_reader; replaces gateway_reader:script_dependency_reader, which is not wired]",
+     "admission": "core.basic_rest_read + core.basic_websocket_read (get_script_config's own lease; these basic profiles do not attest the script config read as such), held under the dependency build's Core authorizer; registry row under core.basic_websocket_read + core.non_device_registry_read",
      "completeness": "partial",
-     "detail": "Internal purpose-bound stored read used as fallback to the loaded read (HAMCP-212) with require_unmodified_script checks; no client-visible tool binds to it directly.",
+     "detail": "Internal stored read used as fallback to the loaded read (HAMCP-212). HAMCP-592 PR-5 (Q-I): the native get_script_config stored read replaces the delegated ha_config_get_script read, which stays in the gateway but is not wired. Stored body only (nothing stored is resource_not_found, never a loaded read inside the reader); no client-visible tool binds to it directly.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/script_sources.py",
        "anchor": "STORED_SCRIPT_SOURCE ="
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
-       "anchor": "require_unmodified_script=True,"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/script_config.py",
+       "anchor": "def script_dependency_reader("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/application.py",
+       "anchor": "lambda: script_config.script_dependency_reader(audit=audit)"
       }
      ]
     },
@@ -7248,7 +7252,7 @@
    "used_by": [
     "scripts"
    ],
-   "note": "Backs dependency analysis of stored scripts (ha_config_get_script)."
+   "note": "Not wired since HAMCP-592 PR-5 (Q-I): the dependency analysis reads stored scripts through get_script_config. Stays with ha_config_get_script until that tool retires (B8)."
   },
   "gateway_reader:search_subcall_reader": {
    "used_by": [

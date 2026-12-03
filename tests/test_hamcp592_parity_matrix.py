@@ -871,9 +871,11 @@ class A4ScriptTests(DelegatedBase):
         self.assertNotIn("action", json.dumps(sorted(reply["metadata"])))
         self.assertNotIn("action", reply["data"])
 
-    async def test_the_script_dependency_reader_needs_the_delegated_route(self):
-        # Retiring ha_config_get_script before a native reader replaces it
-        # would leave the gateway's script dependency reader without a route.
+    async def test_the_gateway_script_reader_still_needs_the_delegated_route(self):
+        # HAMCP-592 PR-5 (Q-I): the dependency build now reads stored scripts
+        # through get_script_config (test_hamcp592_script_dependency_reader).
+        # The gateway's own script reader, no longer wired, still needs the
+        # ha_config_get_script route; retiring that route retires the reader.
         self.assertIsNotNone(self.gateway.script_dependency_reader())
         kept = {name: route for name, route in self.gateway._exposed.items()
                 if route.entry.upstream_name != cfg.SCRIPT}

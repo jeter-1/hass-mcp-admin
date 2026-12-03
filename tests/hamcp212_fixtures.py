@@ -352,7 +352,7 @@ class SyntheticScriptReader:
             "success": True,
             "data": {"success": True, "script_id": key, "config": stored, "config_hash": "synthetic"},
             "metadata": {
-                "provider": "upstream_read_gateway", "upstream_version": "8.5.0",
+                "provider": "direct_ha_api", "upstream_version": "8.5.0",  # HAMCP-592 PR-5 (Q-I): native stored read
                 "completeness": "complete", "fallback_occurred": False,
             },
         }

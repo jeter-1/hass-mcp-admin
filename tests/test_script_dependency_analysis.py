@@ -42,7 +42,7 @@ def config(target="light.fixture"):
 
 def response(key="original", body=None):
     return {"success": True, "data": {"success": True, "script_id": key, "config": config() if body is None else body},
-            "metadata": {"provider": "upstream_read_gateway", "upstream_version": "9.2.0",
+            "metadata": {"provider": "direct_ha_api", "upstream_version": "9.2.0",  # HAMCP-592 PR-5 (Q-I): native stored read
                          "completeness": "complete", "fallback_occurred": False}}
 
 
@@ -93,7 +93,7 @@ class ScriptCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((item.source_id, item.source_entity_id, item.target_entity_id),
                          ("original", "script.renamed", "light.fixture"))
         self.assertEqual(item.config_path, "$.sequence[0].target.entity_id")
-        self.assertEqual(result.coverage.provider, "upstream_read_gateway")
+        self.assertEqual(result.coverage.provider, "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertIn("9.2.0", result.coverage.policy)
         self.assertEqual(result.coverage.completeness, "partial")
         self.assertFalse(result.coverage.fallback_occurred)
@@ -348,7 +348,7 @@ class ScriptIndexTests(unittest.IsolatedAsyncioTestCase):
             expected = int(requested is None or "script" in requested)
             self.assertEqual(coverage["script"]["evidence_count"], expected)
             if expected:
-                self.assertEqual(coverage["script"]["provider"], "upstream_read_gateway")
+                self.assertEqual(coverage["script"]["provider"], "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
 
     async def build(self, diagnostic):
         original = scan([finding(target="light.fixture")])

@@ -14,7 +14,8 @@ and never reflects a refused value. Nothing falls back to a delegated read.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any
 
 from mcp.server.fastmcp.tools.base import Tool
@@ -23,10 +24,11 @@ from pydantic import Field
 
 from ..clients.paths import UnsafeRequestPathError, rest_path
 from ..errors import EntityNotFoundError, ErrorCode, GovernanceError, HomeAssistantApiError
+from ..ha_core_readmission.routes import static_tool_requirements
 from ..identifiers import SCRIPT_ID_PATTERN
 from ..providers import routing as provider_routing
 from ..providers.models import ProviderCapability
-from ..request_context import current_telemetry
+from ..request_context import begin_request, current_telemetry, end_request
 from ..tool_framework import run_structured
 from . import compatibility
 
@@ -116,22 +118,29 @@ async def _resolve(entity_id: str, key: str, notes: list[str]) -> tuple[str, str
     return leased["key"], leased["category"]
 
 
-async def _read(key: str, entity_id: str) -> tuple[Mapping, str]:
-    """The stored body, or the loaded config when nothing is stored (a 404 only)."""
-    telemetry = current_telemetry()
-    error_code = telemetry.error_code if telemetry else None
+async def _stored(key: str) -> Mapping | None:
+    """The stored body under ``key``; None when nothing is stored (a 404 only)."""
     try:
         body = await compatibility.rest("GET", rest_path("/config/script/config/{}", key))
     except HomeAssistantApiError as exc:
         if exc.details.get("status") != 404:
             raise
-        # Nothing stored is not the call's error.
-        if telemetry:
-            telemetry.error_code = error_code
-    else:
-        if not isinstance(body, Mapping):
-            raise _malformed("script_config", "GET")
+        return None
+    if not isinstance(body, Mapping):
+        raise _malformed("script_config", "GET")
+    return body
+
+
+async def _read(key: str, entity_id: str) -> tuple[Mapping, str]:
+    """The stored body, or the loaded config when nothing is stored (a 404 only)."""
+    telemetry = current_telemetry()
+    error_code = telemetry.error_code if telemetry else None
+    body = await _stored(key)
+    if body is not None:
         return body, "stored"
+    # Nothing stored is not the call's error.
+    if telemetry:
+        telemetry.error_code = error_code
     try:
         result = await compatibility.ws_command({"type": "script/config", "entity_id": entity_id})
     except HomeAssistantApiError as exc:
@@ -198,6 +207,141 @@ async def get_script_config(
         return reply
     return await compatibility._bound_config(reply, read["body"], NAME, SUMMARY,
                                              {"script_id": metadata["script_id"]})
+
+
+# HAMCP-592 PR-5 (B5, Q-I): the dependency analysis reads stored scripts here.
+_DEPENDENCY_ENTITY = re.compile(r"script\.[a-z0-9_]{1,121}\Z", re.ASCII)
+DEPENDENCY_PROVIDER = "direct_ha_api"
+DEPENDENCY_EVENT = "dependency_script_read"
+
+
+@dataclass(frozen=True)
+class ScriptDependencyReader:
+    """One build's stored script reader, as ``collect_script_diagnostics`` uses it."""
+
+    read: Callable[[str], Awaitable[dict[str, Any]]]
+    current: Callable[[], bool]
+    provenance: str
+
+
+def _dependency_failure(category: str | None = None) -> dict[str, Any]:
+    return {"success": False, "details": {"failure_category": category} if category else {}}
+
+
+def script_dependency_reader(*, audit=None):
+    """A stored-only script reader for one dependency build; None when not admitted.
+
+    Each read is a child request of the dependency build: it needs the build's
+    Core authorizer and also holds this tool's own Core lease. It reads the
+    stored body under the storage key ``get_script_config`` resolves; nothing
+    stored is ``resource_not_found``, never a loaded read. Authority lost
+    before or after the read serves nothing. ``current`` is bound to the route
+    policy and the Core generation the reader was built under. Each read
+    writes one value-free audit event.
+    """
+    core = compatibility.CORE_READMISSION
+    requirements = static_tool_requirements(NAME)
+    if not requirements:
+        return None
+
+    def identity() -> tuple:
+        status = core.route_status(requirements)
+        return script_config_policy_allows_read(), status.get("available") is True, status.get("generation")
+
+    try:
+        expected = identity()
+    except Exception:
+        return None
+    if expected[:2] != (True, True):
+        return None
+
+    def current() -> bool:
+        try:
+            return identity() == expected
+        except Exception:
+            return False
+
+    async def read(entity_id: str) -> dict[str, Any]:
+        if not isinstance(entity_id, str) or not _DEPENDENCY_ENTITY.fullmatch(entity_id):
+            return _dependency_failure("argument_validation")
+        if not current():
+            return _dependency_failure("provider_authority_changed")
+        parent = current_telemetry()
+        if parent is None or parent.core_dispatch_authorizer is None:
+            return _dependency_failure("provider_authority_changed")
+        authority = core.acquire(requirements)
+        commits = None
+        closed = False
+
+        def authorize() -> bool:
+            nonlocal commits, closed
+            if closed or authority is None:
+                return False
+            if not parent.authorize_core_dispatch():
+                closed = True
+                return False
+            if commits is None:
+                commits = core.consume(authority)
+            if commits is None or core.revalidate(authority, commits) is not True:
+                closed = True
+                return False
+            return True
+
+        telemetry, token = begin_request()
+        telemetry.tool_name = DEPENDENCY_EVENT
+        telemetry.caller_id = parent.caller_id
+        telemetry.core_dispatch_authorizer = authorize
+        telemetry.audit_context["parent_request_id"] = parent.request_id
+        result: dict[str, Any] = {}
+        try:
+            if not telemetry.authorize_core_dispatch():
+                result = _dependency_failure("provider_authority_changed")
+                return result
+            key, _category = await _resolve(entity_id, entity_id[len(_PREFIX):], [])
+            try:
+                body = await _stored(key)
+            except HomeAssistantApiError as exc:
+                malformed = exc.details.get("status") == "malformed_response"
+                stored = _dependency_failure("invalid_response" if malformed else None)
+            except Exception:
+                stored = _dependency_failure()
+            else:
+                stored = _dependency_failure("resource_not_found") if body is None else {
+                    "success": True,
+                    "metadata": {"provider": DEPENDENCY_PROVIDER, "completeness": "complete",
+                                 "fallback_occurred": False},
+                    "data": {"success": True, "script_id": key, "config": dict(body)},
+                }
+            # Authority lost during the read serves nothing, a 404 included.
+            if not current() or not telemetry.authorize_core_dispatch():
+                stored = _dependency_failure("provider_authority_changed")
+            result = stored
+            return result
+        finally:
+            try:
+                if audit is not None:
+                    audit.write({
+                        "event": DEPENDENCY_EVENT, "request_id": telemetry.request_id,
+                        "parent_request_id": parent.request_id,
+                        "provider": DEPENDENCY_PROVIDER, "native_tool": NAME, "operation": "stored_read",
+                        "result_status": "success" if result.get("success") is True else "failed_or_cancelled",
+                        "provider_dispatch_count": telemetry.provider_dispatch_count,
+                        "fallback_occurred": False,
+                    })
+            finally:
+                closed = True
+                telemetry.core_dispatch_authorizer = lambda: False
+                end_request(token)
+                if commits is not None:
+                    core.finish(commits)
+                elif authority is not None:
+                    core.release(authority)
+
+    return ScriptDependencyReader(
+        read=read, current=current,
+        provenance=(f"{NAME} stored read; {DEPENDENCY_PROVIDER}; Core admission "
+                    f"{'+'.join(requirements)} (non-attesting); diagnostic only; no fallback"),
+    )
 
 
 def _valid_arguments(arguments: Any) -> bool:
