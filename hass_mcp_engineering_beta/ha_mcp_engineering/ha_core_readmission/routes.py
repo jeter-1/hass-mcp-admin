@@ -870,6 +870,13 @@ def static_tool_requirements(
         # itself is refused.
         requirements = (*requirements, "core.non_device_registry_read")
 
+    elif (tool_name == "get_history" and isinstance(arguments, dict)
+          and arguments.get("source") == "statistics"):
+        # HAMCP-592 (A2): the statistics source reads the recorder over the
+        # WebSocket, as get_statistics does; the time-zone read (/config),
+        # used for metadata, stays on REST.
+        requirements = (*requirements, "core.basic_websocket_read")
+
     elif tool_name == "ha_search":
         # HAMCP-447: the requirements of the reads the engine itself would
         # issue for these arguments, so a search that reads dashboards also

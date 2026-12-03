@@ -19,6 +19,7 @@ import re
 import secrets
 import time
 from collections.abc import Mapping
+import dataclasses
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, Optional
 
@@ -31,11 +32,12 @@ from ..capabilities import (
     build_server_metadata,
 )
 from ..clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
-from ..clients.logbook import LOGBOOK
-from ..clients.paths import Route, UnsafeRequestPathError, rest_path
+from ..clients.logbook import LOGBOOK, resolve_window
+from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings
 from ..health import HEALTH
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
+from ..incident_logs.contracts import parse_timestamp_ms
 from ..incident_logs.cursor import CursorCodec
 from ..incident_logs.timebasis import load_zone
 from ..dependency import DEPENDENCY_ANALYSIS
@@ -53,8 +55,10 @@ from ..logging_config import get_logger
 from ..mcp_server import create_mcp_server
 from ..models.responses import FailureResponse, dump_json
 from ..request_context import current_request_id, current_telemetry
+from ..providers.routing import statistics_policy_allows_read
 from ..sanitization import sanitize_untrusted_data
 from ..search.entities import effective_device_area_id, effective_entity_area_id
+from ..statistics_read import contracts as STATISTICS
 from ..trace_normalization import (
     fetch_normalized_trace_list,
     sanitize_trace_detail,
@@ -543,11 +547,372 @@ async def search_entities(
     )
 
 
+# HAMCP-592 A2 (sheet B5: "extend get_history incl. statistics, and that
+# counts as parity"): the structured read's bounds and closed field lists.
+HISTORY_MAX_ENTITIES = 8
+HISTORY_DEFAULT_LIMIT = 100
+HISTORY_MAX_LIMIT = 1000
+HISTORY_FIELDS = {
+    "history": ("source", "entities", "period", "query_params"),
+    "statistics": ("source", "entities", "period_type", "time_range", "statistic_types",
+                   "query_params"),
+}
+# The keys a history row keeps; Core's per-row entity_id is the entity's.
+_HISTORY_ROW_KEYS = ("state", "attributes", "last_changed", "last_updated", "last_reported")
+# One statistics read takes the whole admitted window as one page: the
+# contract's row ceiling (MAX_ROWS) bounds it, not this.
+_STATISTICS_READ_BUDGET = 4 * 1024 * 1024
+# Room per entity for a trim's rewrite of count, has_more and next_offset.
+_HISTORY_CONTINUATION_SLACK = 32
+
+
 @mcp.tool()
-async def get_history(entity_id: str, hours: float = 24, minimal: bool = True) -> str:
+async def get_history(
+    entity_id: str = "",
+    hours: float = 24,
+    minimal: bool = True,
+    entity_ids: list[str] | None = None,
+    start_time: str | None = None,
+    end_time: str | None = None,
+    significant_changes_only: bool | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
+    order: Literal["asc", "desc"] | None = None,
+    fields: list[str] | None = None,
+    source: Literal["history", "statistics"] | None = None,
+    period: Literal[STATISTICS.PERIODS] | None = None,
+    statistic_types: list[Literal[STATISTICS.TYPES]] | None = None,
+) -> str:
     """State history for one entity over the last N hours (max 168 — for
     longer windows, make multiple chunked calls). Set minimal=False to
-    include attribute changes (much larger output)."""
+    include attribute changes (much larger output).
+    Any of the arguments below returns the structured reply instead:
+    entity_ids (1-8 ids, instead of entity_id); start_time and end_time
+    (ISO 8601 with seconds and an offset; at most 168 hours, default the
+    last hours); significant_changes_only (default true); limit (1-1000,
+    default 100) and offset page each entity's rows; order (desc, the
+    default, or asc); fields keeps only the named top-level keys.
+    The reply has source, entities (entity_id, period, states, total_count,
+    offset, limit, count, has_more, next_offset), period and query_params.
+    Each state keeps Core's UTC last_changed, last_updated and
+    last_reported, with a copy in Home Assistant's local time next to each
+    (last_changed_local and so on); metadata.home_assistant_timezone names
+    the zone, or is null when it cannot be read.
+    source="statistics" reads the recorder's long-term statistics instead:
+    period (5minute, hour, day (default), week, month or year) and
+    statistic_types (mean, min, max, sum, state, change; default all six).
+    Each entity has statistics rows (start in epoch milliseconds, with the
+    types that id has) and unit_of_measurement; the reply has period_type,
+    time_range and statistic_types. A window planning over 10,000 rows is
+    refused. A row too large for any page is left out and its offset named
+    in the entity's omitted_offsets."""
+    options = {
+        "entity_ids": entity_ids, "start_time": start_time, "end_time": end_time,
+        "significant_changes_only": significant_changes_only, "limit": limit,
+        "offset": offset, "order": order, "fields": fields, "source": source,
+        "period": period, "statistic_types": statistic_types,
+    }
+    if all(value is None for value in options.values()):
+        return await _legacy_history(entity_id, hours, minimal)
+    metadata: dict[str, Any] = {"home_assistant_timezone": None}
+    warnings: list[str] = []
+
+    async def action():
+        request = _history_request(entity_id, hours, minimal, options)
+        if request["source"] == "statistics":
+            data = await _statistics_history(request, metadata, warnings)
+        else:
+            data = await _states_history(request)
+        zone = await _home_assistant_zone()
+        metadata["home_assistant_timezone"] = zone.name if zone else None
+        if zone and request["source"] == "history":
+            for entity in data["entities"]:
+                entity["states"] = [_with_local_times(row, zone) for row in entity["states"]]
+        _fit_history(data, "states" if request["source"] == "history" else "statistics", warnings)
+        if request["fields"] is not None:
+            data = {key: value for key, value in data.items() if key in request["fields"]}
+        return data
+
+    return await run_structured(
+        "get_history",
+        "Returned bounded entity history.",
+        action,
+        warnings=warnings,
+        metadata=metadata,
+        response_limit=SETTINGS.response_size_limit,
+    )
+
+
+def _history_request(entity_id, hours, minimal, options) -> dict:
+    """The structured read's arguments; every refusal comes before any read.
+
+    The order is fixed: the source and its policy, the ids, paging, the
+    source-specific arguments, fields, then the window.
+    """
+    source = "history" if options["source"] is None else options["source"]
+    if source not in HISTORY_FIELDS:
+        raise _refuse("source", "not_a_source")
+    statistics = source == "statistics"
+    if statistics and not statistics_policy_allows_read():
+        raise GovernanceError(ErrorCode.PROVIDER_PROHIBITED)
+
+    entity_ids = options["entity_ids"]
+    if entity_ids is not None and entity_id:
+        raise _refuse("entity_ids", "exclusive_with_entity_id")
+    if entity_ids is not None and not isinstance(entity_ids, list):
+        raise _refuse("entity_ids", "not_a_list")
+    field = "entity_id" if entity_ids is None else "entity_ids"
+    ids = entity_ids if entity_ids is not None else ([entity_id] if entity_id else [])
+    if not 1 <= len(ids) <= HISTORY_MAX_ENTITIES:
+        raise _refuse(field, "count_out_of_range")
+    if statistics:
+        if not all(STATISTICS.valid_statistic_id(value) for value in ids):
+            raise _refuse(field, "not_a_statistic_id")
+    elif not all(isinstance(value, str) and STRICT_ENTITY_ID.fullmatch(value) for value in ids):
+        raise _refuse(field, "not_an_entity_id")
+    # Duplicates collapse; the reply keeps the request's order.
+    ids = list(dict.fromkeys(ids))
+    if not statistics and len(",".join(ids)) > MAX_SEGMENT_LENGTH:
+        raise _refuse(field, "too_long")
+
+    limit = HISTORY_DEFAULT_LIMIT if options["limit"] is None else options["limit"]
+    if type(limit) is not int or not 1 <= limit <= HISTORY_MAX_LIMIT:
+        raise _refuse("limit", "out_of_range")
+    offset = 0 if options["offset"] is None else options["offset"]
+    if type(offset) is not int or offset < 0:
+        raise _refuse("offset", "out_of_range")
+    order = options["order"]
+    if order not in (None, "asc", "desc"):
+        raise _refuse("order", "not_an_order")
+
+    period, types = options["period"], options["statistic_types"]
+    significant = options["significant_changes_only"]
+    if statistics:
+        for name, value in (("significant_changes_only", significant), ("order", order)):
+            if value is not None:
+                raise _refuse(name, "history_source_only")
+        if minimal is not True:
+            raise _refuse("minimal", "history_source_only")
+        if period is not None and period not in STATISTICS.PERIODS:
+            raise _refuse("period", "not_a_period")
+        types = _closed_keys(types, "statistic_types", STATISTICS.TYPES)
+    else:
+        for name, value in (("period", period), ("statistic_types", types)):
+            if value is not None:
+                raise _refuse(name, "statistics_source_only")
+        for name, value in (("minimal", minimal), ("significant_changes_only", significant)):
+            if value is not None and type(value) is not bool:
+                raise _refuse(name, "not_a_boolean")
+
+    fields = _closed_keys(options["fields"], "fields", HISTORY_FIELDS[source])
+    window = resolve_window(datetime.now(timezone.utc), hours, options["start_time"],
+                            options["end_time"], default_hours=24)
+    return {
+        "source": source, "ids": tuple(ids), "limit": limit, "offset": offset,
+        "order": order or "desc", "minimal": minimal,
+        "significant": True if significant is None else significant,
+        "period": period or "day", "types": types, "fields": fields, "window": window,
+    }
+
+
+def _history_page(rows: list, request: dict) -> dict:
+    offset, limit = request["offset"], request["limit"]
+    page = rows[offset:offset + limit]
+    has_more = offset + len(page) < len(rows)
+    return {"rows": page, "total_count": len(rows), "offset": offset, "limit": limit,
+            "count": len(page), "has_more": has_more,
+            "next_offset": offset + len(page) if has_more else None}
+
+
+def _history_malformed() -> HomeAssistantApiError:
+    return HomeAssistantApiError(
+        details={"endpoint_category": "history", "status": "malformed_response"})
+
+
+async def _states_history(request: dict) -> dict:
+    window, ids = request["window"], request["ids"]
+    query = [("end_time", window["end"].isoformat()), ("filter_entity_id", ",".join(ids))]
+    if request["minimal"]:
+        query += [("minimal_response", None), ("no_attributes", None)]
+    query.append(("significant_changes_only", "1" if request["significant"] else "0"))
+    data = await rest("GET", rest_path(
+        "/history/period/{}", window["start"].isoformat(), kinds=("timestamp",), query=query))
+    # Core answers one list per entity with states, the entity_id on its
+    # first row only when minimal; an entity with none in the window is absent.
+    if not isinstance(data, list):
+        raise _history_malformed()
+    groups: dict[str, list] = {}
+    for rows in data:
+        if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+            raise _history_malformed()
+        owner = rows[0].get("entity_id")
+        if type(owner) is not str or owner not in ids or owner in groups:
+            raise _history_malformed()
+        groups[owner] = rows
+    keep = tuple(key for key in _HISTORY_ROW_KEYS
+                 if not (request["minimal"] and key == "attributes"))
+    period = {"start": window["start"].isoformat(), "end": window["end"].isoformat()}
+    entities = []
+    for entity_id in ids:
+        rows = [{key: row[key] for key in keep if key in row} for row in groups.get(entity_id, [])]
+        if request["order"] == "desc":
+            rows.reverse()
+        page = _history_page(rows, request)
+        entities.append({"entity_id": entity_id, "period": dict(period), "states": page.pop("rows"),
+                         **page})
+    return {
+        "source": "history", "entities": entities, "period": period,
+        "query_params": {
+            "minimal_response": request["minimal"],
+            "significant_changes_only": request["significant"],
+            "limit": request["limit"], "offset": request["offset"], "order": request["order"],
+        },
+    }
+
+
+async def _statistics_history(request: dict, metadata: dict, warnings: list) -> dict:
+    # Imported here: the statistics tool module imports this one.
+    from . import statistics_read as stats_tool
+    from ..statistics_read import service as stats_service
+
+    window, ids = request["window"], request["ids"]
+    checked = STATISTICS.validate_arguments({
+        "statistic_ids": list(ids), "start": window["start"].isoformat(),
+        "end": window["end"].isoformat(), "period": request["period"],
+        "types": request["types"], "limit": STATISTICS.MAX_LIMIT,
+    })
+    # One page holds the whole admitted window (at most MAX_ROWS rows).
+    checked = dataclasses.replace(checked, limit=STATISTICS.MAX_ROWS)
+    reply = await stats_service.read(checked, reader=stats_tool.make_reader(),
+                                     codec=stats_tool.CURSORS, budget=_STATISTICS_READ_BUDGET)
+    if reply.get("has_more") or reply.get("mode") != "rows":
+        raise _history_malformed()
+    columns = reply["columns"][2:]
+    by_id: dict[str, tuple[dict, list]] = {}
+    for series in reply["series"]:
+        if series.get("statistic_id") not in ids or series["statistic_id"] in by_id:
+            raise _history_malformed()
+        by_id[series["statistic_id"]] = (series, [])
+    for row in reply["rows"]:
+        series, rows = by_id[reply["series"][row[0]]["statistic_id"]]
+        values = dict(zip(columns, row[2:]))
+        rows.append({"start": float(parse_timestamp_ms(row[1])),
+                     **{name: values.get(name) for name in series["types"]}})
+    entities = []
+    for statistic_id in ids:
+        series, rows = by_id.get(statistic_id, ({}, []))
+        page = _history_page(rows, request)
+        entities.append({"entity_id": statistic_id, "period": request["period"],
+                         "statistics": page.pop("rows"),
+                         "unit_of_measurement": series.get("unit"), **page})
+    metadata["completeness"] = reply["completeness"]
+    if reply["partial"]:
+        metadata["partial_reasons"] = reply["partial_reasons"]
+        warnings.append("Statistics are partial: see metadata.partial_reasons.")
+    types = request["types"]
+    # The delegated reply's semantics: the named list, else every type.
+    return {
+        "source": "statistics", "entities": entities, "period_type": request["period"],
+        "time_range": {"start": window["start"].isoformat(), "end": window["end"].isoformat()},
+        "statistic_types": list(types) if types else list(STATISTICS.TYPES),
+        "query_params": {"statistic_types": list(types) if types else None,
+                         "limit": request["limit"], "offset": request["offset"]},
+    }
+
+
+def _fit_history(data: dict, row_key: str, warnings: list) -> None:
+    """Redact, then keep each entity's leading rows within the response budget.
+
+    A row too large for any page is left out and its offset named in the
+    entity's ``omitted_offsets``, so a continuation moves past it and later
+    rows that fit are kept. The rest are dropped from the end of the entity
+    holding the most rows, so every entity keeps a share; a trimmed entity's
+    count, has_more and next_offset name where to continue.
+    """
+    from .. import secret_paths
+
+    budget = min(MAX_CHARS, SETTINGS.response_size_limit) - HISTORY_ENVELOPE_RESERVE
+
+    def size(value):
+        return len(json.dumps(value, separators=(",", ":"), default=str))
+
+    entities = data["entities"]
+    for entity in entities:
+        entity[row_key] = [secret_paths.redact_tree(row) for row in entity[row_key]]
+    if size(data) <= budget:
+        return
+    # Each entity's rows as (offset, row, cost), costed after redaction.
+    kept = [[(entity["offset"] + index, row, size(row) + 1)
+             for index, row in enumerate(entity[row_key])] for entity in entities]
+    omitted: list[list[int]] = [[] for _ in entities]
+    ends = [entity["next_offset"] for entity in entities]
+
+    def settle():
+        for entity, rows, gone, end in zip(entities, kept, omitted, ends):
+            entity[row_key] = [row for _, row, _ in rows]
+            entity["count"] = len(rows)
+            shown = [position for position in gone if end is None or position < end]
+            if shown:
+                entity["omitted_offsets"] = shown
+            else:
+                entity.pop("omitted_offsets", None)
+            if end is not None:
+                entity["has_more"], entity["next_offset"] = True, end
+
+    # Rows that cannot fit beside the rest of the envelope, even alone; the
+    # slack covers the continuation keys a later trim rewrites.
+    while True:
+        settle()
+        for entity in entities:
+            entity[row_key] = []
+        room = budget - size(data) - _HISTORY_CONTINUATION_SLACK * len(entities)
+        unfit = [(index, item) for index, rows in enumerate(kept)
+                 for item in rows if item[2] > room]
+        if not unfit:
+            break
+        for index, item in unfit:
+            kept[index].remove(item)
+            omitted[index].append(item[0])
+    for gone in omitted:
+        gone.sort()
+    trimmed = False
+
+    def drop_one():
+        index = max(range(len(entities)), key=lambda i: len(kept[i]))
+        if not kept[index]:
+            return None
+        position, _, cost = kept[index].pop()
+        ends[index] = position
+        return cost
+
+    settle()
+    total = size(data)
+    while total > budget:
+        cost = drop_one()
+        if cost is None:
+            break
+        trimmed = True
+        total -= cost
+    while True:
+        settle()
+        if size(data) <= budget:
+            break
+        if drop_one() is None:
+            raise paging.page_exceeds_limit("get_history")
+        trimmed = True
+    # Only offsets before an entity's next_offset are named on this page; a
+    # later one is named on the page that reaches it.
+    if any(entity.get("omitted_offsets") for entity in entities):
+        warnings.append(
+            "Some history rows were each larger than the response size limit and were left "
+            "out; their offsets are in each entity's omitted_offsets.")
+    if trimmed:
+        warnings.append(
+            "History exceeded the response size limit: some entities returned fewer rows; "
+            "continue each from its next_offset.")
+
+
+async def _legacy_history(entity_id: str, hours: float, minimal: bool) -> str:
     if hours > 168:
         return (
             f"Refused: {hours}h exceeds the 168h (7-day) per-call limit. "
@@ -823,8 +1188,12 @@ async def get_error_log(tail_lines: int = 200) -> str:
 @mcp.tool()
 async def render_template(template: str) -> str:
     """Render a Jinja2 template against live HA state. Use this to test
-    template logic before putting it in an automation."""
-    return await rest("POST", rest_path("/template"), {"template": template}, raw=True)
+    template logic before putting it in an automation. Returns success,
+    result (Core's rendered text, never parsed) and template."""
+    # HAMCP-592 A3 (sheet B5: "REST + envelope"): the rendered text keeps
+    # its exact characters inside the envelope.
+    text = await rest("POST", rest_path("/template"), {"template": template}, raw=True)
+    return dump({"success": True, "result": text, "template": template})
 
 
 @mcp.tool()
@@ -1980,40 +2349,153 @@ async def search_services(query: str, limit: int = 30, cursor: ListCursor = "") 
     return dump(reply, limit=SETTINGS.response_size_limit)
 
 
+# HAMCP-592 A9 (sheet B5: "paging, filters, detail_level; translations as
+# an accepted difference"): limit and offset replace the fixed 50 cap.
+SERVICES_DEFAULT_LIMIT = 50
+SERVICES_MAX_LIMIT = 200
+SERVICE_FIELDS = ("name", "description", "fields", "target", "response")
+SERVICES_SUMMARY_FIELDS = ("name", "description")
+SERVICES_REPLY_FIELDS = (
+    "domains", "domain_filter", "query", "detail_level", "returned_service_count",
+    "total_service_count", "maximum_service_count", "truncated", "limit", "offset",
+    "has_more", "next_offset",
+)
+# Room the envelope and the paging keys keep inside the response limit.
+SERVICES_ENVELOPE_RESERVE = 4096
+MAX_SERVICES_QUERY_LENGTH = 200
+
+
 @mcp.tool()
-async def list_services(domain: str = "") -> str:
+async def list_services(
+    domain: str = "",
+    query: str | None = None,
+    detail_level: Literal["summary", "full"] | None = None,
+    service_fields: list[Literal[SERVICE_FIELDS]] | None = None,
+    fields: list[Literal[SERVICES_REPLY_FIELDS]] | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
+) -> str:
     """All available services with FULL field schemas — large output. For
     discovery, use search_services first; only call this (with a domain
-    filter) when you need complete field metadata."""
+    filter) when you need complete field metadata.
+    query keeps services whose id, name or description contains it (case
+    insensitive). detail_level="summary" keeps only each service's name and
+    description; service_fields keeps the named keys of each service; fields
+    keeps the named top-level keys. limit (1-200, default 50) and offset
+    page the services in Core's order; has_more and next_offset say where to
+    continue. A page that would exceed the response size limit ends early,
+    with has_more set; a service too large for any page is left out and
+    named in omitted_services."""
+    if type(domain) is not str:
+        raise _refuse("domain", "invalid")
+    if query is not None and (type(query) is not str or not query.strip()
+                              or len(query) > MAX_SERVICES_QUERY_LENGTH):
+        raise _refuse("query", "invalid")
+    if detail_level not in (None, "summary", "full"):
+        raise _refuse("detail_level", "not_a_detail_level")
+    keep = _closed_keys(service_fields, "service_fields", SERVICE_FIELDS)
+    if keep is not None and detail_level is not None:
+        raise _refuse("service_fields", "exclusive_with_detail_level")
+    reply_fields = _closed_keys(fields, "fields", SERVICES_REPLY_FIELDS)
+    limit = SERVICES_DEFAULT_LIMIT if limit is None else limit
+    if type(limit) is not int or not 1 <= limit <= SERVICES_MAX_LIMIT:
+        raise _refuse("limit", "out_of_range")
+    offset = 0 if offset is None else offset
+    if type(offset) is not int or offset < 0:
+        raise _refuse("offset", "out_of_range")
+    if detail_level == "summary":
+        keep = SERVICES_SUMMARY_FIELDS
+    needle = query.strip().casefold() if query is not None else None
+
     services = await rest("GET", rest_path("/services"))
+    if not isinstance(services, list) or not all(
+            isinstance(item, dict) and isinstance(item.get("services") or {}, dict)
+            for item in services):
+        raise HomeAssistantApiError(
+            details={"endpoint_category": "services", "status": "malformed_response"})
     if domain:
         services = [s for s in services if s.get("domain") == domain]
-    maximum_services = 50
-    total_services = sum(len(item.get("services") or {}) for item in services)
-    returned_services = 0
-    bounded_domains = []
-    for item in services:
-        remaining = maximum_services - returned_services
-        if remaining <= 0:
-            break
-        domain_services = item.get("services") or {}
-        selected = dict(list(domain_services.items())[:remaining])
-        if selected:
-            bounded = dict(item)
-            bounded["services"] = selected
-            bounded_domains.append(bounded)
-            returned_services += len(selected)
-    return dump(
-        {
+
+    def matches(name, service) -> bool:
+        if needle is None:
+            return True
+        service = service if isinstance(service, dict) else {}
+        texts = (name, service.get("name"), service.get("description"))
+        return any(isinstance(text, str) and needle in text.casefold() for text in texts)
+
+    # One flat list in Core's order, so offset and limit count services.
+    flat = [(item, name, service) for item in services
+            for name, service in (item.get("services") or {}).items() if matches(name, service)]
+    total_services = len(flat)
+    budget = min(MAX_CHARS, SETTINGS.response_size_limit) - SERVICES_ENVELOPE_RESERVE
+
+    def project(service):
+        if keep is None or not isinstance(service, dict):
+            return service
+        return {key: service[key] for key in keep if key in service}
+
+    def build(selected, end, omitted):
+        bounded_domains: list[dict] = []
+        for _, (item, name, service) in selected:
+            if not bounded_domains or bounded_domains[-1]["_source"] is not item:
+                bounded = {key: value for key, value in item.items() if key != "services"}
+                bounded["services"] = {}
+                bounded["_source"] = item
+                bounded_domains.append(bounded)
+            bounded_domains[-1]["services"][name] = project(service)
+        for bounded in bounded_domains:
+            del bounded["_source"]
+        returned = len(selected)
+        has_more = end < total_services
+        reply = {
             "domains": bounded_domains,
             "domain_filter": domain or None,
-            "returned_service_count": returned_services,
+            "query": query,
+            "detail_level": detail_level or ("custom" if keep is not None else "full"),
+            "returned_service_count": returned,
             "total_service_count": total_services,
-            "maximum_service_count": maximum_services,
-            "truncated": returned_services < total_services,
+            "maximum_service_count": limit,
+            "truncated": has_more,
+            "limit": limit,
+            "offset": offset,
+            "has_more": has_more,
+            "next_offset": end if has_more else None,
         }
-    )
+        if reply_fields is not None:
+            reply = {key: value for key, value in reply.items() if key in reply_fields}
+        # Always disclosed, whatever fields names: the services this page skipped.
+        shown = [f"{item.get('domain')}.{name}" for position, (item, name, _) in omitted
+                 if position < end]
+        if shown:
+            reply["omitted_services"] = shown
+        return reply
 
+    def size(reply):
+        return len(json.dumps(reply, separators=(",", ":"), default=str))
+
+    selected = list(enumerate(flat[offset:offset + limit], start=offset))
+    end = offset + len(selected)
+    # A service too large for any page is left out and named, so the
+    # continuation moves past it and later services that fit are kept. It is
+    # measured alone at the page's end; a trim only lowers that end, which
+    # never lengthens the reply around a service that fits.
+    omitted: list = []
+    while True:
+        unfit = [entry for entry in selected
+                 if size(build([entry], end, omitted)) > budget]
+        if not unfit:
+            break
+        selected = [entry for entry in selected if entry not in unfit]
+        omitted = sorted(omitted + unfit, key=lambda entry: entry[0])
+    reply = build(selected, end, omitted)
+    # Drop services from the end until the page fits; has_more and
+    # next_offset then name the first one left out.
+    while size(reply) > budget:
+        if not selected:
+            raise paging.page_exceeds_limit("list_services")
+        end = selected.pop()[0]
+        reply = build(selected, end, omitted)
+    return dump(reply)
 
 
 def audit_record_matches_event(

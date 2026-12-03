@@ -109,10 +109,13 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "list_dashboard_resources",  # + HAMCP-591
                                                           "get_assistant_exposure"})  # + HAMCP-591
         self.assertEqual(set(expected) - set(actual), set())
-        # HAMCP-592 is undone first: it is newer than every other change to its two tools.
+        # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
+        from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
+        actual = without_hamcp594_descriptor_changes(self, actual)
+        # HAMCP-592 is undone next: it is newer than every other change to its two tools.
         from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
         actual = without_hamcp592_descriptor_changes(self, actual)
-        # HAMCP-541 is undone first: it is newer than every other change to its two tools.
+        # HAMCP-541 is undone next: it is newer than every other change to its two tools.
         from hamcp541_descriptor_changes import without_hamcp541_descriptor_changes  # + HAMCP-541
         actual = without_hamcp541_descriptor_changes(self, actual)
         # HAMCP-578 is undone next: it is newer than every other change to its two tools.

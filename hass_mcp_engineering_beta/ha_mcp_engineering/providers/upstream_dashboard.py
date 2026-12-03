@@ -36,7 +36,12 @@ from ..clients.ha_mcp_endpoint import (
     OPERATOR_MESSAGES as HA_MCP_ENDPOINT_OPERATOR_MESSAGES,
 )
 from ..configuration import Settings, parse_upstream_dashboard_endpoint
-from ..errors import DashboardProviderError, ErrorCode, GovernanceError
+from ..errors import (
+    DashboardProviderError,
+    ErrorCode,
+    GovernanceError,
+    InvalidRequestError,
+)
 from ..incident_logs.cursor import CursorCodec
 from ..models.responses import SuccessResponse, _compact_json
 from ..observability import METRICS
@@ -179,6 +184,15 @@ FAILURE_CATEGORIES = (
     "internal_error",
 )
 CANONICAL_DASHBOARD_PATH = re.compile(r"^[a-z0-9_-]{1,256}$")
+# HAMCP-594: the get_dashboard_config selection. ``view`` is a position in
+# ``views`` or an exact view path; ``card_path`` is an RFC 6901 pointer inside
+# that view. Both are cut from the sanitized whole configuration.
+SELECTION_VIEW_MAX_POSITION = 9999
+SELECTION_TEXT_MAX_CHARS = 256
+SELECTION_CARD_PATH_MAX_PARTS = 16
+_SELECTION_LIST_POSITION = re.compile(r"0|[1-9][0-9]{0,3}")
+_SELECTION_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_SELECTION_BAD_ESCAPE = re.compile(r"~(?![01])")
 PROVIDER_AUTHORITY_EVIDENCE_HASH = re.compile(r"^[0-9a-f]{64}$")
 HA_MCP_PROVIDER_LOCK_SLUG = "ha_mcp"
 MAX_IDENTITY_CHARS = 128
@@ -781,6 +795,8 @@ class UpstreamDashboardProvider:
         url_path: str,
         force_reload: bool,
         response_limit: int,
+        view: int | str | None = None,
+        card_path: str | None = None,
     ) -> DashboardProviderResult:
         if (
             not isinstance(url_path, str)
@@ -792,6 +808,13 @@ class UpstreamDashboardProvider:
             )
         if not isinstance(force_reload, bool):
             raise ValueError("force_reload must be a boolean")
+        # HAMCP-594: a malformed selection is refused before any dispatch.
+        _validate_selection_view(view)
+        card_path_parts = _parse_selection_card_path(card_path, view)
+        # HAMCP-594: a selection that names nothing is the caller's request,
+        # not a provider failure. The read itself succeeded, so the refusal
+        # is raised after _execute has recorded it.
+        selection_refusal: dict[str, Any] = {}
 
         def normalize(
             payload: dict[str, Any], exchange: McpDashboardRead
@@ -898,6 +921,44 @@ class UpstreamDashboardProvider:
                 "estimated_serialized_size": 0,
                 "configuration_returned": True,
             }
+            selection_details: dict[str, Any] = {}
+            if view is not None:
+                # HAMCP-594: the slice is cut from the sanitized whole, so
+                # redaction keeps its key context and the hashes stay the
+                # whole configuration's.
+                selected = _select_configuration(
+                    safe_config, view, card_path_parts
+                )
+                if isinstance(selected, _SelectionRefusal):
+                    refused = selected
+                    selection_refusal.update({
+                        "provider": PROVIDER_ID,
+                        "failure_category": "invalid_selection",
+                        "completeness": "unavailable",
+                        "upstream_dispatch_occurred": True,
+                        "selection_failure": refused.reason,
+                        "config_hash": supplied_config_hash,
+                        "engineering_config_hash": engineering_config_hash,
+                    })
+                    if refused.part is not None:
+                        selection_refusal["unresolved_part"] = refused.part
+                    return DashboardProviderResult(
+                        data={},
+                        warnings=[],
+                        metadata=metadata,
+                        completeness=completeness,
+                        provider_authority=None,
+                    )
+                subtree, selection, view_index = selected
+                selection_details = {
+                    "configuration_scope": (
+                        "card_path" if card_path_parts else "view"
+                    ),
+                    "selection": selection,
+                }
+                data["configuration"] = subtree
+                data.update(selection_details)
+                data["view_index"] = view_index
             if (
                 canonical_path
                 and canonical_path != url_path
@@ -928,6 +989,7 @@ class UpstreamDashboardProvider:
                         "estimated_serialized_size": estimated_size,
                         "response_limit": response_limit,
                         "configuration_returned": False,
+                        **selection_details,
                     },
                 )
             data["estimated_serialized_size"] = estimated_size
@@ -948,11 +1010,14 @@ class UpstreamDashboardProvider:
             "include_screenshot": False,
         }
 
-        return await self._execute(
+        result = await self._execute(
             operation="get_dashboard_config",
             arguments=arguments,
             normalizer=normalize,
         )
+        if selection_refusal:
+            raise InvalidRequestError(details=dict(selection_refusal))
+        return result
 
     def analysis_authority(self) -> tuple:
         """Current admitted read identity; no discovery, refresh or retry."""
@@ -2624,6 +2689,139 @@ def _analysis_configuration(result, url_path, *, upstream_version):
         raise c.AnalysisError("malformed_response") from None
     return {"configuration": configuration, "config_hash": supplied,
             "engineering_config_hash": engineering_hash}
+
+
+@dataclass(frozen=True)
+class _SelectionRefusal:
+    """HAMCP-594: a selection that names nothing in the configuration.
+
+    A returned value, not an exception: every package exception class is a
+    closed client error name (HAMCP-570).
+    """
+
+    reason: str
+    part: int | None = None
+
+
+def _selection_text_ok(text: str) -> bool:
+    return 1 <= len(text) <= SELECTION_TEXT_MAX_CHARS and not _SELECTION_CONTROL.search(text)
+
+
+def _validate_selection_view(view: Any) -> None:
+    if view is None:
+        return
+    if type(view) is int:
+        if not 0 <= view <= SELECTION_VIEW_MAX_POSITION:
+            raise ValueError("view position must be between 0 and 9999")
+        return
+    if type(view) is str and view == view.strip() and _selection_text_ok(view):
+        return
+    raise ValueError("view must be a view position or an exact view path")
+
+
+def _parse_selection_card_path(card_path: Any, view: Any) -> tuple[str, ...]:
+    """The unescaped parts of an RFC 6901 pointer; () when none is given."""
+
+    if card_path is None:
+        return ()
+    if view is None:
+        raise ValueError("card_path needs view")
+    if (
+        type(card_path) is not str
+        or not _selection_text_ok(card_path)
+        or not card_path.startswith("/")
+    ):
+        raise ValueError("card_path must be a JSON pointer starting with /")
+    parts = card_path[1:].split("/")
+    if len(parts) > SELECTION_CARD_PATH_MAX_PARTS:
+        raise ValueError("card_path has more than 16 parts")
+    if any(not part or _SELECTION_BAD_ESCAPE.search(part) for part in parts):
+        raise ValueError("card_path has an empty part or a bad ~ escape")
+    return tuple(part.replace("~1", "/").replace("~0", "~") for part in parts)
+
+
+def _view_card_count(view: Any) -> int:
+    """Cards directly in the view plus cards directly in its sections."""
+
+    if not isinstance(view, dict):
+        return 0
+    cards = view.get("cards")
+    count = len(cards) if isinstance(cards, list) else 0
+    sections = view.get("sections")
+    if isinstance(sections, list):
+        for section in sections:
+            if isinstance(section, dict) and isinstance(section.get("cards"), list):
+                count += len(section["cards"])
+    return count
+
+
+def _view_text(view: Any, name: str) -> str | None:
+    value = view.get(name) if isinstance(view, dict) else None
+    return value if type(value) is str else None
+
+
+def _select_configuration(
+    configuration: Any, view: int | str, card_path_parts: tuple[str, ...]
+) -> tuple[Any, dict[str, Any], list[dict[str, Any]]] | _SelectionRefusal:
+    """The selected subtree, its selection record and the view index, or the
+    refusal when the selection names nothing.
+
+    ``configuration`` is the sanitized whole configuration; nothing here
+    reads the raw upstream value.
+    """
+
+    views = configuration.get("views") if isinstance(configuration, dict) else None
+    if not isinstance(views, list):
+        return _SelectionRefusal("dashboard_has_no_views")
+    if type(view) is int:
+        if view >= len(views):
+            return _SelectionRefusal("view_not_found")
+        position = view
+    else:
+        matches = [
+            index for index, item in enumerate(views)
+            if _view_text(item, "path") == view
+        ]
+        if not matches:
+            return _SelectionRefusal("view_not_found")
+        if len(matches) > 1:
+            return _SelectionRefusal("view_ambiguous")
+        position = matches[0]
+    node = views[position]
+    for index, part in enumerate(card_path_parts):
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        elif (
+            isinstance(node, list)
+            and _SELECTION_LIST_POSITION.fullmatch(part)
+            and int(part) < len(node)
+        ):
+            node = node[int(part)]
+        else:
+            return _SelectionRefusal("card_path_not_found", index)
+    selection = {
+        "view": position,
+        "view_path": _view_text(views[position], "path"),
+        "card_path": (
+            "/" + "/".join(
+                part.replace("~", "~0").replace("/", "~1")
+                for part in card_path_parts
+            )
+            if card_path_parts
+            else None
+        ),
+    }
+    view_index = [
+        {
+            "view": index,
+            "path": _view_text(item, "path"),
+            "title": _view_text(item, "title"),
+            "card_count": _view_card_count(item),
+            "serialized_size": len(_compact_json(item)),
+        }
+        for index, item in enumerate(views)
+    ]
+    return node, selection, view_index
 
 
 def _estimated_configuration_response_size(

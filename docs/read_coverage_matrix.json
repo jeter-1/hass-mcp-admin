@@ -2877,7 +2877,7 @@
    "name": "Dashboard content (storage-mode Lovelace configuration)",
    "group": "Dashboards",
    "completeness": "partial",
-   "completeness_reason": "Metadata inventory is complete-or-truncated and small dashboards read exactly, but get_dashboard_config returns nothing when its whole response would exceed the 60,000-character response limit (HAMCP-306: about 57,400 characters of compact sanitized config in the offline fixtures, depending on warnings, redaction metadata and request-ID length); only integrity analysis (findings only) can see larger dashboards. The same limit blocks governed update planning, readback and metadata planning fingerprints. The dependency index's own dashboard scan is bounded to 6 s and read 0 of 6 dashboards at live scale on beta.55 (RCG-093); HAMCP-277 addressed in source in beta.62 an overlap/contention mechanism that synthetic experiments reproduce (the phase now runs after the other sources and names each dashboard's outcome); live contention was not measured, but live dashboard-only references are not demonstrated until its acceptance.",
+   "completeness_reason": "Metadata inventory is complete-or-truncated and small dashboards read exactly. get_dashboard_config returns nothing whole when its whole response would exceed the 60,000-character response limit (HAMCP-306: about 57,400 characters of compact sanitized config in the offline fixtures, depending on warnings, redaction metadata and request-ID length); since HAMCP-594 (2.14.0) it returns one view, or one part of a view by JSON pointer, cut from the verified, sanitized whole, with a view_index sizing every view. A single view or part that is itself over the limit is still refused. The same whole-response limit still blocks governed update planning, readback and metadata planning fingerprints. The dependency index's own dashboard scan is bounded to 6 s and read 0 of 6 dashboards at live scale on beta.55 (RCG-093); HAMCP-277 addressed in source in beta.62 an overlap/contention mechanism that synthetic experiments reproduce (the phase now runs after the other sources and names each dashboard's outcome); live contention was not measured, but live dashboard-only references are not demonstrated until its acceptance.",
    "read_paths": [
     {
      "tool": "list_dashboards",
@@ -2911,7 +2911,7 @@
      "purpose_binding": "DASHBOARD_CONFIGURATION_EVIDENCE; ha_mcp_dashboard_read_v2; dual hash (upstream-compatible config_hash + engineering_config_hash)",
      "admission": "upstream:ha_config_get_dashboard wrapper; signed:core.dashboard_configuration_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Exact config body with hash verification, but refuses with response_too_large when estimated_serialized_size exceeds SETTINGS.response_size_limit (default 60_000). Since HAMCP-306 (2.4.2-beta.2) that estimate is the measure the general response limit admits by: compact ASCII-escaped JSON characters of the whole tool response, serialized with the tool's real wrapper and request ID and with the four timing members still growing at the check (CONFIGURATION_TOOL_GROWING_TIMING) at the widest JSON float (24 characters). It is never below the real compact response and at most 84 characters above it, so every response of at most 59,916 compact characters is returned; the returned text is the indented form only when that also fits. The refusal reports that same number (history, through 2.4.2-beta.1: the check was indented sanitized JSON + 16_000, an indented cap of about 44,000 characters, while the report was the raw config's compact size). Error carries hashes and configuration_returned=False; no paging, streaming or partial return. Storage-mode only.",
+     "detail": "Exact config body with hash verification, but refuses with response_too_large when estimated_serialized_size exceeds SETTINGS.response_size_limit (default 60_000). Since HAMCP-306 (2.4.2-beta.2) that estimate is the measure the general response limit admits by: compact ASCII-escaped JSON characters of the whole tool response, serialized with the tool's real wrapper and request ID and with the four timing members still growing at the check (CONFIGURATION_TOOL_GROWING_TIMING) at the widest JSON float (24 characters). It is never below the real compact response and at most 84 characters above it, so every response of at most 59,916 compact characters is returned; the returned text is the indented form only when that also fits. The refusal reports that same number (history, through 2.4.2-beta.1: the check was indented sanitized JSON + 16_000, an indented cap of about 44,000 characters, while the report was the raw config's compact size). Error carries hashes and configuration_returned=False; no paging or streaming. HAMCP-594 (2.14.0): optional view (position 0-9999 or exact path) and card_path (JSON pointer inside that view, at most 16 parts) return that slice of the verified, sanitized whole; both hashes, redaction counts and completeness cover the whole configuration, and the response adds selection, configuration_scope and view_index (position, path, title, card count and compact size of every view). An oversize slice is refused the same way with the selection named; an unknown or ambiguous view, an unresolvable pointer, or a dashboard without a views list (strategy) is refused as invalid_request (failure_category invalid_selection), not a provider failure. Storage-mode only.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -4363,7 +4363,7 @@
      "purpose_binding": "bounded_template_render_read",
      "admission": "transitional_direct exception; signed:core.template_semantics compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Renders an arbitrary Jinja template against live state (read-only semantics); output is bounded by the provider policy. Template side effects are none in HA's template API.",
+     "detail": "Renders an arbitrary Jinja template against live state (read-only semantics); output is bounded by the provider policy. Template side effects are none in HA's template API. HAMCP-592 A3: replies {success, result, template}; result is Core's rendered text, never parsed (before 2.14 the reply was the raw text). Core's REST render reports no listeners and takes no timeout or error-report options; those stay accepted differences from ha_eval_template.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -4501,7 +4501,7 @@
    "name": "Service catalog",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Bounded discovery with explicit truncation; listing every service schema takes multiple domain-filtered calls.",
+   "completeness_reason": "Bounded discovery with explicit paging: limit 1-200 and offset (HAMCP-592 A9) enumerate every service across calls; a service too large for any page is named in omitted_services instead of returned.",
    "read_paths": [
     {
      "tool": "list_services",
@@ -4509,7 +4509,7 @@
      "purpose_binding": "bounded_service_schema_read",
      "admission": "transitional_direct exception; signed:core.state_service_discovery compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Full field schemas, optional domain filter, hard cap maximum_services = 50 services per call with disclosure.",
+     "detail": "Full field schemas, optional domain filter. HAMCP-592 A9: query (id, name or description, case insensitive), detail_level summary|full (default full), service_fields and fields closed projections, limit 1-200 (default 50) and offset paging in Core's order with has_more and next_offset; a page that would exceed the response size limit ends early with has_more set, and a service too large for any page is skipped and named in omitted_services. Translations are an accepted difference from ha_list_services.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -4520,12 +4520,12 @@
        "anchor": "async def list_services"
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "anchor": "maximum_services = 50"
-      },
-      {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
        "anchor": "\"policy_id\": \"bounded_service_schema_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
+       "anchor": "SERVICES_MAX_LIMIT = 200"
       }
      ]
     },
@@ -4576,12 +4576,12 @@
      "id": "RCG-063",
      "missing": "Complete service catalog in one read",
      "requirement_type": "feature_work",
-     "requirement": "list_services hard-caps at 50 services; a paged cursor would give complete enumeration.",
+     "requirement": "list_services pages with limit (at most 200) and offset (HAMCP-592 A9), so every service is reachable across calls; one read still returns at most 200 services and ends early at the response size limit.",
      "register": [],
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "anchor": "maximum_services = 50"
+       "anchor": "SERVICES_MAX_LIMIT = 200"
       }
      ]
     }
@@ -5221,9 +5221,9 @@
      "tool": "get_history",
      "provider": "direct_ha_api",
      "purpose_binding": "bounded_entity_history_read",
-     "admission": "native; core.basic_rest_read compiled-active",
+     "admission": "native; core.basic_rest_read compiled-active; source=\"statistics\" also requires core.basic_websocket_read (static_tool_requirements, HAMCP-592)",
      "completeness": "partial",
-     "detail": "REST /history/period; hours<=168; minimal flag; bounded entities and size.",
+     "detail": "REST /history/period; hours<=168; minimal flag; bounded entities and size. HAMCP-592 A2: entity_ids (1-8), start_time/end_time (at most 168 hours), significant_changes_only, limit/offset per entity, order and fields return the structured reply (entities with states and paging; Core's UTC times with a local copy; metadata.home_assistant_timezone, null when the zone cannot be read). source=\"statistics\" reads the recorder's long-term statistics through the get_statistics reader, refused before any read while the statistics policy does not admit it, 1-8 ids, at most 168 hours and 10,000 planned rows. A row too large for any page is skipped and its offset named in the entity's omitted_offsets.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -5232,6 +5232,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
        "anchor": "async def get_history"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "elif (tool_name == \"get_history\" and isinstance(arguments, dict)"
       }
      ]
     },
@@ -5461,7 +5465,7 @@
    "name": "Long-term statistics",
    "group": "History, recorder and statistics",
    "completeness": "partial",
-   "completeness_reason": "Native bounded reader get_statistics (HAMCP-547): metadata, rows and the id inventory through three fixed recorder WebSocket reads; validate_statistics, energy-grade periods and statistics writes have no path. The delegated ha_get_history source=statistics pass-through stays, unreviewed.",
+   "completeness_reason": "Native bounded reader get_statistics (HAMCP-547): metadata, rows and the id inventory through three fixed recorder WebSocket reads; validate_statistics, energy-grade periods and statistics writes have no path. get_history source=\"statistics\" (HAMCP-592 A2) serves the delegated ha_get_history statistics shape through the same reader; the delegated pass-through stays until its retirement decision.",
    "read_paths": [
     {
      "tool": "get_statistics",
@@ -7463,7 +7467,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "adfaa6b362ce4034922bffdfb5c26078f5a6ee8a7578a53f07cb31bcb17fbf3b",
+   "fingerprint": "5d1028895913a300f3cb407cf34ffe0bca8e887e3289d436991708e429672231",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7504,7 +7508,7 @@
     "direct_read_policy:get_blueprint": "35d70c30aa58878f",
     "direct_read_policy:get_entity": "5a71fc8ee4f1b92a",
     "direct_read_policy:get_error_log": "0eb69919635b7a06",
-    "direct_read_policy:get_history": "7abc3b4eaef83530",
+    "direct_read_policy:get_history": "fbe21d656d591818",
     "direct_read_policy:get_logbook": "4cd7657306a4e9b2",
     "direct_read_policy:list_areas": "d8f0560e9c63f6f4",
     "direct_read_policy:list_automation_traces": "3b0d2c121c8422b3",
@@ -7531,7 +7535,7 @@
     "provider_matrix:get_backup_inventory": "5f1b549a3648492a",
     "provider_matrix:get_configuration_definitions": "cf7bae4a78afe9d2",
     "provider_matrix:get_core_log_history": "b989dec69fd29a1a",
-    "provider_matrix:get_dashboard_config": "ea6526e043a00386",
+    "provider_matrix:get_dashboard_config": "16785c898b57d1af",
     "provider_matrix:get_entity": "ed46c5a5330b1e02",
     "provider_matrix:get_helper_settings": "e89206a8e56a6396",
     "provider_matrix:get_history_slices": "12826be3f0519669",
