@@ -586,18 +586,24 @@ single-scene body read), `ha_config_list_dashboard_resources`, `ha_get_entity_ex
 ### 15.2 The ha-mcp visibility filter, per tool
 
 ha-mcp 9.2.0's opt-in filter only declutters `ha_search` and `ha_get_overview`. Its opt-in `enforce` mode
-also refuses any other delegated read whose arguments name a hidden entity (`ENTITY_NOT_FOUND`) or whose
-output would name one (`ENTITY_VISIBILITY_ENFORCED`); `ha_get_state` omits the hidden parts with a warning
-instead (`visibility/enforcement.py` docstring; `enforce` defaults to false in `visibility/model.py`). No
-native tool reads the hidden set, as before (HAMCP-499). In a house with the filter on:
+also refuses a delegated read whose arguments name a hidden entity exactly (`ENTITY_NOT_FOUND`) or whose
+arguments embed or output would name one (`ENTITY_VISIBILITY_ENFORCED`), with these exceptions
+(`visibility/enforcement.py`; `enforce` defaults to false in `visibility/model.py`):
+
+- `ha_get_state` omits the hidden parts of a visible entity's JSON and adds a warning (the outbound scrub);
+- `ha_get_skill_guide`, `ha_search_tools` and `ha_dev_*` are never gated (`_UNGATED_TOOLS`,
+  `_UNGATED_PREFIX`, checked first in `_active_config`);
+- `ha_report_issue` is not gated unless `restrict_report_issue` is set.
+
+No native tool reads the hidden set, as before (HAMCP-499). In a house with the filter on:
 
 | Native tool | What a hidden entity changes |
 |---|---|
 | `list_scenes` | A hidden scene, or a scene with a hidden member, is listed. |
-| `list_labels`, `list_categories` | No entity-id field; an entity id written in a name or description is returned as text. |
+| `list_labels`, `list_categories` | No entity-id field; an entity id written in a label's name, description or icon, or a category's name or icon, is returned as text (a category has no description field). |
 | `list_groups` | A hidden group and hidden member ids are listed. |
 | `list_helpers` | A hidden helper's entity id is listed. |
-| `list_dashboard_resources` | No entity-id field; a resource URL naming one is returned (query string stripped). |
+| `list_dashboard_resources` | No entity-id field; an id in a resource URL's path is returned; one only in the query, fragment or user information is stripped with that part. |
 | `get_assistant_exposure` | Answers for a hidden entity id; the twin returns `ENTITY_NOT_FOUND` under enforce. |
 | `list_zones`, `list_todo_lists` | Hidden `zone.*` and `todo.*` entities are listed. |
 | `get_system_health` | No entity id or Core free text; nothing to hide. |

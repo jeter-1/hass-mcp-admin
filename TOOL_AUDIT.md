@@ -28,7 +28,8 @@ attribute or translation placeholder is returned (sheet B1). The first 100
 domains and areas, 50 repairs and 64 update entity ids are returned; the
 rest are counted and the result is partial. It does not read ha-mcp's
 opt-in visibility filter (HAMCP-499), so in a house with that filter on,
-hidden entities are counted. It never changes, dismisses or ignores a
+hidden entities are counted and a hidden `update.*` entity that is `on` is
+named. It never changes, dismisses or ignores a
 repair or installs an update. The delegated `ha_get_overview` stays until
 2.15 (sheet C8; B8: "the twins stay").
 
@@ -142,7 +143,9 @@ result partial. `homeassistant/expose_entity/list` is never sent (sheet B3:
 "per-entity reads only now"). It never changes exposure. Neither tool
 reads ha-mcp's opt-in visibility filter (HAMCP-499), so in a house with that
 filter's enforce mode on, `get_assistant_exposure` answers for a hidden
-entity; `list_dashboard_resources` returns no entity id field.
+entity; `list_dashboard_resources` returns no entity id field, but a
+hidden entity id in a resource URL's path is returned (one only in the
+stripped query, fragment or user information is not).
 
 The delegated `ha_config_list_dashboard_resources` and
 `ha_get_entity_exposure` stay (named-OKs record, B8: "keep the rest until
@@ -223,8 +226,10 @@ or truncation makes the result partial with reasons; an unreadable source
 refuses the call. None of them creates, changes, reloads or deletes
 anything. None reads ha-mcp's opt-in visibility filter (HAMCP-499), so in a
 house with that filter's enforce mode on, `list_groups` lists hidden groups
-and hidden member ids; labels and categories have no entity id field. The
-delegated `ha_config_get_label`, `ha_config_get_category` and
+and hidden member ids. Labels and categories have no entity id field, but
+an entity id written in a label's name, description or icon, or a
+category's name or icon, is returned as text. The delegated
+`ha_config_get_label`, `ha_config_get_category` and
 `ha_config_list_groups` are unchanged; their retirement is a later PR
 (sheet B8).
 
