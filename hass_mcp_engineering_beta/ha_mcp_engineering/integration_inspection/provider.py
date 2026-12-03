@@ -110,8 +110,8 @@ class AlarmoProvider:
         manifest = await read(c.ReadKind.MANIFEST)
         if not manifest.available or manifest.value.get("domain") != "alarmo":
             raise InspectionError("integration_identity_unverified")
-        if manifest.value.get("version") != c.ALARMO_VERSION:
-            raise InspectionError("integration_version_unsupported")
+        # HAMCP-463: the version is reported, not enforced. Each read below is
+        # admitted by its own closed reply shape (projection.py).
         entries = await read(c.ReadKind.CONFIG_ENTRIES)
         if not entries.available or entries.gap_count:
             raise InspectionError("integration_identity_unverified")
@@ -189,8 +189,9 @@ class AlarmoProvider:
             "model_version": "integration-inspection-v1", "integration": "alarmo",
             "target": {"alarm_entity_id": target, "config_entry_id": entry["entry_id"], "scope": scope, "area_ids": area_ids},
             "compatibility": {"adapter_id": c.ADAPTER_ID, "adapter_contract_sha256": c.ADAPTER_CONTRACT_SHA256,
-                "reviewed_alarmo_source_commit": c.ALARMO_COMMIT, "observed_manifest_version": c.ALARMO_VERSION,
-                "artifact_provenance": "not_observed_by_this_tool", "source_binding": "reviewed_release_metadata_match",
+                "reviewed_alarmo_source_commit": c.ALARMO_COMMIT,
+                "observed_manifest_version": c.reported_version(manifest.value.get("version")),
+                "artifact_provenance": "not_observed_by_this_tool", "source_binding": "reply_shape_checks",
                 "core_generation": authority[0], "core_profile_ids": ["core_basic_websocket_read_v1", "core_integration_inspection_metadata_read_v1"],
                 "core_version_observed": authority[1], "upstream_used": False},
             "assessment": "partial" if all_gap_count else "complete",
