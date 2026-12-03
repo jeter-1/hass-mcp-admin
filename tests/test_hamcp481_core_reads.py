@@ -877,6 +877,12 @@ class ReachabilityTests(unittest.TestCase):
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
                 f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
+            # HAMCP-592 (A1/A7): the native registry reads take the effective
+            # device and entity area rules, pure functions with no I/O.
+            ("ha_mcp_engineering/tools/compatibility.py", (
+                "ha_mcp_engineering.search.entities",
+                "ha_mcp_engineering.search.entities.effective_device_area_id",
+                "ha_mcp_engineering.search.entities.effective_entity_area_id")),
             # HAMCP-537: the tool binds the configuration files read
             # (config_files.read_bodies) with its known secrets.
             ("ha_mcp_engineering/tools/search.py", (

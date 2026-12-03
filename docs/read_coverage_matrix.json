@@ -3315,15 +3315,15 @@
    "name": "Entity registry (metadata, availability, exposure)",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Direct list is a slim projection; full per-entity registry detail needs ha_get_entity. Mutation profiles are runtime-only and only signed for Core 2026.10.x.",
+   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-50 ids per call, or unique_id, resolved in full and paged by limit) or ha_get_entity. Mutation profiles are runtime-only and only signed for Core 2026.10.x.",
    "read_paths": [
     {
      "tool": "list_entity_registry",
-     "provider": "direct_ha_api (config/entity_registry/list WebSocket)",
+     "provider": "direct_ha_api (config/entity_registry/list WebSocket; an exact lookup reads config/entity_registry/get_entries and the device, area, floor and label registry lists)",
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_entity_registry_read",
-     "admission": "transitional_direct exception; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
+     "admission": "transitional_direct exception; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1); an exact lookup also requires core.basic_websocket_read and core.direct_device_registry_read (static_tool_requirements, HAMCP-592)",
      "completeness": "partial",
-     "detail": "Slim projection only: entity_id, name, platform, device_id, area_id, disabled_by, hidden_by, entity_category (HAMCP-578); substring filter and caller limit (default 100, no validated maximum in the function). Omits labels, categories, aliases, icon, config_entry_id, unique_id. Not listed in CAPABILITY_PROVIDER_MATRIX. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
+     "detail": "Slim projection only: entity_id, name, platform, device_id, area_id, disabled_by, hidden_by, entity_category (HAMCP-578); substring filter and caller limit (default 100, no validated maximum in the function). List mode omits labels, categories, aliases, icon, config_entry_id, unique_id. Not listed in CAPABILITY_PROVIDER_MATRIX. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508). HAMCP-592 A1 exact lookup: entity_ids (1-50) or unique_id (domain and platform narrow it), not combined with query, returns the full registry row (registry_name, aliases, categories, device_class, labels, unique_id, config_entry_id, effective area and floor, label_names) with options limited to a closed display/unit/assistant-exposure allowlist (options_withheld counts the rest); errors names the ids with no entry.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -3339,7 +3339,11 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"list_entity_registry\""
+       "anchor": "\"list_entity_registry\": (\"core.non_device_registry_read\",)"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "elif tool_name == \"list_entity_registry\" and _entity_registry_lookup(arguments):"
       }
      ]
     },
@@ -3445,7 +3449,7 @@
      "id": "RCG-053",
      "missing": "Entity registry list richness (labels/categories/aliases) in bulk",
      "requirement_type": "feature_work",
-     "requirement": "list_entity_registry projects only 8 fields (entity_category added by HAMCP-578); bulk label/category/alias inventory needs a wider bounded projection or a delegated paged read.",
+     "requirement": "list_entity_registry list mode projects only 8 fields (entity_category added by HAMCP-578). HAMCP-592 A1 returns the full row by exact lookup (entity_ids, 1-50 ids per call, or unique_id, resolved in full and paged by limit); a bulk label/category/alias inventory across the whole registry still needs a wider bounded list projection or a delegated paged read.",
      "register": [],
      "refs": [
       {
@@ -3572,11 +3576,11 @@
    "read_paths": [
     {
      "tool": "list_areas",
-     "provider": "direct_ha_api (config/area_registry/list WebSocket)",
+     "provider": "direct_ha_api (config/area_registry/list WebSocket; view=\"floors\" also reads config/floor_registry/list)",
      "purpose_binding": "DIRECT_HA_READ_POLICIES complete_area_registry_read",
      "admission": "transitional_direct exception; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Whole area registry dump (no filter/limit). Provider output passes the response-size limit machinery. Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
+     "detail": "Default view: whole area registry dump (no filter/limit). view=\"floors\" (HAMCP-592 A7): floors by level with their areas nested, unassigned and orphaned areas, and counts; closed fields and area_fields projections, unknown keys refused. Provider output passes the response-size limit machinery. Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -3641,15 +3645,33 @@
    "name": "Floor registry",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Read via delegated tool only; no floor write.",
+   "completeness_reason": "Read natively by list_areas(view=\"floors\") (HAMCP-592 A7) and by the delegated ha_list_floors_areas; no floor write.",
    "read_paths": [
+    {
+     "tool": "list_areas",
+     "provider": "direct_ha_api (config/floor_registry/list WebSocket, view=\"floors\")",
+     "purpose_binding": "DIRECT_HA_READ_POLICIES complete_area_registry_read",
+     "admission": "transitional_direct exception; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
+     "completeness": "partial",
+     "detail": "view=\"floors\" (HAMCP-592 A7): every floor by level (no level counts as 0) with its areas nested, plus unassigned and orphaned areas and counts. Delivery is truncated at MAX_CHARS (60,000) characters with no continuation, so the read is complete only below that bound.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
+       "anchor": "async def list_areas"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"policy_id\": \"complete_area_registry_read\""
+      }
+     ]
+    },
     {
      "tool": "ha_list_floors_areas",
      "provider": "upstream_read_gateway (floor_registry list inside the compiled non_device profile)",
      "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
      "admission": "upstream:ha_list_floors_areas 9.2.0; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) (websocket_floor_registry_list)",
      "completeness": "partial",
-     "detail": "Only read path for floors; no standalone Engineering floor tool.",
+     "detail": "Delegated floor read; list_areas(view=\"floors\") is the native one (HAMCP-592 A7).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",

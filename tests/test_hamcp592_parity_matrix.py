@@ -3,14 +3,14 @@
 Each pair is one ha-mcp 9.2.0 delegated read and the native read that covers
 the same Core record:
 
-- A1 ``ha_get_entity`` against ``list_entity_registry`` (query = the entity_id);
+- A1 ``ha_get_entity`` against ``list_entity_registry(entity_ids=...)``;
 - A2 ``ha_get_history`` against ``get_history``;
 - A3 ``ha_eval_template`` against ``render_template``;
 - A4 ``ha_config_get_script``: no native twin;
 - A5 ``ha_get_automation_traces`` against ``list_automation_traces`` (list
   mode) and ``get_automation_trace(view="full")`` (detail mode);
 - A6 ``ha_get_blueprint`` against ``list_blueprints`` and ``get_blueprint``;
-- A7 ``ha_list_floors_areas`` against ``list_areas``;
+- A7 ``ha_list_floors_areas`` against ``list_areas(view="floors")``;
 - A8 ``ha_get_device`` against ``list_devices``;
 - A9 ``ha_list_services`` against ``list_services``.
 
@@ -82,37 +82,40 @@ def rows(gap, *paths):
 
 ENTITY = "light.synthetic_lamp"
 ENTITY_OPEN = {"entity_entry.categories", "entity_entry.options"}
+ENTITY_NATIVE_OPEN = {"data.entities[].categories", "data.entities[].options"}
+# The registry fields both serve under the same key. B5 (approved sheet):
+# native options are a closed allowlist, the rest counted in options_withheld.
+ENTITY_FIELDS = (
+    "entity_id", "platform", "device_id", "area_id", "disabled_by", "hidden_by", "aliases",
+    "categories", "device_class", "icon", "labels", "options", "original_device_class",
+    "original_name", "enabled", "hidden", "uses_device_name")
 ENTITY_SINGLE = {
-    **{f"entity_entry.{key}": (f"data.entities[].{key}", PARITY)
-       for key in ("entity_id", "platform", "device_id", "area_id", "disabled_by", "hidden_by")},
-    # ha-mcp serves Core's raw name (null here); native falls back to original_name.
-    "entity_entry.name": (None, "raw_name"),
-    **rows("registry_fields", *(f"entity_entry.{key}" for key in (
-        "aliases", "categories", "device_class", "icon", "labels", "options",
-        "original_device_class", "original_name"))),
-    **rows("derived_flags", *(f"entity_entry.{key}" for key in ("enabled", "hidden", "uses_device_name"))),
-    "entity_id": (None, "exact_lookup"),
+    **{f"entity_entry.{key}": (f"data.entities[].{key}", PARITY) for key in ENTITY_FIELDS},
+    # Both serve Core's raw name; native's ``name`` falls back to original_name.
+    "entity_entry.name": ("data.entities[].registry_name", PARITY),
+    "entity_id": ("data.entities[].entity_id", PARITY),
     **envelope("success"),
 }
-# A list of entity_ids: native has no bulk read, so every field is a gap.
 ENTITY_BULK = {
-    **rows("bulk_lookup", "errors[].entity_id", *(f"entity_entries[].{key}" for key in (
-        "aliases", "area_id", "categories", "device_class", "device_id", "disabled_by", "enabled",
-        "entity_id", "hidden", "hidden_by", "icon", "labels", "name", "options",
-        "original_device_class", "original_name", "platform", "uses_device_name"))),
+    **{f"entity_entries[].{key}": (f"data.entities[].{key}", PARITY) for key in ENTITY_FIELDS},
+    "entity_entries[].name": ("data.entities[].registry_name", PARITY),
+    "errors[].entity_id": ("data.errors[].entity_id", PARITY),
     **envelope("success"),
 }
 ENTITY_BULK_OPEN = {"entity_entries[].categories", "entity_entries[].options"}
 ENTITY_NATIVE_ONLY = {
-    "data.entities[].name", "data.entities[].entity_category", "data.count", "data.returned",
-    "data.total", "data.truncated", "data.has_more", "data.next_cursor", "data.page_limit_reason",
+    *(f"data.entities[].{key}" for key in (
+        "name", "entity_category", "unique_id", "config_entry_id", "options_withheld", "area",
+        "floor", "label_names")),
+    "data.count", "data.returned", "data.total", "data.truncated", "data.has_more",
+    "data.next_cursor", "data.page_limit_reason",
 }
 ENTITY_INPUTS = {
-    ("entity_id", "string"): (None, "exact_lookup"),
-    ("entity_id", "array"): (None, "bulk_lookup"),
-    ("unique_id", "any"): (None, "unique_id_resolver"),
-    ("domain", "any"): (None, "unique_id_resolver"),
-    ("platform", "any"): (None, "unique_id_resolver"),
+    ("entity_id", "string"): ("entity_ids", PARITY),
+    ("entity_id", "array"): ("entity_ids", PARITY),
+    ("unique_id", "any"): ("unique_id", PARITY),
+    ("domain", "any"): ("domain", PARITY),
+    ("platform", "any"): ("platform", PARITY),
 }
 
 # ----- A2 ha_get_history / get_history ----------------------------------------
@@ -273,21 +276,22 @@ BLUEPRINT_INPUTS = {
 # ----- A7 ha_list_floors_areas / list_areas -----------------------------------
 
 AREAS = {
-    "floors[].floor_id": ("data[].floor_id", PARITY),
-    "floors[].areas[].area_id": ("data[].area_id", PARITY),
-    "floors[].areas[].name": ("data[].name", PARITY),
-    **rows("floors", "floors[].level", "floors[].name", "floor_count"),
-    **rows("area_grouping", "area_count", "orphaned_areas", "orphaned_count",
-           "unassigned_areas", "unassigned_count"),
+    **{key: (f"data.{key}", PARITY) for key in (
+        "floors[].floor_id", "floors[].level", "floors[].name", "floors[].areas[].area_id",
+        "floors[].areas[].name", "floor_count", "area_count", "orphaned_areas",
+        "orphaned_count", "unassigned_areas", "unassigned_count")},
     "message": (None, "guidance_text"),
     **envelope("success"),
 }
-AREAS_NATIVE_ONLY = {f"data[].{key}" for key in (
-    "aliases", "humidity_entity_id", "icon", "labels", "picture", "temperature_entity_id",
-    "created_at", "modified_at")}
+AREAS_NATIVE_ONLY = {
+    *(f"data.floors[].{key}" for key in ("aliases", "icon", "created_at", "modified_at")),
+    *(f"data.floors[].areas[].{key}" for key in (
+        "aliases", "floor_id", "humidity_entity_id", "icon", "labels", "picture",
+        "temperature_entity_id", "created_at", "modified_at")),
+}
 AREAS_INPUTS = {
-    ("fields", "any"): (None, "field_filters"),
-    ("area_fields", "any"): (None, "field_filters"),
+    ("fields", "any"): ("fields", PARITY),
+    ("area_fields", "any"): ("area_fields", PARITY),
 }
 
 # ----- A8 ha_get_device / list_devices ----------------------------------------
@@ -406,8 +410,7 @@ NATIVE = {
 
 VERDICT = "GAPS"
 GAPS = {
-    "A1": sorted({"raw_name", "registry_fields", "derived_flags", "exact_lookup", "bulk_lookup",
-                  "unique_id_resolver", ENVELOPE}),
+    "A1": sorted({ENVELOPE}),
     "A2": sorted({"local_timestamps", "paging", "query_echo", "timezone_metadata",
                   "statistics_source", "entity_list", "time_window",
                   "significant_changes_choice", "fields_filter", ENVELOPE}),
@@ -418,7 +421,7 @@ GAPS = {
                   "detail_sections", ENVELOPE}),
     "A6": sorted({"file_stem_name", "list_count", "request_echoes", "get_metadata", "used_by",
                   "parsed_config", "yaml_source", ENVELOPE}),
-    "A7": sorted({"floors", "area_grouping", "guidance_text", "field_filters", ENVELOPE}),
+    "A7": sorted({"guidance_text", ENVELOPE}),
     "A8": sorted({"device_fields", "device_entities", "integration_diagnostics", "device_lookup",
                   "device_filters", "detail_level", "offset_paging", "guidance_text", ENVELOPE}),
     "A9": sorted({"query_with_domain", "qualified_service_keys", "detail_level", "paging",
@@ -589,7 +592,7 @@ class MatrixShapeTests(unittest.TestCase):
     def test_verdict_is_gaps_with_the_exact_lists(self):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual({pair: len(names) for pair, names in GAPS.items()},
-                         {"A1": 7, "A2": 10, "A3": 6, "A4": 2, "A5": 6, "A6": 8, "A7": 5,
+                         {"A1": 1, "A2": 10, "A3": 6, "A4": 2, "A5": 6, "A6": 8, "A7": 2,
                           "A8": 9, "A9": 6})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
         self.assertEqual(NATIVE["A4"], ())
@@ -621,52 +624,51 @@ def registry_entry(entity_id, name, original_name):
 
 
 LAMP = registry_entry(ENTITY, None, "Synthetic Lamp")
+# Core's config/entity_registry/get_entries value for the lamp.
+LAMP_ENTRY = {**deepcopy(LAMP), "aliases": [], "capabilities": None, "device_class": None,
+              "original_device_class": None, "original_icon": None}
+ABSENT = "light.synthetic_absent"
 # A second entity whose entity_id the first one's is a substring of.
 LAMP_2 = registry_entry("light.synthetic_lamp_2", None, "Synthetic Lamp 2")
 
 
 class A1EntityTests(DelegatedBase):
-    """``ha_get_entity`` against ``list_entity_registry(query=entity_id)``."""
+    """``ha_get_entity`` against ``list_entity_registry(entity_ids=...)``."""
 
     SINGLE = ent.V92["ha_get_entity"]["single"]
     BULK = ent.V92["ha_get_entity"]["bulk_partial"]
 
+    async def lookup(self, entity_ids, entries):
+        return await native(
+            lambda: compatibility.list_entity_registry(entity_ids=entity_ids),
+            ws_map={"config/entity_registry/get_entries": entries,
+                    "config/device_registry/list": [], "config/area_registry/list": AREA_CORE,
+                    "config/floor_registry/list": [], "config/label_registry/list": []})
+
     async def test_single_and_bulk_replies_have_a_row_per_field(self):
         data = await self.delegated("ha_get_entity", {"entity_id": ENTITY}, self.SINGLE)
         self.assert_rows(data, ENTITY_SINGLE, ENTITY_OPEN)
-        data = await self.delegated("ha_get_entity", {"entity_id": [ENTITY, "light.synthetic_absent"]},
-                                    self.BULK)
+        data = await self.delegated("ha_get_entity", {"entity_id": [ENTITY, ABSENT]}, self.BULK)
         self.assert_rows(data, ENTITY_BULK, ENTITY_BULK_OPEN)
 
     async def test_parity_rows_serve_equal_values(self):
         data = await self.delegated("ha_get_entity", {"entity_id": ENTITY}, self.SINGLE)
-        reply, _, ws = await native(lambda: compatibility.list_entity_registry(ENTITY),
-                                    ws_map={"config/entity_registry/list": [LAMP]})
-        ws.assert_awaited_once_with({"type": "config/entity_registry/list"})
-        self.assert_parity(data, reply, ENTITY_SINGLE, ENTITY_NATIVE_ONLY)
+        reply, _, ws = await self.lookup([ENTITY], {ENTITY: LAMP_ENTRY})
+        self.assertEqual(ws.await_args_list[0].args[0],
+                         {"type": "config/entity_registry/get_entries", "entity_ids": [ENTITY]})
+        self.assert_parity(data, reply, ENTITY_SINGLE, ENTITY_NATIVE_ONLY | {"data.errors"},
+                           ENTITY_NATIVE_OPEN)
         self.assert_gaps_not_served(data, reply, ENTITY_SINGLE, ENTITY_NATIVE_ONLY)
+
+    async def test_bulk_parity_rows_serve_equal_values(self):
+        data = await self.delegated("ha_get_entity", {"entity_id": [ENTITY, ABSENT]}, self.BULK)
+        reply, _, _ = await self.lookup([ENTITY, ABSENT], {ENTITY: LAMP_ENTRY, ABSENT: None})
+        self.assert_parity(data, reply, ENTITY_BULK, ENTITY_NATIVE_ONLY | {"data.errors[].reason"},
+                           ENTITY_NATIVE_OPEN)
+        self.assert_gaps_not_served(data, reply, ENTITY_BULK, ENTITY_NATIVE_ONLY)
 
     async def test_input_rows_cover_the_delegated_schema(self):
         self.assert_inputs("A1", self.properties("ha_get_entity"))
-
-    async def test_raw_name_gap(self):
-        # ha-mcp passes Core's ``name`` through (null: the entity uses its
-        # original_name); native serves ``name or original_name``.
-        data = await self.delegated("ha_get_entity", {"entity_id": ENTITY}, self.SINGLE)
-        reply, _, _ = await native(lambda: compatibility.list_entity_registry(ENTITY),
-                                   ws_map={"config/entity_registry/list": [LAMP]})
-        self.assertIsNone(data["entity_entry"]["name"])
-        self.assertEqual(reply["data"]["entities"][0]["name"], data["entity_entry"]["original_name"])
-
-    async def test_exact_lookup_gap(self):
-        # The native query is a substring match: the entity_id also finds an
-        # entity whose id it is a prefix of. ha-mcp reads exactly one entity.
-        data = await self.delegated("ha_get_entity", {"entity_id": ENTITY}, self.SINGLE)
-        reply, _, _ = await native(lambda: compatibility.list_entity_registry(ENTITY),
-                                   ws_map={"config/entity_registry/list": [LAMP, LAMP_2]})
-        self.assertEqual(data["entity_id"], ENTITY)
-        self.assertEqual([row["entity_id"] for row in reply["data"]["entities"]],
-                         [ENTITY, "light.synthetic_lamp_2"])
 
 
 # ----- A2 ---------------------------------------------------------------------
@@ -928,6 +930,16 @@ AREA_CORE = [{
 }]
 
 
+FLOOR_CORE = [{
+    "aliases": [], "created_at": 0.0, "floor_id": "synthetic_ground", "icon": None, "level": 0,
+    "modified_at": 0.0, "name": "Synthetic Ground",
+}]
+
+
+def types_of(ws):
+    return [call.args[0]["type"] for call in ws.await_args_list]
+
+
 class A7AreaTests(DelegatedBase):
     """``ha_list_floors_areas`` against ``list_areas``."""
 
@@ -938,22 +950,24 @@ class A7AreaTests(DelegatedBase):
 
     async def test_parity_rows_serve_equal_values(self):
         data = await self.delegated("ha_list_floors_areas", {}, self.ALL)
-        reply, _, ws = await native(compatibility.list_areas,
-                                    ws_map={"config/area_registry/list": AREA_CORE})
-        ws.assert_awaited_once_with({"type": "config/area_registry/list"})
+        reply, _, ws = await native(lambda: compatibility.list_areas(view="floors"),
+                                    ws_map={"config/area_registry/list": AREA_CORE,
+                                            "config/floor_registry/list": FLOOR_CORE})
+        self.assertEqual(types_of(ws), ["config/area_registry/list", "config/floor_registry/list"])
         self.assert_parity(data, reply, AREAS, AREAS_NATIVE_ONLY)
         self.assert_gaps_not_served(data, reply, AREAS, AREAS_NATIVE_ONLY)
 
     async def test_input_rows_cover_the_delegated_schema(self):
         self.assert_inputs("A7", self.properties("ha_list_floors_areas"))
 
-    async def test_floors_gap(self):
-        # Native names each area's floor_id only: no floor name or level.
+    async def test_guidance_text_gap(self):
+        # ha-mcp adds a sentence restating the counts; native serves the counts.
         data = await self.delegated("ha_list_floors_areas", {}, self.ALL)
-        reply, _, _ = await native(compatibility.list_areas,
-                                   ws_map={"config/area_registry/list": AREA_CORE})
-        self.assertEqual(data["floors"][0]["name"], "Synthetic Ground")
-        self.assertNotIn("Synthetic Ground", json.dumps(reply["data"]))
+        reply, _, _ = await native(lambda: compatibility.list_areas(view="floors"),
+                                   ws_map={"config/area_registry/list": AREA_CORE,
+                                           "config/floor_registry/list": FLOOR_CORE})
+        self.assertIn("Found 1 floor(s)", data["message"])
+        self.assertNotIn("message", reply["data"])
 
 
 # ----- A8 ---------------------------------------------------------------------
