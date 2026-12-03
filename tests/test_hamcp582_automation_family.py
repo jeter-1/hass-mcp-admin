@@ -28,7 +28,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from test_hamcp541_parity_matrix import (  # noqa: E402
     ENTITY_ROW,

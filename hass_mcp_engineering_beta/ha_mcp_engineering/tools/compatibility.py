@@ -559,8 +559,7 @@ async def get_entity(
     fields: str | list[str] | None = None,
     attribute_keys: str | list[str] | None = None,
 ) -> str:
-    """Get full current state and all attributes for one entity, or for a
-    list of up to 50 entity_ids (duplicates read once).
+    """Get full current state and all attributes for one entity.
     The state has no entity_category; list_entity_registry returns it.
     last_changed, last_updated and last_reported stay in UTC as Core sends
     them; next to each is a copy in Home Assistant's local time
@@ -568,7 +567,8 @@ async def get_entity(
     names the zone. When the zone cannot be read, the copies are absent and
     home_assistant_timezone is null. metadata.timestamp_format and
     metadata.note say which of the two applies.
-    A list returns data {success, count, states: {entity_id: state}}; ids
+    entity_id may also be a list of up to 50 ids (duplicates read once),
+    which returns data {success, count, states: {entity_id: state}}; ids
     that do not exist are listed in errors as {entity_id} with partial
     true. When none exists the call fails with entity_not_found, naming the
     missing ids in details.entity_ids.

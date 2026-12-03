@@ -2,9 +2,8 @@
 
 HAMCP-582 (Josh, sheet B6) widens ``get_entity`` to a list of up to 50
 entity_ids with ``fields`` and ``attribute_keys`` projections: ``entity_id``
-becomes a string or a list of strings, two optional inputs are added, the
-first sentence names the list form and paragraphs on the list reply and the
-projections follow the timezone text. ``get_automation_config`` keeps its one
+becomes a string or a list of strings, two optional inputs are added, and
+paragraphs on the list form and the projections follow the timezone text. ``get_automation_config`` keeps its one
 input; its metadata.automation_id sentence is replaced by the resolved
 entity_id, config hash, entity row, category, references, related and
 enrichment-notes text, and the blueprint sentence after it is reflowed.
@@ -38,15 +37,11 @@ HAMCP582_CHANGED_INPUTS = {
 HAMCP582_REPLACED_TEXT = {
     "get_entity": (
         (
-            "Get full current state and all attributes for one entity",
-            ", or for a\n    list of up to 50 entity_ids (duplicates read once).\n",
-            ".\n",
-        ),
-        (
             "    home_assistant_timezone is null.",
             " metadata.timestamp_format and\n"
             "    metadata.note say which of the two applies.\n"
-            "    A list returns data {success, count, states: {entity_id: state}}; ids\n"
+            "    entity_id may also be a list of up to 50 ids (duplicates read once),\n"
+            "    which returns data {success, count, states: {entity_id: state}}; ids\n"
             "    that do not exist are listed in errors as {entity_id} with partial\n"
             "    true. When none exists the call fails with entity_not_found, naming the\n"
             "    missing ids in details.entity_ids.\n"

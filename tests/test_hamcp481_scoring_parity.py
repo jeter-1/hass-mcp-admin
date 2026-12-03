@@ -430,6 +430,10 @@ class ReachabilityTests(unittest.TestCase):
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
                 f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
+            # HAMCP-582: get_automation_config keeps only search/related's
+            # modelled item types and row ids (RELATED_TYPES, ROW_ID; no I/O).
+            ("ha_mcp_engineering/tools/compatibility.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             # HAMCP-592 (A1/A7): the native registry reads take the effective
             # device and entity area rules, pure functions with no I/O.
             ("ha_mcp_engineering/tools/compatibility.py", (
