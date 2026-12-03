@@ -798,14 +798,7 @@ class UpstreamDashboardProvider:
         view: int | str | None = None,
         card_path: str | None = None,
     ) -> DashboardProviderResult:
-        if (
-            not isinstance(url_path, str)
-            or url_path != url_path.strip()
-            or not CANONICAL_DASHBOARD_PATH.fullmatch(url_path)
-        ):
-            raise ValueError(
-                "url_path must be an exact non-empty canonical dashboard URL path"
-            )
+        _validate_dashboard_url_path(url_path)
         if not isinstance(force_reload, bool):
             raise ValueError("force_reload must be a boolean")
         # HAMCP-594: a malformed selection is refused before any dispatch.
@@ -2705,6 +2698,19 @@ class _SelectionRefusal:
 
 def _selection_text_ok(text: str) -> bool:
     return 1 <= len(text) <= SELECTION_TEXT_MAX_CHARS and not _SELECTION_CONTROL.search(text)
+
+
+def _validate_dashboard_url_path(url_path: Any) -> None:
+    """The canonical ``url_path`` check; HAMCP-594's refusal audit row reuses it."""
+
+    if (
+        not isinstance(url_path, str)
+        or url_path != url_path.strip()
+        or not CANONICAL_DASHBOARD_PATH.fullmatch(url_path)
+    ):
+        raise ValueError(
+            "url_path must be an exact non-empty canonical dashboard URL path"
+        )
 
 
 def _validate_selection_view(view: Any) -> None:
