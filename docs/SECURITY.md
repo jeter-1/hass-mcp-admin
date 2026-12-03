@@ -1656,7 +1656,8 @@ native search replies, reads and Core calls by digest).
   instead. Their twin parity (sheet B8) holds with the filter off
   (HAMCP-499). Josh accepted this difference for 2.14 and asked that it be
   disclosed here and in the release notes ("QV 1"); it is to be revisited
-  with the HAMCP-530 native visibility policy in 2.15.
+  with the HAMCP-530 native visibility policy in 2.15. Only that policy's
+  design note is in 2.14 (#624); the policy is not built.
 
 The 2.14.0 helper list (HAMCP-591 PR 2) adds one read-only native tool,
 `list_helpers`, the twin of the delegated `ha_config_list_helpers`, which

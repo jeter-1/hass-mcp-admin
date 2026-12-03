@@ -16,7 +16,7 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.14.0`, created from `main` at
 a1d317cb (2.4.2-beta.17), by #603 (merged at b12b244f). The last item pull
-request, #623 (HAMCP-592 PR-6), merged at a6ad5740 on 2026-12-03. The
+request, #624 (HAMCP-530 design note), merged at 0512c1ad on 2026-12-03. The
 release docs pull request (HAMCP-590) follows it, and the release pull
 request into `main` binds the final release head.
 
@@ -86,6 +86,7 @@ Every item below landed through its own reviewed pull request into
 | HAMCP-592 | Native `get_script_config` and native stored script dependency reads | #621 |
 | HAMCP-591 | Visibility-filter disclosure per tool; parity re-check (docs only) | #622 |
 | HAMCP-592 | `get_blueprint` parsed fields; `data` passes the sanitizer (A6) | #623 |
+| HAMCP-530 | Native visibility policy design note (docs only; the policy is not built) | #624 |
 
 The retirement of delegated twins at full parity (sheet B8) did not happen:
 Josh chose to keep all nine candidates in 2.14 ("Qp 1"). Section 15.1 of
@@ -94,7 +95,9 @@ group twins at full parity, with named exclusions (the group twin's
 `limit`, `offset` and `next_offset` paging); the other candidates keep
 named gaps.
 The retirement branch and the per-twin gap lists go to 2.15 (HAMCP-601).
-The HAMCP-530 design note (sheet B7) is not among the landed items above.
+The HAMCP-530 design note (sheet B7) landed as a document only. The
+native visibility policy it describes is not built in 2.14; its build is
+planned for 2.15.
 
 ## Added
 
@@ -307,6 +310,11 @@ The HAMCP-530 design note (sheet B7) is not among the landed items above.
   not read, and reported as the named gap `ui_template_helpers_not_read`.
 - **Visibility disclosure (HAMCP-591, #622).** Docs only: the per-tool
   visibility-filter list (design section 15.2) and a parity re-check.
+- **Visibility policy design note (HAMCP-530, #624).** Docs only:
+  `docs/HAMCP_530_NATIVE_VISIBILITY_POLICY_DESIGN_NOTE.md` records the
+  native reads' current visibility behavior, the gap to ha-mcp's filter,
+  the open choices for Josh and a recommended 2.15 build plan. It decides
+  nothing, and nothing in it is built in 2.14.
 
 ## Known limitations
 
@@ -323,8 +331,9 @@ The HAMCP-530 design note (sheet B7) is not among the landed items above.
   ignores ha-mcp's opt-in visibility filter, so hidden entities are listed
   or counted. In particular, `list_labels` and `list_categories` return
   label and category text even when it names a hidden entity id; under
-  enforce, the delegated twin refuses such a reply (Josh, "QV 1"). Revisit
-  with HAMCP-530 in 2.15.
+  enforce, the delegated twin refuses such a reply (Josh, "QV 1"). The
+  HAMCP-530 design note (#624) recommends a native visibility policy; the
+  policy is not built in 2.14, and its build is planned for 2.15.
 - **Text fields.** A label's `color` and a dashboard resource URL's host
   are returned as text (#622, Cursor r2).
 - **`get_blueprint` (#623).**
@@ -371,7 +380,8 @@ The HAMCP-530 design note (sheet B7) is not among the landed items above.
 
 ## Not in this release
 
-- The HAMCP-530 visibility design note (sheet B7).
+- The native visibility policy itself (HAMCP-530): only its design note
+  landed (#624); the build is planned for 2.15.
 - The retirement of delegated twins (sheet B8; Josh, "Qp 1"): all nine
   candidates stay; the retirement branch and the per-twin gap lists go to
   HAMCP-601.
