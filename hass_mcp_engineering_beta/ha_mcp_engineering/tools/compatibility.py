@@ -1395,7 +1395,7 @@ async def get_automation_trace(
     """Step-by-step trace of one automation run: which trigger fired, how each
     condition evaluated, which branch each choose or if took, and where
     execution stopped. The single best debugging tool here: it returns each
-    step's path, result and variables.
+    step's path and result, and with view="full" its variables.
     automation_id is the internal id or the entity_id
     (automation.<object_id>, resolved through the entity registry and echoed
     as metadata.automation_id).

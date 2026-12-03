@@ -247,7 +247,7 @@ HAMCP592_REPLACED_DESCRIPTIONS = {
             'Step-by-step trace of one automation run: which trigger fired, how each\n'
             '    condition evaluated, which branch each choose or if took, and where\n'
             '    execution stopped. The single best debugging tool here: it returns each\n'
-            "    step's path, result and variables.\n"
+            '    step\'s path and result, and with view="full" its variables.\n'
             '    automation_id is the internal id or the entity_id\n'
             '    (automation.<object_id>, resolved through the entity registry and echoed\n'
             '    as metadata.automation_id).\n'
