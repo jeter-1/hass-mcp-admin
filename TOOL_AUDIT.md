@@ -2,6 +2,61 @@
 
 Date: 2026-07-10
 
+## Overview (2.14.0 build, HAMCP-591)
+
+`get_overview` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; C8 "version,
+counts, repairs, update_available only"; Q-A for its two new reads):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `overview_read_v1` (trust profile
+  `overview-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- Core gate: `core.basic_rest_read`, `core.basic_websocket_read`,
+  `core.non_device_registry_read` and `core.direct_device_registry_read`.
+
+It reads `GET /api/states`, `get_config`, the area, entity and device
+registries and `repairs/list_issues`. It returns the Core version, entity
+counts by domain with unavailable and unknown counts, entity counts by
+registry area id, the active repair issues (ten fixed fields) with the
+dismissed count, and the `update.*` entity ids that are `on`. No location,
+coordinate, time zone, URL, path, component list, name, state text,
+attribute or translation placeholder is returned (sheet B1). The first 100
+domains and areas, 50 repairs and 64 update entity ids are returned; the
+rest are counted and the result is partial. It does not read ha-mcp's
+opt-in visibility filter (HAMCP-499), so in a house with that filter on,
+hidden entities are counted. It never changes, dismisses or ignores a
+repair or installs an update. The delegated `ha_get_overview` stays until
+2.15 (sheet C8; B8: "the twins stay").
+
+## System health (2.14.0 build, HAMCP-591)
+
+`get_system_health` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; B4 "bounded
+subscription in the WebSocket client, with a security section"):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `system_health_read_v1` (trust
+  profile `system-health-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` true;
+- Core gate: `core.basic_websocket_read`.
+
+It opens one bounded `system_health/info` subscription (10 s, 256 frames,
+1 MiB, always closed) and returns the `homeassistant`, `hassio` and `cloud`
+values `ha_get_system_health` returns, typed values reduced to `pending`,
+`failed` or `ok`, with each domain's status and the other domains' names.
+No URL, date, error text, `manage_url` or other domain's info is returned.
+It is open world because Core, when asked for system health, checks that
+it can reach the Home Assistant Cloud and version servers; Engineering
+itself contacts only Core. The delegated `ha_get_system_health` stays
+(sheet B8).
+
 ## Zone list and to-do list list (2.14.0 build, HAMCP-591)
 
 `list_zones` and `list_todo_lists` are native, read-only, Engineering-owned
