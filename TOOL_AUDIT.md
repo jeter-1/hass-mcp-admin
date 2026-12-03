@@ -2,6 +2,50 @@
 
 Date: 2026-07-10
 
+## Dashboard resource list and assistant exposure (2.14.0 build, HAMCP-591)
+
+`list_dashboard_resources` and `get_assistant_exposure` are native,
+read-only, Engineering-owned evidence tools (Josh, 2.14.0 decision sheet:
+"Approve sheet as recommended"; Q-A for their three new reads):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policies `dashboard_resource_list_read_v1`
+  and `assistant_exposure_read_v1` (trust profiles
+  `dashboard-resource-list-read-v1` and `assistant-exposure-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- each mapped to `core.basic_websocket_read` alone in the HAMCP-164 Core
+  gate.
+
+`list_dashboard_resources` reads `lovelace/resources` and the resource mode
+from `lovelace/info`. Each resource returns `resource_id` (Core's stored id,
+or `position-NNNNN` for a YAML resource, its 1-based position in Core's
+reply) with `id_kind`, `type` (`js`, `css`, `module` or `html`) and `url`.
+A URL's query string, fragment and user information are never returned
+(sheet B2: "query string stripped (tokens can live there)"; the fragment and
+user information are withheld for the same reason); `url_withheld` names
+the parts removed. In safe mode Core lists no resources. Pages of up to 200
+(default 100) by `resource_id` with the shared PC-1 cursor. A drifted field,
+dropped rows or an unreadable resource mode make the result partial with
+reasons (a resource without an id is kept only when the mode reads `yaml`);
+an unreadable resource list refuses the call. It never creates,
+changes or deletes a resource.
+
+`get_assistant_exposure` reads one entity's registry entry
+(`config/entity_registry/get_entries` for one strict `entity_id`) and
+returns, for `cloud.alexa`, `cloud.google_assistant` and `conversation`,
+the stored `should_expose` (true, false, or null when nothing is stored),
+with `is_exposed_anywhere`. No other registry field is returned. An entity
+without a registry entry is `not_registered`, every value null and the
+result partial. `homeassistant/expose_entity/list` is never sent (sheet B3:
+"per-entity reads only now"). It never changes exposure.
+
+The delegated `ha_config_list_dashboard_resources` and
+`ha_get_entity_exposure` stay (named-OKs record, B8: "keep the rest until
+their gaps close in 2.15").
+
 ## Helper list (2.14.0 build, HAMCP-591)
 
 `list_helpers` is a native, read-only, Engineering-owned evidence tool

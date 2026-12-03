@@ -156,9 +156,9 @@ Do not edit the generated block by hand.
 | UI helpers | [Helper types Engineering does not model](#helpers-not-modelled) | partial | 1 | 0 | RCG-043, RCG-044 |
 | Dashboards | [Dashboard content (storage-mode Lovelace configuration)](#dashboards-content) | partial | 6 | 2 | RCG-045, RCG-046, RCG-047, RCG-093 |
 | Dashboards | [Dashboard metadata (title/icon/visibility registry rows)](#dashboard-metadata) | partial | 2 | 1 | RCG-048, RCG-049 |
-| Dashboards | [Dashboard resources (Lovelace resource list)](#dashboard-resources) | partial | 1 | 0 | RCG-050 |
+| Dashboards | [Dashboard resources (Lovelace resource list)](#dashboard-resources) | partial | 2 | 0 | RCG-050 |
 | Dashboards | [YAML-mode dashboards (dashboard body in YAML files)](#yaml-dashboards) | unavailable | 1 | 0 | RCG-051, RCG-052 |
-| Registries | [Entity registry (metadata, availability, exposure)](#entity-registry) | partial | 3 | 2 | RCG-053, RCG-054 |
+| Registries | [Entity registry (metadata, availability, exposure)](#entity-registry) | partial | 4 | 2 | RCG-053, RCG-054 |
 | Registries | [Device registry](#device-registry) | partial | 2 | 0 | RCG-055, RCG-056 |
 | Registries | [Area registry](#area-registry) | partial | 2 | 0 | RCG-057 |
 | Registries | [Floor registry](#floor-registry) | partial | 1 | 0 | RCG-058 |
@@ -620,11 +620,12 @@ Completeness: **partial**. Metadata read is reachable via the compiled dashboard
 <a id="dashboard-resources"></a>
 #### Dashboard resources (Lovelace resource list) (`dashboard_resources`)
 
-Completeness: **partial**. Readable; writes unreachable by design.
+Completeness: **partial**. Native resource list (list_dashboard_resources, HAMCP-591): ids, types and URLs without query, fragment or user information, with the resource mode. Readable; writes unreachable by design.
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
 | `ha_config_list_dashboard_resources` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 (automatic_read) | upstream:ha_config_list_dashboard_resources 9.2.0 adapter ha-mcp-9.2.0-public-reads-v1; signed:core.dashboard_configuration_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Read-only list of resources via the generic delegated read adapter; per-result size and sanitization bounds of the gateway apply. Whether the 60k limit truncates or refuses was not verified. | `upstream_tool_policy_9_2_0.json` `"ha_config_list_dashboard_resources"`<br>`routes.py` `"ha_config_list_dashboard_resources"`<br>`upstream_reads_8_6.py` `'ha_config_list_dashboard_resources': '` |
+| `list_dashboard_resources` | direct_ha_api | dashboard_resource_list_read_v1 | native; core.basic_websocket_read compiled-active | partial | HAMCP-591 PR 3: Engineering-native list of the dashboard resources from lovelace/resources and the resource mode from lovelace/info (search.core_contracts dashboard_resources and dashboard_resource_mode) under the request's Core lease. Returns resource_id (Core's stored id, or position-NNNNN for a YAML resource, its 1-based position in Core's reply) with id_kind, type (js, css, module or html), url with the query string, fragment and user information removed (decision B2: tokens can live there), url_withheld naming the parts removed and invalid_fields, plus resource_mode (storage or yaml). Safe mode returns no resources, as Core does. Pages of at most 200 by resource_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the resource mode cannot be read. No create, update or delete is reachable. The delegated ha_config_list_dashboard_resources stays until 2.15 (decision B8). | `routing.py` `"list_dashboard_resources": ProviderCapability`<br>`routes.py` `"list_dashboard_resources": ("core.basic_websocket_read"`<br>`service.py` `async def list_dashboard_resources(` |
 
 Write paths: none.
 
@@ -660,6 +661,7 @@ Completeness: **partial**. Direct list is a slim projection; full per-entity reg
 | `list_entity_registry` | direct_ha_api (config/entity_registry/list WebSocket) | DIRECT_HA_READ_POLICIES bounded_entity_registry_read | transitional_direct exception; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Slim projection only: entity_id, name, platform, device_id, area_id, disabled_by, hidden_by, entity_category (HAMCP-578); substring filter and caller limit (default 100, no validated maximum in the function). Omits labels, categories, aliases, icon, config_entry_id, unique_id. Not listed in CAPABILITY_PROVIDER_MATRIX. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508). | `capabilities.py` `"tool": "list_entity_registry"`<br>`compatibility.py` `async def list_entity_registry`<br>`routing.py` `"policy_id": "bounded_entity_registry_read"`<br>`routes.py` `"list_entity_registry"` |
 | `ha_get_entity` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 (automatic_read) | upstream:ha_get_entity 9.2.0; signed:core.delegated_device_effective_area compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Exact per-entity registry entry (labels, categories, aliases etc. as upstream returns) through the gateway; sanitization and size bound apply. | `upstream_tool_policy_9_2_0.json` `"ha_get_entity"`<br>`routes.py` `"ha_get_entity",` |
 | `ha_get_entity_exposure` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 | upstream:ha_get_entity_exposure 9.2.0; signed:core.delegated_device_effective_area compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Assistant exposure read for entities via ha-mcp (use in exposure planning not verified). | `upstream_tool_policy_9_2_0.json` `"ha_get_entity_exposure"`<br>`routes.py` `"ha_get_entity_exposure",` |
+| `get_assistant_exposure` | direct_ha_api | assistant_exposure_read_v1 | native; core.basic_websocket_read compiled-active | partial | HAMCP-591 PR 3: Engineering-native read of one entity's assistant exposure from config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) under the request's Core lease, for one strict entity_id. Returns should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored; no other registry field. homeassistant/expose_entity/list is never sent (decision B3: per-entity reads only). Partial when the entity has no registry entry (Core keeps its exposure elsewhere) or a stored setting drifts. No exposure change is reachable. The delegated ha_get_entity_exposure stays until 2.15 (decision B8). | `routing.py` `"get_assistant_exposure": ProviderCapability`<br>`routes.py` `"get_assistant_exposure": ("core.basic_websocket_read"`<br>`service.py` `async def get_assistant_exposure(` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
@@ -1241,9 +1243,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 199 | `b9185c99620ce4a6` |
+| tool_catalog | 201 | `f005d061acee2405` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 249 | `cf54474d36368e7e` |
+| provider_registry | 255 | `3d533a2c765f049e` |
 
 <!-- END GENERATED -->

@@ -1663,6 +1663,47 @@ upstream route, fallback or write path.
   as `sources_unavailable`.
 - **Sanitization and paging.** As the lists above, ordered by sanitized id.
 
+The 2.14.0 dashboard resource list and assistant exposure read (HAMCP-591
+PR 3) add two read-only native tools, `list_dashboard_resources` and
+`get_assistant_exposure`, twins of the delegated
+`ha_config_list_dashboard_resources` and `ha_get_entity_exposure`, which
+stay until 2.15 (B8). They add no permission, add-on option, client,
+Supervisor call, upstream route, fallback or write path.
+
+- **Fixed reads.** `lovelace/resources`, `lovelace/info` and
+  `config/entity_registry/get_entries` for one entity: three new rows in
+  native search's closed fixed table (Q-A, additive only), which native
+  search never declares. Core 2026.11.3 registers both lovelace commands
+  without an admin check (`components/lovelace/websocket.py` 92-127); the
+  registry command is the one the existing `entity_registry_entries` row
+  already sends. The
+  `get_entries` payload is built only from an `entity_id` that matches the
+  strict entity-id pattern; any other value refuses as
+  `invalid_arguments` before a read. `homeassistant/expose_entity/list`
+  is never sent (sheet B3). Both tools require only
+  `core.basic_websocket_read`; reads run through native search's Core read
+  session under the request's Core lease, as the lists above.
+- **URLs.** A resource URL loses its query string (sheet B2: "query string
+  stripped (tokens can live there)"), its fragment and its user
+  information, after the normalization a browser applies (tabs and newlines
+  removed, C0 controls and spaces trimmed, `\` read as `/` in the
+  authority). Nothing is decoded or resolved; `url_withheld` names the
+  parts removed. The stripped URL then passes the shared sanitizer.
+- **Allowlist projection.** A resource returns `resource_id`, `id_kind`,
+  `type`, `url`, `url_withheld` and `invalid_fields`. An exposure reply
+  returns only each known assistant's stored `should_expose` boolean (or
+  null); aliases, names, device, area, options of other components and
+  every other registry field are dropped.
+- **No guessed identity or value.** A YAML resource is named by its
+  position in Core's reply only when the mode reads `yaml`; a dropped row
+  never renumbers the rest. An exposure value that is not a bool is null
+  and named in `invalid_fields`; an entity without a registry entry is
+  reported `not_registered` with every value null and the result partial,
+  never as "not exposed".
+- **Sanitization and paging.** As the lists above; the resource list pages
+  by `resource_id`. The exposure read is one reply, with no limit or
+  cursor.
+
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,
 Supervisor call, upstream route, fallback or write path, and no new Core
