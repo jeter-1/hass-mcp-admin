@@ -88,9 +88,13 @@ Every item below landed through its own reviewed pull request into
 | HAMCP-592 | `get_blueprint` parsed fields; `data` passes the sanitizer (A6) | #623 |
 
 The retirement of delegated twins at full parity (sheet B8) did not happen:
-on the final read tip none of the nine candidates returned everything its
-twin returns, and Josh chose to keep all nine ("Qp 1"). The HAMCP-530
-design note (sheet B7) is not among the landed items above.
+Josh chose to keep all nine candidates in 2.14 ("Qp 1"). Section 15.1 of
+`docs/HAMCP_591_NATIVE_LISTS_DESIGN.md` records the label, category and
+group twins at full parity, with named exclusions (the group twin's
+`limit`, `offset` and `next_offset` paging); the other candidates keep
+named gaps.
+The retirement branch and the per-twin gap lists go to 2.15 (HAMCP-601).
+The HAMCP-530 design note (sheet B7) is not among the landed items above.
 
 ## Added
 
@@ -333,18 +337,24 @@ design note (sheet B7) is not among the landed items above.
   - A clean file containing `"\n... [truncated]"` returns
     `data` = `"[REDACTED:redaction_marker_collision]"` with
     `blueprint_parse_failed`.
-  - The whole file is served up to about 58,575 characters (58,821 at
-    2.4.2-beta.17), because the new fields take room beside `data`. Above
-    that, `data` is omitted and the read is partial, as before. A cut can
-    end inside a redaction marker; no secret bytes are served.
+  - The whole file is served in `data` up to about 58,575 characters,
+    because the new fields take room beside it. Above that, `data` is
+    omitted and the read is partial; both are new in this build. At
+    2.4.2-beta.17 the tool returned the file text itself, cut with a
+    truncation marker when too long (#623 measured the same synthetic file
+    whole up to about 58,821 characters); it never omitted the text or
+    marked the read partial. A cut can end inside a redaction marker; no
+    secret bytes are served.
   - The whole-file sanitize has no time bound.
 - **Debug logging (pre-existing, #620 Cursor r1).** When the process root
   logger is at DEBUG, `sse_starlette` logs every SSE body, including
   successful results. The add-on's `log_level` option sets Engineering's
   own logger, not the process root (`logging_config.py`).
-- **Parity gaps.** The nine B8 candidates keep named gaps against their
-  delegated twins (paging limits, caps, ordering, envelope, guidance text,
-  script trace ids, and others); they are recorded on HAMCP-601 for 2.15.
+- **Parity gaps.** Apart from the label, category and group reads (design
+  section 15.1: full parity with named exclusions), the B8 candidates keep
+  named gaps against their delegated twins (paging limits, caps, ordering,
+  envelope, guidance text, script trace ids, and others); they are recorded
+  on HAMCP-601 for 2.15.
   The engineering envelope and `guidance_text` gaps stay open for Josh
   [JOSH].
 - **Dashboard risk (HAMCP-593).** A switch tile's default icon toggle and
@@ -365,7 +375,8 @@ design note (sheet B7) is not among the landed items above.
 
 - The HAMCP-530 visibility design note (sheet B7).
 - The retirement of delegated twins (sheet B8; Josh, "Qp 1"): all nine
-  candidates stay, with their gaps on HAMCP-601.
+  candidates stay; the retirement branch and the per-twin gap lists go to
+  HAMCP-601.
 - Moved to 2.15: personal-data fields of the native zone, to-do and
   overview reads (HAMCP-599), the full assistant exposure list
   (HAMCP-600), the remaining parity gaps of the delegated twins that stay

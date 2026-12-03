@@ -67,8 +67,10 @@ request binds their evidence.
 | HAMCP-592 | `get_blueprint` parsed fields and sanitized `data` (A6) | landed, #623 (a6ad5740); `tests/test_hamcp592_blueprint_envelope.py`; the A6 get rows in `tests/test_hamcp592_parity_matrix.py` (path, domain, metadata, inputs and config at parity; name, used_by and yaml_source stay named gaps) |
 
 Did not land: the retirement of delegated twins (sheet B8; Josh, "Qp 1":
-none of the nine returned everything its twin returns, so all nine stay)
-and the HAMCP-530 design note (sheet B7).
+all nine stay in 2.14; design section 15.1 records the label, category and
+group twins at full parity with named exclusions, the other candidates
+keep named gaps, and the retirement goes to 2.15 under HAMCP-601) and the
+HAMCP-530 design note (sheet B7).
 
 ## 1. Source and offline acceptance
 
@@ -120,7 +122,8 @@ which steps are reads.
      `home_assistant_core_authority.observed_core_version`, with
      `identity_agreement` true, and `upstream_server_version` `9.2.0` from
      the read gateway and `upstream_dashboard`.
-2. **Item checks.** Reads only, in one Engineering process:
+2. **Item checks.** Reads only, in one Engineering process (the trace-watch
+   `list` below can save a local expiry sweep; see its line):
    - **HAMCP-591 lists.** `list_scenes`, `list_labels`,
      `list_categories` (with `scope`), `list_groups`, `list_helpers`,
      `list_dashboard_resources`, `list_zones` and `list_todo_lists` each
@@ -160,7 +163,11 @@ which steps are reads.
    - **HAMCP-594.** `get_dashboard_config` of one storage dashboard with
      `view` 0 returns `selection`, `configuration_scope` and `view_index`.
    - **HAMCP-595.** `set_automation_trace_watch` with `action` `list`
-     reports `stuck` and `stuck_basis` on each watch row.
+     reports `stuck` and `stuck_basis` on each watch row. `list` does not
+     call Home Assistant and does not add, renew or remove a watch by
+     request, but it runs the local retention sweep: a watch past its
+     expiry or a snapshot past retention is removed and the local index is
+     saved.
    - **HAMCP-463** (only if Alarmo is installed).
      `get_integration_inspection` reports `source_binding` `reply_shape_checks` and the installed
      version in `observed_manifest_version`.
