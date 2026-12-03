@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field, WithJsonSchema
+import yaml
 
 from .. import paging
 from .. import secret_paths
@@ -2167,6 +2168,217 @@ def _blueprint_base() -> Optional[str]:
     return None
 
 
+# HAMCP-592 A6 (ii): get_blueprint keeps ``data`` as the file text and adds
+# fields parsed from that same text. The parse is file-only, runs only on an
+# untruncated source, and refuses a document whose alias-expanded node graph
+# exceeds the bounds before anything is constructed. Q-N 1: ``data`` and the
+# parsed fields both pass the strict sanitizer; a clean file's text is
+# returned unchanged.
+MAX_BLUEPRINT_NODES = 10_000
+MAX_BLUEPRINT_DEPTH = 64
+BLUEPRINT_METADATA_KEYS = ("name", "description", "source_url", "author", "domain", "homeassistant")
+BLUEPRINT_TRUNCATION_MARKER = "\n... [truncated]"
+BLUEPRINT_USED_BY_WARNING = (
+    "used_by is not served: a file-only read cannot list what uses the blueprint (HAMCP-601)."
+)
+BLUEPRINT_PARSE_WARNING = (
+    "blueprint_parse_failed: the file is not a single YAML mapping; inputs and config "
+    "are omitted."
+)
+BLUEPRINT_TRUNCATED_WARNING = (
+    "blueprint_source_truncated: the file exceeds the read limit and is not parsed; "
+    "inputs and config are omitted."
+)
+BLUEPRINT_FIELDS_LIMIT_WARNING = "blueprint_fields_limit_exceeded: omitted to fit data: "
+# The order parsed fields leave the reply when they do not fit beside ``data``.
+_BLUEPRINT_FIELD_DROP_ORDER = ("config", "inputs", "blueprint_metadata", "name")
+# The inner envelope is never cut: the dispatcher bounds the public reply and
+# reports what it removed. ``data`` comes from at most MAX_CHARS source
+# characters or is cut to MAX_CHARS: JSON escapes one to at most six, and a
+# redaction marker is plain ASCII at most about three times the text it
+# replaces; the parsed fields fit the response limit.
+_BLUEPRINT_ENVELOPE_LIMIT = 8 * MAX_CHARS
+BLUEPRINT_STRUCTURE_WARNING = (
+    f"blueprint_structure_limit_exceeded: the document expands past {MAX_BLUEPRINT_NODES} "
+    f"nodes or {MAX_BLUEPRINT_DEPTH} levels; inputs and config are omitted."
+)
+
+
+class _BlueprintLoader(yaml.SafeLoader):
+    """SafeLoader for one blueprint: ``!input`` is named, every other tag is ``None``."""
+
+
+_BlueprintLoader.add_constructor(
+    "!input", lambda loader, node: {"__input__": str(loader.construct_scalar(node))}
+)
+# Any tag without a safe constructor (``!secret``, ``!env_var``, ``!include``,
+# ``!!python/...``) becomes None: never resolved, never echoed.
+_BlueprintLoader.add_constructor(None, lambda loader, node: None)
+
+
+def _blueprint_graph_within_bounds(root) -> bool:
+    """Whether the composed graph, aliases expanded, stays within the node and depth bounds."""
+
+    sizes: dict[int, tuple[int, int]] = {}
+
+    # ``(expanded nodes, expanded height)`` below one node. A recursive alias
+    # (``&a [*a]``) has no finite depth, so the depth bound also ends a cycle.
+    def size(node, depth: int) -> tuple[int, int]:
+        if depth > MAX_BLUEPRINT_DEPTH:
+            return MAX_BLUEPRINT_NODES + 1, 0
+        if id(node) in sizes:
+            total, height = sizes[id(node)]
+            # A shared node an alias reaches deeper than its first visit must
+            # still fit the depth bound there.
+            return (total if depth + height <= MAX_BLUEPRINT_DEPTH else MAX_BLUEPRINT_NODES + 1), height
+        total, height = 1, 0
+        if isinstance(node, yaml.MappingNode):
+            children = [item for pair in node.value for item in pair]
+        elif isinstance(node, yaml.SequenceNode):
+            children = list(node.value)
+        else:
+            children = []
+        for child in children:
+            child_total, child_height = size(child, depth + 1)
+            total += child_total
+            height = max(height, child_height + 1)
+            if total > MAX_BLUEPRINT_NODES:
+                break
+        sizes[id(node)] = (total, height)
+        return total, height
+
+    return size(root, 0)[0] <= MAX_BLUEPRINT_NODES
+
+
+def _json_scalar(value):
+    return value.isoformat() if hasattr(value, "isoformat") else None
+
+
+def _parse_blueprint(text: str) -> tuple[Optional[dict], Optional[str]]:
+    """``(document, None)`` or ``(None, warning)`` for one untruncated blueprint text."""
+
+    try:
+        # The reader rejects a non-printable character as it is constructed.
+        loader = _BlueprintLoader(text)
+    except Exception:
+        return None, BLUEPRINT_PARSE_WARNING
+    try:
+        root = loader.get_single_node()
+        if root is None or not isinstance(root, yaml.MappingNode):
+            return None, BLUEPRINT_PARSE_WARNING
+        if not _blueprint_graph_within_bounds(root):
+            return None, BLUEPRINT_STRUCTURE_WARNING
+        value = loader.construct_document(root)
+        # Plain JSON values only: dates become ISO text, keys become strings.
+        document = json.loads(json.dumps(value, default=_json_scalar, allow_nan=False))
+    except Exception:
+        return None, BLUEPRINT_PARSE_WARNING
+    finally:
+        loader.dispose()
+    return (document, None) if isinstance(document, dict) else (None, BLUEPRINT_PARSE_WARNING)
+
+
+def _blueprint_reply(path: str, domain: str, text: str) -> tuple[Optional[str], dict, list[str]]:
+    """The sanitized ``data``, metadata fields and warnings for one blueprint read.
+
+    ``text`` is the whole file. It is sanitized whole, without a string bound,
+    and only then cut to MAX_CHARS, so a secret across the cut is still found;
+    a cut can end inside a redaction marker. The truncation marker is appended
+    after the pass: the sanitizer would read it as a collision.
+    """
+
+    truncated = len(text) > MAX_CHARS
+    warnings = [BLUEPRINT_USED_BY_WARNING]
+    document, failure = (None, BLUEPRINT_TRUNCATED_WARNING) if truncated else _parse_blueprint(text)
+    section = document.get("blueprint") if document is not None else None
+    section = section if isinstance(section, dict) else {}
+    fields: dict[str, Any] = {
+        "path": path,
+        "domain": domain,
+        "name": section.get("name"),
+        "blueprint_metadata": {key: section.get(key) for key in BLUEPRINT_METADATA_KEYS},
+    }
+    if failure is None:
+        inputs = section.get("input")
+        fields["inputs"] = inputs if isinstance(inputs, dict) else {}
+        fields["config"] = document
+    else:
+        warnings.append(failure)
+    sanitation = sanitize_untrusted_data(
+        _scalar_literals(fields),
+        known_secrets=(ACCESS_SECRET, HA_TOKEN),
+        max_string=2_048,
+    )
+    source = sanitize_untrusted_data(text, known_secrets=(ACCESS_SECRET, HA_TOKEN))
+    data = source.value if isinstance(source.value, str) else None
+    if data is not None and truncated:
+        data = data[:MAX_CHARS] + BLUEPRINT_TRUNCATION_MARKER
+    if sanitation.failed_closed or source.failed_closed:
+        warnings.append("One or more unsafe fields were replaced because sanitization failed.")
+    fields = _restore_scalars(fields, sanitation.value)
+    return data, _fit_blueprint_fields(fields, data, warnings), warnings
+
+
+# The sanitizer passes booleans and numbers unread, and YAML reads unquoted
+# digits (``482910376655``, ``4829_1037_6655``, ``0x1F``) as numbers. So the
+# parsed fields are scanned with each boolean and number as the JSON literal
+# the reply would carry; a literal the scan leaves unchanged goes back as its
+# value, and a changed one keeps the sanitized text.
+def _scalar_literals(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _scalar_literals(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scalar_literals(item) for item in value]
+    if isinstance(value, (bool, int, float)):
+        return json.dumps(value)
+    return value
+
+
+def _restore_scalars(original: Any, sanitized: Any) -> Any:
+    if isinstance(original, (bool, int, float)):
+        return original if sanitized == json.dumps(original) else sanitized
+    # The sanitizer keeps a mapping's order; a changed length means a key
+    # collided, and then the sanitized value is kept as it is.
+    if isinstance(original, dict) and isinstance(sanitized, dict) and len(original) == len(sanitized):
+        return {
+            key: _restore_scalars(item, safe)
+            for item, (key, safe) in zip(original.values(), sanitized.items())
+        }
+    if isinstance(original, list) and isinstance(sanitized, list) and len(original) == len(sanitized):
+        return [_restore_scalars(item, safe) for item, safe in zip(original, sanitized)]
+    return sanitized
+
+
+def _compact_size(value: Any) -> int:
+    return len(json.dumps(value, separators=(",", ":"), default=str))
+
+
+def _fit_blueprint_fields(fields: dict, text: Optional[str], warnings: list[str]) -> dict:
+    """Drop parsed fields, in a fixed order, until they fit beside ``data``.
+
+    The fields take only the room ``data``, the warnings and the dispatcher's
+    own metadata leave. ``path``, ``domain`` and the warnings always stay, so
+    a source within a few hundred characters of the outer response bound can
+    now lose ``data`` to that bound where it did not before; the reply then
+    reports ``/data`` omitted and the read partial, as an over-bound source
+    always has.
+    """
+
+    budget = SETTINGS.response_size_limit - _DISPATCH_METADATA_RESERVE - _compact_size(
+        {"data": text, "warnings": [*warnings, BLUEPRINT_FIELDS_LIMIT_WARNING + ", ".join(_BLUEPRINT_FIELD_DROP_ORDER)]}
+    )
+    omitted = []
+    for key in _BLUEPRINT_FIELD_DROP_ORDER:
+        if _compact_size(fields) <= budget:
+            break
+        if key in fields:
+            fields.pop(key)
+            omitted.append(key)
+    if omitted:
+        warnings.append(BLUEPRINT_FIELDS_LIMIT_WARNING + ", ".join(omitted))
+    return fields
+
+
 @mcp.tool()
 async def list_blueprints(domain: str = "automation") -> str:
     """List installed blueprints for a domain ('automation' or 'script'),
@@ -2203,9 +2415,15 @@ async def get_blueprint(path: str, domain: str = "automation") -> str:
         return f"Not found: {os.path.relpath(full, root)} (use list_blueprints to see installed paths)."
     with open(full, encoding="utf-8") as f:
         text = f.read()
-    if len(text) > MAX_CHARS:
-        text = text[:MAX_CHARS] + "\n... [truncated]"
-    return text
+    data, metadata, warnings = _blueprint_reply(os.path.relpath(full, root), domain, text)
+    return await run_structured(
+        "get_blueprint",
+        "Read the blueprint source file.",
+        lambda: data,
+        warnings=warnings,
+        metadata=metadata,
+        response_limit=_BLUEPRINT_ENVELOPE_LIMIT,
+    )
 
 
 @mcp.tool()
