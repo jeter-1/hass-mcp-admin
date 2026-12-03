@@ -220,15 +220,17 @@ class InspectionContractTests(unittest.IsolatedAsyncioTestCase):
         for item in report["evidence_entries"]:
             self.assertEqual(resolve(raw[item["source_id"]], item["pointer"]), item["value"])
 
-    async def test_unknown_version_stops_before_integration_callbacks(self):
+    async def test_unknown_version_is_read_and_reported_not_enforced(self):
+        # HAMCP-463: an Alarmo update whose replies match the shapes is read.
         raw = fixture()
         raw["manifest"]["version"] = "99.0.0"
         service, client, _, _, token = setup_service(raw)
         self.addCleanup(end_request, token)
-        with self.assertRaisesRegex(InspectionError, "") as found:
-            await service.inspect(alarm_entity_id=TARGET)
-        self.assertEqual(found.exception.reason, "integration_version_unsupported")
-        self.assertEqual([k for k, _ in client.calls], [c.ReadKind.MANIFEST])
+        report = await service.inspect(alarm_entity_id=TARGET)
+        self.assertEqual(report["assessment"], "complete")
+        self.assertEqual(report["compatibility"]["observed_manifest_version"], "99.0.0")
+        self.assertEqual(report["compatibility"]["source_binding"], "reply_shape_checks")
+        self.assertEqual(len(client.calls), 9)
 
     async def test_missing_authority_zero_requests_and_no_partial_workaround(self):
         service, client, core, _, token = setup_service()

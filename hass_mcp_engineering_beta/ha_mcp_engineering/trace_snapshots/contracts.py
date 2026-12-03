@@ -180,7 +180,11 @@ CHURN_EVICTIONS = WATCH_QUOTA
 # HAMCP-389 (Josh, B6): a watch that holds its whole quota and refused a run
 # as ``failures_protected`` inside the recent window is stuck: its snapshots
 # are kept until the 90-day retention unless a new failure replaces one.
-# Health names such watches; ``remove`` with ``drop_snapshots`` clears them.
+# HAMCP-595 (B11): a full watch is also stuck when its held snapshots, read
+# from the persisted index and records, leave nothing its next novel
+# non-failure run could evict, so it stays stuck after a restart;
+# ``stuck_basis`` says which. Health names such watches; ``remove`` with
+# ``drop_snapshots`` clears them.
 
 RUN_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 # Caller attribution (a 12-hex caller hash, "anonymous" or "trace_watch").

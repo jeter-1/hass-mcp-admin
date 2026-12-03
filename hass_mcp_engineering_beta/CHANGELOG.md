@@ -18,6 +18,9 @@ release pull request completes this entry.
   595, 585, 574, 594, 596, 587, 588, 589, 593, 586, 575 and 580. None has
   landed yet.
 - New in-progress `V2_4_2_BETA18` release notes and acceptance contract.
+- `ha_search` adds the `not_searched` code `body_id_withheld`: the number of
+  automation and script file items whose id or key was withheld (counted in
+  items; `body_not_read` counts entities) (HAMCP-596).
 - Rollback: pending; stated by the final release pull request.
 
 ## 2.4.2-beta.17 - 2.13.0 build, all items landed (HAMCP-573)

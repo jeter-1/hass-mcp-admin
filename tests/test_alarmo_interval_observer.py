@@ -2579,9 +2579,15 @@ class WorkflowBindingTests(unittest.TestCase):
         self.assertEqual(script.count('--sha256 "$REAL_HA_CORE_SOURCE_SHA256"'), 1)
         self.assertIn('--sha256 "$REAL_HA_CORE_SOURCE_SHA256" \\\n'
                       '     && printf \'%s  %s\\n\' "$REAL_HA_CORE_SOURCE_SHA256"', script)
-        # No pinned Core commit or digest survives in the workflow step itself.
+        # HAMCP-586: both reads go through the digest-verified archive cache.
+        self.assertEqual(script.count('--cache-dir "$RUNNER_TEMP/codeload-cache"'), 2)
+        # No pinned Core commit or digest survives in the workflow step itself; the only
+        # pins are the Alarmo commit and its profile's archive digest (HAMCP-586).
+        alarmo_digest = json.loads((ROOT / "tests/fixtures/integration_inspection/alarmo_profile.json")
+                                   .read_text())["archive_sha256"]
         self.assertEqual(re.findall(r"\b[0-9a-f]{40}\b", script), [acceptance.COMMIT])
-        self.assertEqual(re.findall(r"\b[0-9a-f]{64}\b", script), [])
+        self.assertEqual(re.findall(r"\b[0-9a-f]{64}\b", script), [alarmo_digest])
+        self.assertIn(f"--sha256 '{alarmo_digest}' --cache-dir", script)
         self.assertIn("'alarmo_interval_observer:' \"  core_version: \\\"$HA_CONTRACT_VERSION\\\"\"", script)
         self.assertIn("'beta23_device_fixture:' \"  baseline_core_version: \\\"$HA_CONTRACT_VERSION\\\"\"", script)
 
