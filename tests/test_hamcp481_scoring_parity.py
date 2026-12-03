@@ -414,6 +414,18 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/helper_settings/service.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-591: the native list tools read through the same fixed
+            # Core read contracts and the session's INVALID marker.
+            ("ha_mcp_engineering/native_reads/contracts.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/native_reads/projections.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",

@@ -1,0 +1,196 @@
+"""Fixed read contracts for the native lists (HAMCP-591, release 2.14.0).
+
+Release 2.14.0 decision sheet, approved by Josh as recommended (relayed by
+the architect, 2026-12-02): native reads replace delegated ha-mcp reads, and
+no personal field is returned (B1). Each list reads only fixed rows of
+``search.core_contracts.READS`` under the request's Core lease, projects a
+closed field set and pages with the PC-1 cursor (``paging``). No write,
+service call, reload, subscription or delegated read is reachable.
+
+``list_scenes`` (HAMCP-445) lists ``scene.*`` rows of ``GET /api/states``
+with each scene's platform from ``config/entity_registry/list``. Home
+Assistant Core 2026.11.3 scene attributes (``components/homeassistant/scene.py``
+375-382): ``entity_id`` (the member entity ids) and ``id`` (the stored id of
+a UI scene), beside ``friendly_name`` and ``icon``. An integration's scene
+may have neither ``entity_id`` nor ``id``. A scene's state is the time it was
+last activated; it, the context and every other attribute are withheld.
+
+``list_labels`` and ``list_categories`` read the whole label registry rows
+and one scope's category registry rows (Core 2026.11.3
+``components/config/label_registry.py`` 156-166 and
+``category_registry.py`` 129-137): ids, names, icons, the label colour and
+description, and float creation and change times. ``list_groups`` lists
+``group.*`` rows of ``GET /api/states`` (``components/group/entity.py``
+288-298: ``entity_id`` members, ``order``, ``auto`` only for groups a
+service created) with the state's times and context (kept, sheet B2).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+from typing import Any
+
+from ..errors import ErrorCode, GovernanceError
+from ..paging import MAX_CURSOR_CHARS
+from ..search import core_contracts as core
+
+
+DEFAULT_LIMIT = 100
+MAX_LIMIT = 200
+# Untrusted text longer than this is shortened by the shared sanitizer.
+MAX_TEXT = 1024
+# A member list keeps its first entity ids; the rest are counted.
+MAX_MEMBERS = 200
+
+ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
+# A label id is Core ``slugify`` output; a category id is a ULID. A stored id
+# outside the pattern is still listed, only not selectable by filter.
+LABEL_ID = re.compile(r"[a-z0-9_]{1,255}\Z")
+CATEGORY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
+
+
+@dataclass(frozen=True, slots=True)
+class Filter:
+    """One optional or required string argument with a closed pattern."""
+
+    name: str
+    pattern: re.Pattern
+    required: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ListContract:
+    name: str
+    schema: str
+    profile: str
+    reads: tuple[str, ...]  # dispatch order
+    requirements: tuple[str, ...]  # canonical order (core.requirements_for)
+    row_key: str  # the reply's row list
+    identity: str  # each row's identity field
+    partial_reasons: frozenset[str]
+    filters: tuple[Filter, ...] = ()
+
+
+_ROW_REASONS = frozenset({
+    "malformed_rows",       # Core rows without a usable id were dropped
+    "duplicate_rows",       # rows claiming one identity were dropped
+    "field_drift",          # a returned field had an unexpected kind
+    "redacted_by_policy",   # the shared sanitizer withheld text
+    "truncated_text",       # the shared sanitizer shortened text
+})
+
+SCENES = ListContract(
+    name="list_scenes",
+    schema="scene-list-v1",
+    profile="scene-list-read-v1",
+    reads=("states", "entity_registry"),
+    requirements=core.requirements_for(("states", "entity_registry")),
+    row_key="scenes",
+    identity="entity_id",
+    partial_reasons=frozenset({
+        "malformed_rows",            # Core state or registry rows without a usable id were dropped
+        "duplicate_rows",            # rows claiming one identity were dropped
+        "field_drift",               # a returned field had an unexpected kind
+        "entity_registry_unavailable",  # platforms could not be resolved
+        "member_list_truncated",     # a scene listed more than MAX_MEMBERS entities
+        "redacted_by_policy",        # the shared sanitizer withheld text
+        "truncated_text",            # the shared sanitizer shortened text
+    }),
+)
+LABELS = ListContract(
+    name="list_labels",
+    schema="label-list-v1",
+    profile="label-list-read-v1",
+    reads=("label_rows",),
+    requirements=core.requirements_for(("label_rows",)),
+    row_key="labels",
+    identity="label_id",
+    partial_reasons=_ROW_REASONS,
+    filters=(Filter("label_id", LABEL_ID, False),),
+)
+CATEGORIES = ListContract(
+    name="list_categories",
+    schema="category-list-v1",
+    profile="category-list-read-v1",
+    reads=("category_rows",),
+    requirements=core.requirements_for(("category_rows",)),
+    row_key="categories",
+    identity="category_id",
+    partial_reasons=_ROW_REASONS,
+    # The scope pattern is the Core read's own (``core.CATEGORY_SCOPE``).
+    filters=(Filter("scope", core.CATEGORY_SCOPE, True), Filter("category_id", CATEGORY_ID, False)),
+)
+GROUPS = ListContract(
+    name="list_groups",
+    schema="group-list-v1",
+    profile="group-list-read-v1",
+    reads=("state_rows",),
+    requirements=core.requirements_for(("state_rows",)),
+    row_key="groups",
+    identity="entity_id",
+    partial_reasons=_ROW_REASONS | {"member_list_truncated"},  # a group listed more than MAX_MEMBERS
+)
+CONTRACTS = {contract.name: contract for contract in (LABELS, CATEGORIES, GROUPS, SCENES)}
+
+# ``unresolved``: the registry was unreadable, dropped rows or drifted, so
+# no answer is given; ``not_registered``: a complete registry has no entry.
+PLATFORM_STATUSES = frozenset({"resolved", "not_registered", "unresolved"})
+
+
+REFUSAL_REASONS = frozenset({
+    "authority_unavailable", "sources_unavailable", "invalid_arguments", "sanitization_failed",
+})
+
+
+def refusal(reason: str) -> GovernanceError:
+    """A refusal; only a closed reason reaches error and audit serialization.
+
+    A plain ``GovernanceError``, not a new exception class: the client error
+    names are a closed set (``errors.CLIENT_ERROR_NAMES``, HAMCP-570).
+    """
+
+    if reason not in REFUSAL_REASONS:
+        reason = "sources_unavailable"
+    code = {
+        "authority_unavailable": ErrorCode.PROVIDER_UNAVAILABLE,
+        "invalid_arguments": ErrorCode.INVALID_REQUEST,
+    }.get(reason, ErrorCode.ANALYSIS_UNAVAILABLE)
+    return GovernanceError(code, details={"reason": reason})
+
+
+@dataclass(frozen=True, slots=True)
+class ListRequest:
+    limit: int
+    cursor: str
+    filters: tuple[tuple[str, str], ...] = ()  # (name, value), contract order; absent ones omitted
+
+    def get(self, name: str) -> str | None:
+        return dict(self.filters).get(name)
+
+
+def validate_list_arguments(arguments: Any, contract: ListContract) -> ListRequest:
+    """Validate raw caller arguments before the SDK can coerce them.
+
+    A refused value is never reflected: every refusal is the one closed
+    ``invalid_arguments`` reason. An optional filter may be null (absent).
+    """
+
+    allowed = ALLOWED_LIST_ARGUMENTS | {rule.name for rule in contract.filters}
+    if type(arguments) is not dict or not set(arguments) <= allowed:
+        raise refusal("invalid_arguments")
+    limit = arguments.get("limit", DEFAULT_LIMIT)
+    if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
+        raise refusal("invalid_arguments")
+    cursor = arguments.get("cursor", "")
+    if type(cursor) is not str or len(cursor) > MAX_CURSOR_CHARS:
+        raise refusal("invalid_arguments")
+    filters = []
+    for rule in contract.filters:
+        value = arguments.get(rule.name)
+        if value is None and not rule.required:
+            continue
+        if type(value) is not str or rule.pattern.fullmatch(value) is None:
+            raise refusal("invalid_arguments")
+        filters.append((rule.name, value))
+    return ListRequest(limit, cursor, tuple(filters))

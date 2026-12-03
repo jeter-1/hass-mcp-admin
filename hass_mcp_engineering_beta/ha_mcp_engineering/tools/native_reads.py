@@ -1,0 +1,209 @@
+"""Public native read-only lists (HAMCP-591: labels, categories, groups;
+scenes, HAMCP-445).
+
+The input boundary validates the raw arguments before SDK coercion and never
+reflects a refused value. Each report reuses native search's Core read
+session factory (``tools.search.SEARCH``), configured at application start,
+so it reads only the fixed ``search.core_contracts`` reads under this
+request's Core lease. Nothing falls back to a delegated read.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from mcp.server.fastmcp.tools.base import Tool
+from mcp.types import ToolAnnotations
+from pydantic import Field
+
+from .. import paging
+from ..errors import ErrorCode, GovernanceError
+from ..incident_logs.cursor import CursorCodec
+from ..native_reads import contracts, service
+from ..providers.routing import native_list_policy_allows_read
+from ..request_context import current_telemetry
+from ..tool_framework import run_structured
+from .compatibility import SETTINGS, ListCursor
+from .search import SEARCH
+
+SCENE_CURSORS = CursorCodec(contracts.SCENES.name)
+LABEL_CURSORS = CursorCodec(contracts.LABELS.name)
+CATEGORY_CURSORS = CursorCodec(contracts.CATEGORIES.name)
+GROUP_CURSORS = CursorCodec(contracts.GROUPS.name)
+DATA_PROVIDERS = ("direct_ha_api",)
+
+_READ_ANNOTATIONS = ToolAnnotations(
+    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
+)
+_SCENES_PARTIAL = ("The scene list is partial: see partial_reasons and each scene's invalid_fields "
+                   "and platform_status.")
+_ROWS_PARTIAL = "The list is partial: see partial_reasons and each row's invalid_fields."
+_GROUPS_PARTIAL = ("The group list is partial: see partial_reasons, each group's invalid_fields "
+                   "and entity_ids_truncated.")
+_REDACTED = ("Engineering withheld credential-like text or shortened long strings; see "
+             "redaction.")
+
+
+def _response_limit() -> int:
+    return min(60_000, SETTINGS.response_size_limit)
+
+
+async def _run(contract: contracts.ListContract, summary: str, partial_warning: str,
+               arguments: dict, report) -> str:
+    metadata = {"provider": "engineering", "data_providers": list(DATA_PROVIDERS),
+                "fallback": "none", "fallback_occurred": False, "completeness": "failed"}
+    warnings: list[str] = []
+
+    async def action():
+        if not native_list_policy_allows_read(contract.name):
+            raise GovernanceError(ErrorCode.PROVIDER_PROHIBITED)
+        request = contracts.validate_list_arguments(arguments, contract)
+        if SEARCH.session_factory is None:
+            raise contracts.refusal("authority_unavailable")
+        reply = await report(
+            request, session_factory=SEARCH.session_factory, known_secrets=SEARCH.known_secrets,
+            budget=_response_limit() - paging.ENVELOPE_RESERVE_CHARS,
+        )
+        metadata["completeness"] = reply["completeness"]
+        if reply["partial_reasons"]:
+            warnings.append(partial_warning)
+        if reply["redaction"]["redacted_field_count"] or reply["redaction"]["truncated_field_count"]:
+            warnings.append(_REDACTED)
+        telemetry = current_telemetry()
+        if telemetry:
+            telemetry.completeness = reply["completeness"]
+            telemetry.result_status = "partial" if reply["partial_reasons"] else "success"
+        return reply
+
+    return await run_structured(contract.name, summary, action, warnings=warnings,
+                                metadata=metadata, response_limit=_response_limit())
+
+
+async def list_scenes(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant scenes. Read-only.
+
+    Each scene's entity_id, name, icon, scene_id (the stored id of a UI
+    scene; null for most integration scenes), platform (from the entity
+    registry, with platform_status), member_count and entity_ids (its
+    member entities, first 200, with entity_ids_truncated). A scene's body,
+    its state (the time it was last activated) and its context are never
+    returned. Pages in entity_id order: pass next_cursor back as cursor
+    while has_more is true; a changed scene set refuses the cursor. An
+    unreadable entity registry or an unexpected field makes the result
+    partial with reasons. Never activates, creates, changes, reloads or
+    deletes a scene.
+    """
+
+    return await _run(contracts.SCENES, "Returned scenes.", _SCENES_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_scenes(request, codec=SCENE_CURSORS, **kwargs))
+
+
+def _present(**filters) -> dict:
+    # An omitted optional filter is absent, as the raw boundary treats null.
+    return {name: value for name, value in filters.items() if value is not None}
+
+
+async def list_labels(
+    label_id: Annotated[str | None, Field(strict=True, max_length=255, pattern=r"^[a-z0-9_]+$")] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant labels. Read-only.
+
+    Each label's label_id, name, color, icon, description, created_at and
+    modified_at (Unix times). Pass label_id to return only that label (an
+    unknown id returns an empty list). Pages in label_id order: pass
+    next_cursor back as cursor while has_more is true; a changed label set
+    refuses the cursor. An unexpected field makes the result partial with
+    reasons. Never creates, changes or deletes a label.
+    """
+
+    return await _run(contracts.LABELS, "Returned labels.", _ROWS_PARTIAL,
+                      {"limit": limit, "cursor": cursor, **_present(label_id=label_id)},
+                      lambda request, **kwargs: service.list_labels(request, codec=LABEL_CURSORS, **kwargs))
+
+
+async def list_categories(
+    scope: Annotated[str, Field(strict=True, max_length=32, pattern=r"^[a-z_]+$")],
+    category_id: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[0-9A-Za-z]+$")] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant categories of one scope. Read-only.
+
+    scope is the area that owns the categories, for example automation,
+    script, scene or helpers. Each category's category_id, name, icon,
+    created_at and modified_at (Unix times), with its scope. Pass
+    category_id to return only that category (an unknown id returns an
+    empty list). Pages in category_id order: pass next_cursor back as
+    cursor while has_more is true; a changed category set refuses the
+    cursor. An unexpected field makes the result partial with reasons.
+    Never creates, changes or deletes a category.
+    """
+
+    return await _run(contracts.CATEGORIES, "Returned categories.", _ROWS_PARTIAL,
+                      {"limit": limit, "cursor": cursor, "scope": scope, **_present(category_id=category_id)},
+                      lambda request, **kwargs: service.list_categories(request, codec=CATEGORY_CURSORS, **kwargs))
+
+
+async def list_groups(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant old-style groups (group.* entities). Read-only.
+
+    Each group's entity_id, object_id, friendly_name, icon, state,
+    member_count and entity_ids (its members, first 200, with
+    entity_ids_truncated), order, auto (true for a group a service
+    created), last_changed, last_updated, last_reported and context (id,
+    parent_id, user_id). Group helpers of other domains (light.*, switch.*
+    and so on) are not listed. Pages in entity_id order: pass next_cursor
+    back as cursor while has_more is true; a changed group set refuses the
+    cursor. An unexpected field makes the result partial with reasons.
+    Never creates, changes, reloads or deletes a group.
+    """
+
+    return await _run(contracts.GROUPS, "Returned groups.", _GROUPS_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_groups(request, codec=GROUP_CURSORS, **kwargs))
+
+
+class NativeListTool(Tool):
+    async def run(self, arguments, context=None, convert_result=False):
+        try:
+            contracts.validate_list_arguments(arguments, contracts.CONTRACTS[self.name])
+        except GovernanceError:
+            # The refused value is never reflected.
+            async def invalid():
+                raise contracts.refusal("invalid_arguments")
+            rendered = await run_structured(self.name, "", invalid,
+                metadata={"provider": "none", "fallback_occurred": False},
+                response_limit=_response_limit())
+            return self.fn_metadata.convert_result(rendered) if convert_result else rendered
+        return await super().run(arguments, context, convert_result)
+
+
+def _registered(function) -> Tool:
+    tool = NativeListTool.from_function(function, annotations=_READ_ANNOTATIONS)
+    tool.parameters["additionalProperties"] = False
+    return tool
+
+
+def registered_scenes_tool() -> Tool:
+    return _registered(list_scenes)
+
+
+def registered_labels_tool() -> Tool:
+    return _registered(list_labels)
+
+
+def registered_categories_tool() -> Tool:
+    return _registered(list_categories)
+
+
+def registered_groups_tool() -> Tool:
+    return _registered(list_groups)

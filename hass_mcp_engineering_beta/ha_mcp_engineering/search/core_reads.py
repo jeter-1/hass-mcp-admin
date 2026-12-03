@@ -92,6 +92,9 @@ def rest_route(name: str, *values: str):
 
     if name == "states" and not values:
         return rest_path("/states")
+    if name == "state_rows" and not values:
+        # HAMCP-591: the same route, kept whole for the native group list.
+        return rest_path("/states")
     raise c.CoreReadError("invalid_arguments")
 
 
@@ -325,6 +328,15 @@ class CoreReadSession:
         else:
             call = lambda: self.client.command({"type": read.command})  # noqa: E731
         raw, reason = await self._dispatch(call)
+        return self._record(_unavailable(name, reason) if reason else project_rows(name, raw))
+
+    async def scoped_inventory(self, name: str, scope: str) -> ReadResult:
+        """HAMCP-591: a whole list read for one ``scope`` (the category
+        registry)."""
+
+        self._declared(name, "scoped_rows")
+        payload = c.scoped_payload(name, scope)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason else project_rows(name, raw))
 
     async def batch(self, name: str, items) -> ReadResult:

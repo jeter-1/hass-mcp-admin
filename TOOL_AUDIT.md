@@ -2,6 +2,72 @@
 
 Date: 2026-07-10
 
+## Label, category and group lists (2.14.0 build, HAMCP-591)
+
+`list_labels`, `list_categories` and `list_groups` are native, read-only,
+Engineering-owned evidence tools (Josh, 2.14.0 decision sheet: "Approve
+sheet as recommended"; Q-A for their three fixed reads):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policies `label_list_read_v1`,
+  `category_list_read_v1` and `group_list_read_v1` (trust profiles
+  `label-list-read-v1`, `category-list-read-v1` and `group-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped in the HAMCP-164 Core gate to `core.non_device_registry_read`
+  (labels), `core.basic_websocket_read` (categories) and
+  `core.basic_rest_read` (groups).
+
+`list_labels` lists the label registry (`config/label_registry/list`): each
+label's id, name, color, icon, description and created/modified times, with
+an optional `label_id` filter. `list_categories` lists one scope's category
+registry (`config/category_registry/list` with a required `scope`): each
+category's id, name, icon and created/modified times, with an optional
+`category_id` filter. `list_groups` lists every `group.*` entity from
+`GET /api/states`: its object id, friendly name, icon, state, member entity
+ids (at most 200, with the full count and a truncation flag), order, auto,
+state times and context (`id`, `parent_id`, `user_id`; sheet B2). Each
+filter is a closed pattern; a value outside it refuses the call before any
+read. A drifted field is null and named in `invalid_fields`. Pages of up to
+200 (default 100) by identity with the shared PC-1 cursor, bound to the
+filters. A drifted field, dropped rows, a capped member list, or a redaction
+or truncation makes the result partial with reasons; an unreadable source
+refuses the call. None of them creates, changes, reloads or deletes
+anything. The delegated `ha_config_get_label`, `ha_config_get_category` and
+`ha_config_list_groups` are unchanged; their retirement is a later PR
+(sheet B8).
+
+## Scene list (2.14.0 build, HAMCP-445, HAMCP-591)
+
+`list_scenes` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `scene_list_read_v1`
+  (trust profile `scene-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_rest_read` and `core.non_device_registry_read` in the
+  HAMCP-164 Core gate.
+
+It lists every `scene.*` entity from `GET /api/states` with its friendly
+name, icon, stored scene id (the `id` attribute, null for an integration
+scene), member entity ids (at most 200, with the full count and a truncation
+flag) and its platform from the entity registry with `platform_status`
+(`resolved`, `not_registered` or `unresolved`). A scene's state (its last
+activation time), its context and every other attribute are not returned;
+a drifted field is null and named in `invalid_fields`. Pages of up to 200
+(default 100) by `entity_id` with the shared PC-1 cursor. An unreadable
+entity registry, a drifted field, a capped member list, or a redaction or
+truncation makes the result partial with reasons; unreadable states refuse
+the call. It never activates, creates, changes, reloads or deletes a scene,
+and never reads a scene body. The delegated `ha_config_get_scene` is
+unchanged.
+
 ## Dashboard view and card slices (2.14.0 build, HAMCP-594)
 
 There is no new tool, route, upstream argument, permission or Home Assistant

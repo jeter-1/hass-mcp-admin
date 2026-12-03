@@ -69,6 +69,16 @@ not from Core. ``CONFIG_FILES`` below is that one internal mounted source,
 pinned beside the Core reads: it is not a Core read, takes no Core lease and
 adds no Core requirement. ``config_files.py`` holds the same values and a
 test pins the two equal.
+
+HAMCP-591 (2.14.0, Q-A, additive only): three rows for the native list
+tools (``native_reads``), which native search never declares.
+``label_rows`` and ``state_rows`` repeat the ``label_registry`` and
+``states`` commands kept whole, so the native list projections choose
+their own fields. ``category_rows`` is ``config/category_registry/list``
+with its required ``scope`` (Core 2026.11.3
+``components/config/category_registry.py``: no admin check). It is a
+``scoped_rows`` read, sent only through ``scoped_payload``; an unscoped
+``inventory`` refuses it. The existing rows are unchanged.
 """
 
 from __future__ import annotations
@@ -87,6 +97,9 @@ ROW_ID = re.compile(r"[^\x00-\x1f\x7f]{1,255}\Z")
 # (``governance/dashboard_metadata.py`` ``URL_PATH_PATTERN``; a test binds
 # the two). A listed row outside it is not read.
 URL_PATH = re.compile(r"[a-z0-9_-]{1,256}\Z")
+# HAMCP-591: a category ``scope`` (the frontend sends ``automation``,
+# ``script``, ``scene`` and ``helpers``).
+CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\Z")
 
 # ``ha_core_readmission/source.py`` ``MAX_CORE_PROBE_ITEMS``: an inventory
 # longer than this fails closed (design section 6.3).
@@ -129,7 +142,7 @@ class CoreRead:
     command: str
     requirement: str
     attested: bool
-    shape: str  # "rows", "related", "entries" or "config"
+    shape: str  # "rows", "scoped_rows", "related", "entries" or "config"
     key: str | None = None  # the identity field of a row
     argument: re.Pattern[str] | None = None  # the grammar of one argument
 
@@ -164,6 +177,11 @@ READS = MappingProxyType({
         _rows("dashboards", "lovelace/dashboards/list", DASHBOARD, True, "url_path"),
         CoreRead("dashboard_config", "websocket", "lovelace/config", DASHBOARD, True, "config",
                  argument=URL_PATH),
+        # HAMCP-591: the native list tools' rows; native search never declares them.
+        _rows("label_rows", "config/label_registry/list", NON_DEVICE_REGISTRY, True, "label_id"),
+        CoreRead("state_rows", "rest", "GET /states", BASIC_REST, True, "rows", "entity_id"),
+        CoreRead("category_rows", "websocket", "config/category_registry/list", BASIC_WEBSOCKET, False,
+                 "scoped_rows", "category_id", argument=CATEGORY_SCOPE),
     )
 })
 
@@ -229,6 +247,11 @@ ROW_FIELDS = MappingProxyType({
     # Helper rows are kept whole: body search and the helper settings read
     # project the stored fields themselves.
     **{f"{domain}_list": MappingProxyType({"name": STR}) for domain in HELPER_SETTINGS_DOMAINS},
+    # HAMCP-591: kept whole; the native list projections check every field
+    # they return.
+    "label_rows": MappingProxyType({"name": STR}),
+    "state_rows": MappingProxyType({"state": STR, "attributes": MAPPING}),
+    "category_rows": MappingProxyType({"name": STR}),
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
 # (HAMCP-251); a present value must still be a bool. Core 2026.11.3 sends
@@ -240,7 +263,11 @@ OPTIONAL_FIELDS = MappingProxyType({
     "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
 })
 # Rows whose reply is reduced to the fields above; the others keep every field.
-WHOLE_ROWS = frozenset(f"{domain}_list" for domain in HELPER_SETTINGS_DOMAINS)
+WHOLE_ROWS = frozenset({
+    *(f"{domain}_list" for domain in HELPER_SETTINGS_DOMAINS),
+    # HAMCP-591: the native list tools' rows.
+    "label_rows", "state_rows", "category_rows",
+})
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).
 RELATED_TYPES = frozenset({
@@ -318,3 +345,15 @@ def config_payload(url_path) -> dict:
     if type(url_path) is not str or read.argument.fullmatch(url_path) is None:
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "url_path": url_path}
+
+
+def scoped_payload(name: str, scope) -> dict:
+    """HAMCP-591: one ``config/category_registry/list`` read for ``scope``;
+    refuses another read or a malformed scope."""
+
+    if name != "category_rows" or type(scope) is not str:
+        raise CoreReadError("invalid_arguments")
+    read = READS[name]
+    if read.argument.fullmatch(scope) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "scope": scope}

@@ -151,6 +151,13 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     # HAMCP-519: helper settings are configuration definitions of storage
     # helpers; the existing capability is reused, so no model changes.
     "get_helper_settings": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-445/591: the native scene, label, category and group lists are
+    # configuration definitions too; the existing capability is reused, so
+    # no model changes.
+    "list_scenes": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_labels": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_categories": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_groups": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -363,6 +370,26 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_helper_settings": {
         "policy_id": "helper_settings_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "config/entity_registry/list and the selected input_*/list, timer/list and counter/list collection reads in search.core_contracts.READS only, under the request's Core lease; allowlist projection, input_text initial as presence and length only, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_scenes": {
+        "policy_id": "scene_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (scene rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; allowlist projection without state, context or scene body, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_labels": {
+        "policy_id": "label_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config/label_registry/list (label_rows in search.core_contracts.READS) only, under the request's Core lease; allowlist projection, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_categories": {
+        "policy_id": "category_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config/category_registry/list with one closed-pattern scope (category_rows in search.core_contracts.READS) only, under the request's Core lease; allowlist projection, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_groups": {
+        "policy_id": "group_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (group rows; state_rows in search.core_contracts.READS) only, under the request's Core lease; allowlist projection, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -649,6 +676,23 @@ def native_search_policy_allows_read() -> bool:
 def helper_settings_policy_allows_read() -> bool:
     """HAMCP-519: fixed Core helper collection and registry reads only; no fallback."""
     decision = routing_for_tool("get_helper_settings")
+    return (
+        decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
+        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
+
+
+NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups"})
+
+
+def native_list_policy_allows_read(tool: str) -> bool:
+    """HAMCP-445/591: a native list reads its fixed Core rows only; no fallback."""
+    if tool not in NATIVE_LIST_TOOLS:
+        return False
+    decision = routing_for_tool(tool)
     return (
         decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
         and decision.route == CapabilityRoute.ENGINEERING_NATIVE

@@ -79,6 +79,11 @@ EXPECTED_TABLE = {
                    "rows"),
     "dashboard_config": ("websocket", "lovelace/config", "core.dashboard_configuration_read", True,
                          "config"),
+    # HAMCP-591 (Q-A, additive): the native list tools' rows, kept whole.
+    "label_rows": ("websocket", "config/label_registry/list", "core.non_device_registry_read", True, "rows"),
+    "state_rows": ("rest", "GET /states", "core.basic_rest_read", True, "rows"),
+    "category_rows": ("websocket", "config/category_registry/list", "core.basic_websocket_read", False,
+                      "scoped_rows"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -90,6 +95,9 @@ ATTESTING_CHECK = {
     "device_registry": "websocket_device_registry_list",
     "dashboards": "websocket_lovelace_dashboards_list",
     "dashboard_config": "websocket_lovelace_config_get",
+    # HAMCP-591: the same commands as ``label_registry`` and ``states``.
+    "label_rows": "websocket_label_registry_list",
+    "state_rows": "rest_states_list",
 }
 # HAMCP-501 W6 S1 b+: the body reads native search no longer has.
 REMOVED_READS = ("automation_config", "script_config", "scene_config")
@@ -326,7 +334,9 @@ class ContractTableTests(unittest.TestCase):
             self.assertFalse(hasattr(r, attribute), attribute)
         self.assertFalse(hasattr(CoreReadSession, "scene_config"))
         # HAMCP-447: a dashboard configuration is scored and dropped, never kept.
-        self.assertEqual({read.shape for read in c.READS.values()}, {"rows", "related", "entries", "config"})
+        # HAMCP-591: ``scoped_rows`` is the category registry list by scope.
+        self.assertEqual({read.shape for read in c.READS.values()},
+                         {"rows", "scoped_rows", "related", "entries", "config"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config", "GET /config/scene/config/{}"})
 
@@ -335,9 +345,14 @@ class ContractTableTests(unittest.TestCase):
         route = require_route(r.rest_route("states"), "GET")
         self.assertEqual(c.READS["states"].command, f"GET {route.template}")
         self.assertEqual(route.template, "/states")
-        # Only ``states`` has a route; S1 b+ removed the scene configuration GET.
+        # HAMCP-591: ``state_rows`` is the same reviewed route.
+        self.assertEqual(r.rest_route("state_rows"), r.rest_route("states"))
+        self.assertEqual(c.READS["state_rows"].command, c.READS["states"].command)
+        # Only ``states`` and ``state_rows`` have a route; S1 b+ removed the
+        # scene configuration GET.
         for name, arguments in (("states", ("x",)), ("scene_config", ()), ("scene_config", ("abc_1",)),
-                                ("area_registry", ()), ("search_related", ("light.kitchen",))):
+                                ("area_registry", ()), ("search_related", ("light.kitchen",)),
+                                ("state_rows", ("x",)), ("category_rows", ()), ("label_rows", ())):
             with self.subTest(name=name, arguments=arguments), self.assertRaises(c.CoreReadError) as error:
                 r.rest_route(name, *arguments)
             self.assertEqual(error.exception.reason, "invalid_arguments")
@@ -462,7 +477,7 @@ class InventoryTests(Base):
             with self.subTest(name):
                 self.calls.clear()
                 result = await session.inventory(name)
-                expected_call = (("rest", "GET", "/states", {}) if name == "states"
+                expected_call = (("rest", "GET", "/states", {}) if name in ("states", "state_rows")
                                  else ("command", {"type": read.command}))
                 self.assertEqual(self.calls, [expected_call])
                 self.assertEqual((result.status, result.reason, result.partial, result.dropped),
@@ -871,6 +886,18 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/helper_settings/service.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             ("ha_mcp_engineering/helper_settings/service.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-591: the native list tools read through the same fixed
+            # Core read contracts and the session's INVALID marker.
+            ("ha_mcp_engineering/native_reads/contracts.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/native_reads/projections.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
