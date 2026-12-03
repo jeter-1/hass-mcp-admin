@@ -352,6 +352,11 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # DASHBOARD_RESOURCES and ASSISTANT_EXPOSURE requirements).
     "list_dashboard_resources": ("core.basic_websocket_read",),
     "get_assistant_exposure": ("core.basic_websocket_read",),
+    # HAMCP-591: GET /api/states with config/entity_registry/list, and GET
+    # /api/states with todo/item/list (native_reads.contracts ZONES and
+    # TODO_LISTS requirements).
+    "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),
+    "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),
     # HAMCP-225: trace/list and trace/get with domain automation only.
     "capture_automation_trace": ("core.automation_trace_read",),
     "render_template": ("core.template_semantics",),

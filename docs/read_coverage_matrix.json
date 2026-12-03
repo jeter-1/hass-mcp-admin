@@ -4592,7 +4592,7 @@
    "name": "Zones, to-do lists, calendar events",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Reads delegated through the generic adapter with sanitization/size bounds; no writes.",
+   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591): radius, flags, source and person and tracker counts, no coordinates or member ids. Native to-do list list (list_todo_lists, HAMCP-591): lists with item counts by status, no item text. The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes.",
    "read_paths": [
     {
      "tool": "ha_get_zone",
@@ -4613,6 +4613,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
        "anchor": "\"ha_set_zone\""
+      }
+     ]
+    },
+    {
+     "tool": "list_zones",
+     "provider": "direct_ha_api",
+     "purpose_binding": "zone_list_read_v1",
+     "admission": "native; core.basic_rest_read + core.non_device_registry_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 4: Engineering-native list of every zone (storage, YAML and zone.home) from the zone.* rows of GET /api/states and config/entity_registry/list (search.core_contracts states and entity_registry) under the request's Core lease. Returns entity_id, zone_id, source (storage, not_stored or null), name, icon, radius, passive, editable, person_count, device_tracker_count and invalid_fields. Latitude, longitude and the person and device tracker ids are never returned (decision C3); zone.home's name is returned like every other zone's (Q-F). Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. No create, update or delete is reachable. The delegated ha_get_zone stays until 2.15 (decision B1).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_zones\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"list_zones\": (\"core.basic_rest_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_zones("
       }
      ]
     },
@@ -4653,6 +4675,28 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "\"ha_get_todo\""
+      }
+     ]
+    },
+    {
+     "tool": "list_todo_lists",
+     "provider": "direct_ha_api",
+     "purpose_binding": "todo_list_read_v1",
+     "admission": "native; core.basic_rest_read + core.basic_websocket_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-591 PR 4: Engineering-native list of the to-do lists from the todo.* rows of GET /api/states and, for the page's lists only, todo/item/list once per list (search.core_contracts todo_items) under the request's Core lease. Returns entity_id, name, icon, supported_features, item_counts (total, needs_action, completed, no_status, unrecognized) and invalid_fields. No item's text, uid, due date or description is returned (decision C4: list-level only); the state (open item count) is not read. A list whose items cannot be read has item_counts null and the result is partial. Pages of at most 200 by entity_id with a set-bound cursor. No item change is reachable. The delegated ha_get_todo stays until 2.15 (decision B1).",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_todo_lists\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"list_todo_lists\": (\"core.basic_rest_read\""
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_todo_lists("
       }
      ]
     },
@@ -7206,7 +7250,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "f005d061acee24052bf8f60c22d44555303877e8a9059a6b78df517b94f14bd2",
+   "fingerprint": "1ed67e7040d1664167a5ce0be7fdab759a4a601cf5cf3d4fe5d1a03215fa874d",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7398,7 +7442,9 @@
     "native:list_scenes": "f987c964ec1d4704",
     "native:list_script_traces": "934fb2d85ef8ba30",
     "native:list_services": "af01a6059f79814b",
+    "native:list_todo_lists": "2b0fee8c33361981",
     "native:list_trace_snapshots": "fe2e585d8be39e15",
+    "native:list_zones": "5b12d49960ab2ff1",
     "native:reload_domain": "365625caccfc048a",
     "native:render_template": "5ba794e1315b731e",
     "native:reverify_configuration_task": "afb8f579a8ddc7f4",
@@ -7467,7 +7513,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "5d1028895913a300f3cb407cf34ffe0bca8e887e3289d436991708e429672231",
+   "fingerprint": "5b92456ab66b3f64305955652fc767663eecd2f6f8d6a63c30374c4c70d39d4b",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7501,6 +7547,8 @@
     "analytical_policy:list_labels": "bf7f506fce77db77",
     "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
+    "analytical_policy:list_todo_lists": "7595ade32008e39e",
+    "analytical_policy:list_zones": "6ab603911a9a6360",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
     "direct_read_policy:get_automation_config": "5e16eaf0928110b0",
@@ -7562,7 +7610,9 @@
     "provider_matrix:list_labels": "ec727eaaf1bd19f7",
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
     "provider_matrix:list_services": "ccad9f364543778c",
+    "provider_matrix:list_todo_lists": "3491407bbdcbfda4",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
+    "provider_matrix:list_zones": "ea0f34c2feb7b863",
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
     "provider_matrix:search_entities": "3182271b806aa7b6",
     "provider_matrix:search_services": "486f6d5fa8212689",
@@ -7713,7 +7763,9 @@
     "tool_capability:list_scenes": "f51fc2e30ae1c558",
     "tool_capability:list_script_traces": "8171d54e0e02451e",
     "tool_capability:list_services": "66c3ef0b898d55eb",
+    "tool_capability:list_todo_lists": "f51fc2e30ae1c558",
     "tool_capability:list_trace_snapshots": "4d89a17bb1fec68b",
+    "tool_capability:list_zones": "f51fc2e30ae1c558",
     "tool_capability:reload_domain": "477bfb35e7e8af92",
     "tool_capability:render_template": "ffdd4a70c825733b",
     "tool_capability:reverify_configuration_task": "bbf1fc33a8c96874",

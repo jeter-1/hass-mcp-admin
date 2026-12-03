@@ -42,6 +42,22 @@ stripped (tokens can live there)"). ``get_assistant_exposure`` reads one
 entity's registry entry and returns each known assistant's stored
 ``should_expose`` (sheet B3: "per-entity reads only now"); it is one
 reply, not a paged list.
+
+``list_zones`` lists ``zone.*`` rows of ``GET /api/states`` (Core 2026.11.3
+``components/zone/__init__.py`` ``Zone``: ``latitude``, ``longitude``,
+``radius``, ``passive``, ``editable``, ``persons``, ``device_trackers``,
+``icon``, ``friendly_name``) with each zone's source from
+``config/entity_registry/list``: a stored zone's entity is registered on
+the ``zone`` platform with its stored id as ``unique_id``; a YAML zone and
+``zone.home`` are not registered. Sheet B1/C3: the coordinates and the
+person and tracker ids are withheld, and only their counts are returned.
+``zone.home``'s name is returned like every other zone's (Q-F).
+
+``list_todo_lists`` lists ``todo.*`` rows of ``GET /api/states`` and, for
+the page's lists only, each list's item counts by status from
+``todo/item/list`` (sheet B1/C4: "list-level only (entity_id, name, item
+counts by status); no item text"). The ``state`` (the open item count) and
+every item's text, due date and description are withheld.
 """
 
 from __future__ import annotations
@@ -194,8 +210,31 @@ ASSISTANT_EXPOSURE = ListContract(
     filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),
     paged=False,
 )
+ZONES = ListContract(
+    name="list_zones",
+    schema="zone-list-v1",
+    profile="zone-list-read-v1",
+    reads=("states", "entity_registry"),
+    requirements=core.requirements_for(("states", "entity_registry")),
+    row_key="zones",
+    identity="entity_id",
+    partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # sources could not be resolved
+)
+TODO_LISTS = ListContract(
+    name="list_todo_lists",
+    schema="todo-list-v1",
+    profile="todo-list-read-v1",
+    reads=("states", "todo_items"),
+    requirements=core.requirements_for(("states", "todo_items")),
+    row_key="todo_lists",
+    identity="entity_id",
+    partial_reasons=_ROW_REASONS | {
+        "item_counts_unavailable",   # a list's todo/item/list read failed
+        "unrecognized_item_status",  # an item's status is not one Core defines
+    },
+)
 CONTRACTS = {contract.name: contract for contract in (
-    LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE)}
+    LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ZONES, TODO_LISTS)}
 # Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
 RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})

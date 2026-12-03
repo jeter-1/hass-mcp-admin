@@ -1,4 +1,4 @@
-"""HAMCP-445 / HAMCP-591 PR 1 to PR 3: guard mutants of the native lists.
+"""HAMCP-445 / HAMCP-591 PR 1 to PR 4: guard mutants of the native lists.
 
 One mutant per guard of ``list_scenes``, ``list_labels``,
 ``list_categories``, ``list_groups`` and ``list_helpers``: the closed argument boundary and
@@ -20,7 +20,11 @@ fallbacks. PR 3 adds ``list_dashboard_resources`` and
 Q-A rows and their projections (``listed`` positions, ``info``, the strict
 exposure payload and the stored ``should_expose`` kinds), the URL
 stripping, the resource identities, the mode and exposure reasons, and the
-declarations of both tools.
+declarations of both tools. PR 4 adds ``list_zones`` and
+``list_todo_lists``: the Q-A ``todo_items`` row, its strict payload, its
+count projection and the bounded per-list session read; the withheld zone
+coordinates, member ids and home name; the zone source; the per-list
+outcomes and reasons; and the declarations of both tools.
 
 Each mutant is one textual edit of one module, served by an in-memory import
 hook (the files on disk are not changed; the pattern of
@@ -63,6 +67,7 @@ SUITES = (
     "tests.test_hamcp591_native_helper_list",
     "tests.test_hamcp519_helper_settings",
     "tests.test_hamcp591_native_resources_exposure",
+    "tests.test_hamcp591_native_zones_todo",
 )
 # module key -> (module, file)
 TARGETS = {
@@ -82,8 +87,9 @@ TARGETS = {
 SOURCES = {key: path.read_text(encoding="utf-8") for key, (_, path) in TARGETS.items()}
 LISTS = ("list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers")
 # PR 3: one paged list and one single-entity read.
-TOOLS = (*LISTS, "list_dashboard_resources", "get_assistant_exposure")
-PAGED = (*LISTS, "list_dashboard_resources")
+# PR 4: two paged lists.
+TOOLS = (*LISTS, "list_dashboard_resources", "get_assistant_exposure", "list_zones", "list_todo_lists")
+PAGED = (*LISTS, "list_dashboard_resources", "list_zones", "list_todo_lists")
 
 # The policy gate: each clause is removed on its own.
 _GATE_HEAD = "    decision = routing_for_tool(tool)\n    return (\n"
@@ -108,13 +114,15 @@ _CURSOR_ARGUMENTS = (
     '"incident_correlation", "list_automations", "list_categories",\n'
     '            "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",\n'
     '            "list_entity_registry", "list_execution_tasks", "list_groups",\n'
-    '            "list_helpers", "list_labels", "list_scenes", "list_trace_snapshots",\n'
+    '            "list_helpers", "list_labels", "list_scenes", "list_todo_lists", "list_trace_snapshots",\n'
+    '            "list_zones", "search_entities", "search_services",\n'
 )
 _CURSOR_MAX_CHARS = (
     '"get_unregistered_entities", "list_automations", "list_categories",\n'
     '            "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",\n'
     '            "list_entity_registry",\n'
     '            "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_scenes",\n'
+    '            "list_todo_lists", "list_zones", "search_entities", "search_services",\n'
 )
 _ROUTES = {
     "list_scenes": '    "list_scenes": ("core.basic_rest_read", "core.non_device_registry_read"),\n',
@@ -124,10 +132,13 @@ _ROUTES = {
     "list_helpers": '    "list_helpers": ("core.basic_websocket_read", "core.non_device_registry_read"),\n',
     "list_dashboard_resources": '    "list_dashboard_resources": ("core.basic_websocket_read",),\n',
     "get_assistant_exposure": '    "get_assistant_exposure": ("core.basic_websocket_read",),\n',
+    "list_zones": '    "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),\n',
+    "list_todo_lists": '    "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),\n',
 }
 _GATE_MEMBERS = ('NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", '
                  '"list_groups", "list_helpers",\n'
-                 '                               "list_dashboard_resources", "get_assistant_exposure"})')
+                 '                               "list_dashboard_resources", "get_assistant_exposure", "list_zones",\n'
+                 '                               "list_todo_lists"})')
 _WHOLE = '    "label_rows", "state_rows", "category_rows",\n    *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),\n})'
 _HELPER_FINGERPRINT = ('    helper_type = request.get("helper_type")\n'
                        "    fingerprint = codec.fingerprint(dict(request.filters))\n")
@@ -137,7 +148,7 @@ _REGISTRY_NAME_KIND = ('        if value is not None and type(value) is not str:
                        '            invalid.add("name")\n            return None\n')
 _REGISTERED = {name: f'                    "{name}": registered_{tool}_tool(),\n' for name, tool in (
     *((name, name[5:]) for name in LISTS), ("list_dashboard_resources", "dashboard_resources"),
-    ("get_assistant_exposure", "assistant_exposure"))}
+    ("get_assistant_exposure", "assistant_exposure"), ("list_zones", "zones"), ("list_todo_lists", "todo_lists"))}
 
 _LABEL_FILTER = ("    rows = ((label_id, row) for label_id, row in labels.value.items()\n"
                  "            if wanted is None or label_id == wanted)\n")
@@ -227,6 +238,14 @@ MUTANTS = {
        for name in ("list_labels", "list_categories", "list_groups")},
     "core_requirement_dropped_list_helpers": (
         "routes", _ROUTES["list_helpers"], '    "list_helpers": ("core.basic_websocket_read",),\n'),
+    **{f"core_requirement_changed_{name}": (
+        "routes", _ROUTES[name], f'    "{name}": ("core.basic_rest_read",),\n')
+       for name in ("list_dashboard_resources", "get_assistant_exposure", "list_zones", "list_todo_lists")},
+    "core_requirement_swapped_list_zones": (
+        "routes", _ROUTES["list_zones"], '    "list_zones": ("core.basic_rest_read", "core.basic_websocket_read"),\n'),
+    "core_requirement_swapped_list_todo_lists": (
+        "routes", _ROUTES["list_todo_lists"],
+        '    "list_todo_lists": ("core.basic_rest_read", "core.non_device_registry_read"),\n'),
     **{f"cursor_argument_dropped_{name}": (
         "cursors", _CURSOR_ARGUMENTS, _CURSOR_ARGUMENTS.replace(f'"{name}",', "", 1)) for name in PAGED},
     **{f"cursor_max_chars_dropped_{name}": (
@@ -321,8 +340,8 @@ MUTANTS = {
         "service", "    if platform is INVALID or type(platform) is not str:\n", "    if platform is INVALID:\n"),
     # The closed projections.
     "scene_attributes_kind_unchecked": (
-        "projections", "    if attributes is INVALID or type(attributes) is not dict:\n        return (",
-        "    if attributes is INVALID:\n        return ("),
+        "projections", '    if attributes is INVALID or type(attributes) is not dict:\n        return ({"name": None, "icon": None, "scene_id"',
+        '    if attributes is INVALID:\n        return ({"name": None, "icon": None, "scene_id"'),
     "group_attributes_kind_unchecked": (
         "projections", "    if attributes is INVALID or type(attributes) is not dict:\n        invalid.append",
         "    if attributes is INVALID:\n        invalid.append"),
@@ -392,7 +411,8 @@ MUTANTS = {
         "contracts", '_HELPER_READS = (*(f"{helper_type}_list" for helper_type in HELPER_TYPES), "entity_registry")',
         '_HELPER_READS = (*(f"{helper_type}_list" for helper_type in HELPER_TYPES), "entity_registry", "device_registry")'),
     "helper_registry_reason_closed": (
-        "contracts", '_ROW_REASONS | {"entity_registry_unavailable"},', "_ROW_REASONS,"),
+        "contracts", '_ROW_REASONS | {"entity_registry_unavailable"},  # entities could not be resolved',
+        "_ROW_REASONS,  # entities could not be resolved"),
     "helper_session_declares_every_read": (
         "service", "        session = session_factory((collection, registry_read))\n",
         "        session = session_factory(contract.reads)\n"),
@@ -624,6 +644,126 @@ MUTANTS = {
     "exposure_budget_unchecked": (
         "service", '    if len(_compact(reply)) > budget:\n        raise c.refusal("sources_unavailable")\n    return reply\n',
         "    return reply\n"),
+    # PR 4: the todo_items row and its reads (Q-A, additive).
+    "todo_payload_any_domain": (
+        "core_contracts", '    if (type(entity_id) is not str or not entity_id.startswith("todo.")\n'
+        "            or read.argument.fullmatch(entity_id) is None):\n",
+        "    if (type(entity_id) is not str\n            or read.argument.fullmatch(entity_id) is None):\n"),
+    "todo_payload_pattern_unchecked": (
+        "core_contracts", '    if (type(entity_id) is not str or not entity_id.startswith("todo.")\n'
+        "            or read.argument.fullmatch(entity_id) is None):\n",
+        '    if (type(entity_id) is not str or not entity_id.startswith("todo.")):\n'),
+    "todo_statuses_narrowed": (
+        "core_contracts", 'TODO_STATUSES = ("needs_action", "completed")', 'TODO_STATUSES = ("needs_action",)'),
+    "todo_lists_per_read_widened": ("core_contracts", "TODO_LISTS_PER_READ = 200", "TODO_LISTS_PER_READ = 201"),
+    "todo_items_bound_dropped": (
+        "core_reads", '    if len(items) > c.MAX_ITEMS:\n        return ReadResult(name, c.UNAVAILABLE, '
+        '"inventory_bound_exceeded", observed=len(items))\n', ""),
+    "todo_items_not_list_admitted": (
+        "core_reads", '    items = raw.get("items") if type(raw) is dict else None\n    if type(items) is not list:\n',
+        '    items = raw.get("items") if type(raw) is dict else None\n    if items is None:\n'),
+    "todo_extra_keys_unreported": ("core_reads", '    if set(raw) != {"items"}:\n        partial.add("field_drift")\n', ""),
+    "todo_unrecognized_status_unreported": (
+        "core_reads", '            key = "unrecognized"\n            partial.add("field_drift")\n',
+        '            key = "unrecognized"\n'),
+    "todo_status_kind_unchecked": (
+        "core_reads", "        status = item.get(\"status\") if type(item) is dict else INVALID\n",
+        "        status = item.get(\"status\") if type(item) is dict else None\n"),
+    "todo_total_uncounted": ('core_reads', '        counts[key] += 1\n        counts["total"] += 1\n',
+                             "        counts[key] += 1\n"),
+    "todo_read_undeclared": ("core_reads", '        self._declared(name, "todo_items")\n', ""),
+    "todo_per_read_bound_dropped": (
+        "core_reads", "    if entity_ids is None or len(entity_ids) > c.TODO_LISTS_PER_READ:\n",
+        "    if entity_ids is None:\n"),
+    "todo_duplicate_lists_admitted": (
+        "core_reads", '        if len(set(entity_ids)) != len(entity_ids):\n            raise c.CoreReadError("invalid_arguments")\n', ""),
+    "todo_failed_list_unreported": (
+        "core_reads", '            return self._record(_unavailable(name, failed[0].reason))\n'
+        '        partial = {"item_failures"} if failed else set()\n',
+        '            return self._record(_unavailable(name, failed[0].reason))\n'
+        "        partial = set()\n"),
+    "todo_all_failed_partial": (
+        "core_reads", "        if len(failed) == len(outcomes):\n            return self._record(_unavailable(name, failed[0].reason))\n", ""),
+    "todo_list_drift_unreported": (
+        "core_reads", '            return self._record(_unavailable(name, failed[0].reason))\n'
+        '        partial = {"item_failures"} if failed else set()\n'
+        '        if any(outcome.status == c.PARTIAL for outcome in outcomes.values()):\n            partial.add("field_drift")\n',
+        '            return self._record(_unavailable(name, failed[0].reason))\n'
+        '        partial = {"item_failures"} if failed else set()\n'),
+    # PR 4: the zone and to-do projections.
+    "zone_home_name_kept": ("projections", '    withheld = entity_id == "zone.home"\n', "    withheld = False\n"),
+    "zone_member_ids_returned": ("projections", "        return len(ids)\n", "        return ids\n"),
+    "zone_member_id_kinds_unchecked": (
+        "projections", "    if type(ids) is list and all(type(item) is str for item in ids):\n",
+        "    if type(ids) is list:\n"),
+    "zone_member_drift_unnamed": (
+        "projections", "        return len(ids)\n    invalid.append(field)\n    return None\n",
+        "        return len(ids)\n    return None\n"),
+    "zone_coordinates_returned": (
+        "projections", '    return ({"name": name, "name_withheld": withheld, "icon": icon, "radius": radius, **flags,\n',
+        '    return ({"name": name, "name_withheld": withheld, "icon": icon, "radius": radius, **flags,\n'
+        '             "latitude": attributes.get("latitude"), "longitude": attributes.get("longitude"),\n'),
+    "zone_attributes_kind_unchecked": (
+        "projections", '    if attributes is INVALID or type(attributes) is not dict:\n        return ({"name": None, "name_withheld"',
+        '    if attributes is INVALID:\n        return ({"name": None, "name_withheld"'),
+    "todo_attributes_kind_unchecked": (
+        "projections", '    if attributes is INVALID or type(attributes) is not dict:\n        return {"name": None, "icon": None, "supported_features"',
+        '    if attributes is INVALID:\n        return {"name": None, "icon": None, "supported_features"'),
+    "zone_radius_kind_unchecked": (
+        "projections", '    if radius is not None and type(radius) not in (int, float):\n', "    if False:\n"),
+    "zone_flag_kind_unchecked": (
+        "projections", "        if value is not None and type(value) is not bool:\n", "        if False:\n"),
+    "todo_features_kind_unchecked": (
+        "projections", '    if features is not None and type(features) is not int:\n', "    if False:\n"),
+    "todo_state_returned": (
+        "projections", '    return {"name": name, "icon": icon, "supported_features": features}, sorted(invalid)\n',
+        '    return {"name": name, "icon": icon, "supported_features": features, "state": row.get("state")}, '
+        "sorted(invalid)\n"),
+    # PR 4: contracts.
+    "zone_registry_reason_closed": (
+        "contracts", '    partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # sources could not be resolved\n',
+        "    partial_reasons=_ROW_REASONS,\n"),
+    "todo_counts_reason_closed": ('contracts', '        "item_counts_unavailable",   # a list\'s todo/item/list read failed\n', ""),
+    "todo_status_reason_closed": ('contracts', '        "unrecognized_item_status",  # an item\'s status is not one Core defines\n', ""),
+    # PR 4: the zone list.
+    "zone_registry_authority_uncaught": (
+        "service", '    try:\n        entities = await session.inventory("entity_registry")\n    except core.CoreReadError:\n'
+        '        raise c.refusal("authority_unavailable") from None\n',
+        '    entities = await session.inventory("entity_registry")\n'),
+    "zone_registry_unavailable_unreported": (
+        "service", '    if entities.status == core.UNAVAILABLE:\n        reasons.add("entity_registry_unavailable")\n',
+        "    if entities.status == core.UNAVAILABLE:\n        pass\n"),
+    "zone_registry_drops_unreported": ("service", "        reasons |= _source_reasons(entities)\n", "        pass\n"),
+    "zone_rows_unfiltered": (
+        "service", '    rows = ((entity_id, row) for entity_id, row in zone_states.value.items() if entity_id.startswith("zone."))\n',
+        "    rows = ((entity_id, row) for entity_id, row in zone_states.value.items())\n"),
+    "zone_other_platform_stored": (
+        "service", '        elif status == "not_registered" or (status == "resolved" and platform != "zone"):\n',
+        '        elif status == "not_registered":\n'),
+    "zone_unique_id_kind_unchecked": ("service", "            if type(unique_id) is str:\n", "            if True:\n"),
+    "zone_bad_unique_id_unnamed": (
+        "service", '            else:\n                invalid.add("zone_id")\n', "            else:\n                pass\n"),
+    "zone_registry_drift_unnamed": (
+        "service", '        if drift:\n            invalid.add("source")\n', "        if drift:\n            pass\n"),
+    "zone_cursor_codec_shared": ("tool", "request, codec=ZONE_CURSORS, **kwargs))", "request, codec=HELPER_CURSORS, **kwargs))"),
+    # PR 4: the to-do list list.
+    "todo_rows_unfiltered": (
+        "service", '    rows = [(entity_id, row) for entity_id, row in todo_states.value.items() if entity_id.startswith("todo.")]\n',
+        "    rows = [(entity_id, row) for entity_id, row in todo_states.value.items()]\n"),
+    "todo_counts_read_for_every_list": (
+        "service", "        counts = await session.todo_item_counts([entry[1] for entry in entries[offset: offset + request.limit]])\n",
+        "        counts = await session.todo_item_counts([entry[1] for entry in entries[offset:]])\n"),
+    "todo_counts_authority_uncaught": (
+        "service", "    try:\n        counts = await session.todo_item_counts([entry[1] for entry in entries[offset: offset + request.limit]])\n"
+        '    except core.CoreReadError:\n        raise c.refusal("authority_unavailable") from None\n',
+        "    counts = await session.todo_item_counts([entry[1] for entry in entries[offset: offset + request.limit]])\n"),
+    "todo_counts_unavailable_unreported": (
+        "service", '            return {**fields, "item_counts": None}, invalid, {"item_counts_unavailable"}\n',
+        '            return {**fields, "item_counts": None}, invalid, set()\n'),
+    "todo_unrecognized_unreported": ("service", '            own.add("unrecognized_item_status")\n', "            pass\n"),
+    "todo_drift_unreported": (
+        "service", '        elif outcome.status == core.PARTIAL:\n            own.add("field_drift")\n', ""),
+    "todo_cursor_codec_shared": ("tool", "request, codec=TODO_CURSORS, **kwargs))", "request, codec=HELPER_CURSORS, **kwargs))"),
 }
 
 EQUIVALENT: dict = {

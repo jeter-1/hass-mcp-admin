@@ -110,6 +110,15 @@ search never declares. Core 2026.11.3:
   ``homeassistant/expose_entity/list`` command is still never sent (sheet
   B3). The existing ``entity_registry_entries`` row and its alias
   projection are unchanged.
+
+HAMCP-591 (Q-A, additive only): ``todo_items`` for ``list_todo_lists``,
+which native search never declares. Core 2026.11.3 ``todo/item/list``
+(``components/todo/__init__.py``, no admin check) takes one ``entity_id``
+and replies ``{"items": [...]}``, each item's ``status`` ``needs_action`` or
+``completed`` when set; an unknown entity is an error reply. It is a
+``todo_items`` read, sent only through ``todo_items_payload`` for one
+``todo.*`` entity. Only each list's item counts by status are kept; no
+item's text, due date or description leaves the projection (sheet C4).
 """
 
 from __future__ import annotations
@@ -174,7 +183,7 @@ class CoreRead:
     requirement: str
     attested: bool
     # "rows", "scoped_rows", "related", "entries" or "config"; HAMCP-591 adds
-    # "listed", "info" and "exposure_entries".
+    # "listed", "info", "exposure_entries" and "todo_items".
     shape: str
     key: str | None = None  # the identity field of a row
     argument: re.Pattern[str] | None = None  # the grammar of one argument
@@ -199,6 +208,10 @@ HELPER_LIST_DOMAINS = (*HELPER_SETTINGS_DOMAINS, *LIST_ONLY_DOMAINS)
 # HAMCP-591: Core 2026.11.3 ``exposed_entities.KNOWN_ASSISTANTS`` (a test
 # binds it to ``security_metadata.KNOWN_ASSISTANTS``).
 EXPOSURE_ASSISTANTS = ("cloud.alexa", "cloud.google_assistant", "conversation")
+# HAMCP-591: Core 2026.11.3 ``TodoItemStatus`` values, and the most to-do
+# lists one ``todo_item_counts`` call reads (one page's limit).
+TODO_STATUSES = ("needs_action", "completed")
+TODO_LISTS_PER_READ = 200
 
 READS = MappingProxyType({
     read.name: read for read in (
@@ -229,6 +242,8 @@ READS = MappingProxyType({
         CoreRead("dashboard_resource_mode", "websocket", "lovelace/info", BASIC_WEBSOCKET, False, "info"),
         CoreRead("entity_exposure_entries", "websocket", "config/entity_registry/get_entries",
                  BASIC_WEBSOCKET, False, "exposure_entries", argument=STRICT_ENTITY_ID),
+        CoreRead("todo_items", "websocket", "todo/item/list", BASIC_WEBSOCKET, False, "todo_items",
+                 argument=STRICT_ENTITY_ID),
     )
 })
 
@@ -423,3 +438,14 @@ def scoped_payload(name: str, scope) -> dict:
     if read.argument.fullmatch(scope) is None:
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "scope": scope}
+
+
+def todo_items_payload(entity_id) -> dict:
+    """HAMCP-591: one ``todo/item/list`` read for one ``todo.*`` entity;
+    refuses any other entity id."""
+
+    read = READS["todo_items"]
+    if (type(entity_id) is not str or not entity_id.startswith("todo.")
+            or read.argument.fullmatch(entity_id) is None):
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entity_id": entity_id}

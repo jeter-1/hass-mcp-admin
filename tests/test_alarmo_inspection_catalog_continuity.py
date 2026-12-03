@@ -107,7 +107,9 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "list_labels", "list_categories", "list_groups",  # + HAMCP-591
                                                           "list_helpers",  # + HAMCP-591
                                                           "list_dashboard_resources",  # + HAMCP-591
-                                                          "get_assistant_exposure"})  # + HAMCP-591
+                                                          "get_assistant_exposure",  # + HAMCP-591
+                                                          "list_zones",  # + HAMCP-591
+                                                          "list_todo_lists"})  # + HAMCP-591
         self.assertEqual(set(expected) - set(actual), set())
         # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
@@ -155,7 +157,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         actual = without_hamcp346_descriptor_changes(self, actual)
         for name, digest in expected.items():
             self.assertEqual(hashlib.sha256(c.canonical(actual[name])).hexdigest(), digest, name)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 98)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 100)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list
         tool = actual["get_integration_inspection"]
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         self.assertEqual(set(tool["inputSchema"]["properties"]), {"alarm_entity_id", "integration", "limit", "cursor"})

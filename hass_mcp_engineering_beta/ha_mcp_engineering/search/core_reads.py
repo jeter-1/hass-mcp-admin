@@ -342,6 +342,36 @@ def project_exposure(entity_id: str, raw: Any) -> ReadResult:
     return _finished(name, MappingProxyType(settings), partial)
 
 
+def project_todo_items(raw: Any) -> ReadResult:
+    """HAMCP-591: one list's ``todo/item/list`` reply reduced to its item
+    counts by status; no item's text is kept. An item that is not a mapping,
+    or whose status Core does not define, counts as ``unrecognized`` and is
+    drift; an item without a status counts as ``no_status``."""
+
+    name = "todo_items"
+    items = raw.get("items") if type(raw) is dict else None
+    if type(items) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(items) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(items))
+    partial: set[str] = set()
+    if set(raw) != {"items"}:
+        partial.add("field_drift")
+    counts = dict.fromkeys(("total", *c.TODO_STATUSES, "no_status", "unrecognized"), 0)
+    for item in items:
+        status = item.get("status") if type(item) is dict else INVALID
+        if status is None:
+            key = "no_status"
+        elif type(status) is str and status in c.TODO_STATUSES:
+            key = status
+        else:
+            key = "unrecognized"
+            partial.add("field_drift")
+        counts[key] += 1
+        counts["total"] += 1
+    return _finished(name, MappingProxyType(counts), partial)
+
+
 class CoreReadSession:
     """The fixed reads of one search, under one unchanged Core authority."""
 
@@ -528,6 +558,38 @@ class CoreReadSession:
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason
                             else project_exposure(entity_id, raw))
+
+    async def todo_item_counts(self, entity_ids) -> ReadResult:
+        """HAMCP-591: the item counts of up to ``TODO_LISTS_PER_READ``
+        ``todo.*`` lists, one ``todo/item/list`` read each, in order.
+
+        Each list keeps its own outcome in ``items``. A failed list makes the
+        result partial (``item_failures``); every list failing makes it
+        unavailable. No list is a read without a source record.
+        """
+
+        name = "todo_items"
+        self._declared(name, "todo_items")
+        entity_ids = tuple(entity_ids) if type(entity_ids) in (tuple, list) else None
+        if entity_ids is None or len(entity_ids) > c.TODO_LISTS_PER_READ:
+            raise c.CoreReadError("invalid_arguments")
+        requests = [c.todo_items_payload(entity_id) for entity_id in entity_ids]
+        if len(set(entity_ids)) != len(entity_ids):
+            raise c.CoreReadError("invalid_arguments")
+        if not entity_ids:
+            # Nothing is dispatched, so no source is recorded.
+            return _finished(name, None, set())
+        outcomes: dict[str, ReadResult] = {}
+        for entity_id, request in zip(entity_ids, requests):
+            raw, reason = await self._dispatch(lambda request=request: self.client.command(request))
+            outcomes[entity_id] = _unavailable(name, reason) if reason else project_todo_items(raw)
+        failed = [outcome for outcome in outcomes.values() if outcome.status == c.UNAVAILABLE]
+        if len(failed) == len(outcomes):
+            return self._record(_unavailable(name, failed[0].reason))
+        partial = {"item_failures"} if failed else set()
+        if any(outcome.status == c.PARTIAL for outcome in outcomes.values()):
+            partial.add("field_drift")
+        return self._record(_finished(name, None, partial, items=outcomes))
 
     async def dashboard_configs(self, targets, measure: Callable[[dict], int], *,
                                 deadline: float | None = None,

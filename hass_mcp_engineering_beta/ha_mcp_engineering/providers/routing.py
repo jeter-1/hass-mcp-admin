@@ -161,6 +161,8 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_helpers": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_dashboard_resources": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_assistant_exposure": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_zones": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_todo_lists": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -408,6 +410,16 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_assistant_exposure": {
         "policy_id": "assistant_exposure_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "config/entity_registry/get_entries for one strict entity id in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_zones": {
+        "policy_id": "zone_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (zone rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; no coordinates and no person or tracker ids (counts only), shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_todo_lists": {
+        "policy_id": "todo_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status only, no item text, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -704,7 +716,8 @@ def helper_settings_policy_allows_read() -> bool:
 
 
 NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
-                               "list_dashboard_resources", "get_assistant_exposure"})
+                               "list_dashboard_resources", "get_assistant_exposure", "list_zones",
+                               "list_todo_lists"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:

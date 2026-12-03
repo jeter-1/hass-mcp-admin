@@ -286,6 +286,8 @@ EXPECTED_AFFECTED_TOOLS = {
         "ha_search",  # HAMCP-501 W6
         "list_groups",  # HAMCP-591
         "list_scenes",  # HAMCP-445
+        "list_todo_lists",  # HAMCP-591
+        "list_zones",  # HAMCP-591
     ],
     "core.basic_websocket_read": [
         "capture_automation_baseline",
@@ -306,6 +308,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "list_categories",  # HAMCP-591
         "list_dashboard_resources",  # HAMCP-591
         "list_helpers",  # HAMCP-591
+        "list_todo_lists",  # HAMCP-591
     ],
     "core.config_entry_helper_options_operation": ["create_helper_options_plan"],
     "core.configuration_delete_operation": ["create_configuration_delete_plan"],
@@ -373,6 +376,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "list_helpers",  # HAMCP-591
         "list_labels",  # HAMCP-591
         "list_scenes",  # HAMCP-445
+        "list_zones",  # HAMCP-591
     ],
     "core.script_trace_read": ["get_script_trace", "list_script_traces"],
     "core.security_metadata_read": ["get_security_metadata"],  # HAMCP-134

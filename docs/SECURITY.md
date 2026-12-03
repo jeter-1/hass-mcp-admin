@@ -1706,6 +1706,45 @@ Supervisor call, upstream route, fallback or write path.
   by `resource_id`. The exposure read is one reply, with no limit or
   cursor.
 
+The 2.14.0 zone list and to-do list list (HAMCP-591 PR 4) add two read-only
+native tools, `list_zones` and `list_todo_lists`, twins of the delegated
+`ha_get_zone` and `ha_get_todo`, which stay until 2.15 (sheet B1). They add
+no permission, add-on option, client, Supervisor call, upstream route,
+fallback or write path.
+
+- **Personal data withheld (sheet B1).** A zone's latitude and longitude
+  and the ids of the persons and device trackers in it are never read out;
+  only `person_count` and `device_tracker_count` are returned (C3).
+  `zone.home`'s name is returned like every other zone's (Josh, Q-F:
+  "QF 2"). No
+  to-do item's text, uid, due date or description is returned; each list
+  returns only its item counts by status (C4). The counts are computed in
+  `search/core_reads.py` (`project_todo_items`), so no item text reaches
+  the native read layer, the sanitizer or the reply.
+- **Fixed reads.** `list_zones` reads `GET /api/states` and
+  `config/entity_registry/list`, rows native search already declares.
+  `list_todo_lists` reads `GET /api/states` and one new row in native
+  search's closed fixed table (Q-A, additive only), `todo_items`
+  (`todo/item/list`), which native search never declares. Core 2026.11.3
+  registers `todo/item/list` without an admin check
+  (`components/todo/__init__.py` 140-170). Its payload is built only from
+  an entity id that starts `todo.` and matches the strict entity-id
+  pattern; any other value refuses as `invalid_arguments` before a read.
+  At most 200 lists (one page) are read per call, one sequential command
+  each, only after the cursor is checked; the WebSocket batch allowlist is
+  unchanged. Reads run through native search's Core read session under
+  the request's Core lease, as the lists above.
+- **Allowlist projection.** A zone returns `entity_id`, `zone_id`,
+  `source`, `name`, `icon`, `radius`, `passive`,
+  `editable`, the two counts and `invalid_fields`. A to-do list returns
+  `entity_id`, `name`, `icon`, `supported_features`, `item_counts` and
+  `invalid_fields`; its state (the open item count) is not read.
+- **No guessed value.** A zone's `source` is null when the registry cannot
+  say; a list whose items cannot be read has `item_counts` null; an item
+  status Core does not define is counted as `unrecognized`. Each makes the
+  result partial with a reason.
+- **Sanitization and paging.** As the lists above, ordered by `entity_id`.
+
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,
 Supervisor call, upstream route, fallback or write path, and no new Core
