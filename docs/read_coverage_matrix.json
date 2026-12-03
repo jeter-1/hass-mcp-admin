@@ -3478,15 +3478,15 @@
    "name": "Device registry",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Read-only; bulk list is slim; no write profile.",
+   "completeness_reason": "Read-only; the summary list is slim; detail_level=\"full\" (HAMCP-592 A8) serves the registry detail but withholds registry pairs outside the reviewed formats; no write profile.",
    "read_paths": [
     {
      "tool": "list_devices",
-     "provider": "direct_ha_api (config/device_registry/list WebSocket)",
+     "provider": "direct_ha_api (config/device_registry/list WebSocket; detail_level=\"full\" and a device_id or entity_id lookup also read config/entity_registry/list)",
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_device_registry_read",
-     "admission": "transitional_direct exception; signed:core.direct_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
+     "admission": "transitional_direct exception; signed:core.direct_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1); detail_level=\"full\" or a lookup also requires core.non_device_registry_read (static_tool_requirements, HAMCP-592)",
      "completeness": "partial",
-     "detail": "Projection id, name(name_by_user or name), manufacturer, model, area_id, disabled_by; substring filter; limit default 100 caller supplied. Omits labels, identifiers, connections, config entries, parent_device_id. Not in CAPABILITY_PROVIDER_MATRIX. Core 2026.8 composite-device shape handling is in the readmission profile (child reduced shape, parent integrity, effective area, MAX_DEVICE_RECORDS=4096). Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
+     "detail": "Summary projection id, name(name_by_user or name), manufacturer, model, area_id, disabled_by, plus (HAMCP-592 A8) sw_version, via_device_id, integration_type and integration_sources (ha-mcp 9.2.0 classification) and effective_area_id; substring filter, area_id (effective area), integration and manufacturer filters with total_devices and filter echoes; limit default 100 caller supplied. detail_level=\"full\" adds name_by_user, default_name, hw_version, serial_number, labels, config_entries, connections and identifiers through the reviewed HAMCP-319 pair allowlist (registry_pairs_withheld counts the rest), and the device's entities. An exact device_id or entity_id lookup serves one full row with errors, queried_by and queried_entity_id. Omits parent_device_id. Not in CAPABILITY_PROVIDER_MATRIX. Core 2026.8 composite-device shape handling is in the readmission profile (child reduced shape, parent integrity, effective area, MAX_DEVICE_RECORDS=4096). Returns `returned`, `total` (every match) and `truncated` (HAMCP-508).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -3506,7 +3506,11 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"list_devices\""
+       "anchor": "\"list_devices\": (\"core.direct_device_registry_read\",)"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "elif tool_name == \"list_devices\" and _device_entities_read(arguments):"
       }
      ]
     },
@@ -3556,7 +3560,7 @@
      "id": "RCG-056",
      "missing": "Rich bulk device listing",
      "requirement_type": "feature_work",
-     "requirement": "list_devices projection lacks identifiers/connections/labels/config entry linkage; delegated ha_get_device is per device only.",
+     "requirement": "HAMCP-592 A8: list_devices detail_level=\"full\" serves identifiers, connections, labels and config entries in bulk, paged. Registry pairs outside the reviewed HAMCP-319 formats are withheld and counted, and parent_device_id is not served; serving them needs a reviewed format or projection change.",
      "register": [],
      "refs": [
       {
