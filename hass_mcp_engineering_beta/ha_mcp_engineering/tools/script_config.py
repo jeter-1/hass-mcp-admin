@@ -89,11 +89,11 @@ async def _resolve(entity_id: str, key: str, notes: list[str]) -> tuple[str, str
     async def read(frame) -> None:
         try:
             reply = await frame({"type": "config/entity_registry/get_entries", "entity_ids": [entity_id]})
+            if reply is compatibility._NOT_ADMITTED:
+                return
             if not isinstance(reply, dict) or set(reply) != {entity_id}:
                 raise compatibility._entity_malformed()
             entry = compatibility._checked_entry(entity_id, reply[entity_id])
-        except compatibility._NotAdmitted:
-            raise
         except Exception:
             entry = None
         if entry is None or entry.get("platform") != "script":

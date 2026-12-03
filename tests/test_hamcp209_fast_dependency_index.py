@@ -2063,6 +2063,9 @@ class RealHomeAssistantReadCaptureTests(unittest.IsolatedAsyncioTestCase):
             command for command, _key, _operation in _EFFECT_DISPLAY_REGISTRY_COMMANDS.values()
         }
         self.assertEqual(_ScriptDependencyReadCapture.REVIEWED_WEBSOCKET_COMMANDS, reviewed)
+        # HAMCP-592: plus one registry row per frame for the native script read.
+        self.assertEqual(_ScriptDependencyReadCapture.NATIVE_SCRIPT_READ_COMMANDS,
+                         {"config/entity_registry/get_entries"})
         ha = SyntheticHomeAssistant([])
         capture = _ScriptDependencyReadCapture(
             ha.rest, ha.websocket_without_batch, SimpleNamespace(execute_read=None),

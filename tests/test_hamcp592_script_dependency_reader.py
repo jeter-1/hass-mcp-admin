@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from ha_mcp_engineering.dependency import script_sources  # noqa: E402
+from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
@@ -373,6 +374,41 @@ class AuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(acquired, [OWN, compatibility._ENRICHMENT_CAPABILITIES])
 
 
+class ResolveTests(unittest.IsolatedAsyncioTestCase):
+    """The registry read both readers share, under the enrichment lease.
+
+    A refused frame returns ``compatibility._NOT_ADMITTED`` (HAMCP-582); the
+    read returns on it, so the result is the key passed with no category and
+    the note says the read was not admitted.
+    """
+
+    async def resolve(self, harness):
+        notes = []
+        with harness.patches():
+            _telemetry, token = begin_request("synthetic-hamcp592-resolve")
+            try:
+                result = await script_config._resolve(ENTITY_ID, KEY, notes)
+            finally:
+                end_request(token)
+        return result, notes
+
+    async def test_a_frame_refused_before_it_is_sent_is_not_admitted(self):
+        harness = Harness(core=Core(revalidate=False))
+        self.assertEqual(await self.resolve(harness), ((KEY, None), ["enrichment_not_admitted"]))
+        self.assertEqual(harness.types(), [])
+
+    async def test_a_reply_refused_after_the_read_is_not_admitted(self):
+        answers = iter([True, False])
+        harness = Harness(frames={"config/entity_registry/get_entries": entries(ENTITY_ID, "synthetic_other_key")},
+                          core=Core(revalidate=lambda _a: next(answers)))
+        self.assertEqual(await self.resolve(harness), ((KEY, None), ["enrichment_not_admitted"]))
+        self.assertEqual(harness.types(), ["config/entity_registry/get_entries"])
+
+    async def test_an_admitted_malformed_reply_is_entity_row_unavailable(self):
+        harness = Harness(frames={"config/entity_registry/get_entries": ["not", "a", "mapping"]})
+        self.assertEqual(await self.resolve(harness), ((KEY, None), ["entity_row_unavailable"]))
+
+
 class CurrentTests(unittest.IsolatedAsyncioTestCase):
     def test_no_reader_without_the_route_or_the_policy(self):
         self.assertIsNone(Harness(core=Core(available=False)).reader())
@@ -453,6 +489,55 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
         harness = Harness(parent=False)
         await harness.read()
         self.assertEqual(harness.audit.records, [])
+
+
+class LaneCaptureTests(unittest.IsolatedAsyncioTestCase):
+    """The reader through the Real HA lane's capture, patched in as its scenario patches it.
+
+    The lane runs only in CI against a disposable Core. This proves offline that
+    the native reader reaches Core only through the capture's REST and WebSocket
+    clients, in the reviewed shapes, and never through an upstream read.
+    """
+
+    async def read_through_capture(self, entity_id=ENTITY_ID, frames=None):
+        from types import SimpleNamespace
+        from scripts.real_ha_contract_tests import _ScriptDependencyReadCapture
+
+        harness = Harness(frames=frames)
+        capture = _ScriptDependencyReadCapture(SimpleNamespace(request=harness.rest),
+                                               SimpleNamespace(command=harness.ws))
+        with patch.object(compatibility, "CORE_READMISSION", harness.core), \
+                patch.object(compatibility, "REST_CLIENT", capture), \
+                patch.object(compatibility, "WEBSOCKET_CLIENT", capture):
+            reader = script_config.script_dependency_reader(audit=harness.audit)
+            parent, token = begin_request("synthetic-hamcp592-lane-parent")
+            parent.core_dispatch_authorizer = lambda: True
+            try:
+                result = await reader.read(entity_id)
+            finally:
+                end_request(token)
+        return result, capture, harness
+
+    async def test_the_stored_read_and_the_registry_row_go_through_the_capture(self):
+        result, capture, harness = await self.read_through_capture()
+        self.assertEqual(result["data"]["config"], BODY)
+        self.assertEqual(capture.violations, [])
+        self.assertEqual(sorted((call[0], call[1], str(call[2])) for call in capture.calls), [
+            ("rest", "GET", STORED),
+            ("websocket", "config/entity_registry/get_entries", ENTITY_ID),
+        ])
+        self.assertEqual([record["event"] for record in harness.audit.records], ["dependency_script_read"])
+
+    async def test_a_renamed_entity_reads_the_key_its_row_names(self):
+        renamed = "script.synthetic_renamed"
+        result, capture, _ = await self.read_through_capture(
+            renamed, frames={"config/entity_registry/get_entries": entries(renamed, KEY)})
+        self.assertEqual(result["data"]["script_id"], KEY)
+        self.assertEqual(capture.violations, [])
+        self.assertEqual(sorted((call[0], call[1], str(call[2])) for call in capture.calls), [
+            ("rest", "GET", STORED),
+            ("websocket", "config/entity_registry/get_entries", renamed),
+        ])
 
 
 class ReadStoredTests(unittest.IsolatedAsyncioTestCase):
@@ -551,6 +636,14 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(set(native[0]), {"audit"})
         self.assertIsNotNone(native[0]["audit"])
         self.assertIs(native[0]["audit"], yaml[0]["audit"])
+
+
+
+def tearDownModule():
+    # HAMCP-288: create_application installs the process-wide secret-path
+    # redaction; reset it so this module's synthetic upstream URL does not
+    # redact another module's data in the same test process.
+    _hamcp288_secret_paths.reset()
 
 
 if __name__ == "__main__":
