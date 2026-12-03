@@ -590,7 +590,10 @@ also refuses a delegated read whose arguments name a hidden entity exactly (`ENT
 arguments embed or output would name one (`ENTITY_VISIBILITY_ENFORCED`), with these exceptions
 (`visibility/enforcement.py`; `enforce` defaults to false in `visibility/model.py`):
 
-- `ha_get_state` omits the hidden parts of a visible entity's JSON and adds a warning (the outbound scrub);
+- `ha_get_state` omits the hidden parts of a visible entity's JSON and adds a warning (the outbound scrub).
+  The scrub applies only to that output: output that cannot carry the warning or still names a hidden
+  entity is refused, and an exact hidden id in its arguments is concealed as `ENTITY_NOT_FOUND` before the
+  tool runs, as for any other tool;
 - `ha_get_skill_guide`, `ha_search_tools` and `ha_dev_*` are never gated (`_UNGATED_TOOLS`,
   `_UNGATED_PREFIX`, checked first in `_active_config`);
 - `ha_report_issue` is not gated unless `restrict_report_issue` is set.

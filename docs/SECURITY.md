@@ -1590,13 +1590,17 @@ reads are existing rows in native search's closed fixed table
 - **No ha-mcp visibility filter.** ha-mcp 9.2.0's opt-in filter only
   declutters `ha_search` and `ha_get_overview`. Its opt-in `enforce` mode
   (off by default) also refuses a delegated read whose arguments or output
-  name a hidden entity, with these exceptions (`visibility/enforcement.py`):
-  `ha_get_state` omits the hidden parts and adds a warning; the
-  `ha_get_skill_guide`, `ha_search_tools` and `ha_dev_*` tools are never
-  gated; and `ha_report_issue` is not gated unless `restrict_report_issue`
-  is set. `list_scenes` does not read the hidden set: in a house with
-  enforce on, a hidden scene, or a scene with a hidden member, is listed
-  (HAMCP-499).
+  name a hidden entity: an exact hidden id in the arguments is concealed as
+  `ENTITY_NOT_FOUND` before the tool runs, and any other match is refused.
+  The exceptions (`visibility/enforcement.py`): for a visible entity,
+  `ha_get_state` omits the hidden parts of its JSON output and adds a
+  warning, but output that cannot carry the warning or still names a
+  hidden entity is refused, and an exact hidden id in its arguments is
+  concealed as above; the `ha_get_skill_guide`, `ha_search_tools` and
+  `ha_dev_*` tools are never gated; and `ha_report_issue` is not gated
+  unless `restrict_report_issue` is set. `list_scenes` does not read the
+  hidden set: in a house with enforce on, a hidden scene, or a scene with a
+  hidden member, is listed (HAMCP-499).
 
 The 2.14.0 label, category and group lists (HAMCP-591) add three read-only
 native tools, `list_labels`, `list_categories` and `list_groups`. They add
