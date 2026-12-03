@@ -476,7 +476,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_entity_history_read",
         "capability": ProviderCapability.HISTORY_READ.value,
         "access": "read",
-        "justification": "Bounded exact entity history requires the Home Assistant history API.",
+        "justification": "Bounded exact entity history requires the Home Assistant history API; its statistics source reads the recorder's long-term statistics only while the native get_statistics policy admits them.",
     },
     "get_logbook": {
         "policy_id": "bounded_logbook_read",

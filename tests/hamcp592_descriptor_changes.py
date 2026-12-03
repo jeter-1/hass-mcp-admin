@@ -4,10 +4,14 @@ HAMCP-592 A1 adds the exact lookup to ``list_entity_registry``: four inputs
 (``entity_ids``, ``unique_id``, ``domain``, ``platform``) and one block of
 description text after the HAMCP-578 sentence. A7 adds the floors view to
 ``list_areas``: three inputs (``view``, ``fields``, ``area_fields``) and the
-description text after its first sentence. Historical descriptor pins remove
-exactly those inputs and that text, asserting each is present once, so every
-other byte stays pinned. Undo this first: it is newer than every other pinned
-change to these two descriptors.
+description text after its first sentence. A2 adds the structured history
+and statistics inputs to ``get_history`` and makes ``entity_id`` optional
+(default ""); A9 adds paging, filters and projections to ``list_services``;
+A3 appends the reply shape to ``render_template``'s description. Historical
+descriptor pins remove exactly those inputs and that text (and restore
+``entity_id``), asserting each is present once, so every other byte stays
+pinned. Undo this first: it is newer than every other pinned change to these
+descriptors.
 """
 
 import json
@@ -16,6 +20,20 @@ STRING_LIST_OR_NULL = {
     "anyOf": [{"items": {"type": "string"}, "type": "array"}, {"type": "null"}],
     "default": None,
 }
+STRING_OR_NULL = {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None}
+INTEGER_OR_NULL = {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": None}
+
+
+def enum_or_null(*values):
+    return {"anyOf": [{"enum": list(values), "type": "string"}, {"type": "null"}],
+            "default": None}
+
+
+def enum_list_or_null(*values):
+    return {"anyOf": [{"items": {"enum": list(values), "type": "string"}, "type": "array"},
+                      {"type": "null"}], "default": None}
+
+
 HAMCP592_ADDED_INPUTS = {
     "list_entity_registry": {
         "entity_ids": {**STRING_LIST_OR_NULL, "title": "Entity Ids"},
@@ -29,7 +47,44 @@ HAMCP592_ADDED_INPUTS = {
         "fields": {**STRING_LIST_OR_NULL, "title": "Fields"},
         "area_fields": {**STRING_LIST_OR_NULL, "title": "Area Fields"},
     },
+    "get_history": {
+        "entity_ids": {**STRING_LIST_OR_NULL, "title": "Entity Ids"},
+        "start_time": {**STRING_OR_NULL, "title": "Start Time"},
+        "end_time": {**STRING_OR_NULL, "title": "End Time"},
+        "significant_changes_only": {
+            "anyOf": [{"type": "boolean"}, {"type": "null"}], "default": None,
+            "title": "Significant Changes Only"},
+        "limit": {**INTEGER_OR_NULL, "title": "Limit"},
+        "offset": {**INTEGER_OR_NULL, "title": "Offset"},
+        "order": {**enum_or_null("asc", "desc"), "title": "Order"},
+        "fields": {**STRING_LIST_OR_NULL, "title": "Fields"},
+        "source": {**enum_or_null("history", "statistics"), "title": "Source"},
+        "period": {**enum_or_null("5minute", "hour", "day", "week", "month", "year"),
+                   "title": "Period"},
+        "statistic_types": {
+            **enum_list_or_null("mean", "min", "max", "sum", "state", "change"),
+            "title": "Statistic Types"},
+    },
+    "list_services": {
+        "query": {**STRING_OR_NULL, "title": "Query"},
+        "detail_level": {**enum_or_null("summary", "full"), "title": "Detail Level"},
+        "service_fields": {
+            **enum_list_or_null("name", "description", "fields", "target", "response"),
+            "title": "Service Fields"},
+        "fields": {
+            **enum_list_or_null(
+                "domains", "domain_filter", "query", "detail_level", "returned_service_count",
+                "total_service_count", "maximum_service_count", "truncated", "limit", "offset",
+                "has_more", "next_offset"),
+            "title": "Fields"},
+        "limit": {**INTEGER_OR_NULL, "title": "Limit"},
+        "offset": {**INTEGER_OR_NULL, "title": "Offset"},
+    },
+    "render_template": {},
 }
+# A2: entity_id was required with no default; a structured read may name
+# entity_ids instead.
+HAMCP592_OPTIONAL_INPUTS = {"get_history": {"entity_id": ""}}
 HAMCP592_INSERTED_TEXT = {
     "list_entity_registry": (
         "    domain and platform filter exactly. Exact lookup, not with query:\n"
@@ -53,11 +108,50 @@ HAMCP592_INSERTED_TEXT = {
         "    temperature_entity_id, created_at, modified_at. Unknown keys are\n"
         "    refused."
     ),
+    "get_history": (
+        "\n"
+        "    Any of the arguments below returns the structured reply instead:\n"
+        "    entity_ids (1-8 ids, instead of entity_id); start_time and end_time\n"
+        "    (ISO 8601 with seconds and an offset; at most 168 hours, default the\n"
+        "    last hours); significant_changes_only (default true); limit (1-1000,\n"
+        "    default 100) and offset page each entity's rows; order (desc, the\n"
+        "    default, or asc); fields keeps only the named top-level keys.\n"
+        "    The reply has source, entities (entity_id, period, states, total_count,\n"
+        "    offset, limit, count, has_more, next_offset), period and query_params.\n"
+        "    Each state keeps Core's UTC last_changed, last_updated and\n"
+        "    last_reported, with a copy in Home Assistant's local time next to each\n"
+        "    (last_changed_local and so on); metadata.home_assistant_timezone names\n"
+        "    the zone, or is null when it cannot be read.\n"
+        '    source="statistics" reads the recorder\'s long-term statistics instead:\n'
+        "    period (5minute, hour, day (default), week, month or year) and\n"
+        "    statistic_types (mean, min, max, sum, state, change; default all six).\n"
+        "    Each entity has statistics rows (start in epoch milliseconds, with the\n"
+        "    types that id has) and unit_of_measurement; the reply has period_type,\n"
+        "    time_range and statistic_types. A window planning over 10,000 rows is\n"
+        "    refused."
+    ),
+    "list_services": (
+        "\n"
+        "    query keeps services whose id, name or description contains it (case\n"
+        '    insensitive). detail_level="summary" keeps only each service\'s name and\n'
+        "    description; service_fields keeps the named keys of each service; fields\n"
+        "    keeps the named top-level keys. limit (1-200, default 50) and offset\n"
+        "    page the services in Core's order; has_more and next_offset say where to\n"
+        "    continue. A page that would exceed the response size limit ends early,\n"
+        "    with has_more set."
+    ),
+    "render_template": (
+        " Returns success,\n"
+        "    result (Core's rendered text, never parsed) and template."
+    ),
 }
 # The text each insertion follows; it stays in place.
 HAMCP592_ANCHORS = {
     "list_entity_registry": "    diagnostic.\n",
     "list_areas": "The area registry: area_id and name for every area.",
+    "get_history": "    include attribute changes (much larger output).",
+    "list_services": "    filter) when you need complete field metadata.",
+    "render_template": "    template logic before putting it in an automation.",
 }
 HAMCP592_TOOLS = tuple(HAMCP592_INSERTED_TEXT)
 
@@ -69,6 +163,12 @@ def without_hamcp592_inputs(case, name, schema):
     for field, expected in HAMCP592_ADDED_INPUTS[name].items():
         case.assertEqual(schema["properties"].pop(field), expected)
         case.assertNotIn(field, schema.get("required", []))
+    for field, default in HAMCP592_OPTIONAL_INPUTS.get(name, {}).items():
+        case.assertNotIn("required", schema)
+        case.assertEqual(schema["properties"][field].pop("default"), default)
+        # Pydantic places required after properties.
+        schema = {key: value for key, value in (("properties", schema.pop("properties")),
+                                                ("required", [field]), *schema.items())}
     return schema
 
 
