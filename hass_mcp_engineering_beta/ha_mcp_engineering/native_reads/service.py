@@ -17,6 +17,7 @@ source) are request-wide.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import json
 from typing import Any, Callable, Iterable
 
@@ -26,7 +27,7 @@ from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts as core
 from ..search.core_reads import INVALID
 from . import contracts as c
-from .projections import project_category, project_group, project_label, project_scene
+from .projections import project_category, project_group, project_helper, project_label, project_scene
 
 
 def _compact(value: Any) -> str:
@@ -322,3 +323,104 @@ async def list_scenes(request: c.ListRequest, *, session_factory: Callable[[tupl
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget)
+
+
+@dataclass(slots=True)
+class _HelperIndex:
+    """Registry rows that may be one helper type's entities.
+
+    ``matches``: ``unique_id`` to ``(entity_id, row)`` claims. A row whose
+    platform is not text may be any type's, so its ``unique_id`` is
+    uncertain; a row of this platform or an unknown one whose ``unique_id``
+    is not text may be any helper's, so every helper without a single
+    certain claim is uncertain.
+    """
+
+    matches: dict[str, list[tuple[str, dict]]] = field(default_factory=dict)
+    uncertain_ids: set[str] = field(default_factory=set)
+    uncertain_all: bool = False
+
+
+def _helper_index(registry, helper_type: str) -> _HelperIndex:
+    index = _HelperIndex()
+    for entity_id, row in registry.value.items():
+        platform, unique_id = row.get("platform"), row.get("unique_id")
+        if type(platform) is str and platform != helper_type:
+            continue  # another platform's row, drifted or not, is never a claim
+        if type(unique_id) is not str:
+            index.uncertain_all = True
+        elif type(platform) is not str:
+            index.uncertain_ids.add(unique_id)
+        else:
+            index.matches.setdefault(unique_id, []).append((entity_id, row))
+    return index
+
+
+def _registry_name(row: dict, stored_name: str | None, invalid: set[str]) -> str | None:
+    # ha-mcp 9.2.0: the registry name, else its original name, else the
+    # stored name; a drifted name before a usable one is withheld.
+    for key in ("name", "original_name"):
+        value = row.get(key)
+        if value is not None and type(value) is not str:
+            invalid.add("name")
+            return None
+        if value:
+            return value
+    return stored_name
+
+
+async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of one storage helper type, or a closed ``contracts.refusal``.
+
+    The session declares only the type's collection and the entity
+    registry; the collection is read first, and an unreadable one refuses
+    before the registry is read.
+    """
+
+    contract = c.HELPERS
+    helper_type = request.get("helper_type")
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    collection, registry_read = c.helper_reads(helper_type)
+    try:
+        session = session_factory((collection, registry_read))
+        stored = await session.inventory(collection)
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    if stored.status == core.UNAVAILABLE:
+        raise c.refusal("sources_unavailable")
+    try:
+        registry = await session.inventory(registry_read)
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+
+    reasons = _source_reasons(stored)
+    if registry.status == core.UNAVAILABLE:
+        reasons.add("entity_registry_unavailable")
+        index = None
+    else:
+        # Registry drift counts only through a helper's own claims.
+        reasons |= _source_reasons(registry)
+        index = _helper_index(registry, helper_type)
+
+    def project(helper_id, row):
+        stored_name, drifted = project_helper(row)
+        invalid = set(drifted)
+        name, entity_id, original_name, status = stored_name, None, None, "unresolved"
+        if index is not None:
+            claims = index.matches.get(helper_id, ())
+            if len(claims) == 1 and helper_id not in index.uncertain_ids:
+                entity_id, entry = claims[0]
+                name = _registry_name(entry, stored_name, invalid)
+                original_name, status = stored_name, "resolved"
+            elif claims or helper_id in index.uncertain_ids or index.uncertain_all:
+                invalid.add("entity_id")  # never a guess between claims
+            elif not registry.dropped:
+                status = "not_registered"
+        return ({"helper_type": helper_type, "entity_id": entity_id, "name": name,
+                 "original_name": original_name, "entity_status": status}, sorted(invalid), set())
+
+    return _list(contract, request, ((helper_id, row) for helper_id, row in stored.value.items()),
+                 project, reasons, session, position=position, fingerprint=fingerprint,
+                 known_secrets=known_secrets, codec=codec, budget=budget)

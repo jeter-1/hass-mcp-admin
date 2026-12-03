@@ -232,6 +232,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "group_list_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "list_helpers", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "helper_list_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_core_log_history", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1189,6 +1196,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_field_drifts_or_members_capped",
         "security_justification": "One fixed read from search.core_contracts.READS: GET /api/states (group rows only); allowlist projection; shared sanitizer; no create, update, reload, delete, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "group-list-read-v1",
+    },
+    {
+        "tool": "list_helpers", "capability": "configuration_definitions",
+        "required_semantics": "One storage helper type's ids, names and registry entity ids with an entity status; closed type set without person; PC-1 cursor pages; partial when a field drifts or the entity registry cannot answer.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
+        "security_justification": "Two fixed reads from search.core_contracts.READS: one <type>/list storage collection (non-admin) and config/entity_registry/list; id and name projection, every stored setting withheld; shared sanitizer; no create, update, reload, delete, service call or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "helper-list-read-v1",
     },
     {
         "tool": "get_core_log_history", "capability": "core_log_history",

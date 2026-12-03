@@ -229,7 +229,8 @@ from .entity_reconciliation import registered_tool as entity_reconciliation_tool
 from .configuration_definitions import registered_tool as configuration_definitions_tool
 from .helper_settings import registered_tool as helper_settings_tool
 from .native_reads import (
-    registered_categories_tool, registered_groups_tool, registered_labels_tool, registered_scenes_tool,
+    registered_categories_tool, registered_groups_tool, registered_helpers_tool, registered_labels_tool,
+    registered_scenes_tool,
 )
 from .statistics_read import registered_tool as statistics_tool
 from .state_runs import registered_tool as state_runs_tool
@@ -254,6 +255,7 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_integration_inspection": integ
                     "list_labels": registered_labels_tool(),
                     "list_categories": registered_categories_tool(),
                     "list_groups": registered_groups_tool(),
+                    "list_helpers": registered_helpers_tool(),
                     "get_statistics": statistics_tool(),
                     "get_state_runs": state_runs_tool(),
                     "list_script_traces": script_trace_list_tool(),

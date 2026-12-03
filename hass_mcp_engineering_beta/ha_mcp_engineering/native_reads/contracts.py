@@ -23,6 +23,15 @@ description, and float creation and change times. ``list_groups`` lists
 ``group.*`` rows of ``GET /api/states`` (``components/group/entity.py``
 288-298: ``entity_id`` members, ``order``, ``auto`` only for groups a
 service created) with the state's times and context (kept, sheet B2).
+
+``list_helpers`` lists one storage helper collection (``<type>/list``)
+joined to ``config/entity_registry/list`` as ha-mcp 9.2.0 does
+(``tools/config_helpers/registry.py`` ``_enrich_helpers_with_current_registry``):
+a registry row matches when its ``platform`` is the helper type and its
+``unique_id`` is the stored id. Only the id, the names and the entity id are
+returned; every stored setting is withheld. ``person`` is not a type: the
+delegated ``ha_config_list_helpers`` stays routed for it and for flow
+helpers (named-OKs record).
 """
 
 from __future__ import annotations
@@ -48,6 +57,9 @@ ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
 # outside the pattern is still listed, only not selectable by filter.
 LABEL_ID = re.compile(r"[a-z0-9_]{1,255}\Z")
 CATEGORY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
+# ha-mcp 9.2.0 ``StorageHelperType`` without ``person`` (a never-sent command).
+HELPER_TYPES = core.HELPER_LIST_DOMAINS
+HELPER_TYPE = re.compile("(?:" + "|".join(HELPER_TYPES) + r")\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +143,26 @@ GROUPS = ListContract(
     identity="entity_id",
     partial_reasons=_ROW_REASONS | {"member_list_truncated"},  # a group listed more than MAX_MEMBERS
 )
-CONTRACTS = {contract.name: contract for contract in (LABELS, CATEGORIES, GROUPS, SCENES)}
+_HELPER_READS = (*(f"{helper_type}_list" for helper_type in HELPER_TYPES), "entity_registry")
+HELPERS = ListContract(
+    name="list_helpers",
+    schema="helper-list-v1",
+    profile="helper-list-read-v1",
+    reads=_HELPER_READS,
+    requirements=core.requirements_for(_HELPER_READS),
+    row_key="helpers",
+    identity="id",
+    partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # entities could not be resolved
+    filters=(Filter("helper_type", HELPER_TYPE, True),),
+)
+CONTRACTS = {contract.name: contract for contract in (LABELS, CATEGORIES, GROUPS, SCENES, HELPERS)}
+
+
+def helper_reads(helper_type: str) -> tuple[str, str]:
+    """The two reads one ``list_helpers`` request declares, in dispatch order."""
+
+    return f"{helper_type}_list", "entity_registry"
+
 
 # ``unresolved``: the registry was unreadable, dropped rows or drifted, so
 # no answer is given; ``not_registered``: a complete registry has no entry.

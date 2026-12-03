@@ -1,5 +1,5 @@
-"""Public native read-only lists (HAMCP-591: labels, categories, groups;
-scenes, HAMCP-445).
+"""Public native read-only lists (HAMCP-591: labels, categories, groups,
+storage helpers; scenes, HAMCP-445).
 
 The input boundary validates the raw arguments before SDK coercion and never
 reflects a refused value. Each report reuses native search's Core read
@@ -10,7 +10,7 @@ request's Core lease. Nothing falls back to a delegated read.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.types import ToolAnnotations
@@ -30,6 +30,7 @@ SCENE_CURSORS = CursorCodec(contracts.SCENES.name)
 LABEL_CURSORS = CursorCodec(contracts.LABELS.name)
 CATEGORY_CURSORS = CursorCodec(contracts.CATEGORIES.name)
 GROUP_CURSORS = CursorCodec(contracts.GROUPS.name)
+HELPER_CURSORS = CursorCodec(contracts.HELPERS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -40,6 +41,8 @@ _SCENES_PARTIAL = ("The scene list is partial: see partial_reasons and each scen
 _ROWS_PARTIAL = "The list is partial: see partial_reasons and each row's invalid_fields."
 _GROUPS_PARTIAL = ("The group list is partial: see partial_reasons, each group's invalid_fields "
                    "and entity_ids_truncated.")
+_HELPERS_PARTIAL = ("The helper list is partial: see partial_reasons and each helper's invalid_fields "
+                    "and entity_status.")
 _REDACTED = ("Engineering withheld credential-like text or shortened long strings; see "
              "redaction.")
 
@@ -172,6 +175,34 @@ async def list_groups(
                       lambda request, **kwargs: service.list_groups(request, codec=GROUP_CURSORS, **kwargs))
 
 
+async def list_helpers(
+    helper_type: Literal[contracts.HELPER_TYPES],
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List one type of Home Assistant UI (storage) helper. Read-only.
+
+    Each helper's id (its stored id), helper_type, entity_id, name (the
+    entity registry name, else the registry's original name, else the
+    stored name), original_name (the stored name, only when resolved;
+    otherwise null) and entity_status (resolved, not_registered, or
+    unresolved when the entity registry cannot answer). A tag's name may
+    be null. Every stored setting is withheld. get_helper_settings reads
+    the settings of the input_* types, timer and counter, not those of
+    schedule, zone or tag.
+    person and config-flow helpers (template, group, utility_meter and so
+    on) are not listed here; ha_config_list_helpers still lists them.
+    Pages in id order: pass next_cursor back as cursor while has_more is
+    true; a changed helper set refuses the cursor. An unreadable entity
+    registry or an unexpected field makes the result partial with reasons.
+    Never creates, changes, reloads or deletes a helper.
+    """
+
+    return await _run(contracts.HELPERS, "Returned helpers.", _HELPERS_PARTIAL,
+                      {"limit": limit, "cursor": cursor, "helper_type": helper_type},
+                      lambda request, **kwargs: service.list_helpers(request, codec=HELPER_CURSORS, **kwargs))
+
+
 class NativeListTool(Tool):
     async def run(self, arguments, context=None, convert_result=False):
         try:
@@ -207,3 +238,7 @@ def registered_categories_tool() -> Tool:
 
 def registered_groups_tool() -> Tool:
     return _registered(list_groups)
+
+
+def registered_helpers_tool() -> Tool:
+    return _registered(list_helpers)

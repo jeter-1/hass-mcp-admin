@@ -2,6 +2,44 @@
 
 Date: 2026-07-10
 
+## Helper list (2.14.0 build, HAMCP-591)
+
+`list_helpers` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; Q-A for its
+three new list-only reads):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `helper_list_read_v1` (trust profile
+  `helper-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_websocket_read` and `core.non_device_registry_read`
+  in the HAMCP-164 Core gate.
+
+It lists one UI (storage) helper type, chosen by the required `helper_type`
+(`input_boolean`, `input_number`, `input_select`, `input_text`,
+`input_datetime`, `input_button`, `timer`, `counter`, `schedule`, `zone` or
+`tag`), from that type's `<type>/list` command and the entity registry: each
+helper's stored id, entity id, name (the registry name, else the registry's
+original name, else the stored name), the stored name as `original_name`
+(only when resolved) and `entity_status`
+(`resolved`, `not_registered` or `unresolved`). An entity is matched only by
+its registry platform equal to the type and its unique id equal to the stored
+id; two claims, or a claim beside a registry row whose platform or unique id
+has drifted, leave the helper `unresolved` rather than guess. Every stored
+setting is withheld; `get_helper_settings` reads the settings of the
+`input_*` types, `timer` and `counter`, not those of `schedule`, `zone`
+or `tag` (a zone's state attributes, which `get_entity` returns, carry its
+latitude, longitude and radius). A drifted field is null and named in `invalid_fields`. Pages of up to 200 (default 100) by id
+with the shared PC-1 cursor, bound to `helper_type`. An unreadable entity
+registry, a drifted field or dropped rows make the result partial with
+reasons; an unreadable helper collection refuses the call. It never creates,
+changes, reloads or deletes a helper. The delegated `ha_config_list_helpers`
+stays: it also lists `person` and config-flow helpers, which this tool does
+not read (named-OKs record beside Q-A: "ha_config_list_helpers stays").
+
 ## Label, category and group lists (2.14.0 build, HAMCP-591)
 
 `list_labels`, `list_categories` and `list_groups` are native, read-only,

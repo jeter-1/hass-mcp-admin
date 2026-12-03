@@ -188,7 +188,7 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "incident_correlation", "list_automations", "list_categories",
             "list_change_plans", "list_dashboards", "list_devices",
             "list_entity_registry", "list_execution_tasks", "list_groups",
-            "list_labels", "list_scenes", "list_trace_snapshots",
+            "list_helpers", "list_labels", "list_scenes", "list_trace_snapshots",
             "search_entities", "search_services",
         )
     },
@@ -211,7 +211,7 @@ CONTINUATION_CURSOR_MAX_CHARS = {
             "get_script_trace", "get_statistics",
             "get_unregistered_entities", "list_automations", "list_categories",
             "list_change_plans", "list_dashboards", "list_devices", "list_entity_registry",
-            "list_execution_tasks", "list_groups", "list_labels", "list_scenes",
+            "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_scenes",
             "search_entities", "search_services",
         )
     },

@@ -151,3 +151,18 @@ def project_scene(row: dict) -> tuple[dict[str, Any], list[str], bool]:
     count, entity_ids, truncated = _members(attributes, invalid)
     return ({"name": name, "icon": icon, "scene_id": scene_id, "member_count": count,
              "entity_ids": entity_ids, "entity_ids_truncated": truncated}, sorted(invalid), truncated)
+
+
+def project_helper(row: Any) -> tuple[str | None, list[str]]:
+    """A stored helper's name and its invalid field names.
+
+    Core reduces a wrong-kind or missing required ``name`` to ``INVALID``;
+    a tag's name may be absent or null (``tag_list`` requires no field).
+    """
+
+    if type(row) is not dict:
+        return None, ["name"]
+    name = row.get("name")
+    if name is None or type(name) is str:
+        return name, []
+    return None, ["name"]

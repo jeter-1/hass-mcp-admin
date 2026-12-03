@@ -1,7 +1,7 @@
-"""HAMCP-445 / HAMCP-591 PR 1: guard mutants of the native lists.
+"""HAMCP-445 / HAMCP-591 PR 1 and PR 2: guard mutants of the native lists.
 
 One mutant per guard of ``list_scenes``, ``list_labels``,
-``list_categories`` and ``list_groups``: the closed argument boundary and
+``list_categories``, ``list_groups`` and ``list_helpers``: the closed argument boundary and
 the filter patterns, the policy gate and the unconfigured runtime, the Core
 authority and the fixed reads, the state source refusal and its
 request-wide reasons, the domain filters, the label and category filters,
@@ -11,8 +11,11 @@ reasons and sanitizer counts on the page that holds the row, the cursor set
 check, the cursor's filter binding and the page budget; the routing, Core
 requirement, cursor-audit and registration declarations; and the additive
 Q-A guards of ``search/core_contracts.py`` and ``search/core_reads.py``
-(``scoped_payload``, ``scoped_inventory``, ``CATEGORY_SCOPE`` and the whole
-rows).
+(``scoped_payload``, ``scoped_inventory``, ``CATEGORY_SCOPE``, the whole
+rows and the three list-only helper rows). PR 2 adds the helper type
+boundary, the two declared reads and their order, the collection refusal,
+the registry index and its uncertainty, the entity resolution and the name
+fallbacks.
 
 Each mutant is one textual edit of one module, served by an in-memory import
 hook (the files on disk are not changed; the pattern of
@@ -52,6 +55,8 @@ SUITES = (
     "tests.test_hamcp591_native_registry_lists",
     "tests.test_hamcp591_search_unchanged",
     "tests.test_hamcp481_core_reads",
+    "tests.test_hamcp591_native_helper_list",
+    "tests.test_hamcp519_helper_settings",
 )
 # module key -> (module, file)
 TARGETS = {
@@ -69,7 +74,7 @@ TARGETS = {
     "core_reads": ("ha_mcp_engineering.search.core_reads", ENGINEERING / "search/core_reads.py"),
 }
 SOURCES = {key: path.read_text(encoding="utf-8") for key, (_, path) in TARGETS.items()}
-LISTS = ("list_scenes", "list_labels", "list_categories", "list_groups")
+LISTS = ("list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers")
 
 # The policy gate: each clause is removed on its own.
 _GATE_HEAD = "    decision = routing_for_tool(tool)\n    return (\n"
@@ -94,19 +99,27 @@ _CURSOR_ARGUMENTS = (
     '"incident_correlation", "list_automations", "list_categories",\n'
     '            "list_change_plans", "list_dashboards", "list_devices",\n'
     '            "list_entity_registry", "list_execution_tasks", "list_groups",\n'
-    '            "list_labels", "list_scenes", "list_trace_snapshots",\n'
+    '            "list_helpers", "list_labels", "list_scenes", "list_trace_snapshots",\n'
 )
 _CURSOR_MAX_CHARS = (
     '"get_unregistered_entities", "list_automations", "list_categories",\n'
     '            "list_change_plans", "list_dashboards", "list_devices", "list_entity_registry",\n'
-    '            "list_execution_tasks", "list_groups", "list_labels", "list_scenes",\n'
+    '            "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_scenes",\n'
 )
 _ROUTES = {
     "list_scenes": '    "list_scenes": ("core.basic_rest_read", "core.non_device_registry_read"),\n',
     "list_labels": '    "list_labels": ("core.non_device_registry_read",),\n',
     "list_categories": '    "list_categories": ("core.basic_websocket_read",),\n',
     "list_groups": '    "list_groups": ("core.basic_rest_read",),\n',
+    "list_helpers": '    "list_helpers": ("core.basic_websocket_read", "core.non_device_registry_read"),\n',
 }
+_WHOLE = '    "label_rows", "state_rows", "category_rows",\n    *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),\n})'
+_HELPER_FINGERPRINT = ('    helper_type = request.get("helper_type")\n'
+                       "    fingerprint = codec.fingerprint(dict(request.filters))\n")
+_HELPER_GUESS = "            if len(claims) == 1 and helper_id not in index.uncertain_ids:\n"
+_HELPER_UNCERTAIN = "            elif claims or helper_id in index.uncertain_ids or index.uncertain_all:\n"
+_REGISTRY_NAME_KIND = ('        if value is not None and type(value) is not str:\n'
+                       '            invalid.add("name")\n            return None\n')
 _REGISTERED = {name: f'                    "{name}": registered_{name[5:]}_tool(),\n' for name in LISTS}
 
 _LABEL_FILTER = ("    rows = ((label_id, row) for label_id, row in labels.value.items()\n"
@@ -185,7 +198,8 @@ MUTANTS = {
         "providers", f'    "{name}": ProviderCapability.CONFIGURATION_DEFINITIONS,\n',
         f'    "{name}": ProviderCapability.BROAD_ENTITY_SEARCH,\n') for name in LISTS},
     **{f"gate_member_dropped_{name}": (
-        "providers", 'NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups"})',
+        "providers",
+        'NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers"})',
         "NATIVE_LIST_TOOLS = frozenset({%s})" % ", ".join(f'"{other}"' for other in LISTS if other != name))
        for name in LISTS},
     "core_requirement_dropped_list_scenes": (
@@ -193,6 +207,8 @@ MUTANTS = {
     **{f"core_requirement_changed_{name}": (
         "routes", _ROUTES[name], f'    "{name}": ("core.basic_rest_read", "core.basic_websocket_read"),\n')
        for name in ("list_labels", "list_categories", "list_groups")},
+    "core_requirement_dropped_list_helpers": (
+        "routes", _ROUTES["list_helpers"], '    "list_helpers": ("core.basic_websocket_read",),\n'),
     **{f"cursor_argument_dropped_{name}": (
         "cursors", _CURSOR_ARGUMENTS, _CURSOR_ARGUMENTS.replace(f'"{name}",', "", 1)) for name in LISTS},
     **{f"cursor_max_chars_dropped_{name}": (
@@ -217,9 +233,11 @@ MUTANTS = {
     "dropped_state_rows_unreported": (
         "service", "    reasons = _source_reasons(states)\n", "    reasons = set()\n"),
     "registry_unavailable_unreported": (
-        "service", '        reasons.add("entity_registry_unavailable")\n', "        pass\n"),
+        "service", '        reasons.add("entity_registry_unavailable")\n    else:\n        # Registry drift counts only through a scene',
+        '        pass\n    else:\n        # Registry drift counts only through a scene'),
     "foreign_registry_drift_reported": (
-        "service", "        reasons |= _source_reasons(registry)\n", "        reasons |= set(registry.partial)\n"),
+        "service", "a scene's own platform.\n        reasons |= _source_reasons(registry)\n",
+        "a scene's own platform.\n        reasons |= set(registry.partial)\n"),
     "scene_domain_filter_dropped": ("service", 'if entity_id.startswith("scene."))', "if True)"),
     "group_domain_filter_dropped": ("service", 'if entity_id.startswith("group."))', "if True)"),
     "label_filter_dropped": (
@@ -322,17 +340,100 @@ MUTANTS = {
     "category_scope_unbounded": (
         "core_contracts", 'CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\\Z")',
         'CATEGORY_SCOPE = re.compile(r"[a-z_]{1,}\\Z")'),
-    "label_rows_reduced": (
-        "core_contracts", '    "label_rows", "state_rows", "category_rows",\n})',
-        '    "state_rows", "category_rows",\n})'),
-    "category_rows_reduced": (
-        "core_contracts", '    "label_rows", "state_rows", "category_rows",\n})', '    "label_rows", "state_rows",\n})'),
-    "state_rows_reduced": (
-        "core_contracts", '    "label_rows", "state_rows", "category_rows",\n})', '    "label_rows", "category_rows",\n})'),
+    "label_rows_reduced": ("core_contracts", _WHOLE, _WHOLE.replace('"label_rows", ', "")),
+    "category_rows_reduced": ("core_contracts", _WHOLE, _WHOLE.replace(' "category_rows",', "")),
+    "state_rows_reduced": ("core_contracts", _WHOLE, _WHOLE.replace('"state_rows", ', "")),
     "category_rows_unscoped_shape": (
         "core_contracts", 'BASIC_WEBSOCKET, False,\n                 "scoped_rows", "category_id"',
         'BASIC_WEBSOCKET, False,\n                 "rows", "category_id"'),
     "scoped_inventory_undeclared": ("core_reads", '        self._declared(name, "scoped_rows")\n', ""),
+    # PR 2, Q-A: the three list-only helper rows.
+    "list_only_domain_dropped": (
+        "core_contracts", 'LIST_ONLY_DOMAINS = ("schedule", "zone", "tag")', 'LIST_ONLY_DOMAINS = ("schedule", "zone")'),
+    "list_only_rows_not_whole": (
+        "core_contracts", _WHOLE, _WHOLE.replace('    *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),\n', "")),
+    "list_only_rows_attested": (
+        "core_contracts", 'BASIC_WEBSOCKET, False, "id")\n          for domain in LIST_ONLY_DOMAINS),',
+        'BASIC_WEBSOCKET, True, "id")\n          for domain in LIST_ONLY_DOMAINS),'),
+    "tag_row_requires_name": (
+        "core_contracts", '    "tag_list": MappingProxyType({}),', '    "tag_list": MappingProxyType({"name": STR}),'),
+    "zone_name_unchecked": (
+        "core_contracts", '    "zone_list": MappingProxyType({"name": STR}),', '    "zone_list": MappingProxyType({}),'),
+    # PR 2: the helper type boundary and the two declared reads.
+    "helper_type_person_admitted": (
+        "contracts", 'HELPER_TYPE = re.compile("(?:" + "|".join(HELPER_TYPES) + r")\\Z")',
+        'HELPER_TYPE = re.compile("(?:" + "|".join((*HELPER_TYPES, "person")) + r")\\Z")'),
+    "helper_type_optional": (
+        "contracts", 'Filter("helper_type", HELPER_TYPE, True)', 'Filter("helper_type", HELPER_TYPE, False)'),
+    "helper_reads_swapped": (
+        "contracts", '    return f"{helper_type}_list", "entity_registry"\n',
+        '    return "entity_registry", f"{helper_type}_list"\n'),
+    "helper_contract_reads_widened": (
+        "contracts", '_HELPER_READS = (*(f"{helper_type}_list" for helper_type in HELPER_TYPES), "entity_registry")',
+        '_HELPER_READS = (*(f"{helper_type}_list" for helper_type in HELPER_TYPES), "entity_registry", "device_registry")'),
+    "helper_registry_reason_closed": (
+        "contracts", '_ROW_REASONS | {"entity_registry_unavailable"},', "_ROW_REASONS,"),
+    "helper_session_declares_every_read": (
+        "service", "        session = session_factory((collection, registry_read))\n",
+        "        session = session_factory(contract.reads)\n"),
+    "helper_cursor_unbound_to_type": (
+        "service", _HELPER_FINGERPRINT, _HELPER_FINGERPRINT.replace("dict(request.filters)", "{}")),
+    "helper_cursor_codec_shared": ("tool", "codec=HELPER_CURSORS", "codec=GROUP_CURSORS"),
+    # PR 2: Core authority and sources.
+    "helper_collection_authority_uncaught": (
+        "service", "        stored = await session.inventory(collection)\n    except core.CoreReadError:\n",
+        "        stored = await session.inventory(collection)\n    except ZeroDivisionError:\n"),
+    "helper_registry_authority_uncaught": (
+        "service", "        registry = await session.inventory(registry_read)\n    except core.CoreReadError:\n",
+        "        registry = await session.inventory(registry_read)\n    except ZeroDivisionError:\n"),
+    "helper_unavailable_collection_listed": (
+        "service", '    if stored.status == core.UNAVAILABLE:\n        raise c.refusal("sources_unavailable")\n',
+        "    if False:\n        pass\n"),
+    "helper_dropped_rows_unreported": ("service", "    reasons = _source_reasons(stored)\n", "    reasons = set()\n"),
+    "helper_registry_unavailable_unreported": (
+        "service", '        reasons.add("entity_registry_unavailable")\n        index = None\n', "        index = None\n"),
+    "helper_foreign_registry_drift_reported": (
+        "service", "a helper's own claims.\n        reasons |= _source_reasons(registry)\n",
+        "a helper's own claims.\n        reasons |= set(registry.partial)\n"),
+    "helper_registry_drops_unreported": (
+        "service", "a helper's own claims.\n        reasons |= _source_reasons(registry)\n",
+        "a helper's own claims.\n"),
+    # PR 2: the registry index.
+    "other_platform_claims": (
+        "service", "        if type(platform) is str and platform != helper_type:\n",
+        "        if type(platform) is str and False:\n"),
+    "drifted_unique_id_ignored": (
+        "service", "        if type(unique_id) is not str:\n            index.uncertain_all = True\n",
+        "        if type(unique_id) is not str:\n            continue\n"),
+    "drifted_platform_ignored": (
+        "service", "        elif type(platform) is not str:\n            index.uncertain_ids.add(unique_id)\n",
+        "        elif type(platform) is not str:\n            continue\n"),
+    # PR 2: entity resolution.
+    "first_of_two_claims_taken": ("service", _HELPER_GUESS, "            if claims:\n"),
+    "uncertain_id_resolved": ("service", _HELPER_GUESS, "            if len(claims) == 1:\n"),
+    "ambiguity_not_flagged": (
+        "service", '                invalid.add("entity_id")  # never a guess between claims\n', "                pass\n"),
+    "uncertain_all_ignored": (
+        "service", _HELPER_UNCERTAIN, "            elif claims or helper_id in index.uncertain_ids:\n"),
+    "not_registered_despite_drops": ("service", "            elif not registry.dropped:\n", "            elif True:\n"),
+    "unresolved_original_name_set": (
+        "service", 'name, entity_id, original_name, status = stored_name, None, None, "unresolved"',
+        'name, entity_id, original_name, status = stored_name, None, stored_name, "unresolved"'),
+    "resolved_original_name_withheld": (
+        "service", 'original_name, status = stored_name, "resolved"', 'original_name, status = None, "resolved"'),
+    "registry_name_ignored": (
+        "service", "                name = _registry_name(entry, stored_name, invalid)\n",
+        "                name = stored_name\n"),
+    "registry_name_kind_unchecked": ("service", _REGISTRY_NAME_KIND, ""),
+    "registry_original_name_skipped": (
+        "service", '    for key in ("name", "original_name"):\n', '    for key in ("name",):\n'),
+    # PR 2: the stored name.
+    "helper_row_kind_unchecked": (
+        "projections", '    if type(row) is not dict:\n        return None, ["name"]\n    name = row.get("name")\n',
+        '    name = row.get("name") if type(row) is dict else None\n'),
+    "helper_name_kind_unchecked": (
+        "projections", "    if name is None or type(name) is str:\n        return name, []\n",
+        "    if True:\n        return name, []\n"),
 }
 
 EQUIVALENT: dict = {
