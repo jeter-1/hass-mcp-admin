@@ -350,6 +350,24 @@ class ConfigHashTests(unittest.IsolatedAsyncioTestCase):
         reply, _ = await by_entity_id()
         self.assertEqual(reply["metadata"]["config_hash"], "da82af80ccf890c5")
 
+    def test_each_redaction_check_alone_withholds_the_hash(self):
+        # A cut piece of the path is recognized only at an edge of the text
+        # searched, so each body below is caught by exactly one check.
+        secret_paths.configure(f"http://127.0.0.1:9583/{SECRET}/mcp")
+        piece = SECRET[:12]
+        bodies = {
+            # Edge of its own string only: the per-value check.
+            "value": {"a": f"see {piece}...", "b": "plain"},
+            # Last in insertion order: the indented rendering.
+            "rendered": {"b": "plain", "a": piece},
+            # Last in sorted order: the canonical text that is hashed.
+            "canonical": {"b": piece, "a": "plain"},
+        }
+        for name, body in bodies.items():
+            with self.subTest(body=name):
+                self.assertEqual(compatibility._automation_config_hash(body, "stored"), (None, "redacted"))
+        self.assertIsNotNone(compatibility._automation_config_hash({"a": "plain", "b": "plain"}, "stored")[0])
+
 
 class ReferenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_entities_devices_and_areas_are_extracted(self):
