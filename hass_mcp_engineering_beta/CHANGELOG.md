@@ -38,7 +38,8 @@ final release head.
   items; `body_not_read` counts entities) (HAMCP-596).
 - Security fixes: a refusal with more than one validation error no longer
   writes the raw arguments to the audit (HAMCP-582, #620); dependency
-  analysis output passes the strict sanitizer (HAMCP-592, #621);
+  analysis output passes the strict sanitizer (HAMCP-592, #621; known
+  issue: no known secrets or length bound at that exit yet, HAMCP-607);
   `get_blueprint`'s file text passes the strict sanitizer (HAMCP-592, #623).
 - Docs and tests only: the capability-compatibility design (HAMCP-156),
   the `caller_id` disclosure (HAMCP-575) and the UI template helper named

@@ -93,7 +93,14 @@ It also binds:
   sanitizer (Josh, "QM 2"); the multi-error validation audit (Josh, "QH
   a"); the #623 numeric-secret handling; each protected file mapped to its
   named approval; no new Home Assistant reachability; and the
-  numeric-secret known issue (Josh, "QO 1");
+  numeric-secret known issue (Josh, "QO 1"). Round 1 of that review
+  found that the dependency exit sanitizer has no known secrets and no
+  length bound (R1-H1). Josh: "3 and then in 2.15 do the recommendation from 2", that is, accept and disclose it in
+  2.14 and give the exit both configured secrets and a length bound in
+  2.15 (HAMCP-607). The #626 review (Cursor r1) found that the tool's
+  final reply screen already withholds both configured secrets, so what
+  can still leave is an oversized path or a secret that matches no screen
+  rule;
 - the final head SHA, its `validate` run and the single Evidence tier log
   named in the release pull request.
 
