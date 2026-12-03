@@ -14,6 +14,9 @@ given. Every open choice below is marked [JOSH]: this note recommends, it does n
 - **Q-V.** Josh, 2026-12-03, as relayed by the architect, verbatim: "Qp 1 / QV 1 / QO 1". The architect's record
   of Q-V 1: "native list_labels/list_categories may return text naming a hidden entity id; disclose in SECURITY.md
   and the release notes (docs row); revisit with HAMCP-530 in 2.15." Section 4 is that revisit's starting point.
+- **Q-P.** The same answer, "Qp 1". The architect's record of Q-P 1: "keep all 9 B8 twins in 2.14 (none met
+  "returns everything the twin returns" on a6ad5740). NO retirement PR in 2.14; B3's branch and the per-twin gap
+  lists go to 2.15 (HAMCP-601). The native reads ship and are preferred."
 - **Decided here:** nothing. The note records the current behavior, the gap to ha-mcp, the choices the 2.15
   build needs, and a recommended build plan.
 
@@ -38,10 +41,13 @@ given. Every open choice below is marked [JOSH]: this note recommends, it does n
   name a hidden id (591 design §15.2, from ha-mcp `visibility/enforcement.py`).
 - **Assist exposure.** Native never sends `homeassistant/expose_entity/list` (`security_metadata.py:22`,
   `search/core_contracts.py:106-112`). `get_assistant_exposure` reads one entity's registry entry and projects
-  the known assistants' stored `should_expose` (`core_contracts.py:106-112`). No native read gives the exposure
-  of every entity at once.
-- **Twins.** Q-P 1 keeps every B8 twin in 2.14 (no retirement PR). A client that calls a delegated twin still
-  gets ha-mcp's own filter where it is on.
+  the known assistants' stored `should_expose` (`search/core_contracts.py:106-112`,
+  `native_reads/service.py:507-521`). A `list_entity_registry` lookup (1-50 `entity_ids`, or one `unique_id`)
+  also serves each row's allowlisted `should_expose` options and its `categories`
+  (`tools/compatibility.py:2863-2874`, `2973-2994`, `3020-3021`, `3047-3054`). No native read gives the
+  exposure of every entity at once.
+- **Twins.** The architect's record of Q-P 1 keeps the B8 twins in 2.14 (§0). Where a client calls a
+  delegated twin, ha-mcp's own filter applies if it is on.
 
 ## 2. What ha-mcp 9.2.0's filter does
 
@@ -61,8 +67,12 @@ not re-read ha-mcp source.
   - an argument that names a hidden id exactly is refused as `ENTITY_NOT_FOUND` before the tool runs;
   - an argument that embeds one, or output that would name one, is refused with `ENTITY_VISIBILITY_ENFORCED`,
     and the error names no id;
-  - `ha_get_state` instead omits the hidden parts of a visible entity's JSON and adds a warning;
-  - search configuration records that reference a hidden entity are scrubbed before paging, with no count.
+  - `ha_get_state` omits the hidden parts of a visible entity's JSON and adds a warning. Output that cannot
+    carry the warning, or still names a hidden entity, is refused, and an exact hidden id in its arguments is
+    concealed as `ENTITY_NOT_FOUND`, as for any other tool (591 design §15.2);
+  - search configuration records that reference a hidden entity are scrubbed with no count. The legacy path
+    scrubs before paging; the component path scrubs after paging, and a short page that is not the last
+    fails closed (481 design §3.7 and §10.7, W4 disclosure 1).
 
 ## 3. Choices for the 2.15 build [JOSH]
 
@@ -71,9 +81,10 @@ HAMCP-530's row says "without depending on ha-mcp's settings channel": native do
 
 ### 3.1 Where the policy lives [JOSH]
 
-- **(a) Add-on options.** New keys in `hass_mcp_engineering_beta/config.yaml` `options`/`schema` (`:65`), read
-  at start. Changing the policy means editing the add-on configuration and restarting the add-on. There is no
-  new MCP write surface. `config.yaml` is a protected path, so the build needs Josh's named OK for that file.
+- **(a) Add-on options.** New keys in `hass_mcp_engineering_beta/config.yaml` `options` (`:26`) and `schema`
+  (`:65`), read at start. Changing the policy means editing the add-on configuration; whether that needs an
+  add-on restart, or an options reload is enough, is not checked (section 6). There is no new MCP write
+  surface. `config.yaml` is a protected path, so the build needs Josh's named OK for that file.
 - **(b) A governed Engineering setting** in Engineering's `/data`, changed through a plan, exact-hash approval
   and read-back. This is a new write surface, a new persisted format and a security architecture change. It
   needs its own scope, negative tests and a security section.
@@ -83,15 +94,23 @@ HAMCP-530's row says "without depending on ha-mcp's settings channel": native do
 
 ha-mcp's dimensions are deny ids, allow ids, areas, labels, categories and Assist exposure.
 
-- Deny ids, areas, labels and categories resolve from reads native already has: the entity registry, the area
-  registry and the label and category rows.
-- **Assist exposure** needs every entity's exposure. Native has only the one-entity read. Two sources are
-  possible:
-  - each registry entry's `options`, if the bulk registry read carries them (not checked);
+- **Deny and allow ids** need no registry read.
+- **Areas and labels.** Native's bulk entity-registry projections keep `area_id` and `labels`
+  (`tools/compatibility.py:3101-3112`; `search/core_contracts.py:357-362`). An effective area, as search
+  uses it, also needs the device registry (`search/entities.py:174`); device labels likewise
+  (`search/entities.py:177`).
+- **Categories.** `list_categories` returns scope, name, icon and timestamps, with no member entity id
+  (`native_reads/projections.py:65-76`; 591 design §15.2). The bulk projections above omit `categories`.
+  Only a `list_entity_registry` lookup serves an entity's `categories`, for 1-50 ids at a time. A
+  full-registry category source is not established from current projections (section 6).
+- **Assist exposure** needs every entity's exposure. Native has the one-entity `get_assistant_exposure` and
+  the bounded lookup above. Two full-house sources are possible:
+  - each registry entry's `options`, if Core's bulk `config/entity_registry/list` reply carries them (not
+    checked; native's bulk projections omit `options`);
   - `homeassistant/expose_entity/list`, which is excluded today (`security_metadata.py:22`) and would be a new
     admitted read.
-- **Recommendation:** deny ids, areas, labels and categories first. Assist exposure follows only after a
-  source is named and admitted.
+- **Recommendation:** deny ids, areas and labels first. Categories and Assist exposure follow only after a
+  full-registry source is named, checked and admitted.
 
 ### 3.3 Which native reads it applies to [JOSH]
 
@@ -146,8 +165,8 @@ hidden set, and nothing to match.
 Each step is one PR into the 2.15 release branch.
 
 1. **Policy model and options** (`config.yaml`, protected; needs Josh's named OK for that file). A closed
-   schema, validated at start, plus the resolver from the 3.2 dimensions to an entity-id set over native's own
-   reads. Synthetic fixtures only.
+   schema, validated at start, plus the resolver from the 3.2 dimensions that have an established source
+   (deny ids, areas, labels) to an entity-id set over native's own reads. Synthetic fixtures only.
 2. **Level 1 declutter** in native `search` and `get_overview`.
    - Class tests first: a hidden id never appears in records, members, counts, `applied`, notes, warnings or
      partial reasons.
@@ -165,7 +184,8 @@ retirement disclosure should say whether the native read applies the policy.
 
 - ha-mcp 9.2.0 source. The behavior in §2 comes from the HAMCP-481 and HAMCP-591 design notes, which cite it at
   `51e3aac7`. It was not re-read for this note.
-- Whether Core's bulk entity registry read carries each entry's exposure `options`.
+- Whether Core's bulk entity registry read carries each entry's exposure `options` or `categories`. No
+  full-registry category or exposure source is established from native's current projections.
 - Whether any real label or category text names an entity id (no live Home Assistant).
 - The current state of the ha-mcp filter in the house. The "off" state is Josh's relayed observation of
   2026-11-25.
