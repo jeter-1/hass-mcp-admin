@@ -25,7 +25,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
@@ -41,7 +41,7 @@ from test_hamcp541_parity_matrix import (  # noqa: E402
 
 from ha_mcp_engineering import secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import AutomationNotFoundError, HomeAssistantApiError  # noqa: E402
-from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
+from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 ENTITY_ID = "automation.gateway_fixture"
@@ -167,6 +167,71 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
                 if call is by_storage_id:
                     self.assertEqual(reply["metadata"]["automation_id"], "gateway_fixture")
                 self.assertEqual(lease_steps(lease)[-1], "finish")
+
+    async def test_a_refused_frame_ends_the_read_with_no_later_frame_or_note(self):
+        # Each frame revalidates before it is sent and after its reply. A
+        # refusal stops the read there: no later frame is sent, and no note
+        # but the lease's own is added.
+        entries, related, listing = ("config/entity_registry/get_entries", "search/related",
+                                     "config/entity_registry/list")
+        for name, call, revalidations, sent, notes in (
+            ("before_the_first_frame", by_entity_id, [False], [], ["enrichment_not_admitted"]),
+            ("after_the_entity_row", by_entity_id, [True, False], [entries], ["enrichment_not_admitted"]),
+            ("before_related", by_entity_id, [True, True, False], [entries], ["enrichment_not_admitted"]),
+            ("after_related", by_entity_id, [True, True, True, False], [entries, related],
+             ["enrichment_not_admitted"]),
+            ("after_resolution", by_storage_id, [True, False], [listing],
+             ["enrichment_not_admitted", "entity_not_resolved"]),
+        ):
+            with self.subTest(case=name):
+                lease = CountingCore(revalidate=list(revalidations))
+                reply, rest = await call(lease=lease)
+                self.assertTrue(reply["success"], reply)
+                self.assertEqual([kind for kind in frame_types(rest) if kind in ENRICHMENT_FRAMES], sent)
+                self.assertEqual(reply["metadata"]["enrichment_notes"], notes)
+                self.assertEqual(lease_steps(lease)[-1], "finish")
+
+    async def test_after_one_refusal_every_frame_is_refused_and_unsent(self):
+        # The refusal is a sentinel, not an exception: a read that went on
+        # after it still sends nothing, and the read is not admitted.
+        frame_payload = {"type": "search/related", "item_type": "automation", "item_id": ENTITY_ID}
+        lease = CountingCore(revalidate=[True, False, True, True, True, True])
+        ws = AsyncMock(return_value={"automation": [ENTITY_ID]})
+        seen = []
+
+        async def read(frame):
+            seen.append(await frame(frame_payload))
+            seen.append(await frame(frame_payload))
+
+        _, token = begin_request("synthetic-hamcp582")
+        try:
+            with patch.object(compatibility, "ws_command", new=ws), \
+                    patch.object(compatibility, "CORE_READMISSION", new=lease):
+                admitted = await compatibility._under_enrichment_lease(read)
+        finally:
+            end_request(token)
+        self.assertFalse(admitted)
+        self.assertEqual(seen, [compatibility._NOT_ADMITTED, compatibility._NOT_ADMITTED])
+        self.assertEqual(ws.await_count, 1)
+        self.assertEqual(lease_steps(lease), ["acquire", "consume", "finish"])
+
+    async def test_a_read_with_no_refusal_is_admitted(self):
+        lease = CountingCore()
+        ws = AsyncMock(return_value={"automation": [ENTITY_ID]})
+        seen = []
+
+        async def read(frame):
+            seen.append(await frame({"type": "search/related", "item_type": "automation", "item_id": ENTITY_ID}))
+
+        _, token = begin_request("synthetic-hamcp582")
+        try:
+            with patch.object(compatibility, "ws_command", new=ws), \
+                    patch.object(compatibility, "CORE_READMISSION", new=lease):
+                admitted = await compatibility._under_enrichment_lease(read)
+        finally:
+            end_request(token)
+        self.assertTrue(admitted)
+        self.assertEqual(seen, [{"automation": [ENTITY_ID]}])
 
     async def test_the_gateway_authorizer_still_has_to_agree(self):
         seen = []

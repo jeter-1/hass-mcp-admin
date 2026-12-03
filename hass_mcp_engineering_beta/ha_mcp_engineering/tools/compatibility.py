@@ -1772,8 +1772,10 @@ ENRICHMENT_NOTES = (
 )
 
 
-class _NotAdmitted(Exception):
-    """The enrichment lease refused a frame."""
+# ``frame`` returns this when the enrichment lease refuses a command or its
+# reply; the read stops there. A sentinel, not an exception class: every
+# exception class Engineering defines is a client error name (errors.py).
+_NOT_ADMITTED = object()
 
 
 def _automation_config_hash(body: Any, source: str | None) -> tuple[str | None, str | None]:
@@ -1865,8 +1867,10 @@ async def _under_enrichment_lease(read) -> bool:
 
     ``frame`` sends one WebSocket command only while the gateway's authorizer
     and this lease both admit it, and refuses its reply when the lease no
-    longer holds after the read. The lease is finished, or released when it
-    was never consumed, on every path.
+    longer holds after the read. A refused frame returns ``_NOT_ADMITTED``,
+    which ``read`` must return on at once; after one refusal every frame is
+    refused and the read is not admitted. The lease is finished, or released
+    when it was never consumed, on every path.
     """
     telemetry = current_telemetry()
     if telemetry is None:
@@ -1879,7 +1883,7 @@ async def _under_enrichment_lease(read) -> bool:
     if commits is None:
         core.release(authority)
         return False
-    closed = False
+    closed = refused = False
 
     def authorize() -> bool:
         return not closed and core.revalidate(authority, commits) is True
@@ -1893,19 +1897,20 @@ async def _under_enrichment_lease(read) -> bool:
         return authorize()
 
     async def frame(payload: dict) -> Any:
-        if not telemetry.authorize_core_dispatch():
-            raise _NotAdmitted
+        nonlocal refused
+        if refused or not telemetry.authorize_core_dispatch():
+            refused = True
+            return _NOT_ADMITTED
         reply = await ws_command(payload)
         if not authorize():
-            raise _NotAdmitted
+            refused = True
+            return _NOT_ADMITTED
         return reply
 
     telemetry.core_dispatch_authorizer = authorize_core_dispatch
     try:
         await read(frame)
-        return True
-    except _NotAdmitted:
-        return False
+        return not refused
     finally:
         closed = True
         # A failed enrichment read is disclosed in enrichment_notes, not the
@@ -1927,10 +1932,10 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
         nonlocal resolved
         if resolved is None:
             try:
-                rows = _registry_rows(await frame({"type": "config/entity_registry/list"}),
-                                      "entity_id", "entity_registry")
-            except _NotAdmitted:
-                raise
+                reply = await frame({"type": "config/entity_registry/list"})
+                if reply is _NOT_ADMITTED:
+                    return
+                rows = _registry_rows(reply, "entity_id", "entity_registry")
             except Exception:
                 rows = []
             matches = {row["entity_id"] for row in rows
@@ -1942,11 +1947,11 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
             resolved = leased["automation_id"] = matches.pop()
         try:
             reply = await frame({"type": "config/entity_registry/get_entries", "entity_ids": [resolved]})
+            if reply is _NOT_ADMITTED:
+                return
             if not isinstance(reply, dict) or set(reply) != {resolved}:
                 raise _entity_malformed()
             entry = _checked_entry(resolved, reply[resolved])
-        except _NotAdmitted:
-            raise
         except Exception:
             entry = None
         if entry is None:
@@ -1957,10 +1962,10 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
             leased["category"] = category if type(category) is str else None
         try:
             reply = await frame({"type": "search/related", "item_type": "automation", "item_id": resolved})
-        except _NotAdmitted:
-            raise
         except Exception:
             notes.append("related_unavailable")
+            return
+        if reply is _NOT_ADMITTED:
             return
         leased["related"] = _related_buckets(reply, notes)
 
