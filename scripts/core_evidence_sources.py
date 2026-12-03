@@ -3,14 +3,29 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import socket
 import subprocess
 import tarfile
+import time
+import urllib.error
 import urllib.request
 
 from core_release_evidence import DIGEST, SHA, digest, manifest, stable_version
 
 REPOSITORY = "jeter-1/hass-mcp-admin"
 CORE = "repos/home-assistant/core"
+
+# HAMCP-586: codeload and ghcr.io can answer 429 or 5xx. curl retries 408,
+# 429 and 5xx on its own (--retry); Python's timeout must outlive every
+# attempt and every delay, or it would kill curl in the middle of a retry.
+CURL_ATTEMPT_SECONDS = 180
+CURL_RETRIES = 3
+CURL_RETRY_DELAY_SECONDS = 15
+CURL_RETRY_MAX_SECONDS = 170
+CURL_TIMEOUT_SECONDS = ((CURL_RETRIES + 1) * CURL_ATTEMPT_SECONDS
+                        + CURL_RETRIES * CURL_RETRY_DELAY_SECONDS + 25)
+# _get: fixed delays between its attempts, so at most len + 1 attempts.
+GET_RETRY_DELAYS = (5, 15, 30)
 
 
 def github(endpoint, *, optional=False):
@@ -41,9 +56,11 @@ def source(version, directory):
         raise ValueError("Core source tree mismatch")
     archive = Path(directory) / (version + ".tar.gz")
     subprocess.run(["curl", "--fail", "--location", "--proto", "=https", "--tlsv1.2",
-                    "--max-time", "180", "--max-filesize", "134217728", "--silent", "--show-error",
+                    "--max-time", str(CURL_ATTEMPT_SECONDS), "--max-filesize", "134217728",
+                    "--retry", str(CURL_RETRIES), "--retry-delay", str(CURL_RETRY_DELAY_SECONDS),
+                    "--retry-max-time", str(CURL_RETRY_MAX_SECONDS), "--silent", "--show-error",
                     f"https://codeload.github.com/home-assistant/core/tar.gz/{commit}",
-                    "--output", str(archive)], check=True, timeout=190)
+                    "--output", str(archive)], check=True, timeout=CURL_TIMEOUT_SECONDS)
     if not 0 < archive.stat().st_size <= 128 * 1024 * 1024:
         raise ValueError("Core archive exceeds bound")
     paths = set(manifest()["paths"]); hashes = {}
@@ -71,12 +88,32 @@ def source(version, directory):
             "tree": identity["tree"]["sha"], "archive_sha256": archive_sha, "hashes": hashes}
 
 
-def _get(url, headers=None):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=60) as response:
-        raw = response.read(2 * 1024 * 1024 + 1)
-    if not 0 < len(raw) <= 2 * 1024 * 1024:
-        raise ValueError("OCI response exceeds bound")
-    return raw
+def _retryable(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or 500 <= error.code <= 599
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(reason, socket.gaierror):
+        return reason.errno == socket.EAI_AGAIN
+    # Only a timeout, reset or refused connection. A TLS or certificate
+    # failure (ssl.SSLError) fails at once, as in github_retry.py.
+    return isinstance(reason, (TimeoutError, ConnectionResetError, ConnectionRefusedError))
+
+
+def _get(url, headers=None, sleep=time.sleep):
+    """One bounded read; only transient network failures, HTTP 429 and 5xx are retried."""
+    for delay in (*GET_RETRY_DELAYS, None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}),
+                                        timeout=60) as response:
+                raw = response.read(2 * 1024 * 1024 + 1)
+        except OSError as error:
+            if delay is None or not _retryable(error):
+                raise
+            sleep(delay)
+            continue
+        if not 0 < len(raw) <= 2 * 1024 * 1024:
+            raise ValueError("OCI response exceeds bound")
+        return raw
 
 
 def image_provenance(version, commit):

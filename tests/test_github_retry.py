@@ -983,10 +983,13 @@ class BackstopAndWorkflowTests(unittest.TestCase):
             for step in job.get("steps", [])
             if "github_retry.py" in str(step.get("run", "")) or "GH_TOKEN" in (step.get("env") or {})
         ]
-        self.assertEqual(users, [(
-            "real-ha-contract-tests",
-            "Stage exact Alarmo and independent interval observer for the Core slot",
-        )])
+        # HAMCP-586 added the ha-mcp archive fetch and the dashboard archive check.
+        self.assertEqual(users, [
+            ("real-ha-contract-tests", "Fetch exact ha-mcp source archive"),
+            ("real-ha-contract-tests",
+             "Stage exact Alarmo and independent interval observer for the Core slot"),
+            ("dashboard-disposable", "Verify the exact public ha-mcp source archive"),
+        ])
 
     def test_merge_job_reads_use_the_helper_and_permissions_are_unchanged(self):
         workflow = yaml.safe_load(AUTO_MERGE_WORKFLOW.read_text(encoding="utf-8"))

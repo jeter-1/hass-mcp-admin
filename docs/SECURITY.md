@@ -979,8 +979,10 @@ delegated provider or fallback.
   and precedes the commit: if it cannot be written nothing is removed or
   deleted. Files go only after the committed index stops naming them, and the
   orphan sweep would delete them anyway. A watch is `stuck` when it holds its
-  whole quota and refused a run as `failures_protected` in the last hour;
-  the row and server health say so (runtime only). Nothing new is stored.
+  whole quota and either refused a run as `failures_protected` in the last
+  hour or, from the persisted index, holds nothing a new non-failure run could
+  replace (HAMCP-595, 2.4.2-beta.18; `stuck_basis` says which). The row and
+  server health say so. Nothing new is stored.
 
 The `2.4.1-beta.33` configuration-definition slice (HAMCP-132 slice 2) adds
 the read-only `get_configuration_definitions` tool. It adds no permission,

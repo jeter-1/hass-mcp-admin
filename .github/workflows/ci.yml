@@ -373,6 +373,26 @@ jobs:
       - name: Install Engineering client dependencies
         run: >-
           python -m pip --isolated install --require-hashes --only-binary=:all: --index-url https://pypi.org/simple -r hass_mcp_engineering_beta/requirements.lock
+      # HAMCP-586: one exact-key cache of this slot's pinned public source
+      # archives (no restore-keys). github_retry.py uses an entry only when its
+      # bytes match the pinned digest, and otherwise downloads it again.
+      - name: Restore pinned public source archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/codeload-cache
+          key: hamcp586-codeload-v1-${{ matrix.ha_mcp_source_sha256 }}-${{ matrix.core_source_sha256 }}-ab980cb4710024d1a46a9b9e8a254627aeb63096f74cb3b0a612f16f8a231a9d
+      - name: Fetch exact ha-mcp source archive
+        shell: bash
+        env:
+          # Read-only job token: authenticated codeload reads (HAMCP-221, HAMCP-586).
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Bounded retry on 429/5xx/network only; the pinned digest is checked before use.
+          python3 -I -S scripts/github_retry.py download \
+            --url "https://codeload.github.com/homeassistant-ai/ha-mcp/legacy.tar.gz/$REAL_HA_UPSTREAM_SOURCE_COMMIT" \
+            --output "$RUNNER_TEMP/ha-mcp-source-$HA_CONTRACT_LANE.tar.gz" \
+            --sha256 "$REAL_HA_UPSTREAM_SOURCE_SHA256" --cache-dir "$RUNNER_TEMP/codeload-cache"
       - name: Prepare exact source and disposable migration configuration
         shell: bash
         run: |
@@ -388,9 +408,6 @@ jobs:
             echo "REAL_HA_TOKEN_FILE=$token_file"
           } >> "$GITHUB_ENV"
           mkdir -p "$source_parent" "$contract_dir/custom_components"
-          curl --fail --location --proto '=https' --tlsv1.2 --max-time 120 \
-            "https://codeload.github.com/homeassistant-ai/ha-mcp/legacy.tar.gz/$REAL_HA_UPSTREAM_SOURCE_COMMIT" \
-            --output "$source_archive"
           printf '%s  %s\n' \
             "$REAL_HA_UPSTREAM_SOURCE_SHA256" \
             "$source_archive" | sha256sum --check --strict
@@ -435,7 +452,7 @@ jobs:
           REAL_HA_URL: http://127.0.0.1:18123
         run: |
           set -euo pipefail
-          docker pull "$HA_FIXTURE_WRITER_IMAGE"
+          python3 -I -S scripts/ci_image_pull.py "$HA_FIXTURE_WRITER_IMAGE"
           docker run -d --name "$HA_WRITER_CONTAINER" \
             --network "$HA_CONTRACT_NETWORK" -p 127.0.0.1:18123:8123 \
             -v "$REAL_HA_CONTRACT_DIR:/config" "$HA_FIXTURE_WRITER_IMAGE"
@@ -466,9 +483,10 @@ jobs:
             printf 'REAL_HA_ENTITY_METADATA_RESULT=%s\n' "$RUNNER_TEMP/entity-metadata-$HA_CONTRACT_LANE.json"
             printf 'REAL_HA_CORE_ARCHIVE=%s\n' "$core_archive"
           } >> "$GITHUB_ENV"
-          # Bounded retry on 429/5xx/network only; prepare-archive checks the pinned digest.
+          # Bounded retry on 429/5xx/network only; prepare-archive checks the pinned digest too.
           python3 -I -S scripts/github_retry.py download \
-            --url 'https://codeload.github.com/nielsfaber/alarmo/tar.gz/169e134f4b70d87aae36ba54a72a398ecc960afd' --output "$archive"
+            --url 'https://codeload.github.com/nielsfaber/alarmo/tar.gz/169e134f4b70d87aae36ba54a72a398ecc960afd' --output "$archive" \
+            --sha256 'ab980cb4710024d1a46a9b9e8a254627aeb63096f74cb3b0a612f16f8a231a9d' --cache-dir "$RUNNER_TEMP/codeload-cache"
           python scripts/alarmo_inspection_contract_acceptance.py --prepare-archive "$archive" --destination "$overlay"
           cp -R "$overlay/custom_components/alarmo" "$REAL_HA_CONTRACT_DIR/custom_components/"
           # Only this owned synthetic store needs the migration writer directory permissions.
@@ -487,6 +505,7 @@ jobs:
           for form in legacy.tar.gz tar.gz; do
             if python3 -I -S scripts/github_retry.py download \
                  --url "https://codeload.github.com/home-assistant/core/$form/$REAL_HA_CORE_SOURCE_COMMIT" --output "$core_archive" \
+                 --cache-dir "$RUNNER_TEMP/codeload-cache" \
                  --sha256 "$REAL_HA_CORE_SOURCE_SHA256" \
                && printf '%s  %s\n' "$REAL_HA_CORE_SOURCE_SHA256" "$core_archive" | sha256sum --check --strict --status; then
               matched="$form"
@@ -502,7 +521,7 @@ jobs:
           if [[ "$HA_CONTRACT_VERSION" == 2026.9.* || "$HA_CONTRACT_VERSION" == 2026.10.* || "$HA_CONTRACT_VERSION" == 2026.11.* ]]; then
             printf '%s\n' 'kitchen_sink:' >> "$REAL_HA_CONTRACT_DIR/configuration.yaml"
           fi
-          docker pull "$HA_CONTRACT_IMAGE"
+          python3 -I -S scripts/ci_image_pull.py "$HA_CONTRACT_IMAGE"
           docker run -d --name "$HA_CONTRACT_CONTAINER" \
             --network "$HA_CONTRACT_NETWORK" -p 127.0.0.1:8123:8123 \
             -v "$REAL_HA_CONTRACT_DIR:/config" "$HA_CONTRACT_IMAGE"
@@ -517,7 +536,7 @@ jobs:
         run: |
           set -euo pipefail
           source_root="$HA_MCP_SOURCE_ROOT"
-          docker pull "$REAL_HA_UPSTREAM_IMAGE"
+          python3 -I -S scripts/ci_image_pull.py "$REAL_HA_UPSTREAM_IMAGE"
           docker cp "$source_root" \
             "$HA_CONTRACT_CONTAINER:/tmp/ha-mcp-source"
           docker cp scripts/disposable_ha_websockets_probe.py \
@@ -956,13 +975,24 @@ jobs:
       - name: Install exact Engineering dependencies
         run: >-
           python -m pip --isolated install --require-hashes --only-binary=:all: --index-url https://pypi.org/simple -r hass_mcp_engineering_beta/requirements.lock
+      # HAMCP-586: exact-key cache of the pinned archive; github_retry.py uses
+      # an entry only when its bytes match the digest.
+      - name: Restore pinned public source archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/codeload-cache
+          key: hamcp586-codeload-v1-02a0f9d8534d7265a21cf52daac193c405c703aac013be0c808ebd8fb9aa056e
       - name: Verify the exact public ha-mcp source archive
         shell: bash
+        env:
+          # Read-only job token: authenticated codeload reads (HAMCP-221, HAMCP-586).
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl --fail --location --proto '=https' --tlsv1.2 --max-time 120 \
-            https://codeload.github.com/homeassistant-ai/ha-mcp/legacy.tar.gz/311d6dc273fb4e9a5b8cde0de15f69472a64fe44 \
-            --output "$RUNNER_TEMP/dashboard-ha-mcp-source.tar.gz"
+          python3 -I -S scripts/github_retry.py download \
+            --url https://codeload.github.com/homeassistant-ai/ha-mcp/legacy.tar.gz/311d6dc273fb4e9a5b8cde0de15f69472a64fe44 \
+            --output "$RUNNER_TEMP/dashboard-ha-mcp-source.tar.gz" \
+            --sha256 02a0f9d8534d7265a21cf52daac193c405c703aac013be0c808ebd8fb9aa056e --cache-dir "$RUNNER_TEMP/codeload-cache"
           python - <<'VERIFY'
           import hashlib, os
           from pathlib import Path
