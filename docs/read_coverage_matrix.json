@@ -4592,7 +4592,7 @@
    "name": "Zones, to-do lists, calendar events",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591): radius, flags, source and person and tracker counts, no coordinates or member ids. Native to-do list list (list_todo_lists, HAMCP-591): lists with item counts by status, no item text. Reads delegated through the generic adapter with sanitization/size bounds; no writes.",
+   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591): radius, flags, source and person and tracker counts, no coordinates or member ids. Native to-do list list (list_todo_lists, HAMCP-591): lists with item counts by status, no item text. The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes.",
    "read_paths": [
     {
      "tool": "ha_get_zone",
