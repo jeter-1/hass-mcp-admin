@@ -70,6 +70,15 @@ URL, error text, date or other key is returned. A pending value an
 ``update`` event resolves is returned resolved; a stream cut at the
 deadline is returned as read (``stream_unfinished``). It is one reply, not
 a paged list.
+
+``get_overview`` is the cautious composite sheet C8 approved ("version,
+counts, repairs, update_available only"; ``ha_get_overview`` stays until
+2.15): Core's version, entity counts by domain
+(with the ``unavailable`` and ``unknown`` counts), entity counts by registry
+area, the active repair issues and the ``update.*`` entities that are
+``on``. No location, time zone, language, URL, entity name, state text or
+attribute is returned; ``OVERVIEW_WITHHELD`` names the twin's fields it
+does not return. It is one reply, not a paged list.
 """
 
 from __future__ import annotations
@@ -93,6 +102,24 @@ MAX_MEMBERS = 200
 # ``get_system_health`` keeps the first other-domain names; the rest are
 # counted (``ha_get_system_health``'s ``CAPS["other_domains"]``, test-bound).
 MAX_OTHER_DOMAINS = 64
+# ``get_overview`` keeps the first domains, areas, repairs and update entity
+# ids; the rest are counted. At these caps a reply with realistic id lengths
+# keeps about a third of the reply budget free (test-bound).
+MAX_OVERVIEW_DOMAINS = 100
+MAX_OVERVIEW_AREAS = 100
+MAX_REPAIRS = 50
+MAX_UPDATE_IDS = 64
+# Core 2026.11.3 ``helpers/issue_registry.py`` ``IssueSeverity``.
+REPAIR_SEVERITIES = frozenset({"critical", "error", "warning"})
+# The twin's ``ha_get_overview`` fields ``get_overview`` does not return
+# (sheet B1 and C8; design section 14.5).
+OVERVIEW_WITHHELD = (
+    "ai_insights", "area_analysis.domains", "area_analysis.name", "domain_stats.entities",
+    "domain_stats.states_summary", "domain_stats.truncated", "ha_mcp_update", "pagination",
+    "repairs.learn_more_url", "repairs.translation_placeholders", "system_info.base_url",
+    "system_info.language", "system_info.location_name", "system_info.state", "system_info.time_zone",
+    "system_summary.filtered_domains", "system_summary.total_services",
+)
 
 ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
 # A label id is Core ``slugify`` output; a category id is a ULID. A stored id
@@ -268,9 +295,35 @@ SYSTEM_HEALTH = ListContract(
     }),
     paged=False,
 )
+_OVERVIEW_READS = ("states", "core_config", "area_registry", "entity_registry", "device_registry",
+                   "repair_issues")
+OVERVIEW = ListContract(
+    name="get_overview",
+    schema="overview-v1",
+    profile="overview-read-v1",
+    reads=_OVERVIEW_READS,
+    requirements=core.requirements_for(_OVERVIEW_READS),
+    row_key="",
+    identity="",
+    partial_reasons=frozenset({
+        "malformed_rows",           # Core rows or issues without a usable id were dropped
+        "duplicate_rows",           # rows or issues claiming one identity were dropped
+        "field_drift",              # a used field had an unexpected kind
+        "system_info_unavailable",  # get_config was unreadable
+        "areas_unavailable",        # a registry was unreadable, so no area counts
+        "repairs_unavailable",      # repairs/list_issues was unreadable
+        "domains_truncated",        # more than MAX_OVERVIEW_DOMAINS domains
+        "areas_truncated",          # more than MAX_OVERVIEW_AREAS areas
+        "repairs_truncated",        # more than MAX_REPAIRS active issues
+        "updates_truncated",        # more than MAX_UPDATE_IDS update entities on
+        "redacted_by_policy",
+        "truncated_text",
+    }),
+    paged=False,
+)
 CONTRACTS = {contract.name: contract for contract in (
     LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ZONES, TODO_LISTS,
-    SYSTEM_HEALTH)}
+    SYSTEM_HEALTH, OVERVIEW)}
 # Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
 RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})

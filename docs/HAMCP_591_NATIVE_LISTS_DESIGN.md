@@ -436,3 +436,113 @@ native counterpart, so parity is platform-only and the twin stays (B8).
 - Live reply shapes and timing (no live Home Assistant).
 - The `system_health/info` shape on Core releases other than 2026.11.3.
 - How long a real Core's pending values take; the 10 s cap is above Core's 5 s per-value timeout.
+
+## 14. PR 6: overview (`get_overview`)
+
+Twin: `ha_get_overview`, which stays (sheet B1: "keep ha_get_zone, ha_get_todo, ha_get_overview until 2.15";
+B8). The overview is a composite: one reply over the reads below, in the twin's default (`minimal`) shape
+where a field is kept.
+
+### 14.1 Core facts (2026.11.3)
+
+- `get_config` (`components/websocket_api/commands.py` 706-716, no admin check) replies with
+  `core_config.py` `as_dict` (687-723): `version`, `state`, `language`, `safe_mode`, `recovery_mode` and
+  `components`, and also `location_name`, `time_zone`, `latitude`, `longitude`, `elevation`, `radius`,
+  `country`, `currency`, `unit_system`, `internal_url`, `external_url` (dropped for a local-only user),
+  `allowlist_external_dirs`, `allowlist_external_urls`, `whitelist_external_dirs`, `config_dir`,
+  `config_source`, `debug` and `logging`.
+- `repairs/list_issues` (`components/repairs/websocket_api.py` 88-117, no admin check) replies
+  `{"issues": [...]}` with the active, not hidden issues only. Each issue has `breaks_in_ha_version`,
+  `created` (a datetime, sent as an ISO string), `dismissed_version`, `ignored` (`dismissed_version` is set),
+  `domain`, `is_fixable` (`bool | None`), `issue_domain`, `issue_id`, `learn_more_url`, `severity`
+  (`critical`, `error` or `warning`, or null; `helpers/issue_registry.py` 50-77), `translation_key` and
+  `translation_placeholders`. An issue is identified by its `(domain, issue_id)` pair.
+- An entity's area is its registry `area_id`, else its device's area, else the device's main-device
+  parent's area (the twin's `effective_entity_area_id`; Engineering's copy is `search/entities.py`
+  `effective_entity_area_id`, used here by import only).
+
+### 14.2 Reads (Q-A, additive)
+
+Two rows, which native search never declares:
+
+- `core_config` (`get_config`, shape `info`, `basic_websocket`, not attested). `ROW_FIELDS` keeps `version`
+  and `components` only; every other key is dropped inside `core_reads` (`_reduced`), so no location,
+  coordinate, URL, allowlist or path leaves it.
+- `repair_issues` (`repairs/list_issues`, shape `issues`, `basic_websocket`, not attested), read by the new
+  session method `repair_issues` and projected by `project_repair_issues`: the reply must be a mapping with an
+  `issues` list (at most `MAX_ITEMS`); an issue without a usable `domain` and `issue_id` is dropped
+  (`malformed_rows`), a second issue with the same pair is dropped (`duplicate_rows`), and each issue is
+  reduced to the twin's `_REPAIR_PROJECTION_FIELDS` (`issue_id`, `domain`, `severity`, `translation_key`,
+  `ignored`, `dismissed_version`, `is_fixable`, `breaks_in_ha_version`, `created`, `issue_domain`).
+  `translation_placeholders` and `learn_more_url` never leave `core_reads`. One kind, `bool|None`
+  (`OPTIONAL_BOOL`), is added for `is_fixable`.
+
+The composite also reads `state_rows`, `area_registry`, `entity_registry` and `device_registry`, unchanged.
+Admission: `core.basic_rest_read`, `core.basic_websocket_read`, `core.non_device_registry_read` and
+`core.direct_device_registry_read`. Native search output is unchanged (`hamcp481` and `hamcp501` pins and
+`test_hamcp591_search_unchanged` pass).
+
+### 14.3 Projection
+
+`get_overview()` takes no argument and is one reply, not a paged list: `schema` `overview-v1`,
+`completeness`, `partial_reasons`, `redaction`, `sources`, and:
+
+- `system_info`: `version` and `components_loaded` (a count); null with `system_info_unavailable` when
+  `get_config` cannot be read.
+- `system_summary`: `total_entities`, `total_domains` (from the states) and `total_areas` (null when the area
+  registry cannot be read).
+- `domain_stats`: per entity domain, `count`, `unavailable_count` and `unknown_count`; the first 200 domains by
+  count, then name (`domains_truncated`, `domain_total_count`).
+- `area_analysis`: per registry area id, `count` (entities whose effective area it is; empty areas
+  included), the first 200 areas by id (`areas_truncated`); `unassigned_entity_count`. Null with
+  `areas_unavailable` when any of the three registries cannot be read.
+- `repair_count`, `dismissed_repair_count` and `repairs` (active issues that are not ignored, in Core's
+  order, the first 50, `repairs_truncated`); null with `repairs_unavailable` when the read fails. A
+  `severity` outside Core's three values is withheld and named in `invalid_fields`.
+- `updates`: `count` and `entity_ids` (sorted, the first 64, `entity_ids_truncated`) of `update.*` entities
+  whose state is `on`.
+- `withheld`: the fixed names of the twin's fields this tool does not return (14.5).
+- `invalid_fields`.
+
+Only `state_rows` is required; it unreadable refuses (`sources_unavailable`). Partial reasons:
+`malformed_rows`, `duplicate_rows`, `field_drift`, `system_info_unavailable`, `areas_unavailable`,
+`repairs_unavailable`, `domains_truncated`, `areas_truncated`, `repairs_truncated`, `updates_truncated`,
+`redacted_by_policy` and `truncated_text`. Every string from Core passes the shared sanitizer. A reply over the
+response budget refuses (`sources_unavailable`), as the other single-reply tools do. Policy
+`overview_read_v1`, capability `configuration_definitions`. Annotations: read-only, idempotent, closed world.
+
+### 14.4 Parity and gaps
+
+Every key the twin admits (`providers/upstream_reads_9_2_keys.py` `ha_get_overview`) maps to a native field,
+a reply key or a named exclusion (`tests/test_hamcp591_native_overview.py` `ParityTests`). Kept as the twin's
+default: `system_info.version`, `system_summary` (less `total_services`),
+`domain_stats.count`, `area_analysis` (`{area_id: {count}}`), `repair_count`, `dismissed_repair_count` and the
+`repairs` fields. Parity fails by decision, so the twin stays (B1, B8).
+
+### 14.5 Disclosed choices (beyond the sheet's words)
+
+- The sheet approved C8 as recommended: the cautious native overview, "version, counts, repairs,
+  update_available only" (the step-1 option), with `ha_get_overview` kept until 2.15. So `system_info` holds
+  `version` and the `components_loaded` count only; the twin's `state` and `language` are withheld with the
+  location fields, as are Core's `safe_mode` and `recovery_mode`. "update_available" is read as Home
+  Assistant's own `update.*` entities that are `on` (`updates`); the twin's `ha_mcp_update` and its
+  `update_available` describe the ha-mcp server, not the household, and are not returned.
+
+- Withheld by B1 (the overview location): `location_name`, `time_zone`, and the `full` level's `country`,
+  `currency`, `unit_system`, `latitude`, `longitude`, `elevation`, `internal_url`, `external_url` and
+  `allowlist_external_dirs`. `base_url` is withheld: it is Engineering's own Core URL, not the household's.
+- Withheld as free text: the per-domain `states_summary` and every entity's `friendly_name` and `state`
+  (the twin's samples). A state is free text for some domains (`sensor`, `input_text`, `text`), and can hold
+  an address or a secret, so only the `unavailable` and `unknown` counts are returned; `update` entities
+  whose state is `on` are counted and named by entity id.
+- Not read: services (`total_services`, the `full` level's service catalogue), notifications (the twin's
+  admitted keys do not include them), `ai_insights`, `device_types`, the `domains` filter and entity paging.
+- `components_loaded` (the twin's `full` level only), `unavailable_count`, `unknown_count`, `updates` and
+  `unassigned_entity_count` are native additions; `dismissed_repair_count` is always present (the twin omits
+  it at zero). Ignored issues are never listed (the twin's default); there is no option to include them.
+
+### 14.6 Not checked
+
+- Live reply shapes (no live Home Assistant).
+- The `get_config` and `repairs/list_issues` shapes on Core releases other than 2026.11.3.
+- Whether a repair's `issue_id` can carry personal text for some integration; it passes the shared sanitizer.

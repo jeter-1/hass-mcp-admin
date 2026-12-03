@@ -1,0 +1,846 @@
+"""HAMCP-591: the native overview (``get_overview``).
+
+Release 2.14.0 decision sheet, approved by Josh as recommended (relayed by the
+architect, 2026-12-02): C8, the cautious overview, "version, counts, repairs,
+update_available only", with ``ha_get_overview`` kept until 2.15; B1, no
+personal field is returned; B8, the delegated twin stays. Q-A approved the
+additive ``core_config`` and ``repair_issues`` rows.
+
+Fixtures model Home Assistant Core 2026.11.3: ``get_config`` replies with
+``core_config.py`` ``as_dict``; ``repairs/list_issues`` replies
+``{"issues": [...]}`` (``components/repairs/websocket_api.py``); the
+registries are the ``config/*_registry/list`` rows. Everything is
+synthetic; no live Home Assistant.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import itertools
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+
+from tests.test_hamcp591_native_lists import (  # noqa: E402
+    BUDGET, ID_SECRET, SECRET, Base, registry_row, state,
+)
+from ha_mcp_engineering import capabilities  # noqa: E402
+from ha_mcp_engineering import routing as tool_routing  # noqa: E402
+from ha_mcp_engineering.errors import ErrorCode, GovernanceError, HomeAssistantApiError  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
+from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
+from ha_mcp_engineering.providers import routing  # noqa: E402
+from ha_mcp_engineering.providers import upstream_reads_9_1_entities as twin_projection  # noqa: E402
+from ha_mcp_engineering.providers import upstream_reads_9_2_keys as twin_keys  # noqa: E402
+from ha_mcp_engineering.search import configs, engine  # noqa: E402
+from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
+from ha_mcp_engineering.search import core_reads  # noqa: E402
+from ha_mcp_engineering.helper_settings import contracts as helper_contracts  # noqa: E402
+from ha_mcp_engineering.tools import native_reads as tool_module  # noqa: E402
+from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
+
+OVERVIEW = contracts.OVERVIEW
+CONFIG = "get_config"
+AREAS = "config/area_registry/list"
+DEVICES = "config/device_registry/list"
+ENTITIES = "config/entity_registry/list"
+ISSUES = "repairs/list_issues"
+REPLY_KEYS = {
+    "schema", "completeness", "partial_reasons", "redaction", "sources", "system_info", "system_summary",
+    "domain_stats", "domains_truncated", "area_analysis", "areas_truncated", "unassigned_entity_count",
+    "repair_count", "dismissed_repair_count", "repairs", "repairs_truncated", "updates", "withheld",
+    "invalid_fields",
+}
+# Values Core returns that are never returned natively.
+NEEDLES = {
+    "location_name": "Synthetic-Location-Needle",
+    "time_zone": "Synthetic/Time_Zone_Needle",
+    "language": "synthetic-language-needle",
+    "internal_url": "http://synthetic-internal-url-needle.invalid:8123",
+    "external_url": "https://synthetic-external-url-needle.invalid",
+    "config_dir": "/synthetic/config-dir-needle",
+    "component": "synthetic_component_needle",
+    "core_state": "SYNTHETIC_RUNNING_NEEDLE",
+    "state_text": "Synthetic-State-Text-Needle",
+    "friendly_name": "Synthetic-Friendly-Name-Needle",
+    "area_name": "Synthetic-Area-Name-Needle",
+    "device_name": "Synthetic-Device-Name-Needle",
+    "learn_more_url": "https://synthetic-learn-more-needle.invalid",
+    "placeholder": "Synthetic-Placeholder-Needle",
+    "error": "Synthetic-Error-Needle",
+}
+LATITUDE = 12.3456789
+
+
+def config():
+    # Core 2026.11.3 ``core_config.py`` ``as_dict`` keys.
+    return {
+        "allowlist_external_dirs": [NEEDLES["config_dir"]], "allowlist_external_urls": [],
+        "components": [NEEDLES["component"], "synthetic_light"], "config_dir": NEEDLES["config_dir"],
+        "config_source": "storage", "country": "XX", "currency": "XXX", "debug": False,
+        "elevation": 1, "external_url": NEEDLES["external_url"], "internal_url": NEEDLES["internal_url"],
+        "language": NEEDLES["language"], "latitude": LATITUDE, "location_name": NEEDLES["location_name"],
+        "longitude": LATITUDE, "radius": 100, "recovery_mode": False, "safe_mode": False,
+        "state": NEEDLES["core_state"], "time_zone": NEEDLES["time_zone"],
+        "unit_system": {"length": "km"}, "version": "2026.11.3",
+        "whitelist_external_dirs": [NEEDLES["config_dir"]],
+    }
+
+
+def area(area_id):
+    return {"aliases": [], "area_id": area_id, "floor_id": None, "humidity_entity_id": None, "icon": None,
+            "labels": [], "name": NEEDLES["area_name"], "picture": None, "temperature_entity_id": None,
+            "created_at": 1.0, "modified_at": 1.0}
+
+
+def device(device_id, area_id=None, parent=None):
+    return {"area_id": area_id, "id": device_id, "labels": [], "name": NEEDLES["device_name"],
+            "name_by_user": None, "parent_device_id": parent, "disabled_by": None,
+            "manufacturer": "Synthetic", "model": "Synthetic model", "next_name_part": None}
+
+
+def issue(domain, issue_id, **values):
+    # Core 2026.11.3 ``repairs/websocket_api.py`` ``ws_list_issues`` keys.
+    return {"breaks_in_ha_version": None, "created": "2026-11-30T20:00:00+00:00", "dismissed_version": None,
+            "domain": domain, "ignored": False, "is_fixable": False, "issue_domain": None,
+            "issue_id": issue_id, "learn_more_url": NEEDLES["learn_more_url"], "severity": "warning",
+            "translation_key": "synthetic_key",
+            "translation_placeholders": {"name": NEEDLES["placeholder"]}, **values}
+
+
+def projected(raw):
+    return {name: raw[name] for name in core.ROW_FIELDS["repair_issues"]}
+
+
+def overview_states():
+    return [
+        state("light.synthetic_lamp", "on", friendly_name=NEEDLES["friendly_name"]),
+        state("light.synthetic_strip", "unavailable"),
+        state("sensor.synthetic_probe", NEEDLES["state_text"]),
+        state("sensor.synthetic_unknown", "unknown"),
+        state("switch.synthetic_plug", "off"),
+        state("update.synthetic_core", "on"),
+        state("update.synthetic_addon", "off"),
+        state("update.synthetic_os", "on"),
+    ]
+
+
+def overview_registry():
+    return [
+        registry_row("light.synthetic_lamp", "synthetic_light", area_id="synthetic_kitchen"),
+        registry_row("light.synthetic_strip", "synthetic_light", device_id="synthetic_device_a"),
+        # Through its device's main-device parent.
+        registry_row("sensor.synthetic_probe", "synthetic_sensor", device_id="synthetic_device_child"),
+        registry_row("switch.synthetic_plug", "synthetic_switch", area_id="synthetic_office"),
+        registry_row("update.synthetic_core", "hassio", area_id="synthetic_office"),
+        registry_row("update.synthetic_addon", "hassio"),
+        registry_row("update.synthetic_os", "hassio", device_id="synthetic_device_none"),
+        # A registry entity without a state is not counted.
+        registry_row("light.synthetic_stateless", "synthetic_light", area_id="synthetic_kitchen"),
+    ]
+
+
+ISSUE_A = issue("synthetic_integration", "synthetic_issue_a")
+ISSUE_IGNORED = issue("synthetic_integration", "synthetic_issue_b", ignored=True, dismissed_version="2026.10.0")
+ISSUE_C = issue("homeassistant", "synthetic_issue_c", severity=None, is_fixable=None,
+                breaks_in_ha_version="2027.1.0", issue_domain="synthetic_other", translation_key=None)
+EXPECTED = {
+    "system_info": {"version": "2026.11.3"},
+    "system_summary": {"total_entities": 8, "total_domains": 4, "total_areas": 3},
+    "domain_stats": [
+        {"domain": "update", "count": 3, "unavailable_count": 0, "unknown_count": 0},
+        {"domain": "light", "count": 2, "unavailable_count": 1, "unknown_count": 0},
+        {"domain": "sensor", "count": 2, "unavailable_count": 0, "unknown_count": 1},
+        {"domain": "switch", "count": 1, "unavailable_count": 0, "unknown_count": 0},
+    ],
+    "domains_truncated": False,
+    "area_analysis": [{"area_id": "synthetic_empty", "count": 0}, {"area_id": "synthetic_kitchen", "count": 3},
+                      {"area_id": "synthetic_office", "count": 2}],
+    "areas_truncated": False,
+    "unassigned_entity_count": 3,
+    "repair_count": 2,
+    "dismissed_repair_count": 1,
+    "repairs": [projected(ISSUE_A), projected(ISSUE_C)],
+    "repairs_truncated": False,
+    "updates": {"count": 2, "entity_ids": ["update.synthetic_core", "update.synthetic_os"],
+                "entity_ids_truncated": False},
+    "withheld": list(contracts.OVERVIEW_WITHHELD),
+    "invalid_fields": [],
+}
+
+
+class OverviewBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.values.update({
+            "/states": overview_states(),
+            ENTITIES: overview_registry(),
+            CONFIG: config(),
+            AREAS: [area("synthetic_office"), area("synthetic_kitchen"), area("synthetic_empty")],
+            DEVICES: [device("synthetic_device_a", "synthetic_kitchen"),
+                      device("synthetic_device_child", parent="synthetic_device_a"),
+                      device("synthetic_device_none")],
+            ISSUES: {"issues": [ISSUE_A, ISSUE_IGNORED, ISSUE_C]},
+        })
+
+    async def read(self, budget=BUDGET, factory=None):
+        request = contracts.validate_list_arguments({}, OVERVIEW)
+        return await service.get_overview(request, session_factory=factory or self.factory,
+                                          known_secrets=(SECRET, ID_SECRET), budget=budget)
+
+    async def refused(self, reason, **kwargs):
+        with self.assertRaises(GovernanceError) as error:
+            await self.read(**kwargs)
+        self.assertRefused(reason, error)
+
+    def assertPartial(self, reply, reasons):
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]),
+                         ("partial" if reasons else "complete", sorted(reasons)))
+
+    def body(self, reply):
+        return {key: reply[key] for key in EXPECTED}
+
+
+class ReplyTests(OverviewBase):
+    async def test_the_overview(self):
+        reply = await self.read()
+        self.assertEqual(set(reply), REPLY_KEYS)
+        self.assertEqual(reply["schema"], "overview-v1")
+        self.assertPartial(reply, set())
+        self.assertEqual(self.body(reply), EXPECTED)
+        self.assertEqual(reply["redaction"], {"redacted_field_count": 0, "categories": [],
+                                              "truncated_field_count": 0})
+        self.assertEqual([source["source"] for source in reply["sources"]],
+                         ["states", "core_config", "area_registry", "entity_registry", "device_registry",
+                          "repair_issues"])
+        # Each repair keeps the twin's fields in the twin's order.
+        self.assertEqual(list(reply["repairs"][0]), list(core.ROW_FIELDS["repair_issues"]))
+
+    async def test_no_personal_or_free_text_value_is_returned(self):
+        rendered = json.dumps(await self.read())
+        for label, needle in {**NEEDLES, "latitude": str(LATITUDE)}.items():
+            with self.subTest(needle=label):
+                self.assertNotIn(needle, rendered)
+        for key in ("location_name", "time_zone", "latitude", "internal_url", "learn_more_url",
+                    "translation_placeholders", "components", "friendly_name", "states_summary",
+                    "base_url", "language"):
+            with self.subTest(key=key):
+                self.assertNotIn(f'"{key}"', rendered)
+
+    async def test_an_unreadable_config_leaves_system_info_null(self):
+        self.values[CONFIG] = HomeAssistantApiError(NEEDLES["error"])
+        reply = await self.read()
+        self.assertPartial(reply, {"system_info_unavailable"})
+        self.assertIsNone(reply["system_info"])
+        self.assertEqual({key: reply[key] for key in EXPECTED if key != "system_info"},
+                         {key: value for key, value in EXPECTED.items() if key != "system_info"})
+        self.assertNotIn(NEEDLES["error"], json.dumps(reply))
+
+    async def test_an_unreadable_registry_leaves_the_area_counts_null(self):
+        for path in (AREAS, ENTITIES, DEVICES):
+            with self.subTest(path=path):
+                self.setUp()
+                self.values[path] = HomeAssistantApiError(NEEDLES["error"])
+                reply = await self.read()
+                self.assertPartial(reply, {"areas_unavailable"})
+                self.assertEqual((reply["area_analysis"], reply["unassigned_entity_count"]), (None, None))
+                # Only the area registry gives total_areas.
+                self.assertEqual(reply["system_summary"]["total_areas"], None if path == AREAS else 3)
+                self.assertEqual((reply["domain_stats"], reply["repairs"], reply["system_info"]),
+                                 (EXPECTED["domain_stats"], EXPECTED["repairs"], EXPECTED["system_info"]))
+
+    async def test_an_unreadable_repair_list_leaves_the_repairs_null(self):
+        for value in (HomeAssistantApiError(NEEDLES["error"]), [ISSUE_A], {"issues": "synthetic"},
+                      {"issues": None}, "synthetic", {"issues": [ISSUE_A] * 0 + ["synthetic"]}):
+            with self.subTest(value=type(value).__name__):
+                self.values[ISSUES] = value
+                reply = await self.read()
+                self.assertPartial(reply, {"repairs_unavailable"})
+                self.assertEqual((reply["repair_count"], reply["dismissed_repair_count"], reply["repairs"],
+                                  reply["repairs_truncated"]), (None, None, None, False))
+                self.assertEqual(reply["area_analysis"], EXPECTED["area_analysis"])
+
+    async def test_an_empty_repair_list_is_complete(self):
+        self.values[ISSUES] = {"issues": []}
+        reply = await self.read()
+        self.assertPartial(reply, set())
+        self.assertEqual((reply["repair_count"], reply["dismissed_repair_count"], reply["repairs"]), (0, 0, []))
+
+    async def test_other_repair_reply_keys_are_ignored(self):
+        self.values[ISSUES] = {"issues": [ISSUE_A], "synthetic_extra": NEEDLES["placeholder"]}
+        reply = await self.read()
+        self.assertPartial(reply, set())
+        self.assertEqual(reply["repairs"], [projected(ISSUE_A)])
+
+    async def test_unreadable_states_refuse(self):
+        for value in (HomeAssistantApiError(NEEDLES["error"]), {"synthetic": []}):
+            with self.subTest(value=type(value).__name__):
+                self.values["/states"] = value
+                await self.refused("sources_unavailable")
+
+    async def test_a_reply_over_budget_refuses(self):
+        await self.refused("sources_unavailable", budget=500)
+
+    async def test_malformed_and_duplicate_issues_are_dropped(self):
+        self.values[ISSUES] = {"issues": [ISSUE_A, issue("", "synthetic_x"), {"domain": "synthetic"}, "synthetic",
+                                          issue("synthetic_integration", "synthetic_issue_a", severity="error"),
+                                          ISSUE_C]}
+        reply = await self.read()
+        self.assertPartial(reply, {"malformed_rows", "duplicate_rows"})
+        self.assertEqual(reply["repairs"], [projected(ISSUE_A), projected(ISSUE_C)])
+        self.assertEqual(reply["repair_count"], 2)
+
+    async def test_repair_field_drift_is_withheld_and_named(self):
+        self.values[ISSUES] = {"issues": [
+            issue("synthetic_integration", "synthetic_issue_a", severity="synthetic_severity"),
+            issue("synthetic_integration", "synthetic_issue_b", is_fixable="yes", created=None),
+            # An issue whose ignored flag drifts is neither listed nor counted.
+            issue("synthetic_integration", "synthetic_issue_c", ignored="no"),
+        ]}
+        reply = await self.read()
+        self.assertPartial(reply, {"field_drift"})
+        self.assertEqual(reply["invalid_fields"], ["repair_issues.ignored", "repairs[0].severity",
+                                                   "repairs[1].created", "repairs[1].is_fixable"])
+        first, second = reply["repairs"]
+        self.assertNotIn("severity", first)
+        self.assertNotIn("is_fixable", second)
+        self.assertNotIn("created", second)
+        self.assertEqual((reply["repair_count"], reply["dismissed_repair_count"]), (2, 0))
+
+    async def test_each_severity_core_sends_is_kept(self):
+        self.values[ISSUES] = {"issues": [issue("synthetic", f"synthetic_{index}", severity=severity)
+                                          for index, severity in enumerate(("critical", "error", "warning", None))]}
+        reply = await self.read()
+        self.assertPartial(reply, set())
+        self.assertEqual([row["severity"] for row in reply["repairs"]], ["critical", "error", "warning", None])
+
+    async def test_version_drift_is_named(self):
+        for value in (20261103, None, ["2026.11.3"]):
+            with self.subTest(value=value):
+                self.values[CONFIG] = {**config(), "version": value}
+                reply = await self.read()
+                self.assertPartial(reply, {"field_drift"})
+                self.assertEqual(reply["system_info"], {"version": None})
+                self.assertEqual(reply["invalid_fields"], ["core_config.version"])
+        self.values[CONFIG] = {key: value for key, value in config().items() if key != "version"}
+        reply = await self.read()
+        self.assertEqual((reply["system_info"], reply["invalid_fields"]), ({"version": None}, ["core_config.version"]))
+
+    async def test_state_drift_is_counted_and_named(self):
+        rows = overview_states()
+        rows[0]["state"] = 1
+        self.values["/states"] = rows
+        reply = await self.read()
+        self.assertPartial(reply, {"field_drift"})
+        self.assertEqual(reply["invalid_fields"], ["states.state"])
+        self.assertEqual(reply["domain_stats"][1], {"domain": "light", "count": 2, "unavailable_count": 1,
+                                                    "unknown_count": 0})
+
+    async def test_an_update_entity_must_be_exactly_on(self):
+        self.values["/states"] = [state("update.synthetic_a", "On"), state("update.synthetic_b", "on "),
+                                  state("update.synthetic_c", "unavailable"), state("binary_sensor.synthetic_on", "on")]
+        reply = await self.read()
+        self.assertEqual(reply["updates"], {"count": 0, "entity_ids": [], "entity_ids_truncated": False})
+
+    async def test_invalid_area_fields_count_as_absent_and_are_named(self):
+        registry = overview_registry()
+        registry[0]["area_id"] = 7          # light.synthetic_lamp
+        registry[1]["device_id"] = ["x"]    # light.synthetic_strip
+        self.values[ENTITIES] = registry
+        devices = self.values[DEVICES]
+        devices[1]["parent_device_id"] = 3  # sensor.synthetic_probe's device
+        reply = await self.read()
+        self.assertPartial(reply, {"field_drift"})
+        self.assertEqual(reply["invalid_fields"], ["device_registry.parent_device_id", "entity_registry.area_id",
+                                                   "entity_registry.device_id"])
+        self.assertEqual(reply["area_analysis"], [{"area_id": "synthetic_empty", "count": 0},
+                                                  {"area_id": "synthetic_kitchen", "count": 0},
+                                                  {"area_id": "synthetic_office", "count": 2}])
+        self.assertEqual(reply["unassigned_entity_count"], 6)
+
+    async def test_an_area_outside_the_registry_is_unassigned(self):
+        registry = overview_registry()
+        registry[3]["area_id"] = "synthetic_deleted"
+        self.values[ENTITIES] = registry
+        reply = await self.read()
+        self.assertPartial(reply, set())
+        self.assertEqual(reply["area_analysis"][2], {"area_id": "synthetic_office", "count": 1})
+        self.assertEqual(reply["unassigned_entity_count"], 4)
+
+    async def test_a_grandchild_device_takes_no_area(self):
+        # The twin's main-device rule: only a parent without its own parent gives its area.
+        self.values[DEVICES].append(device("synthetic_device_grandchild", parent="synthetic_device_child"))
+        registry = overview_registry()
+        registry[2]["device_id"] = "synthetic_device_grandchild"
+        self.values[ENTITIES] = registry
+        reply = await self.read()
+        self.assertEqual(reply["area_analysis"][1], {"area_id": "synthetic_kitchen", "count": 2})
+
+    async def test_a_known_secret_is_redacted(self):
+        self.values[ISSUES] = {"issues": [issue("synthetic_integration", "synthetic_issue_a",
+                                                translation_key=f"synthetic {SECRET}")]}
+        rendered = json.dumps(reply := await self.read())
+        self.assertNotIn(SECRET, rendered)
+        self.assertPartial(reply, {"redacted_by_policy"})
+        self.assertEqual(reply["redaction"]["redacted_field_count"], 1)
+
+    async def test_an_area_id_that_is_a_known_secret_is_redacted(self):
+        self.values[AREAS] = [area("synthetic_office"), area(ID_SECRET)]
+        rendered = json.dumps(reply := await self.read())
+        self.assertNotIn(ID_SECRET, rendered)
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+
+class CapTests(OverviewBase):
+    async def test_domains_are_capped_after_ordering(self):
+        rows = [state(f"synthetic_domain_{index:03d}.synthetic_a", "off") for index in range(101)]
+        rows += [state("zz_synthetic_most.synthetic_a", "off"), state("zz_synthetic_most.synthetic_b", "off")]
+        self.values["/states"] = rows
+        reply = await self.read()
+        self.assertIn("domains_truncated", reply["partial_reasons"])
+        self.assertTrue(reply["domains_truncated"])
+        self.assertEqual(len(reply["domain_stats"]), contracts.MAX_OVERVIEW_DOMAINS)
+        self.assertEqual(reply["system_summary"]["total_domains"], 102)
+        self.assertEqual(reply["domain_stats"][0]["domain"], "zz_synthetic_most")
+        self.assertEqual(reply["domain_stats"][-1]["domain"], "synthetic_domain_098")
+
+    async def test_areas_are_capped_by_id(self):
+        self.values[AREAS] = [area(f"synthetic_area_{index:03d}") for index in reversed(range(101))]
+        reply = await self.read()
+        self.assertIn("areas_truncated", reply["partial_reasons"])
+        self.assertTrue(reply["areas_truncated"])
+        self.assertEqual([row["area_id"] for row in reply["area_analysis"]],
+                         [f"synthetic_area_{index:03d}" for index in range(100)])
+        self.assertEqual(reply["system_summary"]["total_areas"], 101)
+
+    async def test_repairs_are_capped_and_only_returned_issues_are_named(self):
+        issues = [issue("synthetic", f"synthetic_{index:02d}") for index in range(51)]
+        issues[50]["severity"] = "synthetic_severity"
+        self.values[ISSUES] = {"issues": issues}
+        reply = await self.read()
+        self.assertPartial(reply, {"repairs_truncated"})
+        self.assertEqual((reply["repair_count"], len(reply["repairs"]), reply["repairs_truncated"]), (51, 50, True))
+        self.assertEqual(reply["repairs"][-1]["issue_id"], "synthetic_49")
+        self.assertEqual(reply["invalid_fields"], [])
+
+    async def test_update_ids_are_capped_after_sorting(self):
+        self.values["/states"] = [state(f"update.synthetic_{index:02d}", "on") for index in reversed(range(65))]
+        reply = await self.read()
+        self.assertPartial(reply, {"updates_truncated"})
+        self.assertEqual(reply["updates"]["count"], 65)
+        self.assertEqual(reply["updates"]["entity_ids"], [f"update.synthetic_{index:02d}" for index in range(64)])
+        self.assertTrue(reply["updates"]["entity_ids_truncated"])
+
+    async def test_a_reply_at_every_cap_fits_one_reply(self):
+        # Realistic lengths at every cap: 100 domains, 100 areas, 50 repairs
+        # with long fields and 64 update ids.
+        rows = [state(f"synthetic_integration_domain_{index:03d}.synthetic", "unknown") for index in range(101)]
+        rows += [state(f"update.synthetic_long_update_entity_object_id_{index:03d}", "on") for index in range(65)]
+        self.values["/states"] = rows
+        self.values[ENTITIES] = []
+        self.values[AREAS] = [area(f"synthetic_long_area_identifier_{index:03d}") for index in range(101)]
+        self.values[ISSUES] = {"issues": [
+            issue("synthetic_integration_domain", f"synthetic_long_repair_issue_identifier_{index:03d}",
+                  translation_key="synthetic_long_translation_key_for_a_repair", breaks_in_ha_version="2027.12.0",
+                  dismissed_version=None, issue_domain="synthetic_integration_domain", is_fixable=True)
+            for index in range(51)]}
+        reply = await self.read()
+        self.assertEqual(set(reply["partial_reasons"]), {"domains_truncated", "areas_truncated",
+                                                         "repairs_truncated", "updates_truncated"})
+        size = len(service._compact(reply))
+        self.assertLess(size, BUDGET)
+        # About a third of the budget stays free for longer ids (38,671 of
+        # 55,904 measured).
+        self.assertLess(size, BUDGET * 0.75, size)
+
+
+class ParityTests(unittest.TestCase):
+    """Every key the twin admits maps to a native place (design 14.4)."""
+
+    # twin key -> ("field", native reply key or row field) | ("withheld", name) | ("envelope", key)
+    PLACES = {
+        "ai_insights": ("withheld", "ai_insights"),
+        "area_analysis": ("field", "area_analysis"),
+        "automation_ready": ("withheld", "ai_insights"),
+        "base_url": ("withheld", "system_info.base_url"),
+        "breaks_in_ha_version": ("field", "repairs.breaks_in_ha_version"),
+        "controllable_devices": ("withheld", "ai_insights"),
+        "count": ("field", "domain_stats.count"),
+        "created": ("field", "repairs.created"),
+        "current": ("withheld", "ha_mcp_update"),
+        "dismissed_version": ("field", "repairs.dismissed_version"),
+        "domain": ("field", "repairs.domain"),
+        "domain_stats": ("field", "domain_stats"),
+        "domains": ("withheld", "area_analysis.domains"),
+        "entities": ("withheld", "domain_stats.entities"),
+        "entities_returned": ("withheld", "pagination"),
+        "entity_id": ("withheld", "domain_stats.entities"),
+        "filtered_domains": ("withheld", "system_summary.filtered_domains"),
+        "friendly_name": ("withheld", "domain_stats.entities"),
+        "ha_mcp_update": ("withheld", "ha_mcp_update"),
+        "has_more": ("withheld", "pagination"),
+        "ignored": ("field", "repairs.ignored"),
+        "is_fixable": ("field", "repairs.is_fixable"),
+        "issue_domain": ("field", "repairs.issue_domain"),
+        "issue_id": ("field", "repairs.issue_id"),
+        "language": ("withheld", "system_info.language"),
+        # The twin's update_available is ha-mcp's own (ha_mcp_update); the
+        # sheet's "update_available" is read as ``updates`` (design 14.5).
+        "latest": ("withheld", "ha_mcp_update"),
+        "update_available": ("withheld", "ha_mcp_update"),
+        "limit": ("withheld", "pagination"),
+        "location_name": ("withheld", "system_info.location_name"),
+        "monitoring_sensors": ("withheld", "ai_insights"),
+        "most_common_domains": ("withheld", "ai_insights"),
+        "name": ("withheld", "area_analysis.name"),
+        "next_offset": ("withheld", "pagination"),
+        "offset": ("withheld", "pagination"),
+        "pagination": ("withheld", "pagination"),
+        "partial": ("field", "completeness"),
+        "repair_count": ("field", "repair_count"),
+        "repairs": ("field", "repairs"),
+        "severity": ("field", "repairs.severity"),
+        "state": ("withheld", "system_info.state"),
+        "states_summary": ("withheld", "domain_stats.states_summary"),
+        "success": ("envelope", "success"),
+        "system_info": ("field", "system_info"),
+        "system_summary": ("field", "system_summary"),
+        "time_zone": ("withheld", "system_info.time_zone"),
+        "total_areas": ("field", "system_summary.total_areas"),
+        "total_domains": ("field", "system_summary.total_domains"),
+        "total_entities": ("field", "system_summary.total_entities"),
+        "total_entity_results": ("withheld", "pagination"),
+        "total_services": ("withheld", "system_summary.total_services"),
+        "translation_key": ("field", "repairs.translation_key"),
+        "truncated": ("withheld", "domain_stats.truncated"),
+        "version": ("field", "system_info.version"),
+        "warnings": ("envelope", "warnings"),
+    }
+
+    def test_every_admitted_key_has_a_place(self):
+        self.assertEqual(set(self.PLACES), twin_keys.ROWS["ha_get_overview"].admitted)
+
+    def test_each_place_exists(self):
+        reply = OverviewBaseRunner.reply()
+        envelope = OverviewBaseRunner.envelope()
+        for key, (kind, place) in self.PLACES.items():
+            with self.subTest(key=key):
+                if kind == "withheld":
+                    self.assertIn(place, contracts.OVERVIEW_WITHHELD)
+                elif kind == "envelope":
+                    self.assertIn(place, envelope)
+                else:
+                    head, _, tail = place.partition(".")
+                    self.assertIn(head, reply)
+                    if tail:
+                        value = reply[head]
+                        row = value[0] if isinstance(value, list) else value
+                        self.assertIn(tail, row)
+
+    def test_every_withheld_name_is_used(self):
+        used = {place for kind, place in self.PLACES.values() if kind == "withheld"}
+        # Core sends these two repair fields; the twin does not admit them either.
+        self.assertEqual(set(contracts.OVERVIEW_WITHHELD) - used,
+                         {"repairs.learn_more_url", "repairs.translation_placeholders"})
+        self.assertLessEqual(used, set(contracts.OVERVIEW_WITHHELD))
+
+
+class OverviewBaseRunner(OverviewBase):
+    """Builds one reply and one tool envelope for ``ParityTests``."""
+
+    @classmethod
+    def _run(cls, coroutine_name):
+        import asyncio
+        case = cls()
+        case.setUp()
+        try:
+            return asyncio.run(getattr(case, coroutine_name)())
+        finally:
+            case.doCleanups()
+
+    async def _envelope(self):
+        with patch.multiple(tool_module.SEARCH, session_factory=self.factory, known_secrets=(SECRET, ID_SECRET)):
+            return json.loads(await tool_module.registered_overview_tool().run({}))
+
+    @classmethod
+    def reply(cls):
+        return cls._run("read")
+
+    @classmethod
+    def envelope(cls):
+        return cls._run("_envelope")
+
+
+
+class AuthorityTests(OverviewBase):
+    async def assertRefusedBeforeDispatch(self):
+        await self.refused("authority_unavailable")
+        self.assertEqual(self.calls, [])
+
+    async def test_anonymous_caller_is_refused(self):
+        self.telemetry.caller_id = "anonymous"
+        await self.assertRefusedBeforeDispatch()
+
+    async def test_degraded_core_gate_is_refused(self):
+        for requirement in OVERVIEW.requirements:
+            with self.subTest(requirement=requirement):
+                self.calls.clear()
+                self.core.unavailable = {requirement}
+                await self.assertRefusedBeforeDispatch()
+
+    async def test_denied_dispatch_authorizer_is_refused(self):
+        self.authorized = False
+        await self.assertRefusedBeforeDispatch()
+
+    async def test_lease_change_mid_read_is_refused(self):
+        for command in (CONFIG, AREAS, DEVICES, ISSUES):
+            with self.subTest(command=command):
+                generation = self.core.generation
+
+                def bump(seen, command=command):
+                    if seen == command:
+                        self.core.generation += 1
+                self.socket.hook = bump
+                await self.refused("authority_unavailable")
+                self.assertGreater(self.core.generation, generation)
+
+    async def test_the_session_declares_only_the_contract_reads(self):
+        declared = []
+
+        def factory(reads):
+            declared.append(reads)
+            return self.factory(reads)
+        await self.read(factory=factory)
+        self.assertEqual(declared, [("states", "core_config", "area_registry", "entity_registry",
+                                     "device_registry", "repair_issues")])
+        self.assertEqual(sorted(self.dispatched()), sorted(["/states", CONFIG, AREAS, ENTITIES, DEVICES, ISSUES]))
+
+    async def test_an_undeclared_read_refuses_before_dispatch(self):
+        for reads in (("states",), ("core_config",), ()):
+            with self.subTest(reads=reads), self.assertRaises(core.CoreReadError) as error:
+                await self.factory(reads).repair_issues()
+            self.assertEqual(error.exception.reason, "invalid_arguments")
+        self.assertEqual(self.calls, [])
+
+
+class ArgumentTests(unittest.TestCase):
+    def test_no_argument_is_accepted(self):
+        self.assertEqual(contracts.validate_list_arguments({}, OVERVIEW).filters, ())
+        for arguments in ({"limit": 5}, {"cursor": ""}, {"detail_level": "full"}, {"domains": ["light"]},
+                          {"include_notifications": True}, None, []):
+            with self.subTest(arguments=arguments), self.assertRaises(GovernanceError) as error:
+                contracts.validate_list_arguments(arguments, OVERVIEW)
+            self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
+
+    def test_the_contract_is_closed(self):
+        self.assertEqual((OVERVIEW.reads, OVERVIEW.filters, OVERVIEW.paged),
+                         (("states", "core_config", "area_registry", "entity_registry", "device_registry",
+                           "repair_issues"), (), False))
+        self.assertEqual(set(OVERVIEW.requirements), {core.BASIC_REST, core.BASIC_WEBSOCKET,
+                                                      core.NON_DEVICE_REGISTRY, core.DEVICE_REGISTRY})
+        self.assertEqual(OVERVIEW.partial_reasons, {
+            "malformed_rows", "duplicate_rows", "field_drift", "system_info_unavailable", "areas_unavailable",
+            "repairs_unavailable", "domains_truncated", "areas_truncated", "repairs_truncated",
+            "updates_truncated", "redacted_by_policy", "truncated_text"})
+        self.assertEqual((contracts.MAX_OVERVIEW_DOMAINS, contracts.MAX_OVERVIEW_AREAS, contracts.MAX_REPAIRS,
+                          contracts.MAX_UPDATE_IDS), (100, 100, 50, 64))
+        self.assertEqual(contracts.REPAIR_SEVERITIES, {"critical", "error", "warning"})
+
+
+class ToolTests(OverviewBase):
+    async def asyncSetUp(self):
+        runtime = patch.multiple(tool_module.SEARCH, session_factory=self.factory,
+                                 known_secrets=(SECRET, ID_SECRET))
+        runtime.start()
+        self.addCleanup(runtime.stop)
+
+    async def overview(self, **arguments):
+        return json.loads(await tool_module.registered_overview_tool().run(arguments))
+
+    async def test_success_envelope(self):
+        response = await self.overview()
+        self.assertEqual({key: response["metadata"][key] for key in
+                          ("provider", "data_providers", "fallback", "fallback_occurred", "completeness")},
+                         {"provider": "engineering", "data_providers": ["direct_ha_api"],
+                          "fallback": "none", "fallback_occurred": False, "completeness": "complete"})
+        self.assertTrue(response["success"])
+        self.assertEqual(response["warnings"], [])
+        self.assertEqual({key: response["data"][key] for key in EXPECTED}, EXPECTED)
+        self.assertEqual(self.telemetry.result_status, "success")
+
+    async def test_partial_results_warn(self):
+        self.values[ISSUES] = HomeAssistantApiError(NEEDLES["error"])
+        response = await self.overview()
+        self.assertEqual((response["metadata"]["completeness"], response["warnings"]),
+                         ("partial", [tool_module._OVERVIEW_PARTIAL]))
+        self.assertEqual(self.telemetry.result_status, "partial")
+
+    async def test_invalid_arguments_are_not_reflected_and_dispatch_nothing(self):
+        needle = "Synthetic-Argument-Needle"
+        for arguments in ({needle: 1}, {"limit": 1}, {"detail_level": needle}):
+            with self.subTest(arguments=list(arguments)):
+                rendered = await tool_module.registered_overview_tool().run(arguments)
+                response = json.loads(rendered)
+                self.assertEqual(response["error_code"], ErrorCode.INVALID_REQUEST.value)
+                self.assertNotIn(needle, rendered)
+        self.assertEqual(self.calls, [])
+
+    async def test_policy_refusal_dispatches_nothing(self):
+        with patch.object(tool_module, "native_list_policy_allows_read", return_value=False) as allowed:
+            response = await self.overview()
+        allowed.assert_called_once_with(OVERVIEW.name)
+        self.assertEqual(response["error_code"], ErrorCode.PROVIDER_PROHIBITED.value)
+        self.assertEqual(self.calls, [])
+
+    async def test_unconfigured_runtime_is_unavailable(self):
+        with patch.object(tool_module.SEARCH, "session_factory", None):
+            response = await self.overview()
+        self.assertEqual(response["details"], {"reason": "authority_unavailable"})
+        self.assertEqual(self.calls, [])
+
+    async def test_unreadable_states_are_a_closed_refusal(self):
+        self.values["/states"] = HomeAssistantApiError(NEEDLES["error"])
+        rendered = await tool_module.registered_overview_tool().run({})
+        self.assertEqual(json.loads(rendered)["details"], {"reason": "sources_unavailable"})
+        self.assertNotIn(NEEDLES["error"], rendered)
+
+
+class RegistrationTests(unittest.TestCase):
+    def test_schema_and_annotations(self):
+        tool = tool_module.registered_overview_tool()
+        self.assertEqual(tool.name, OVERVIEW.name)
+        self.assertEqual(tool.parameters["properties"], {})
+        self.assertNotIn("required", tool.parameters)
+        self.assertFalse(tool.parameters["additionalProperties"])
+        annotations = tool.annotations
+        self.assertEqual((annotations.readOnlyHint, annotations.destructiveHint, annotations.idempotentHint,
+                          annotations.openWorldHint), (True, False, True, False))
+        description = " ".join(tool.description.split())
+        self.assertIn("Read-only", description)
+        self.assertIn("Changes nothing", description)
+        self.assertIn("No location, time zone, language, URL", description)
+
+    def test_registered_routed_and_cataloged(self):
+        name = OVERVIEW.name
+        self.assertIn(name, tool_registry.ENGINEERING_STATIC_TOOL_NAMES)
+        self.assertIn(name, routing.NATIVE_LIST_TOOLS)
+        self.assertEqual(routing.TOOL_CAPABILITY_POLICY[name], routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
+        self.assertTrue(routing.native_list_policy_allows_read(name))
+        policy = routing.ANALYTICAL_PROVIDER_POLICIES[name]
+        self.assertEqual((policy["policy_id"], policy["access"], policy["writes_allowed"], policy["fallback_policy"]),
+                         ("overview_read_v1", "read", "none", "none"))
+        entry = capabilities.capability_for_tool(name)
+        self.assertEqual((entry["risk"], entry["operation_class"], entry["fallback"], entry["direct_write_allowed"],
+                          entry["data_providers"], entry["policy"]),
+                         ("read", "read", "none", False, ["direct_ha_api"], "overview_read_v1"))
+        [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == name]
+        self.assertEqual((matrix["fallback_policy"], matrix["trust_profile"], matrix["selected_provider"]),
+                         ("none", OVERVIEW.profile, "engineering"))
+        self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS[name], OVERVIEW.requirements)
+
+    def test_no_cursor_audit_entry(self):
+        self.assertNotIn(OVERVIEW.name, tool_routing.CONTINUATION_CURSOR_ARGUMENTS)
+        self.assertNotIn(OVERVIEW.name, tool_routing.CONTINUATION_CURSOR_MAX_CHARS)
+
+    def test_policy_gate_refuses_every_weakened_decision(self):
+        allowed = routing.routing_for_tool(OVERVIEW.name)
+        other_capability = next(capability for capability in routing.ProviderCapability
+                                if capability != routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
+        weakened = {
+            "other_capability": {"capability": other_capability},
+            "delegated_route": {"route": routing.CapabilityRoute.STANDARD_MCP_PREFERRED},
+            "other_provider": {"preferred_provider": "ha_mcp"},
+            "fallback_provider": {"fallback_providers": ("ha_mcp",)},
+            "direct_fallback": {"explicit_direct_fallback_allowed": True},
+        }
+        for label, change in weakened.items():
+            decision = dataclasses.replace(allowed, **change)
+            with self.subTest(change=label), patch.object(routing, "routing_for_tool", return_value=decision):
+                self.assertFalse(routing.native_list_policy_allows_read(OVERVIEW.name))
+
+    def test_the_delegated_twin_stays(self):
+        # C8 and B8: ha_get_overview stays until 2.15.
+        self.assertIn("ha_get_overview", twin_projection.PROJECTIONS)
+        self.assertIn("ha_get_overview", twin_keys.ROWS)
+
+
+class CoreRowTests(unittest.TestCase):
+    """Q-A: the rows are additive and native search never issues them."""
+
+    def test_the_new_rows(self):
+        expected = {"core_config": ("websocket", "get_config", core.BASIC_WEBSOCKET, False, "info"),
+                    "repair_issues": ("websocket", "repairs/list_issues", core.BASIC_WEBSOCKET, False, "issues")}
+        for name, row in expected.items():
+            read = core.READS[name]
+            self.assertEqual((read.transport, read.command, read.requirement, read.attested, read.shape), row)
+            self.assertNotIn(name, core.WHOLE_ROWS)
+        self.assertEqual(dict(core.ROW_FIELDS["core_config"]), {"version": core.STR})
+        self.assertEqual(dict(core.ROW_FIELDS["repair_issues"]), {
+            "issue_id": core.STR, "domain": core.STR, "severity": core.OPTIONAL_STR,
+            "translation_key": core.OPTIONAL_STR, "ignored": core.BOOL, "dismissed_version": core.OPTIONAL_STR,
+            "is_fixable": core.OPTIONAL_BOOL, "breaks_in_ha_version": core.OPTIONAL_STR, "created": core.STR,
+            "issue_domain": core.OPTIONAL_STR})
+        self.assertEqual([name for name, row in core.READS.items() if row.shape == "issues"], ["repair_issues"])
+
+    def test_native_search_and_helper_settings_never_declare_the_rows(self):
+        reads = set()
+        for size in range(1, len(configs.CONFIG_TYPES) + 1):
+            for types in itertools.combinations(configs.CONFIG_TYPES, size):
+                for query in ("synthetic", "light.synthetic_a"):
+                    request = configs.ConfigRequest(query, False, types, 10, 0)
+                    reads |= set(configs.reads_for(request)) | set(engine.reads_for(None, request))
+        reads |= set(helper_contracts.reads_for(helper_contracts.validate_arguments({})))
+        self.assertTrue(reads)
+        self.assertFalse(reads & {"core_config", "repair_issues"})
+        package = Path(core.__file__).resolve().parent.parent
+        for path in sorted([*(package / "search").glob("*.py"), *(package / "helper_settings").glob("*.py")]):
+            if path.name in ("core_contracts.py", "core_reads.py"):
+                continue
+            for name in ('"core_config"', '"repair_issues"'):
+                with self.subTest(path=path.name, name=name):
+                    self.assertNotIn(name, path.read_text(encoding="utf-8"))
+
+    def test_the_config_is_reduced_to_the_version(self):
+        result = core_reads.project_info("core_config", config())
+        self.assertEqual((result.status, dict(result.value)), (core.COMPLETE, {"version": "2026.11.3"}))
+
+    def test_the_repair_projection(self):
+        result = core_reads.project_repair_issues({"issues": [ISSUE_A, ISSUE_IGNORED]})
+        self.assertEqual(result.status, core.COMPLETE)
+        self.assertEqual([dict(row) for row in result.value], [projected(ISSUE_A), projected(ISSUE_IGNORED)])
+        for row in result.value:
+            self.assertNotIn("learn_more_url", row)
+            self.assertNotIn("translation_placeholders", row)
+            with self.assertRaises(TypeError):
+                row["issue_id"] = "synthetic"
+
+    def test_the_repair_projection_fails_closed(self):
+        for raw in (None, [], "synthetic", {"issues": None}, {"issues": {}}, {"synthetic": []},
+                    {"issues": ["synthetic"]}, {"issues": [{"domain": "synthetic"}]}):
+            with self.subTest(raw=raw):
+                self.assertEqual(core_reads.project_repair_issues(raw).status, core.UNAVAILABLE)
+        bound = core_reads.project_repair_issues({"issues": [ISSUE_A] * (core.MAX_ITEMS + 1)})
+        self.assertEqual((bound.status, bound.reason), (core.UNAVAILABLE, "inventory_bound_exceeded"))
+
+    def test_the_repair_projection_drops_and_names(self):
+        result = core_reads.project_repair_issues({"issues": [
+            ISSUE_A, issue("synthetic\n", "synthetic_x"), issue("synthetic", "x" * 256), ISSUE_A,
+            issue("synthetic", "synthetic_drift", ignored=None)]})
+        self.assertEqual(result.status, core.PARTIAL)
+        self.assertEqual(set(result.partial), {"malformed_rows", "duplicate_rows", "field_drift"})
+        self.assertEqual(len(result.value), 2)
+        self.assertIs(result.value[1]["ignored"], core_reads.INVALID)
+
+    def test_optional_bool(self):
+        for value, valid in ((None, True), (True, True), (False, True), (0, False), ("true", False)):
+            with self.subTest(value=value):
+                self.assertIs(core_reads._kind_valid(core.OPTIONAL_BOOL, value), valid)
+
+
+if __name__ == "__main__":
+    unittest.main()

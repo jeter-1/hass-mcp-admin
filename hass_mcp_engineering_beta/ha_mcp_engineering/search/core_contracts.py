@@ -135,6 +135,20 @@ frames and bytes and closes the connection on every exit. Only the
 ``SYSTEM_HEALTH_KEYS`` values of their three domains and the other domains'
 names are kept; a typed value is reduced to ``pending``, ``failed`` or
 ``ok``, so no error text, URL or date leaves the projection.
+
+HAMCP-591 (Q-A, additive only; sheet C8: the cautious overview, "version,
+counts, repairs, update_available only"): ``core_config`` and
+``repair_issues`` for ``get_overview``, which native search never declares.
+Core 2026.11.3 ``get_config`` (``components/websocket_api/commands.py``
+706-716, no admin check) replies with ``core_config.py`` ``as_dict``
+(687-723); it is an ``info`` read reduced to ``version``, so no location,
+coordinate, URL, allowlist, path or component list leaves the projection.
+``repairs/list_issues`` (``components/repairs/websocket_api.py`` 88-117, no
+admin check) replies ``{"issues": [...]}`` with the active, not hidden
+issues; it is the one ``issues`` read, each issue identified by its
+``(domain, issue_id)`` pair and reduced to ha-mcp 9.2.0's
+``_REPAIR_PROJECTION_FIELDS``, so ``translation_placeholders`` and
+``learn_more_url`` never leave the projection.
 """
 
 from __future__ import annotations
@@ -199,7 +213,8 @@ class CoreRead:
     requirement: str
     attested: bool
     # "rows", "scoped_rows", "related", "entries" or "config"; HAMCP-591 adds
-    # "listed", "info", "exposure_entries", "todo_items" and "subscription".
+    # "listed", "info", "exposure_entries", "todo_items", "subscription" and
+    # "issues".
     shape: str
     key: str | None = None  # the identity field of a row
     argument: re.Pattern[str] | None = None  # the grammar of one argument
@@ -284,6 +299,8 @@ READS = MappingProxyType({
                  argument=STRICT_ENTITY_ID),
         CoreRead("system_health", "websocket", "system_health/info", BASIC_WEBSOCKET, False,
                  "subscription"),
+        CoreRead("core_config", "websocket", "get_config", BASIC_WEBSOCKET, False, "info"),
+        CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "issues"),
     )
 })
 
@@ -324,6 +341,8 @@ STR_LIST = "list[str]"
 MAPPING = "mapping"
 BOOL = "bool"
 OPTIONAL_INT = "int|None"
+# HAMCP-591: a repair's ``is_fixable``.
+OPTIONAL_BOOL = "bool|None"
 
 ROW_FIELDS = MappingProxyType({
     "states": MappingProxyType({"state": STR, "attributes": MAPPING}),
@@ -361,6 +380,15 @@ ROW_FIELDS = MappingProxyType({
     # A YAML resource has no ``id``; the native projection checks ``type``.
     "dashboard_resources": MappingProxyType({"id": STR, "type": STR, "url": STR}),
     "dashboard_resource_mode": MappingProxyType({"resource_mode": STR}),
+    # HAMCP-591 C8: only the version leaves ``get_config``.
+    "core_config": MappingProxyType({"version": STR}),
+    # ha-mcp 9.2.0 ``_REPAIR_PROJECTION_FIELDS``; the identity pair is checked
+    # by ``project_repair_issues``.
+    "repair_issues": MappingProxyType({
+        "issue_id": STR, "domain": STR, "severity": OPTIONAL_STR, "translation_key": OPTIONAL_STR,
+        "ignored": BOOL, "dismissed_version": OPTIONAL_STR, "is_fixable": OPTIONAL_BOOL,
+        "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,
+    }),
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
 # (HAMCP-251); a present value must still be a bool. Core 2026.11.3 sends

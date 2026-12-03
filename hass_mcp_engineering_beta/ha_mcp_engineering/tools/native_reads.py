@@ -1,6 +1,6 @@
 """Public native read-only lists (HAMCP-591: labels, categories, groups,
 storage helpers, dashboard resources, one entity's assistant exposure, zones,
-to-do lists and system health; scenes, HAMCP-445).
+to-do lists, system health and the overview; scenes, HAMCP-445).
 
 The input boundary validates the raw arguments before SDK coercion and never
 reflects a refused value. Each report reuses native search's Core read
@@ -63,6 +63,8 @@ _TODO_PARTIAL = ("The to-do list list is partial: see partial_reasons and each l
                  "and item_counts.")
 _HEALTH_PARTIAL = ("The system health answer is partial: see partial_reasons, stream, domain_status "
                    "and invalid_fields.")
+_OVERVIEW_PARTIAL = ("The overview is partial: see partial_reasons, the null parts and "
+                     "invalid_fields.")
 _REDACTED = ("Engineering withheld credential-like text or shortened long strings; see "
              "redaction.")
 
@@ -330,6 +332,27 @@ async def get_system_health() -> str:
                       service.get_system_health)
 
 
+async def get_overview() -> str:
+    """Summarize the Home Assistant system. Read-only.
+
+    system_info has the Core version only. system_summary has
+    total_entities, total_domains and total_areas. domain_stats lists each
+    entity domain's count, unavailable_count and unknown_count (most
+    entities first, first 200). area_analysis lists each registry area's
+    area_id and entity count (first 200 by area_id), with
+    unassigned_entity_count. repairs lists the repair issues that are not
+    ignored (first 50), with repair_count and dismissed_repair_count.
+    updates counts the update entities that are on, with their entity_ids
+    (first 64). No location, time zone, language, URL, entity name, state
+    text or attribute is returned; withheld names the fields
+    ha_get_overview returns that this tool does not. A part Home Assistant
+    could not read is null and the result is partial. Changes nothing.
+    """
+
+    return await _run(contracts.OVERVIEW, "Returned the overview.", _OVERVIEW_PARTIAL, {},
+                      service.get_overview)
+
+
 class NativeListTool(Tool):
     async def run(self, arguments, context=None, convert_result=False):
         try:
@@ -389,3 +412,7 @@ def registered_todo_lists_tool() -> Tool:
 
 def registered_system_health_tool() -> Tool:
     return _registered(get_system_health, _HEALTH_ANNOTATIONS)
+
+
+def registered_overview_tool() -> Tool:
+    return _registered(get_overview)
