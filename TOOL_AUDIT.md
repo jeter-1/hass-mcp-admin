@@ -2,6 +2,47 @@
 
 Date: 2026-07-10
 
+## Zone list and to-do list list (2.14.0 build, HAMCP-591)
+
+`list_zones` and `list_todo_lists` are native, read-only, Engineering-owned
+evidence tools (Josh, 2.14.0 decision sheet: "All as recommended"; Q-A for
+the one new read):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policies `zone_list_read_v1` and
+  `todo_list_read_v1` (trust profiles `zone-list-read-v1` and
+  `todo-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- Core gate: `list_zones` needs `core.basic_rest_read` and
+  `core.non_device_registry_read`; `list_todo_lists` needs
+  `core.basic_rest_read` and `core.basic_websocket_read`.
+
+`list_zones` reads the `zone.*` rows of `GET /api/states` and the entity
+registry. Each zone returns `entity_id`, `name`, `icon`, `radius`, `passive`,
+`editable`, `source` (`storage` with its stored `zone_id`, `not_stored` for
+a YAML zone or `zone.home`, null when the registry cannot say) and
+`person_count` and `device_tracker_count`. Latitude, longitude and the
+person and device tracker ids are never returned (sheet C3: "withhold
+latitude/longitude and person/tracker ids"); `zone.home`'s name is the
+home's location name and is withheld (`name_withheld`). It never creates,
+changes or deletes a zone.
+
+`list_todo_lists` reads the `todo.*` rows of `GET /api/states` and, for the
+page's lists only, `todo/item/list` once per list. Each list returns
+`entity_id`, `name`, `icon`, `supported_features` and `item_counts`
+(`total`, `needs_action`, `completed`, `no_status`, `unrecognized`). No
+item's text, uid, due date or description is returned (sheet C4:
+"list-level only (entity_id, name, item counts by status); no item text").
+A list whose items cannot be read has `item_counts` null and the result is
+partial. It never adds, changes, moves or removes an item.
+
+Both page up to 200 (default 100) by `entity_id` with the shared PC-1
+cursor. The delegated `ha_get_zone` and `ha_get_todo` stay (sheet B1: "keep
+ha_get_zone, ha_get_todo, ha_get_overview until 2.15").
+
 ## Dashboard resource list and assistant exposure (2.14.0 build, HAMCP-591)
 
 `list_dashboard_resources` and `get_assistant_exposure` are native,

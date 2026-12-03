@@ -167,7 +167,7 @@ Do not edit the generated block by hand.
 | Integrations, states and services | [Config entries and integrations](#config-entries-and-integrations) | partial | 6 | 0 | RCG-061, RCG-062 |
 | Integrations, states and services | [Entity states, search, overview and templates](#entity-states) | complete | 8 | 4 | - |
 | Integrations, states and services | [Service catalog](#services-catalog) | partial | 3 | 0 | RCG-063 |
-| Integrations, states and services | [Zones, to-do lists, calendar events](#zones-todo-calendar) | partial | 4 | 0 | RCG-064 |
+| Integrations, states and services | [Zones, to-do lists, calendar events](#zones-todo-calendar) | partial | 6 | 0 | RCG-064 |
 | Logs and traces | [Home Assistant Core logs](#logs-core) | partial | 3 | 0 | RCG-065, RCG-066, RCG-067 |
 | Logs and traces | [Supervisor logs](#logs-supervisor) | partial | 1 | 0 | RCG-068, RCG-069 |
 | Logs and traces | [Add-on logs](#logs-addon) | partial | 2 | 0 | RCG-070 |
@@ -823,13 +823,15 @@ Write paths: none.
 <a id="zones-todo-calendar"></a>
 #### Zones, to-do lists, calendar events (`zones_todo_calendar`)
 
-Completeness: **partial**. Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Reads delegated through the generic adapter with sanitization/size bounds; no writes.
+Completeness: **partial**. Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591): radius, flags, source and person and tracker counts, no coordinates or member ids. Native to-do list list (list_todo_lists, HAMCP-591): lists with item counts by status, no item text. Reads delegated through the generic adapter with sanitization/size bounds; no writes.
 
 | Read path | Provider | Purpose binding | Admission | Completeness | Detail | Code |
 |---|---|---|---|---|---|---|
 | `ha_get_zone` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 | upstream:ha_get_zone 9.2.0; core.basic_rest_read (compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)) | partial | Zone read; zone writes (ha_set_zone/ha_remove_zone) are persistent_write and unreachable. | `upstream_tool_policy_9_2_0.json` `"ha_get_zone"`<br>`routes.py` `"ha_get_zone"`<br>`upstream_tool_policy_9_2_0.json` `"ha_set_zone"` |
+| `list_zones` | direct_ha_api | zone_list_read_v1 | native; core.basic_rest_read + core.non_device_registry_read compiled-active | partial | HAMCP-591 PR 4: Engineering-native list of every zone (storage, YAML and zone.home) from the zone.* rows of GET /api/states and config/entity_registry/list (search.core_contracts states and entity_registry) under the request's Core lease. Returns entity_id, zone_id, source (storage, not_stored or null), name, icon, radius, passive, editable, person_count, device_tracker_count and invalid_fields. Latitude, longitude and the person and device tracker ids are never returned (decision C3); zone.home's name is withheld because it is the home's location name (name_withheld). Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. No create, update or delete is reachable. The delegated ha_get_zone stays until 2.15 (decision B1). | `routing.py` `"list_zones": ProviderCapability`<br>`routes.py` `"list_zones": ("core.basic_rest_read"`<br>`service.py` `async def list_zones(` |
 | `list_helpers` | direct_ha_api | helper_list_read_v1 | native; core.basic_websocket_read + core.non_device_registry_read compiled-active | partial | HAMCP-591 PR 2: Engineering-native list of the UI (storage) helpers of one helper_type (zone) from <type>/list (search.core_contracts <type>_list) and config/entity_registry/list under the request's Core lease. Returns id, helper_type, entity_id, name, original_name, entity_status (resolved, unresolved or not_registered) and invalid_fields; every stored setting is withheld, including coordinates and radius (list_helpers does not return them; a zone's state attributes carry latitude, longitude and radius, and native get_entity returns those). YAML-defined helpers and config-flow helpers are not listed. Pages of at most 200 by id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. | `routing.py` `"list_helpers": ProviderCapability`<br>`routes.py` `"list_helpers": ("core.basic_websocket_read"`<br>`service.py` `async def list_helpers(` |
 | `ha_get_todo` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 | upstream:ha_get_todo 9.2.0; core.basic_websocket_read (compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)) | partial | To-do list/item read; item writes are not reachable. | `upstream_tool_policy_9_2_0.json` `"ha_get_todo"`<br>`routes.py` `"ha_get_todo"` |
+| `list_todo_lists` | direct_ha_api | todo_list_read_v1 | native; core.basic_rest_read + core.basic_websocket_read compiled-active | partial | HAMCP-591 PR 4: Engineering-native list of the to-do lists from the todo.* rows of GET /api/states and, for the page's lists only, todo/item/list once per list (search.core_contracts todo_items) under the request's Core lease. Returns entity_id, name, icon, supported_features, item_counts (total, needs_action, completed, no_status, unrecognized) and invalid_fields. No item's text, uid, due date or description is returned (decision C4: list-level only); the state (open item count) is not read. A list whose items cannot be read has item_counts null and the result is partial. Pages of at most 200 by entity_id with a set-bound cursor. No item change is reachable. The delegated ha_get_todo stays until 2.15 (decision B1). | `routing.py` `"list_todo_lists": ProviderCapability`<br>`routes.py` `"list_todo_lists": ("core.basic_rest_read"`<br>`service.py` `async def list_todo_lists(` |
 | `ha_config_get_calendar_events` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 | upstream:ha_config_get_calendar_events 9.2.0; core.basic_websocket_read (compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)) | partial | Calendar event read; event create/delete are not reachable. | `upstream_tool_policy_9_2_0.json` `"ha_config_get_calendar_events"`<br>`routes.py` `"ha_config_get_calendar_events"` |
 
 Write paths: none.
@@ -1243,9 +1245,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 201 | `f005d061acee2405` |
+| tool_catalog | 203 | `1ed67e7040d16641` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 255 | `3d533a2c765f049e` |
+| provider_registry | 261 | `2b9e774bb851d1ac` |
 
 <!-- END GENERATED -->

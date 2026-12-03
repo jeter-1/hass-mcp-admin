@@ -282,3 +282,73 @@ Against the twins' admitted keys (`providers/upstream_reads_9_2_keys.py` rows 7 
 - Live reply shapes (no live Home Assistant).
 - The lovelace and `get_entries` shapes on Core releases other than 2026.11.3.
 - Exposure of entities outside the registry (that store is not read).
+
+## 12. PR 4: zones (`list_zones`) and to-do lists (`list_todo_lists`)
+
+Twins: `ha_get_zone` and `ha_get_todo`, which stay (sheet B1: "keep ha_get_zone, ha_get_todo, ha_get_overview
+until 2.15"; B8).
+
+### 12.1 Core facts (2026.11.3)
+
+- Every zone is a `zone.*` entity whose state attributes are `latitude`, `longitude`, `radius`, `passive`,
+  `persons`, `device_trackers` and `editable` (`components/zone/__init__.py` `_generate_attrs` 562-573), plus
+  `friendly_name` and `icon`. A stored zone's entity has its stored id as `unique_id` (465) and is registered on
+  the `zone` platform; a YAML zone has no id and `zone.home` is built from the core configuration (396-399), so
+  neither is a stored zone. `zone.home`'s name is the home's location name.
+- A to-do list is a `todo.*` entity. `todo/item/list` (`components/todo/__init__.py` 140-170, no admin check)
+  takes one `entity_id` and replies `{"items": [...]}`; an unknown entity is a `not_found` error. Item status
+  is `needs_action` or `completed` (`todo/const.py` 47-54) or absent.
+
+### 12.2 Reads (Q-A, additive)
+
+`list_zones` adds no Core row: it reads `states` and `entity_registry`, as native search does. `list_todo_lists`
+adds one row, `todo_items` (`todo/item/list`, shape `todo_items`, argument `STRICT_ENTITY_ID`,
+`basic_websocket`, not attested), sent only through `todo_items_payload`, which refuses an entity id outside
+`todo.`. The session method `todo_item_counts` reads at most `TODO_LISTS_PER_READ` (200, one page's limit)
+lists, one sequential command each (the batch allowlist in `clients/websocket.py` is unchanged), after the
+cursor is checked, so only the page's lists are read. `project_todo_items` keeps only counts (`total`,
+`needs_action`, `completed`, `no_status`, `unrecognized`); no item's text, uid, due date or description
+leaves `core_reads`. One list failing makes the read partial (`item_failures`); all failing makes it
+unavailable. Native search never declares the row; native search output is unchanged (existing `hamcp481`
+and `hamcp501` pins pass).
+
+### 12.3 Projections
+
+`list_zones(limit?, cursor?)`: rows of `entity_id`, `zone_id`, `source`, `name`, `name_withheld`, `icon`,
+`radius`, `passive`, `editable`, `person_count`, `device_tracker_count` and `invalid_fields`. `source` is
+`storage` (with `zone_id`, the registry `unique_id`) for a `zone`-platform entry, `not_stored` for an entity
+that is unregistered or another platform's, and null when the registry cannot say (partial
+`entity_registry_unavailable`). Latitude, longitude, the person and tracker ids and the state are never
+read; `zone.home`'s name is null with `name_withheld` true. Admission: `core.basic_rest_read` and
+`core.non_device_registry_read`.
+
+`list_todo_lists(limit?, cursor?)`: rows of `entity_id`, `name`, `icon`, `supported_features`, `item_counts`
+and `invalid_fields`. The state (the open item count) is not read. A list whose item read fails has
+`item_counts` null and the result is partial (`item_counts_unavailable`); an item status Core does not define
+is counted as `unrecognized` and makes the result partial (`unrecognized_item_status`, which takes the place
+of `field_drift` for that list). Admission: `core.basic_rest_read` and `core.basic_websocket_read`.
+
+Both page 1-200 (default 100) by `entity_id` with the PC-1 cursor; a changed set refuses the cursor. Policies
+`zone_list_read_v1` and `todo_list_read_v1`, capability `configuration_definitions`.
+
+### 12.4 Parity and gaps
+
+Every key the twins admit (`providers/upstream_reads_9_2_keys.py` `ha_get_zone` and `ha_get_todo`) maps to a
+native field, a reply key or a named exclusion (`tests/test_hamcp591_native_zones_todo.py` `ParityTests`).
+Excluded by decision: zone `latitude` and `longitude` and member ids (C3), and to-do item text, uids and the
+item filter (C4). Parity therefore fails by decision and both twins stay.
+
+### 12.5 Disclosed choices (beyond the sheet's words)
+
+- [JOSH] `zone.home`'s name is withheld because it is the home's location name (B1 withholds the overview
+  location); C3 lists `name`. Every other zone's name is returned.
+- The tool is named `list_todo_lists`, not a to-do items tool, because it returns lists, not items.
+- `source` vocabulary `storage`, `not_stored` or null; the twin's YAML/home split is not reproduced.
+- Up to 200 sequential `todo/item/list` reads per page, made only for the page's window.
+- The record's `item_failures` is reported to the caller as rows' `item_counts_unavailable`.
+
+### 12.6 Not checked
+
+- Live reply shapes (no live Home Assistant).
+- Zone and to-do shapes on Core releases other than 2026.11.3.
+- Time taken by 200 sequential item reads against a real Core.
