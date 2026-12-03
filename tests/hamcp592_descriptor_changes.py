@@ -257,9 +257,10 @@ HAMCP592_REPLACED_DESCRIPTIONS = {
             '    null. view="full" returns Core\'s whole trace as 2.11.0 did.\n'
             '    With view="full" only: sections (comma-separated: trigger, conditions,\n'
             '    actions, config, error, logbook, context) keeps just those parts plus\n'
-            "    the run's header (run_id, state, timestamps, last_step); deduplicate=true\n"
-            "    leaves out an action step's changed_variables when they equal the\n"
-            "    previous action step's.\n"
+            "    the run's header, which always stays: run_id, state, script_execution,\n"
+            "    timestamp, domain, item_id, last_step and the top-level trigger; config\n"
+            "    also keeps blueprint_inputs. deduplicate=true leaves out an action\n"
+            "    step's changed_variables when they equal the previous action step's.\n"
             '    Engineering withholds credential-like and known-secret values and\n'
             '    shortens strings over 2,000 characters; such a trace is marked partial\n'
             '    and names the withheld categories. A value an automation resolved from\n'

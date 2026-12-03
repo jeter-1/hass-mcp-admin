@@ -1097,6 +1097,37 @@ class A5TraceClassTests(unittest.IsolatedAsyncioTestCase):
         reply, _ = await self.detail(view="full", deduplicate=True, sections="actions")
         self.assertNotIn("changed_variables", reply["data"]["trace"]["action/1"][0])
 
+    async def test_kept_sections_and_deduplicated_steps_still_pass_the_trace_sanitizer(self):
+        # Cursor #618 R1-H1: the cut runs before sanitize_trace_detail, never
+        # instead of it. A known secret in a kept part is withheld and marks
+        # the read partial; one only in a part left out never arrives.
+        secret = "synthetic-known-secret-618-r1"
+        planted_actions = deepcopy(TRACE_SECTIONED)
+        planted_actions["trace"]["action/0"][0]["changed_variables"] = {"synthetic_token": secret}
+        planted_both = deepcopy(TRACE_SECTIONED)
+        for path in ("action/0", "action/1"):
+            planted_both["trace"][path][0]["changed_variables"] = {"synthetic_token": secret}
+        planted_config = deepcopy(TRACE_SECTIONED)
+        planted_config["config"]["description"] = secret
+        cases = (
+            (planted_actions, {"sections": "actions"}, "partial"),
+            (planted_both, {"deduplicate": True}, "partial"),
+            (planted_both, {"deduplicate": True, "sections": "actions"}, "partial"),
+            (planted_config, {"sections": "actions"}, "complete"),
+        )
+        for core, kwargs, completeness in cases:
+            with self.subTest(kwargs=kwargs, completeness=completeness):
+                with patch.object(compatibility, "ACCESS_SECRET", secret):
+                    reply, _ = await self.detail(core=core, view="full", **kwargs)
+                self.assertTrue(reply["success"], reply)
+                self.assertNotIn(secret, json.dumps(reply))
+                self.assertEqual(reply["metadata"]["completeness"], completeness)
+                if kwargs.get("deduplicate"):
+                    # The kept copy is withheld; the repeat is left out.
+                    trace = reply["data"]["trace"]
+                    self.assertIn("changed_variables", trace["action/0"][0])
+                    self.assertNotIn("changed_variables", trace["action/1"][0])
+
     async def test_section_and_deduplicate_arguments_are_refused_before_any_read(self):
         for kwargs, field, reason in (
                 ({"view": "full", "sections": "steps"}, "sections", "not_a_section"),

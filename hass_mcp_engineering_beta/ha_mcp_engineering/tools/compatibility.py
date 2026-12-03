@@ -1405,9 +1405,10 @@ async def get_automation_trace(
     null. view="full" returns Core's whole trace as 2.11.0 did.
     With view="full" only: sections (comma-separated: trigger, conditions,
     actions, config, error, logbook, context) keeps just those parts plus
-    the run's header (run_id, state, timestamps, last_step); deduplicate=true
-    leaves out an action step's changed_variables when they equal the
-    previous action step's.
+    the run's header, which always stays: run_id, state, script_execution,
+    timestamp, domain, item_id, last_step and the top-level trigger; config
+    also keeps blueprint_inputs. deduplicate=true leaves out an action
+    step's changed_variables when they equal the previous action step's.
     Engineering withholds credential-like and known-secret values and
     shortens strings over 2,000 characters; such a trace is marked partial
     and names the withheld categories. A value an automation resolved from

@@ -257,7 +257,9 @@ are added to two read tools, and `list_automation_traces` adds reply keys.
 - New optional `sections` (comma-separated, from `trigger`, `conditions`,
   `actions`, `config`, `error`, `logbook` and `context`) and `deduplicate`
   (boolean), with `view="full"` only; the summary view refuses them. The
-  run's header always stays. The cut is made before the trace sanitizer, so a
+  run's header always stays (`run_id`, `state`, `script_execution`, `timestamp`,
+  `domain`, `item_id`, `last_step` and the top-level `trigger`); `config` also
+  keeps `blueprint_inputs`. The cut is made before the trace sanitizer, so a
   value outside the selection never reaches the reply. Core's `trace/get`
   sends no logbook entries, so `logbook` selects nothing.
 - `deduplicate` leaves out an action step's `changed_variables` when they
