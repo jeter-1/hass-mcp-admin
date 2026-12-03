@@ -63,6 +63,7 @@ from .signed_registry import (
     TrustAnchorStore,
 )
 from .tools import get_registered_server
+from .tools import script_config
 from .inbound_topology_observer import create_mcp_listener, finish_mcp_observation
 from .inbound_security import compile_policy
 
@@ -427,7 +428,7 @@ def create_application(
         settings, core_runtime=CORE_READMISSION
     )
     DEPENDENCY_ANALYSIS.require().index.provider.script_reader_factory = (
-        lambda: UPSTREAM_READ_GATEWAY.script_dependency_reader(audit=audit)
+        lambda: script_config.script_dependency_reader(audit=audit)
     )
     # HAMCP-227: reviewed dashboard list and analysis reads, diagnostic only.
     DEPENDENCY_ANALYSIS.require().index.provider.dashboard_reader_factory = (

@@ -6,7 +6,7 @@ the same Core record:
 - A1 ``ha_get_entity`` against ``list_entity_registry(entity_ids=...)``;
 - A2 ``ha_get_history`` against ``get_history``;
 - A3 ``ha_eval_template`` against ``render_template``;
-- A4 ``ha_config_get_script``: no native twin;
+- A4 ``ha_config_get_script`` against ``get_script_config`` (HAMCP-592 PR-5);
 - A5 ``ha_get_automation_traces`` against ``list_automation_traces`` (list
   mode) and ``get_automation_trace(view="full")`` (detail mode);
 - A6 ``ha_get_blueprint`` against ``list_blueprints`` and ``get_blueprint``;
@@ -58,10 +58,12 @@ import test_hamcp319_parity_config as cfg  # noqa: E402
 import test_hamcp319_parity_entities as ent  # noqa: E402
 import test_hamcp371_blueprint_9_2 as bp  # noqa: E402
 import test_hamcp547_statistics_read as s547  # noqa: E402
+from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
 
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
+from ha_mcp_engineering.tools import script_config  # noqa: E402
 from ha_mcp_engineering.tools import statistics_read as stats_tool  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
@@ -187,14 +189,21 @@ TEMPLATE_INPUTS = {
     ("timeout", "any"): (None, "timeout"),
 }
 
-# ----- A4 ha_config_get_script: no native twin --------------------------------
+# ----- A4 ha_config_get_script / get_script_config ----------------------------
 
-SCRIPT_OPEN = {"config"}
+# ha-mcp injects the category into the config; native serves Core's document as
+# data and the category in metadata (B5, as B6 for automations).
 SCRIPT = {
-    **rows("no_native_twin", "config", "config_hash", "script_id", "action"),
+    **{f"config.{key}": (f"data.{key}", PARITY)
+       for key in ("alias", "description", "mode", "sequence")},
+    "config.category": ("metadata.category", PARITY),
+    "config_hash": ("metadata.config_hash", PARITY),
+    "script_id": ("metadata.script_id", PARITY),
+    **rows("request_echoes", "action"),
     **envelope("success"),
 }
-SCRIPT_INPUTS = {("script_id", "any"): (None, "no_native_twin")}
+SCRIPT_NATIVE_ONLY = set()
+SCRIPT_INPUTS = {("script_id", "any"): ("script_id", PARITY)}
 
 # ----- A5 ha_get_automation_traces / the native trace reads -------------------
 
@@ -414,7 +423,7 @@ DELEGATED = {
 }
 NATIVE = {
     "A1": ("list_entity_registry",), "A2": ("get_history",), "A3": ("render_template",),
-    "A4": (), "A5": ("list_automation_traces", "get_automation_trace"),
+    "A4": ("get_script_config",), "A5": ("list_automation_traces", "get_automation_trace"),
     "A6": ("list_blueprints", "get_blueprint"), "A7": ("list_areas",), "A8": ("list_devices",),
     "A9": ("list_services",),
 }
@@ -424,7 +433,7 @@ GAPS = {
     "A1": sorted({ENVELOPE}),
     "A2": sorted({"guidance_text", ENVELOPE}),
     "A3": sorted({"listeners", "error_report", "timeout", ENVELOPE}),
-    "A4": sorted({"no_native_twin", ENVELOPE}),
+    "A4": sorted({"request_echoes", ENVELOPE}),
     "A5": sorted({"script_ids", "normalized_timestamps", "guidance_text", ENVELOPE}),
     "A6": sorted({"file_stem_name", "list_count", "request_echoes", "get_metadata", "used_by",
                   "parsed_config", "yaml_source", ENVELOPE}),
@@ -608,7 +617,7 @@ class MatrixShapeTests(unittest.TestCase):
                          {"A1": 1, "A2": 2, "A3": 4, "A4": 2, "A5": 4, "A6": 8, "A7": 2,
                           "A8": 4, "A9": 2})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
-        self.assertEqual(NATIVE["A4"], ())
+        self.assertEqual(NATIVE["A4"], ("get_script_config",))
 
 
 class DelegatedBase(cfg._Base, Checks):
@@ -814,24 +823,59 @@ class A3TemplateTests(DelegatedBase):
 # ----- A4 ---------------------------------------------------------------------
 
 class A4ScriptTests(DelegatedBase):
-    """``ha_config_get_script``: no native tool reads a script's configuration."""
+    """``ha_config_get_script`` against ``get_script_config`` (HAMCP-592 PR-5)."""
+
+    async def delegated_script(self):
+        arguments, structured = self.fixture("row_6_script")
+        return arguments, await self.delegated(cfg.SCRIPT, arguments, structured)
+
+    async def read(self, arguments, data):
+        # Core's stored body is ha-mcp's config without the category it injects;
+        # the category is the script's entity registry row's.
+        body = {key: value for key, value in data["config"].items() if key != "category"}
+        entity_id = f"script.{arguments['script_id']}"
+        row = {"entity_id": entity_id, "unique_id": arguments["script_id"], "platform": "script",
+               "categories": {"script": data["config"]["category"]}}
+        with patch.object(compatibility, "CORE_READMISSION", new=FakeCore(admit=True)):
+            return await native(
+                lambda: script_config.get_script_config(arguments["script_id"]),
+                rest_map={f"/config/script/config/{arguments['script_id']}": body},
+                ws_map={"config/entity_registry/get_entries": {entity_id: row}})
 
     async def test_reply_has_a_row_per_field(self):
-        arguments, structured = self.fixture("row_6_script")
-        data = await self.delegated(cfg.SCRIPT, arguments, structured)
-        self.assert_rows(data, SCRIPT, SCRIPT_OPEN)
+        _, data = await self.delegated_script()
+        self.assert_rows(data, SCRIPT)
+
+    async def test_parity_rows_serve_equal_values(self):
+        arguments, data = await self.delegated_script()
+        reply, rest, ws = await self.read(arguments, data)
+        rest.assert_awaited_once()
+        ws.assert_awaited_once()
+        self.assertEqual(reply["metadata"]["config_source"], "stored")
+        self.assert_parity(data, reply, SCRIPT, SCRIPT_NATIVE_ONLY)
+        self.assert_gaps_not_served(data, reply, SCRIPT, SCRIPT_NATIVE_ONLY)
 
     async def test_input_rows_cover_the_delegated_schema(self):
         self.assert_inputs("A4", self.properties(cfg.SCRIPT))
 
-    async def test_no_native_twin_gap(self):
-        names = set(native_tools())
-        self.assertFalse({name for name in names if "script" in name and "config" in name}, names)
-        self.assertIn("list_script_traces", names)
+    async def test_the_native_twin_is_registered_read_only(self):
+        tool = native_tools()["get_script_config"]
+        self.assertIs(tool.annotations.readOnlyHint, True)
+        self.assertEqual(set(tool.parameters["properties"]), {"script_id"})
 
-    async def test_the_script_dependency_reader_needs_the_delegated_route(self):
-        # Retiring ha_config_get_script before a native reader replaces it
-        # would leave the gateway's script dependency reader without a route.
+    async def test_request_echoes_gap(self):
+        # ha-mcp echoes the action it ran; native has no action input to echo.
+        arguments, data = await self.delegated_script()
+        self.assertEqual(data["action"], "get")
+        reply, _, _ = await self.read(arguments, data)
+        self.assertNotIn("action", json.dumps(sorted(reply["metadata"])))
+        self.assertNotIn("action", reply["data"])
+
+    async def test_the_gateway_script_reader_still_needs_the_delegated_route(self):
+        # HAMCP-592 PR-5 (Q-I): the dependency build now reads stored scripts
+        # through get_script_config (test_hamcp592_script_dependency_reader).
+        # The gateway's own script reader, no longer wired, still needs the
+        # ha_config_get_script route; retiring that route retires the reader.
         self.assertIsNotNone(self.gateway.script_dependency_reader())
         kept = {name: route for name, route in self.gateway._exposed.items()
                 if route.entry.upstream_name != cfg.SCRIPT}

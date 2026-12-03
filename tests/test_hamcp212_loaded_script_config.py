@@ -200,8 +200,8 @@ class ScriptParityTests(unittest.IsolatedAsyncioTestCase):
             [(item.config_path, item.blueprint_path, item.blueprint_input) for item in blueprint],
             [("$.use_blueprint.input.notify_target", "synthetic/script_notify.yaml", "notify_target")],
         )
-        self.assertEqual(diagnostics.provider_for("synthetic_script_blueprint"), "upstream_read_gateway")
-        self.assertEqual(diagnostics.provider_for("synthetic_script_nested_caller"), "upstream_read_gateway")
+        self.assertEqual(diagnostics.provider_for("synthetic_script_blueprint"), "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
+        self.assertEqual(diagnostics.provider_for("synthetic_script_nested_caller"), "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertIn("script_blueprint_body_unresolved: 2", warnings_of(diagnostics))
 
     async def test_loaded_scripts_are_attributed_to_the_direct_source(self):
@@ -209,7 +209,7 @@ class ScriptParityTests(unittest.IsolatedAsyncioTestCase):
         diagnostics = loaded.script_diagnostics
         for key in ("plain", "templated", "dynamic", "caller", "categorized"):
             self.assertEqual(diagnostics.provider_for(f"synthetic_script_{key}"), "direct_ha_api", key)
-        self.assertEqual(diagnostics.coverage.provider, "direct_ha_api+upstream_read_gateway")
+        self.assertEqual(diagnostics.coverage.provider, "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertIn("script_config_source=mixed; loaded=5; stored=3", diagnostics.coverage.policy)
         self.assertIn(
             "stored fallback reasons: blueprint_instance=1, blueprint_reference_nested=1, "
@@ -244,7 +244,7 @@ class ScriptBoundedRequestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ha.rest_counts["automation_config_read"], 0)
         self.assertEqual(profile["script_config_source"], "loaded_websocket")
         self.assertEqual(profile["script_config_source_counts"], {
-            "loaded_websocket": 5, "stored_delegated": 0,
+            "loaded_websocket": 5, "stored_native": 0,  # HAMCP-592 PR-5 (Q-I): native stored read
         })
 
     async def test_script_payloads_are_fixed_read_shapes_for_available_candidates(self):
@@ -320,7 +320,7 @@ class ScriptFallbackAccountingTests(unittest.IsolatedAsyncioTestCase):
         profile = result.profile
         counts = profile["script_config_source_counts"]
         reasons = profile["script_stored_config_fallback_reasons"]
-        self.assertEqual(sum(reasons.values()), counts["stored_delegated"])
+        self.assertEqual(sum(reasons.values()), counts["stored_native"])  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertTrue(set(reasons) <= SCRIPT_LOADED_FALLBACK_REASONS, reasons)
         policy = result.script_diagnostics.coverage.policy
         for reason, count in reasons.items():
@@ -348,7 +348,7 @@ class ScriptFallbackAccountingTests(unittest.IsolatedAsyncioTestCase):
             "loaded_entity_unavailable": 2,
         })
         self.assertEqual(result.profile["script_config_source_counts"], {
-            "loaded_websocket": 5, "stored_delegated": 7,
+            "loaded_websocket": 5, "stored_native": 7,  # HAMCP-592 PR-5 (Q-I): native stored read
         })
         self.assertEqual(len(reader.calls), 7)
         self.assert_accounted(result)
@@ -372,8 +372,8 @@ class ScriptFallbackAccountingTests(unittest.IsolatedAsyncioTestCase):
         result = await scan(provider)
         self.assertEqual(len(reader.calls), 4)
         self.assertEqual(result.profile["script_stored_config_fallback_reasons"], {"loaded_source_unsupported": 4})
-        self.assertEqual(result.profile["script_config_source"], "stored_delegated")
-        self.assertEqual(result.script_diagnostics.coverage.provider, "upstream_read_gateway")
+        self.assertEqual(result.profile["script_config_source"], "stored_native")  # HAMCP-592 PR-5 (Q-I): native stored read
+        self.assertEqual(result.script_diagnostics.coverage.provider, "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
         # Unsupported is the pre-HAMCP-212 path, not a loaded failure.
         self.assertEqual(result.profile["script_loaded_config_unavailable"], 0)
         self.assert_accounted(result)
@@ -492,7 +492,7 @@ class ScriptPartialOnFailureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(reader.calls), cyclic)
         self.assertEqual(result.profile["script_stored_config_fallback_reasons"], {"loaded_config_unreadable": 4})
         self.assertEqual(result.profile["script_loaded_config_unavailable"], 4)
-        self.assertEqual(result.profile["script_config_source_counts"], {"loaded_websocket": 1, "stored_delegated": 4})
+        self.assertEqual(result.profile["script_config_source_counts"], {"loaded_websocket": 1, "stored_native": 4})  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertIn(f"{LOADED_CONFIG_UNAVAILABLE}: 4", warnings_of(diagnostics))
         self.assertGreaterEqual(diagnostics.coverage.failed_item_count, 4)
         self.assertEqual(diagnostics.coverage.completeness, "partial")
@@ -536,7 +536,7 @@ class ScriptPendingWriteJournalTests(unittest.IsolatedAsyncioTestCase):
         result = await scan(provider)
         self.assertEqual(self.targets(result, key), {"light.synthetic_written"})
         self.assertEqual(result.profile["script_stored_config_fallback_reasons"], {"pending_write_reload": 1})
-        self.assertEqual(result.script_diagnostics.provider_for(key), "upstream_read_gateway")
+        self.assertEqual(result.script_diagnostics.provider_for(key), "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertEqual(result.profile["script_pending_write_journal"]["pending_at_build"], 1)
         self.assertIn(key, provider._pending_script_writes)
 
@@ -764,7 +764,7 @@ class ScriptHealthProfileTests(unittest.IsolatedAsyncioTestCase):
             await index.get(refresh=True)
         profile = index.health()["last_build_profile"]
         self.assertEqual(profile["script_config_source"], "mixed")
-        self.assertEqual(profile["script_config_source_counts"], {"loaded_websocket": 5, "stored_delegated": 3})
+        self.assertEqual(profile["script_config_source_counts"], {"loaded_websocket": 5, "stored_native": 3})  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertEqual(profile["script_stored_config_fallback_reasons"], {
             "blueprint_instance": 1, "blueprint_reference_nested": 1, "loaded_entity_unavailable": 1,
         })
@@ -801,19 +801,19 @@ class ScriptAttributionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(providers, {
             "synthetic_script_caller": "direct_ha_api", "synthetic_script_plain": "direct_ha_api",
         })
-        self.assertEqual(graph["configuration_providers"], ["direct_ha_api", "upstream_read_gateway"])
+        self.assertEqual(graph["configuration_providers"], ["direct_ha_api"])  # HAMCP-592 PR-5 (Q-I): native stored read
         data = await self.analyze(representative_scripts(), "light.synthetic_hall")
         providers = {
             item["source_id"]: item["provider"] for item in data["script_call_graph"]["path_evidence"]
         }
-        self.assertEqual(providers.get("synthetic_script_nested_caller"), "upstream_read_gateway")
+        self.assertEqual(providers.get("synthetic_script_nested_caller"), "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
 
     async def test_loaded_only_build_names_no_delegated_provider(self):
         data = await self.analyze(generated_scripts(2), "light.synthetic_bulk_0000")
         self.assertEqual(data["script_call_graph"]["configuration_providers"], ["direct_ha_api"])
         stored = await self.analyze(generated_scripts(2), "light.synthetic_bulk_0000", batch=False)
         self.assertEqual(
-            stored["script_call_graph"]["configuration_providers"], ["direct_ha_api", "upstream_read_gateway"],
+            stored["script_call_graph"]["configuration_providers"], ["direct_ha_api"],  # HAMCP-592 PR-5 (Q-I): native stored read
         )
 
 
@@ -939,7 +939,7 @@ class ScriptResolvedSecretDisclosureTests(unittest.IsolatedAsyncioTestCase):
     async def run_families(self):
         snapshot, _, _ = await self.index.get(refresh=True)
         profile = snapshot.build_profile
-        self.assertEqual(profile["script_config_source_counts"], {"loaded_websocket": 2, "stored_delegated": 0})
+        self.assertEqual(profile["script_config_source_counts"], {"loaded_websocket": 2, "stored_native": 0})  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertEqual(self.reader.calls, [])
 
         outputs: dict[str, object] = {}

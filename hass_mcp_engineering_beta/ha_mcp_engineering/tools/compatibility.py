@@ -2113,6 +2113,12 @@ def _cut_only_data(cut: dict) -> bool:
 
 
 async def _bound_automation_config(reply: str, body: Any, automation_id: str) -> str:
+    return await _bound_config(reply, body, "get_automation_config",
+                               "Returned the requested automation configuration.",
+                               {"automation_id": automation_id})
+
+
+async def _bound_config(reply: str, body: Any, operation: str, summary: str, metadata: dict) -> str:
     """HAMCP541-R1-H1: a configuration too large for the reply is cut and marked.
 
     The envelope bound marks only the envelope, which the dispatcher unwraps:
@@ -2146,13 +2152,7 @@ async def _bound_automation_config(reply: str, body: Any, automation_id: str) ->
     async def refuse():
         raise GovernanceError(ErrorCode.INTERNAL_INVARIANT_VIOLATION)
 
-    return await run_structured(
-        "get_automation_config",
-        "Returned the requested automation configuration.",
-        refuse,
-        metadata={"automation_id": automation_id},
-        response_limit=limit,
-    )
+    return await run_structured(operation, summary, refuse, metadata=metadata, response_limit=limit)
 
 
 # ----- Blueprints ------------------------------------------------------------

@@ -42,7 +42,7 @@ def config(target="light.fixture"):
 
 def response(key="original", body=None):
     return {"success": True, "data": {"success": True, "script_id": key, "config": config() if body is None else body},
-            "metadata": {"provider": "upstream_read_gateway", "upstream_version": "9.2.0",
+            "metadata": {"provider": "direct_ha_api", "upstream_version": "9.2.0",  # HAMCP-592 PR-5 (Q-I): native stored read
                          "completeness": "complete", "fallback_occurred": False}}
 
 
@@ -93,7 +93,7 @@ class ScriptCollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((item.source_id, item.source_entity_id, item.target_entity_id),
                          ("original", "script.renamed", "light.fixture"))
         self.assertEqual(item.config_path, "$.sequence[0].target.entity_id")
-        self.assertEqual(result.coverage.provider, "upstream_read_gateway")
+        self.assertEqual(result.coverage.provider, "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertIn("9.2.0", result.coverage.policy)
         self.assertEqual(result.coverage.completeness, "partial")
         self.assertFalse(result.coverage.fallback_occurred)
@@ -348,7 +348,7 @@ class ScriptIndexTests(unittest.IsolatedAsyncioTestCase):
             expected = int(requested is None or "script" in requested)
             self.assertEqual(coverage["script"]["evidence_count"], expected)
             if expected:
-                self.assertEqual(coverage["script"]["provider"], "upstream_read_gateway")
+                self.assertEqual(coverage["script"]["provider"], "direct_ha_api")  # HAMCP-592 PR-5 (Q-I): native stored read
 
     async def build(self, diagnostic):
         original = scan([finding(target="light.fixture")])
@@ -602,31 +602,42 @@ class DisposableScriptFixtureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((root / ".script-dependency-contract-original.yaml").read_bytes(), original)
             self.assertEqual(config_file.read_bytes(), b"unexpected: change\n")
 
-    async def test_read_capture_preserves_dispatch_guards_and_blocks_writes(self):
+    async def test_read_capture_blocks_writes_and_every_upstream_read(self):
+        # HAMCP-592 (Q-I): the lane reads stored scripts natively, so the
+        # capture forwards no upstream read, ha_config_get_script included.
         from scripts.real_ha_contract_tests import _ScriptDependencyReadCapture
         rest, websocket, transport = Mock(), Mock(), Mock()
         rest.request = AsyncMock(return_value=[])
         websocket.command = AsyncMock(return_value=[])
         transport.execute_read = AsyncMock(return_value={})
         capture = _ScriptDependencyReadCapture(rest, websocket, transport)
-        validator, commit = Mock(), Mock()
         await capture.request("GET", "/states")
         await capture.command({"type": "config/entity_registry/list"})
-        await capture.execute_read("ha_config_get_script", {"script_id": "script.fixture"},
-                                   timeout_seconds=5, catalog_validator=validator, before_dispatch=commit)
-        self.assertIs(transport.execute_read.call_args.kwargs["catalog_validator"], validator)
-        self.assertIs(transport.execute_read.call_args.kwargs["before_dispatch"], commit)
+        await capture.command({"type": "config/entity_registry/get_entries", "entity_ids": ["script.fixture"]})
         for operation in (
             capture.request("POST", "/services/script/reload", {}),
             capture.command({"type": "config/entity_registry/update"}),
+            capture.command({"type": "config/entity_registry/get_entries",
+                             "entity_ids": ["script.fixture", "script.other"]}),
+            capture.command({"type": "config/entity_registry/get_entries", "entity_ids": ["script.fixture"],
+                             "extra": True}),
+            capture.execute_read("ha_config_get_script", {"script_id": "script.fixture"},
+                                 timeout_seconds=5, catalog_validator=Mock(), before_dispatch=Mock()),
             capture.execute_read("ha_call_service", {"script_id": "script.fixture"}),
         ):
             with self.assertRaises(AssertionError):
                 await operation
         self.assertEqual(rest.request.await_count, 1)
-        self.assertEqual(websocket.command.await_count, 1)
-        self.assertEqual(transport.execute_read.await_count, 1)
-        self.assertEqual(len(capture.violations), 3)
+        self.assertEqual(websocket.command.await_count, 2)
+        transport.execute_read.assert_not_awaited()
+        self.assertEqual(len(capture.violations), 6)
+        self.assertEqual(capture.calls, [
+            ("rest", "GET", "/states"),
+            ("websocket", "config/entity_registry/list"),
+            ("websocket", "config/entity_registry/get_entries", "script.fixture"),
+            ("upstream", "ha_config_get_script"),
+            ("upstream", "other"),
+        ])
 
     async def test_disposable_package_cleanup_targets_only_absent_captured_entity(self):
         from scripts.real_ha_contract_tests import _remove_disposable_script_package_entry

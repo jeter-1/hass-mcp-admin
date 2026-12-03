@@ -199,13 +199,13 @@ class GraphAnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item["confidence"], "exact_static_chain")
         proof = {edge["evidence_id"]: edge for edge in result.data["script_call_graph"]["path_evidence"]}
         self.assertEqual(set(proof), set(item["evidence_path"]))
-        self.assertEqual({edge["provider"] for edge in proof.values()}, {"direct_ha_api", "upstream_read_gateway"})
+        self.assertEqual({edge["provider"] for edge in proof.values()}, {"direct_ha_api"})  # HAMCP-592 PR-5 (Q-I): native stored read
         self.assertTrue(any(edge["source_id"] == "stored" and edge["source_entity_id"] == "script.renamed" for edge in proof.values()))
         self.assertTrue(result.partial)
         self.assertFalse(result.data["overview"]["coverage_complete"])
         self.assertEqual(result.data["assessment"]["rename_or_removal_status"], "references_found")
         self.assertFalse(index.snapshot.findings)
-        self.assertEqual(result.data["script_call_graph"]["configuration_providers"], ["direct_ha_api", "upstream_read_gateway"])
+        self.assertEqual(result.data["script_call_graph"]["configuration_providers"], ["direct_ha_api"])  # HAMCP-592 PR-5 (Q-I): native stored read
         # HAMCP-437: the shared reader provenance is re-pinned from 8.5.0.
         self.assertIn("9.2.0", result.data["script_call_graph"]["script_provider_policy"])
 

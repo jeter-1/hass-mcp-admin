@@ -281,6 +281,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "overview_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "get_script_config", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "script_config_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_core_log_history", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1301,6 +1308,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_read_unavailable_field_drifts_or_capped",
         "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states reduced to counts and update entity ids, get_config reduced to the version, the area, entity and device registries reduced to area counts, and repairs/list_issues reduced to ten fixed fields; no location, coordinate, URL, allowlist, path, component list, name, state text, attribute or translation placeholder read out; shared sanitizer; no service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "overview-read-v1",
+    },
+    {
+        "tool": "get_script_config", "capability": "configuration_definitions",
+        "required_semantics": "One script's configuration by key or script.<key>: the stored body under its registry storage key, or the loaded config when nothing is stored; config_source, a config hash over a stored unredacted body only (else null with a closed reason) and the script category in metadata, nothing injected into the body.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_when_the_configuration_is_cut_to_the_response_bound",
+        "security_justification": "Fixed reads only: GET /api/config/script/config/<key> for a closed key pattern, script/config for script.<key> only after a 404, and config/entity_registry/get_entries for that one entity id under the tool's own Core lease; nothing reflected from a refused input; no run, change, reload, delete, service call or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "script-config-read-v1",
     },
     {
         "tool": "get_core_log_history", "capability": "core_log_history",
