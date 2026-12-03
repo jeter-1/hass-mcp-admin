@@ -379,6 +379,10 @@ class CurrentTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(script_config, "script_config_policy_allows_read", return_value=False):
             self.assertIsNone(Harness().reader())
 
+    def test_no_reader_when_the_tool_has_no_core_requirements(self):
+        with patch.object(script_config, "static_tool_requirements", return_value=()):
+            self.assertIsNone(Harness().reader())
+
     def test_the_reader_names_the_native_read(self):
         reader = Harness().reader()
         self.assertIn("get_script_config", reader.provenance)
