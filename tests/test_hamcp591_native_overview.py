@@ -266,6 +266,16 @@ class ReplyTests(OverviewBase):
                 self.assertEqual((reply["area_analysis"], reply["unassigned_entity_count"]),
                                  (EXPECTED["area_analysis"], EXPECTED["unassigned_entity_count"]))
 
+    async def test_dropped_state_rows_are_reported(self):
+        # The states read alone; the counts take only the kept rows.
+        rows = self.values["/states"]
+        rows.extend([dict(rows[0]), state("not a valid id", "on")])
+        reply = await self.read()
+        self.assertPartial(reply, {"malformed_rows", "duplicate_rows"})
+        self.assertEqual(reply["system_summary"]["total_entities"], 8)
+        self.assertEqual((reply["system_summary"], reply["domain_stats"], reply["updates"]),
+                         (EXPECTED["system_summary"], EXPECTED["domain_stats"], EXPECTED["updates"]))
+
     async def test_an_unreadable_repair_list_leaves_the_repairs_null(self):
         for value in (HomeAssistantApiError(NEEDLES["error"]), [ISSUE_A], {"issues": "synthetic"},
                       {"issues": None}, "synthetic", {"issues": [ISSUE_A] * 0 + ["synthetic"]}):

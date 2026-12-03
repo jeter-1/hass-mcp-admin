@@ -1067,6 +1067,8 @@ MUTANTS = {
         ""),
     "overview_areas_unavailable_unreported": (
         "service", '        reasons.add("areas_unavailable")\n', "        pass\n"),
+    "overview_state_reasons_dropped": (
+        "service", "    reasons = _source_reasons(entity_states)\n", "    reasons = set()\n"),
     "overview_registry_reasons_dropped": (
         "service", "        for result in registries.values():\n            reasons |= _source_reasons(result)\n", ""),
     "overview_repairs_unavailable_unreported": (

@@ -560,4 +560,10 @@ stays (B1, B8).
 
 - Live reply shapes (no live Home Assistant).
 - The `get_config` and `repairs/list_issues` shapes on Core releases other than 2026.11.3.
-- Whether a repair's `issue_id` can carry personal text for some integration; it passes the shared sanitizer.
+- Whether a repair's `issue_id` can carry personal text for some integration. It passes the shared sanitizer,
+  and an issue whose `domain` or `issue_id` is not a `ROW_ID` (1 to 255 characters, no control character) is
+  dropped.
+- The ha-mcp visibility filter. ha-mcp 9.2.0 drops the entities in its opt-in hidden set from
+  `ha_get_overview` (`smart_search/_overview.py` `load_hidden_set`); the native overview does not read that
+  set, so in a house with the filter on, hidden entities are counted and a hidden `update.*` entity that is
+  `on` is named (HAMCP-499).

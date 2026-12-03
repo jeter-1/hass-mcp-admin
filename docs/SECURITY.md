@@ -1826,6 +1826,10 @@ path, Supervisor call, upstream route, fallback or write path.
 - **No guessed value.** A drifted field is withheld and named in
   `invalid_fields`; an unreadable config, registry or repair list leaves
   its part null with a partial reason.
+- **No ha-mcp visibility filter.** ha-mcp 9.2.0 drops the entities in its
+  opt-in hidden set from `ha_get_overview`; the native overview does not
+  read that set. In a house with the filter on, hidden entities are counted,
+  and a hidden `update.*` entity that is `on` is named (HAMCP-499).
 
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,
