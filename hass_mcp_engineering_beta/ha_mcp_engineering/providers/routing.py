@@ -723,18 +723,6 @@ def helper_settings_policy_allows_read() -> bool:
     )
 
 
-def script_config_policy_allows_read() -> bool:
-    """HAMCP-592 PR-5: fixed script config and registry reads only; no fallback."""
-    decision = routing_for_tool("get_script_config")
-    return (
-        decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
-        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
-        and decision.preferred_provider == "engineering"
-        and not decision.fallback_providers
-        and not decision.explicit_direct_fallback_allowed
-    )
-
-
 NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
                                "list_dashboard_resources", "get_assistant_exposure", "list_zones",
                                "list_todo_lists"})

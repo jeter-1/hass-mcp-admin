@@ -24,7 +24,8 @@ from pydantic import Field
 from ..clients.paths import UnsafeRequestPathError, rest_path
 from ..errors import EntityNotFoundError, ErrorCode, GovernanceError, HomeAssistantApiError
 from ..identifiers import SCRIPT_ID_PATTERN
-from ..providers.routing import script_config_policy_allows_read
+from ..providers import routing as provider_routing
+from ..providers.models import ProviderCapability
 from ..request_context import current_telemetry
 from ..tool_framework import run_structured
 from . import compatibility
@@ -40,6 +41,18 @@ MAX_SCRIPT_ID_CHARS = len(_PREFIX) + 121
 _READ_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
 )
+
+
+def script_config_policy_allows_read() -> bool:
+    """The route is Engineering-native with no fallback (checked here, not in routing.py)."""
+    decision = provider_routing.routing_for_tool(NAME)
+    return (
+        decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
+        and decision.route == provider_routing.CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
 
 
 def _script_key(script_id: Any) -> str:

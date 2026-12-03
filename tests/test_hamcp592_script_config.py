@@ -595,7 +595,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(decision.preferred_provider, "engineering")
         self.assertFalse(decision.fallback_providers)
         self.assertFalse(decision.explicit_direct_fallback_allowed)
-        self.assertTrue(provider_routing.script_config_policy_allows_read())
+        self.assertTrue(script_config.script_config_policy_allows_read())
 
     def test_the_policy_refuses_any_other_route(self):
         decision = provider_routing.routing_for_tool("get_script_config")
@@ -605,7 +605,7 @@ class RoutingTests(unittest.TestCase):
             with self.subTest(change=change):
                 drifted = replace(decision, **change)
                 with patch.object(provider_routing, "routing_for_tool", return_value=drifted):
-                    self.assertFalse(provider_routing.script_config_policy_allows_read())
+                    self.assertFalse(script_config.script_config_policy_allows_read())
 
     def test_the_policy_is_read_only_with_no_fallback(self):
         policy = provider_routing.ANALYTICAL_PROVIDER_POLICIES["get_script_config"]
