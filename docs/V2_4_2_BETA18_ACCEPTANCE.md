@@ -66,11 +66,11 @@ request binds their evidence.
 | HAMCP-591 | Visibility-filter disclosure; parity re-check (docs only) | landed, #622 (8f3e2b8b) |
 | HAMCP-592 | `get_blueprint` parsed fields and sanitized `data` (A6) | landed, #623 (a6ad5740); `tests/test_hamcp592_blueprint_envelope.py`; the A6 get rows in `tests/test_hamcp592_parity_matrix.py` (path, domain, metadata, inputs and config at parity; name, used_by and yaml_source stay named gaps) |
 
-Did not land: the retirement of delegated twins (sheet B8; Josh, "Qp 1":
-all nine stay in 2.14; design section 15.1 records the label, category and
-group twins at full parity with named exclusions, the other candidates
-keep named gaps, and the retirement goes to 2.15 under HAMCP-601) and the
-HAMCP-530 design note (sheet B7).
+Did not land: the retirement of delegated twins (sheet B8) and the
+HAMCP-530 design note (sheet B7). Josh chose to keep all nine B8
+candidates in 2.14 ("Qp 1"). Design section 15.1 records the label,
+category and group twins at full parity with named exclusions; the other
+candidates keep named gaps. The retirement goes to 2.15 under HAMCP-601.
 
 ## 1. Source and offline acceptance
 

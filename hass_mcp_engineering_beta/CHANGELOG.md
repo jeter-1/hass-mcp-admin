@@ -12,8 +12,9 @@ final release head.
   from 2.4.2-beta.17 to 2.4.2-beta.18 (HAMCP-590, #603).
 - Decision sheet answered "Approve sheet as recommended" by Josh on
   2026-12-02. Not landed: the retirement of delegated twins at full parity
-  (sheet B8; Josh, "Qp 1": all nine stay in 2.14, retirement goes to 2.15
-  under HAMCP-601) and the HAMCP-530 visibility design note (sheet B7).
+  (sheet B8) and the HAMCP-530 visibility design note (sheet B7). Josh
+  chose to keep all nine B8 candidates in 2.14 ("Qp 1"); the retirement
+  goes to 2.15 under HAMCP-601.
 - Landed, twelve native read-only tools: `list_scenes`, `list_labels`,
   `list_categories`, `list_groups` (HAMCP-591, 445, #607), `list_helpers`
   (#613), `list_dashboard_resources` and `get_assistant_exposure` (#614),

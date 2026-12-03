@@ -337,14 +337,12 @@ The HAMCP-530 design note (sheet B7) is not among the landed items above.
   - A clean file containing `"\n... [truncated]"` returns
     `data` = `"[REDACTED:redaction_marker_collision]"` with
     `blueprint_parse_failed`.
-  - The whole file is served in `data` up to about 58,575 characters,
-    because the new fields take room beside it. Above that, `data` is
-    omitted and the read is partial; both are new in this build. At
-    2.4.2-beta.17 the tool returned the file text itself, cut with a
-    truncation marker when too long (#623 measured the same synthetic file
-    whole up to about 58,821 characters); it never omitted the text or
-    marked the read partial. A cut can end inside a redaction marker; no
-    secret bytes are served.
+  - The whole file is served in `data` up to about 58,575 characters
+    (about 58,821 at 2.4.2-beta.17 for the same synthetic file), because
+    the new fields take room beside it. The reply's outer bound is
+    unchanged: above that size, `data` is omitted and the read is reported
+    partial, as at 2.4.2-beta.17. A cut can end inside a redaction marker;
+    no secret bytes are served.
   - The whole-file sanitize has no time bound.
 - **Debug logging (pre-existing, #620 Cursor r1).** When the process root
   logger is at DEBUG, `sse_starlette` logs every SSE body, including
