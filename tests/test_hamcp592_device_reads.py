@@ -122,6 +122,23 @@ class DeviceSummaryTests(RegistryTestCase):
             "effective_area_id": "synthetic_kitchen",
         })
 
+    async def test_each_registry_command_is_sent_exactly(self):
+        # Cursor #612 r1 (R1-01): no caller argument reaches either command.
+        device = (({"type": DEVICE_LIST},), {})
+        entity = (({"type": ENTITY_LIST},), {})
+        for kwargs, expected in (
+            ({}, [device]),
+            ({"query": "synthetic", "area_id": "synthetic_office", "integration": "hue",
+              "manufacturer": "synthetic"}, [device]),
+            ({"detail_level": "full"}, [device, entity]),
+            ({"device_id": "synthetic-zha"}, [device, entity]),
+            ({"entity_id": "switch.synthetic_zha"}, [device, entity]),
+        ):
+            with self.subTest(kwargs=kwargs):
+                _, ws = await listed(**kwargs)
+                self.assertEqual([(call.args, call.kwargs) for call in ws.await_args_list],
+                                 expected)
+
     async def test_integration_type_follows_the_upstream_classification(self):
         reply, _ = await listed()
         rows = rows_by_id(reply)

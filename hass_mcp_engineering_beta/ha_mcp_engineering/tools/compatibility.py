@@ -1565,8 +1565,10 @@ async def list_devices(
     zigbee2mqtt, zwave_js, mqtt, else the first identifier domain or
     unknown), integration_sources (the identifier domains) and
     effective_area_id (the device's area, else its main-device parent's).
-    Filters: area_id (the effective area), integration (a type above or an
-    identifier domain) and manufacturer (substring); the reply echoes them
+    Filters: area_id (the effective area), integration (zigbee2mqtt, zha or
+    zwave_js match that type; any other value matches an identifier domain,
+    so mqtt includes zigbee2mqtt devices and unknown matches none) and
+    manufacturer (substring); the reply echoes them
     and adds total_devices and detail_level. detail_level="full" adds
     name_by_user, default_name, hw_version, serial_number, labels,
     config_entries, connections and identifiers (reviewed formats only;
