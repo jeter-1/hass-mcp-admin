@@ -290,6 +290,22 @@ def _dashboard_config_audit_parameters(parameters):
     }
 
 
+def _dashboard_refusal_url_path(url_path):
+    """HAMCP-594 (Q-E2): the refusal row's ``url_path``, or ``None``.
+
+    Kept only when the provider's canonical ``url_path`` check accepts it;
+    rejected text is never copied.
+    """
+
+    from .providers.upstream_dashboard import _validate_dashboard_url_path
+
+    try:
+        _validate_dashboard_url_path(url_path)
+    except ValueError:
+        return None
+    return url_path
+
+
 def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
     """Bounded HAMCP-225 audit shape; a value is kept only when it is valid.
 
@@ -1634,9 +1650,13 @@ class AuthenticatedMcpGateway:
                             "unknown_fields_present": any(key not in allowed for key in parameters),
                         }
                     if tool_name == "get_dashboard_config":
-                        # HAMCP-594 (Q-E): a refused read still records the
-                        # slice it asked for, through the provider's checks;
-                        # a rejected value is None and never copied.
+                        # HAMCP-594 (Q-E, Q-E2): a refused read still records
+                        # the dashboard and slice it asked for, through the
+                        # provider's checks; a rejected value is None and
+                        # never copied.
+                        audit_parameters["url_path"] = _dashboard_refusal_url_path(
+                            parameters.get("url_path")
+                        )
                         selection = _dashboard_config_audit_parameters(parameters)
                         audit_parameters["view"] = selection["view"]
                         audit_parameters["card_path"] = selection["card_path"]

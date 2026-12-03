@@ -179,7 +179,10 @@ are added to one read tool.
 - The tool's `tool_call` audit row records `view` and `card_path` (Josh,
   Q-E: "QE yes"). Each is kept only when the provider's own checks accept it
   (`card_path` also needs a valid `view`); an absent or invalid value is
-  recorded as `null` and never copied.
+  recorded as `null` and never copied. A refused read's row (`validation`
+  `rejected`) also records `url_path` (Josh, Q-E2: "QE2 a") when the
+  provider's canonical `url_path` check accepts it, else `null`; rejected
+  text is never copied.
 
 ## Stuck watch snapshots (2.13.0 build, HAMCP-389)
 
