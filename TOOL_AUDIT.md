@@ -2,6 +2,40 @@
 
 Date: 2026-07-10
 
+## Dashboard view and card slices (2.14.0 build, HAMCP-594)
+
+There is no new tool, route, upstream argument, permission or Home Assistant
+write (Josh, decision sheet B11: "594 view + card_path"). Two public inputs
+are added to one read tool.
+
+**`get_dashboard_config`**
+- New optional `view`: a strict integer from 0 to 9999 (position in `views`)
+  or a strict string of 1 to 256 characters (an exact view `path`). New
+  optional `card_path` (needs `view`): a JSON pointer inside that view of 2 to
+  256 characters and at most 16 parts. Malformed values are refused as
+  `invalid_request` before any upstream call.
+- The upstream call is unchanged: the same exact `url_path` read with
+  `include_screenshot=false`, with the same arguments. The whole configuration
+  is still verified and sanitized first; the slice is cut from the sanitized
+  whole. Both hashes, the redaction counts and completeness describe the whole
+  configuration, so a redacted value stays redacted in every slice.
+- A slice adds `selection`, `configuration_scope` (`view` or `card_path`) and
+  `view_index` (each view's position, path, title, card count and compact
+  JSON size). An oversize slice is refused as `response_too_large` naming the
+  selection. A view that is absent or ambiguous, a pointer that does not
+  resolve, or a dashboard without a `views` list (such as a strategy
+  dashboard) is refused as `invalid_request` with `failure_category`
+  `invalid_selection` and both hashes; it is not counted as a provider
+  failure.
+- Without `view` the reply is unchanged.
+- The tool's `tool_call` audit row records `view` and `card_path` (Josh,
+  Q-E: "QE yes"). Each is kept only when the provider's own checks accept it
+  (`card_path` also needs a valid `view`); an absent or invalid value is
+  recorded as `null` and never copied. A refused read's row (`validation`
+  `rejected`) also records `url_path` (Josh, Q-E2: "QE2 a") when the
+  provider's canonical `url_path` check accepts it, else `null`; rejected
+  text is never copied.
+
 ## Stuck watch snapshots (2.13.0 build, HAMCP-389)
 
 There is no new tool, route, permission or Home Assistant write (Josh, B6:
