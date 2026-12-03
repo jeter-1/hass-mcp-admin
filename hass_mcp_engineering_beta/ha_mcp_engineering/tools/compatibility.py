@@ -557,6 +557,8 @@ _HISTORY_ROW_KEYS = ("state", "attributes", "last_changed", "last_updated", "las
 # One statistics read takes the whole admitted window as one page: the
 # contract's row ceiling (MAX_ROWS) bounds it, not this.
 _STATISTICS_READ_BUDGET = 4 * 1024 * 1024
+# Room per entity for a trim's rewrite of count, has_more and next_offset.
+_HISTORY_CONTINUATION_SLACK = 32
 
 
 @mcp.tool()
@@ -597,7 +599,8 @@ async def get_history(
     Each entity has statistics rows (start in epoch milliseconds, with the
     types that id has) and unit_of_measurement; the reply has period_type,
     time_range and statistic_types. A window planning over 10,000 rows is
-    refused."""
+    refused. A row too large for any page is left out and its offset named
+    in the entity's omitted_offsets."""
     options = {
         "entity_ids": entity_ids, "start_time": start_time, "end_time": end_time,
         "significant_changes_only": significant_changes_only, "limit": limit,
@@ -815,9 +818,11 @@ async def _statistics_history(request: dict, metadata: dict, warnings: list) -> 
 def _fit_history(data: dict, row_key: str, warnings: list) -> None:
     """Redact, then keep each entity's leading rows within the response budget.
 
-    Rows are dropped from the end of the entity holding the most, so every
-    entity keeps a share; a trimmed entity's count, has_more and next_offset
-    name where to continue.
+    A row too large for any page is left out and its offset named in the
+    entity's ``omitted_offsets``, so a continuation moves past it and later
+    rows that fit are kept. The rest are dropped from the end of the entity
+    holding the most rows, so every entity keeps a share; a trimmed entity's
+    count, has_more and next_offset name where to continue.
     """
     from .. import secret_paths
 
@@ -826,39 +831,78 @@ def _fit_history(data: dict, row_key: str, warnings: list) -> None:
     def size(value):
         return len(json.dumps(value, separators=(",", ":"), default=str))
 
-    for entity in data["entities"]:
-        entity[row_key] = [secret_paths.redact_tree(row) for row in entity[row_key]]
-    total = size(data)
-    if total <= budget:
-        return
     entities = data["entities"]
-    costs = [[size(row) + 1 for row in entity[row_key]] for entity in entities]
-    trimmed = set()
+    for entity in entities:
+        entity[row_key] = [secret_paths.redact_tree(row) for row in entity[row_key]]
+    if size(data) <= budget:
+        return
+    # Each entity's rows as (offset, row, cost), costed after redaction.
+    kept = [[(entity["offset"] + index, row, size(row) + 1)
+             for index, row in enumerate(entity[row_key])] for entity in entities]
+    omitted: list[list[int]] = [[] for _ in entities]
+    ends = [entity["next_offset"] for entity in entities]
+
+    def settle():
+        for entity, rows, gone, end in zip(entities, kept, omitted, ends):
+            entity[row_key] = [row for _, row, _ in rows]
+            entity["count"] = len(rows)
+            shown = [position for position in gone if end is None or position < end]
+            if shown:
+                entity["omitted_offsets"] = shown
+            else:
+                entity.pop("omitted_offsets", None)
+            if end is not None:
+                entity["has_more"], entity["next_offset"] = True, end
+
+    # Rows that cannot fit beside the rest of the envelope, even alone; the
+    # slack covers the continuation keys a later trim rewrites.
+    while True:
+        settle()
+        for entity in entities:
+            entity[row_key] = []
+        room = budget - size(data) - _HISTORY_CONTINUATION_SLACK * len(entities)
+        unfit = [(index, item) for index, rows in enumerate(kept)
+                 for item in rows if item[2] > room]
+        if not unfit:
+            break
+        for index, item in unfit:
+            kept[index].remove(item)
+            omitted[index].append(item[0])
+    for gone in omitted:
+        gone.sort()
+    trimmed = False
 
     def drop_one():
-        index = max(range(len(entities)), key=lambda i: len(entities[i][row_key]))
-        if not entities[index][row_key]:
+        index = max(range(len(entities)), key=lambda i: len(kept[i]))
+        if not kept[index]:
             return None
-        entities[index][row_key].pop()
-        trimmed.add(index)
-        return costs[index].pop()
+        position, _, cost = kept[index].pop()
+        ends[index] = position
+        return cost
 
+    settle()
+    total = size(data)
     while total > budget:
         cost = drop_one()
         if cost is None:
             break
+        trimmed = True
         total -= cost
     while True:
-        for index in trimmed:
-            entity = entities[index]
-            entity["count"] = len(entity[row_key])
-            entity["has_more"] = True
-            entity["next_offset"] = entity["offset"] + entity["count"]
-        if size(data) <= budget or drop_one() is None:
+        settle()
+        if size(data) <= budget:
             break
-    warnings.append(
-        "History exceeded the response size limit: some entities returned fewer rows; "
-        "continue each from its next_offset.")
+        if drop_one() is None:
+            raise paging.page_exceeds_limit("get_history")
+        trimmed = True
+    if any(omitted):
+        warnings.append(
+            "Some history rows were each larger than the response size limit and were left "
+            "out; their offsets are in each entity's omitted_offsets.")
+    if trimmed:
+        warnings.append(
+            "History exceeded the response size limit: some entities returned fewer rows; "
+            "continue each from its next_offset.")
 
 
 async def _legacy_history(entity_id: str, hours: float, minimal: bool) -> str:
@@ -2105,7 +2149,8 @@ async def list_services(
     keeps the named top-level keys. limit (1-200, default 50) and offset
     page the services in Core's order; has_more and next_offset say where to
     continue. A page that would exceed the response size limit ends early,
-    with has_more set."""
+    with has_more set; a service too large for any page is left out and
+    named in omitted_services."""
     if type(domain) is not str:
         raise _refuse("domain", "invalid")
     if query is not None and (type(query) is not str or not query.strip()
@@ -2154,9 +2199,9 @@ async def list_services(
             return service
         return {key: service[key] for key in keep if key in service}
 
-    def build(selected):
+    def build(selected, end, omitted):
         bounded_domains: list[dict] = []
-        for item, name, service in selected:
+        for _, (item, name, service) in selected:
             if not bounded_domains or bounded_domains[-1]["_source"] is not item:
                 bounded = {key: value for key, value in item.items() if key != "services"}
                 bounded["services"] = {}
@@ -2166,7 +2211,7 @@ async def list_services(
         for bounded in bounded_domains:
             del bounded["_source"]
         returned = len(selected)
-        has_more = offset + returned < total_services
+        has_more = end < total_services
         reply = {
             "domains": bounded_domains,
             "domain_filter": domain or None,
@@ -2179,19 +2224,42 @@ async def list_services(
             "limit": limit,
             "offset": offset,
             "has_more": has_more,
-            "next_offset": offset + returned if has_more else None,
+            "next_offset": end if has_more else None,
         }
         if reply_fields is not None:
             reply = {key: value for key, value in reply.items() if key in reply_fields}
+        # Always disclosed, whatever fields names: the services this page skipped.
+        shown = [f"{item.get('domain')}.{name}" for position, (item, name, _) in omitted
+                 if position < end]
+        if shown:
+            reply["omitted_services"] = shown
         return reply
 
-    selected = flat[offset:offset + limit]
-    reply = build(selected)
+    def size(reply):
+        return len(json.dumps(reply, separators=(",", ":"), default=str))
+
+    selected = list(enumerate(flat[offset:offset + limit], start=offset))
+    end = offset + len(selected)
+    # A service too large for any page is left out and named, so the
+    # continuation moves past it and later services that fit are kept. It is
+    # measured alone at the page's end; a trim only lowers that end, which
+    # never lengthens the reply around a service that fits.
+    omitted: list = []
+    while True:
+        unfit = [entry for entry in selected
+                 if size(build([entry], end, omitted)) > budget]
+        if not unfit:
+            break
+        selected = [entry for entry in selected if entry not in unfit]
+        omitted = sorted(omitted + unfit, key=lambda entry: entry[0])
+    reply = build(selected, end, omitted)
     # Drop services from the end until the page fits; has_more and
     # next_offset then name the first one left out.
-    while selected and len(json.dumps(reply, separators=(",", ":"), default=str)) > budget:
-        selected = selected[:-1]
-        reply = build(selected)
+    while size(reply) > budget:
+        if not selected:
+            raise paging.page_exceeds_limit("list_services")
+        end = selected.pop()[0]
+        reply = build(selected, end, omitted)
     return dump(reply)
 
 

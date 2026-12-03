@@ -128,7 +128,8 @@ HAMCP592_INSERTED_TEXT = {
         "    Each entity has statistics rows (start in epoch milliseconds, with the\n"
         "    types that id has) and unit_of_measurement; the reply has period_type,\n"
         "    time_range and statistic_types. A window planning over 10,000 rows is\n"
-        "    refused."
+        "    refused. A row too large for any page is left out and its offset named\n"
+        "    in the entity's omitted_offsets."
     ),
     "list_services": (
         "\n"
@@ -138,7 +139,8 @@ HAMCP592_INSERTED_TEXT = {
         "    keeps the named top-level keys. limit (1-200, default 50) and offset\n"
         "    page the services in Core's order; has_more and next_offset say where to\n"
         "    continue. A page that would exceed the response size limit ends early,\n"
-        "    with has_more set."
+        "    with has_more set; a service too large for any page is left out and\n"
+        "    named in omitted_services."
     ),
     "render_template": (
         " Returns success,\n"

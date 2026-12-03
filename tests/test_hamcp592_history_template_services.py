@@ -387,6 +387,141 @@ class HistoryTests(Case):
         self.assertNotIn(secret, json.dumps(reply))
         self.assertIn(secret_paths.MARKER, reply["data"]["entities"][0]["states"][0]["state"])
 
+    async def test_rows_are_sized_as_redacted(self):
+        # Cursor r1 R1-01: a secret path of 8 characters grows into the
+        # marker and a long one shrinks; either way the page is sized on
+        # the redacted rows, so a budget that fits one form and not the
+        # other decides the trim.
+        self.addCleanup(secret_paths.reset)
+
+        def data(secret):
+            rows = [{"state": f"see {secret} here", "last_changed": "2026-10-19T01:00:00+00:00"}
+                    for _ in range(20)]
+            entity = {"entity_id": TEMPERATURE, "states": rows, "total_count": 20, "offset": 40,
+                      "limit": 20, "count": 20, "has_more": False, "next_offset": None}
+            return {"source": "history", "entities": [entity]}
+
+        def size(value):
+            return len(json.dumps(value, separators=(",", ":")))
+
+        reserve = compatibility.HISTORY_ENVELOPE_RESERVE
+        for secret, grows in (("s592" + secrets.token_hex(2), True),
+                              ("private_SYNTH592" + secrets.token_hex(12), False)):
+            with self.subTest(grows=grows):
+                secret_paths.reset()
+                secret_paths.configure(url(secret))
+                raw = data(secret)
+                redacted = deepcopy(raw)
+                redacted["entities"][0]["states"] = [
+                    secret_paths.redact_tree(row) for row in redacted["entities"][0]["states"]]
+                self.assertEqual(size(redacted) > size(raw), grows)
+                # The budget fits the raw rows when they grow, the redacted ones when they shrink.
+                budget = min(size(raw), size(redacted))
+                self.limited(budget + reserve)
+                compatibility._fit_history(raw, "states", [])
+                entity = raw["entities"][0]
+                self.assertNotIn(secret, json.dumps(raw))
+                self.assertLessEqual(size(raw), budget)
+                if grows:
+                    self.assertTrue(0 < entity["count"] < 20, entity["count"])
+                    self.assertEqual((entity["has_more"], entity["next_offset"]),
+                                     (True, 40 + entity["count"]))
+                else:
+                    self.assertEqual((entity["count"], entity["has_more"], entity["next_offset"]),
+                                     (20, False, None))
+
+    async def test_a_row_too_large_for_any_page_is_skipped_and_named(self):
+        # Cursor r1 R1-02: the newest row is larger than the budget; the
+        # smaller rows are kept and the continuation never repeats the offset.
+        self.limited(12_000)
+        core = [state(HUMIDITY, "40", "2026-10-19T01:00:00+00:00"),
+                state(HUMIDITY, "41", "2026-10-19T02:00:00+00:00"),
+                state(HUMIDITY, "42", "2026-10-19T03:00:00+00:00", note="z" * 20_000)]
+        for order, states, omitted in (("desc", ["41", "40"], [0]), ("asc", ["40", "41"], [2])):
+            with self.subTest(order=order):
+                reply, _, _ = await served(
+                    lambda: compatibility.get_history(HUMIDITY, minimal=False, order=order, **WINDOW),
+                    rest_map={"/history/period/": [core], **CONFIG})
+                self.assertTrue(reply["success"], reply)
+                [entity] = reply["data"]["entities"]
+                self.assertEqual([row["state"] for row in entity["states"]], states)
+                self.assertEqual({key: entity[key] for key in (
+                    "count", "total_count", "has_more", "next_offset", "omitted_offsets")},
+                    {"count": 2, "total_count": 3, "has_more": False, "next_offset": None,
+                     "omitted_offsets": omitted})
+                self.assertIn("omitted_offsets", " ".join(reply["warnings"]))
+        # Alone on its page, the row is skipped and the page still moves past it.
+        alone, _, _ = await served(
+            lambda: compatibility.get_history(HUMIDITY, minimal=False, limit=1, **WINDOW),
+            rest_map={"/history/period/": [core], **CONFIG})
+        [entity] = alone["data"]["entities"]
+        self.assertEqual((entity["states"], entity["omitted_offsets"], entity["has_more"],
+                          entity["next_offset"]), ([], [0], True, 1))
+
+    async def test_a_trim_continues_past_a_skipped_row(self):
+        # The skipped row is named only when it lies before next_offset; a
+        # row past it is met again, and named, on the page that reaches it.
+        self.limited(20_000)
+        bulky = [state(HUMIDITY, f"{index}", f"2026-10-19T0{index // 60}:{index % 60:02d}:00+00:00",
+                       note="x" * 400) for index in range(120)]
+        bulky[0]["attributes"]["note"] = "w" * 30_000
+        bulky[119]["attributes"]["note"] = "w" * 30_000
+        reply, _, _ = await served(
+            lambda: compatibility.get_history(HUMIDITY, minimal=False, order="asc", limit=1000,
+                                              **WINDOW),
+            rest_map={"/history/period/": [bulky], **CONFIG})
+        [entity] = reply["data"]["entities"]
+        self.assertEqual(entity["omitted_offsets"], [0])
+        self.assertEqual(entity["states"][0]["state"], "1")
+        self.assertEqual((entity["has_more"], entity["next_offset"]), (True, 1 + entity["count"]))
+        self.assertLessEqual(len(json.dumps(reply["data"], separators=(",", ":"))),
+                             20_000 - compatibility.HISTORY_ENVELOPE_RESERVE)
+
+    async def test_every_row_size_near_the_budget_advances(self):
+        # Each size of a first row near the budget either fits beside the
+        # envelope after the trim rewrites the continuation keys (a long
+        # next_offset where null stood), or is skipped and named; no size
+        # fails or repeats the offset.
+        budget, offset = 6_000, 10 ** 12
+        self.limited(budget + compatibility.HISTORY_ENVELOPE_RESERVE)
+        for pad in range(budget - 400, budget + 20):
+            rows = [{"state": "x" * pad}, {"state": "1"}]
+            data = {"source": "history", "entities": [{
+                "entity_id": HUMIDITY, "states": rows, "total_count": offset + 2,
+                "offset": offset, "limit": 2, "count": 2, "has_more": False,
+                "next_offset": None}]}
+            with self.subTest(pad=pad):
+                compatibility._fit_history(data, "states", [])
+                [entity] = data["entities"]
+                self.assertLessEqual(len(json.dumps(data, separators=(",", ":"))), budget)
+                self.assertTrue(entity["count"] or entity.get("omitted_offsets"), entity)
+                if entity["has_more"]:
+                    self.assertGreater(entity["next_offset"], offset)
+
+    async def test_one_entitys_skipped_row_leaves_the_others_whole(self):
+        self.limited(12_000)
+        big = [state(TEMPERATURE, "20", "2026-10-19T01:00:00+00:00", note="z" * 20_000)]
+        reply, _, _ = await served(
+            lambda: compatibility.get_history(entity_ids=[TEMPERATURE, HUMIDITY], minimal=False,
+                                              **WINDOW),
+            rest_map={"/history/period/": [big, HUMIDITY_CORE], **CONFIG})
+        first, second = reply["data"]["entities"]
+        self.assertEqual((first["states"], first["omitted_offsets"], first["has_more"]),
+                         ([], [0], False))
+        self.assertEqual((second["count"], second["has_more"]), (3, False))
+        self.assertNotIn("omitted_offsets", second)
+
+    async def test_a_page_with_no_room_for_any_row_fails(self):
+        # Nothing fits beside the envelope: a failure, never a page that
+        # repeats its own offset.
+        self.limited(compatibility.HISTORY_ENVELOPE_RESERVE + 120)
+        reply, _, _ = await served(
+            lambda: compatibility.get_history(HUMIDITY, minimal=False, **WINDOW),
+            rest_map={"/history/period/": [HUMIDITY_CORE], **CONFIG})
+        self.assertIs(reply["success"], False, reply)
+        self.assertEqual(reply["details"],
+                         {"feature": "get_history", "reason": "page_exceeds_response_limit"})
+
 
 # ----- A2: the statistics source ----------------------------------------------
 
@@ -664,6 +799,57 @@ class ListServicesTests(Case):
                          (True, data["returned_service_count"], 200))
         self.assertLessEqual(len(json.dumps(data, separators=(",", ":"))),
                              compatibility.MAX_CHARS - compatibility.SERVICES_ENVELOPE_RESERVE)
+
+    async def test_a_service_too_large_for_any_page_is_skipped_and_named(self):
+        # Cursor r1 R1-02: the services after it stay reachable.
+        self.limited(12_000)
+        core = services_core(4)
+        core[0]["services"]["service_0"]["fields"] = {"value": {"description": "v" * 20_000}}
+        reply, _, _ = await self.call(core)
+        data = reply["data"]
+        self.assertEqual(service_ids(data), ["light.service_1", "switch.service_0", "switch.service_1"])
+        self.assertEqual({key: data[key] for key in (
+            "returned_service_count", "total_service_count", "has_more", "next_offset",
+            "omitted_services")},
+            {"returned_service_count": 3, "total_service_count": 4, "has_more": False,
+             "next_offset": None, "omitted_services": ["light.service_0"]})
+        # Named whatever fields asks for, and alone on its page it is still passed.
+        named, _, _ = await self.call(core, limit=1, fields=["domains"])
+        self.assertEqual(named["data"], {"domains": [], "omitted_services": ["light.service_0"]})
+        alone, _, _ = await self.call(core, limit=1)
+        self.assertEqual((alone["data"]["returned_service_count"], alone["data"]["has_more"],
+                          alone["data"]["next_offset"]), (0, True, 1))
+
+    async def test_a_skipped_service_past_the_trim_is_named_on_its_own_page(self):
+        self.limited(20_000)
+        core = services_core(200, fields_size=600)
+        core[-1]["services"]["service_99"]["fields"] = {"value": {"description": "v" * 30_000}}
+        reply, _, _ = await self.call(core, limit=200)
+        data = reply["data"]
+        self.assertTrue(data["has_more"], data)
+        self.assertNotIn("omitted_services", data)
+        last, _, _ = await self.call(core, limit=200, offset=199)
+        self.assertEqual(last["data"]["omitted_services"], [f"{core[-1]['domain']}.service_99"])
+
+    async def test_a_page_with_no_room_for_any_service_fails(self):
+        self.limited(compatibility.SERVICES_ENVELOPE_RESERVE + 60)
+        reply, _, _ = await self.call(services_core(4))
+        self.assertIs(reply["success"], False, reply)
+        self.assertEqual(reply["details"],
+                         {"feature": "list_services", "reason": "page_exceeds_response_limit"})
+
+    async def test_a_trimmed_page_continues_past_a_skipped_service(self):
+        self.limited(20_000)
+        core = services_core(200, fields_size=600)
+        core[0]["services"]["service_0"]["fields"] = {"value": {"description": "v" * 30_000}}
+        reply, _, _ = await self.call(core, limit=200)
+        data = reply["data"]
+        self.assertEqual(data["omitted_services"], ["light.service_0"])
+        self.assertEqual(service_ids(data)[0], "light.service_1")
+        self.assertEqual((data["has_more"], data["next_offset"]),
+                         (True, 1 + data["returned_service_count"]))
+        self.assertLessEqual(len(json.dumps(data, separators=(",", ":"))),
+                             20_000 - compatibility.SERVICES_ENVELOPE_RESERVE)
 
     async def test_query_matches_the_id_name_or_description(self):
         core = services_core(4)

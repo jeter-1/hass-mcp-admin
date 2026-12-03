@@ -4299,7 +4299,7 @@
    "name": "Service catalog",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Bounded discovery with explicit paging: limit 1-200 and offset (HAMCP-592 A9) enumerate every service across calls.",
+   "completeness_reason": "Bounded discovery with explicit paging: limit 1-200 and offset (HAMCP-592 A9) enumerate every service across calls; a service too large for any page is named in omitted_services instead of returned.",
    "read_paths": [
     {
      "tool": "list_services",
@@ -4307,7 +4307,7 @@
      "purpose_binding": "bounded_service_schema_read",
      "admission": "transitional_direct exception; signed:core.state_service_discovery compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Full field schemas, optional domain filter. HAMCP-592 A9: query (id, name or description, case insensitive), detail_level summary|full (default full), service_fields and fields closed projections, limit 1-200 (default 50) and offset paging in Core's order with has_more and next_offset; a page that would exceed the response size limit ends early with has_more set. Translations are an accepted difference from ha_list_services.",
+     "detail": "Full field schemas, optional domain filter. HAMCP-592 A9: query (id, name or description, case insensitive), detail_level summary|full (default full), service_fields and fields closed projections, limit 1-200 (default 50) and offset paging in Core's order with has_more and next_offset; a page that would exceed the response size limit ends early with has_more set, and a service too large for any page is skipped and named in omitted_services. Translations are an accepted difference from ha_list_services.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -4999,7 +4999,7 @@
      "purpose_binding": "bounded_entity_history_read",
      "admission": "native; core.basic_rest_read compiled-active; source=\"statistics\" also requires core.basic_websocket_read (static_tool_requirements, HAMCP-592)",
      "completeness": "partial",
-     "detail": "REST /history/period; hours<=168; minimal flag; bounded entities and size. HAMCP-592 A2: entity_ids (1-8), start_time/end_time (at most 168 hours), significant_changes_only, limit/offset per entity, order and fields return the structured reply (entities with states and paging; Core's UTC times with a local copy; metadata.home_assistant_timezone, null when the zone cannot be read). source=\"statistics\" reads the recorder's long-term statistics through the get_statistics reader, refused before any read while the statistics policy does not admit it, 1-8 ids, at most 168 hours and 10,000 planned rows.",
+     "detail": "REST /history/period; hours<=168; minimal flag; bounded entities and size. HAMCP-592 A2: entity_ids (1-8), start_time/end_time (at most 168 hours), significant_changes_only, limit/offset per entity, order and fields return the structured reply (entities with states and paging; Core's UTC times with a local copy; metadata.home_assistant_timezone, null when the zone cannot be read). source=\"statistics\" reads the recorder's long-term statistics through the get_statistics reader, refused before any read while the statistics policy does not admit it, 1-8 ids, at most 168 hours and 10,000 planned rows. A row too large for any page is skipped and its offset named in the entity's omitted_offsets.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
