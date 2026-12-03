@@ -1587,6 +1587,20 @@ reads are existing rows in native search's closed fixed table
   every page re-reads; a changed set refuses the cursor. The audit record
   holds `cursor_present`, never the value (HAMCP-528). Unknown arguments are
   refused before any read, without reflecting their values.
+- **No ha-mcp visibility filter.** ha-mcp 9.2.0's opt-in filter only
+  declutters `ha_search` and `ha_get_overview`. Its opt-in `enforce` mode
+  (off by default) also refuses a delegated read whose arguments or output
+  name a hidden entity: an exact hidden id in the arguments is concealed as
+  `ENTITY_NOT_FOUND` before the tool runs, and any other match is refused.
+  The exceptions (`visibility/enforcement.py`): for a visible entity,
+  `ha_get_state` omits the hidden parts of its JSON output and adds a
+  warning, but output that cannot carry the warning or still names a
+  hidden entity is refused, and an exact hidden id in its arguments is
+  concealed as above; the `ha_get_skill_guide`, `ha_search_tools` and
+  `ha_dev_*` tools are never gated; and `ha_report_issue` is not gated
+  unless `restrict_report_issue` is set. `list_scenes` does not read the
+  hidden set: in a house with enforce on, a hidden scene, or a scene with a
+  hidden member, is listed (HAMCP-499).
 
 The 2.14.0 label, category and group lists (HAMCP-591) add three read-only
 native tools, `list_labels`, `list_categories` and `list_groups`. They add
@@ -1631,6 +1645,16 @@ native search replies, reads and Core calls by digest).
   (`NATIVE_LIST_TOOLS`) and
   requires the `configuration_definitions` capability on the
   `engineering_native` route with no fallback.
+- **No ha-mcp visibility filter.** As `list_scenes` above, none of the
+  three reads ha-mcp's hidden set. `list_groups` lists a hidden group and
+  hidden member ids. `list_labels` returns a label's name, description and
+  icon, and `list_categories` a category's name and icon, as text; neither
+  has an entity-id field, but an entity id written in that text is
+  returned. Under enforce, a call to the delegated
+  `ha_config_list_groups`, `ha_config_get_label` or
+  `ha_config_get_category` whose output names a hidden entity is refused
+  instead. Their twin parity (sheet B8) holds with the filter off
+  (HAMCP-499).
 
 The 2.14.0 helper list (HAMCP-591 PR 2) adds one read-only native tool,
 `list_helpers`, the twin of the delegated `ha_config_list_helpers`, which
@@ -1664,6 +1688,10 @@ upstream route, fallback or write path.
   never a list with invented entity ids; an unreadable collection refuses
   as `sources_unavailable`.
 - **Sanitization and paging.** As the lists above, ordered by sanitized id.
+- **No ha-mcp visibility filter.** As `list_scenes` above: `list_helpers`
+  does not read ha-mcp's hidden set, so it lists a hidden helper's entity
+  id. Under enforce, a delegated `ha_config_list_helpers` call whose output
+  names a hidden entity is refused instead (HAMCP-499).
 
 The 2.14.0 dashboard resource list and assistant exposure read (HAMCP-591
 PR 3) add two read-only native tools, `list_dashboard_resources` and
@@ -1705,6 +1733,14 @@ Supervisor call, upstream route, fallback or write path.
 - **Sanitization and paging.** As the lists above; the resource list pages
   by `resource_id`. The exposure read is one reply, with no limit or
   cursor.
+- **No ha-mcp visibility filter.** As `list_scenes` above, neither tool
+  reads ha-mcp's hidden set. `get_assistant_exposure` answers for a hidden
+  entity id, which the delegated `ha_get_entity_exposure` refuses under
+  enforce as not found. `list_dashboard_resources` returns no entity-id
+  field. A hidden entity id in a resource URL's path is returned; one only
+  in the query, fragment or user information is stripped with that part.
+  Under enforce, a delegated call whose output names one is refused
+  (HAMCP-499).
 
 The 2.14.0 zone list and to-do list list (HAMCP-591 PR 4) add two read-only
 native tools, `list_zones` and `list_todo_lists`, twins of the delegated
@@ -1744,6 +1780,11 @@ fallback or write path.
   status Core does not define is counted as `unrecognized`. Each makes the
   result partial with a reason.
 - **Sanitization and paging.** As the lists above, ordered by `entity_id`.
+- **No ha-mcp visibility filter.** As `list_scenes` above, neither tool
+  reads ha-mcp's hidden set: hidden `zone.*` and `todo.*` entities are
+  listed. Under enforce, a delegated `ha_get_zone` or `ha_get_todo` call
+  whose arguments or output name a hidden entity is refused instead
+  (HAMCP-499).
 
 The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
 tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,
@@ -1790,6 +1831,10 @@ upstream route, fallback or write path.
 - **No guessed value.** A value still pending at the deadline is returned
   as `pending` with `stream` `unfinished`; a failed domain has no values.
   Each makes the result partial with a reason.
+- **No ha-mcp visibility filter.** `get_system_health` does not read
+  ha-mcp's hidden set. It returns no entity id and no Core free text (the
+  kept values are reduced as above), so the filter has nothing to hide in
+  it (HAMCP-499).
 
 The 2.14.0 overview read (HAMCP-591 PR 6) adds one read-only native tool,
 `get_overview`, the cautious subset of the delegated `ha_get_overview`,
