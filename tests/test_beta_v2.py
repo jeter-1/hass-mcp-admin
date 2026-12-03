@@ -1020,7 +1020,7 @@ class BetaApplicationTests(unittest.TestCase):
                     "properties"
                 ]
             ),
-            {"url_path", "force_reload"},
+            {"url_path", "force_reload", "view", "card_path"},  # HAMCP-594: + the slice
         )
         self.assertEqual(
             dashboard_descriptors["get_dashboard_config"]["inputSchema"][
@@ -1164,6 +1164,9 @@ class BetaApplicationTests(unittest.TestCase):
                 "force_reload": True,
                 "provider": "upstream_dashboard",
                 "url_path": "fixture-dashboard",
+                # HAMCP-594 (Q-E): the slice inputs, null when not given.
+                "view": None,
+                "card_path": None,
             },
         )
         audit_text = json.dumps([list_audit, config_audit])

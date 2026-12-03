@@ -57,9 +57,11 @@ import test_hamcp319_device_projection as dp  # noqa: E402
 import test_hamcp319_parity_config as cfg  # noqa: E402
 import test_hamcp319_parity_entities as ent  # noqa: E402
 import test_hamcp371_blueprint_9_2 as bp  # noqa: E402
+import test_hamcp547_statistics_read as s547  # noqa: E402
 
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
+from ha_mcp_engineering.tools import statistics_read as stats_tool  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
 PARITY = "parity"
@@ -121,65 +123,65 @@ ENTITY_INPUTS = {
 # ----- A2 ha_get_history / get_history ----------------------------------------
 
 HISTORY_OPEN = {"data.entities[].states[].attributes"}
-HISTORY_NATIVE_OPEN = {"data[][].attributes"}
+HISTORY_NATIVE_OPEN = HISTORY_OPEN
+HISTORY_PAGE = ("count", "has_more", "limit", "next_offset", "offset", "total_count")
+# HAMCP-592 A2 (sheet B5: "extend get_history incl. statistics"). ha-mcp's
+# metadata note and timestamp_format describe the reply in prose: no Core
+# value is behind them, so they are not a data gap.
 HISTORY_STATES = {
-    "data.entities[].entity_id": ("data[][].entity_id", PARITY),
-    "data.entities[].states[].state": ("data[][].state", PARITY),
-    "data.entities[].states[].attributes": ("data[][].attributes", PARITY),
-    **rows("local_timestamps", "data.entities[].states[].last_changed",
-           "data.entities[].states[].last_updated"),
-    **rows("paging", *(f"data.entities[].{key}" for key in (
-        "count", "has_more", "limit", "next_offset", "offset", "total_count"))),
-    **rows("query_echo", "data.entities[].period.start", "data.entities[].period.end",
-           "data.period.start", "data.period.end", "data.source",
-           *(f"data.query_params.{key}" for key in (
-               "limit", "minimal_response", "offset", "order", "significant_changes_only"))),
-    **rows("timezone_metadata", "metadata.home_assistant_timezone", "metadata.note",
-           "metadata.timestamp_format"),
+    **{path: (path, PARITY) for path in (
+        "data.entities[].entity_id", "data.entities[].states[].state",
+        "data.entities[].states[].attributes", "data.entities[].period.start",
+        "data.entities[].period.end", "data.period.start", "data.period.end", "data.source",
+        "metadata.home_assistant_timezone",
+        *(f"data.entities[].{key}" for key in HISTORY_PAGE),
+        *(f"data.query_params.{key}" for key in (
+            "limit", "minimal_response", "offset", "order", "significant_changes_only")))},
+    # ha-mcp converts each record's times in place; native serves the local
+    # value next to Core's UTC one.
+    **{f"data.entities[].states[].{key}": (f"data.entities[].states[].{key}_local", PARITY)
+       for key in ("last_changed", "last_updated")},
+    **rows("guidance_text", "metadata.note", "metadata.timestamp_format"),
     **envelope("data.success"),
 }
-# source="statistics": native reads no long-term statistics.
 HISTORY_STATISTICS = {
-    **rows("statistics_source", *(f"data.entities[].{key}" for key in (
-        "count", "entity_id", "has_more", "limit", "next_offset", "offset", "period",
-        "statistics[].max", "statistics[].mean", "statistics[].min", "statistics[].start",
-        "total_count", "unit_of_measurement")),
+    **{path: (path, PARITY) for path in (
+        *(f"data.entities[].{key}" for key in (
+            *HISTORY_PAGE, "entity_id", "period", "statistics[].max", "statistics[].mean",
+            "statistics[].min", "statistics[].start", "unit_of_measurement")),
         "data.period_type", "data.query_params.limit", "data.query_params.offset",
         "data.query_params.statistic_types", "data.source", "data.statistic_types",
-        "data.time_range.end", "data.time_range.start", "metadata.home_assistant_timezone",
-        "metadata.note", "metadata.timestamp_format"),
+        "data.time_range.end", "data.time_range.start", "metadata.home_assistant_timezone")},
+    **rows("guidance_text", "metadata.note", "metadata.timestamp_format"),
     **envelope("data.success"),
 }
-# Core's UTC per-record times: ha-mcp serves them converted in place.
-HISTORY_NATIVE_ONLY = {"data[][].last_changed", "data[][].last_updated"}
+# Core's UTC per-record times, which ha-mcp replaces with the local ones.
+HISTORY_NATIVE_ONLY = {"data.entities[].states[].last_changed",
+                       "data.entities[].states[].last_updated"}
 HISTORY_INPUTS = {
     ("entity_ids", "string"): ("entity_id", PARITY),
-    ("entity_ids", "array"): (None, "entity_list"),
-    ("start_time", "any"): (None, "time_window"),
-    ("end_time", "any"): (None, "time_window"),
+    ("entity_ids", "array"): ("entity_ids", PARITY),
     ("minimal_response", "any"): ("minimal", PARITY),
-    ("significant_changes_only", "any"): (None, "significant_changes_choice"),
-    ("limit", "any"): (None, "paging"),
-    ("offset", "any"): (None, "paging"),
-    ("order", "any"): (None, "paging"),
-    ("fields", "any"): (None, "fields_filter"),
-    ("source", "any"): (None, "statistics_source"),
-    ("period", "any"): (None, "statistics_source"),
-    ("statistic_types", "any"): (None, "statistics_source"),
+    **{(name, "any"): (name, PARITY) for name in (
+        "start_time", "end_time", "significant_changes_only", "limit", "offset", "order",
+        "fields", "source", "period", "statistic_types")},
 }
 
 # ----- A3 ha_eval_template / render_template ----------------------------------
 
+# HAMCP-592 A3 (sheet B5: "REST + envelope, listeners and timeout as accepted
+# differences").
 TEMPLATE = {
-    # Native serves the rendered text JSON-parsed: "2" comes back as 2.
-    "result": (None, "json_coerced_result"),
-    "template": (None, "structured_reply"),
+    "result": ("data.result", PARITY),
+    "template": ("data.template", PARITY),
+    "success": ("data.success", PARITY),
     "listeners": (None, "listeners"),
-    **envelope("success", "unavailable_fields"),
+    **envelope("unavailable_fields"),
 }
-TEMPLATE_NATIVE_ONLY = {"data"}
+TEMPLATE_NATIVE_ONLY = set()
 TEMPLATE_INPUTS = {
     ("template", "any"): ("template", PARITY),
+    # Native fails with Core's error instead of serving it in a success reply.
     ("report_errors", "any"): (None, "error_report"),
     ("timeout", "any"): (None, "timeout"),
 }
@@ -354,33 +356,29 @@ DEVICE_INPUTS = {
 SERVICES_MAPS = {"services"}
 # Delegated rows that are a list of scalars, compared element by element.
 ELEMENTS = {"domains"}
+# HAMCP-592 A9 (sheet B5: "paging, filters, detail_level; translations as an
+# accepted difference").
 SERVICES = {
     "domains": ("data.domains[].domain", PARITY),
     # ha-mcp keys a service by "domain.service"; native keys it by the service
-    # name under its domain.
+    # name under its domain. The same two names either way.
     "services{*}": (None, "qualified_service_keys"),
     "services{}.name": ("data.domains[].services{}.name", PARITY),
     "services{}.description": ("data.domains[].services{}.description", PARITY),
     "count": ("data.returned_service_count", PARITY),
     "total_count": ("data.total_service_count", PARITY),
-    "has_more": ("data.truncated", PARITY),
+    "has_more": ("data.has_more", PARITY),
     "filters_applied.domain": ("data.domain_filter", PARITY),
-    "filters_applied.query": (None, "query_with_domain"),
-    "detail_level": (None, "detail_level"),
-    **rows("paging", "limit", "offset", "next_offset"),
+    "filters_applied.query": ("data.query", PARITY),
+    **{key: (f"data.{key}", PARITY) for key in ("detail_level", "limit", "offset", "next_offset")},
     **envelope("success", "engineering_notes"),
 }
 SERVICES_NATIVE_MAPS = {"data.domains[].services"}
-SERVICES_NATIVE_ONLY = {"data.domains[].services{}.fields", "data.domains[].services{*}",
-                        "data.maximum_service_count"}
+SERVICES_NATIVE_ONLY = {"data.domains[].services{*}", "data.maximum_service_count",
+                        "data.truncated"}
 SERVICES_INPUTS = {
-    ("domain", "any"): ("domain", PARITY),
-    ("query", "any"): (None, "query_with_domain"),
-    ("detail_level", "any"): (None, "detail_level"),
-    ("fields", "any"): (None, "field_filters"),
-    ("service_fields", "any"): (None, "field_filters"),
-    ("limit", "any"): (None, "paging"),
-    ("offset", "any"): (None, "paging"),
+    (name, "any"): (name, PARITY)
+    for name in ("domain", "query", "detail_level", "fields", "service_fields", "limit", "offset")
 }
 
 # ----- The matrix -------------------------------------------------------------
@@ -416,11 +414,8 @@ NATIVE = {
 VERDICT = "GAPS"
 GAPS = {
     "A1": sorted({ENVELOPE}),
-    "A2": sorted({"local_timestamps", "paging", "query_echo", "timezone_metadata",
-                  "statistics_source", "entity_list", "time_window",
-                  "significant_changes_choice", "fields_filter", ENVELOPE}),
-    "A3": sorted({"json_coerced_result", "structured_reply", "listeners", "error_report",
-                  "timeout", ENVELOPE}),
+    "A2": sorted({"guidance_text", ENVELOPE}),
+    "A3": sorted({"listeners", "error_report", "timeout", ENVELOPE}),
     "A4": sorted({"no_native_twin", ENVELOPE}),
     "A5": sorted({"entity_id_resolution", "normalized_timestamps", "paging", "guidance_text",
                   "detail_sections", ENVELOPE}),
@@ -428,8 +423,7 @@ GAPS = {
                   "parsed_config", "yaml_source", ENVELOPE}),
     "A7": sorted({"guidance_text", ENVELOPE}),
     "A8": sorted({"integration_diagnostics", "offset_paging", "guidance_text", ENVELOPE}),
-    "A9": sorted({"query_with_domain", "qualified_service_keys", "detail_level", "paging",
-                  "field_filters", ENVELOPE}),
+    "A9": sorted({"qualified_service_keys", ENVELOPE}),
 }
 
 
@@ -490,11 +484,12 @@ def schema_types(schema):
     return {schema.get("type")}
 
 
-async def native(call, *, rest_map=None, ws_map=None):
+async def native(call, *, rest_map=None, ws_map=None, reader=None):
     """A native read with Core faked; returns the reply and the REST and WS mocks.
 
     REST serves the first ``rest_map`` value whose key prefixes the path; the
     WebSocket serves ``ws_map[message["type"]]``. Anything else fails the test.
+    ``reader`` is the statistics reader get_statistics' service reads through.
     """
     async def read(method, path, *args, **kwargs):
         for prefix, value in (rest_map or {}).items():
@@ -508,10 +503,15 @@ async def native(call, *, rest_map=None, ws_map=None):
         return deepcopy(ws_map[message["type"]])
 
     rest, ws = AsyncMock(side_effect=read), AsyncMock(side_effect=command)
-    _, token = begin_request("synthetic-hamcp592")
+    telemetry, token = begin_request("synthetic-hamcp592")
+    telemetry.caller_id = "synthetic_authenticated_caller"
+    telemetry.core_dispatch_authorizer = lambda: True
+    make_reader = patch.object(
+        stats_tool, "make_reader", side_effect=lambda: reader if reader is not None else
+        AssertionError("unexpected statistics read"))
     try:
         with patch.object(compatibility, "rest", new=rest), \
-                patch.object(compatibility, "ws_command", new=ws):
+                patch.object(compatibility, "ws_command", new=ws), make_reader:
             reply = json.loads(await call())
     finally:
         end_request(token)
@@ -531,8 +531,10 @@ class Checks:
                 with self.subTest(path=path):
                     own = f"{path}[]" if path in ELEMENTS else path
                     self.assertEqual(distinct(values(reply, native_path)), distinct(values(data, own)))
-        # Native data holds the parity targets and the named native-only fields, nothing else.
-        targets = {native_path for native_path, status in table.values() if status == PARITY}
+        # Native data holds the parity targets and the named native-only fields,
+        # nothing else (targets outside data, such as metadata, are compared above).
+        targets = {native_path for native_path, status in table.values()
+                   if status == PARITY and re.match(r"data(?:$|[.\[{])", native_path)}
         self.assertEqual(leaves(reply["data"], "data", open_, maps), targets | native_only)
 
     def assert_gaps_not_served(self, data, reply, table, native_only):
@@ -582,7 +584,7 @@ class MatrixShapeTests(unittest.TestCase):
 
     def test_the_envelope_rows_are_exactly_the_engineering_fields(self):
         expected = {
-            "A1": {"success"}, "A2": {"data.success"}, "A3": {"success", "unavailable_fields"},
+            "A1": {"success"}, "A2": {"data.success"}, "A3": {"unavailable_fields"},
             "A4": {"success"}, "A5": {"success"}, "A6": {"success"}, "A7": {"success"},
             "A8": {"success"}, "A9": {"success", "engineering_notes"},
         }
@@ -596,8 +598,8 @@ class MatrixShapeTests(unittest.TestCase):
     def test_verdict_is_gaps_with_the_exact_lists(self):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual({pair: len(names) for pair, names in GAPS.items()},
-                         {"A1": 1, "A2": 10, "A3": 6, "A4": 2, "A5": 6, "A6": 8, "A7": 2,
-                          "A8": 4, "A9": 6})
+                         {"A1": 1, "A2": 2, "A3": 4, "A4": 2, "A5": 6, "A6": 8, "A7": 2,
+                          "A8": 4, "A9": 2})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
         self.assertEqual(NATIVE["A4"], ())
 
@@ -690,16 +692,20 @@ HISTORY_CORE = [[
 
 
 class A2HistoryTests(DelegatedBase):
-    """``ha_get_history`` against ``get_history(minimal=False)``."""
+    """``ha_get_history`` against ``get_history``'s structured reply."""
 
     async def history(self, scenario):
         entry = HISTORY[scenario]
         return await self.delegated("ha_get_history", entry["arguments"], entry["ha_mcp_9_2_0"])
 
-    async def read(self):
-        return await native(
-            lambda: compatibility.get_history("sensor.synthetic_temperature", 12, minimal=False),
-            rest_map={"/history/period/": HISTORY_CORE})
+    async def read(self, **kwargs):
+        arguments = {"entity_ids": ["sensor.synthetic_temperature"],
+                     "start_time": "2026-10-19T00:00:00Z", "end_time": "2026-10-19T12:00:00Z",
+                     **kwargs}
+        return await native(lambda: compatibility.get_history(**arguments),
+                            rest_map={"/history/period/": HISTORY_CORE,
+                                      "/config": {"time_zone": "America/Chicago"}},
+                            reader=STATISTICS_READER())
 
     async def test_state_and_statistics_replies_have_a_row_per_field(self):
         self.assert_rows(await self.history("history_attributes"), HISTORY_STATES, HISTORY_OPEN)
@@ -707,28 +713,53 @@ class A2HistoryTests(DelegatedBase):
 
     async def test_parity_rows_serve_equal_values(self):
         data = await self.history("history_attributes")
-        reply, rest, _ = await self.read()
-        path = str(rest.await_args.args[1])
+        reply, rest, _ = await self.read(minimal=False)
+        path = str(rest.await_args_list[0].args[1])
         self.assertIn("filter_entity_id=sensor.synthetic_temperature", path)
-        self.assertIn("significant_changes_only=0", path)
+        self.assertIn("significant_changes_only=1", path)
         self.assert_parity(data, reply, HISTORY_STATES, HISTORY_NATIVE_ONLY, HISTORY_NATIVE_OPEN)
         self.assert_gaps_not_served(data, reply, HISTORY_STATES, HISTORY_NATIVE_ONLY)
+
+    async def test_statistics_parity_rows_serve_equal_values(self):
+        data = await self.history("statistics_default_types")
+        reply, rest, _ = await self.read(source="statistics", period="hour")
+        self.assertEqual([str(call.args[1]) for call in rest.await_args_list], ["/config"])
+        self.assert_parity(data, reply, HISTORY_STATISTICS, set())
+        self.assert_gaps_not_served(data, reply, HISTORY_STATISTICS, set())
 
     async def test_input_rows_cover_the_delegated_schema(self):
         self.assert_inputs("A2", self.properties("ha_get_history"))
 
-    async def test_local_timestamps_gap(self):
-        # ha-mcp converts each record's times to Home Assistant's zone in place;
-        # native serves Core's UTC values. The same instants either way.
+    async def test_local_times_are_core_instants(self):
+        # Native keeps Core's UTC value next to the local one: the same instant.
+        reply, _, _ = await self.read(minimal=False)
+        for row in values(reply, "data.entities[].states[]"):
+            for key in ("last_changed", "last_updated"):
+                self.assertEqual(datetime.fromisoformat(row[f"{key}_local"]),
+                                 datetime.fromisoformat(row[key]))
+                self.assertTrue(row[key].endswith("+00:00"))
+
+    async def test_guidance_text_gap(self):
+        # ha-mcp describes its timestamps in prose; native serves the zone alone.
         data = await self.history("history_attributes")
         reply, _, _ = await self.read()
-        zone = ZoneInfo(data["metadata"]["home_assistant_timezone"])
-        for key in ("last_changed", "last_updated"):
-            converted = [datetime.fromisoformat(value).astimezone(zone).isoformat()
-                         for value in values(reply, f"data[][].{key}")]
-            self.assertEqual(sorted(converted), sorted(values(data, f"data.entities[].states[].{key}")))
-            self.assertNotEqual(distinct(values(reply, f"data[][].{key}")),
-                                distinct(values(data, f"data.entities[].states[].{key}")))
+        self.assertEqual(data["metadata"]["timestamp_format"], "ISO 8601 (America/Chicago)")
+        self.assertNotIn("timestamp_format", reply["metadata"])
+        self.assertNotIn("note", reply["metadata"])
+
+
+def STATISTICS_READER():
+    """The 547 reader over a recorder serving the statistics_default_types rows."""
+    recorder = s547.SyntheticRecorder()
+    statistic_id = "sensor.synthetic_temperature"
+    recorder.metadata = {statistic_id: s547.meta(statistic_id)}
+    scenario = HISTORY["statistics_default_types"]["ha_mcp_9_2_0"]["data"]["entities"][0]
+    recorder.override[s547.c.ROWS_COMMAND] = {statistic_id: [
+        {"start": int(row["start"]), "end": int(row["end"]),
+         **{name: row[name] for name in ("mean", "min", "max")}}
+        for row in scenario["statistics"]]}
+    return s547.native.StatisticsReader(recorder, s547.SyntheticCore(),
+                                        known_secrets=(s547.SECRET,))
 
 
 # ----- A3 ---------------------------------------------------------------------
@@ -740,14 +771,17 @@ class A3TemplateTests(DelegatedBase):
         arguments, structured = self.fixture("row_10_template")
         return arguments, await self.delegated(cfg.TEMPLATE, arguments, structured)
 
+    async def read(self, arguments, rendered):
+        return await native(lambda: compatibility.render_template(arguments["template"]),
+                            rest_map={"/template": rendered})
+
     async def test_reply_has_a_row_per_field(self):
         _, data = await self.delegated_template()
         self.assert_rows(data, TEMPLATE)
 
-    async def test_native_serves_only_the_rendered_result(self):
+    async def test_parity_rows_serve_equal_values(self):
         arguments, data = await self.delegated_template()
-        reply, rest, _ = await native(lambda: compatibility.render_template(arguments["template"]),
-                                      rest_map={"/template": data["result"]})
+        reply, rest, _ = await self.read(arguments, data["result"])
         rest.assert_awaited_once()
         self.assertEqual(rest.await_args.args[2], {"template": arguments["template"]})
         self.assert_parity(data, reply, TEMPLATE, TEMPLATE_NATIVE_ONLY)
@@ -756,13 +790,18 @@ class A3TemplateTests(DelegatedBase):
     async def test_input_rows_cover_the_delegated_schema(self):
         self.assert_inputs("A3", self.properties(cfg.TEMPLATE))
 
-    async def test_json_coerced_result_gap(self):
-        # Core renders the text "2"; native's reply parses it as the number 2.
+    async def test_the_result_is_the_rendered_text(self):
+        # Core renders the text "2"; both serve the text, neither parses it.
         arguments, data = await self.delegated_template()
-        reply, _, _ = await native(lambda: compatibility.render_template(arguments["template"]),
-                                   rest_map={"/template": data["result"]})
-        self.assertEqual(data["result"], "2")
-        self.assertEqual(reply["data"], 2)
+        reply, _, _ = await self.read(arguments, data["result"])
+        self.assertEqual((data["result"], reply["data"]["result"]), ("2", "2"))
+
+    async def test_listeners_gap(self):
+        # Core's REST render reports no listeners; only its WebSocket render does.
+        _, data = await self.delegated_template()
+        self.assertIn("listeners", data)
+        self.assertNotIn("render_template_listeners",
+                         json.dumps(native_tools()["render_template"].parameters))
 
 
 # ----- A4 ---------------------------------------------------------------------
@@ -1072,8 +1111,9 @@ class A9ServiceTests(DelegatedBase):
     LIGHT = ent.V92["ha_list_services"]["light"]
 
     async def read(self):
-        return await native(lambda: compatibility.list_services("light"),
-                            rest_map={"/services": SERVICES_CORE})
+        return await native(
+            lambda: compatibility.list_services("light", detail_level="summary"),
+            rest_map={"/services": SERVICES_CORE})
 
     async def test_reply_has_a_row_per_field(self):
         data = await self.delegated("ha_list_services", {"domain": "light"}, self.LIGHT)
@@ -1096,10 +1136,10 @@ class A9ServiceTests(DelegatedBase):
         self.assertEqual(values(data, "services{*}"), ["light.turn_on"])
         self.assertEqual(values(reply, "data.domains[].services{*}"), ["turn_on"])
 
-    async def test_query_with_domain_gap(self):
-        # ha-mcp filters by a text query too; native filters by domain only.
-        self.assertNotIn("query", native_tools()["list_services"].parameters["properties"])
-        self.assertIn("query", self.properties("ha_list_services"))
+    async def test_query_with_domain_is_native(self):
+        # Both filter by a text query within a domain.
+        for name in ("query", "detail_level", "limit", "offset"):
+            self.assertIn(name, native_tools()["list_services"].parameters["properties"])
 
 
 if __name__ == "__main__":

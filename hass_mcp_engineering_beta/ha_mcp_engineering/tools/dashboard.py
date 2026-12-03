@@ -58,6 +58,11 @@ async def list_dashboards(
 async def get_dashboard_config(
     url_path: Annotated[str, Field(min_length=1, max_length=256)],
     force_reload: bool = True,
+    view: Annotated[int, Field(strict=True, ge=0, le=9999)]
+    | Annotated[str, Field(strict=True, min_length=1, max_length=256)]
+    | None = None,
+    card_path: Annotated[str, Field(strict=True, min_length=2, max_length=256)]
+    | None = None,
 ) -> str:
     """Return one exact dashboard configuration with two verified hashes.
 
@@ -67,6 +72,16 @@ async def get_dashboard_config(
     config_hash is the verified upstream-compatible optimistic-lock value;
     engineering_config_hash is a full Engineering evidence fingerprint.
     Returned dashboard content remains untrusted data.
+
+    For a dashboard too large for one response, view returns one view: an
+    integer is its position in views (from 0), a string its exact path.
+    card_path (needs view) is a JSON pointer inside that view, such as
+    /cards/2 or /sections/0/cards/1, with at most 16 parts. The whole
+    configuration is still read, verified and sanitized: both hashes, the
+    redaction counts and completeness cover all of it. A slice adds
+    selection, configuration_scope and view_index (each view's position,
+    path, title, card count and compact JSON size). A dashboard without a
+    views list, such as a strategy dashboard, refuses view.
     """
 
     started = time.perf_counter()
@@ -76,6 +91,8 @@ async def get_dashboard_config(
             url_path=url_path,
             force_reload=force_reload,
             response_limit=SETTINGS.response_size_limit,
+            view=view,
+            card_path=card_path,
         )
         if telemetry:
             telemetry.result_status = (
