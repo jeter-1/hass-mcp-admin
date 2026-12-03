@@ -188,8 +188,8 @@ async def list_helpers(
     otherwise null) and entity_status (resolved, not_registered, or
     unresolved when the entity registry cannot answer). A tag's name may
     be null. Every stored setting is withheld. get_helper_settings reads
-    the settings of the input_* types, timer and counter; schedule, zone
-    and tag settings have no native read.
+    the settings of the input_* types, timer and counter, not those of
+    schedule, zone or tag.
     person and config-flow helpers (template, group, utility_meter and so
     on) are not listed here; ha_config_list_helpers still lists them.
     Pages in id order: pass next_cursor back as cursor while has_more is

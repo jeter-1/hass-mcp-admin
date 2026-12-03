@@ -659,7 +659,9 @@ class RegistrationTests(unittest.TestCase):
         description = " ".join(tool.description.split())
         self.assertIn("original_name (the stored name, only when resolved; otherwise null)", description)
         self.assertIn("get_helper_settings reads the settings of the input_* types, timer and counter", description)
-        self.assertIn("schedule, zone and tag settings have no native read", description)
+        self.assertIn("not those of schedule, zone or tag", description)
+        # A zone's state attributes carry its coordinates, so "no native read" overclaimed.
+        self.assertNotIn("have no native read", description)
         self.assertNotIn("get_helper_settings reads them", description)
 
     def test_registered_routed_and_cataloged(self):

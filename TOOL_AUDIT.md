@@ -30,8 +30,9 @@ its registry platform equal to the type and its unique id equal to the stored
 id; two claims, or a claim beside a registry row whose platform or unique id
 has drifted, leave the helper `unresolved` rather than guess. Every stored
 setting is withheld; `get_helper_settings` reads the settings of the
-`input_*` types, `timer` and `counter`, and `schedule`, `zone` and `tag`
-settings have no native read. A drifted field is null and named in `invalid_fields`. Pages of up to 200 (default 100) by id
+`input_*` types, `timer` and `counter`, not those of `schedule`, `zone`
+or `tag` (a zone's state attributes, which `get_entity` returns, carry its
+latitude, longitude and radius). A drifted field is null and named in `invalid_fields`. Pages of up to 200 (default 100) by id
 with the shared PC-1 cursor, bound to `helper_type`. An unreadable entity
 registry, a drifted field or dropped rows make the result partial with
 reasons; an unreadable helper collection refuses the call. It never creates,
