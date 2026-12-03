@@ -1897,8 +1897,9 @@ write path:
   loaded and stored scripts; a value it would change is returned as a
   `sha256:` digest. Stored scripts are read natively (`stored_native`,
   provider `direct_ha_api`; Josh, "QI approve"), and a body the sanitizer
-  would redact is analyzed instead of refused (Josh, "QL a"); its values
-  leave only as digests.
+  would redact is analyzed instead of refused (Josh, "QL a"). A value the
+  exit sanitizer would change leaves as a digest; an ordinary reference is
+  returned unchanged. The exit's limits are a 2.14.0 known issue below.
 - **`get_blueprint` file text (HAMCP-592, #623; Josh, "QN 1").** The
   blueprint file text was returned raw. It now passes the strict sanitizer
   before it leaves; a failed scan returns
@@ -1935,6 +1936,16 @@ Known issues in 2.14.0:
   `true` or `false` would still match existing envelope flags. 2.15 is
   planned to fix the class and refuse at startup an access secret made
   only of digits or equal to `true` or `false` (HAMCP-605).
+- **Dependency analysis exit (Josh, "3 and then in 2.15 do the recommendation from 2").** The
+  `entity_dependency_analysis` exit sanitizer (`dependency/service.py`
+  `_exit_text`, "QM 2") runs the strict sanitizer without known secrets
+  and without a length bound. A body key that contains the access secret
+  or the Home Assistant token but matches no fixed secret pattern, or an
+  oversized path, leaves the exit unchanged. The reply screen
+  (`screen_tree`) then withholds the access secret, but not the Home
+  Assistant token. The impact tools pass both secrets and
+  `max_string=500`. Found by the 2.14 integration review (R1-H1); 2.15 is
+  planned to give this exit the same secrets and bound (HAMCP-607).
 - **Debug logging (pre-existing).** When the process root logger is at
   DEBUG, `sse_starlette` logs every SSE body, including successful tool
   results. The add-on's `log_level` option sets only Engineering's own

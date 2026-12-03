@@ -226,8 +226,9 @@ planned for 2.15.
   upstream gateway. An analysis that used both loaded and stored scripts
   reports provider `direct_ha_api` alone; the source counts still tell
   them apart. The stored script read no longer refuses a body the
-  sanitizer would redact (Josh, "QL a"); such a body is analyzed and its
-  values leave only as digests. Cost: one extra read-only WebSocket frame
+  sanitizer would redact (Josh, "QL a"); such a body is analyzed. A value
+  the exit sanitizer would change leaves as a digest; an ordinary
+  reference is returned unchanged (limits: see Known limitations). Cost: one extra read-only WebSocket frame
   per call, plus `script/config` for a YAML script.
 - **Alarmo (HAMCP-463, #604).** Alarmo inspection no longer requires
   Alarmo 1.10.19. Identity checks are unchanged: a manifest, config-entry
@@ -263,7 +264,8 @@ planned for 2.15.
   also applied to stored scripts. Those values, the script call graph's
   path evidence and the dynamic-reference warning path now leave through
   the strict sanitizer; a value it would change is shown as a `sha256:`
-  digest. The entity is still reported.
+  digest. The entity is still reported. The exit check does not yet cover
+  every secret or length; see Known limitations.
 - **Security: `get_blueprint` raw file text (HAMCP-592, #623).** The
   blueprint file's raw text was returned, so a credential written in the
   file was returned as is. The file now passes the strict sanitizer before
@@ -327,6 +329,18 @@ planned for 2.15.
   envelope flags (`success`, `source_coverage[].upstream_attempted`).
   2.15 is planned to fix the class and refuse at startup an access secret
   made only of digits or equal to `true` or `false` (HAMCP-605).
+- **Dependency analysis exit (Josh, "3 and then in 2.15 do the recommendation from 2").** The exit sanitizer added by
+  #621 ("QM 2") checks configuration paths, blueprint input names, call
+  graph path evidence and the dynamic-reference warning path against the
+  fixed secret patterns only. It is not given the access secret or the
+  Home Assistant token, and it has no length bound. A script mapping key
+  that contains one of those secrets without matching a fixed pattern, or
+  an oversized path, can therefore leave `entity_dependency_analysis`
+  unchanged. The reply screen later withholds the access secret; the Home
+  Assistant token is not checked there. Found by the 2.14 integration
+  review (finding R1-H1). Josh accepted it for 2.14; 2.15 is planned to
+  give these exits the same secrets and bound as the impact tools
+  (HAMCP-607).
 - **Visibility filter (HAMCP-591, #619, #622).** Every new native read
   ignores ha-mcp's opt-in visibility filter, so hidden entities are listed
   or counted. In particular, `list_labels` and `list_categories` return
@@ -391,7 +405,8 @@ planned for 2.15.
   (HAMCP-601), per-client caller identity (HAMCP-602), the HAMCP-156 build
   (HAMCP-603), the dashboard risk class fix (HAMCP-597), HAMCP-584, the
   HAMCP-596 internal tie (HAMCP-598), HAMCP-487, HAMCP-579 and the
-  numeric-secret class fix (HAMCP-605). HAMCP-564 is parked.
+  numeric-secret class fix (HAMCP-605), and the dependency analysis exit
+  secrets and bound (HAMCP-607). HAMCP-564 is parked.
 
 ## Evidence
 
