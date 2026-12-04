@@ -554,8 +554,12 @@ class PagingTests(Base):
     async def test_tampered_cursor_is_refused_before_any_read(self):
         first = await self.report(domains=["input_button"], limit=10)
         self.calls.clear()
+        cursor = first["next_cursor"]
+        # HAMCP-591: change one signature character (``+ "AA"`` was a no-op
+        # about once in 1024 runs); the last stays canonical.
+        tampered = cursor[:-2] + ("B" if cursor[-2] != "B" else "C") + cursor[-1]
         with self.assertRaises(GovernanceError) as error:
-            await self.report(domains=["input_button"], cursor=first["next_cursor"][:-2] + "AA")
+            await self.report(domains=["input_button"], cursor=tampered)
         self.assertEqual(error.exception.code, ErrorCode.INVALID_CURSOR)
         self.assertEqual(self.calls, [])
 
@@ -714,7 +718,11 @@ class HelperDomainTableTests(unittest.TestCase):
         self.assertEqual(set(contracts.LIST_READS), set(ALL_DOMAINS))
         self.assertEqual(set(contracts.SETTINGS_FIELDS), set(ALL_DOMAINS))
         self.assertEqual(set(contracts.INITIAL_KINDS), set(ALL_DOMAINS))
-        self.assertEqual(core.WHOLE_ROWS, frozenset(f"{domain}_list" for domain in ALL_DOMAINS))
+        # HAMCP-591: the native list tools' rows are the only other whole rows
+        # (schedule_list, zone_list and tag_list: list_helpers only, Q-A).
+        self.assertEqual(core.WHOLE_ROWS, frozenset({*(f"{domain}_list" for domain in ALL_DOMAINS),
+                                                     "label_rows", "state_rows", "category_rows",
+                                                     "schedule_list", "zone_list", "tag_list"}))
         for domain in ALL_DOMAINS:
             name = contracts.LIST_READS[domain]
             with self.subTest(domain=domain):
@@ -736,14 +744,18 @@ class HelperDomainTableTests(unittest.TestCase):
                          {"minimum": contracts.OPTIONAL_INT, "maximum": contracts.OPTIONAL_INT,
                           "step": contracts.INT, "restore": contracts.BOOL})
 
-    def test_schedule_has_no_read(self):
+    def test_schedule_has_no_settings_read(self):
+        # HAMCP-591 (Q-A) added schedule_list, zone_list and tag_list for
+        # list_helpers only; this report never declares them.
         self.assertEqual({read.command for name, read in core.READS.items() if name.endswith("_list")},
-                         {f"{domain}/list" for domain in ALL_DOMAINS})
-        for domain in ("schedule", "input_schedule"):
+                         {f"{domain}/list" for domain in (*ALL_DOMAINS, "schedule", "zone", "tag")})
+        for domain in ("schedule", "zone", "tag", "input_schedule"):
             with self.subTest(domain=domain):
                 self.assertNotIn(domain, contracts.DOMAINS)
-                self.assertNotIn(f"{domain}_list", core.READS)
-                self.assertNotIn(f"{domain}/list", {read.command for read in core.READS.values()})
+                self.assertNotIn(domain, contracts.LIST_READS)
+                self.assertNotIn(f"{domain}_list", set(contracts.LIST_READS.values()))
+        self.assertNotIn("input_schedule_list", core.READS)
+        self.assertNotIn("input_schedule/list", {read.command for read in core.READS.values()})
 
     def test_every_field_kind_is_one_the_projection_checks(self):
         kinds = {kind for fields in contracts.SETTINGS_FIELDS.values() for kind in fields.values()}
@@ -1008,7 +1020,8 @@ class TimerCounterTests(Base):
                 await session.inventory(name)
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})
         self.assertEqual(self.calls, [])
-        for reads in (("entity_registry", "schedule_list"), ("timer_list", "timer_list")):
+        # ``person_list`` is not a Core read (a never-sent command).
+        for reads in (("entity_registry", "person_list"), ("timer_list", "timer_list")):
             with self.subTest(reads=reads), self.assertRaises(core.CoreReadError) as error:
                 self.factory(reads)
             self.assertEqual(error.exception.details, {"reason": "invalid_arguments"})

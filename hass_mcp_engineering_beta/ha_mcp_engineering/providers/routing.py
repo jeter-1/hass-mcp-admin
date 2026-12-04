@@ -151,6 +151,23 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     # HAMCP-519: helper settings are configuration definitions of storage
     # helpers; the existing capability is reused, so no model changes.
     "get_helper_settings": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-445/591: the native scene, label, category and group lists are
+    # configuration definitions too; the existing capability is reused, so
+    # no model changes.
+    "list_scenes": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_labels": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_categories": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_groups": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_helpers": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_dashboard_resources": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_assistant_exposure": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_zones": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_todo_lists": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_system_health": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_overview": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-592 PR-5: a script's stored or loaded configuration is a
+    # configuration definition; the existing capability is reused.
+    "get_script_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -337,7 +354,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_state_runs": {
         "policy_id": "state_runs_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "one entity over at most 92 days: the get_history_slices GET /api/history/period request form per slice (7 days, halved to 1 hour only on the bare single-read refusal while the lease and route generation are unchanged; the first slice from 1 ms before the window start, a later slice from at least 1 ms before its lower bound, earlier by 1 microsecond per previous-slice row at that instant) under the tool's core.basic_rest_read lease, or over at most 416 days the get_statistics recorder/get_statistics_metadata and hourly recorder/statistics_during_period commands under its core.basic_websocket_read lease; at most 24 Core reads, one attempt each; reduced on the server to run times and durations; read slots shared with get_statistics, separate from the history slices",
+        "scope": "one entity over at most 92 days: the get_history_slices GET /api/history/period request form per slice (7 days, halved to 1 hour only on the bare single-read refusal while the lease and route generation are unchanged; the first slice from 1 ms before the window start, after one read of the state at the window start itself ([start, start + 1 us)) and read once more from 1 microsecond earlier only when the two disagree, a later slice from at least 1 ms before its lower bound, earlier by 1 microsecond per previous-slice row at that instant) under the tool's core.basic_rest_read lease, or over at most 416 days the get_statistics recorder/get_statistics_metadata and hourly recorder/statistics_during_period commands under its core.basic_websocket_read lease; at most 24 Core reads, one attempt each; reduced on the server to run times and durations; read slots shared with get_statistics, separate from the history slices",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_automation_run_counts": {
@@ -363,6 +380,66 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_helper_settings": {
         "policy_id": "helper_settings_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "config/entity_registry/list and the selected input_*/list, timer/list and counter/list collection reads in search.core_contracts.READS only, under the request's Core lease; allowlist projection, input_text initial as presence and length only, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_scenes": {
+        "policy_id": "scene_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (scene rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; allowlist projection without state, context or scene body, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_labels": {
+        "policy_id": "label_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config/label_registry/list (label_rows in search.core_contracts.READS) only, under the request's Core lease; allowlist projection, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_categories": {
+        "policy_id": "category_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config/category_registry/list with one closed-pattern scope (category_rows in search.core_contracts.READS) only, under the request's Core lease; allowlist projection, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_groups": {
+        "policy_id": "group_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (group rows; state_rows in search.core_contracts.READS) only, under the request's Core lease; allowlist projection, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_helpers": {
+        "policy_id": "helper_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one <type>/list storage collection (closed type set, no person) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; id and name projection without stored settings, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_dashboard_resources": {
+        "policy_id": "dashboard_resource_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "lovelace/resources and lovelace/info in search.core_contracts.READS only, under the request's Core lease; id, type and stripped URL projection (no query, fragment or user information), shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_assistant_exposure": {
+        "policy_id": "assistant_exposure_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config/entity_registry/get_entries for one strict entity id in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_zones": {
+        "policy_id": "zone_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (zone rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; no coordinates and no person or tracker ids (counts only), shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_todo_lists": {
+        "policy_id": "todo_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status only, no item text, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_system_health": {
+        "policy_id": "system_health_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one bounded system_health/info subscription (search.core_contracts.READS, clients/websocket.py read_system_health: capped time, frames and bytes, always closed) under the request's Core lease; SYSTEM_HEALTH_KEYS values only, typed values reduced to pending, failed or ok, other domains by name only, shared sanitizer",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_overview": {
+        "policy_id": "overview_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states, get_config, config/area_registry/list, config/entity_registry/list, config/device_registry/list and repairs/list_issues in search.core_contracts.READS only, under the request's Core lease; Core version, counts, repair issue fields and update entity ids only; no location, URL, name, state text or attribute; shared sanitizer",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_script_config": {
+        "policy_id": "script_config_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/config/script/config/<key>, then script/config for script.<key> only when nothing is stored (404); config/entity_registry/get_entries for that one entity id under the tool's own Core lease (storage key and category only); config hash only over a stored body the reply does not redact",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {
@@ -476,7 +553,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_entity_history_read",
         "capability": ProviderCapability.HISTORY_READ.value,
         "access": "read",
-        "justification": "Bounded exact entity history requires the Home Assistant history API.",
+        "justification": "Bounded exact entity history requires the Home Assistant history API; its statistics source reads the recorder's long-term statistics only while the native get_statistics policy admits them.",
     },
     "get_logbook": {
         "policy_id": "bounded_logbook_read",
@@ -649,6 +726,25 @@ def native_search_policy_allows_read() -> bool:
 def helper_settings_policy_allows_read() -> bool:
     """HAMCP-519: fixed Core helper collection and registry reads only; no fallback."""
     decision = routing_for_tool("get_helper_settings")
+    return (
+        decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
+        and decision.route == CapabilityRoute.ENGINEERING_NATIVE
+        and decision.preferred_provider == "engineering"
+        and not decision.fallback_providers
+        and not decision.explicit_direct_fallback_allowed
+    )
+
+
+NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
+                               "list_dashboard_resources", "get_assistant_exposure", "list_zones",
+                               "list_todo_lists", "get_system_health", "get_overview"})
+
+
+def native_list_policy_allows_read(tool: str) -> bool:
+    """HAMCP-445/591: a native list reads its fixed Core rows only; no fallback."""
+    if tool not in NATIVE_LIST_TOOLS:
+        return False
+    decision = routing_for_tool(tool)
     return (
         decision.capability == ProviderCapability.CONFIGURATION_DEFINITIONS
         and decision.route == CapabilityRoute.ENGINEERING_NATIVE

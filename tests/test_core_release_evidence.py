@@ -1382,9 +1382,14 @@ class ManifestAndWorkflow(unittest.TestCase):
         self.assertEqual(w['permissions'],{'contents':'read'})
         self.assertEqual(w['jobs']['prepare']['permissions'],{'contents':'read','actions':'read'})
         self.assertEqual(w['jobs']['lanes']['permissions'],{'contents':'read'})
-        # HAMCP-443 part C: a same-run artifact download needs no actions: read, and the row has no token.
+        # HAMCP-443 part C: a same-run artifact download needs no actions: read. HAMCP-586: only the
+        # Core archive download step carries the read-only job token, for the bounded codeload read.
         self.assertEqual(w['jobs']['lane-groups']['permissions'],{'contents':'read'})
-        self.assertNotIn('github.token',json.dumps(w['jobs']['lane-groups']))
+        token=[s['name'] for s in w['jobs']['lane-groups']['steps'] if 'github.token' in json.dumps(s)]
+        self.assertEqual(token,["Download the release's exact Core source archive"])
+        self.assertNotIn('github.token',json.dumps({k:v for k,v in w['jobs']['lane-groups'].items() if k!='steps'}))
+        self.assertEqual(w['jobs']['lane-groups']['steps'][[s.get('name') for s in w['jobs']['lane-groups']['steps']].index(token[0])]['env'],
+                         {'GH_TOKEN':'${{ github.token }}'})
         self.assertEqual(w['jobs']['handoff']['permissions'],{'contents':'write','actions':'write'})
         for name,job in w['jobs'].items():
             self.assertNotIn('environment',job);self.assertEqual(job['runs-on'],'ubuntu-24.04')

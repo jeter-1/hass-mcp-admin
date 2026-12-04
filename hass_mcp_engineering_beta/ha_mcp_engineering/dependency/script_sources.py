@@ -39,9 +39,9 @@ _GAPS = (
 # the provider's shared WebSocket batch; the delegated stored read remains only
 # for the reported reasons below.
 LOADED_SCRIPT_SOURCE = "loaded_websocket"
-STORED_SCRIPT_SOURCE = "stored_delegated"
+STORED_SCRIPT_SOURCE = "stored_native"
 LOADED_SCRIPT_PROVIDER = "direct_ha_api"
-STORED_SCRIPT_PROVIDER = "upstream_read_gateway"
+STORED_SCRIPT_PROVIDER = "direct_ha_api"
 SCRIPT_LOADED_FALLBACK_REASONS = frozenset({
     "blueprint_instance",
     "blueprint_reference_nested",
@@ -341,7 +341,7 @@ async def collect_script_diagnostics(
             return None, category if category in _FAILURES else "script_provider_error"
         metadata = response.get("metadata")
         data = response.get("data")
-        if (not isinstance(metadata, dict) or metadata.get("provider") != "upstream_read_gateway"
+        if (not isinstance(metadata, dict) or metadata.get("provider") != "direct_ha_api"
                 or metadata.get("completeness") != "complete"
                 or metadata.get("fallback_occurred") is not False
                 or not isinstance(data, dict) or data.get("success") is not True

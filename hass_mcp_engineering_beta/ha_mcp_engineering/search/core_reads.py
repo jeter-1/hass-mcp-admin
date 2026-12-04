@@ -92,6 +92,9 @@ def rest_route(name: str, *values: str):
 
     if name == "states" and not values:
         return rest_path("/states")
+    if name == "state_rows" and not values:
+        # HAMCP-591: the same route, kept whole for the native group list.
+        return rest_path("/states")
     raise c.CoreReadError("invalid_arguments")
 
 
@@ -122,6 +125,8 @@ def _kind_valid(kind: str, value: Any) -> bool:
         return type(value) is bool
     if kind == c.OPTIONAL_INT:
         return value is None or type(value) is int
+    if kind == c.OPTIONAL_BOOL:
+        return value is None or type(value) is bool
     raise AssertionError(kind)
 
 
@@ -239,6 +244,281 @@ def project_entries(chunk: tuple[str, ...], raw: Any) -> tuple[dict[str, Any], s
     return entries, partial
 
 
+def _reduced(name: str, row: dict, partial: set[str]) -> dict:
+    """``row`` reduced to the read's ``ROW_FIELDS``; a required field that is
+    absent, or any field of the wrong kind, is ``INVALID``."""
+
+    optional = c.OPTIONAL_FIELDS.get(name, frozenset())
+    projected: dict[str, Any] = {}
+    for field_name, kind in c.ROW_FIELDS[name].items():
+        if field_name not in row:
+            if field_name not in optional:
+                projected[field_name] = INVALID
+                partial.add("field_drift")
+            continue
+        value = row[field_name]
+        if _kind_valid(kind, value):
+            projected[field_name] = value
+        else:
+            projected[field_name] = INVALID
+            partial.add("field_drift")
+    return projected
+
+
+def project_listed(name: str, raw: Any) -> ReadResult:
+    """HAMCP-591: a list read whose rows may have no identity (a YAML
+    dashboard resource), kept in Core's order. A row that is not a mapping is
+    dropped and leaves None in its place, so a row's index stays its
+    position in Core's reply; the caller decides each row's identity."""
+
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    rows: list[Any] = []
+    partial: set[str] = set()
+    dropped = 0
+    for row in raw:
+        if type(row) is not dict:
+            partial.add("malformed_rows")
+            dropped += 1
+            rows.append(None)
+            continue
+        rows.append(MappingProxyType(_reduced(name, row, partial)))
+    if raw and dropped == len(raw):
+        return _unavailable(name, "invalid_response")
+    return _finished(name, tuple(rows), partial, dropped)
+
+
+def project_info(name: str, raw: Any) -> ReadResult:
+    """HAMCP-591: one mapping reduced to its ``ROW_FIELDS``."""
+
+    if type(raw) is not dict:
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    return _finished(name, MappingProxyType(_reduced(name, raw, partial)), partial)
+
+
+def _should_expose(options: Any, assistant: str) -> Any:
+    """One assistant's stored ``should_expose``: ``None`` when nothing is
+    stored, ``INVALID`` when what is stored is not a bool."""
+
+    settings = options.get(assistant)
+    if settings is None:
+        return None
+    if type(settings) is not dict:
+        return INVALID
+    if "should_expose" not in settings:
+        return None
+    value = settings["should_expose"]
+    return value if type(value) is bool else INVALID
+
+
+def project_exposure(entity_id: str, raw: Any) -> ReadResult:
+    """HAMCP-591: one ``get_entries`` reply reduced to each known assistant's
+    stored ``should_expose``. The value is ``None`` when Core has no registry
+    entry for the entity; nothing else of the entry is kept."""
+
+    name = "entity_exposure_entries"
+    if type(raw) is not dict or entity_id not in raw:
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    if set(raw) != {entity_id}:
+        partial.add("field_drift")
+    entry = raw[entity_id]
+    if entry is None:
+        return _finished(name, None, partial)
+    if type(entry) is not dict:
+        return _unavailable(name, "invalid_response")
+    # Core 2026.11.3 always sends ``options`` (``helpers/entity_registry.py``
+    # 420); an absent or wrong-kind value is drift, never "nothing stored".
+    options = entry.get("options")
+    if type(options) is not dict:
+        partial.add("field_drift")
+        settings = {assistant: INVALID for assistant in c.EXPOSURE_ASSISTANTS}
+    else:
+        settings = {assistant: _should_expose(options, assistant)
+                    for assistant in c.EXPOSURE_ASSISTANTS}
+        if any(value is INVALID for value in settings.values()):
+            partial.add("field_drift")
+    return _finished(name, MappingProxyType(settings), partial)
+
+
+def project_todo_items(raw: Any) -> ReadResult:
+    """HAMCP-591: one list's ``todo/item/list`` reply reduced to its item
+    counts by status; no item's text is kept. An item that is not a mapping,
+    or whose status Core does not define, counts as ``unrecognized`` and is
+    drift; an item without a status counts as ``no_status``."""
+
+    name = "todo_items"
+    items = raw.get("items") if type(raw) is dict else None
+    if type(items) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(items) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(items))
+    partial: set[str] = set()
+    if set(raw) != {"items"}:
+        partial.add("field_drift")
+    counts = dict.fromkeys(("total", *c.TODO_STATUSES, "no_status", "unrecognized"), 0)
+    for item in items:
+        status = item.get("status") if type(item) is dict else INVALID
+        if status is None:
+            key = "no_status"
+        elif type(status) is str and status in c.TODO_STATUSES:
+            key = status
+        else:
+            key = "unrecognized"
+            partial.add("field_drift")
+        counts[key] += 1
+        counts["total"] += 1
+    return _finished(name, MappingProxyType(counts), partial)
+
+
+def project_repair_issues(raw: Any) -> ReadResult:
+    """HAMCP-591: the ``repairs/list_issues`` reply, each issue reduced to
+    its ``ROW_FIELDS`` in Core's order. An issue whose ``domain`` and
+    ``issue_id`` are not both row ids is dropped (``malformed_rows``); a
+    second issue with the same pair is dropped (``duplicate_rows``)."""
+
+    name = "repair_issues"
+    issues = raw.get("issues") if type(raw) is dict else None
+    if type(issues) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(issues) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(issues))
+    # Other reply keys are ignored, like a row's unread keys.
+    partial: set[str] = set()
+    kept: list[MappingProxyType] = []
+    seen: set[tuple[str, str]] = set()
+    dropped = 0
+    for issue in issues:
+        pair = (issue.get("domain"), issue.get("issue_id")) if type(issue) is dict else (None, None)
+        if not all(type(part) is str and c.ROW_ID.fullmatch(part) for part in pair):
+            partial.add("malformed_rows")
+            dropped += 1
+            continue
+        if pair in seen:
+            # Never a guess between two issues that claim one identity.
+            partial.add("duplicate_rows")
+            dropped += 1
+            continue
+        seen.add(pair)
+        kept.append(MappingProxyType(_reduced(name, issue, partial)))
+    if issues and not kept:
+        return _unavailable(name, "invalid_response")
+    return _finished(name, tuple(kept), partial, dropped)
+
+
+_HEALTH_STATUSES = frozenset({"pending", "failed"})
+_HEALTH_RAW = frozenset({"initial", "updates", "finished"})
+_HEALTH_BLOCK = frozenset({"info", "manage_url"})
+_UPDATE_KEYS = {
+    True: frozenset({"type", "domain", "key", "success", "data"}),
+    False: frozenset({"type", "domain", "key", "success", "error"}),
+}
+
+
+def _health_value(value: Any) -> Any:
+    """One kept system health value. A typed value (a mapping with a
+    ``type``) is reduced to ``pending``, ``failed`` or ``ok``, so its text,
+    URL or date is never kept; a scalar is kept; anything else is
+    ``INVALID``."""
+
+    if type(value) is dict:
+        kind = value.get("type")
+        if type(kind) is not str:
+            return INVALID
+        return kind if kind in _HEALTH_STATUSES else "ok"
+    if value is None or type(value) in (str, bool, int):
+        return value
+    if type(value) is float and value == value and value not in (float("inf"), float("-inf")):
+        return value
+    return INVALID
+
+
+def project_system_health(raw: Any) -> ReadResult:
+    """HAMCP-591: one ``read_system_health`` result reduced to the
+    ``SYSTEM_HEALTH_KEYS`` values, each kept domain's status and the other
+    domains' names.
+
+    ``platform`` holds each kept domain present in ``initial``: its kept
+    keys present, in ``SYSTEM_HEALTH_KEYS`` order, after the ``update``
+    events. ``domains`` is each kept domain's status: ``ok``, ``failed``
+    (Core's info callback failed or timed out) or ``invalid``. A pending
+    value an update resolves becomes the update's value (``failed`` for a
+    failed update). ``other`` holds the other domains' names, sorted. A
+    domain name outside ``SYSTEM_HEALTH_DOMAIN`` is dropped
+    (``malformed_rows``); any other unexpected shape is ``field_drift``.
+    """
+
+    name = "system_health"
+    if (type(raw) is not dict or frozenset(raw) != _HEALTH_RAW or type(raw["initial"]) is not dict
+            or type(raw["updates"]) is not list or type(raw["finished"]) is not bool):
+        return _unavailable(name, "invalid_response")
+    data = raw["initial"].get("data")
+    if type(data) is not dict:
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    if frozenset(raw["initial"]) != {"type", "data"}:
+        partial.add("field_drift")
+    platform: dict[str, dict] = {}
+    statuses: dict[str, str] = {}
+    other: list[str] = []
+    for domain in sorted(data):
+        if type(domain) is not str or c.SYSTEM_HEALTH_DOMAIN.fullmatch(domain) is None:
+            partial.add("malformed_rows")
+            continue
+        keys = c.SYSTEM_HEALTH_KEYS.get(domain)
+        if keys is None:
+            other.append(domain)
+            continue
+        block = data[domain]
+        info = block.get("info") if type(block) is dict else None
+        platform[domain] = {}
+        if type(info) is not dict:
+            statuses[domain] = "invalid"
+            partial.add("field_drift")
+            continue
+        if not frozenset(block) <= _HEALTH_BLOCK:
+            partial.add("field_drift")
+        if "error" in info:
+            statuses[domain] = "failed"
+            continue
+        statuses[domain] = "ok"
+        for key in keys:
+            if key in info:
+                value = _health_value(info[key])
+                platform[domain][key] = value
+                if value is INVALID:
+                    partial.add("field_drift")
+    for update in raw["updates"]:
+        success = update.get("success") if type(update) is dict else None
+        if (type(success) is not bool or frozenset(update) != _UPDATE_KEYS[success]
+                or update["type"] != "update" or type(update["domain"]) is not str
+                or type(update["key"]) is not str):
+            partial.add("field_drift")
+            continue
+        domain, key = update["domain"], update["key"]
+        if key not in c.SYSTEM_HEALTH_KEYS.get(domain, ()):
+            continue  # a value that is not kept
+        values = platform.get(domain) if statuses.get(domain) == "ok" else None
+        if values is None or values.get(key) != "pending":
+            # Core sends an update only for a value its initial event marked pending.
+            partial.add("field_drift")
+            continue
+        value = _health_value(update["data"]) if success else "failed"
+        values[key] = value
+        if value is INVALID:
+            partial.add("field_drift")
+    value = MappingProxyType({
+        "platform": MappingProxyType({domain: MappingProxyType(values) for domain, values in platform.items()}),
+        "domains": MappingProxyType(statuses),
+        "other": tuple(other),
+        "finished": raw["finished"],
+    })
+    return _finished(name, value, partial)
+
+
 class CoreReadSession:
     """The fixed reads of one search, under one unchanged Core authority."""
 
@@ -327,6 +607,15 @@ class CoreReadSession:
         raw, reason = await self._dispatch(call)
         return self._record(_unavailable(name, reason) if reason else project_rows(name, raw))
 
+    async def scoped_inventory(self, name: str, scope: str) -> ReadResult:
+        """HAMCP-591: a whole list read for one ``scope`` (the category
+        registry)."""
+
+        self._declared(name, "scoped_rows")
+        payload = c.scoped_payload(name, scope)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason else project_rows(name, raw))
+
     async def batch(self, name: str, items) -> ReadResult:
         """``search/related``, one pipelined payload per item; each item keeps
         its own outcome."""
@@ -391,6 +680,79 @@ class CoreReadSession:
         if reasons:
             partial.add("item_failures")
         return self._record(_finished(name, MappingProxyType(entries), partial))
+
+    async def listed(self, name: str) -> ReadResult:
+        """HAMCP-591: a whole list kept in Core's order (dashboard
+        resources)."""
+
+        read = self._declared(name, "listed")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(name, reason) if reason else project_listed(name, raw))
+
+    async def info(self, name: str) -> ReadResult:
+        """HAMCP-591: one mapping (the dashboard resource mode)."""
+
+        read = self._declared(name, "info")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(name, reason) if reason else project_info(name, raw))
+
+    async def exposure_entry(self, entity_id) -> ReadResult:
+        """HAMCP-591: one entity's stored assistant exposure settings."""
+
+        name = "entity_exposure_entries"
+        self._declared(name, "exposure_entries")
+        payload = c.exposure_payload(entity_id)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason
+                            else project_exposure(entity_id, raw))
+
+    async def todo_item_counts(self, entity_ids) -> ReadResult:
+        """HAMCP-591: the item counts of up to ``TODO_LISTS_PER_READ``
+        ``todo.*`` lists, one ``todo/item/list`` read each, in order.
+
+        Each list keeps its own outcome in ``items``. A failed list makes the
+        result partial (``item_failures``); every list failing makes it
+        unavailable. No list is a read without a source record.
+        """
+
+        name = "todo_items"
+        self._declared(name, "todo_items")
+        entity_ids = tuple(entity_ids) if type(entity_ids) in (tuple, list) else None
+        if entity_ids is None or len(entity_ids) > c.TODO_LISTS_PER_READ:
+            raise c.CoreReadError("invalid_arguments")
+        requests = [c.todo_items_payload(entity_id) for entity_id in entity_ids]
+        if len(set(entity_ids)) != len(entity_ids):
+            raise c.CoreReadError("invalid_arguments")
+        if not entity_ids:
+            # Nothing is dispatched, so no source is recorded.
+            return _finished(name, None, set())
+        outcomes: dict[str, ReadResult] = {}
+        for entity_id, request in zip(entity_ids, requests):
+            raw, reason = await self._dispatch(lambda request=request: self.client.command(request))
+            outcomes[entity_id] = _unavailable(name, reason) if reason else project_todo_items(raw)
+        failed = [outcome for outcome in outcomes.values() if outcome.status == c.UNAVAILABLE]
+        if len(failed) == len(outcomes):
+            return self._record(_unavailable(name, failed[0].reason))
+        partial = {"item_failures"} if failed else set()
+        if any(outcome.status == c.PARTIAL for outcome in outcomes.values()):
+            partial.add("field_drift")
+        return self._record(_finished(name, None, partial, items=outcomes))
+
+    async def repair_issues(self) -> ReadResult:
+        """HAMCP-591: the active, not hidden repair issues."""
+
+        read = self._declared("repair_issues", "issues")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(read.name, reason) if reason else project_repair_issues(raw))
+
+    async def system_health(self) -> ReadResult:
+        """HAMCP-591 B4: the one bounded ``system_health/info``
+        subscription (``clients/websocket.py`` ``read_system_health``)."""
+
+        name = "system_health"
+        self._declared(name, "subscription")
+        raw, reason = await self._dispatch(self.client.read_system_health)
+        return self._record(_unavailable(name, reason) if reason else project_system_health(raw))
 
     async def dashboard_configs(self, targets, measure: Callable[[dict], int], *,
                                 deadline: float | None = None,

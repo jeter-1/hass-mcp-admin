@@ -587,7 +587,7 @@ class ToolParityTests(unittest.TestCase):
 
     def test_all_25_tools_are_registered(self):
         self.assertEqual(len(self.production_tools), 25)
-        self.assertEqual(len(self.beta_tools), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(len(self.beta_tools), 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertEqual(
             set(self.production_tools),
             set(self.beta_tools)
@@ -658,6 +658,18 @@ class ToolParityTests(unittest.TestCase):
                 "get_helper_settings",  # HAMCP-519: Engineering-native read
                 "get_statistics",  # HAMCP-547: Engineering-native read
                 "get_state_runs",  # HAMCP-547: Engineering-native read
+                "list_scenes",  # HAMCP-445: Engineering-native read
+                "list_labels",  # HAMCP-591: Engineering-native read
+                "list_categories",  # HAMCP-591: Engineering-native read
+                "list_groups",  # HAMCP-591: Engineering-native read
+                "list_helpers",  # HAMCP-591: Engineering-native read
+                "list_dashboard_resources",  # HAMCP-591: Engineering-native read
+                "get_assistant_exposure",  # HAMCP-591: Engineering-native read
+                "list_zones",  # HAMCP-591: Engineering-native read
+                "list_todo_lists",  # HAMCP-591: Engineering-native read
+                "get_system_health",  # HAMCP-591: Engineering-native read
+                "get_overview",  # HAMCP-591: Engineering-native read
+                "get_script_config",  # HAMCP-592 PR-5: Engineering-native read
             },
         )
 
@@ -692,6 +704,14 @@ class ToolParityTests(unittest.TestCase):
         # HAMCP-425 adds exactly one optional cursor input to search_entities,
         # list_automations, list_devices and list_entity_registry; their other
         # inputs are unchanged (asserted by the helper).
+        # HAMCP-592 adds the exact-lookup inputs to list_entity_registry and the
+        # floors-view inputs to list_areas (asserted by the helper); undone first.
+        # HAMCP-582 widens get_entity's entity_id to a list and adds fields and
+        # attribute_keys (asserted by the helper).
+        from tests.hamcp582_descriptor_changes import without_hamcp582_schema_changes
+        beta_schemas = without_hamcp582_schema_changes(self, beta_schemas)
+        from tests.hamcp592_descriptor_changes import without_hamcp592_schema_changes
+        beta_schemas = without_hamcp592_schema_changes(self, beta_schemas)
         from tests.hamcp425_descriptor_changes import without_hamcp425_schema_changes
         beta_schemas = without_hamcp425_schema_changes(self, beta_schemas)
         # HAMCP-446 adds optional view and cursor inputs to get_automation_trace
@@ -745,7 +765,7 @@ class ToolParityTests(unittest.TestCase):
         self.assertEqual(result["data"]["server"]["id"], "hass-mcp-engineering-beta")
         self.assertEqual(result["data"]["server"]["name"], "HA MCP Engineering Server Beta")
         self.assertEqual(result["data"]["server"]["version"], SERVER_VERSION)
-        self.assertEqual(result["data"]["tool_count"], 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(result["data"]["tool_count"], 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertEqual(result["data"]["canonical_tool_count"], 25)
 
     def test_list_capabilities_reports_expected_catalog(self):
@@ -755,7 +775,7 @@ class ToolParityTests(unittest.TestCase):
         self.assertTrue(result["success"])
         catalog = result["data"]
         self.assertEqual(catalog["count"], 25)
-        self.assertEqual(catalog["registered_count"], 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(catalog["registered_count"], 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertEqual(len(catalog["planned"]), 0)
         self.assertEqual(
             [item["tool"] for item in catalog["beta_native"]],
@@ -774,6 +794,18 @@ class ToolParityTests(unittest.TestCase):
                 "get_unregistered_entities",
                 "get_configuration_definitions",
                 "get_helper_settings",  # HAMCP-519
+                "list_scenes",  # HAMCP-445
+                "list_labels",  # HAMCP-591
+                "list_categories",  # HAMCP-591
+                "list_groups",  # HAMCP-591
+                "list_helpers",  # HAMCP-591
+                "list_dashboard_resources",  # HAMCP-591
+                "get_assistant_exposure",  # HAMCP-591
+                "list_zones",  # HAMCP-591
+                "list_todo_lists",  # HAMCP-591
+                "get_system_health",  # HAMCP-591
+                "get_overview",  # HAMCP-591
+                "get_script_config",  # HAMCP-592 PR-5
                 "get_core_log_history",
                 "get_incident_logs",
                 "get_history_slices",
@@ -841,7 +873,7 @@ class ToolParityTests(unittest.TestCase):
             {"native": 8, "transitional": 14, "deprecated": 3},
         )
         provider_matrix = section("provider_matrix")
-        self.assertEqual(len(provider_matrix), 40)  # + HAMCP-501 W6 native ha_search; + HAMCP-311 control_helper, HAMCP-297 control_device_configuration, HAMCP-476 get_automation_run_counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(len(provider_matrix), 52)  # + HAMCP-501 W6 native ha_search; + HAMCP-311 control_helper, HAMCP-297 control_device_configuration, HAMCP-476 get_automation_run_counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertEqual(
             {item["selected_provider"] for item in provider_matrix},
             {"direct_ha_api", "supervisor_core_logs", "supervisor_incident_logs", "engineering", "upstream_dashboard", "upstream_typed_fan", "upstream_typed_power",
@@ -967,7 +999,7 @@ class BetaApplicationTests(unittest.TestCase):
         )
         names = [tool["name"] for tool in listing["result"]["tools"]]
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(names), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(len(names), 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         dashboard_descriptors = {
             tool["name"]: tool
             for tool in listing["result"]["tools"]
@@ -1008,7 +1040,7 @@ class BetaApplicationTests(unittest.TestCase):
                     "properties"
                 ]
             ),
-            {"url_path", "force_reload"},
+            {"url_path", "force_reload", "view", "card_path"},  # HAMCP-594: + the slice
         )
         self.assertEqual(
             dashboard_descriptors["get_dashboard_config"]["inputSchema"][
@@ -1152,6 +1184,9 @@ class BetaApplicationTests(unittest.TestCase):
                 "force_reload": True,
                 "provider": "upstream_dashboard",
                 "url_path": "fixture-dashboard",
+                # HAMCP-594 (Q-E): the slice inputs, null when not given.
+                "view": None,
+                "card_path": None,
             },
         )
         audit_text = json.dumps([list_audit, config_audit])

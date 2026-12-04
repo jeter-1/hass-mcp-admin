@@ -212,6 +212,134 @@ class ContractMatrixTests(unittest.TestCase):
         self.assert_contract(routes, "unreadable: github_jobs_bound")
 
 
+
+class ContractRunSelectionTests(unittest.TestCase):
+    """HAMCP-588: a pull-request run newer than the full-tier dispatch must not hide its lanes."""
+
+    # A pull-request run lacks a full-tier lane (today the rollback lane; support_window TIERS["pr"]).
+    PR_LANES = LANES[:-1]
+
+    def routes(self, *ci_runs):
+        routes = ready_routes()
+        routes[CI_RUNS] = {"workflow_runs": list(ci_runs)}
+        return routes
+
+    def test_a_newer_pull_request_run_does_not_hide_the_dispatched_full_tier_run(self):
+        dispatch, pr = CI_RUN, CI_RUN + 7
+        routes = self.routes(run(dispatch, event="workflow_dispatch", branch="release/2.99.0"), run(pr))
+        routes[jobs_route(dispatch)] = jobs(["validate", *LANES])
+        routes[jobs_route(pr)] = jobs(["validate", *self.PR_LANES])
+        report, github = sweep(routes)
+        self.assertTrue(report["ready"])
+        self.assertEqual(detail(report, "Contract matrix"),
+                         ("ready", f"run {dispatch} attempt 1 (workflow_dispatch): validate and "
+                                   f"{', '.join(LANES)} succeeded"))
+        self.assertNotIn(jobs_route(pr), github.calls)
+
+    def test_the_newest_full_tier_run_is_judged_even_when_an_older_one_succeeded(self):
+        older, newer, pr = CI_RUN, CI_RUN + 3, CI_RUN + 9
+        routes = self.routes(run(older, event="workflow_dispatch"), run(newer, event="schedule", conclusion="failure"),
+                             run(pr))
+        routes[jobs_route(older)] = jobs(["validate", *LANES])
+        report, github = sweep(routes)
+        self.assertFalse(report["ready"])
+        self.assertEqual(detail(report, "Contract matrix"),
+                         ("not ready", f"run {newer} attempt 1 (schedule) concluded failure"))
+        self.assertNotIn(jobs_route(older), github.calls)
+
+    def test_a_full_tier_run_missing_a_lane_is_not_ready(self):
+        routes = self.routes(run(CI_RUN, event="workflow_dispatch"), run(CI_RUN + 1))
+        routes[jobs_route(CI_RUN)] = jobs(["validate", *self.PR_LANES])
+        report, _ = sweep(routes)
+        self.assertEqual(detail(report, "Contract matrix"),
+                         ("not ready", f"run {CI_RUN} attempt 1 (workflow_dispatch): {LANES[-1]}: absent"))
+
+    def test_without_an_own_full_tier_run_of_the_head_the_newest_pull_request_run_is_judged(self):
+        pr = CI_RUN + 1
+        routes = self.routes(run(CI_RUN + 5, event="workflow_dispatch", head_owner="fork/example-repo"),
+                             run(CI_RUN + 6, event="schedule", owner="other/example-repo"),
+                             run(CI_RUN + 7, event="workflow_dispatch", head="b" * 40),
+                             run(CI_RUN + 8, event="workflow_dispatch", workflow=".github/workflows/policy-locks.yml"),
+                             run(CI_RUN + 9, event="push"), run(CI_RUN), run(pr))
+        routes[jobs_route(pr)] = jobs(["validate", *self.PR_LANES])
+        report, _ = sweep(routes)
+        self.assertEqual(detail(report, "Contract matrix"),
+                         ("not ready", f"run {pr} attempt 1 (pull_request): {LANES[-1]}: absent"))
+
+
+class NamedContractRunTests(unittest.TestCase):
+    """HAMCP-588: --contract-run names one ci.yml run of the head, like --core-run."""
+
+    ROUTE = f"repos/{REPO}/actions/runs/{CI_RUN}"
+
+    def routes(self, body, names=("validate", *LANES)):
+        routes = ready_routes()
+        del routes[CI_RUNS]
+        routes[self.ROUTE] = body
+        routes[jobs_route(CI_RUN)] = jobs(list(names))
+        return routes
+
+    def assert_contract(self, routes, expected):
+        report, github = sweep(routes, contract_run=str(CI_RUN))
+        self.assertFalse(report["ready"])
+        self.assertEqual(detail(report, "Contract matrix"), ("not ready", expected))
+        self.assertEqual(detail(report, "Core evidence")[0], "ready")
+        self.assertNotIn(CI_RUNS, github.calls)
+        return github
+
+    def test_the_named_run_is_read_directly_and_judged(self):
+        for event in ("workflow_dispatch", "schedule", "pull_request"):
+            with self.subTest(event=event):
+                report, github = sweep(self.routes(run(CI_RUN, event=event)), contract_run=str(CI_RUN))
+                self.assertTrue(report["ready"])
+                self.assertEqual(detail(report, "Contract matrix"),
+                                 ("ready", f"run {CI_RUN} attempt 1 ({event}): validate and "
+                                           f"{', '.join(LANES)} succeeded"))
+                self.assertEqual(github.calls[:2], [self.ROUTE, jobs_route(CI_RUN)])
+                self.assertNotIn(CI_RUNS, github.calls)
+
+    def test_the_named_run_is_judged_even_when_a_newer_run_exists(self):
+        routes = self.routes(run(CI_RUN, event="workflow_dispatch"), names=["validate", *LANES[:-1]])
+        routes[CI_RUNS] = {"workflow_runs": [run(CI_RUN + 1, event="workflow_dispatch")]}
+        self.assert_contract(routes, f"run {CI_RUN} attempt 1 (workflow_dispatch): {LANES[-1]}: absent")
+
+    def test_named_unfinished_or_unsuccessful_run_is_not_ready(self):
+        for fields, expected in (({"status": "queued", "conclusion": None}, "is queued"),
+                                 ({"conclusion": "failure"}, "concluded failure"),
+                                 ({"conclusion": MARKER}, "concluded unrecognized")):
+            with self.subTest(fields=fields):
+                github = self.assert_contract(self.routes(run(CI_RUN, event="workflow_dispatch", **fields)),
+                                              f"run {CI_RUN} attempt 1 (workflow_dispatch) {expected}")
+                self.assertNotIn(jobs_route(CI_RUN), github.calls)
+
+    def test_named_run_of_another_commit_is_never_ready(self):
+        other = "c" * 40
+        for head, commit in ((other, other[:12]), (None, "an unrecognized commit"),
+                             (HEAD.upper(), "an unrecognized commit"), (MARKER, "an unrecognized commit")):
+            with self.subTest(commit=commit, head=head):
+                routes = self.routes(run(CI_RUN, event="workflow_dispatch", head=head))
+                github = self.assert_contract(routes, f"run {CI_RUN} attempt 1 (workflow_dispatch) is for {commit}, "
+                                                      f"not the head; only a run of the head counts")
+                self.assertNotIn(jobs_route(CI_RUN), github.calls)
+
+    def test_named_run_must_be_this_repository_ci_run(self):
+        refused = f"run {CI_RUN} is not a ci.yml run of this repository"
+        for body in (core_run(CI_RUN), run(CI_RUN, event="push"), run(CI_RUN, head_owner="fork/example-repo"),
+                     run(CI_RUN, owner="fork/example-repo"), run(CI_RUN + 1), run(str(CI_RUN)),
+                     run(CI_RUN, workflow=".github/workflows/policy-locks.yml"),
+                     [], {"workflow_runs": [run(CI_RUN)]}):
+            with self.subTest(body=body):
+                github = self.assert_contract(self.routes(body), refused)
+                self.assertNotIn(jobs_route(CI_RUN), github.calls)
+
+    def test_command_line_names_the_contract_run(self):
+        github, out = FakeGitHub(self.routes(run(CI_RUN, event="workflow_dispatch"))), io.StringIO()
+        self.assertEqual(readiness.main(["--repo", REPO, "--head", HEAD, "--contract-run", str(CI_RUN)],
+                                        read=github, stdout=out), 0)
+        self.assertIn(f"| Contract matrix | ready | run {CI_RUN} attempt 1 (workflow_dispatch): validate and ",
+                      out.getvalue())
+        self.assertEqual(github.calls, [self.ROUTE, jobs_route(CI_RUN), CORE_RUNS, jobs_route(CORE_RUN)])
+
 class CoreEvidenceTests(unittest.TestCase):
     def assert_core(self, routes, expected, **options):
         report, github = sweep(routes, **options)
@@ -406,6 +534,9 @@ class RefusalTests(unittest.TestCase):
             (["--repo", REPO, "--head", HEAD + "\n"], "head_invalid"),
             (["--repo", REPO, "--head", HEAD, "--core-run", "0"], "core_run_invalid"),
             (["--repo", REPO, "--head", HEAD, "--core-run", "12a"], "core_run_invalid"),
+            (["--repo", REPO, "--head", HEAD, "--contract-run", "0"], "contract_run_invalid"),
+            (["--repo", REPO, "--head", HEAD, "--contract-run", "12a"], "contract_run_invalid"),
+            (["--repo", REPO, "--head", HEAD, "--contract-run", str(CI_RUN) + "\n"], "contract_run_invalid"),
         )
         for argv, category in cases:
             with self.subTest(argv=argv):

@@ -79,6 +79,26 @@ EXPECTED_TABLE = {
                    "rows"),
     "dashboard_config": ("websocket", "lovelace/config", "core.dashboard_configuration_read", True,
                          "config"),
+    # HAMCP-591 (Q-A, additive): the native list tools' rows, kept whole.
+    "label_rows": ("websocket", "config/label_registry/list", "core.non_device_registry_read", True, "rows"),
+    "state_rows": ("rest", "GET /states", "core.basic_rest_read", True, "rows"),
+    "category_rows": ("websocket", "config/category_registry/list", "core.basic_websocket_read", False,
+                      "scoped_rows"),
+    # HAMCP-591 (Q-A, additive): list_helpers' list-only collections, kept whole.
+    **{f"{domain}_list": ("websocket", f"{domain}/list", "core.basic_websocket_read", False, "rows")
+       for domain in ("schedule", "zone", "tag")},
+    # HAMCP-591 (Q-A, additive): list_dashboard_resources and get_assistant_exposure.
+    "dashboard_resources": ("websocket", "lovelace/resources", "core.basic_websocket_read", False, "listed"),
+    "dashboard_resource_mode": ("websocket", "lovelace/info", "core.basic_websocket_read", False, "info"),
+    "entity_exposure_entries": ("websocket", "config/entity_registry/get_entries", "core.basic_websocket_read",
+                                False, "exposure_entries"),
+    # HAMCP-591 (Q-A, additive): list_todo_lists' per-list item read (counts only).
+    "todo_items": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_items"),
+    # HAMCP-591 (Q-A, additive; B4): get_system_health's one bounded subscription.
+    "system_health": ("websocket", "system_health/info", "core.basic_websocket_read", False, "subscription"),
+    # HAMCP-591 (Q-A, additive; C8): get_overview's Core version and repair issues.
+    "core_config": ("websocket", "get_config", "core.basic_websocket_read", False, "info"),
+    "repair_issues": ("websocket", "repairs/list_issues", "core.basic_websocket_read", False, "issues"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -90,6 +110,9 @@ ATTESTING_CHECK = {
     "device_registry": "websocket_device_registry_list",
     "dashboards": "websocket_lovelace_dashboards_list",
     "dashboard_config": "websocket_lovelace_config_get",
+    # HAMCP-591: the same commands as ``label_registry`` and ``states``.
+    "label_rows": "websocket_label_registry_list",
+    "state_rows": "rest_states_list",
 }
 # HAMCP-501 W6 S1 b+: the body reads native search no longer has.
 REMOVED_READS = ("automation_config", "script_config", "scene_config")
@@ -144,6 +167,12 @@ def healthy():
                         "duration": "0:05:00", "restore": False}],
         "counter/list": [{"id": "synthetic_count_a", "name": "Synthetic counter", "icon": None,
                           "initial": 0, "minimum": None, "maximum": 10, "step": 1, "restore": True}],
+        # HAMCP-591: Core 2026.11.3 stored schedule, zone and tag items (synthetic).
+        "schedule/list": [{"id": "synthetic_schedule_a", "name": "Synthetic schedule", "icon": None,
+                           "monday": []}],
+        "zone/list": [{"id": "synthetic_zone_a", "name": "Synthetic zone", "icon": None, "latitude": 0.0,
+                       "longitude": 0.0, "radius": 100.0, "passive": False}],
+        "tag/list": [{"id": "synthetic_tag_a", "name": "Synthetic tag", "last_scanned": None}],
         # Core 2026.11.3 ``lovelace/dashboards/list`` and batched ``lovelace/config``
         # outcomes (HAMCP-447; synthetic).
         "lovelace/dashboards/list": [
@@ -276,7 +305,15 @@ class ContractTableTests(unittest.TestCase):
         for read in c.READS.values():
             last = read.command.rsplit("/", 1)[-1]
             # HAMCP-447: ``lovelace/config`` reads a dashboard configuration.
-            self.assertIn(last, {"states", "list", "related", "get_entries", "config"}, read.name)
+            # HAMCP-591: ``lovelace/resources`` lists the resources and
+            # ``lovelace/info`` reads the resource mode (Core 2026.11.3
+            # ``components/lovelace/websocket.py``; both only read).
+            # HAMCP-591 C8: ``get_config`` and ``repairs/list_issues`` only
+            # read (Core 2026.11.3 ``websocket_api/commands.py`` and
+            # ``components/repairs/websocket_api.py``; no admin check).
+            self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
+                                 "get_config", "list_issues"},
+                          read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         methods = []
@@ -326,7 +363,15 @@ class ContractTableTests(unittest.TestCase):
             self.assertFalse(hasattr(r, attribute), attribute)
         self.assertFalse(hasattr(CoreReadSession, "scene_config"))
         # HAMCP-447: a dashboard configuration is scored and dropped, never kept.
-        self.assertEqual({read.shape for read in c.READS.values()}, {"rows", "related", "entries", "config"})
+        # HAMCP-591: ``scoped_rows`` is the category registry list by scope;
+        # ``listed``, ``info`` and ``exposure_entries`` are the dashboard
+        # resource list, the resource mode and one entity's exposure;
+        # ``todo_items`` is one to-do list's items, kept only as counts;
+        # ``subscription`` is the bounded system health read (allowlisted
+        # values only); ``issues`` is the repairs list (HAMCP-591 C8).
+        self.assertEqual({read.shape for read in c.READS.values()},
+                         {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
+                          "exposure_entries", "todo_items", "subscription", "issues"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config", "GET /config/scene/config/{}"})
 
@@ -335,9 +380,14 @@ class ContractTableTests(unittest.TestCase):
         route = require_route(r.rest_route("states"), "GET")
         self.assertEqual(c.READS["states"].command, f"GET {route.template}")
         self.assertEqual(route.template, "/states")
-        # Only ``states`` has a route; S1 b+ removed the scene configuration GET.
+        # HAMCP-591: ``state_rows`` is the same reviewed route.
+        self.assertEqual(r.rest_route("state_rows"), r.rest_route("states"))
+        self.assertEqual(c.READS["state_rows"].command, c.READS["states"].command)
+        # Only ``states`` and ``state_rows`` have a route; S1 b+ removed the
+        # scene configuration GET.
         for name, arguments in (("states", ("x",)), ("scene_config", ()), ("scene_config", ("abc_1",)),
-                                ("area_registry", ()), ("search_related", ("light.kitchen",))):
+                                ("area_registry", ()), ("search_related", ("light.kitchen",)),
+                                ("state_rows", ("x",)), ("category_rows", ()), ("label_rows", ())):
             with self.subTest(name=name, arguments=arguments), self.assertRaises(c.CoreReadError) as error:
                 r.rest_route(name, *arguments)
             self.assertEqual(error.exception.reason, "invalid_arguments")
@@ -462,7 +512,7 @@ class InventoryTests(Base):
             with self.subTest(name):
                 self.calls.clear()
                 result = await session.inventory(name)
-                expected_call = (("rest", "GET", "/states", {}) if name == "states"
+                expected_call = (("rest", "GET", "/states", {}) if name in ("states", "state_rows")
                                  else ("command", {"type": read.command}))
                 self.assertEqual(self.calls, [expected_call])
                 self.assertEqual((result.status, result.reason, result.partial, result.dropped),
@@ -873,10 +923,38 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/helper_settings/service.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-591: the native list tools read through the same fixed
+            # Core read contracts and the session's INVALID marker.
+            ("ha_mcp_engineering/native_reads/contracts.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/native_reads/projections.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-591 C8: the overview counts areas with the same effective
+            # device and entity area rules (pure functions, no I/O).
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search.entities",
+                "ha_mcp_engineering.search.entities.effective_device_area_id",
+                "ha_mcp_engineering.search.entities.effective_entity_area_id")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
                 f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
+            # HAMCP-582: get_automation_config keeps only search/related's
+            # modelled item types and row ids (RELATED_TYPES, ROW_ID; no I/O).
+            ("ha_mcp_engineering/tools/compatibility.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            # HAMCP-592 (A1/A7): the native registry reads take the effective
+            # device and entity area rules, pure functions with no I/O.
+            ("ha_mcp_engineering/tools/compatibility.py", (
+                "ha_mcp_engineering.search.entities",
+                "ha_mcp_engineering.search.entities.effective_device_area_id",
+                "ha_mcp_engineering.search.entities.effective_entity_area_id")),
             # HAMCP-537: the tool binds the configuration files read
             # (config_files.read_bodies) with its known secrets.
             ("ha_mcp_engineering/tools/search.py", (

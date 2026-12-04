@@ -2,6 +2,378 @@
 
 Date: 2026-07-10
 
+## Script configuration (2.14.0 build, HAMCP-592)
+
+`get_script_config` is a native, read-only, Engineering-owned evidence tool
+(Josh, Q-J: "QJ a"):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `script_config_read_v1` (trust
+  profile `script-config-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- Core gate: `core.basic_rest_read` and `core.basic_websocket_read`. These
+  profiles admit the tool but do not attest the script config reads
+  themselves; the tool description says so.
+
+It reads one script by its key or `script.<key>`: `GET
+/api/config/script/config/<key>` for a closed key pattern, and
+`script/config` for `script.<key>` only after a 404. The storage key is the
+`unique_id` of the script's entity registry row, read with
+`config/entity_registry/get_entries` under the tool's own Core lease (as
+`get_automation_config`); when that lease is not admitted, the key passed is
+read, `metadata.category` is null and `enrichment_notes` names
+`enrichment_not_admitted`. `data` is the config as Home Assistant holds it,
+with nothing added. `metadata` carries `config_source` (`stored` or
+`loaded`), `script_id`, `entity_id`, `config_hash` (null with
+`config_hash_unavailable_reason` `loaded_config`, `redacted` or
+`unhashable`), `category` and `enrichment_notes`. A config too large for
+the reply is cut and `data.response_completeness` says what was left out.
+Nothing from a refused input is reflected. It never runs, changes, reloads
+or deletes a script. The delegated `ha_config_get_script` stays (Josh, "Qp
+1").
+
+## Overview (2.14.0 build, HAMCP-591)
+
+`get_overview` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; C8 "version,
+counts, repairs, update_available only"; Q-A for its two new reads):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `overview_read_v1` (trust profile
+  `overview-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- Core gate: `core.basic_rest_read`, `core.basic_websocket_read`,
+  `core.non_device_registry_read` and `core.direct_device_registry_read`.
+
+It reads `GET /api/states`, `get_config`, the area, entity and device
+registries and `repairs/list_issues`. It returns the Core version, entity
+counts by domain with unavailable and unknown counts, entity counts by
+registry area id, the active repair issues (ten fixed fields) with the
+dismissed count, and the `update.*` entity ids that are `on`. No location,
+coordinate, time zone, URL, path, component list, name, state text,
+attribute or translation placeholder is returned (sheet B1). The first 100
+domains and areas, 50 repairs and 64 update entity ids are returned; the
+rest are counted and the result is partial. It does not read ha-mcp's
+opt-in visibility filter (HAMCP-499), so in a house with that filter on,
+hidden entities are counted and a hidden `update.*` entity that is `on` is
+named. It never changes, dismisses or ignores a
+repair or installs an update. The delegated `ha_get_overview` stays until
+2.15 (sheet C8; B8: "the twins stay").
+
+## System health (2.14.0 build, HAMCP-591)
+
+`get_system_health` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; B4 "bounded
+subscription in the WebSocket client, with a security section"):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `system_health_read_v1` (trust
+  profile `system-health-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` true;
+- Core gate: `core.basic_websocket_read`.
+
+It opens one bounded `system_health/info` subscription (10 s, 256 frames,
+1 MiB, always closed) and returns the `homeassistant`, `hassio` and `cloud`
+values `ha_get_system_health` returns, typed values reduced to `pending`,
+`failed` or `ok`, with each domain's status and the other domains' names.
+No URL, date, error text, `manage_url` or other domain's info is returned.
+It is open world because Core, when asked for system health, checks that
+it can reach the Home Assistant Cloud and version servers; Engineering
+itself contacts only Core. It does not read ha-mcp's opt-in visibility
+filter (HAMCP-499); it returns no entity id, so the filter has nothing to
+hide in it. The delegated `ha_get_system_health` stays (sheet B8).
+
+## Zone list and to-do list list (2.14.0 build, HAMCP-591)
+
+`list_zones` and `list_todo_lists` are native, read-only, Engineering-owned
+evidence tools (Josh, 2.14.0 decision sheet: "All as recommended"; Q-A for
+the one new read):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policies `zone_list_read_v1` and
+  `todo_list_read_v1` (trust profiles `zone-list-read-v1` and
+  `todo-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- Core gate: `list_zones` needs `core.basic_rest_read` and
+  `core.non_device_registry_read`; `list_todo_lists` needs
+  `core.basic_rest_read` and `core.basic_websocket_read`.
+
+`list_zones` reads the `zone.*` rows of `GET /api/states` and the entity
+registry. Each zone returns `entity_id`, `name`, `icon`, `radius`, `passive`,
+`editable`, `source` (`storage` with its stored `zone_id`, `not_stored` for
+a YAML zone or `zone.home`, null when the registry cannot say) and
+`person_count` and `device_tracker_count`. Latitude, longitude and the
+person and device tracker ids are never returned (sheet C3: "withhold
+latitude/longitude and person/tracker ids"). `zone.home`'s name is
+returned like every other zone's (Josh, Q-F: "QF 2"). It never creates,
+changes or deletes a zone.
+
+`list_todo_lists` reads the `todo.*` rows of `GET /api/states` and, for the
+page's lists only, `todo/item/list` once per list. Each list returns
+`entity_id`, `name`, `icon`, `supported_features` and `item_counts`
+(`total`, `needs_action`, `completed`, `no_status`, `unrecognized`). No
+item's text, uid, due date or description is returned (sheet C4:
+"list-level only (entity_id, name, item counts by status); no item text").
+A list whose items cannot be read has `item_counts` null and the result is
+partial. It never adds, changes, moves or removes an item.
+
+Both page up to 200 (default 100) by `entity_id` with the shared PC-1
+cursor. Neither reads ha-mcp's opt-in visibility filter (HAMCP-499), so in
+a house with that filter's enforce mode on, hidden zones and to-do lists are
+listed. The delegated `ha_get_zone` and `ha_get_todo` stay (sheet B1: "keep
+ha_get_zone, ha_get_todo, ha_get_overview until 2.15").
+
+## Dashboard resource list and assistant exposure (2.14.0 build, HAMCP-591)
+
+`list_dashboard_resources` and `get_assistant_exposure` are native,
+read-only, Engineering-owned evidence tools (Josh, 2.14.0 decision sheet:
+"Approve sheet as recommended"; Q-A for their three new reads):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policies `dashboard_resource_list_read_v1`
+  and `assistant_exposure_read_v1` (trust profiles
+  `dashboard-resource-list-read-v1` and `assistant-exposure-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- each mapped to `core.basic_websocket_read` alone in the HAMCP-164 Core
+  gate.
+
+`list_dashboard_resources` reads `lovelace/resources` and the resource mode
+from `lovelace/info`. Each resource returns `resource_id` (Core's stored id,
+or `position-NNNNN` for a YAML resource, its 1-based position in Core's
+reply) with `id_kind`, `type` (`js`, `css`, `module` or `html`) and `url`.
+A URL's query string, fragment and user information are never returned
+(sheet B2: "query string stripped (tokens can live there)"; the fragment and
+user information are withheld for the same reason); `url_withheld` names
+the parts removed. In safe mode Core lists no resources. Pages of up to 200
+(default 100) by `resource_id` with the shared PC-1 cursor. A drifted field,
+dropped rows or an unreadable resource mode make the result partial with
+reasons (a resource without an id is kept only when the mode reads `yaml`);
+an unreadable resource list refuses the call. It never creates,
+changes or deletes a resource.
+
+`get_assistant_exposure` reads one entity's registry entry
+(`config/entity_registry/get_entries` for one strict `entity_id`) and
+returns, for `cloud.alexa`, `cloud.google_assistant` and `conversation`,
+the stored `should_expose` (true, false, or null when nothing is stored),
+with `is_exposed_anywhere`. No other registry field is returned. An entity
+without a registry entry is `not_registered`, every value null and the
+result partial. `homeassistant/expose_entity/list` is never sent (sheet B3:
+"per-entity reads only now"). It never changes exposure. Neither tool
+reads ha-mcp's opt-in visibility filter (HAMCP-499), so in a house with that
+filter's enforce mode on, `get_assistant_exposure` answers for a hidden
+entity; `list_dashboard_resources` returns no entity id field, but a
+hidden entity id in a resource URL's path is returned (one only in the
+stripped query, fragment or user information is not).
+
+The delegated `ha_config_list_dashboard_resources` and
+`ha_get_entity_exposure` stay (named-OKs record, B8: "keep the rest until
+their gaps close in 2.15").
+
+## Helper list (2.14.0 build, HAMCP-591)
+
+`list_helpers` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; Q-A for its
+three new list-only reads):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `helper_list_read_v1` (trust profile
+  `helper-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_websocket_read` and `core.non_device_registry_read`
+  in the HAMCP-164 Core gate.
+
+It lists one UI (storage) helper type, chosen by the required `helper_type`
+(`input_boolean`, `input_number`, `input_select`, `input_text`,
+`input_datetime`, `input_button`, `timer`, `counter`, `schedule`, `zone` or
+`tag`), from that type's `<type>/list` command and the entity registry: each
+helper's stored id, entity id, name (the registry name, else the registry's
+original name, else the stored name), the stored name as `original_name`
+(only when resolved) and `entity_status`
+(`resolved`, `not_registered` or `unresolved`). An entity is matched only by
+its registry platform equal to the type and its unique id equal to the stored
+id; two claims, or a claim beside a registry row whose platform or unique id
+has drifted, leave the helper `unresolved` rather than guess. Every stored
+setting is withheld; `get_helper_settings` reads the settings of the
+`input_*` types, `timer` and `counter`, not those of `schedule`, `zone`
+or `tag` (a zone's state attributes, which `get_entity` returns, carry its
+latitude, longitude and radius). A drifted field is null and named in `invalid_fields`. Pages of up to 200 (default 100) by id
+with the shared PC-1 cursor, bound to `helper_type`. An unreadable entity
+registry, a drifted field or dropped rows make the result partial with
+reasons; an unreadable helper collection refuses the call. It never creates,
+changes, reloads or deletes a helper. It does not read ha-mcp's opt-in
+visibility filter (HAMCP-499), so in a house with that filter's enforce mode
+on, hidden helpers are listed. The delegated `ha_config_list_helpers`
+stays: it also lists `person` and config-flow helpers, which this tool does
+not read (named-OKs record beside Q-A: "ha_config_list_helpers stays").
+
+## Label, category and group lists (2.14.0 build, HAMCP-591)
+
+`list_labels`, `list_categories` and `list_groups` are native, read-only,
+Engineering-owned evidence tools (Josh, 2.14.0 decision sheet: "Approve
+sheet as recommended"; Q-A for their three fixed reads):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policies `label_list_read_v1`,
+  `category_list_read_v1` and `group_list_read_v1` (trust profiles
+  `label-list-read-v1`, `category-list-read-v1` and `group-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped in the HAMCP-164 Core gate to `core.non_device_registry_read`
+  (labels), `core.basic_websocket_read` (categories) and
+  `core.basic_rest_read` (groups).
+
+`list_labels` lists the label registry (`config/label_registry/list`): each
+label's id, name, color, icon, description and created/modified times, with
+an optional `label_id` filter. `list_categories` lists one scope's category
+registry (`config/category_registry/list` with a required `scope`): each
+category's id, name, icon and created/modified times, with an optional
+`category_id` filter. `list_groups` lists every `group.*` entity from
+`GET /api/states`: its object id, friendly name, icon, state, member entity
+ids (at most 200, with the full count and a truncation flag), order, auto,
+state times and context (`id`, `parent_id`, `user_id`; sheet B2). Each
+filter is a closed pattern; a value outside it refuses the call before any
+read. A drifted field is null and named in `invalid_fields`. Pages of up to
+200 (default 100) by identity with the shared PC-1 cursor, bound to the
+filters. A drifted field, dropped rows, a capped member list, or a redaction
+or truncation makes the result partial with reasons; an unreadable source
+refuses the call. None of them creates, changes, reloads or deletes
+anything. None reads ha-mcp's opt-in visibility filter (HAMCP-499), so in a
+house with that filter's enforce mode on, `list_groups` lists hidden groups
+and hidden member ids. Labels and categories have no entity id field, but
+an entity id written in a label's name, description or icon, or a
+category's name or icon, is returned as text. The delegated
+`ha_config_get_label`, `ha_config_get_category` and
+`ha_config_list_groups` are unchanged; their retirement is a later PR
+(sheet B8).
+
+## Scene list (2.14.0 build, HAMCP-445, HAMCP-591)
+
+`list_scenes` is a native, read-only, Engineering-owned evidence tool
+(Josh, 2.14.0 decision sheet: "Approve sheet as recommended"):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `scene_list_read_v1`
+  (trust profile `scene-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- mapped to `core.basic_rest_read` and `core.non_device_registry_read` in the
+  HAMCP-164 Core gate.
+
+It lists every `scene.*` entity from `GET /api/states` with its friendly
+name, icon, stored scene id (the `id` attribute, null for an integration
+scene), member entity ids (at most 200, with the full count and a truncation
+flag) and its platform from the entity registry with `platform_status`
+(`resolved`, `not_registered` or `unresolved`). A scene's state (its last
+activation time), its context and every other attribute are not returned;
+a drifted field is null and named in `invalid_fields`. Pages of up to 200
+(default 100) by `entity_id` with the shared PC-1 cursor. An unreadable
+entity registry, a drifted field, a capped member list, or a redaction or
+truncation makes the result partial with reasons; unreadable states refuse
+the call. It never activates, creates, changes, reloads or deletes a scene,
+and never reads a scene body. It does not read ha-mcp's opt-in visibility
+filter (HAMCP-499), so in a house with that filter's enforce mode on, hidden
+scenes and hidden members are listed. The delegated `ha_config_get_scene`
+is unchanged.
+
+## Dashboard view and card slices (2.14.0 build, HAMCP-594)
+
+There is no new tool, route, upstream argument, permission or Home Assistant
+write (Josh, decision sheet B11: "594 view + card_path"). Two public inputs
+are added to one read tool.
+
+**`get_dashboard_config`**
+- New optional `view`: a strict integer from 0 to 9999 (position in `views`)
+  or a strict string of 1 to 256 characters (an exact view `path`). New
+  optional `card_path` (needs `view`): a JSON pointer inside that view of 2 to
+  256 characters and at most 16 parts. Malformed values are refused as
+  `invalid_request` before any upstream call.
+- The upstream call is unchanged: the same exact `url_path` read with
+  `include_screenshot=false`, with the same arguments. The whole configuration
+  is still verified and sanitized first; the slice is cut from the sanitized
+  whole. Both hashes, the redaction counts and completeness describe the whole
+  configuration, so a redacted value stays redacted in every slice.
+- A slice adds `selection`, `configuration_scope` (`view` or `card_path`) and
+  `view_index` (each view's position, path, title, card count and compact
+  JSON size). An oversize slice is refused as `response_too_large` naming the
+  selection. A view that is absent or ambiguous, a pointer that does not
+  resolve, or a dashboard without a `views` list (such as a strategy
+  dashboard) is refused as `invalid_request` with `failure_category`
+  `invalid_selection` and both hashes; it is not counted as a provider
+  failure.
+- Without `view` the reply is unchanged.
+- The tool's `tool_call` audit row records `view` and `card_path` (Josh,
+  Q-E: "QE yes"). Each is kept only when the provider's own checks accept it
+  (`card_path` also needs a valid `view`); an absent or invalid value is
+  recorded as `null` and never copied. A refused read's row (`validation`
+  `rejected`) also records `url_path` (Josh, Q-E2: "QE2 a") when the
+  provider's canonical `url_path` check accepts it, else `null`; rejected
+  text is never copied.
+
+## Automation trace paging, sections and entity ids (2.14.0 build, HAMCP-592)
+
+There is no new tool, route, permission or Home Assistant write (Josh,
+decision sheet B5: "traces: paging, counts, sections, dedupe"). Public inputs
+are added to two read tools, and `list_automation_traces` adds reply keys.
+
+**Both tools**
+- `automation_id` also takes an automation entity_id
+  (`automation.<object_id>`). It is resolved to Core's trace id by one
+  `config/entity_registry/get_entries` read, as ha-mcp 9.2.0 does: the
+  entry's `unique_id` when it is a storage id, else the object id. That read
+  adds the requirement `core.basic_websocket_read` for the entity_id form
+  only; a storage id makes no extra read. The entity_id is echoed only when
+  the registry has an entry. Any other dotted id (such as a `script.` id) is
+  refused as `invalid_identifier` before any read. ha-mcp's tool also takes
+  script ids; that stays a parity gap, so `ha_get_automation_traces` is not
+  retired.
+
+**`list_automation_traces`**
+- New optional `limit` (1 to 100, default 100: the headers one read keeps;
+  ha-mcp's 1 to 50 is inside it), `offset` (from 0) and `order` (`newest`,
+  the default, or `oldest`). Values outside these are refused as
+  `invalid_request` before any read. Without them the page is what the tool
+  returned before.
+- The reply adds `automation_id`, `total_available`, `offset`, `order` and
+  `has_more`. `returned` counts the page; `retention` still counts every
+  stored run.
+
+**`get_automation_trace`**
+- New optional `sections` (comma-separated, from `trigger`, `conditions`,
+  `actions`, `config`, `error`, `logbook` and `context`) and `deduplicate`
+  (boolean), with `view="full"` only; the summary view refuses them. The
+  run's header always stays (`run_id`, `state`, `script_execution`, `timestamp`,
+  `domain`, `item_id`, `last_step` and the top-level `trigger`); `config` also
+  keeps `blueprint_inputs`. The cut is made before the trace sanitizer, so a
+  value outside the selection never reaches the reply. Core's `trace/get`
+  sends no logbook entries, so `logbook` selects nothing.
+- `deduplicate` leaves out an action step's `changed_variables` when they
+  equal the previous action step's.
+- Metadata adds `automation_id`, `sections` and `deduplicated` when they
+  apply. With none of the new inputs and a storage id, the full view is still
+  the 2.11.0 body byte for byte.
+- The `tool_call` audit row keeps `sections` and `deduplicate` as passed,
+  like the tool's other arguments, under the audit sanitizer and payload cap.
+
 ## Stuck watch snapshots (2.13.0 build, HAMCP-389)
 
 There is no new tool, route, permission or Home Assistant write (Josh, B6:
@@ -26,13 +398,120 @@ deletion becomes reachable.
   the flag.
 - Watch rows add `oldest_held_at` (the capture time of the oldest held
   snapshot, from the index), the runtime-only `recent_protected_count` (runs
-  refused as `failures_protected` in the last hour) and `stuck` (at quota and
-  `recent_protected_count` above 0). `counter_scopes` names the new count.
-- Server health adds `stuck` (at most 10 watches, the most refusals first) and
-  `stuck_count`, refreshed at the next store transaction.
+  refused as `failures_protected` in the last hour) and `stuck`.
+  `counter_scopes` names the new count.
+- Since 2.4.2-beta.18 (HAMCP-595), `stuck` is decided from the persisted
+  index, so it survives a restart and the end of the one-hour window. A watch
+  at its quota is `stuck` when one of two things holds:
+  - it refused a run in the last hour (`stuck_basis: "observed_refusal"`); or
+  - its held snapshots leave nothing the eviction rule would replace for a new
+    non-failure run (`stuck_basis: "quota_full_unevictable"`). An example is an
+    `executed` watch holding only failures.
+  Otherwise `stuck_basis` is null. A store read error reports not stuck.
+  The `set_automation_trace_watch` description and the stuck comment in
+  `trace_snapshots/contracts.py` now state this rule (Q-D, text only).
+- Server health adds `stuck` (at most 10 watches, the most recent refusals
+  first, each with `stuck_basis`) and `stuck_count`, refreshed at the next
+  store transaction.
 
 **Store.** Unchanged: no new stored key, sidecar field or slot model. The new
 counts are held in memory and reset on restart.
+
+## Approval effect on change plans (2.14.0 build, HAMCP-574)
+
+There is no new tool, route, permission, write or stored field (2.14.0
+decision sheet B11, approved by Josh: "additive approval_effect field"). One
+read-only field is added.
+
+**`get_change_plan`, `list_change_plans`**
+- Each plan adds `approval_effect`. It is null unless
+  `approval_bundle_state` is `fully_approved`. Then it holds:
+  - `effect`: `dispatch_authorized` when the approval check for the stored
+    approval kind passes (the check apply runs for an apply approval, the
+    check rollback runs for a rollback approval), or
+    `approved_not_dispatchable` when it fails. Examples of the second are an
+    approval without a named principal, an expired approval window, and an
+    older record whose plan status is no longer `approved`. A fully approved
+    rollback reads `dispatch_authorized` while `apply_allowed` stays false
+    and apply is still refused.
+  - `reason`: null, or the error code that check returns
+    (for example `external_approval_required`).
+  - `last_apply_refusal`: the error code of the last apply refused since the
+    latest approval grant (for example `stale_target_state`), or null. A
+    stored code that is not a known error code reads `unrecognized`.
+- `approval_bundle_state` keeps the stored value. The field is computed on
+  each read; the record is never rewritten, and apply still makes its own
+  check.
+- The compact `get_change_plan` core keeps the field. The
+  `change-plan-observability-v1` canonical summary, pending-approval
+  responses and audit rows are unchanged.
+
+## Changes without a new tool (2.4.2-beta.18)
+
+The 2.4.2-beta.18 items add 12 native read-only tools, each in its section
+above, and no route to a new Home Assistant write, permission or add-on
+option. The catalog is 129 tools: 103 Engineering (78 native and 25
+canonical) and 26 delegated reads, or 130 with the optional
+`ha_config_get_yaml` enabled (27 delegated). No tool is removed and no
+delegated read retires (Josh, "Qp 1"). Dashboard slices (HAMCP-594),
+trace paging (HAMCP-592) and `approval_effect` (HAMCP-574) are in their
+sections above.
+
+- **`get_entity` and `get_automation_config` (HAMCP-582).** `get_entity`
+  takes up to 50 entity_ids and `fields`/`attribute_keys` projections.
+  `get_automation_config` adds `metadata.config_hash` (null with a reason when
+  the loaded config is served or a value is redacted), the entity registry
+  row, category, references and `search/related`, read under a separate
+  enrichment lease; when that is not admitted they are null with
+  `enrichment_not_admitted`. `tests/test_hamcp541_parity_matrix.py` marks
+  each delegated field parity, equivalent, gap or accepted.
+- **`list_entity_registry` and `list_areas` (HAMCP-592).** Exact lookup by
+  `entity_ids` (up to 50) or `unique_id` returning the full row with
+  effective area, floor and label names; exact `domain` and `platform`
+  filters; `options` only from a closed allowlist, the rest counted in
+  `options_withheld`. `list_areas(view="floors")` lists floors and their
+  areas.
+- **`list_devices` (HAMCP-592).** `detail_level="full"`, exact lookup by
+  `device_id` or `entity_id`, and `area_id`, `integration` and
+  `manufacturer` filters. Every row adds `integration_type`,
+  `integration_sources`, `effective_area_id`, `sw_version` and
+  `via_device_id`. Connections and identifiers outside the reviewed
+  HAMCP-319 formats are withheld and counted in `registry_pairs_withheld`.
+  A cursor minted with the new inputs carries a new binding; a plain cursor
+  keeps its 2.13 binding.
+- **`get_history`, `render_template` and `list_services` (HAMCP-592).**
+  `get_history` adds a structured reply, `source="statistics"`, closed
+  `fields` and `statistic_types` lists and `omitted_offsets`; `entity_id`
+  is no longer schema-required. `render_template` returns
+  `{"success", "result", "template"}` (breaking for a client that read the
+  bare text). `list_services` adds paging (up to 200), `query`,
+  `detail_level`, `service_fields`, `fields` and `omitted_services`. Both
+  paged reads fail `page_exceeds_response_limit` when no row fits.
+- **`get_blueprint` (HAMCP-592; Josh, "QN 1").** `data` is the file text
+  after the strict sanitizer; `metadata` adds `path`, `domain`, `name`,
+  `blueprint_metadata`, `inputs` and `config`. A failed scan returns `data`
+  `[REDACTED:sanitization_failure]`. `used_by` is not served (HAMCP-601).
+  The description still says raw YAML (a pinned public descriptor).
+- **`entity_dependency_analysis` (HAMCP-592; Josh, "QI approve", "QL a",
+  "QM 2").** Stored scripts are read natively (`stored_native`, provider
+  `direct_ha_api`) instead of through `ha_config_get_script`; a body the
+  sanitizer would redact is analyzed, not refused. Configuration paths,
+  blueprint input names, path evidence and the dynamic-reference warning
+  path leave through the strict sanitizer, as `sha256:` digests where it
+  would change them.
+- **Validation audit (HAMCP-582; Josh, "QH a").** A refusal with more than
+  one validation error is audited with field names only, like a
+  single-error refusal.
+- **`get_integration_inspection` (HAMCP-463).** Alarmo reads are bound to
+  reply shapes, not Alarmo 1.10.19: `source_binding` `reply_shape_checks`,
+  `observed_manifest_version` the installed version or `unrecognized`;
+  `integration_version_unsupported` no longer occurs and
+  `adapter_contract_sha256` changes once. Identity checks are unchanged.
+- **`ha_search` (HAMCP-596).** `not_searched` adds `body_id_withheld`.
+- **Trace watches and audit (HAMCP-576, 585, 595).** `get_state_runs` reads
+  the window start once more so a change 1 ms before it is not missed; the
+  trace snapshot `tool_call` audit row records `drop_snapshots`; `stuck`
+  is decided from the persisted index and adds `stuck_basis`.
 
 ## Changes without a new tool (2.4.2-beta.17)
 
@@ -495,8 +974,11 @@ or write path. The native search row is the last one below.
     (numeric values included), then dropped; `metadata.config_bodies` is
     `files_as_saved`. A failed read leaves those rows name-only
     (`not_searched` `body_source_failed`); a file item with no loaded entity
-    raises the `config_files_differ` warning. Scenes are matched from their
-    Core state attributes. Neither has a fallback.
+    raises the `config_files_differ` warning. A file item whose automation
+    id or script key was withheld is never tied or shown and is counted as
+    `not_searched` `body_id_withheld` (HAMCP-596, 2.14.0); that count is in
+    file items, while `body_not_read` counts entities. Scenes are matched
+    from their Core state attributes. Neither has a fallback.
   - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
     `search_types` asks for them. The engine reads
     `lovelace/dashboards/list` and each chosen storage dashboard's

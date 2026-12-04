@@ -280,26 +280,40 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_history",
         "get_history_slices",
         "get_logbook",
+        "get_overview",  # HAMCP-591
         "get_recorder_settings",
+        "get_script_config",  # HAMCP-592 PR-5
         "get_state_runs",  # HAMCP-547
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
+        "list_groups",  # HAMCP-591
+        "list_scenes",  # HAMCP-445
+        "list_todo_lists",  # HAMCP-591
+        "list_zones",  # HAMCP-591
     ],
     "core.basic_websocket_read": [
         "capture_automation_baseline",
         "create_addon_restart_plan",
         "create_backup_plan",
+        "get_assistant_exposure",  # HAMCP-591
         "get_backup_inventory",
         "get_configuration_definitions",
         "get_error_log",
         "get_helper_settings",  # HAMCP-519
         "get_integration_inspection",
+        "get_overview",  # HAMCP-591
         "get_recorder_settings",
+        "get_script_config",  # HAMCP-592 PR-5
         "get_state_runs",  # HAMCP-547
         "get_statistics",  # HAMCP-547
+        "get_system_health",  # HAMCP-591
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
         "list_blueprints",
+        "list_categories",  # HAMCP-591
+        "list_dashboard_resources",  # HAMCP-591
+        "list_helpers",  # HAMCP-591
+        "list_todo_lists",  # HAMCP-591
     ],
     "core.config_entry_helper_options_operation": ["create_helper_options_plan"],
     "core.configuration_delete_operation": ["create_configuration_delete_plan"],
@@ -339,6 +353,7 @@ EXPECTED_AFFECTED_TOOLS = {
     ],
     "core.direct_device_registry_read": [
         "capture_automation_baseline",
+        "get_overview",  # HAMCP-591
         "ha_search",  # HAMCP-501 W6
         "list_devices",
     ],
@@ -360,10 +375,15 @@ EXPECTED_AFFECTED_TOOLS = {
         "dashboard_integrity_analysis",
         "get_configuration_definitions",
         "get_helper_settings",  # HAMCP-519
+        "get_overview",  # HAMCP-591
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
         "list_areas",
         "list_entity_registry",
+        "list_helpers",  # HAMCP-591
+        "list_labels",  # HAMCP-591
+        "list_scenes",  # HAMCP-445
+        "list_zones",  # HAMCP-591
     ],
     "core.script_trace_read": ["get_script_trace", "list_script_traces"],
     "core.security_metadata_read": ["get_security_metadata"],  # HAMCP-134

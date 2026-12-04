@@ -335,6 +335,42 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # HAMCP-519: the input_*/list collections and config/entity_registry/list
     # (helper_settings.contracts.CORE_REQUIREMENTS; a test pins the equality).
     "get_helper_settings": ("core.basic_websocket_read", "core.non_device_registry_read"),
+    # HAMCP-445/591: GET /api/states and config/entity_registry/list
+    # (native_reads.contracts.SCENES.requirements; a test pins the equality).
+    "list_scenes": ("core.basic_rest_read", "core.non_device_registry_read"),
+    # HAMCP-591: config/label_registry/list, config/category_registry/list
+    # and GET /api/states (native_reads.contracts LABELS, CATEGORIES and
+    # GROUPS requirements; a test pins each equality).
+    "list_labels": ("core.non_device_registry_read",),
+    "list_categories": ("core.basic_websocket_read",),
+    "list_groups": ("core.basic_rest_read",),
+    # HAMCP-591: one <type>/list storage collection and
+    # config/entity_registry/list (native_reads.contracts.HELPERS.requirements).
+    "list_helpers": ("core.basic_websocket_read", "core.non_device_registry_read"),
+    # HAMCP-591: lovelace/resources and lovelace/info; one entity's
+    # config/entity_registry/get_entries (native_reads.contracts
+    # DASHBOARD_RESOURCES and ASSISTANT_EXPOSURE requirements).
+    "list_dashboard_resources": ("core.basic_websocket_read",),
+    "get_assistant_exposure": ("core.basic_websocket_read",),
+    # HAMCP-591: GET /api/states with config/entity_registry/list, and GET
+    # /api/states with todo/item/list (native_reads.contracts ZONES and
+    # TODO_LISTS requirements).
+    "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),
+    "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),
+    # HAMCP-591 B4: the one bounded system_health/info subscription
+    # (native_reads.contracts.SYSTEM_HEALTH.requirements).
+    "get_system_health": ("core.basic_websocket_read",),
+    # HAMCP-591 C8: GET /api/states, get_config, the area, entity and device
+    # registries and repairs/list_issues (native_reads.contracts.OVERVIEW.requirements).
+    "get_overview": (
+        "core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",
+        "core.direct_device_registry_read",
+    ),
+    # HAMCP-592 PR-5: GET /api/config/script/config/<key>, script/config
+    # after a 404, and one entity's config/entity_registry/get_entries (that
+    # one under the tool's own enrichment lease). The script config routes are
+    # unattested by the basic profiles (disclosed in the tool description).
+    "get_script_config": ("core.basic_rest_read", "core.basic_websocket_read"),
     # HAMCP-225: trace/list and trace/get with domain automation only.
     "capture_automation_trace": ("core.automation_trace_read",),
     "render_template": ("core.template_semantics",),
@@ -837,6 +873,36 @@ def static_tool_requirements(
         # its target is refused.
         requirements = (LABEL_PROFILE,)
 
+    elif tool_name == "list_entity_registry" and _entity_registry_lookup(arguments):
+        # HAMCP-592 (A1): an exact lookup reads get_entries and the device,
+        # area, floor and label registries for its enrichment. A malformed
+        # lookup keeps the full set; its target is refused.
+        requirements = (
+            *requirements,
+            "core.basic_websocket_read",
+            "core.direct_device_registry_read",
+        )
+
+    elif tool_name == "list_devices" and _device_entities_read(arguments):
+        # HAMCP-592 (A8): a device lookup or full detail also reads the
+        # entity registry. A malformed value keeps the full set; the call
+        # itself is refused.
+        requirements = (*requirements, "core.non_device_registry_read")
+
+    elif (tool_name in ("list_automation_traces", "get_automation_trace")
+          and _automation_entity_form(arguments)):
+        # HAMCP-592 B5: an automation entity_id is resolved to its trace
+        # store id through get_entries before the trace read. A malformed
+        # dotted id is refused before any read.
+        requirements = (*requirements, "core.basic_websocket_read")
+
+    elif (tool_name == "get_history" and isinstance(arguments, dict)
+          and arguments.get("source") == "statistics"):
+        # HAMCP-592 (A2): the statistics source reads the recorder over the
+        # WebSocket, as get_statistics does; the time-zone read (/config),
+        # used for metadata, stays on REST.
+        requirements = (*requirements, "core.basic_websocket_read")
+
     elif tool_name == "ha_search":
         # HAMCP-447: the requirements of the reads the engine itself would
         # issue for these arguments, so a search that reads dashboards also
@@ -853,6 +919,29 @@ def static_tool_requirements(
         requirements = (*requirements, *core_contracts.requirements_for(reads))
 
     return tuple(sorted(set(requirements)))
+
+
+def _entity_registry_lookup(arguments: Any) -> bool:
+    if not isinstance(arguments, dict):
+        return False
+    return arguments.get("entity_ids") is not None or arguments.get("unique_id") not in (None, "")
+
+
+def _automation_entity_form(arguments: Any) -> bool:
+    if not isinstance(arguments, dict):
+        return False
+    automation_id = arguments.get("automation_id")
+    return isinstance(automation_id, str) and "." in automation_id
+
+
+def _device_entities_read(arguments: Any) -> bool:
+    if not isinstance(arguments, dict):
+        return False
+    return (
+        arguments.get("device_id", "") != ""
+        or arguments.get("entity_id", "") != ""
+        or arguments.get("detail_level", "summary") != "summary"
+    )
 
 
 def _label_plan_assigns_nothing(arguments: Any) -> bool:

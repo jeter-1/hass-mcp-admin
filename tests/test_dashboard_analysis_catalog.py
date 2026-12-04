@@ -147,8 +147,25 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "ha_search",  # + HAMCP-501 W6
                           "get_helper_settings",  # + HAMCP-519
                           "get_statistics",  # + HAMCP-547
-                          "get_state_runs"})  # + HAMCP-547
-        # HAMCP-541 is undone first: it is newer than every other change to its two tools.
+                          "get_state_runs",  # + HAMCP-547
+                          "list_scenes",  # + HAMCP-445
+                          "list_labels", "list_categories", "list_groups",  # + HAMCP-591
+                          "list_helpers",  # + HAMCP-591
+                          "list_dashboard_resources", "get_assistant_exposure",  # + HAMCP-591
+                          "list_zones", "list_todo_lists",  # + HAMCP-591
+                          "get_system_health",  # + HAMCP-591
+                          "get_overview",  # + HAMCP-591
+                          "get_script_config"})  # + HAMCP-592 PR-5
+        # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
+        from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
+        current = without_hamcp594_descriptor_changes(self, current)
+        # HAMCP-582 is undone next: it is newer than every other change to its two tools.
+        from hamcp582_descriptor_changes import without_hamcp582_descriptor_changes  # + HAMCP-582
+        current = without_hamcp582_descriptor_changes(self, current)
+        # HAMCP-592 is undone next: it is newer than every other change to its two tools.
+        from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
+        current = without_hamcp592_descriptor_changes(self, current)
+        # HAMCP-541 is undone next: it is newer than every other change to its two tools.
         from hamcp541_descriptor_changes import without_hamcp541_descriptor_changes  # + HAMCP-541
         current = without_hamcp541_descriptor_changes(self, current)
         # HAMCP-578 is undone next: it is newer than every other change to its two tools.

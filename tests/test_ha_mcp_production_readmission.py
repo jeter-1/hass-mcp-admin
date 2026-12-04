@@ -2718,17 +2718,17 @@ class SignedGatewayReadmissionTests(
             {generation},
         )
         registered = gateway._registered_tool_registry.snapshot()
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 103)  # HAMCP-445: + list_scenes; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         # HAMCP-290: the delegated ha_get_hacs_info is retired (Josh,
         # 2026-11-08), so 25 matched reads expose 24 (85 + 24 = 109; HAMCP-134: +1 static; HAMCP-297: +1 static).
         # HAMCP-501 W6: ha_search is matched internal-only, so 23 are
         # exposed and the native ha_search keeps the total at 111 (112 with
-        # HAMCP-519 get_helper_settings; 113 with HAMCP-547 get_statistics; 114 with get_state_runs).
+        # HAMCP-519 get_helper_settings; 113 with HAMCP-547 get_statistics; 114 with get_state_runs; 115 with HAMCP-445 list_scenes; 118 with HAMCP-591 list_labels, list_categories, list_groups; 119 with list_helpers; 121 with list_dashboard_resources, get_assistant_exposure; 123 with list_zones, list_todo_lists; 124 with get_system_health).
         self.assertEqual(len(registered), 24 - INTERNAL_COUNT)
         self.assertFalse(set(registered) & INTERNAL_ONLY_DELEGATED_READS)
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertFalse(set(registered) & RETIRED_DELEGATED_READS)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 114)  # HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 126)  # HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertNotIn("ha_get_operation_status", registered)
         for policy_entry in self.release.policy.tools:
             if (policy_entry.classification != "automatic_read"

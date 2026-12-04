@@ -1780,7 +1780,7 @@ class DirectProviderTests(unittest.IsolatedAsyncioTestCase):
 class ToolCompatibilityTests(unittest.TestCase):
     def test_additive_dev14_tools_preserve_the_f2_compatible_schema_set(self):
         tools = registered_tools(get_registered_server()).values()
-        self.assertEqual(len(tools), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(len(tools), 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         current = {item.name: item for item in tools}
         self.assertEqual(
             set(current) - set(BETA14_SCHEMA_HASHES),
@@ -1842,6 +1842,18 @@ class ToolCompatibilityTests(unittest.TestCase):
                 "get_helper_settings",  # HAMCP-519: additive native read
                 "get_statistics",  # HAMCP-547: additive native read
                 "get_state_runs",  # HAMCP-547: additive native read
+                "list_scenes",  # HAMCP-445: additive native read
+                "list_labels",  # HAMCP-591: additive native read
+                "list_categories",  # HAMCP-591: additive native read
+                "list_groups",  # HAMCP-591: additive native read
+                "list_helpers",  # HAMCP-591: additive native read
+                "list_dashboard_resources",  # HAMCP-591: additive native read
+                "get_assistant_exposure",  # HAMCP-591: additive native read
+                "list_zones",  # HAMCP-591: additive native read
+                "list_todo_lists",  # HAMCP-591: additive native read
+                "get_system_health",  # HAMCP-591: additive native read
+                "get_overview",  # HAMCP-591: additive native read
+                "get_script_config",  # HAMCP-592 PR-5: additive native read
             },
         )
         from hamcp247_descriptor_changes import without_hamcp247_detail_section
@@ -1855,6 +1867,12 @@ class ToolCompatibilityTests(unittest.TestCase):
             if name == "get_audit_log":  # + HAMCP-475
                 from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs
                 parameters = without_hamcp518_and_475_inputs(self, parameters)
+            from hamcp582_descriptor_changes import HAMCP582_TOOLS, without_hamcp582_inputs
+            if name in HAMCP582_TOOLS:  # + HAMCP-582
+                parameters = without_hamcp582_inputs(self, name, parameters)
+            from hamcp592_descriptor_changes import HAMCP592_TOOLS, without_hamcp592_inputs
+            if name in HAMCP592_TOOLS:  # + HAMCP-592
+                parameters = without_hamcp592_inputs(self, name, parameters)
             from hamcp446_descriptor_changes import without_hamcp446_inputs  # + HAMCP-446
             parameters = without_hamcp446_inputs(self, name, parameters)
             from hamcp425_descriptor_changes import HAMCP425_TOOLS, HAMCP528_TOOLS, without_hamcp425_inputs

@@ -588,6 +588,7 @@ SANITIZER_SITES = {
     ("dependency/script_calls.py", "extract_script_calls", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/script_calls.py", "extract_script_calls.add", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/script_sources.py", "select_script_candidates", "sanitize_untrusted_data"): (1, "analysis"),
+    ("dependency/service.py", "_exit_text", "sanitize_untrusted_data"): (1, "analysis"),
     ("entity_reconciliation/service.py", "EntityReconciliationService._finish", "sanitize_untrusted_data"): (1, "analysis"),
     ("f3_dashboard/approval_projection.py", "validate_dashboard_approval_projection", "sanitize_untrusted_data"): (1, "governance"),
     ("governance/config_validation.py", "normalize_configuration_validation", "sanitize_untrusted_data"): (2, "governance"),
@@ -642,6 +643,8 @@ SANITIZER_SITES = {
     ("logging_config.py", "redact_untrusted_text", "sanitize_untrusted_data"): (1, "audit"),
     # HAMCP-290: the native get_marketplace_inventory Marketplace inventory read.
     ("marketplace_inventory.py", "sanitize_records", "sanitize_untrusted_data"): (1, "delegated"),
+    # HAMCP-591: the native list reads (list_scenes, list_labels, list_categories, list_groups) sanitize each id and page value.
+    ("native_reads/service.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "analysis"),
     ("providers/core_logs.py", "CoreLogReader.evidence", "sanitize_log_lines"): (1, "logs"),
     ("providers/operational_lifecycle.py", "_safe_text", "sanitize_untrusted_data"): (1, "governance"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
@@ -676,6 +679,8 @@ SANITIZER_SITES = {
     ("state_runs/service.py", "_finish", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-231: the native get_thread_matter_topology free-text screen.
     ("thread_matter_topology.py", "_Screen.apply", "sanitize_untrusted_data"): (1, "identifier"),
+    # HAMCP-592 PR-6: get_blueprint's parsed fields and, per Q-N 1, its source text.
+    ("tools/compatibility.py", "_blueprint_reply", "sanitize_untrusted_data"): (2, "analysis"),
     ("tools/compatibility.py", "get_error_log.action", "sanitize_untrusted_data"): (1, "logs"),
     ("tools/governance.py", "_identifier_is_safe", "sanitize_untrusted_data"): (1, "identifier"),
     ("trace_normalization.py", "fetch_normalized_trace_list", "sanitize_untrusted_data"): (1, "analysis"),

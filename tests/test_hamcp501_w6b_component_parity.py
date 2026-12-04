@@ -753,7 +753,9 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(c.ROW_FIELDS["entity_registry"]["next_name_part"], c.OPTIONAL_STR)
         self.assertEqual(dict(c.OPTIONAL_FIELDS), {
             "entity_registry": frozenset({"has_entity_name", "next_name_part"}),
-            "device_registry": frozenset({"manufacturer", "model", "next_name_part"})})
+            "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
+            # HAMCP-591: a YAML dashboard resource has no ``id``.
+            "dashboard_resources": frozenset({"id"})})
 
     def test_the_cited_pins_agree(self):
         golden = json.loads(GOLDEN.read_text(encoding="utf-8"))["source"]

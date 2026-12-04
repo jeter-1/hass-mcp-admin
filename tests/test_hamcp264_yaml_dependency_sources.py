@@ -705,9 +705,10 @@ class ApplicationWiringTests(unittest.TestCase):
         self.assertIsNotNone(provider.yaml_reader_factory)
         gateway = application.UPSTREAM_READ_GATEWAY
         yaml_calls, script_calls = [], []
+        # HAMCP-592 PR-5 (Q-I): the script reader is the native get_script_config read.
         with patch.object(gateway, "yaml_config_reader",
                           side_effect=lambda **kw: yaml_calls.append(kw)), \
-                patch.object(gateway, "script_dependency_reader",
+                patch.object(application.script_config, "script_dependency_reader",
                              side_effect=lambda **kw: script_calls.append(kw)):
             provider.yaml_reader_factory()
             provider.script_reader_factory()

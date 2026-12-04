@@ -281,6 +281,14 @@ IPv6 address. Malformed or untrusted forwarding falls back to the direct peer;
 no raw address is emitted in health or audit output. Nabu Casa and tunnel users
 should leave forwarding trust disabled until the actual proxy network is known.
 
+`caller_id` is a truncated one-way hash of that client address, not an
+authenticated identity: every MCP client presents the same shared access
+secret. All clients that reach the server through the same relay peer, such as
+every client behind the Nabu Casa path, therefore share one `caller_id` and one
+rate-limit bucket (HAMCP-575; see the
+[design note](HAMCP_575_CALLER_ID_DESIGN_NOTE.md)). External approval does not
+use `caller_id`; it identifies a Home Assistant administrator through Ingress.
+
 Direct Home Assistant access is fail-closed: membership in an exception set is
 insufficient without a matching explicit read policy and capability. There is no
 direct-write policy for `upsert_automation`; it remains schema-visible but is
@@ -971,8 +979,10 @@ delegated provider or fallback.
   and precedes the commit: if it cannot be written nothing is removed or
   deleted. Files go only after the committed index stops naming them, and the
   orphan sweep would delete them anyway. A watch is `stuck` when it holds its
-  whole quota and refused a run as `failures_protected` in the last hour;
-  the row and server health say so (runtime only). Nothing new is stored.
+  whole quota and either refused a run as `failures_protected` in the last
+  hour or, from the persisted index, holds nothing a new non-failure run could
+  replace (HAMCP-595, 2.4.2-beta.18; `stuck_basis` says which). The row and
+  server health say so. Nothing new is stored.
 
 The `2.4.1-beta.33` configuration-definition slice (HAMCP-132 slice 2) adds
 the read-only `get_configuration_definitions` tool. It adds no permission,
@@ -1546,6 +1556,409 @@ path. Native search is the last bullet below.
     change. Review: Cursor r1 CHANGES_REQUIRED (R1-F1 Medium; R1-F2 to
     R1-F4 Low), one docs correction batch, verified by the architect; no
     Cursor r2.
+
+The 2.14.0 scene list (HAMCP-445, HAMCP-591) adds one read-only native tool,
+`list_scenes`. It adds no permission, add-on option, client, Supervisor
+call, upstream route, fallback or write path, and no Core command: its two
+reads are existing rows in native search's closed fixed table
+(`search/core_contracts.py`), which it does not change.
+
+- **Fixed reads.** `GET /api/states` and `config/entity_registry/list`, sent
+  on native search's Core read session under the calling request's Core
+  lease. The tool requires `core.basic_rest_read` and
+  `core.non_device_registry_read` in the HAMCP-164 Core gate; the session
+  rechecks the authority before and after each read. There is no delegated
+  read and no fallback; with no session factory configured, or a Core read
+  error, the tool refuses as `authority_unavailable`, and unreadable states
+  refuse as `sources_unavailable`, never as an empty `complete` list.
+- **Allowlist projection.** Each scene returns only its entity id, name,
+  icon, scene id, member count, member ids (capped at 200), platform and
+  `platform_status`. Its state (the last activation time), context and any
+  other attribute are dropped; a field of the wrong kind is withheld
+  (`null`) and named in `invalid_fields` (`field_drift`). No scene body is
+  read (S1 = b+).
+- **Sanitization.** Every id, and every returned value, passes the shared
+  sanitizer with the caller's known secrets. A redaction or truncation is
+  counted in the page's `redaction` block and makes the page partial; two
+  ids the sanitizer makes equal are both dropped (`duplicate_rows`), never
+  a guess between them. A sanitizer failure refuses the call.
+- **Paging.** The shared PC-1 cursor: at most 200 rows a page, ordered by
+  sanitized entity id, bound to the arguments and to the row set, which
+  every page re-reads; a changed set refuses the cursor. The audit record
+  holds `cursor_present`, never the value (HAMCP-528). Unknown arguments are
+  refused before any read, without reflecting their values.
+- **No ha-mcp visibility filter.** ha-mcp 9.2.0's opt-in filter only
+  declutters `ha_search` and `ha_get_overview`. Its opt-in `enforce` mode
+  (off by default) also refuses a delegated read whose arguments or output
+  name a hidden entity: an exact hidden id in the arguments is concealed as
+  `ENTITY_NOT_FOUND` before the tool runs, and any other match is refused.
+  The exceptions (`visibility/enforcement.py`): for a visible entity,
+  `ha_get_state` omits the hidden parts of its JSON output and adds a
+  warning, but output that cannot carry the warning or still names a
+  hidden entity is refused, and an exact hidden id in its arguments is
+  concealed as above; the `ha_get_skill_guide`, `ha_search_tools` and
+  `ha_dev_*` tools are never gated; and `ha_report_issue` is not gated
+  unless `restrict_report_issue` is set. `list_scenes` does not read the
+  hidden set: in a house with enforce on, a hidden scene, or a scene with a
+  hidden member, is listed (HAMCP-499).
+
+The 2.14.0 label, category and group lists (HAMCP-591) add three read-only
+native tools, `list_labels`, `list_categories` and `list_groups`. They add
+no permission, add-on option, client, Supervisor call, upstream route,
+fallback or write path. Their reads are three new rows in native search's
+closed fixed table (`search/core_contracts.py`, Q-A, additive only), which
+native search never declares; its existing rows, authority checks and
+output are unchanged (`tests/test_hamcp591_search_unchanged.py` pins the
+native search replies, reads and Core calls by digest).
+
+- **Fixed reads.** `label_rows` is `config/label_registry/list` and
+  `state_rows` is `GET /api/states`, the commands native search already
+  sends, kept whole. `category_rows` is `config/category_registry/list`
+  with one `scope` (Core 2026.11.3: no admin check); Engineering already
+  sends it in entity metadata governance, and here it is a read under
+  `core.basic_websocket_read`, like its delegated twin. It is a
+  `scoped_rows` read sent only through `scoped_payload`, which rechecks the
+  scope pattern `[a-z_]{1,32}`; an unscoped `inventory` call refuses it.
+  Each read goes through native search's Core read session under the
+  calling request's Core lease; the tools require
+  `core.non_device_registry_read`, `core.basic_websocket_read` and
+  `core.basic_rest_read` in the HAMCP-164 Core gate, and the session
+  rechecks the authority before and after each read. There is no delegated
+  read and no fallback: with no session factory configured, or a Core read
+  error, a tool refuses as `authority_unavailable`, and an unreadable source
+  refuses as `sources_unavailable`, never as an empty `complete` list.
+- **Arguments.** `label_id`, `scope` and `category_id` are closed patterns,
+  checked before any read; a refused value is never reflected. Unknown
+  arguments are refused the same way.
+- **Allowlist projection.** Each row returns only the fields named in
+  `TOOL_AUDIT.md`; every other Core key is dropped. A group keeps its
+  state's `context` with `user_id` (sheet B2); members are capped at 200
+  with the full count and a truncation flag. A field of the wrong kind is
+  withheld (`null`) and named in `invalid_fields` (`field_drift`).
+- **Sanitization and paging.** As `list_scenes` below: every id and value
+  passes the shared sanitizer with the caller's known secrets, ids the
+  sanitizer makes equal are dropped (`duplicate_rows`), and the shared PC-1
+  cursor is bound to the filters and the row set; the audit record holds
+  `cursor_present`, never the value.
+- **One gate.** `providers/routing.py` `native_list_policy_allows_read(tool)`
+  replaces the scene-only gate, allows only the native list tools
+  (`NATIVE_LIST_TOOLS`) and
+  requires the `configuration_definitions` capability on the
+  `engineering_native` route with no fallback.
+- **No ha-mcp visibility filter.** As `list_scenes` above, none of the
+  three reads ha-mcp's hidden set. `list_groups` lists a hidden group and
+  hidden member ids. `list_labels` returns a label's name, description and
+  icon, and `list_categories` a category's name and icon, as text; neither
+  has an entity-id field, but an entity id written in that text is
+  returned. Under enforce, a call to the delegated
+  `ha_config_list_groups`, `ha_config_get_label` or
+  `ha_config_get_category` whose output names a hidden entity is refused
+  instead. Their twin parity (sheet B8) holds with the filter off
+  (HAMCP-499). Josh accepted this difference for 2.14 and asked that it be
+  disclosed here and in the release notes ("QV 1"); it is to be revisited
+  with the HAMCP-530 native visibility policy in 2.15. Only that policy's
+  design note is in 2.14 (#624); the policy is not built.
+
+The 2.14.0 helper list (HAMCP-591 PR 2) adds one read-only native tool,
+`list_helpers`, the twin of the delegated `ha_config_list_helpers`, which
+stays. It adds no permission, add-on option, client, Supervisor call,
+upstream route, fallback or write path.
+
+- **Fixed reads.** The helper's `<type>/list` and
+  `config/entity_registry/list`. The eight settings types reuse the
+  `get_helper_settings` rows; `schedule_list`, `zone_list` and `tag_list`
+  are three new rows in native search's closed fixed table (Q-A, additive
+  only), kept whole, which native search and `get_helper_settings` never
+  declare. Core 2026.11.3 sends no admin check for any of them
+  (`helpers/collection.py`: `admin_only` defaults to false and none of the
+  three components sets it). `person/list` is never sent: its reply holds
+  user ids and device trackers. The tool requires
+  `core.basic_websocket_read` and `core.non_device_registry_read`; reads
+  run through native search's Core read session under the request's Core
+  lease, as the label list above.
+- **Arguments.** `helper_type` is required and closed to the 11 types;
+  another value refuses as `invalid_arguments` before any read, without
+  reflecting it.
+- **Allowlist projection.** A row returns `id`, `helper_type`,
+  `entity_id`, `name`, `original_name`, `entity_status` and
+  `invalid_fields`; every stored setting (zone coordinates and radius,
+  schedules, ranges and options) is dropped.
+- **No guessed entity.** A helper's entity is the one registry row whose
+  `platform` is the type and whose `unique_id` is the stored id. Two claims,
+  or a drifted row for the same id, leave the helper `unresolved` with
+  `entity_id` withheld; `not_registered` is reported only when the registry
+  read dropped no rows. An unreadable registry makes the result partial,
+  never a list with invented entity ids; an unreadable collection refuses
+  as `sources_unavailable`.
+- **Sanitization and paging.** As the lists above, ordered by sanitized id.
+- **No ha-mcp visibility filter.** As `list_scenes` above: `list_helpers`
+  does not read ha-mcp's hidden set, so it lists a hidden helper's entity
+  id. Under enforce, a delegated `ha_config_list_helpers` call whose output
+  names a hidden entity is refused instead (HAMCP-499).
+
+The 2.14.0 dashboard resource list and assistant exposure read (HAMCP-591
+PR 3) add two read-only native tools, `list_dashboard_resources` and
+`get_assistant_exposure`, twins of the delegated
+`ha_config_list_dashboard_resources` and `ha_get_entity_exposure`, which
+stay until 2.15 (B8). They add no permission, add-on option, client,
+Supervisor call, upstream route, fallback or write path.
+
+- **Fixed reads.** `lovelace/resources`, `lovelace/info` and
+  `config/entity_registry/get_entries` for one entity: three new rows in
+  native search's closed fixed table (Q-A, additive only), which native
+  search never declares. Core 2026.11.3 registers both lovelace commands
+  without an admin check (`components/lovelace/websocket.py` 92-127); the
+  registry command is the one the existing `entity_registry_entries` row
+  already sends. The
+  `get_entries` payload is built only from an `entity_id` that matches the
+  strict entity-id pattern; any other value refuses as
+  `invalid_arguments` before a read. `homeassistant/expose_entity/list`
+  is never sent (sheet B3). Both tools require only
+  `core.basic_websocket_read`; reads run through native search's Core read
+  session under the request's Core lease, as the lists above.
+- **URLs.** A resource URL loses its query string (sheet B2: "query string
+  stripped (tokens can live there)"), its fragment and its user
+  information, after the normalization a browser applies (tabs and newlines
+  removed, C0 controls and spaces trimmed, `\` read as `/` in the
+  authority). Nothing is decoded or resolved; `url_withheld` names the
+  parts removed. The stripped URL then passes the shared sanitizer.
+- **Allowlist projection.** A resource returns `resource_id`, `id_kind`,
+  `type`, `url`, `url_withheld` and `invalid_fields`. An exposure reply
+  returns only each known assistant's stored `should_expose` boolean (or
+  null); aliases, names, device, area, options of other components and
+  every other registry field are dropped.
+- **No guessed identity or value.** A YAML resource is named by its
+  position in Core's reply only when the mode reads `yaml`; a dropped row
+  never renumbers the rest. An exposure value that is not a bool is null
+  and named in `invalid_fields`; an entity without a registry entry is
+  reported `not_registered` with every value null and the result partial,
+  never as "not exposed".
+- **Sanitization and paging.** As the lists above; the resource list pages
+  by `resource_id`. The exposure read is one reply, with no limit or
+  cursor.
+- **No ha-mcp visibility filter.** As `list_scenes` above, neither tool
+  reads ha-mcp's hidden set. `get_assistant_exposure` answers for a hidden
+  entity id, which the delegated `ha_get_entity_exposure` refuses under
+  enforce as not found. `list_dashboard_resources` returns no entity-id
+  field. A hidden entity id in a resource URL's path is returned; one only
+  in the query, fragment or user information is stripped with that part.
+  Under enforce, a delegated call whose output names one is refused
+  (HAMCP-499).
+
+The 2.14.0 zone list and to-do list list (HAMCP-591 PR 4) add two read-only
+native tools, `list_zones` and `list_todo_lists`, twins of the delegated
+`ha_get_zone` and `ha_get_todo`, which stay until 2.15 (sheet B1). They add
+no permission, add-on option, client, Supervisor call, upstream route,
+fallback or write path.
+
+- **Personal data withheld (sheet B1).** A zone's latitude and longitude
+  and the ids of the persons and device trackers in it are never read out;
+  only `person_count` and `device_tracker_count` are returned (C3).
+  `zone.home`'s name is returned like every other zone's (Josh, Q-F:
+  "QF 2"). No
+  to-do item's text, uid, due date or description is returned; each list
+  returns only its item counts by status (C4). The counts are computed in
+  `search/core_reads.py` (`project_todo_items`), so no item text reaches
+  the native read layer, the sanitizer or the reply.
+- **Fixed reads.** `list_zones` reads `GET /api/states` and
+  `config/entity_registry/list`, rows native search already declares.
+  `list_todo_lists` reads `GET /api/states` and one new row in native
+  search's closed fixed table (Q-A, additive only), `todo_items`
+  (`todo/item/list`), which native search never declares. Core 2026.11.3
+  registers `todo/item/list` without an admin check
+  (`components/todo/__init__.py` 140-170). Its payload is built only from
+  an entity id that starts `todo.` and matches the strict entity-id
+  pattern; any other value refuses as `invalid_arguments` before a read.
+  At most 200 lists (one page) are read per call, one sequential command
+  each, only after the cursor is checked; the WebSocket batch allowlist is
+  unchanged. Reads run through native search's Core read session under
+  the request's Core lease, as the lists above.
+- **Allowlist projection.** A zone returns `entity_id`, `zone_id`,
+  `source`, `name`, `icon`, `radius`, `passive`,
+  `editable`, the two counts and `invalid_fields`. A to-do list returns
+  `entity_id`, `name`, `icon`, `supported_features`, `item_counts` and
+  `invalid_fields`; its state (the open item count) is not read.
+- **No guessed value.** A zone's `source` is null when the registry cannot
+  say; a list whose items cannot be read has `item_counts` null; an item
+  status Core does not define is counted as `unrecognized`. Each makes the
+  result partial with a reason.
+- **Sanitization and paging.** As the lists above, ordered by `entity_id`.
+- **No ha-mcp visibility filter.** As `list_scenes` above, neither tool
+  reads ha-mcp's hidden set: hidden `zone.*` and `todo.*` entities are
+  listed. Under enforce, a delegated `ha_get_zone` or `ha_get_todo` call
+  whose arguments or output name a hidden entity is refused instead
+  (HAMCP-499).
+
+The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
+tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,
+which stays (sheet B8). It adds the one WebSocket subscription in the
+client (sheet B4: "bounded subscription in the WebSocket client, with a
+security section"). It adds no permission, add-on option, Supervisor call,
+upstream route, fallback or write path.
+
+- **One bounded subscription.** `clients/websocket.py`
+  `read_system_health` opens one connection of its own (no proxy from the
+  environment, no redirect, no retry, no compression), authenticates and
+  sends one fixed command, `{"id": 1, "type": "system_health/info"}`. It
+  takes no caller value but a lower deadline. Caps: 10 s in all, 256
+  frames (the auth frames included), 4 KiB per auth frame, 256 KiB per
+  frame (checked before decoding) and 1 MiB in all. It stops at Core's
+  `finish` event, at the deadline or at the first frame past a cap, and
+  every exit, error and timeout included, closes the connection, which
+  ends the subscription in Core; no unsubscribe or other command is sent.
+  The other client paths are unchanged (the diff only adds). The command
+  allowlist for batches is unchanged.
+- **Closed message grammar.** Every frame must be one JSON text object
+  with no duplicate key or non-finite number; the result must answer id 1;
+  every later frame must be exactly an `event` for id 1, the first
+  `initial` and the rest `update` until `finish`. A binary frame, a close,
+  an oversize frame or any other shape is `HA_API_ERROR` and Core's text is
+  not reflected. A refused authentication writes no command frame.
+- **Authority.** The request's Core dispatch authority is checked before
+  connecting, after authentication and before the result is published;
+  losing it refuses with nothing returned. Admission is
+  `core.basic_websocket_read`; Core 2026.11.3 registers
+  `system_health/info` without an admin check.
+- **Allowlist projection, no personal data (sheet B1).** Only the
+  `SYSTEM_HEALTH_KEYS` values of `homeassistant`, `hassio` and `cloud` (the
+  twin's keys, test-bound) and the other domains' names are kept. A typed
+  value is reduced to `pending`, `failed` or `ok` in `search/core_reads.py`,
+  so no URL, date, error text, `manage_url` or other domain's info reaches
+  the native read layer, the sanitizer or the reply. The kept values are
+  versions, installation and status flags; the cloud account, instance
+  URLs, region and time zone are not among them.
+- **Open world, disclosed.** As with `ha_get_system_health`, reading Core's
+  system health makes Core check that it can reach the Home Assistant
+  Cloud and version servers. Engineering itself contacts only Core. The
+  tool is annotated `openWorldHint` true and says so in its description.
+- **No guessed value.** A value still pending at the deadline is returned
+  as `pending` with `stream` `unfinished`; a failed domain has no values.
+  Each makes the result partial with a reason.
+- **No ha-mcp visibility filter.** `get_system_health` does not read
+  ha-mcp's hidden set. It returns no entity id and no Core free text (the
+  kept values are reduced as above), so the filter has nothing to hide in
+  it (HAMCP-499).
+
+The 2.14.0 overview read (HAMCP-591 PR 6) adds one read-only native tool,
+`get_overview`, the cautious subset of the delegated `ha_get_overview`,
+which stays until 2.15 (sheet C8: "version, counts, repairs,
+update_available only"; B8). It adds no permission, add-on option, client
+path, Supervisor call, upstream route, fallback or write path.
+
+- **Two new Core commands, both reads.** Q-A adds two `READS` rows only:
+  `core_config` (`get_config`) and `repair_issues`
+  (`repairs/list_issues`). Core 2026.11.3 registers both without an admin
+  check and neither changes state. The other reads are the existing
+  `states`, area, entity and device registry rows. Existing rows,
+  projections and the Core-authority checks are unchanged, and native
+  search output is unchanged (test-bound).
+- **Allowlist projection, no personal data (sheet B1).** `get_config` is
+  reduced to `version` in `search/core_reads.py`, so no location,
+  coordinate, time zone, URL, allowlist, path or component list reaches the
+  native read layer. A repair issue is reduced to ha-mcp 9.2.0's projection
+  fields; Core's `translation_placeholders` and `learn_more_url` are
+  withheld. From the states only the entity id and state are used: no
+  attribute, friendly name or entity sample is returned. Areas are returned
+  by id with a count; no area or device name is returned.
+- **Authority.** Admission is `core.basic_rest_read`,
+  `core.basic_websocket_read`, `core.non_device_registry_read` and
+  `core.direct_device_registry_read`, under the request's Core lease. A
+  Core read error after the states refuses as `authority_unavailable` with
+  nothing returned.
+- **Bounded reply.** The first 100 domains and areas, 50 repairs and 64
+  update entity ids are returned; the rest are counted and the result is
+  partial with a reason. At these caps a reply with realistic id lengths
+  uses 38,671 of the 55,904-character reply budget (test-bound below
+  75 %); a larger reply refuses as `sources_unavailable` rather than
+  truncating silently. Every returned string passes the sanitizer.
+- **No guessed value.** A drifted field is withheld and named in
+  `invalid_fields`; an unreadable config, registry or repair list leaves
+  its part null with a partial reason.
+- **No ha-mcp visibility filter.** ha-mcp 9.2.0 drops the entities in its
+  opt-in hidden set from `ha_get_overview`; the native overview does not
+  read that set. In a house with the filter on, hidden entities are counted,
+  and a hidden `update.*` entity that is `on` is named (HAMCP-499).
+
+The 2.14.0 build (2.4.2-beta.18) also changes these boundaries without a
+new permission, add-on option, client path, Supervisor call, fallback or
+write path:
+
+- **Validation audit (HAMCP-582, #620; Josh, "QH a").** A tool call refused
+  with more than one input validation error wrote the raw caller arguments
+  into its audit record, because only the single-error wording was
+  classified as a validation refusal. Both forms are now audited with field
+  names only. The leak shipped in earlier releases; audit records written
+  before the upgrade are not rewritten.
+- **Dependency analysis exit (HAMCP-592, #621; Josh, "QM 2").**
+  `entity_dependency_analysis` returned configuration paths and blueprint
+  input names built from a script body's mapping keys without sanitizing
+  them. Those values, the script call graph's path evidence and the
+  dynamic-reference warning path now pass the strict sanitizer on exit, for
+  loaded and stored scripts; a value it would change is returned as a
+  `sha256:` digest. Stored scripts are read natively (`stored_native`,
+  provider `direct_ha_api`; Josh, "QI approve"), and a body the sanitizer
+  would redact is analyzed instead of refused (Josh, "QL a"). A value the
+  exit sanitizer would change leaves as a digest; an ordinary reference is
+  returned unchanged. The exit's limits are a 2.14.0 known issue below.
+- **`get_blueprint` file text (HAMCP-592, #623; Josh, "QN 1").** The
+  blueprint file text was returned raw. It now passes the strict sanitizer
+  before it leaves; a failed scan returns
+  `[REDACTED:sanitization_failure]` instead of the text. `!secret` names
+  stay (a name is not a value). A known secret written as an unquoted
+  number is redacted in the parsed `metadata` fields; another spelling of
+  that number stays in the file text, and the canonical value never
+  appears.
+- **New native reads of scripts and registries.** `get_script_config`
+  (Josh, "QJ a") is admitted by `core.basic_rest_read` and
+  `core.basic_websocket_read`, which do not attest its two script config
+  routes; its registry read, and the enrichment reads of
+  `get_automation_config` (HAMCP-582), run under the tool's own Core lease
+  and are left null with `enrichment_not_admitted` when that lease is not
+  admitted. `list_devices` withholds connection and identifier pairs
+  outside the reviewed HAMCP-319 formats (`registry_pairs_withheld`), and
+  `list_entity_registry` returns entity `options` only from a closed
+  allowlist (`options_withheld`).
+- **Dashboard audit (HAMCP-594, #609; Josh, "QE yes", "QE2 a").** The
+  `get_dashboard_config` audit row keeps `view`, `card_path` and, on a
+  refusal, `url_path` only when the provider's own checks accept them; an
+  invalid value is recorded as `null` and never copied.
+- **Alarmo (HAMCP-463, #604).** Inspection reads are bound to reply shapes
+  instead of one Alarmo release; the identity checks (manifest, config
+  entry, Alarmo entities) are unchanged and still refuse on any mismatch.
+
+Known issues in 2.14.0:
+
+- **Numeric and boolean known secrets (Josh, "QO 1").** The shared
+  sanitizer returns numbers and booleans unread (`sanitization.py`,
+  pre-existing, every tool), so a known secret that YAML or JSON reads as a
+  number or a boolean passes through unredacted. #623 fixes this for
+  `get_blueprint`'s parsed fields only. A known secret that is literally
+  `true` or `false` would still match existing envelope flags. 2.15 is
+  planned to fix the class and refuse at startup an access secret made
+  only of digits or equal to `true` or `false` (HAMCP-605).
+- **Dependency analysis exit (Josh, "3 and then in 2.15 do the recommendation from 2").** The
+  `entity_dependency_analysis` exit sanitizer (`dependency/service.py`
+  `_exit_text`, "QM 2") runs the strict sanitizer without known secrets
+  and without a length bound, so a value that matches no fixed secret
+  pattern leaves the exit unchanged. The service's own screen
+  (`screen_tree`) then withholds the access secret only. The tool's final
+  reply screen (`tools/analysis.py` `_final_screen`) checks both the
+  access secret and the Home Assistant token and withholds either one.
+  What can still leave the tool is an oversized path, because nothing on
+  this path bounds a single value's length, and a secret other than those
+  two that matches no screen rule. The impact tools pass both secrets with
+  a length bound at each call (500 on their dependency path calls, other
+  values elsewhere). Found by the 2.14 integration review (R1-H1); the
+  #626 review (Cursor r1) found that the final reply screen withholds the
+  Home Assistant token. 2.15 is planned to give this exit both secrets
+  and a length bound (HAMCP-607).
+- **Debug logging (pre-existing).** When the process root logger is at
+  DEBUG, `sse_starlette` logs every SSE body, including successful tool
+  results. The add-on's `log_level` option sets only Engineering's own
+  logger (`logging_config.py`), so the add-on options alone do not enable
+  this.
+- **Visibility filter.** No 2.14.0 native read applies ha-mcp's opt-in
+  visibility filter (see each tool above; HAMCP-530 in 2.15).
 
 The `2.4.2-beta.16` state runs read (HAMCP-547) adds one read-only native
 tool, `get_state_runs`. It adds no permission, add-on option, client,

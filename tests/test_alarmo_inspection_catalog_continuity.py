@@ -102,9 +102,28 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "ha_search",  # + HAMCP-501 W6 (native search)
                                                           "get_helper_settings",  # + HAMCP-519
                                                           "get_statistics",  # + HAMCP-547
-                                                          "get_state_runs"})  # + HAMCP-547
+                                                          "get_state_runs",  # + HAMCP-547
+                                                          "list_scenes",  # + HAMCP-445
+                                                          "list_labels", "list_categories", "list_groups",  # + HAMCP-591
+                                                          "list_helpers",  # + HAMCP-591
+                                                          "list_dashboard_resources",  # + HAMCP-591
+                                                          "get_assistant_exposure",  # + HAMCP-591
+                                                          "list_zones",  # + HAMCP-591
+                                                          "list_todo_lists",  # + HAMCP-591
+                                                          "get_system_health",  # + HAMCP-591
+                                                          "get_overview",  # + HAMCP-591
+                                                          "get_script_config"})  # + HAMCP-592 PR-5
         self.assertEqual(set(expected) - set(actual), set())
-        # HAMCP-541 is undone first: it is newer than every other change to its two tools.
+        # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
+        from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
+        actual = without_hamcp594_descriptor_changes(self, actual)
+        # HAMCP-582 is undone next: it is newer than every other change to its two tools.
+        from hamcp582_descriptor_changes import without_hamcp582_descriptor_changes  # + HAMCP-582
+        actual = without_hamcp582_descriptor_changes(self, actual)
+        # HAMCP-592 is undone next: it is newer than every other change to its two tools.
+        from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
+        actual = without_hamcp592_descriptor_changes(self, actual)
+        # HAMCP-541 is undone next: it is newer than every other change to its two tools.
         from hamcp541_descriptor_changes import without_hamcp541_descriptor_changes  # + HAMCP-541
         actual = without_hamcp541_descriptor_changes(self, actual)
         # HAMCP-578 is undone next: it is newer than every other change to its two tools.
@@ -144,7 +163,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         actual = without_hamcp346_descriptor_changes(self, actual)
         for name, digest in expected.items():
             self.assertEqual(hashlib.sha256(c.canonical(actual[name])).hexdigest(), digest, name)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 91)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 103)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         tool = actual["get_integration_inspection"]
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         self.assertEqual(set(tool["inputSchema"]["properties"]), {"alarm_entity_id", "integration", "limit", "cursor"})

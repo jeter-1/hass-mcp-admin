@@ -69,6 +69,86 @@ not from Core. ``CONFIG_FILES`` below is that one internal mounted source,
 pinned beside the Core reads: it is not a Core read, takes no Core lease and
 adds no Core requirement. ``config_files.py`` holds the same values and a
 test pins the two equal.
+
+HAMCP-591 (2.14.0, Q-A, additive only): three rows for the native list
+tools (``native_reads``), which native search never declares.
+``label_rows`` and ``state_rows`` repeat the ``label_registry`` and
+``states`` commands kept whole, so the native list projections choose
+their own fields. ``category_rows`` is ``config/category_registry/list``
+with its required ``scope`` (Core 2026.11.3
+``components/config/category_registry.py``: no admin check). It is a
+``scoped_rows`` read, sent only through ``scoped_payload``; an unscoped
+``inventory`` refuses it. The existing rows are unchanged.
+
+HAMCP-591 (Q-A, additive only): ``schedule_list``, ``zone_list`` and
+``tag_list`` for ``list_helpers``, which native search never declares
+either. Core 2026.11.3 registers every storage collection's ``<type>/list``
+without an admin check (``helpers/collection.py``
+``DictStorageCollectionWebsocket``); ``tag/list`` lists a tag's ``name``
+only when the tag has an entity (``components/tag/__init__.py`` 214-232),
+so its row names no required field and the projection checks the name.
+
+HAMCP-591 (Q-A, additive only): ``dashboard_resources``,
+``dashboard_resource_mode`` and ``entity_exposure_entries`` for
+``list_dashboard_resources`` and ``get_assistant_exposure``, which native
+search never declares. Core 2026.11.3:
+
+- ``lovelace/resources`` is registered in both resource modes without an
+  admin check (``components/lovelace/__init__.py`` 137-165;
+  ``resources.py`` 160-184). It replies ``[]`` in safe mode, else the
+  resource dicts (``websocket.py`` 92-113): a storage resource's ``id``,
+  ``type`` and ``url``; a YAML resource has ``type`` and ``url`` and no
+  ``id`` (``const.py`` 36-41). It is a ``listed`` read: rows are kept in
+  Core's order, with ``id`` optional.
+- ``lovelace/info`` (``websocket.py`` 116-127, no admin check) replies
+  ``{"resource_mode": "storage" | "yaml"}``. It is an ``info`` read: one
+  mapping reduced to its fields.
+- ``entity_exposure_entries`` is ``config/entity_registry/get_entries`` for
+  one entity, projected to each assistant's stored ``should_expose`` in the
+  entry's ``options`` (``components/homeassistant/exposed_entities.py``
+  ``KNOWN_ASSISTANTS`` 25; ``async_get_entity_settings`` 227-245). The
+  ``homeassistant/expose_entity/list`` command is still never sent (sheet
+  B3). The existing ``entity_registry_entries`` row and its alias
+  projection are unchanged.
+
+HAMCP-591 (Q-A, additive only): ``todo_items`` for ``list_todo_lists``,
+which native search never declares. Core 2026.11.3 ``todo/item/list``
+(``components/todo/__init__.py``, no admin check) takes one ``entity_id``
+and replies ``{"items": [...]}``, each item's ``status`` ``needs_action`` or
+``completed`` when set; an unknown entity is an error reply. It is a
+``todo_items`` read, sent only through ``todo_items_payload`` for one
+``todo.*`` entity. Only each list's item counts by status are kept; no
+item's text, due date or description leaves the projection (sheet C4).
+
+HAMCP-591 (Q-A, additive only; sheet B4: "bounded subscription in the
+WebSocket client, with a security section"): ``system_health`` for
+``get_system_health``, which native search never declares. Core 2026.11.3
+``components/system_health/__init__.py`` ``handle_info`` (no admin check)
+replies with a result, then an ``initial`` event holding each registered
+domain's ``info`` (and an optional ``manage_url``), one ``update`` event per
+value that was pending, then ``finish``. A domain whose info callback failed
+or timed out has ``info`` ``{"error": {...}}``; a typed value is a mapping
+with a ``type`` (``pending``, ``failed`` or ``date``). It is the one
+``subscription`` read, dispatched only through
+``clients/websocket.py`` ``read_system_health``, which bounds it in time,
+frames and bytes and closes the connection on every exit. Only the
+``SYSTEM_HEALTH_KEYS`` values of their three domains and the other domains'
+names are kept; a typed value is reduced to ``pending``, ``failed`` or
+``ok``, so no error text, URL or date leaves the projection.
+
+HAMCP-591 (Q-A, additive only; sheet C8: the cautious overview, "version,
+counts, repairs, update_available only"): ``core_config`` and
+``repair_issues`` for ``get_overview``, which native search never declares.
+Core 2026.11.3 ``get_config`` (``components/websocket_api/commands.py``
+706-716, no admin check) replies with ``core_config.py`` ``as_dict``
+(687-723); it is an ``info`` read reduced to ``version``, so no location,
+coordinate, URL, allowlist, path or component list leaves the projection.
+``repairs/list_issues`` (``components/repairs/websocket_api.py`` 88-117, no
+admin check) replies ``{"issues": [...]}`` with the active, not hidden
+issues; it is the one ``issues`` read, each issue identified by its
+``(domain, issue_id)`` pair and reduced to ha-mcp 9.2.0's
+``_REPAIR_PROJECTION_FIELDS``, so ``translation_placeholders`` and
+``learn_more_url`` never leave the projection.
 """
 
 from __future__ import annotations
@@ -87,6 +167,9 @@ ROW_ID = re.compile(r"[^\x00-\x1f\x7f]{1,255}\Z")
 # (``governance/dashboard_metadata.py`` ``URL_PATH_PATTERN``; a test binds
 # the two). A listed row outside it is not read.
 URL_PATH = re.compile(r"[a-z0-9_-]{1,256}\Z")
+# HAMCP-591: a category ``scope`` (the frontend sends ``automation``,
+# ``script``, ``scene`` and ``helpers``).
+CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\Z")
 
 # ``ha_core_readmission/source.py`` ``MAX_CORE_PROBE_ITEMS``: an inventory
 # longer than this fails closed (design section 6.3).
@@ -129,7 +212,10 @@ class CoreRead:
     command: str
     requirement: str
     attested: bool
-    shape: str  # "rows", "related", "entries" or "config"
+    # "rows", "scoped_rows", "related", "entries" or "config"; HAMCP-591 adds
+    # "listed", "info", "exposure_entries", "todo_items", "subscription" and
+    # "issues".
+    shape: str
     key: str | None = None  # the identity field of a row
     argument: re.Pattern[str] | None = None  # the grammar of one argument
 
@@ -144,8 +230,41 @@ INPUT_DOMAINS = (
 # HAMCP-551: storage helper collections only ``get_helper_settings`` reads.
 # Native search reads ``INPUT_DOMAINS`` only.
 SETTINGS_ONLY_DOMAINS = ("timer", "counter")
-# Every ``<domain>/list`` row in the table, in table order.
+# The ``<domain>/list`` rows native search and ``get_helper_settings`` read.
 HELPER_SETTINGS_DOMAINS = (*INPUT_DOMAINS, *SETTINGS_ONLY_DOMAINS)
+# HAMCP-591: storage collections only ``list_helpers`` reads.
+LIST_ONLY_DOMAINS = ("schedule", "zone", "tag")
+# Every ``<domain>/list`` row in the table, in table order.
+HELPER_LIST_DOMAINS = (*HELPER_SETTINGS_DOMAINS, *LIST_ONLY_DOMAINS)
+# HAMCP-591: Core 2026.11.3 ``exposed_entities.KNOWN_ASSISTANTS`` (a test
+# binds it to ``security_metadata.KNOWN_ASSISTANTS``).
+EXPOSURE_ASSISTANTS = ("cloud.alexa", "cloud.google_assistant", "conversation")
+# HAMCP-591: Core 2026.11.3 ``TodoItemStatus`` values, and the most to-do
+# lists one ``todo_item_counts`` call reads (one page's limit).
+TODO_STATUSES = ("needs_action", "completed")
+TODO_LISTS_PER_READ = 200
+# HAMCP-591: the ``system_health`` values kept, by domain, in order (a test
+# binds them to ``providers/upstream_platform_reads.py`` ``_PLATFORM_KEYS``,
+# the ``ha_get_system_health`` twin's). Every other domain is named only.
+SYSTEM_HEALTH_KEYS = MappingProxyType({
+    "homeassistant": (
+        "version", "installation_type", "dev", "hassio", "docker", "virtualenv",
+        "python_version", "os_name", "os_version", "arch",
+    ),
+    "hassio": (
+        "host_os", "update_channel", "supervisor_version", "agent_version",
+        "docker_version", "disk_total", "disk_used", "disk_life_time", "healthy",
+        "supported", "virtualization", "board", "ntp_synchronized",
+        "host_connectivity", "supervisor_connectivity", "supervisor_api", "version_api",
+    ),
+    "cloud": (
+        "logged_in", "relayer_connected", "remote_enabled", "remote_connected",
+        "alexa_enabled", "google_enabled", "certificate_status", "iot_state",
+        "can_reach_cert_server", "can_reach_cloud_auth", "can_reach_cloud",
+    ),
+})
+# A system health domain is an integration domain.
+SYSTEM_HEALTH_DOMAIN = re.compile(r"[a-z0-9_]{1,64}\Z")
 
 READS = MappingProxyType({
     read.name: read for read in (
@@ -164,6 +283,24 @@ READS = MappingProxyType({
         _rows("dashboards", "lovelace/dashboards/list", DASHBOARD, True, "url_path"),
         CoreRead("dashboard_config", "websocket", "lovelace/config", DASHBOARD, True, "config",
                  argument=URL_PATH),
+        # HAMCP-591: the native list tools' rows; native search never declares them.
+        _rows("label_rows", "config/label_registry/list", NON_DEVICE_REGISTRY, True, "label_id"),
+        CoreRead("state_rows", "rest", "GET /states", BASIC_REST, True, "rows", "entity_id"),
+        CoreRead("category_rows", "websocket", "config/category_registry/list", BASIC_WEBSOCKET, False,
+                 "scoped_rows", "category_id", argument=CATEGORY_SCOPE),
+        *(_rows(f"{domain}_list", f"{domain}/list", BASIC_WEBSOCKET, False, "id")
+          for domain in LIST_ONLY_DOMAINS),
+        CoreRead("dashboard_resources", "websocket", "lovelace/resources", BASIC_WEBSOCKET, False,
+                 "listed", "id"),
+        CoreRead("dashboard_resource_mode", "websocket", "lovelace/info", BASIC_WEBSOCKET, False, "info"),
+        CoreRead("entity_exposure_entries", "websocket", "config/entity_registry/get_entries",
+                 BASIC_WEBSOCKET, False, "exposure_entries", argument=STRICT_ENTITY_ID),
+        CoreRead("todo_items", "websocket", "todo/item/list", BASIC_WEBSOCKET, False, "todo_items",
+                 argument=STRICT_ENTITY_ID),
+        CoreRead("system_health", "websocket", "system_health/info", BASIC_WEBSOCKET, False,
+                 "subscription"),
+        CoreRead("core_config", "websocket", "get_config", BASIC_WEBSOCKET, False, "info"),
+        CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "issues"),
     )
 })
 
@@ -204,6 +341,8 @@ STR_LIST = "list[str]"
 MAPPING = "mapping"
 BOOL = "bool"
 OPTIONAL_INT = "int|None"
+# HAMCP-591: a repair's ``is_fixable``.
+OPTIONAL_BOOL = "bool|None"
 
 ROW_FIELDS = MappingProxyType({
     "states": MappingProxyType({"state": STR, "attributes": MAPPING}),
@@ -229,6 +368,27 @@ ROW_FIELDS = MappingProxyType({
     # Helper rows are kept whole: body search and the helper settings read
     # project the stored fields themselves.
     **{f"{domain}_list": MappingProxyType({"name": STR}) for domain in HELPER_SETTINGS_DOMAINS},
+    # HAMCP-591: kept whole; the native list projections check every field
+    # they return.
+    "label_rows": MappingProxyType({"name": STR}),
+    "state_rows": MappingProxyType({"state": STR, "attributes": MAPPING}),
+    "category_rows": MappingProxyType({"name": STR}),
+    "schedule_list": MappingProxyType({"name": STR}),
+    "zone_list": MappingProxyType({"name": STR}),
+    # A tag's name may be absent or null; the projection checks it.
+    "tag_list": MappingProxyType({}),
+    # A YAML resource has no ``id``; the native projection checks ``type``.
+    "dashboard_resources": MappingProxyType({"id": STR, "type": STR, "url": STR}),
+    "dashboard_resource_mode": MappingProxyType({"resource_mode": STR}),
+    # HAMCP-591 C8: only the version leaves ``get_config``.
+    "core_config": MappingProxyType({"version": STR}),
+    # ha-mcp 9.2.0 ``_REPAIR_PROJECTION_FIELDS``; the identity pair is checked
+    # by ``project_repair_issues``.
+    "repair_issues": MappingProxyType({
+        "issue_id": STR, "domain": STR, "severity": OPTIONAL_STR, "translation_key": OPTIONAL_STR,
+        "ignored": BOOL, "dismissed_version": OPTIONAL_STR, "is_fixable": OPTIONAL_BOOL,
+        "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,
+    }),
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
 # (HAMCP-251); a present value must still be a bool. Core 2026.11.3 sends
@@ -238,9 +398,15 @@ ROW_FIELDS = MappingProxyType({
 OPTIONAL_FIELDS = MappingProxyType({
     "entity_registry": frozenset({"has_entity_name", "next_name_part"}),
     "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
+    "dashboard_resources": frozenset({"id"}),
 })
 # Rows whose reply is reduced to the fields above; the others keep every field.
-WHOLE_ROWS = frozenset(f"{domain}_list" for domain in HELPER_SETTINGS_DOMAINS)
+WHOLE_ROWS = frozenset({
+    *(f"{domain}_list" for domain in HELPER_SETTINGS_DOMAINS),
+    # HAMCP-591: the native list tools' rows.
+    "label_rows", "state_rows", "category_rows",
+    *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),
+})
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).
 RELATED_TYPES = frozenset({
@@ -307,6 +473,16 @@ def entries_payload(entity_ids) -> dict:
     return {"type": READS["entity_registry_entries"].command, "entity_ids": list(entity_ids)}
 
 
+def exposure_payload(entity_id) -> dict:
+    """HAMCP-591: one ``get_entries`` read for one entity; refuses a
+    malformed entity id."""
+
+    read = READS["entity_exposure_entries"]
+    if type(entity_id) is not str or read.argument.fullmatch(entity_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entity_ids": [entity_id]}
+
+
 def config_payload(url_path) -> dict:
     """One ``lovelace/config`` read: the default dashboard for ``None``, else
     the listed dashboard at ``url_path``. ``force`` is never sent; a
@@ -318,3 +494,26 @@ def config_payload(url_path) -> dict:
     if type(url_path) is not str or read.argument.fullmatch(url_path) is None:
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "url_path": url_path}
+
+
+def scoped_payload(name: str, scope) -> dict:
+    """HAMCP-591: one ``config/category_registry/list`` read for ``scope``;
+    refuses another read or a malformed scope."""
+
+    if name != "category_rows" or type(scope) is not str:
+        raise CoreReadError("invalid_arguments")
+    read = READS[name]
+    if read.argument.fullmatch(scope) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "scope": scope}
+
+
+def todo_items_payload(entity_id) -> dict:
+    """HAMCP-591: one ``todo/item/list`` read for one ``todo.*`` entity;
+    refuses any other entity id."""
+
+    read = READS["todo_items"]
+    if (type(entity_id) is not str or not entity_id.startswith("todo.")
+            or read.argument.fullmatch(entity_id) is None):
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entity_id": entity_id}

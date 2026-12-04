@@ -185,10 +185,11 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "get_history_slices", "get_incident_logs", "get_integration_inspection",
             "get_script_trace", "get_statistics", "get_trace_snapshot",
             "get_unregistered_entities", "handoff_generation",
-            "incident_correlation", "list_automations", "list_change_plans",
-            "list_dashboards", "list_devices", "list_entity_registry",
-            "list_execution_tasks", "list_trace_snapshots", "search_entities",
-            "search_services",
+            "incident_correlation", "list_automations", "list_categories",
+            "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",
+            "list_entity_registry", "list_execution_tasks", "list_groups",
+            "list_helpers", "list_labels", "list_scenes", "list_todo_lists", "list_trace_snapshots",
+            "list_zones", "search_entities", "search_services",
         )
     },
     "list_capabilities": ("detail_cursor",),
@@ -208,9 +209,11 @@ CONTINUATION_CURSOR_MAX_CHARS = {
             "dashboard_integrity_analysis", "get_automation_trace", "get_backup_inventory",
             "get_change_plan", "get_helper_settings", "get_integration_inspection",
             "get_script_trace", "get_statistics",
-            "get_unregistered_entities", "list_automations", "list_change_plans",
-            "list_dashboards", "list_devices", "list_entity_registry", "list_execution_tasks",
-            "search_entities", "search_services",
+            "get_unregistered_entities", "list_automations", "list_categories",
+            "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",
+            "list_entity_registry",
+            "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_scenes",
+            "list_todo_lists", "list_zones", "search_entities", "search_services",
         )
     },
     **{name: 4096 for name in ("get_history_slices", "get_incident_logs")},
@@ -255,6 +258,52 @@ def _cursor_audit_parameters(tool_name, parameters, audit_parameters):
     for name in CONTINUATION_CURSOR_ARGUMENTS.get(tool_name, ()):
         audit.setdefault(f"{name}_present", bool(parameters.get(name)))
     return audit
+
+
+def _dashboard_config_audit_parameters(parameters):
+    """The ``get_dashboard_config`` audit row; HAMCP-594 adds the slice.
+
+    ``view`` and ``card_path`` are kept only when the provider's own checks
+    accept them (``card_path`` also needs a valid ``view``); any other value,
+    or an absent one, is recorded as ``None`` and never copied.
+    """
+
+    from .providers.upstream_dashboard import (
+        _parse_selection_card_path, _validate_selection_view,
+    )
+
+    view, card_path = parameters.get("view"), parameters.get("card_path")
+    try:
+        _validate_selection_view(view)
+    except ValueError:
+        view = None
+    try:
+        _parse_selection_card_path(card_path, view)
+    except ValueError:
+        card_path = None
+    return {
+        "url_path": str(parameters.get("url_path", ""))[:256],
+        "force_reload": bool(parameters.get("force_reload", True)),
+        "view": view,
+        "card_path": card_path,
+        "provider": "upstream_dashboard",
+    }
+
+
+def _dashboard_refusal_url_path(url_path):
+    """HAMCP-594 (Q-E2): the refusal row's ``url_path``, or ``None``.
+
+    Kept only when the provider's canonical ``url_path`` check accepts it;
+    rejected text is never copied.
+    """
+
+    from .providers.upstream_dashboard import _validate_dashboard_url_path
+
+    try:
+        _validate_dashboard_url_path(url_path)
+    except ValueError:
+        return None
+    return url_path
 
 
 def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
@@ -310,6 +359,7 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
         displace = parameters.get("displace", False)
         include_lapsed = parameters.get("include_lapsed", False)
         conditions = parameters.get("include_condition_failures", False)
+        drop_snapshots = parameters.get("drop_snapshots", False)
         audit.update(
             action=action if type(action) is str and action in trace_contracts.WATCH_ACTIONS else None,
             automation_id=matched("automation_id", AUTOMATION_CONFIG_ID_PATTERN),
@@ -321,6 +371,7 @@ def _trace_snapshot_audit_parameters(tool_name, parameters, known_secrets=()):
             displace=displace if type(displace) is bool else None,
             include_lapsed=include_lapsed if type(include_lapsed) is bool else None,
             include_condition_failures=conditions if type(conditions) is bool else None,
+            drop_snapshots=drop_snapshots if type(drop_snapshots) is bool else None,
         )
     audit["identifiers_withheld"] = withheld
     audit["argument_fields"] = sorted(str(key)[:64] for key in parameters
@@ -410,7 +461,10 @@ def _mcp_error_code(payload: dict) -> str | None:
         for item in result.get("content", [])
         if isinstance(item, dict) and item.get("type") == "text"
     ).lower()
-    if "validation error for" in text or "unknown tool" in text:
+    # HAMCP-582 (Q-H): the SDK says "N validation errors for" when more than
+    # one field fails; that refusal is also value-free in the audit.
+    if ("validation error for" in text or "validation errors for" in text
+            or "unknown tool" in text):
         return ErrorCode.INVALID_REQUEST.value
     return ErrorCode.INTERNAL_SERVER_ERROR.value
 
@@ -1598,6 +1652,17 @@ class AuthenticatedMcpGateway:
                             "argument_fields": sorted(allowed.intersection(parameters)),
                             "unknown_fields_present": any(key not in allowed for key in parameters),
                         }
+                    if tool_name == "get_dashboard_config":
+                        # HAMCP-594 (Q-E, Q-E2): a refused read still records
+                        # the dashboard and slice it asked for, through the
+                        # provider's checks; a rejected value is None and
+                        # never copied.
+                        audit_parameters["url_path"] = _dashboard_refusal_url_path(
+                            parameters.get("url_path")
+                        )
+                        selection = _dashboard_config_audit_parameters(parameters)
+                        audit_parameters["view"] = selection["view"]
+                        audit_parameters["card_path"] = selection["card_path"]
                     if (
                         capability.get("category")
                         == "upstream_read_gateway"
@@ -1733,11 +1798,7 @@ class AuthenticatedMcpGateway:
                         "provider": "upstream_dashboard",
                     }
                 elif tool_name == "get_dashboard_config":
-                    audit_parameters = {
-                        "url_path": str(parameters.get("url_path", ""))[:256],
-                        "force_reload": bool(parameters.get("force_reload", True)),
-                        "provider": "upstream_dashboard",
-                    }
+                    audit_parameters = _dashboard_config_audit_parameters(parameters)
                 elif tool_name == "dashboard_integrity_analysis":
                     audit_parameters = {
                         "model": "dashboard-integrity-v1",

@@ -493,6 +493,18 @@ class Beta26PublicCompatibilityTests(unittest.TestCase):
                 "get_helper_settings",  # HAMCP-519: additive native read
                 "get_statistics",  # HAMCP-547: additive native read
                 "get_state_runs",  # HAMCP-547: additive native read
+                "list_scenes",  # HAMCP-445: additive native read
+                "list_labels",  # HAMCP-591: additive native read
+                "list_categories",  # HAMCP-591: additive native read
+                "list_groups",  # HAMCP-591: additive native read
+                "list_helpers",  # HAMCP-591: additive native read
+                "list_dashboard_resources",  # HAMCP-591: additive native read
+                "get_assistant_exposure",  # HAMCP-591: additive native read
+                "list_zones",  # HAMCP-591: additive native read
+                "list_todo_lists",  # HAMCP-591: additive native read
+                "get_system_health",  # HAMCP-591: additive native read
+                "get_overview",  # HAMCP-591: additive native read
+                "get_script_config",  # HAMCP-592 PR-5: additive native read
                 "get_integration_inspection",
                 "get_backup_inventory",
                 "get_recorder_settings",
@@ -553,13 +565,17 @@ class Beta26PublicCompatibilityTests(unittest.TestCase):
         schemas["get_logbook"] = without_hamcp294_inputs(self, schemas["get_logbook"])
         from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs  # + HAMCP-475, HAMCP-518
         schemas["get_audit_log"] = without_hamcp518_and_475_inputs(self, schemas["get_audit_log"])
+        from hamcp582_descriptor_changes import without_hamcp582_schema_changes  # + HAMCP-582
+        schemas = without_hamcp582_schema_changes(self, schemas)
+        from hamcp592_descriptor_changes import without_hamcp592_schema_changes  # + HAMCP-592
+        schemas = without_hamcp592_schema_changes(self, schemas)
         from hamcp425_descriptor_changes import without_hamcp425_schema_changes  # + HAMCP-425
         schemas = without_hamcp425_schema_changes(self, schemas)
         encoded = json.dumps(schemas, sort_keys=True, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(encoded).hexdigest(), F2_PUBLIC_SCHEMA_SHA256)
-        self.assertEqual(len(tools), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(len(tools), 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertEqual(len(CAPABILITIES), 25)
-        self.assertEqual(len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(len(CAPABILITIES) + len(BETA_NATIVE_CAPABILITIES), 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertEqual(PLANNED_CAPABILITIES, ())
         self.assertEqual(SCHEMA_VERSION, "1")
 

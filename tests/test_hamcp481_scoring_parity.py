@@ -414,10 +414,38 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/helper_settings/service.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-591: the native list tools read through the same fixed
+            # Core read contracts and the session's INVALID marker.
+            ("ha_mcp_engineering/native_reads/contracts.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/native_reads/projections.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.INVALID")),
+            # HAMCP-591 C8: the overview counts areas with the same effective
+            # device and entity area rules (pure functions, no I/O).
+            ("ha_mcp_engineering/native_reads/service.py", (
+                "ha_mcp_engineering.search.entities",
+                "ha_mcp_engineering.search.entities.effective_device_area_id",
+                "ha_mcp_engineering.search.entities.effective_entity_area_id")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
                 f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
+            # HAMCP-582: get_automation_config keeps only search/related's
+            # modelled item types and row ids (RELATED_TYPES, ROW_ID; no I/O).
+            ("ha_mcp_engineering/tools/compatibility.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            # HAMCP-592 (A1/A7): the native registry reads take the effective
+            # device and entity area rules, pure functions with no I/O.
+            ("ha_mcp_engineering/tools/compatibility.py", (
+                "ha_mcp_engineering.search.entities",
+                "ha_mcp_engineering.search.entities.effective_device_area_id",
+                "ha_mcp_engineering.search.entities.effective_entity_area_id")),
             # HAMCP-537: the tool binds the configuration files read
             # (config_files.read_bodies) with its known secrets.
             ("ha_mcp_engineering/tools/search.py", (

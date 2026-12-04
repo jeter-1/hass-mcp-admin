@@ -144,6 +144,18 @@ STATIC_CORE_TABLE = {
     "get_helper_settings": MAPPED,  # HAMCP-519: native, search.core_contracts entity_registry + input_*/list, timer/list, counter/list
     "get_statistics": MAPPED,  # HAMCP-547: native, statistics_read.contracts.CORE_REQUIREMENTS
     "get_state_runs": MAPPED,  # HAMCP-547: native, state_runs.contracts.CORE_REQUIREMENTS
+    "list_scenes": MAPPED,  # HAMCP-445: native, search.core_contracts states + entity_registry
+    "list_labels": MAPPED,  # HAMCP-591: native, search.core_contracts label_rows
+    "list_categories": MAPPED,  # HAMCP-591: native, search.core_contracts category_rows
+    "list_groups": MAPPED,  # HAMCP-591: native, search.core_contracts state_rows
+    "list_helpers": MAPPED,  # HAMCP-591: native, search.core_contracts <type>_list + entity_registry
+    "list_dashboard_resources": MAPPED,  # HAMCP-591: native, search.core_contracts dashboard_resources + dashboard_resource_mode
+    "get_assistant_exposure": MAPPED,  # HAMCP-591: native, search.core_contracts entity_exposure_entries
+    "list_zones": MAPPED,  # HAMCP-591: native, search.core_contracts states + entity_registry
+    "list_todo_lists": MAPPED,  # HAMCP-591: native, search.core_contracts states + todo_items
+    "get_system_health": MAPPED,  # HAMCP-591: native, search.core_contracts system_health
+    "get_overview": MAPPED,  # HAMCP-591: native, search.core_contracts states, core_config, registries, repair_issues
+    "get_script_config": MAPPED,  # HAMCP-592 PR-5: native; the basic REST/WS read profiles, which do not attest the script config reads
     "get_server_health": CONDITIONAL,
     "get_trace_snapshot": LOCAL,
     "handoff_generation": MAPPED,
@@ -270,7 +282,7 @@ class StaticCoreTableTests(unittest.TestCase):
     """The complete reviewed inventory is pinned."""
 
     def test_every_static_tool_is_classified_exactly(self):
-        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 91)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs
+        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
         self.assertEqual(set(STATIC_CORE_TABLE), set(ENGINEERING_STATIC_TOOL_NAMES))
         for name, expected in sorted(STATIC_CORE_TABLE.items()):
             route = static_tool_core_route(name, {})
