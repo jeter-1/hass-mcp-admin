@@ -1,10 +1,10 @@
 # Engineering 2.4.2-beta.18 release notes
 
-**Status: all items landed; not released.** Engineering 2.4.2-beta.18 is
-the 2.14.0 build. It builds on 2.4.2-beta.17 (the 2.13.0 build, HAMCP-573,
-#598). Its content landed through item pull requests into the
-`release/2.14.0` integration branch, and these notes describe what landed
-(HAMCP-590). Nothing is published or deployed.
+**Status: released.** Engineering 2.4.2-beta.18 is the 2.14.0 build. It
+builds on 2.4.2-beta.17 (the 2.13.0 build, HAMCP-573, #598). Its content
+landed through item pull requests into the `release/2.14.0` integration
+branch, and these notes describe what landed (HAMCP-590). Release pull
+request #627 carried it to `main`.
 
 On 2026-12-02 Josh answered the 2.14.0 decision sheet "Approve sheet as
 recommended"; its item A1 names this version declaration.
@@ -16,9 +16,15 @@ Per-release records: [release index](RELEASES.md).
 
 The version is materialized on `release/2.14.0`, created from `main` at
 a1d317cb (2.4.2-beta.17), by #603 (merged at b12b244f). The last item pull
-request, #624 (HAMCP-530 design note), merged at 0512c1ad on 2026-12-03. The
-release docs pull request (HAMCP-590) follows it, and the release pull
-request into `main` binds the final release head.
+request, #624 (HAMCP-530 design note), merged at 0512c1ad on 2026-12-03.
+The release docs (#625) merged at 6c2dd0b4, and the R1-H1 disclosure (#626)
+merged at e1b7bdb7, the final release head. Release pull request #627
+carried e1b7bdb7 to `main`, merged as b63899e9 on 2026-12-03. It was
+published the same day: tag `v2.4.2-beta.18`, image digest
+`sha256:0b9509d87c0e0560974782f085171f208f54a353b0b80cdcd7c9cb4225a98cd3`
+(acceptance, section 3). Josh deployed it, and accepted the installed
+release on 2026-12-03 after the installed read-only acceptance (acceptance,
+section 4).
 
 ## Before you upgrade
 
@@ -411,9 +417,26 @@ planned for 2.15.
 
 ## Evidence
 
-**Pending.** The release pull request into `main` binds each landed item's
-merged head, merge commit and head CI run, the integration review, and the
-single Evidence tier log of the final release head.
+**Passed.** Release pull request #627 binds each landed item's merged head,
+merge commit and head CI run, and the integration review (acceptance,
+section 1). The Evidence tier passed on the final release head e1b7bdb7
+(base `main` a1d317cb), 2026-12-03 16:25-17:21 CST: 17,203 tests run once
+in 11 shards, 21 skipped, 2 expected failures and 0 failures, and every
+other step passed. `validation.json` sha256
+`97e50322865939411ba6ae965c7fe36d5afe2428d61b70518eca716cd652f686`. Release
+CI passed on the same head (CI run 47226677335 and full-tier run
+47242953701, Core evidence run 47226677595, Policy locks run 47226677349;
+acceptance, section 2). The readiness sweep was ready, 3 of 3 (acceptance,
+section 1).
+
+Two observations from the release, neither a failure of this release:
+- **Descriptor growth.** With the 12 new tools, the provider matrix
+  renders 47,334 of its 56,000-character budget, with nothing omitted
+  (integration review r1).
+- **An order-dependent test.** In `tests/test_hamcp191_shared_sanitizer.py`,
+  `test_dependency_snapshot_record_survives_for_analysis` failed once, in
+  one CI shard order on a6ad5740. No module that leaks state into it has
+  been identified.
 
 ## Tool catalog
 

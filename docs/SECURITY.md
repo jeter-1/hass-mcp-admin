@@ -1944,9 +1944,11 @@ Known issues in 2.14.0:
   (`screen_tree`) then withholds the access secret only. The tool's final
   reply screen (`tools/analysis.py` `_final_screen`) checks both the
   access secret and the Home Assistant token and withholds either one.
-  What can still leave the tool is an oversized path, because nothing on
-  this path bounds a single value's length, and a secret other than those
-  two that matches no screen rule. The impact tools pass both secrets with
+  What can still leave the tool is an oversized path, because the exit
+  applies no per-value length bound (the reply as a whole stays subject to
+  `response_size_limit`, 60,000 characters by default, which can omit a
+  whole subtree), and a secret other than those two that matches no screen
+  rule. The impact tools pass both secrets with
   a length bound at each call (500 on their dependency path calls, other
   values elsewhere). Found by the 2.14 integration review (R1-H1); the
   #626 review (Cursor r1) found that the final reply screen withholds the

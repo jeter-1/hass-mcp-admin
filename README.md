@@ -16,18 +16,15 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current source version is **2.4.2-beta.18**, the 2.14.0 build. Every
-item has landed through reviewed pull requests into the `release/2.14.0`
-integration branch (HAMCP-590); it is not yet released. Read the
+The current release is **2.4.2-beta.18**, the 2.14.0 build. Release pull
+request #627 merged it to `main` as b63899e9, and it was published on
+2026-12-03 with tag `v2.4.2-beta.18`. Read the
 [2.4.2-beta.18 release notes](docs/V2_4_2_BETA18_RELEASE_NOTES.md) and the
-[2.4.2-beta.18 acceptance contract](docs/V2_4_2_BETA18_ACCEPTANCE.md).
+[2.4.2-beta.18 acceptance contract](docs/V2_4_2_BETA18_ACCEPTANCE.md) for
+its catalog (129 tools), installed acceptance and rollback.
 
-The most recent merged release is 2.4.2-beta.17, the 2.13.0 build. Release
-pull request #598 merged it to `main` as db4555ad, and it was published on
-2026-12-01 with tag `v2.4.2-beta.17`; read its
-[release notes](docs/V2_4_2_BETA17_RELEASE_NOTES.md) for the reviewed
-delegated catalog, tool counts and deploy order. The 2.4.2-beta.18
-release notes state this version's catalog (129 tools) and rollback.
+The previous release is 2.4.2-beta.17, the 2.13.0 build (#598); see its
+[release notes](docs/V2_4_2_BETA17_RELEASE_NOTES.md).
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on
