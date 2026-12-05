@@ -162,11 +162,13 @@ the source's license notice:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import fnmatch
+import hmac
 import logging
 import os
 import re
+import secrets
 import stat
 import time
 from typing import Any, Callable
@@ -1309,6 +1311,14 @@ def _display(
     return str(shown), "shown"
 
 
+def _tie_of(raw: Any, key: str, state: str) -> bytes | None:
+    """The tie digest of a withheld scalar field, from the item as written."""
+
+    if state != "withheld" or type(raw) is not dict:
+        return None
+    return tie_digest(raw.get(key))
+
+
 def _prescan(ctx: _Context, item: Any) -> None:
     """A skipped (or unresolved) include anywhere in the item: not read."""
 
@@ -1884,6 +1894,22 @@ def _slug_ok(object_id: Any) -> bool:
     return _SLUG.fullmatch(str(object_id)) is not None and object_id not in _SCRIPT_RESERVED
 
 
+# HAMCP-598: a withheld id, key or alias is tied to its loaded entity without
+# being shown, compared as text or kept. Only a keyed digest leaves this
+# module. The key is per process and never persisted, so a digest cannot be
+# checked against a guess outside the process, and the result is never
+# serialized (``repr=False`` on the fields, no wire or audit use).
+_TIE_KEY = secrets.token_bytes(32)
+
+
+def tie_digest(value: Any) -> bytes | None:
+    """The keyed digest of a plain scalar id, key or alias, else None."""
+
+    if type(value) not in (str, int):
+        return None
+    return hmac.new(_TIE_KEY, str(value).encode("utf-8", "surrogatepass"), "sha256").digest()
+
+
 @dataclass(frozen=True, slots=True)
 class AutomationBody:
     item_id: str | None
@@ -1892,6 +1918,8 @@ class AutomationBody:
     alias_state: str
     corpus: Any
     not_read: str | None
+    id_tie: bytes | None = field(default=None, repr=False, compare=False)
+    alias_tie: bytes | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1902,12 +1930,15 @@ class ScriptBody:
     alias_state: str
     corpus: Any
     not_read: str | None
+    key_tie: bytes | None = field(default=None, repr=False, compare=False)
+    alias_tie: bytes | None = field(default=None, repr=False, compare=False)
 
 
 def _automation_body(ctx: _Context, rule: _RuleK, item: Any) -> AutomationBody | None:
     if type(item) is not dict:
         return None
     source = item
+    raw = item
     try:
         _prescan(ctx, item)
         if "use_blueprint" in item:
@@ -1921,6 +1952,7 @@ def _automation_body(ctx: _Context, rule: _RuleK, item: Any) -> AutomationBody |
                 if not _minimal_ok(result.raw, True):
                     return None
                 source = result.filtered
+                raw = result.raw
         elif not _minimal_ok(item, True):
             return None
         corpus, not_read = _walk(rule, _Budget(ctx), source, (), _CORPUS), None
@@ -1930,7 +1962,10 @@ def _automation_body(ctx: _Context, rule: _RuleK, item: Any) -> AutomationBody |
         corpus, not_read = None, exc.cause
     item_id, id_state = _display(rule, source, "id", ())
     alias, alias_state = _display(rule, source, "alias", ())
-    return AutomationBody(item_id, id_state, alias, alias_state, corpus, not_read)
+    return AutomationBody(
+        item_id, id_state, alias, alias_state, corpus, not_read,
+        _tie_of(raw, "id", id_state), _tie_of(raw, "alias", alias_state),
+    )
 
 
 def _script_body(
@@ -1941,6 +1976,7 @@ def _script_body(
     base = (rule.context(str(object_id)),)
     blueprint = "use_blueprint" in config
     source = config
+    raw = config
     try:
         _prescan(ctx, config)
         if blueprint:
@@ -1952,6 +1988,7 @@ def _script_body(
                 if not _slug_ok(object_id) or not _minimal_ok(result.raw, False):
                     return None
                 source = result.filtered
+                raw = result.raw
         elif not _slug_ok(object_id) or not _minimal_ok(config, False):
             return None
         corpus, not_read = _walk(rule, _Budget(ctx), source, base, _CORPUS), None
@@ -1966,7 +2003,11 @@ def _script_body(
     else:
         key, key_state = None, "withheld"
     alias, alias_state = _display(rule, source, "alias", base)
-    return ScriptBody(key, key_state, alias, alias_state, corpus, not_read)
+    return ScriptBody(
+        key, key_state, alias, alias_state, corpus, not_read,
+        tie_digest(object_id) if key_state == "withheld" else None,
+        _tie_of(raw, "alias", alias_state),
+    )
 
 
 # ---------------------------------------------------------------------------
