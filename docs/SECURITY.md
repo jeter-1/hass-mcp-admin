@@ -2135,12 +2135,17 @@ One newly reachable deletion is limited to Engineering's own trace store
   source cause `internal`, and the rows stay name-only. The configuration
   read's rule K screen decides what a body's corpus may show, and
   `known_secrets` widens to the gateway's redaction set. A blueprint item
-  whose visibility reads a withheld input value, or whose blueprint
-  carries a visibility declaration at a withheld path, is refused as
+  whose visibility condition reads a withheld input value is always
+  refused as `blueprint_refused`. A blueprint item whose blueprint carries
+  a visibility declaration that rule K does not show as written (at a
+  withheld path, or with a secret operand) is refused as
   `blueprint_refused` only when the substituted configuration, or what
-  is shown of it, differs between the declaration holding and not
-  holding (HAMCP-584); otherwise it is read. At most four withheld
-  declarations are tried; more are refused. The audit holds a closed summary with no path, name
+  is shown of it, differs between some assignment of those declarations
+  and the declarations as written (HAMCP-584); otherwise it is read. Every
+  assignment is tried before the decision, so the work done and a
+  search-node or deadline failure do not depend on which declarations
+  hold. At most four withheld declarations are tried; more are refused.
+  The audit holds a closed summary with no path, name
   or content. The ha-mcp automation, script and scene sub-calls are no
   longer reachable from `ha_search`, and there is no fallback to them; the
   flow-helper sub-call is unchanged.

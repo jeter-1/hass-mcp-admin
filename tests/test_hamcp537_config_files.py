@@ -1270,8 +1270,8 @@ def decl_inputs(section="grouped", section_visible=UNSET, input_visible=UNSET, e
     }
 
 
-def decl_run(m, inputs_yaml, *, extra=None, packaged=False, instance_inputs=None, body=None):
-    """The Decl item, as (corpus, not_read), for a blueprint ``input`` given as YAML."""
+def decl_result(m, inputs_yaml, *, extra=None, packaged=False, instance_inputs=None, body=None):
+    """The read of the Decl item, for a blueprint ``input`` given as YAML."""
 
     bp_text = (
         "blueprint:\n  name: Decl\n  domain: automation\n  input:\n"
@@ -1286,8 +1286,13 @@ def decl_run(m, inputs_yaml, *, extra=None, packaged=False, instance_inputs=None
         if packaged else "automation:\n" + item
     )
     with blueprint_tree(instance, bp_text=bp_text, extra=extra) as root:
-        result = run(m, root)
-    body = by_alias(result)["Decl"]
+        return run(m, root)
+
+
+def decl_run(m, inputs_yaml, **kwargs):
+    """The Decl item, as (corpus, not_read), for a blueprint ``input`` given as YAML."""
+
+    body = by_alias(decl_result(m, inputs_yaml, **kwargs))["Decl"]
     return body.corpus, body.not_read
 
 
@@ -1442,6 +1447,70 @@ def check_blueprint_declaration_combination(m):
                    {"section_visible": [decl_gate(KNOWN), decl_gate(OPEN)], "input_visible": decl_gate(KNOWN)}):
         outcome = decl_body(m, **kwargs)
         assert outcome == (None, "blueprint_refused"), (kwargs, outcome)
+
+
+def check_blueprint_declaration_four(m):
+    # Four withheld declarations that together decide the substitution: the
+    # message is hidden for every assignment but the one where all four hold.
+    # The item is refused, so the whole set of sixteen is tried; capping the
+    # enumeration below four declarations would read it.
+    names = ("key_a", "key_b", "key_c", "key_d")
+
+    def inputs(declared):
+        decl = {"target_one": {"name": "Target"}, "mode_gate": {"name": "Mode"}}
+        for name in names:
+            decl[name] = {"default": "plain-default-SYNTHETIC", "visible": declared}
+        decl["grouped"] = {"name": "Section", "input": {"message_in": {
+            "default": HIDDEN_DEFAULT,
+            "visible": [{"field": name, "operator": "exists"} for name in names],
+        }}}
+        return decl
+
+    # Premise: every declaration is withheld, and the assignments differ.
+    assert not shown_as_written(inputs(decl_gate(KNOWN)), "key_a", "visible")
+    assert message_of(decl_run(m, json.dumps(inputs(True)))) == INSTANCE_MESSAGE
+    assert message_of(decl_run(m, json.dumps(inputs(False)))) == HIDDEN_DEFAULT
+    for gate in SECRET_GATES[1:]:
+        outcome = decl_run(m, json.dumps(inputs(decl_gate(gate))))
+        assert outcome == (None, "blueprint_refused"), (gate, outcome)
+
+
+def search_node_threshold(m, inputs):
+    """The least search-node cap under which the Decl read does not fail."""
+
+    low, high = 1, 5000
+    while low < high:
+        middle = (low + high) // 2
+        with mock.patch.object(m, "MAX_SEARCH_NODES", middle):
+            failed = decl_result(m, json.dumps(inputs)).outcome == "source_failed"
+        low, high = (middle + 1, high) if failed else (low, middle)
+    return low
+
+
+def check_blueprint_declaration_budget(m):
+    # Two reads that differ only in whether one withheld declaration holds
+    # (the instance and the rest of the tree are the same) do the same work:
+    # a search-node cap between them would otherwise fail one and refuse the
+    # other, which discloses the declaration.
+    thresholds = {}
+    for name, value in (("holds", OPEN), ("does not hold", CLOSED)):
+        inputs = decl_inputs(section="password", section_visible=decl_gate(value))
+        thresholds[name] = search_node_threshold(m, inputs)
+        with mock.patch.object(m, "MAX_SEARCH_NODES", 5000):
+            assert decl_run(m, json.dumps(inputs)) == (None, "blueprint_refused"), name
+    assert thresholds["holds"] == thresholds["does not hold"], thresholds
+    assert 1 < thresholds["holds"] < 5000, thresholds
+
+
+def check_blueprint_declaration_nan(m):
+    # NaN is not equal to itself, yet the same NaN substituted either way is
+    # the same value.
+    nan = float("nan")
+    assert m._identical(nan, float("nan"))
+    assert m._identical({"a": [nan]}, {"a": [float("nan")]})
+    assert not m._identical(nan, 1.0)
+    assert not m._identical(1.0, nan)
+    assert not m._identical(nan, "nan")
 
 
 def check_blueprint_declaration_cap(m):
@@ -1757,6 +1826,9 @@ MUTANTS = (
     ("declaration_forced", "            return forced[path] if path in forced else (holder or {}).get(\"visible\")\n", "            return (holder or {}).get(\"visible\")\n", "check_blueprint_declaration_withheld"),
     ("declaration_forced_value", "            return forced[path] if path in forced else (holder or {}).get(\"visible\")\n", "            return True if path in forced else (holder or {}).get(\"visible\")\n", "check_blueprint_declaration_withheld"),
     ("declaration_combinations", "    for combination in range(2 ** len(withheld_declarations) if withheld_declarations else 0):\n", "    for combination in range(1 if withheld_declarations else 0):\n", "check_blueprint_declaration_combination"),
+    ("declaration_combinations_capped", "    for combination in range(2 ** len(withheld_declarations) if withheld_declarations else 0):\n", "    for combination in range(2 ** min(len(withheld_declarations), 3) if withheld_declarations else 0):\n", "check_blueprint_declaration_four"),
+    ("declaration_early_exit", "            differs = True\n", "            raise _ItemNotRead(\"blueprint_refused\")\n", "check_blueprint_declaration_budget"),
+    ("declaration_identical_nan", "    if type(first) is float and first != first:\n", "    if False:\n", "check_blueprint_declaration_nan"),
     ("declaration_combination_bit", "            path: bool(combination >> index & 1)\n", "            path: bool(combination >> index & 1) and index == 0\n", "check_blueprint_declaration_combination"),
     ("declaration_identical_type", "    if type(first) is not type(second):\n        return False\n", "", "check_blueprint_declaration_type"),
     ("declaration_identical_filtered", "        return _identical(first.raw, second.raw) and _identical(first.filtered, second.filtered)\n", "        return _identical(first.raw, second.raw)\n", "check_blueprint_declaration_filtered"),

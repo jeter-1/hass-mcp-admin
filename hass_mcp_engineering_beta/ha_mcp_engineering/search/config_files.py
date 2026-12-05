@@ -1780,6 +1780,9 @@ def _identical(first: Any, second: Any) -> bool:
         )
     if type(first) in (list, tuple):
         return len(first) == len(second) and all(map(_identical, first, second))
+    if type(first) is float and first != first:
+        # NaN is not equal to itself, yet two NaNs are the same value here.
+        return second != second
     return bool(first == second)
 
 
@@ -1909,13 +1912,19 @@ def _instance(
     # disclose whether the declaration holds. Every combination of the
     # withheld declarations is tried, whatever the actual one is, so the
     # refusal does not itself depend on it.
+    # The whole set is resolved before the decision, so the work done (and a
+    # search-node or deadline failure inside it) is the same whichever
+    # combination first differs.
+    differs = False
     for combination in range(2 ** len(withheld_declarations) if withheld_declarations else 0):
         forced = {
             path: bool(combination >> index & 1)
             for index, path in enumerate(withheld_declarations)
         }
         if not _identical(resolve(blueprint.visibility_with(forced)), outcome):
-            raise _ItemNotRead("blueprint_refused")
+            differs = True
+    if differs:
+        raise _ItemNotRead("blueprint_refused")
     return outcome
 
 
