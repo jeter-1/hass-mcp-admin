@@ -146,7 +146,7 @@ async def set_automation_trace_watch(
     displaced in the last 7 days, at most 20). At most 20 watches, each
     lasting duration_hours (default 168, at most 2,160); a watch is
     expiring_soon when its time left is within its warning window: a tenth
-    of its term, kept between 24 h and 168 h and at most half the term. The
+    of its term, kept between 48 h and 168 h and at most half the term. The
     list action adds watch_notice while a watch is expiring or lapsed; a
     watch entering its window is audited once per term. add on a watched automation replaces
     its mode and expiry (and priority when given; new watches are normal).

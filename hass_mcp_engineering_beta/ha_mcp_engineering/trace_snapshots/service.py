@@ -707,6 +707,20 @@ class TraceSnapshotService:
         for name in pending:
             self.store.remove_pending(name)
 
+    def _tidy_audited(self, index, removed, expired):
+        """``_tidy`` after a save that committed ``expired``; a raise still audits it.
+
+        The lapse is already on disk, so a failing unlink must not lose its
+        audit row and push (HAMCP-610 R1-2). The normal path audits once, at
+        the caller, after this returns.
+        """
+
+        try:
+            self._tidy(index, removed)
+        except BaseException:
+            self._audit_watch_expiry(expired)
+            raise
+
     def _push(self, kind, watch):
         """HAMCP-610: ask the notifier for one fixed-text push; never raises."""
 
@@ -770,7 +784,7 @@ class TraceSnapshotService:
             removed, expired = self._sweep(index, now_ms)
             if removed or expired or self._dirty(index):
                 self._save(index)
-            self._tidy(index, removed)
+            self._tidy_audited(index, removed, expired)
         self._audit_watch_expiry(expired)
         self._announce_expiring(index, now_ms)
         return index
@@ -949,7 +963,7 @@ class TraceSnapshotService:
             if not stored and watch is None:
                 if removed or expired or self._dirty(index):
                     self._save(index)
-                self._tidy(index, removed)
+                self._tidy_audited(index, removed, expired)
                 self._audit_watch_expiry(expired)
                 return outcomes, [], [], []
             if audit is not None and (stored or evicted):
@@ -975,7 +989,7 @@ class TraceSnapshotService:
                             pass
                 raise
             # Evicted and swept files go only after the index no longer names them.
-            self._tidy(index, [*removed, *evicted])
+            self._tidy_audited(index, [*removed, *evicted], expired)
             self.signatures.update(pending)
             held = {e["snapshot_id"] for e in index["snapshots"]}
             self.signatures = {k: v for k, v in self.signatures.items() if k in held}
@@ -983,9 +997,16 @@ class TraceSnapshotService:
         return outcomes, [item.entry for item in stored], evicted, unreadable
 
     def _tidy_after(self, index, removed, expired):
+        """Save and tidy a sweep on a path that then returns or refuses early.
+
+        Those paths never reach the caller's own ``_audit_watch_expiry``, so a
+        lapse saved here is audited and pushed here, once (HAMCP-610 R1-2).
+        """
+
         if removed or expired or self._dirty(index):
             self._save(index)
-        self._tidy(index, removed)
+        self._tidy_audited(index, removed, expired)
+        self._audit_watch_expiry(expired)
 
     @staticmethod
     def _on_loop(check):
@@ -1287,7 +1308,7 @@ class TraceSnapshotService:
             if removed or expired or damaged or self._dirty(index):
                 self._save(index)
             # A damaged file is unlinked only after the index no longer names it.
-            self._tidy(index, removed)
+            self._tidy_audited(index, removed, expired)
         self._audit_watch_expiry(expired)
         if entry is None:
             raise c.TraceSnapshotError("snapshot_not_found")
@@ -1627,7 +1648,7 @@ class TraceSnapshotService:
             if changed is not None or removed or expired or self._dirty(index):
                 self._save(index)
             # Dropped files go only after the index no longer names them.
-            self._tidy(index, [*removed, *dropped])
+            self._tidy_audited(index, [*removed, *dropped], expired)
             gone = set(dropped)
             self.signatures = {k: v for k, v in self.signatures.items() if k not in gone}
         self._audit_watch_expiry(expired)
@@ -1721,7 +1742,7 @@ class TraceSnapshotService:
                 raise self._audit_failed(now_ms) from None
             if rows or removed or expired or self._dirty(index):
                 self._save(index)
-            self._tidy(index, removed)
+            self._tidy_audited(index, removed, expired)
         self._audit_watch_expiry(expired)
         return index, results
 

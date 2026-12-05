@@ -202,7 +202,7 @@ class LifetimeBoundsTests(WatchCase):
 
 
 class WarningWindowTests(WatchCase):
-    """C3: a tenth of the term, between 24 and 168 hours, and never over half of it."""
+    """C3: a tenth of the term, between 48 and 168 hours, and never over half of it."""
 
     def test_the_window_table(self):
         # HAMCP-610 (Josh, 2026-12-04, A9): the floor is 48 h, not 24 h.

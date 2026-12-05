@@ -665,7 +665,7 @@ renewal and no larger cap (Josh, C6).
   24 (Josh, C3 and Q3).
 - 2,161 is refused as before: `invalid_request` and `invalid_arguments`,
   with provider `none` and no Core call.
-- The warning window is a tenth of the term, kept between 24 and 168 hours
+- The warning window is a tenth of the term, kept between 48 and 168 hours (the 48-hour floor is HAMCP-610)
   and never more than half the term.
 - The description is rewritten.
 

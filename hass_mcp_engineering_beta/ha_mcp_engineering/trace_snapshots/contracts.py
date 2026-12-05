@@ -94,7 +94,7 @@ WATCH_PRIORITIES = ("high", "normal")
 
 # HAMCP-296 lifecycle: at most 20 lapsed records are kept, each for at most
 # 7 days. HAMCP-546 (C3, design D3): a watch warns when its time left is at
-# most its warning window, a tenth of its current term held between 24 h and
+# most its warning window, a tenth of its current term held between 48 h and
 # 168 h and never more than half the term (``warning_window_ms``).
 #
 # HAMCP-296 watch sidecar: everything past the v1 index bounds (watches
@@ -355,7 +355,7 @@ def utc_text(epoch):
 
 
 def warning_window_ms(term_ms):
-    """HAMCP-546 (design D3): a tenth of the term in [24 h, 168 h], at most half."""
+    """HAMCP-546 (design D3), HAMCP-610: a tenth of the term in [48 h, 168 h], at most half."""
 
     hour = 3_600_000
     tenth = min(max(term_ms / 10, EXPIRY_WARNING_MIN_HOURS * hour), EXPIRY_WARNING_HOURS * hour)

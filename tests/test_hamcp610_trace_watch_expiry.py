@@ -29,6 +29,7 @@ from ha_mcp_engineering.tools import trace_snapshots as tool_module  # noqa: E40
 from ha_mcp_engineering.trace_snapshots import contracts as c  # noqa: E402
 from ha_mcp_engineering.trace_snapshots import service as service_module  # noqa: E402
 from ha_mcp_engineering.trace_snapshots.runtime import TraceSnapshotRuntime  # noqa: E402
+from ha_mcp_engineering.trace_snapshots.store import StoreError  # noqa: E402
 
 
 HOUR = 3600
@@ -299,6 +300,167 @@ class PushFromServiceTests(WatchCase):
         await self.tick()
         self.assertEqual({e for k, _, e in notifier.calls if k == "expiring"}, {first, renewed})
 
+    def expired_pushes(self):
+        return [call for call in self.service.notifier.calls if call[0] == "expired"]
+
+    def expired_rows(self):
+        return [row for row in self.audit.rows if row["event"] == "trace_watch_expired"]
+
+    async def test_a_lapse_saved_by_a_poll_commit_is_pushed_and_audited_once(self):
+        # R1-2: the sweep inside _commit saved the lapse and returned early.
+        self.service.notifier = FakeNotifier()
+        await self.add("a1", 100)
+        watch = self.watches()[0]
+        self.clock.now += 101 * HOUR
+        outcomes, *_ = self.service._commit(
+            [], service_module._ms(self.clock.now), watch_id=watch["watch_id"])
+        self.assertEqual(outcomes, {})
+        self.assertEqual(self.watches(), [])
+        self.assertEqual(self.expired_pushes(),
+                         [("expired", watch["watch_id"], watch["expires_at_ms"])])
+        self.assertEqual(len(self.expired_rows()), 1)
+        # A later tick does not repeat the push or the row.
+        self.clock.now += HOUR
+        await self.tick()
+        await self.tick()
+        self.assertEqual(len(self.expired_pushes()), 1)
+        self.assertEqual(len(self.expired_rows()), 1)
+
+    async def test_a_lapse_saved_by_a_failing_watch_call_is_pushed_and_audited_once(self):
+        # R1-2: _tidy_after saved the lapse, then the call raised.
+        calls = {
+            "remove": lambda: self.service.watch(action="remove", automation_id="missing"),
+            "renew": lambda: self.service.watch(action="renew", automation_id="missing",
+                                                duration_hours=10),
+        }
+        for name, call in calls.items():
+            with self.subTest(call=name):
+                self.audit.rows.clear()
+                self.service.notifier = FakeNotifier()
+                await self.add(f"a-{name}", 100)
+                watch = next(w for w in self.watches() if w["automation_id"] == f"a-{name}")
+                self.clock.now += 101 * HOUR
+                with self.assertRaises(c.TraceSnapshotError):
+                    await call()
+                self.assertEqual(self.expired_pushes(),
+                                 [("expired", watch["watch_id"], watch["expires_at_ms"])])
+                self.assertEqual(len(self.expired_rows()), 1)
+                self.clock.now += HOUR
+                await self.tick()
+                self.assertEqual(len(self.expired_pushes()), 1)
+                self.assertEqual(len(self.expired_rows()), 1)
+
+    async def assert_lapse_once_then_quiet(self, watch, *, ticks=2):
+        """Exactly one push and one audit row for ``watch``, then none on later ticks."""
+
+        expected = [("expired", watch["watch_id"], watch["expires_at_ms"])]
+        self.assertEqual(self.expired_pushes(), expected)
+        self.assertEqual(len(self.expired_rows()), 1)
+        for _ in range(ticks):
+            self.clock.now += HOUR
+            await self.tick()
+        self.assertEqual(self.expired_pushes(), expected)
+        self.assertEqual(len(self.expired_rows()), 1)
+
+    async def lapse_one(self, name="a1"):
+        self.service.notifier = FakeNotifier()
+        self.audit.rows.clear()
+        await self.add(name, 100)
+        watch = next(w for w in self.watches() if w["automation_id"] == name)
+        self.clock.now += 101 * HOUR
+        return watch
+
+    async def test_a_commit_that_names_no_watch_audits_the_lapse_once(self):
+        # R1-2 (a): the early return of _commit when nothing is stored and no
+        # watch is named saves the sweep and must announce it once.
+        watch = await self.lapse_one()
+        outcomes, *_ = self.service._commit([], service_module._ms(self.clock.now))
+        self.assertEqual(outcomes, {})
+        await self.assert_lapse_once_then_quiet(watch)
+
+    async def test_a_commit_for_a_live_watch_audits_another_watchs_lapse_once(self):
+        # R1-2 (a): the end of _commit, with a live watch named.
+        await self.service.watch(action="add", automation_id="live", duration_hours=500)
+        live = next(w for w in self.watches() if w["automation_id"] == "live")
+        watch = await self.lapse_one()
+        self.service._commit([], service_module._ms(self.clock.now), watch_id=live["watch_id"])
+        await self.assert_lapse_once_then_quiet(watch)
+
+    async def test_each_refusal_after_a_sweep_audits_the_lapse_once(self):
+        # R1-2 (b): _tidy_after saved the lapse, then the call refused.
+        for name, call in {
+            "remove not found": lambda: self.service.watch(
+                action="remove", automation_id="missing"),
+            "renew not found": lambda: self.service.watch(
+                action="renew", automation_id="missing", duration_hours=10),
+        }.items():
+            with self.subTest(call=name):
+                watch = await self.lapse_one(f"r-{len(name)}")
+                with self.assertRaises(c.TraceSnapshotError):
+                    await call()
+                await self.assert_lapse_once_then_quiet(watch)
+
+    async def test_the_watch_limit_refusals_cannot_follow_a_lapse(self):
+        # R1-2 (b): both watch_limit arms test the count after the sweep, and a
+        # sweep that lapsed a watch has just freed a slot, so the refusal is
+        # unreachable with a lapse. With the table full and no lapse, the
+        # refusal pushes and audits nothing; with a lapse, the add succeeds
+        # and the lapse is announced exactly once.
+        self.service.notifier = FakeNotifier()
+        with patch.object(c, "MAX_WATCHES", 2):
+            await self.add("full-1", 100)
+            await self.add("full-2", 200)
+            self.audit.rows.clear()
+            with self.assertRaises(c.TraceSnapshotError) as refused:
+                await self.add("full-3", 100)
+            self.assertEqual(refused.exception.reason, "watch_limit")
+            self.assertEqual((self.expired_pushes(), self.expired_rows()), ([], []))
+            first = next(w for w in self.watches() if w["automation_id"] == "full-1")
+            self.clock.now += 101 * HOUR
+            await self.add("full-3", 100)
+            await self.assert_lapse_once_then_quiet(first)
+
+    async def test_a_failing_tidy_after_the_save_still_audits_and_pushes_once(self):
+        # R1-2: the lapse is on disk before _tidy raises, so it is announced
+        # once, on that call, and never again.
+        paths = {
+            "poll commit, watch lapsed": lambda w: self.service._commit(
+                [], service_module._ms(self.clock.now), watch_id=w["watch_id"]),
+            "poll commit, no watch named": lambda w: self.service._commit(
+                [], service_module._ms(self.clock.now)),
+            "poll commit, live watch": lambda w: self.service._commit(
+                [], service_module._ms(self.clock.now), watch_id=next(
+                    x["watch_id"] for x in self.watches() if x["automation_id"] == "other")),
+            "sweep": lambda w: self.service._maintain(service_module._ms(self.clock.now)),
+            "add": lambda w: self.service.watch(action="add", automation_id="other",
+                                                duration_hours=10),
+            "remove not found": lambda w: self.service.watch(
+                action="remove", automation_id="missing"),
+            "renew not found": lambda w: self.service.watch(
+                action="renew", automation_id="missing", duration_hours=10),
+            "renew other": lambda w: self.service.watch(
+                action="renew", automation_id="other", duration_hours=10),
+        }
+        for name, call in paths.items():
+            with self.subTest(path=name):
+                await self.service.watch(action="add", automation_id="other", duration_hours=500)
+                watch = await self.lapse_one(f"t-{len(name)}")
+                with patch.object(self.service, "_tidy", side_effect=StoreError("synthetic")):
+                    with self.assertRaises((StoreError, c.TraceSnapshotError)):
+                        result = call(watch)
+                        if hasattr(result, "__await__"):
+                            await result
+                await self.assert_lapse_once_then_quiet(watch)
+
+    async def test_a_poll_that_expires_the_watch_still_pushes_once(self):
+        self.service.notifier = FakeNotifier()
+        await self.add("a1", 100)
+        self.clock.now += 101 * HOUR
+        await self.tick()
+        await self.tick()
+        self.assertEqual(len(self.expired_pushes()), 1)
+        self.assertEqual(len(self.expired_rows()), 1)
+
     async def test_a_failing_notifier_never_fails_the_tick_or_the_audit_row(self):
         self.service.notifier = FakeNotifier(fail=True)
         await self.add("a1", 100)
@@ -401,7 +563,37 @@ class ManagerPushTests(unittest.IsolatedAsyncioTestCase):
         health = mgr.health_snapshot()
         # Named as a full queue, not folded into the catch-all internal error.
         self.assertEqual((health["trace_watch_failed"], health["queue_full"],
-                          health["last_failure_category"]), (1, 1, "queue_full"))
+                          health["last_trace_watch_failure_category"]), (1, 1, "queue_full"))
+        # R1-4: the approval-notification category is not touched.
+        self.assertIsNone(health["last_failure_category"])
+
+    async def test_trace_watch_failures_keep_their_own_category(self):
+        # An approval failure category survives a later trace-watch failure, and
+        # the other way round.
+        rest = FakeRest(error=HomeAssistantApiError(details={"status": 400}))
+        mgr = manager(rest)
+        mgr._last_failure_category = "provider_rejected"
+        await self.push(mgr)
+        health = mgr.health_snapshot()
+        self.assertEqual(health["last_failure_category"], "provider_rejected")
+        self.assertEqual(health["last_trace_watch_failure_category"], "provider_rejected")
+        mgr._last_failure_category = "authentication_failure"
+        rest.error = RuntimeError("synthetic")
+        await self.push(mgr, kind="expired", watch_id="b" * 32)
+        health = mgr.health_snapshot()
+        self.assertEqual(health["last_failure_category"], "authentication_failure")
+        self.assertEqual(health["last_trace_watch_failure_category"], "internal_error")
+
+    async def test_an_internal_enqueue_failure_keeps_the_trace_watch_category(self):
+        mgr = manager(FakeRest())
+        mgr._last_failure_category = "provider_rejected"
+        with patch.object(mgr.queue, "put_nowait", side_effect=RuntimeError("synthetic")):
+            self.assertFalse(mgr.notify_trace_watch("expiring", WATCH_A, 1))
+        health = mgr.health_snapshot()
+        self.assertEqual((health["trace_watch_failed"],
+                          health["last_trace_watch_failure_category"],
+                          health["last_failure_category"]),
+                         (1, "internal_error", "provider_rejected"))
 
     async def test_delivery_failures_stay_local_and_are_counted(self):
         cases = (
@@ -462,14 +654,14 @@ class EndToEndTests(WatchCase):
         rest = FakeRest()
         mgr = manager(rest)
         self.service.notifier = mgr
-        await self.add("a1", 100)
+        await self.add(PLANTED_ID, 100)
         self.clock.now += 60 * HOUR
         for _ in range(3):
             await self.tick()
         while not mgr.queue.empty():
             await mgr.process_next()
         self.assertEqual(len(rest.calls), 1)
-        self.assertNotIn("a1", json.dumps(rest.calls[0][2]))
+        self.assertNotIn(PLANTED_ID, json.dumps(rest.calls[0][2]))
         self.clock.now += 50 * HOUR
         for _ in range(2):
             await self.tick()

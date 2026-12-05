@@ -144,6 +144,9 @@ class ApprovalNotificationManager:
             "startup_reconciliation_skipped": 0,
         }
         self._last_failure_category: str | None = None
+        # HAMCP-610 (#640 R1-4): trace-watch failures keep their own category so
+        # they never overwrite an approval-notification one.
+        self._last_trace_watch_failure_category: str | None = None
 
     @property
     def configured(self) -> bool:
@@ -210,7 +213,7 @@ class ApprovalNotificationManager:
             except asyncio.QueueFull:
                 self._counters["queue_full"] += 1
                 self._counters["trace_watch_failed"] += 1
-                self._last_failure_category = "queue_full"
+                self._last_trace_watch_failure_category = "queue_full"
                 return False
             self._trace_watch_attempted[dedup] = None
             while len(self._trace_watch_attempted) > MAX_NOTIFICATION_STATES:
@@ -219,7 +222,7 @@ class ApprovalNotificationManager:
             return True
         except Exception:
             self._counters["trace_watch_failed"] += 1
-            self._last_failure_category = "internal_error"
+            self._last_trace_watch_failure_category = "internal_error"
             return False
 
     def observe(
@@ -340,6 +343,7 @@ class ApprovalNotificationManager:
             "state_entries": len(self._states),
             "state_limit": MAX_NOTIFICATION_STATES,
             "last_failure_category": self._last_failure_category,
+            "last_trace_watch_failure_category": self._last_trace_watch_failure_category,
             "fallback": "none",
             "fallback_count": 0,
             **self._counters,
@@ -561,7 +565,7 @@ class ApprovalNotificationManager:
 
     def _trace_watch_failed(self, work, category, *, dispatched, response_received) -> None:
         self._counters["trace_watch_failed"] += 1
-        self._last_failure_category = category
+        self._last_trace_watch_failure_category = category
         self._trace_watch_audit(work, "failure", category, dispatched=dispatched,
                                 response_received=response_received)
 

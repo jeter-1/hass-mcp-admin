@@ -25,8 +25,16 @@ All fields below are computed at runtime. No stored watch key changes.
   `hours_left` and `window_hours`. A lapsed item has `automation_id`,
   `status`, `reason` and `expired_at`.
 
-  The notice appears on `list_trace_snapshots`, the watch `list` and
-  `get_server_health` (`trace_watches.watch_notice`), and never on a get.
+  The notice (`watch_notice` in the reply metadata) appears on
+  `capture_automation_trace`, `get_trace_snapshot`, `list_trace_snapshots`,
+  `list_automation_traces`, both `get_automation_trace` views, the watch
+  `list` and `get_server_health` (`trace_watches.watch_notice`). It is
+  absent while no watch is expiring or lapsed.
+  The same two events, a watch entering its warning window and a watch
+  lapsing as `expired`, each send one best-effort mobile push per term
+  (`notify_trace_watch`); a push that fails does not change the notice,
+  the audit row or the watch, and is counted in the `trace_watch_*`
+  notification counters and `last_trace_watch_failure_category`.
 - **Audit.** A watch entering its warning window writes one best-effort
   `trace_watch_expiring` row per term. The row has `tool_name`
   `set_automation_trace_watch`, `result_status` `expiring`, `watch_id`,
