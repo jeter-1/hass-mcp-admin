@@ -51,6 +51,14 @@ Not in this build:
   the HAMCP-530 visibility-policy build. The beta.18 notes assigned both to
   2.15; the approved 2.15.0 decision sheet does not include them.
 
+## Known limitations
+
+Each line applies only once its item lands.
+
+- HAMCP-612: a plan that only rewrites an action list as a single step (or
+  back) shows "Changed action steps"; the call and its safety level are
+  unchanged. HAMCP-625 tracks the fix for 2.16.0.
+
 ## Core 2026.12.0 changes to disclose
 
 **Draft.** These are Home Assistant Core 2026.12.0 changes, recorded by
