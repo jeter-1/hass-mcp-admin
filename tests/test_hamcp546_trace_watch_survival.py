@@ -205,7 +205,8 @@ class WarningWindowTests(WatchCase):
     """C3: a tenth of the term, between 24 and 168 hours, and never over half of it."""
 
     def test_the_window_table(self):
-        table = {1: 0.5, 4: 2, 24: 12, 48: 24, 72: 24, 168: 24, 240: 24, 720: 72,
+        # HAMCP-610 (Josh, 2026-12-04, A9): the floor is 48 h, not 24 h.
+        table = {1: 0.5, 4: 2, 24: 12, 48: 24, 72: 36, 168: 48, 240: 48, 720: 72,
                  1680: 168, 2160: 168}
         self.assertEqual({term: window_hours(term) for term in table}, table)
 
@@ -220,15 +221,15 @@ class WarningWindowTests(WatchCase):
                     for w in value["watches"]}
 
         self.assertEqual(await soon(), {"zz_synthetic_long": (False, 168),
-                                        "zz_synthetic_week": (False, 24),
+                                        "zz_synthetic_week": (False, 48),
                                         "zz_synthetic_day": (False, 12)})
         self.clock.now += 12 * HOUR
         self.assertEqual((await soon())["zz_synthetic_day"], (True, 12))
-        self.clock.now += (144 - 12) * HOUR - 60
-        self.assertEqual((await soon())["zz_synthetic_week"], (False, 24))
+        self.clock.now += (120 - 12) * HOUR - 60
+        self.assertEqual((await soon())["zz_synthetic_week"], (False, 48))
         self.clock.now += 60
-        self.assertEqual((await soon())["zz_synthetic_week"], (True, 24))
-        self.clock.now += (1992 - 144) * HOUR - 60
+        self.assertEqual((await soon())["zz_synthetic_week"], (True, 48))
+        self.clock.now += (1992 - 120) * HOUR - 60
         self.assertEqual((await soon())["zz_synthetic_long"], (False, 168))
         self.clock.now += 60
         self.assertEqual((await soon())["zz_synthetic_long"], (True, 168))
@@ -307,7 +308,10 @@ class NoticeTests(WatchCase):
             self.assertEqual(notice["expiring_count"], 1)
             self.assertNotIn(KNOWN, json.dumps(surface))
 
-    async def test_the_gets_and_a_capture_carry_no_notice(self):
+    async def test_the_gets_and_a_capture_carry_the_notice(self):
+        # HAMCP-610 (Josh, 2026-12-04, N1): superseding HAMCP-546 C-6, every
+        # trace-family reply carries the notice while a watch is due. The
+        # automation and script gets read it through the tool module.
         await self.add_watch(duration_hours=24)
         self.add_run("r1")
         await self.poll()
@@ -316,13 +320,13 @@ class NoticeTests(WatchCase):
         snapshot_id = self.index()["snapshots"][0]["snapshot_id"]
         for view in ("summary", "full"):
             value, _ = await self.service.get(snapshot_id=snapshot_id, view=view)
-            self.assertNotIn("watch_notice", json.dumps(value))
-        self.add_run("r2")
-        value, _ = await self.service.capture(automation_id="a1", run_id="r2")
-        self.assertNotIn("watch_notice", json.dumps(value))
-        # The automation and script gets never reach the snapshot service.
-        for name in ("tools/compatibility.py", "script_traces.py", "trace_normalization.py",
-                     "trace_path_summary.py"):
+            self.assertNotIn("watch_notice", json.dumps(value))  # the service; the tool adds it
+        self.assertIsNotNone(self.service.trace_notice())
+        self.assertEqual(self.service.trace_notice()["expiring_count"], 1)
+        self.assertIn("trace_notice", (PACKAGE / "tools/trace_snapshots.py").read_text(encoding="utf-8"))
+        self.assertIn("_trace_watch_notice", (PACKAGE / "tools/compatibility.py").read_text(encoding="utf-8"))
+        # The trace readers that never reach the watch tools stay untouched.
+        for name in ("script_traces.py", "trace_normalization.py", "trace_path_summary.py"):
             self.assertNotIn("watch_notice", (PACKAGE / name).read_text(encoding="utf-8"))
 
     async def test_add_renew_and_remove_carry_no_notice(self):
@@ -867,7 +871,7 @@ class NothingPersistedTests(WatchCase):
 class ConstantsTests(unittest.TestCase):
     def test_go_values(self):
         self.assertEqual((c.WATCH_MAX_HOURS, c.WATCH_DEFAULT_HOURS, c.EXPIRY_WARNING_HOURS,
-                          c.EXPIRY_WARNING_MIN_HOURS, c.NOTICE_ITEMS), (2160, 168, 168, 24, 10))
+                          c.EXPIRY_WARNING_MIN_HOURS, c.NOTICE_ITEMS), (2160, 168, 168, 48, 10))
         # C6: no larger caps.
         self.assertEqual((c.WATCH_QUOTA, c.WATCH_STORE_SNAPSHOTS, c.WATCH_STORE_BYTES),
                          (20, 400, 100 * 1024 * 1024))

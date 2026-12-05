@@ -74,6 +74,17 @@ def validate_notification_service(value: str) -> bool:
     return not value or MOBILE_NOTIFY_SERVICE.fullmatch(value) is not None
 
 
+# HAMCP-610: the one advisory push a trace watch gets per warning window and
+# one on lapse. Fixed text only: no automation id, name or hours.
+TRACE_WATCH_KINDS = {
+    "expiring": ("Home Assistant trace watch expiring",
+                 "A Home Assistant trace watch is about to expire."),
+    "expired": ("Home Assistant trace watch expired",
+                "A Home Assistant trace watch has expired."),
+}
+_SAFE_WATCH_ID = re.compile(r"^[a-f0-9]{32}$")
+
+
 @dataclass(frozen=True)
 class _NotificationWork:
     operation: str
@@ -108,6 +119,9 @@ class ApprovalNotificationManager:
         self.logger = get_logger("approval_notifications")
         self._scheduled: set[tuple[str, str]] = set()
         self._notification_attempted: OrderedDict[str, None] = OrderedDict()
+        # HAMCP-610: runtime-only dedup of trace-watch pushes (a restart may
+        # repeat one; the shared tag replaces it on the handset).
+        self._trace_watch_attempted: OrderedDict[str, None] = OrderedDict()
         self._states: OrderedDict[str, str] = OrderedDict()
         self._worker_running = False
         self._addon_slug: str | None = None
@@ -123,6 +137,9 @@ class ApprovalNotificationManager:
             "cleared": 0,
             "clear_failed": 0,
             "queue_full": 0,
+            "trace_watch_queued": 0,
+            "trace_watch_submitted": 0,
+            "trace_watch_failed": 0,
             "startup_reconciliations": 0,
             "startup_reconciliation_skipped": 0,
         }
@@ -151,6 +168,59 @@ class ApprovalNotificationManager:
         ):
             return acknowledgement.challenge_id
         return None
+
+    @staticmethod
+    def _trace_watch_tag(watch_id: str, expires_at_ms: int) -> str:
+        digest = hashlib.sha256(
+            f"trace_watch:{watch_id}:{expires_at_ms}".encode("utf-8")
+        ).hexdigest()[:24]
+        return f"ha_mcp_trace_watch_{digest}"
+
+    def notify_trace_watch(self, kind: str, watch_id: str, expires_at_ms: int) -> bool:
+        """Queue the advisory push for one trace watch term; never raises.
+
+        ``kind`` is ``expiring`` or ``expired``. Returns whether a push was
+        queued: ``False`` when unconfigured, already queued for this
+        (watch, term, kind), unknown, or the queue is full. The two kinds of
+        one term share a tag, so the lapse replaces the warning on the handset.
+        """
+
+        try:
+            if (
+                not self.configured
+                or kind not in TRACE_WATCH_KINDS
+                or type(watch_id) is not str
+                or _SAFE_WATCH_ID.fullmatch(watch_id) is None
+                or type(expires_at_ms) is not int
+            ):
+                return False
+            tag = self._trace_watch_tag(watch_id, expires_at_ms)
+            dedup = f"{kind}:{tag}"
+            if dedup in self._trace_watch_attempted:
+                return False
+            work = _NotificationWork(
+                operation="trace_watch",
+                notification_key=tag,
+                plan_id="",
+                approval_action=kind,
+                request_id=None,
+            )
+            try:
+                self.queue.put_nowait(work)
+            except asyncio.QueueFull:
+                self._counters["queue_full"] += 1
+                self._counters["trace_watch_failed"] += 1
+                self._last_failure_category = "queue_full"
+                return False
+            self._trace_watch_attempted[dedup] = None
+            while len(self._trace_watch_attempted) > MAX_NOTIFICATION_STATES:
+                self._trace_watch_attempted.popitem(last=False)
+            self._counters["trace_watch_queued"] += 1
+            return True
+        except Exception:
+            self._counters["trace_watch_failed"] += 1
+            self._last_failure_category = "internal_error"
+            return False
 
     def observe(
         self,
@@ -344,6 +414,9 @@ class ApprovalNotificationManager:
 
     async def _dispatch(self, work: _NotificationWork) -> None:
         path = rest_path("/services/notify/{}", self.service.split(".", 1)[1])
+        if work.operation == "trace_watch":
+            await self._dispatch_trace_watch(work, path)
+            return
         if work.operation == "notify":
             if _SAFE_PLAN_ID.fullmatch(work.plan_id) is None:
                 self._failed(
@@ -445,6 +518,88 @@ class ApprovalNotificationManager:
                 dispatched=True,
                 response_received=True,
             )
+
+    async def _dispatch_trace_watch(self, work: _NotificationWork, path: str) -> None:
+        """HAMCP-610: the fixed-text trace-watch push; failures stay local."""
+
+        title, message = TRACE_WATCH_KINDS[work.approval_action]
+        addon_slug = await self._resolve_addon_slug()
+        if addon_slug is None:
+            self._trace_watch_failed(
+                work, self._addon_identity_failure_category or "configuration_unavailable",
+                dispatched=False, response_received=False)
+            return
+        target = f"/app/{addon_slug}"
+        body = {
+            "title": title,
+            "message": message,
+            "data": {"tag": work.notification_key, "url": target, "clickAction": target},
+        }
+        try:
+            await asyncio.wait_for(
+                self.rest_client.request("POST", path, body=body),
+                timeout=self.timeout_seconds,
+            )
+        except (asyncio.TimeoutError, TimeoutError, HomeAssistantTimeoutError):
+            self._trace_watch_failed(work, "provider_timeout", dispatched=True,
+                                     response_received=False)
+        except HomeAssistantUnavailableError:
+            self._trace_watch_failed(work, "provider_unavailable", dispatched=True,
+                                     response_received=False)
+        except HomeAssistantApiError as exc:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            category = ("authentication_failure" if details.get("status") in {401, 403}
+                        else "provider_rejected")
+            self._trace_watch_failed(work, category, dispatched=True, response_received=True)
+        except Exception:
+            self._trace_watch_failed(work, "internal_error", dispatched=True,
+                                     response_received=False)
+        else:
+            self._counters["trace_watch_submitted"] += 1
+            self._trace_watch_audit(work, "success", None, dispatched=True,
+                                    response_received=True)
+
+    def _trace_watch_failed(self, work, category, *, dispatched, response_received) -> None:
+        self._counters["trace_watch_failed"] += 1
+        self._last_failure_category = category
+        self._trace_watch_audit(work, "failure", category, dispatched=dispatched,
+                                response_received=response_received)
+
+    def _trace_watch_audit(self, work, result_status, failure_category, *,
+                           dispatched, response_received) -> None:
+        event = ("trace_watch_notification_submitted" if result_status == "success"
+                 else "trace_watch_notification_failed")
+        if self.audit:
+            try:
+                self.audit.write({
+                    "event": event,
+                    "tool_name": None,
+                    "capability_classification": "notification_only",
+                    "operation_category": "trace_watch_notification",
+                    "access": "write",
+                    "authenticated": True,
+                    "trace_watch_kind": work.approval_action,
+                    "notification_key": work.notification_key,
+                    "provider": "home_assistant_mobile_app_notify",
+                    "provider_dispatch_occurred": dispatched,
+                    "provider_response_received": response_received,
+                    "result_status": result_status,
+                    "failure_category": failure_category,
+                    "fallback": "none",
+                    "fallback_occurred": False,
+                    "approval_authority_changed": False,
+                    "handset_outcome_observable": False,
+                })
+            except Exception:
+                pass
+        log_event(
+            self.logger,
+            logging.INFO if result_status == "success" else logging.WARNING,
+            event,
+            "Advisory trace watch notification lifecycle event.",
+            context={"result_status": result_status, "failure_category": failure_category,
+                     "trace_watch_kind": work.approval_action},
+        )
 
     async def _resolve_addon_slug(self) -> str | None:
         if self._addon_slug is not None:

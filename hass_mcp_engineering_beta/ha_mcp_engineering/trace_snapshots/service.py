@@ -233,6 +233,9 @@ class TraceSnapshotService:
         # HAMCP-296: the trace-watch health summary, refreshed by every store
         # transaction; health reads it without disk I/O or the store lock.
         self.summary = None
+        # HAMCP-610: the optional advisory push (a notification manager),
+        # attached at startup; ``None`` pushes nothing.
+        self.notifier = None
         # HAMCP-503 TB-3: watch ID -> {"polls", "last_at_ms", "listed_at_ms"}
         # for polls whose Core run ring may have evicted runs since the
         # previous listing. In process only, never written: it resets on
@@ -580,6 +583,7 @@ class TraceSnapshotService:
             if key in announced or not self._expiring_soon(watch, index, now_ms):
                 continue
             window_hours = round(self._window_ms(watch, index) / 3_600_000, 1)
+            self._push("expiring", watch)
             if self._write_audit({
                 "event": "trace_watch_expiring", "tool_name": "set_automation_trace_watch",
                 "request_id": watch["request_id"], "result_status": "expiring",
@@ -703,8 +707,37 @@ class TraceSnapshotService:
         for name in pending:
             self.store.remove_pending(name)
 
+    def _push(self, kind, watch):
+        """HAMCP-610: ask the notifier for one fixed-text push; never raises."""
+
+        notifier = self.notifier
+        if notifier is None:
+            return
+        try:
+            notifier.notify_trace_watch(kind, watch["watch_id"], watch["expires_at_ms"])
+        except Exception:
+            pass
+
+    def trace_notice(self):
+        """HAMCP-610 (N1): the bounded ``watch_notice`` for a trace-family reply.
+
+        From the in-memory summary only: no Core call, no store write, no
+        lock. ``None`` when nothing is due or the summary is not yet built;
+        any failure also gives ``None``, so a read never fails on it.
+        """
+
+        try:
+            summary = self.summary
+            notice = summary.get("watch_notice") if isinstance(summary, dict) else None
+            if notice is None:
+                return None
+            return sanitize_trace_detail(notice, known_secrets=self.known_secrets).value
+        except Exception:
+            return None
+
     def _audit_watch_expiry(self, expired):
         for watch in expired:
+            self._push("expired", watch)
             self._write_audit({
                 "event": "trace_watch_expired", "tool_name": "set_automation_trace_watch",
                 "request_id": watch["request_id"], "result_status": "expired",

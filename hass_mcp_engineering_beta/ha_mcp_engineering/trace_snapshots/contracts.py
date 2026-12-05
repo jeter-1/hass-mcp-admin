@@ -121,7 +121,8 @@ SIDECAR_MODEL_CONDITIONS = "trace-watch-sidecar-v2"
 SIDECAR_BYTES = 4 * 1024 * 1024
 # The longest warning window (168 h, a term of 1,680 h or more).
 EXPIRY_WARNING_HOURS = 168
-EXPIRY_WARNING_MIN_HOURS = 24
+# HAMCP-610 (Josh, 2026-12-04, sheet A9): 48 h, so a weekend does not hide a warning.
+EXPIRY_WARNING_MIN_HOURS = 48
 # HAMCP-546 (C6, design f1): the ``watch_notice`` on list_trace_snapshots,
 # the watch ``list`` action and health names at most this many watches.
 NOTICE_ITEMS = 10

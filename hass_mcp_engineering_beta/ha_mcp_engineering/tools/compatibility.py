@@ -1400,6 +1400,17 @@ async def _trace_item_id(automation_id: Any) -> tuple[Any, str | None]:
     return item_id, (automation_id if entry is not None else None)
 
 
+def _trace_watch_notice():
+    """HAMCP-610 (N1): the in-memory trace watch notice, or ``None``; never raises."""
+
+    try:
+        from ..trace_snapshots.runtime import TRACE_SNAPSHOTS
+
+        return TRACE_SNAPSHOTS.trace_notice()
+    except Exception:
+        return None
+
+
 @mcp.tool()
 async def list_automation_traces(
     automation_id: str,
@@ -1437,13 +1448,14 @@ async def list_automation_traces(
         with_trigger=True,
     )
     slim = [header.row() for header in normalized.headers]
+    watch_notice = _trace_watch_notice()
     # HAMCP-508 SI-5: the list is Core's stored ring, not every recent run.
     runs = sum(not header.not_triggered for header in normalized.headers)
     not_triggered = len(slim) - runs
     # The headers come newest first; a page is a window over them.
     ordered = slim if order == "newest" else slim[::-1]
     page = ordered[offset : offset + limit]
-    return dump({
+    reply = {
         "automation_id": entity_id,
         "traces": page,
         "returned": len(page),
@@ -1465,7 +1477,10 @@ async def list_automation_traces(
                 "Older runs are not in this list."
             ),
         },
-    })
+    }
+    if watch_notice is not None:
+        reply["watch_notice"] = watch_notice
+    return dump(reply)
 
 
 def _trace_step_group(path: Any) -> str | None:
@@ -1633,6 +1648,9 @@ async def get_automation_trace(
     }
     if entity_id is not None:
         metadata["automation_id"] = entity_id
+    watch_notice = _trace_watch_notice()
+    if watch_notice is not None:
+        metadata["watch_notice"] = watch_notice
     return json.dumps(
         {
             "success": True,
@@ -1675,6 +1693,9 @@ async def _automation_trace_full(
     }
     if entity_id is not None:
         metadata["automation_id"] = entity_id
+    watch_notice = _trace_watch_notice()
+    if watch_notice is not None:
+        metadata["watch_notice"] = watch_notice
     if sections is not None:
         metadata["sections"] = sorted(sections)
     if deduplicate:

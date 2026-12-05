@@ -30,7 +30,7 @@ def _metadata(data_providers):
             "fallback_occurred": False, "upstream_calls": 0}
 
 
-async def _respond(operation, summary, call, data_providers, partial_warning):
+async def _respond(operation, summary, call, data_providers, partial_warning, *, notice=False):
     metadata = _metadata(data_providers)
     warnings = []
 
@@ -39,6 +39,14 @@ async def _respond(operation, summary, call, data_providers, partial_warning):
         metadata["completeness"] = "partial" if partial else "complete"
         if partial:
             warnings.append(partial_warning)
+        if notice:
+            # HAMCP-610 (N1): the watch notice rides every trace-family reply.
+            try:
+                watch_notice = TRACE_SNAPSHOTS.trace_notice()
+            except Exception:
+                watch_notice = None
+            if watch_notice is not None:
+                metadata["watch_notice"] = watch_notice
         return value
 
     return await run_structured(operation, summary, action, warnings=warnings, metadata=metadata,
@@ -67,7 +75,7 @@ async def capture_automation_trace(
         "capture_automation_trace", "Captured automation trace snapshots.",
         lambda service: service.capture(automation_id=automation_id, run_id=run_id,
                                         include_condition_failures=include_condition_failures, note=note),
-        ["direct_ha_api"], _PARTIAL_CAPTURE)
+        ["direct_ha_api"], _PARTIAL_CAPTURE, notice=True)
 
 
 async def list_trace_snapshots(
@@ -116,7 +124,7 @@ async def get_trace_snapshot(
     return await _respond(
         "get_trace_snapshot", "Returned one stored automation trace snapshot page.",
         lambda service: service.get(snapshot_id=snapshot_id, cursor=cursor, view=view),
-        [], _PARTIAL_READ)
+        [], _PARTIAL_READ, notice=True)
 
 
 async def set_automation_trace_watch(
