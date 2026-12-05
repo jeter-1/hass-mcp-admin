@@ -28,7 +28,7 @@ from support.core_gate import reconcile_through_gate
 from test_core_2026_10_device_registry import probe_inputs, fixture
 from ha_mcp_engineering.ha_core_readmission import registry as registry_module
 from ha_mcp_engineering.ha_core_readmission.models import (
-    CORE_IDENTITY, CoreAuthorityStatus)
+    CORE_IDENTITY, CoreAuthoritySource, CoreAuthorityStatus)
 from ha_mcp_engineering.ha_core_readmission.probe_profiles import (
     CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE as NAME_PARTS,
     CHILD_DEVICE_PROBE_PROFILE as CHILD_DEVICES, LEGACY_PROBE_PROFILE,
@@ -309,6 +309,38 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
         disabled = CoreReleaseRegistry(enabled=False, public_key="unused",
                                        cache_path=Path(self.tmp.name) / "off.json")
         self.assertEqual(disabled.selections(UNLISTED), ())
+
+    async def test_the_default_profile_and_a_compiled_release_need_a_fresh_registry(self):
+        from ha_mcp_engineering.ha_core_readmission.profiles import SUPPORTED_CORE_RELEASES
+        compiled = SUPPORTED_CORE_RELEASES[-1][0]
+
+        def verified(version):
+            return tuple(s for s in self.registry.selections(version)
+                         if s.source is CoreAuthoritySource.VERIFIED_COMPATIBILITY)
+
+        # Never fetched: no default profile collects, and a compiled release
+        # gains no capability-check selection.
+        self.assertIsNone(self.registry.probe_profile_for(UNLISTED))
+        self.assertEqual(verified(compiled), ())
+        await self.publish()
+        self.assertIsNotNone(self.registry.probe_profile_for(UNLISTED))
+        self.assertTrue(verified(compiled))
+        # Expired: both close again (a denial would still be honoured).
+        self.now = NOW + timedelta(days=400)
+        self.assertIsNone(self.registry.probe_profile_for(UNLISTED))
+        self.assertEqual(verified(compiled), ())
+
+    async def test_a_profile_that_is_not_auto_eligible_is_never_selected(self):
+        target = "core.created_helper_delete_operation"
+        profiles = tuple(replace(p, auto_eligible=False) if p.capability_id == target else p
+                         for p in RUNTIME_PROFILES)
+        with patch.object(registry_module, "CORE_RUNTIME_CAPABILITY_PROFILES", profiles):
+            await self.publish()
+            self.assertNotIn(target, {s.capability_ids[0] for s in self.registry.selections(UNLISTED)})
+            self.assertEqual(len(self.registry.selections(UNLISTED)), len(RUNTIME_PROFILES) - 1)
+            # An exact signed reference does not make it eligible either.
+            await self.publish([listed_entry(UNLISTED)])
+            self.assertNotIn(target, {s.capability_ids[0] for s in self.registry.selections(UNLISTED)})
 
     async def test_each_failed_capability_is_isolated_with_a_closed_reason(self):
         await self.publish()
