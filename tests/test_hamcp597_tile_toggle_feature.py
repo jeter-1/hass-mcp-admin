@@ -23,6 +23,15 @@ from ha_mcp_engineering.f3_dashboard.risk import analyze_dashboard_risk  # noqa:
 
 SWITCH = "switch.synthetic_pump"
 LIGHT = "light.synthetic_lamp"
+# The domains hui-toggle-card-feature renders for (frontend 20261028.4, a67b691a).
+RENDERED_TOGGLE_ENTITIES = (
+    SWITCH,
+    LIGHT,
+    "input_boolean.synthetic_flag",
+    "fan.synthetic_fan",
+    "siren.synthetic_siren",
+    "automation.synthetic_rule",
+)
 LOCK = "lock.synthetic_front_door"
 TOGGLE_REASON = "tile_toggle_feature_toggle_control"
 
@@ -43,7 +52,7 @@ def changed(risk):
 
 class TileToggleFeatureTests(unittest.TestCase):
     def test_a_toggle_feature_on_a_toggle_domain_is_flagged_as_a_warning(self):
-        for entity in (SWITCH, LIGHT):
+        for entity in RENDERED_TOGGLE_ENTITIES:
             with self.subTest(entity=entity):
                 risk = card_risk(
                     {"type": "tile", "entity": entity, "features": [{"type": "toggle"}]}
@@ -87,6 +96,9 @@ class TileToggleFeatureTests(unittest.TestCase):
         cases = {
             "other_feature_type": {"type": "tile", "entity": SWITCH, "features": [{"type": "cover-open-close"}]},
             "non_toggle_domain": {"type": "tile", "entity": "sensor.synthetic_temp", "features": [{"type": "toggle"}]},
+            "humidifier_not_rendered": {"type": "tile", "entity": "humidifier.synthetic_dry", "features": [{"type": "toggle"}]},
+            "entities_card": {"type": "entities", "entity": LIGHT, "features": [{"type": "toggle"}]},
+            "custom_card": {"type": "custom:synthetic-card", "entity": SWITCH, "features": [{"type": "toggle"}]},
             "no_entity": {"type": "tile", "features": [{"type": "toggle"}]},
             "no_features": {"type": "tile", "entity": SWITCH},
             "features_not_a_list": {"type": "tile", "entity": SWITCH, "features": {"type": "toggle"}},
