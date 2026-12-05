@@ -60,6 +60,7 @@ from .request_context import (
     begin_request,
     current_telemetry,
     end_request,
+    screened_session_label,
 )
 
 
@@ -388,6 +389,14 @@ _TRACE_SNAPSHOT_FIELDS = {
                                              "priority", "displace", "include_lapsed",
                                              "include_condition_failures", "drop_snapshots"}),
 }
+
+
+def _session_label_audit(label: str | None) -> dict[str, object]:
+    """HAMCP-602 (D8): the audit fields for a client-sent, non-authoritative label."""
+
+    if label is None:
+        return {}
+    return {"session_label": label, "session_label_authoritative": False}
 
 
 def _delegated_audit_attribution(
@@ -879,6 +888,9 @@ class AuthenticatedMcpGateway:
         client_ip = self._client_ip(scope)
         caller_id = self._caller_id(client_ip)
         telemetry.caller_id = caller_id
+        telemetry.session_label = screened_session_label(
+            self._header(scope, b"x-session-label"), known_secrets=self._known_secrets
+        )
         tool_name = None
         log_tool_name = None
         rpc_method = None
@@ -2026,6 +2038,7 @@ class AuthenticatedMcpGateway:
                     access=access,
                     authenticated=True,
                     caller_id=caller_id,
+                    session_label=telemetry.session_label,
                     parameters=audit_parameters,
                     result_status=(
                         telemetry.result_status
@@ -2107,6 +2120,7 @@ class AuthenticatedMcpGateway:
                         "request_id": request_id,
                         "authenticated": True,
                         "caller_id": caller_id,
+                        **_session_label_audit(telemetry.session_label),
                         "mcp_method": rpc_method or "invalid",
                         "result_status": "failure",
                         "error_code": telemetry.error_code,

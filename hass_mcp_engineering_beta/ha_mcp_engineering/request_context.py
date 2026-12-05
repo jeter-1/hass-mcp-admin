@@ -48,6 +48,10 @@ class RequestTelemetry:
     provider_partial_count: int = 0
     provider_failure_count: int = 0
     caller_id: str = "anonymous"
+    # HAMCP-602 (D8): a client-sent, screened label for the connection. It is
+    # never authenticated and never feeds an authority, rate or approval
+    # decision; audit records it next to ``session_label_authoritative: false``.
+    session_label: str | None = None
     # HAMCP-191 H4: the inbound X-Request-ID failed the strict scan and was
     # replaced by an Engineering-generated ID. The rejected value is never kept.
     inbound_request_id_replaced: bool = False
@@ -167,6 +171,27 @@ def request_id_is_safe(candidate: str, known_secrets: tuple[str, ...] = ()) -> b
 
     result = sanitize_untrusted_data(candidate, known_secrets=known_secrets)
     return not (result.failed_closed or result.redaction_applied)
+
+
+SESSION_LABEL_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
+
+
+def screened_session_label(
+    candidate: str | None, known_secrets: tuple[str, ...] = ()
+) -> str | None:
+    """The client-sent session label when it is bounded and passes the strict scan.
+
+    HAMCP-602 (D8): any client can claim any label, so the label is
+    non-authoritative attribution only. A value outside the alphabet or the
+    64-character bound, or one the credential rules or a known secret match,
+    is dropped and never recorded.
+    """
+
+    if not candidate or not SESSION_LABEL_PATTERN.fullmatch(candidate):
+        return None
+    if not request_id_is_safe(candidate, tuple(secret for secret in known_secrets if secret)):
+        return None
+    return candidate
 
 
 def request_id_replacement_count() -> int:

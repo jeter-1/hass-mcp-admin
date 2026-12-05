@@ -922,6 +922,8 @@ Tool-call records are JSON Lines with these fields:
 | `access` | `read` or `write`, derived from risk metadata |
 | `authenticated` | gateway authentication result |
 | `caller_id` | one-way, truncated hash of caller address when available; every client behind the same relay peer (such as the Nabu Casa path) shares one value (HAMCP-575) |
+| `session_label` | present only when the client sent `X-Session-Label`: 1-64 letters, digits, dots, underscores, colons or hyphens that pass the credential scan; any other value is dropped and never recorded (HAMCP-602) |
+| `session_label_authoritative` | written with `session_label`, always `false`: any client can claim any label, so it is attribution only and never feeds an authority, rate or approval decision |
 | `parameters` | bounded, recursively redacted arguments |
 | `result_status` | success, failure, rejected, or unknown |
 | `error_code` | stable code when applicable |
