@@ -2153,7 +2153,7 @@ class SourceGuardTests(unittest.TestCase):
                 imports.add(node.module.split(".")[0])
         self.assertFalse({"environ", "getenv", "putenv", "environb", "system", "popen"} & attrs)
         self.assertFalse({"open", "eval", "exec", "compile", "__import__"} & names)
-        self.assertLessEqual(imports, {"__future__", "dataclasses", "fnmatch", "hmac", "logging", "os", "re", "stat", "time", "typing", "yaml"})
+        self.assertLessEqual(imports, {"__future__", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
 
     def test_module_is_wired_only_into_search(self):
         # PR 2 (HAMCP-537) wires the read into ha_search: the tool binds

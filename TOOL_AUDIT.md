@@ -975,14 +975,9 @@ or write path. The native search row is the last one below.
     `files_as_saved`. A failed read leaves those rows name-only
     (`not_searched` `body_source_failed`); a file item with no loaded entity
     raises the `config_files_differ` warning. A file item whose automation
-    id or script key was withheld is never shown and is counted as
+    id or script key was withheld is never tied or shown and is counted as
     `not_searched` `body_id_withheld` (HAMCP-596, 2.14.0); that count is in
-    file items, while `body_not_read` counts entities. From 2.15.0
-    (HAMCP-598) such an item is tied to its entity by a keyed digest when
-    exactly one item carries that value, and is then searched; the counts,
-    warnings and audit fields are computed from the shown items alone, so
-    they do not change with whether a withheld value equals another, and
-    `body_id_withheld` counts every withheld item, tied or not. Scenes are matched
+    file items, while `body_not_read` counts entities. Scenes are matched
     from their Core state attributes. Neither has a fallback.
   - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
     `search_types` asks for them. The engine reads

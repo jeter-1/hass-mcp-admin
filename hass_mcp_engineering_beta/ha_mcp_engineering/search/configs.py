@@ -28,13 +28,9 @@ Body matching. A configuration files read that failed as a whole leaves
 every automation and script row name-only, ``not_searched``
 ``body_source_failed`` with a null count; a loaded automation, script or
 scene that has no single readable body is name-only and counted as
-``not_searched`` ``body_not_read``; a file item whose id, key or alias was
-withheld is tied to its loaded entity by a keyed digest of the withheld value,
-which is never shown or compared as text, when exactly one item carries that
-value (HAMCP-598); every such item is counted, in file items, as
-``not_searched`` ``body_id_withheld`` (HAMCP-596), tied or not, and
-``body_not_read`` counts the entities no shown item names, so no count changes
-with whether a withheld value equals another value; a file item that maps to no loaded entity
+``not_searched`` ``body_not_read``; a file item whose id or key was
+withheld is counted, in file items, as ``not_searched`` ``body_id_withheld``
+(HAMCP-596); a file item that maps to no loaded entity
 raises the closed ``config_files_differ`` warning (HAMCP-501 W6 F1 for the
 helper sub-call: a query the A'+ trigger names, :func:`.subcalls.body_match_unsafe`,
 or a scan whose pages are not ``clean``, keeps only the component name tier
@@ -335,37 +331,29 @@ class _FileMap:
     (design section 3.9).
 
     ``bodies`` maps each loaded entity that exactly one readable file item
-    names to that item's corpus; ``differ`` is True when a shown file item
-    maps to no loaded entity; ``mapped`` counts the shown items tied to a
-    loaded entity.
-
-    HAMCP-598: ``bodies`` also holds the entities tied through a withheld id,
-    key or alias, and drops a shown item that a withheld one duplicates. That
-    is what is searched. Every count the reply and the audit report is taken
-    from ``shown_bodies``, ``mapped`` and ``differ`` instead, which are those
-    of the shown items alone: no diagnostic changes with whether a withheld
-    value equals another value.
+    names to that item's corpus; ``differ`` is True when a file item maps to
+    no loaded entity; ``mapped`` counts the items tied to a loaded entity.
     """
 
-    __slots__ = ("bodies", "differ", "mapped", "shown_bodies")
+    __slots__ = ("bodies", "differ", "mapped")
 
     def __init__(self) -> None:
         self.bodies: dict[str, Any] = {}
         self.differ = False
         self.mapped = 0
-        self.shown_bodies: frozenset[str] = frozenset()
 
+    def tie(self, pairs: list) -> None:
+        """``pairs`` are ``(entity_id, item)`` for every item that maps to a
+        loaded entity. An entity named by two or more items, or by an item
+        that was not read, has no body."""
 
-def _bodies(pairs: list) -> dict[str, Any]:
-    """``pairs`` are ``(entity_id, item)`` for every item that maps to a
-    loaded entity. An entity named by two or more items, or by an item that
-    was not read, has no body."""
-
-    by_entity: dict[str, list] = {}
-    for entity_id, item in pairs:
-        by_entity.setdefault(entity_id, []).append(item)
-    return {entity_id: items[0].corpus for entity_id, items in by_entity.items()
-            if len(items) == 1 and items[0].not_read is None}
+        by_entity: dict[str, list] = {}
+        for entity_id, item in pairs:
+            by_entity.setdefault(entity_id, []).append(item)
+        self.mapped = len(pairs)
+        for entity_id, items in by_entity.items():
+            if len(items) == 1 and items[0].not_read is None:
+                self.bodies[entity_id] = items[0].corpus
 
 
 def _automation_map(items: tuple, loaded: list, registry: Mapping,
@@ -415,59 +403,9 @@ def _automation_map(items: tuple, loaded: list, registry: Mapping,
                 pairs.append((candidates[0], item))
             elif not candidates:
                 result.differ = True
-        # A duplicate or absent alias, or a withheld id or alias: the item is
-        # not tied by value, and its entity, if any, is name-only.
-    result.mapped = len(pairs)
-    result.bodies = _bodies(pairs)
-    result.shown_bodies = frozenset(result.bodies)
-    # HAMCP-598: an item whose id or alias was withheld is tied by keyed digest
-    # only, and only when exactly one item in the file carries that value,
-    # shown or withheld. The digests are built when such an item exists. It
-    # raises no ``differ`` and changes no count: the diagnostics above are
-    # those of the shown items alone.
-    tie = config_files.tie_digest
-    if not any(item.id_tie is not None or item.alias_tie is not None for item in items):
-        return result
-    unique_by_tie = {tie(row["unique_id"]): entity_id for entity_id, row in registry.items()
-                     if row["platform"] == "automation" and row["unique_id"]}
-    id_attribute_by_tie: dict[bytes, list] = {}
-    for value, candidates in by_id_attribute.items():
-        id_attribute_by_tie.setdefault(tie(value), []).extend(candidates)
-    id_less_by_tie: dict[bytes, list] = {}
-    for value, candidates in id_less.items():
-        id_less_by_tie.setdefault(tie(value), []).extend(candidates)
-    id_ties: dict[bytes, int] = {}
-    alias_ties: dict[bytes, int] = {}
-    for item in items:
-        if item.id_state == "shown":
-            key = tie(item.item_id)
-            id_ties[key] = id_ties.get(key, 0) + 1
-        elif item.id_state == "withheld" and item.id_tie is not None:
-            id_ties[item.id_tie] = id_ties.get(item.id_tie, 0) + 1
-        elif item.id_state == "absent" and item.alias_state == "shown":
-            key = tie(item.alias)
-            alias_ties[key] = alias_ties.get(key, 0) + 1
-        elif item.id_state == "absent" and item.alias_tie is not None:
-            alias_ties[item.alias_tie] = alias_ties.get(item.alias_tie, 0) + 1
-    # A shown item that a withheld one duplicates is refused with it.
-    final = [(entity_id, item) for entity_id, item in pairs
-             if (id_ties[tie(item.item_id)] if item.id_state == "shown"
-                 else alias_ties[tie(item.alias)]) == 1]
-    for item in items:
-        if item.id_state == "withheld" and item.id_tie is not None:
-            if id_ties[item.id_tie] == 1:
-                entity_id = unique_by_tie.get(item.id_tie)
-                if entity_id is None:
-                    candidates = id_attribute_by_tie.get(item.id_tie, ())
-                    entity_id = candidates[0] if len(candidates) == 1 else None
-                if entity_id in loaded_set:
-                    final.append((entity_id, item))
-        elif (item.id_state == "absent" and item.alias_state == "withheld"
-              and item.alias_tie is not None):
-            candidates = id_less_by_tie.get(item.alias_tie, ())
-            if alias_ties[item.alias_tie] == 1 and len(candidates) == 1:
-                final.append((candidates[0], item))
-    result.bodies = _bodies(final)
+        # A withheld id or key, a duplicate, withheld or absent alias: the
+        # item cannot be tied, and its entity, if any, is name-only.
+    result.tie(pairs)
     return result
 
 
@@ -490,30 +428,7 @@ def _script_map(items: tuple, loaded: list, registry: Mapping) -> _FileMap:
             pairs.append((entity_id, item))
         else:
             result.differ = True
-    result.mapped = len(pairs)
-    result.bodies = _bodies(pairs)
-    result.shown_bodies = frozenset(result.bodies)
-    # HAMCP-598: a withheld key is tied by keyed digest only, to the same
-    # entities a shown key would be, and only when exactly one item carries
-    # that value. It raises no ``differ`` and changes no count.
-    tie = config_files.tie_digest
-    if not any(item.key_tie is not None for item in items):
-        return result
-    unique_by_tie = {tie(unique_id): entity_id for unique_id, entity_id in by_unique_id.items()}
-    slug_by_tie = {tie(entity_id.removeprefix("script.")): entity_id for entity_id in loaded}
-    key_ties: dict[bytes, int] = {}
-    for item in items:
-        digest = tie(item.key) if item.key_state == "shown" else item.key_tie
-        if digest is not None:
-            key_ties[digest] = key_ties.get(digest, 0) + 1
-    final = [(entity_id, item) for entity_id, item in pairs
-             if key_ties[tie(item.key)] == 1]
-    for item in items:
-        if item.key_state == "withheld" and item.key_tie is not None and key_ties[item.key_tie] == 1:
-            entity_id = unique_by_tie.get(item.key_tie, slug_by_tie.get(item.key_tie))
-            if entity_id in loaded_set:
-                final.append((entity_id, item))
-    result.bodies = _bodies(final)
+    result.tie(pairs)
     return result
 
 
@@ -536,8 +451,10 @@ def _file_entities(search_type: str, request: ConfigRequest, states: StateRows,
     records = []
     name_only = 0
     for entity_id in loaded:
-        body = mapped.bodies.get(entity_id) if mapped is not None else None
-        if mapped is None or entity_id not in mapped.shown_bodies:
+        if mapped is not None and entity_id in mapped.bodies:
+            body = mapped.bodies[entity_id]
+        else:
+            body = None
             name_only += 1
         extra = {}
         if search_type == "script":
@@ -551,9 +468,7 @@ def _file_entities(search_type: str, request: ConfigRequest, states: StateRows,
     if read:
         reasons.add("not_searched", search_type, "body_not_read", name_only)
         # HAMCP-596: file items whose id or key was withheld, counted in
-        # items (body_not_read counts entities). HAMCP-598: all of them, tied
-        # or not, and body_not_read counts the entities no shown item names,
-        # so neither count tells whether a withheld value equals another.
+        # items (body_not_read counts entities). They are still never tied.
         if search_type == "automation":
             withheld = sum(item.id_state == "withheld" for item in files.automations)
         else:
