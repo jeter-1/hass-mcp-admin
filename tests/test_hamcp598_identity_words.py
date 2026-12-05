@@ -196,5 +196,105 @@ class WordIdentityTests(w3.World):
         self.assertEqual(result["automations"], [])
 
 
+SECOND_KEY = "synthetic_known_598_b"
+
+
+class WithheldKeyCountTests(w3.World):
+    """HAMCP-598 R5 (D20): the withheld-key count is static.
+
+    The reply carries ``not_searched`` ``body_id_withheld`` for the script keys
+    that were withheld. Raw keys are deduplicated before they are withheld
+    (``config_files._read_items``), so two sections that share a hidden key
+    report one and two sections with different hidden keys report two. That
+    count depends on the configuration files only: no query, and no
+    client-controlled input, changes it, and a hidden key is never compared
+    with the query text. These worlds are paired to pin that.
+    """
+
+    tree = w3.NativeBodyTests.tree
+    QUERIES = ("wake", "switch.fan", "synthetic_nothing_matches_598", KNOWN_KEY, SECOND_KEY)
+
+    def world(self, first, second=None, *, shown=False):
+        """Script keys withheld by configuration: ``first`` in ``scripts.yaml``
+        and ``second`` in a second ``script`` section; ``shown`` adds a visible
+        script ``wake`` to the first."""
+
+        self.secrets = (KNOWN_KEY, SECOND_KEY)
+        body = BODIES["script.wake"]
+        scripts = {**({"wake": body} if shown else {}), **{key: body for key in first}}
+        extra = {}
+        if second:
+            extra = {"scripts_more.yaml": w3.dump({key: body for key in second})}
+        files = self.tree(scripts=scripts, **extra)
+        if second:
+            files.files["configuration.yaml"] += "script more: !include scripts_more.yaml\n"
+        self.files = files
+
+    async def replies(self):
+        """Every query's reply in the current world, keys not shown."""
+
+        replies = {}
+        for query in self.QUERIES:
+            result = await self.go(query=query, search_types=["script"])
+            self.assertNotIn(KNOWN_KEY, json.dumps(result))
+            self.assertNotIn(SECOND_KEY, json.dumps(result))
+            replies[query] = (json.dumps(result, sort_keys=True), reasons_of(result),
+                              dict(self.report["config_files"]))
+        return replies
+
+    def count(self, replies, query):
+        return dict(replies[query][1]).get(("not_searched", "script", "body_id_withheld"), 0)
+
+    async def check_static(self, shown):
+        worlds = {}
+        for label, (first, second) in {
+            "different": ((KNOWN_KEY,), (SECOND_KEY,)),
+            "equal": ((KNOWN_KEY,), (KNOWN_KEY,)),
+            "one": ((KNOWN_KEY,), None),
+            "absent": ((), None),
+        }.items():
+            self.world(first, second, shown=shown)
+            worlds[label] = await self.replies()
+        expected = {"different": 2, "equal": 1, "one": 1, "absent": 0}
+        for label, replies in worlds.items():
+            with self.subTest(world=label, shown=shown):
+                # The count is the same for every query, including a query that
+                # equals a hidden key or the other one.
+                self.assertEqual({self.count(replies, query) for query in self.QUERIES}, {expected[label]})
+        return worlds
+
+    async def test_the_count_is_the_same_for_every_query_alone(self):
+        await self.check_static(shown=False)
+
+    async def test_the_count_is_the_same_for_every_query_beside_a_shown_script(self):
+        worlds = await self.check_static(shown=True)
+        # The shown script is found by its body in every world.
+        for label, replies in worlds.items():
+            with self.subTest(world=label):
+                self.assertIn("script.wake", replies["switch.fan"][0])
+
+    async def test_the_worlds_differ_only_in_the_static_count(self):
+        # A hidden key that equals the query, or the other hidden key, or is
+        # absent, changes the count by the files only; the rows are identical.
+        for shown in (False, True):
+            worlds = await self.check_static(shown=shown)
+            for query in self.QUERIES:
+                with self.subTest(query=query, shown=shown):
+                    rows = {label: json.loads(replies[query][0]).get("scripts")
+                            for label, replies in worlds.items()}
+                    self.assertEqual(len({json.dumps(value, sort_keys=True) for value in rows.values()}), 1)
+
+    async def test_a_key_equal_to_the_query_is_not_distinguished_from_one_that_is_not(self):
+        # The one pair whose only difference is whether the hidden key equals
+        # the query text: the reply is the same but for the key itself.
+        self.secrets = (KNOWN_KEY, SECOND_KEY)
+        outcomes = []
+        for key in (KNOWN_KEY, SECOND_KEY):
+            self.world((key,), None, shown=True)
+            result = await self.go(query=KNOWN_KEY, search_types=["script"])
+            outcomes.append((json.dumps(result, sort_keys=True), reasons_of(result)))
+        self.assertEqual(outcomes[0], outcomes[1])
+
+
 if __name__ == "__main__":
     unittest.main()
