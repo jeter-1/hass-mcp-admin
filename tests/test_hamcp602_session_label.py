@@ -11,6 +11,7 @@ No live Home Assistant; no secret is printed.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 import sys
@@ -183,6 +184,48 @@ class GatewaySessionLabelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record["result_status"], without["result_status"])
             self.assertEqual(record["error_code"], without["error_code"])
             self.assertEqual(record["authenticated"], without["authenticated"])
+
+    async def test_the_label_never_gives_a_client_a_new_rate_allowance(self):
+        async def app(scope, receive, send):
+            await receive()
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": b"{}"})
+
+        for first, second in ((None, LABEL), (LABEL, "some-other-client"), (LABEL, LABEL)):
+            with self.subTest(first=first, second=second):
+                temp = tempfile.TemporaryDirectory()
+                self.addCleanup(temp.cleanup)
+                base = plain_settings()
+                settings = dataclasses.replace(base, rate_limit_per_minute=1, rate_limit_burst=1)
+                audit = Path(temp.name) / "audit.jsonl"
+                gateway = AuthenticatedMcpGateway(
+                    app, settings, AuditLogger(str(audit), settings.access_secret),
+                    core_runtime=type("Core", (), {"acquire": Mock(return_value=None)})(),
+                )
+                statuses = []
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=gateway), base_url="http://127.0.0.1:8100"
+                ) as client:
+                    for label in (first, second):
+                        headers = {} if label is None else {"x-session-label": label}
+                        response = await client.post(
+                            "/" + settings.access_secret + "/mcp", headers=headers,
+                            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                  "params": {"name": "get_health", "arguments": {}}},
+                        )
+                        statuses.append(response.status_code)
+                self.assertEqual(statuses, [200, 429])
+                records = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines() if line.strip()]
+                calls = [r for r in records if r.get("event") == "tool_call"]
+                self.assertEqual(len(calls), 1, records)
+                if first is not None:
+                    self.assertEqual(calls[0]["session_label"], first)
+                    self.assertIs(calls[0]["session_label_authoritative"], False)
+                limited = [r for r in records if r.get("event") == "rate_limited"]
+                self.assertEqual(len(limited), 1, records)
+                self.assertEqual(limited[0]["caller_id"], calls[0]["caller_id"])
+                self.assertNotIn("session_label", limited[0])
 
 
 if __name__ == "__main__":
