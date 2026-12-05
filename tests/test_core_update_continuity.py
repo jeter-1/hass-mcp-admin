@@ -25,11 +25,13 @@ from core_registry_fixtures import CoreSigner, ProjectedCoreSource, core_entry, 
 from support import core_bindings
 from support import ha_mcp_920_receipts
 from support.core_gate import reconcile_through_gate
+from support.core_signed_reference_required import signed_reference_required
 
 STATE_RECEIPT = "r19-state"
 STATE_ARGUMENTS = ha_mcp_920_receipts.receipt(STATE_RECEIPT)[0]
 
 
+@signed_reference_required
 class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -158,6 +160,7 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
                                                 expected_image="unbound", core_version=version)
 
     async def test_unknown_release_stays_withheld_without_signed_authority(self):
+        # Under the signed-reference-required regime (class decorator); the capability-check rule is pinned in test_core_capability_admission.
         runtime, _ = await self.runtime("2026.9.3")
         self.assert_admitted(runtime, 0)
         self.assertIsNone(runtime.acquire(("core.basic_rest_read",)))

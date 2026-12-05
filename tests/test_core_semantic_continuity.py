@@ -27,8 +27,10 @@ from ha_mcp_engineering.errors import HomeAssistantUnavailableError
 from ha_mcp_engineering.dependency.index import DependencyFenceError
 from ha_mcp_engineering.dependency import semantic_registry as registry_module
 from core_registry_fixtures import core_entry, core_revocation
+from support.core_signed_reference_required import signed_reference_required
 
 
+@signed_reference_required
 class CoreSemanticContinuityTests(unittest.IsolatedAsyncioTestCase):
     grant = helper_fixtures.ExactHelperStateRuntimeTests.grant
 
@@ -161,6 +163,7 @@ class CoreSemanticContinuityTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_plans_and_executes_once()
 
     async def test_unsigned_unknown_has_no_planning_or_transport_authority(self):
+        # Under the signed-reference-required regime (class decorator); the capability-check rule is pinned in test_core_capability_admission.
         await self.configure(signed=False)
         await self.assert_planning_refused()
         self.assertEqual(self.network.calls, [])
