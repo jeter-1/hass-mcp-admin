@@ -42,9 +42,16 @@ class AuditRecord:
     timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     server_version: str = SERVER_VERSION
     event: str = "tool_call"
+    # HAMCP-602 (D8): a client-sent label, never authenticated. Both fields are
+    # written only when a label passed the screen.
+    session_label: str | None = None
+    session_label_authoritative: bool = False
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        record = asdict(self)
+        if self.session_label is None:
+            del record["session_label"], record["session_label_authoritative"]
+        return record
 
 
 class AuditLogger:
