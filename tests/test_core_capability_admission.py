@@ -60,6 +60,7 @@ DEVICE_TOOL = "ha_get_device"
 DEVICE_CAPABILITY = "core.delegated_device_effective_area"
 STALE = "signed_reference_stale"
 MATCHED = "verified_compatible_contract_matched"
+CHECKS = "verified_capability_checks"
 
 
 def listed_entry(version, *, capabilities=None, **overrides):
@@ -159,12 +160,13 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
             with self.subTest(capability=capability):
                 self.assertIn(capability, self.admitted())
         self.assertEqual(health["fallback_count"], 0)
-        self.assertEqual(set(self.reasons().values()), {MATCHED})
+        # No signed reference: every capability discloses the capability-check basis.
+        self.assertEqual(set(self.reasons().values()), {CHECKS})
         for decision in self.decisions().values():
             self.assertEqual(decision["authority_source"], "verified_compatibility")
         for selection in self.registry.selections(UNLISTED):
             self.assertIs(selection.status, CoreAuthorityStatus.POSITIVE)
-            self.assertEqual(selection.reason_code, "verified_core_compatible_release")
+            self.assertEqual(selection.reason_code, CHECKS)
 
     async def test_unlisted_core_uses_name_parts_profile_with_the_signed_fingerprint(self):
         await self.publish()
@@ -374,6 +376,11 @@ class SignedListingTests(AdmissionBase):
         self.assertEqual(len(omitted), len(WRITE_PROFILES))
         for selection in omitted:
             self.assertIs(selection.status, CoreAuthorityStatus.POSITIVE)
+            self.assertEqual(selection.reason_code, CHECKS)
+        # Per capability: the listed references keep the signed basis, the omitted
+        # ones disclose the capability-check basis.
+        for capability, reason in self.reasons().items():
+            self.assertEqual(reason, CHECKS if capability in WRITE_PROFILES else MATCHED, capability)
 
     async def test_omitted_capability_still_needs_its_observation(self):
         listed = [p for p in RUNTIME_PROFILES if p.capability_id != DEVICE_CAPABILITY]

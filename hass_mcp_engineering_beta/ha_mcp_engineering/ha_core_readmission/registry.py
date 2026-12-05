@@ -5,7 +5,8 @@ from pathlib import Path
 
 from ..ha_mcp_readmission.registry import RegistryBinding, SignedReleaseRegistry
 from ..signed_registry.canonical import sha256_digest
-from .models import (CORE_IDENTITY, CORE_PROTOCOL, SIGNED_REFERENCE_STALE_REASON,
+from .models import (CAPABILITY_CHECKS_REASON, CORE_IDENTITY, CORE_PROTOCOL,
+                     SIGNED_REFERENCE_STALE_REASON,
                      CoreAuthoritySelection, CoreAuthoritySource,
                      CoreAuthorityStatus)
 from .profiles import (CORE_RUNTIME_CAPABILITY_PROFILES, SUPPORTED_CORE_RELEASES,
@@ -123,6 +124,7 @@ class CoreReleaseRegistry(SignedReleaseRegistry):
                     basis = "stale" if reference is not None else "capability_checks"
             reason = ("verified_core_registry_denial" if denied
                       else SIGNED_REFERENCE_STALE_REASON if basis == "stale"
+                      else CAPABILITY_CHECKS_REASON if basis == "capability_checks"
                       else "verified_core_compatible_release")
             material = {
                 "model": "core-registry-selection-v1", "version": version,

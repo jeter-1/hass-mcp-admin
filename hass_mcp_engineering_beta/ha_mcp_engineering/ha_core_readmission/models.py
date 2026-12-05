@@ -22,6 +22,9 @@ CORE_PROTOCOL = "ha-rest-websocket-v1"
 # A signed reference that no longer matches the compiled profile on any of its
 # four identity fields: the capability checks decide and health discloses it.
 SIGNED_REFERENCE_STALE_REASON = "signed_reference_stale"
+# A capability admitted on its fresh capability checks alone (no matching signed
+# reference): health discloses that basis (HAMCP-156, Q-C B).
+CAPABILITY_CHECKS_REASON = "verified_capability_checks"
 MAX_IDENTIFIER_CHARS = 128
 MAX_REASON_CHARS = 96
 MAX_CAPABILITIES = 64
