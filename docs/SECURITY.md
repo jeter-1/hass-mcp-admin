@@ -1789,6 +1789,45 @@ fallback or write path.
   whose arguments or output name a hidden entity is refused instead
   (HAMCP-499).
 
+The 2.15.0 assistant exposure list (HAMCP-600) adds one read-only native
+tool, `list_assistant_exposure`, the paged counterpart of
+`get_assistant_exposure` above (sheet F1, Josh: "All as recommended"). It
+adds no permission, add-on option, client, Supervisor call, upstream route,
+fallback or write path. No exposure change is reachable from it.
+
+- **Fixed reads.** One `config/entity_registry/list` for the inventory,
+  then one `config/entity_registry/get_entries` per entity of the requested
+  page, the two rows native search's closed fixed table already declares;
+  no new row, payload shape or WebSocket command. Reads are sequential,
+  run through native search's Core read session under the request's Core
+  lease, and begin only after the cursor is checked. A page has at most 200
+  entities (`limit`, default as the lists above). The tool requires
+  `core.basic_websocket_read` and `core.non_device_registry_read`.
+  `homeassistant/expose_entity/list` is never sent (sheet B3).
+- **Disclosed coverage.** Every reply carries `coverage`:
+  `source: entity_registry`, `legacy_yaml_exposure: not_read` and
+  `entities_without_registry_entry: not_listed`. An exposure that Core
+  keeps only in YAML configuration, and an entity with no registry entry,
+  is therefore absent, not reported as "not exposed". A caller must not read
+  absence from this list as proof of non-exposure; `get_assistant_exposure`
+  answers for one entity with the same registry limit.
+- **Allowlist projection.** A row returns `entity_id`, `exposed_to` (the
+  stored `should_expose` boolean, or null, for each of `conversation`,
+  `cloud.alexa` and `cloud.google_assistant`), `is_exposed_anywhere` and
+  `invalid_fields`. Aliases, names, device, area, options of other
+  components and every other registry field are dropped.
+- **No guessed value.** A value that is not a bool is null and named in
+  `invalid_fields`. An entity whose read fails or returns no entry has every
+  value null and the reason `exposure_unavailable`, and the result is
+  partial; it is never reported as not exposed. `is_exposed_anywhere` is
+  null unless some value is true or every value is false.
+- **Sanitization and paging.** As the lists above, ordered by `entity_id`;
+  a changed entity set refuses the cursor.
+- **No ha-mcp visibility filter.** As `list_scenes` above, the tool does not
+  read ha-mcp's hidden set: a hidden entity id is listed. Under enforce, a
+  delegated `ha_get_entity_exposure` call that names one is refused
+  instead (HAMCP-499).
+
 The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
 tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,
 which stays (sheet B8). It adds the one WebSocket subscription in the
