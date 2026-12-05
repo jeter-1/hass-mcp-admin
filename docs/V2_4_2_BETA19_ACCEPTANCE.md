@@ -38,24 +38,26 @@ It authorizes none of the later stages. It does not lift the hold on Core
 Each item is reviewed in its own pull request into `release/2.15.0`. An item
 that has not landed is not part of this release, and this contract makes no
 claim about its behavior. Landed items are listed by their pull request; the
-final release pull request binds their evidence.
+final release pull request binds their evidence. Outside this build: the
+work the release notes list under "Not in this build".
 
 | Item | Scope | State |
 | --- | --- | --- |
 | HAMCP-603 | Capability-based Core compatibility (reads and readback-verified writes) | not landed |
 | HAMCP-609, 487 | Dependency analysis bounds; over-bound location context | not landed |
 | HAMCP-610 | Trace watch expiry notice | not landed |
-| HAMCP-611, 504 | Trace retention for unwatched automations | not landed |
-| HAMCP-612 | Apply verifier for nested `if` and `parallel` | not landed |
-| HAMCP-579 | Integrity service and device checks | not landed |
-| HAMCP-607 | Dependency exit sanitizer parity | not landed |
-| HAMCP-614 | `render_template` refusal reason; Core write errors | not landed |
+| HAMCP-611, 504 | 5-run retention disclosure and watch hint | not landed |
+| HAMCP-612 | Apply verifier depth and single/list forms, exact readback | not landed |
+| HAMCP-579 | Integrity coverage gap stated; service checks | not landed |
+| HAMCP-607 | Dependency exit values over 512 bytes digested | not landed |
+| HAMCP-614 | Core's reason on `render_template` and automation/script write rejections | not landed |
 | HAMCP-600 | Native assistant exposure list | not landed |
 | HAMCP-599 | Native personal-data reads | not landed |
 | HAMCP-584, 598 | Blueprint refusal narrowed; search tie | not landed |
 | HAMCP-615 | Audit export with a checksum | not landed |
 | HAMCP-602 | Non-authoritative session label | not landed |
 | HAMCP-605 | Sanitizer numbers and booleans; weak-secret startup refusal | not landed |
+| HAMCP-597 | Dashboard tile `toggle` feature warning (gap 2) | not landed |
 
 ## 1. Source and offline acceptance
 

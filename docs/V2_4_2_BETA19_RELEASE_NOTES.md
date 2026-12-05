@@ -27,32 +27,42 @@ each landed item's behavior from the landed source.
 | HAMCP-603 | HAMCP-156 build: capability-based compatibility for Core reads and readback-verified writes | not landed |
 | HAMCP-609, HAMCP-487 | Dependency analysis stops at the analysis bounds; over-bound location context | not landed |
 | HAMCP-610 | Trace watch expiry notice | not landed |
-| HAMCP-611, HAMCP-504 | Trace retention for automations nobody watches | not landed |
-| HAMCP-612 | Apply verifier reads back nested `if` and `parallel` blocks | not landed |
-| HAMCP-579 | Integrity analysis service and device checks for every source type | not landed |
-| HAMCP-607 | Dependency analysis exit sanitizer parity | not landed |
-| HAMCP-614 | `render_template` refusal reason; Core write-rejection errors | not landed |
+| HAMCP-611, HAMCP-504 | Disclosure that Core keeps only the last 5 runs of an automation nobody watches, with a one-step watch hint | not landed |
+| HAMCP-612 | Apply verifier depth raised; the single and list forms Core accepts are accepted, with exact readback | not landed |
+| HAMCP-579 | Integrity analysis states its coverage gap in replies and adds service checks | not landed |
+| HAMCP-607 | Dependency analysis digests any exit value over 512 bytes | not landed |
+| HAMCP-614 | `render_template` and automation/script write rejections show Core's reason | not landed |
 | HAMCP-600 | Native assistant exposure list | not landed |
 | HAMCP-599 | Native personal-data reads for zones, to-do items and the overview | not landed |
 | HAMCP-584, HAMCP-598 | Blueprint visibility refusal narrowed; search tie for a withheld automation | not landed |
 | HAMCP-615 | Audit export in one step with a checksum | not landed |
 | HAMCP-602 | Session label marked non-authoritative | not landed |
 | HAMCP-605 | Sanitizer scans numbers and booleans; startup refusal of a weak secret | not landed |
+| HAMCP-597 | Dashboard risk warning for a tile with a `toggle` card feature (gap 2) | not landed |
 
-Not in this build: ha-mcp 9.4.0 admission and the ha-mcp parts of the
-read-provider gates (ha-mcp stays on 9.2.0 until 2.16.0 removes it), and the
-nine delegated fail-open guards (unreachable while ha-mcp stays on 9.2.0).
+Not in this build:
+- ha-mcp 9.4.0 admission and the ha-mcp parts of the read-provider gates
+  (ha-mcp stays on 9.2.0 until 2.16.0 removes it);
+- the nine delegated fail-open guards;
+- integrity device checks (HAMCP-579), the background trace failure sweep
+  (HAMCP-611), the other write-rejection sites (HAMCP-614) and default icon
+  toggles on dashboards (HAMCP-597 gap 1), all planned as 2.16 rows;
+- HAMCP-601 (delegated-twin retirement and the remaining parity gaps) and
+  the HAMCP-530 visibility-policy build. The beta.18 notes assigned both to
+  2.15; the approved 2.15.0 decision sheet does not include them.
 
 ## Core 2026.12.0 changes to disclose
 
-**Draft.** These are Home Assistant Core 2026.12.0 changes, recorded by an
-independent review of ha-mcp 9.2.0 on that Core. They are not caused by
-Engineering. They matter only once a later, separately authorized step admits
-Core 2026.12.0. The final release pull request confirms each one from the
-landed source.
+**Draft.** These are Home Assistant Core 2026.12.0 changes, recorded by
+independent reviews of Core 2026.12.0 and of ha-mcp 9.2.0 on that Core. They
+are not caused by Engineering. Core applies them whenever Core 2026.12.0 is
+running. Engineering returns the changed reads only after a later, separately
+authorized step admits Core 2026.12.0. The final release pull request
+confirms each one from the landed source.
 
-- Reference reads now include trigger and condition `entity_id` and
-  `device_id` values.
+- Automation `references` also include trigger and condition
+  `options.entity_id` and `options.device_id` values, so the referenced sets
+  can gain ids. The shape is unchanged.
 - Statistics `change` converts offset units as a difference (10 °C is 18 °F,
   not 50 °F).
 - An `input_text` value that is invalid reads back as empty.
@@ -60,9 +70,11 @@ landed source.
 - The repairs set shrinks when a config subentry is deleted, and
   `system_health` reachability can change.
 - The helper-flow catalog gains `compensation`.
-- Every authenticated read makes Core record `last_used_at` and
+- Every successful authentication makes Core record `last_used_at` and
   `last_used_ip` on the long-lived access token, saved to Core storage. This
-  is a write caused by reads; it exposes no secret.
+  includes Engineering's own Core observation, which authenticates before
+  admission is decided, so it happens as soon as Core 2026.12.0 runs. It is a
+  write caused by reads; it does not copy the token secret.
 
 Capability checks prove that a response has the expected shape, not that its
 values mean the same thing as before. The value changes above are the kind

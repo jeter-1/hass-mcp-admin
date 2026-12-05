@@ -12,8 +12,9 @@ release pull request completes this entry.
 - Planned (2.15.0 decision sheet, answered "All as recommended" by Josh on
   2026-12-05): capability-based Core compatibility for reads and
   readback-verified writes (HAMCP-603, the HAMCP-156 build), and items
-  HAMCP-609, 487, 610, 611, 504, 612, 579, 607, 614, 600, 599, 584, 598,
-  615, 602 and 605. None has landed yet.
+  HAMCP-609, 487, 610, 611, 504, 612, 579 (gap stated, service checks),
+  607, 614, 600, 599, 584, 598, 615, 602, 605 and 597 (gap 2). None has
+  landed yet. Not planned for 2.15: HAMCP-601 and the HAMCP-530 build.
 - New in-progress `V2_4_2_BETA19` release notes and acceptance contract.
 - Rollback: pending; stated by the final release pull request.
 
