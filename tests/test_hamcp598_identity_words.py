@@ -15,6 +15,7 @@ unopened.
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 import sys
@@ -197,6 +198,8 @@ class WordIdentityTests(w3.World):
 
 
 SECOND_KEY = "synthetic_known_598_b"
+# Same length as KNOWN_KEY, so a pair of worlds differ in no file size.
+THIRD_KEY = "synthetic_known_599"
 
 
 class WithheldKeyCountTests(w3.World):
@@ -212,19 +215,24 @@ class WithheldKeyCountTests(w3.World):
     """
 
     tree = w3.NativeBodyTests.tree
-    QUERIES = ("wake", "switch.fan", "synthetic_nothing_matches_598", KNOWN_KEY, SECOND_KEY)
+    QUERIES = ("wake", "switch.fan", "synthetic_nothing_matches_598", KNOWN_KEY, SECOND_KEY, THIRD_KEY)
 
-    def world(self, first, second=None, *, shown=False):
+    def world(self, first, second=None, *, shown=False, hidden=None):
         """Script keys withheld by configuration: ``first`` in ``scripts.yaml``
         and ``second`` in a second ``script`` section; ``shown`` adds a visible
-        script ``wake`` to the first."""
+        script ``wake`` to the first; ``hidden`` is the body of every withheld
+        key (default: the ``wake`` body)."""
 
-        self.secrets = (KNOWN_KEY, SECOND_KEY)
+        self.secrets = (KNOWN_KEY, SECOND_KEY, THIRD_KEY)
         body = BODIES["script.wake"]
-        scripts = {**({"wake": body} if shown else {}), **{key: body for key in first}}
+        hidden = body if hidden is None else hidden
+        # Each script gets its own copy: one shared object would be written as
+        # a YAML anchor and alias, and the file size would then depend on it.
+        scripts = {**({"wake": copy.deepcopy(body)} if shown else {}),
+                   **{key: copy.deepcopy(hidden) for key in first}}
         extra = {}
         if second:
-            extra = {"scripts_more.yaml": w3.dump({key: body for key in second})}
+            extra = {"scripts_more.yaml": w3.dump({key: copy.deepcopy(hidden) for key in second})}
         files = self.tree(scripts=scripts, **extra)
         if second:
             files.files["configuration.yaml"] += "script more: !include scripts_more.yaml\n"
@@ -238,8 +246,11 @@ class WithheldKeyCountTests(w3.World):
             result = await self.go(query=query, search_types=["script"])
             self.assertNotIn(KNOWN_KEY, json.dumps(result))
             self.assertNotIn(SECOND_KEY, json.dumps(result))
-            replies[query] = (json.dumps(result, sort_keys=True), reasons_of(result),
-                              dict(self.report["config_files"]))
+            self.assertNotIn(THIRD_KEY, json.dumps(result))
+            # The report is compared whole but for the elapsed time, which is
+            # the one field that differs between any two runs.
+            report = {k: v for k, v in dict(self.report["config_files"]).items() if k != "duration_ms"}
+            replies[query] = (json.dumps(result, sort_keys=True), reasons_of(result), report)
         return replies
 
     def count(self, replies, query):
@@ -285,15 +296,44 @@ class WithheldKeyCountTests(w3.World):
                     self.assertEqual(len({json.dumps(value, sort_keys=True) for value in rows.values()}), 1)
 
     async def test_a_key_equal_to_the_query_is_not_distinguished_from_one_that_is_not(self):
-        # The one pair whose only difference is whether the hidden key equals
-        # the query text: the reply is the same but for the key itself.
-        self.secrets = (KNOWN_KEY, SECOND_KEY)
-        outcomes = []
-        for key in (KNOWN_KEY, SECOND_KEY):
-            self.world((key,), None, shown=True)
-            result = await self.go(query=KNOWN_KEY, search_types=["script"])
-            outcomes.append((json.dumps(result, sort_keys=True), reasons_of(result)))
-        self.assertEqual(outcomes[0], outcomes[1])
+        # Two worlds that differ only in which key is withheld, so that for
+        # KNOWN_KEY the hidden key equals the query text and for THIRD_KEY
+        # (the same length) it does not: for every query, the full reply, its
+        # reasons and the config_files report are byte-identical.
+        for shown in (False, True):
+            self.world((KNOWN_KEY,), None, shown=shown)
+            first = await self.replies()
+            self.world((THIRD_KEY,), None, shown=shown)
+            second = await self.replies()
+            for query in self.QUERIES:
+                with self.subTest(query=query, shown=shown):
+                    self.assertEqual(first[query], second[query])
+
+    async def test_a_hidden_script_body_is_not_distinguished_whatever_it_contains(self):
+        # The key is withheld in both worlds; the hidden body matches the query
+        # in one (it names switch.fan, the wake body) and nothing in the other.
+        # A withheld key's body is never searched, so no query tells them
+        # apart: the full reply, its reasons and the report are byte-identical.
+        quiet = {"alias": "Quiet", "sequence": [{"delay": "00:00:01"}]}
+        # Pad the quiet body to the matching body's size, so the files differ
+        # in no byte count, only in what the hidden body says.
+        size = len(w3.dump({KNOWN_KEY: BODIES["script.wake"]}))
+        pad = size - len(w3.dump({KNOWN_KEY: {**quiet, "description": "x"}})) + 1
+        self.assertGreaterEqual(pad, 1)
+        quiet = {**quiet, "description": "x" * pad}
+        self.assertEqual(len(w3.dump({KNOWN_KEY: quiet})), size)
+        for shown in (False, True):
+            self.world((KNOWN_KEY,), None, shown=shown)
+            matching = await self.replies()
+            self.world((KNOWN_KEY,), None, shown=shown, hidden=quiet)
+            other = await self.replies()
+            for query in self.QUERIES:
+                with self.subTest(query=query, shown=shown):
+                    self.assertEqual(matching[query], other[query])
+        # The same with the hidden key's body matching nothing a query asks:
+        # the corpus word is checked, so the matching world does name it.
+        self.assertIn("switch.fan", json.dumps(BODIES["script.wake"]))
+        self.assertNotIn("switch.fan", json.dumps(quiet))
 
 
 if __name__ == "__main__":
