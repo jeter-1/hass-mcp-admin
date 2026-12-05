@@ -253,6 +253,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "assistant_exposure_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "list_assistant_exposure", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "assistant_exposure_list_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "list_zones", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1272,6 +1279,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_field_drifts_or_not_registered",
         "security_justification": "One fixed non-admin read from search.core_contracts.READS: config/entity_registry/get_entries for one strict entity id, reduced to the known assistants' should_expose booleans; homeassistant/expose_entity/list is never sent; no exposure change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "assistant-exposure-read-v1",
+    },
+    {
+        "tool": "list_assistant_exposure", "capability": "configuration_definitions",
+        "required_semantics": "Every registered entity's stored should_expose for each known assistant, null when nothing is stored, in entity_id order with PC-1 cursor pages; discloses that an exposure kept outside the entity registry (legacy YAML-only) is not read; partial when an entity's setting cannot be read or drifts.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_field_drifts_or_exposure_unavailable",
+        "security_justification": "Two fixed non-admin reads from search.core_contracts.READS: config/entity_registry/list and, for the page's entities only, config/entity_registry/get_entries for one strict entity id, reduced to the known assistants' should_expose booleans; homeassistant/expose_entity/list is never sent; no exposure change, service call or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "assistant-exposure-list-read-v1",
     },
     {
         "tool": "list_zones", "capability": "configuration_definitions",

@@ -567,6 +567,78 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
     return reply
 
 
+def _merge_exposure_sources(session, name: str = "entity_exposure_entries") -> None:
+    """One source record for a page's per-entity exposure reads: the
+    worst status, the union of partial reasons and the read count."""
+
+    mine = [source for source in session.sources if source["source"] == name]
+    if len(mine) < 2:
+        return
+    rank = {core.COMPLETE: 0, core.PARTIAL: 1, core.UNAVAILABLE: 2}
+    worst = max(mine, key=lambda source: rank[source["status"]])
+    merged = {**worst, "partial": sorted({reason for source in mine for reason in source["partial"]}),
+              "observed": len(mine)}
+    first = session.sources.index(mine[0])
+    session.sources[:] = [source for source in session.sources if source["source"] != name]
+    session.sources.insert(first, merged)
+
+
+async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                                  known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of the entity registry with each entity's stored assistant
+    exposure, or a closed ``contracts.refusal``.
+
+    The registry is listed and the cursor checked first; the exposure is
+    read, one ``get_entries`` per entity, only for the page's window.
+    An entity whose read fails has every value ``None`` and the result is
+    partial. ``homeassistant/expose_entity/list`` is never sent, so an
+    exposure Core keeps outside the registry is not read (``coverage``).
+    """
+
+    contract = c.ASSISTANT_EXPOSURE_LIST
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, entities = await _read(contract, session_factory,
+                                    lambda session: session.inventory("entity_registry"))
+    reasons = _source_reasons(entities)
+    rows = list(entities.value.items())
+    listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
+    _clean, entries, _digest, offset = listing
+    outcomes: dict[str, Any] = {}
+    try:
+        for entry in entries[offset: offset + request.limit]:
+            entity_id = entry[1]
+            if type(entity_id) is str and core.STRICT_ENTITY_ID.fullmatch(entity_id):
+                outcomes[entity_id] = await session.exposure_entry(entity_id)
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    _merge_exposure_sources(session)
+
+    def project(entity_id, _row):
+        outcome = outcomes.get(entity_id)
+        if outcome is None or outcome.status == core.UNAVAILABLE or outcome.value is None:
+            return ({"exposed_to": {assistant: None for assistant in core.EXPOSURE_ASSISTANTS},
+                     "is_exposed_anywhere": None}, [], {"exposure_unavailable"})
+        invalid: list[str] = []
+        exposed_to = {}
+        for assistant in core.EXPOSURE_ASSISTANTS:
+            value = outcome.value[assistant]
+            if value is INVALID:
+                invalid.append(assistant)
+                value = None
+            exposed_to[assistant] = value
+        values = list(exposed_to.values())
+        anywhere = True if True in values else False if all(value is False for value in values) else None
+        own = {"field_drift"} if outcome.status == core.PARTIAL and not invalid else set()
+        return {"exposed_to": exposed_to, "is_exposed_anywhere": anywhere}, sorted(invalid), own
+
+    head = {"coverage": dict(c.EXPOSURE_COVERAGE)}
+    page = _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget - len(_compact(head)), listing=listing)
+    return {**head, **page}
+
+
 async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                             known_secrets: tuple, budget: int) -> dict:
     """Core's system health in ``ha_get_system_health``'s ``platform``
