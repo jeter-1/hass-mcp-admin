@@ -309,6 +309,122 @@ class ExportStateTests(_ExportCase):
                 self.assertEqual(failure["error_code"], ErrorCode.INVALID_CURSOR.value)
 
 
+def _resign(cursor: str, **changes) -> str:
+    """The export cursor with fields changed and, optionally, re-signed."""
+
+    payload, _, signature = cursor.partition(".")
+    value = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    value.update(changes)
+    body = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(body).decode().rstrip("=") + "." + signature
+
+
+class ExportOwnerBoundsTests(_ExportCase):
+    """HAMCP615-R1-1..R1-5: the properties the owner fixed, pinned to their literals."""
+
+    async def start(self, count: int = 40) -> str:
+        _write(self.path, [_record(index, pad=300) for index in range(count)])
+        self.limit(4096)
+        _, trailer, _ = await self.page(lines=500)
+        self.assertIsNotNone(trailer["next_cursor"])
+        return trailer["next_cursor"]
+
+    def test_the_owner_bounds_are_eight_live_exports_and_900_seconds(self):
+        self.assertEqual(compatibility.AUDIT_EXPORT_MAX_LIVE, 8)
+        self.assertEqual(compatibility.AUDIT_EXPORT_TTL_SECONDS, 900.0)
+
+    async def test_a_tampered_live_export_cursor_is_invalid_and_the_real_one_still_works_once(self):
+        first = await self.start()
+        _, page_two, _ = await self.page(cursor=first, lines=500)
+        live = page_two["next_cursor"]
+        (state,) = compatibility._AUDIT_EXPORTS.values()
+        expected = state.next_page
+        self.assertEqual(expected, 3)
+        payload, _, signature = live.partition(".")
+        flipped = payload + "." + signature[:-1] + ("A" if signature[-1] != "A" else "B")
+        # The first page's cursor (a consumed offset) with the live page number
+        # and no new signature: only the signature check can refuse it.
+        replay = _resign(first, page=expected)
+        self.assertEqual(
+            json.loads(base64.urlsafe_b64decode(replay.split(".")[0] + "==="))["page"], expected
+        )
+        for name, forged in (("signature flip", flipped), ("page bump without re-signing", replay)):
+            with self.subTest(name):
+                failure = await self.refusal(export=True, cursor=forged, lines=500)
+                self.assertEqual(failure["error_code"], ErrorCode.INVALID_CURSOR.value)
+                self.assertEqual(
+                    failure["details"], {"field": "cursor", "reason": "integrity_or_format_invalid"}
+                )
+                (state,) = compatibility._AUDIT_EXPORTS.values()
+                self.assertEqual(state.next_page, expected)
+        _, third, _ = await self.page(cursor=live, lines=500)
+        self.assertEqual(third["export"]["page"], expected)
+        again = await self.refusal(export=True, cursor=live, lines=500)
+        self.assertEqual(again["details"]["reason"], "export_page_out_of_order")
+
+    async def test_an_export_cursor_from_before_a_restart_is_invalid_not_expired(self):
+        cursor = await self.start()
+        with patch.object(compatibility, "_AUDIT_CURSOR_KEY", b"\x01" * 32):
+            failure = await self.refusal(export=True, cursor=cursor, lines=500)
+        self.assertEqual(failure["error_code"], ErrorCode.INVALID_CURSOR.value)
+        self.assertEqual(
+            failure["details"], {"field": "cursor", "reason": "integrity_or_format_invalid"}
+        )
+
+    async def test_a_walk_writes_no_file_and_changes_no_byte_of_the_log(self):
+        _write(self.path, [_record(index, pad=300) for index in range(60)])
+        self.limit(4096)
+
+        def snapshot() -> dict:
+            return {
+                entry.name: entry.read_bytes() for entry in sorted(self.path.parent.iterdir())
+            }
+
+        before = snapshot()
+        self.assertEqual(set(before), {"audit.jsonl"})
+        pages = await self.walk(lines=500)
+        self.assertGreater(len(pages), 3)
+        self.assertEqual(snapshot(), before)
+
+    async def test_a_row_that_fits_only_the_ordinary_trailer_is_omitted_and_counted(self):
+        _write(self.path, [_record(1, pad=3800)])
+
+        async def ordinary(limit: int) -> dict:
+            self.limit(limit)
+            return split_audit_page(await compatibility.get_audit_log(lines=500))[1]
+
+        async def exported(limit: int) -> tuple[str, dict]:
+            self.limit(limit)
+            rendered, trailer, _ = await self.page(lines=500)
+            return rendered, trailer
+
+        async def smallest(returns) -> int:
+            low, high = 2048, 30000
+            self.assertTrue(await returns(high))
+            while low < high:
+                mid = (low + high) // 2
+                low, high = (low, mid) if await returns(mid) else (mid + 1, high)
+            return low
+
+        async def ordinary_returns(limit: int) -> bool:
+            return (await ordinary(limit))["returned"] == 1
+
+        async def export_returns(limit: int) -> bool:
+            return (await exported(limit))[1]["returned"] == 1
+
+        ordinary_floor = await smallest(ordinary_returns)
+        export_floor = await smallest(export_returns)
+        self.assertGreater(export_floor, ordinary_floor)
+        limit = export_floor - 1
+        self.assertEqual((await ordinary(limit))["returned"], 1)
+        rendered, trailer = await exported(limit)
+        self.assertEqual(trailer["returned"], 0)
+        self.assertEqual(trailer["omitted_oversized"], 1)
+        self.assertEqual(trailer["export"]["omitted_oversized_total"], 1)
+        self.assertEqual(trailer["export"]["records_total"], 0)
+        self.assertLessEqual(len(rendered.encode("utf-8")), limit)
+
+
 class ExportRequestTests(_ExportCase):
     async def test_a_cursor_of_one_mode_is_stale_in_the_other(self):
         _write(self.path, [_record(index, pad=300) for index in range(40)])

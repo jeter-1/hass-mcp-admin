@@ -275,7 +275,11 @@ that it received every page, once, in order.
 
 - One export id (16 hex characters) names the walk. The pages are the pages of
   the ordinary walk (same rows, same order, same response limit, same
-  sanitization), chained by `next_cursor`. `lines` and `event` work as for a
+  sanitization), chained by `next_cursor`. An export page carries a larger
+  trailer, so a row that fits a page only with the smaller ordinary trailer is
+  `omitted_oversized` from the export and counted in `omitted_oversized_total`;
+  the default limits (payload cap 8192, response limit 60000) do not reach
+  that window. `lines` and `event` work as for a
   page; the first call carries no cursor, each later call passes the previous
   `next_cursor` and `export=true` again.
 - Every page's `_page` trailer gains an `export` object:
@@ -293,8 +297,10 @@ that it received every page, once, in order.
   idle, when it completes, or at restart. A page can be taken once and in
   order. A repeated or skipped page is `stale_cursor` with
   `reason: export_page_out_of_order`; an export that expired, was dropped or
-  was lost to a restart is `stale_cursor` with `reason: export_expired`. A
-  client then starts a new export. A cursor of the other mode, or for another
+  was cleared while the process and its cursor key remain is `stale_cursor`
+  with `reason: export_expired`. A restart changes the cursor key, so a cursor
+  from before it is `invalid_cursor` (`integrity_or_format_invalid`) and the
+  export cannot continue. A client then starts a new export. A cursor of the other mode, or for another
   `event`, is `stale_cursor` with `reason: query_changed`.
 - `export` with `summary` is refused with `validation_failure`
   (`field: export`, `reason: not_allowed_with_summary`); an `export` that is

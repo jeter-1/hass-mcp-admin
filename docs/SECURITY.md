@@ -2307,10 +2307,13 @@ delegated read, and no limit is raised.
   and the last page the record count (`records_total`), the sha256 over every
   page's rows in order (`export_sha256`) and, when nonzero,
   `omitted_oversized_total` and `skipped_undecodable_total`. It is read-only
-  and writes no file; the rows are the rows a page without `export` returns,
-  so redaction and the response limit are unchanged. The only state is an
+  and writes no file; the rows are the ordinary rows that still fit with the
+  larger export trailer (a row that fits only the smaller ordinary trailer is
+  omitted and counted in `omitted_oversized_total`), so redaction and the
+  response limit are unchanged. The only state is an
   in-memory running digest and counters (no record content), at most 8 live
-  exports, each dropped after 15 minutes idle, on completion or on restart. A
+  exports, each dropped after 15 minutes idle or on completion; a restart
+  changes the cursor key, so an old export cursor is `INVALID_CURSOR`. A
   page is taken once and in order: a repeated, skipped or lost page, an
   expired export or a cursor of the other mode is a `STALE_CURSOR`, never a
   silent restart. `export` with `summary` is refused. A call without `export`
