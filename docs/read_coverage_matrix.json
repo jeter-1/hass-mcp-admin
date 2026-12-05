@@ -4659,7 +4659,7 @@
    "name": "Zones, to-do lists, calendar events",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 200), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and the first 15 items (summary, status, due, description; no uid). The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes.",
+   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 200), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and the first 15 items, fewer when their text is large (summary, status, due, description; no uid). The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes.",
    "read_paths": [
     {
      "tool": "ha_get_zone",
@@ -4751,7 +4751,7 @@
      "purpose_binding": "todo_list_read_v1",
      "admission": "native; core.basic_rest_read + core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 4: Engineering-native list of the to-do lists from the todo.* rows of GET /api/states and, for the page's lists only, todo/item/list once per list (search.core_contracts todo_items) under the request's Core lease. Returns entity_id, name, icon, supported_features, item_counts (total, needs_action, completed, no_status, unrecognized), items (the first 15 in Core's order: summary, status, due, description), items_truncated and invalid_fields. HAMCP-599 (Josh, D19 \"599 a\") returns the item text to the owner's own AI client, replacing decision C4 (no item text); the item uid is not returned, secret-bearing text is redacted and long text shortened by the shared sanitizer, a wrong-kind text field is withheld and named items[position].field, and the partial reason todo_items_truncated names a capped list; the state (open item count) is not read. A list whose items cannot be read has item_counts and items null and the result is partial. Pages of at most 200 by entity_id with a set-bound cursor. No item change is reachable. The delegated ha_get_todo stays until 2.15 (decision B1).",
+     "detail": "HAMCP-591 PR 4: Engineering-native list of the to-do lists from the todo.* rows of GET /api/states and, for the page's lists only, todo/item/list once per list (search.core_contracts todo_items) under the request's Core lease. Returns entity_id, name, icon, supported_features, item_counts (total, needs_action, completed, no_status, unrecognized), items (the first 15 in Core's order, fewer when their text is large: summary, status, due, description), items_truncated and invalid_fields. HAMCP-599 (Josh, D19 \"599 a\") returns the item text to the owner's own AI client, replacing decision C4 (no item text); the item uid is not returned, secret-bearing text is redacted and long text shortened by the shared sanitizer, a wrong-kind text field is withheld and named items[position].field, and the partial reason todo_items_truncated names a capped list; the state (open item count) is not read. A list whose items cannot be read has item_counts and items null and the result is partial. Pages of at most 200 by entity_id with a set-bound cursor. No item change is reachable. The delegated ha_get_todo stays until 2.15 (decision B1).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7605,7 +7605,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "d74ffc49b074d2968440ae415720da6dd9e48303723911d3a3a95d57b376bb53",
+   "fingerprint": "a461c3f7e9caed583b8b7f71fa0de9d932e55ba37e6416503071aa18db41fa8f",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7708,7 +7708,7 @@
     "provider_matrix:list_labels": "ec727eaaf1bd19f7",
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
     "provider_matrix:list_services": "ccad9f364543778c",
-    "provider_matrix:list_todo_lists": "e9152814d5e18bf8",
+    "provider_matrix:list_todo_lists": "2f273d39346dfcd3",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
     "provider_matrix:list_zones": "40fd88010bd189b4",
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",

@@ -1816,8 +1816,14 @@ schema ids are unchanged).
   list in Core's order as `items` with `summary`, `status`, `due` and
   `description`, and `items_truncated` with the partial reason
   `todo_items_truncated` when more exist; the counts stay the full totals.
-  The item `uid` is not read out. The cap of 15 keeps a page of lists with
-  maximal text inside the reply limit (test-bound). Item text is the
+  The item `uid` is not read out. A list returns up to 15 items, fewer when
+  text is large: trailing items are dropped (counted, `items_truncated`,
+  `todo_items_truncated`) until the kept items' JSON size, measured as the
+  reply measures it (non-ASCII text is escaped), is within 30 000 bytes, so
+  a list of maximal ASCII, CJK or supplementary-Unicode text keeps its row
+  and counts inside the reply limit (test-bound; Codex #641 R641-02). A
+  deployment that lowers `response_size_limit` below about 35 000 bytes can
+  still omit a maximal list row by name in `omitted_ids`. Item text is the
   owner's own data going to the owner's own AI client; it passes the shared
   sanitizer, which redacts secret-bearing text and shortens long text, and
   a wrong-kind text field is withheld and named `items[position].field`.

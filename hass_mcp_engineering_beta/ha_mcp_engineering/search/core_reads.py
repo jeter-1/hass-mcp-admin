@@ -350,6 +350,58 @@ def project_exposure(entity_id: str, raw: Any) -> ReadResult:
 
 # HAMCP-599: the items one list keeps; the rest are counted, not returned.
 TODO_ITEMS_KEPT = 15
+# HAMCP-599 (Codex #641 r2 R641-02): the most JSON bytes one list's kept items
+# may take. JSON escapes non-ASCII text (a CJK character is 6 bytes, a
+# supplementary one 12), so the item cap alone cannot keep a list row under the
+# reply limit; trailing items are dropped (counted, ``dropped``) until the
+# rest fit. The size is measured as the reply measures it: ``json.dumps``
+# characters with ``ensure_ascii``, each text field as the shared sanitizer
+# returns it (``_TODO_TEXT_CHARS`` characters, then its ``...<truncated>``
+# suffix; tests pin both to the sanitizer). 30 000 leaves one list row inside
+# the default 60 000-byte reply with its envelope; a deployment that lowers
+# ``response_size_limit`` below about 35 000 can still omit a maximal row by
+# name (``omitted_ids``), as before.
+TODO_ITEMS_MAX_BYTES = 30_000
+_TODO_TEXT_CHARS = 1024
+_TODO_TRUNCATION_SUFFIX = "...<truncated>"
+
+
+def _json_text_bytes(text: str) -> int:
+    """The characters ``json.dumps`` (``ensure_ascii``) writes for ``text``,
+    quotes included: a printable ASCII character is 1, a quote, backslash or
+    short-escaped control 2, any other BMP character 6, a supplementary one
+    12. Counted here, not by importing ``json``, because this module's imports
+    are pinned (``ReachabilityTests``); a test checks it against
+    ``json.dumps``."""
+
+    size = 2
+    for character in text:
+        code = ord(character)
+        if code > 0xFFFF:
+            size += 12
+        elif character in '"\\\n\r\t\b\f':
+            size += 2
+        elif 0x20 <= code <= 0x7E:
+            size += 1
+        else:
+            size += 6
+    return size
+
+
+def _todo_entry_bytes(fields: dict[str, Any]) -> int:
+    """The compact JSON size of one kept item as the reply will carry it
+    (plus its separating comma)."""
+
+    size = 2 + len(fields) - 1 + 1
+    for key, value in fields.items():
+        size += len(key) + 3
+        if type(value) is str:
+            if len(value) > _TODO_TEXT_CHARS:
+                value = value[:_TODO_TEXT_CHARS] + _TODO_TRUNCATION_SUFFIX
+            size += _json_text_bytes(value)
+        else:
+            size += 4  # null
+    return size
 
 
 def _todo_entry(position: int, item: Any) -> tuple[dict[str, Any], tuple[str, ...]]:
@@ -381,8 +433,9 @@ def project_todo_items(raw: Any) -> ReadResult:
     ``status``, ``due`` and ``description`` (sheet B1, Codex subject: "your
     data to your own AI clients"). An item that is not a mapping, or whose
     status Core does not define, counts as ``unrecognized`` and is drift; an
-    item without a status counts as ``no_status``. The items past the cap are
-    counted in ``dropped``; the item ``uid`` is never kept."""
+    item without a status counts as ``no_status``. The items past the cap, and
+    the trailing kept items whose JSON size would pass ``TODO_ITEMS_MAX_BYTES``,
+    are counted in ``dropped``; the item ``uid`` is never kept."""
 
     name = "todo_items"
     items = raw.get("items") if type(raw) is dict else None
@@ -405,9 +458,16 @@ def project_todo_items(raw: Any) -> ReadResult:
             partial.add("field_drift")
         counts[key] += 1
         counts["total"] += 1
-    entries = tuple(_todo_entry(position, item) for position, item in enumerate(items[:TODO_ITEMS_KEPT]))
-    return _finished(name, MappingProxyType(counts), partial, max(0, len(items) - TODO_ITEMS_KEPT),
-                     entries=entries)
+    entries: list[tuple[dict[str, Any], tuple[str, ...]]] = []
+    room = TODO_ITEMS_MAX_BYTES
+    for position, item in enumerate(items[:TODO_ITEMS_KEPT]):
+        entry = _todo_entry(position, item)
+        room -= _todo_entry_bytes(entry[0])
+        if room < 0:
+            break
+        entries.append(entry)
+    return _finished(name, MappingProxyType(counts), partial, len(items) - len(entries),
+                     entries=tuple(entries))
 
 
 def project_repair_issues(raw: Any) -> ReadResult:

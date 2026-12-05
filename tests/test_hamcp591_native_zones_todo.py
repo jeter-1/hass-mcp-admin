@@ -33,7 +33,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 from tests.test_hamcp591_native_lists import (  # noqa: E402
     ATTRIBUTE_NEEDLE, BUDGET, ID_SECRET, SECRET, STATE_NEEDLE, Base, SyntheticWebSocket, registry_row, state,
 )
-from ha_mcp_engineering import capabilities, paging  # noqa: E402
+from ha_mcp_engineering import capabilities, paging, sanitization  # noqa: E402
 from ha_mcp_engineering import routing as tool_routing  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
@@ -618,16 +618,6 @@ class TodoProjectionTests(TodoBase):
         self.assertLessEqual(len(row["items"][0]["summary"]), contracts.MAX_TEXT + 64)
         self.assertIn("truncated_text", reply["partial_reasons"])
 
-    async def test_a_full_list_of_maximal_text_still_fits_the_reply_limit(self):
-        long_text = "x" * (contracts.MAX_TEXT * 2)
-        kept = contracts_todo_kept()
-        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
-            item(summary=long_text, due=long_text, description=long_text)] * kept}
-        reply = await self.run_list(limit=1)
-        self.assertEqual([row["entity_id"] for row in reply["todo_lists"]], ["todo.synthetic_chores"])
-        self.assertEqual(reply.get("omitted_ids", []), [])
-        self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
-
     async def test_each_list_is_read_once_in_page_order(self):
         await self.run_list()
         self.assertEqual(self.dispatched(), [STATES, TODO_ITEMS, TODO_ITEMS])
@@ -643,7 +633,7 @@ class TodoProjectionTests(TodoBase):
         self.assertEqual([source["source"] for source in reply["sources"]], ["states"])
 
     def test_the_cap_is_fifteen_items(self):
-        # 20 maximal-text items overflowed the reply limit; the full-page test below binds the upper side.
+        # Up to 15 items; fewer when their JSON size passes TODO_ITEMS_MAX_BYTES (TodoByteBoundTests).
         self.assertEqual(core_reads.TODO_ITEMS_KEPT, 15)
 
     async def test_an_empty_list_counts_zero(self):
@@ -681,6 +671,130 @@ class TodoProjectionTests(TodoBase):
         row = self.rows(await self.run_list())["todo.synthetic_groceries"]
         self.assertEqual((row["name"], row["invalid_fields"], row["item_counts"]),
                          (None, ["attributes"], counts(3, 2, 1)))
+
+
+MAXIMAL_TEXT = {"ascii": "x", "cjk": "\u4efb", "supplementary": "\U0001f600"}
+
+
+class TodoByteBoundTests(TodoBase):
+    """HAMCP-599 (Codex #641 r2 R641-02): JSON escapes non-ASCII text (a CJK
+    character is 6 bytes, a supplementary one 12), so the item cap alone let 15
+    maximal items push a list row past the reply limit and the whole list was
+    omitted. The kept items are also bounded by their JSON size."""
+
+    def maximal(self, character, entity_id="todo.synthetic_chores", count=None):
+        text = character * contracts.MAX_TEXT
+        self.values[TODO_ITEMS][entity_id] = {"items": [
+            item(summary=text, due="2026-12-24", description=text)] * (count or contracts_todo_kept())}
+
+    def test_the_bound_is_measured_as_the_sanitizer_returns_text(self):
+        self.assertEqual(core_reads._TODO_TEXT_CHARS, contracts.MAX_TEXT)
+        self.assertEqual(core_reads._TODO_TRUNCATION_SUFFIX, sanitization.TRUNCATION_SUFFIX)
+
+    def test_the_hand_counted_size_equals_json_dumps(self):
+        texts = ["", "x", 'say "hi"\\', "\n\r\t\b\f\x00\x1f\x7f", "caf\u00e9", "\u4efb" * 3, "\U0001f600" * 3,
+                 "\ud800", "mixed \u4efb \U0001f600 \"\\ end"]
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(core_reads._json_text_bytes(text), len(json.dumps(text)))
+        for fields in ({"summary": "a", "status": None, "due": "2026-12-24", "description": "\u4efb\U0001f600"},
+                       {"summary": None, "status": "completed", "due": None, "description": None},
+                       {"summary": "x" * 5_000, "status": "needs_action", "due": "\u4efb" * 5_000,
+                        "description": "\U0001f600" * 2_000}):
+            with self.subTest(fields=list(fields)):
+                shown = {key: (value[:contracts.MAX_TEXT] + sanitization.TRUNCATION_SUFFIX
+                               if type(value) is str and len(value) > contracts.MAX_TEXT else value)
+                         for key, value in fields.items()}
+                self.assertEqual(core_reads._todo_entry_bytes(fields),
+                                 len(json.dumps(shown, separators=(",", ":"))) + 1)
+
+    def test_the_bound_leaves_a_list_row_room_in_the_default_reply(self):
+        self.assertLessEqual(core_reads.TODO_ITEMS_MAX_BYTES + 5_000, BUDGET)
+
+    async def test_maximal_text_keeps_the_list_and_its_counts_whatever_the_characters(self):
+        for label, character in MAXIMAL_TEXT.items():
+            for limit in (1, 20):
+                with self.subTest(text=label, limit=limit):
+                    self.maximal(character)
+                    reply = await self.run_list(limit=limit)
+                    row = self.rows(reply)["todo.synthetic_chores"]
+                    self.assertNotIn("todo.synthetic_chores", reply.get("omitted_ids", []))
+                    self.assertEqual(reply.get("omitted_oversized", 0), 0)
+                    self.assertEqual(row["item_counts"], counts(15, 15))
+                    kept = row["items"]
+                    self.assertTrue(row["items_truncated"])
+                    self.assertLess(len(kept), contracts_todo_kept())
+                    self.assertLessEqual(len(json.dumps(kept, separators=(",", ":"))),
+                                         core_reads.TODO_ITEMS_MAX_BYTES)
+                    self.assertIn("todo_items_truncated", reply["partial_reasons"])
+                    self.assertEqual(reply["completeness"], "partial")
+                    self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
+
+    async def test_the_items_kept_are_the_first_ones_in_core_order(self):
+        for label, character in MAXIMAL_TEXT.items():
+            with self.subTest(text=label):
+                text = character * contracts.MAX_TEXT
+                self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+                    item(summary=f"{index:02d}{text}") for index in range(contracts_todo_kept())]}
+                kept = self.rows(await self.run_list(limit=1))["todo.synthetic_chores"]["items"]
+                self.assertGreaterEqual(len(kept), 1)
+                self.assertEqual([entry["summary"][:2] for entry in kept],
+                                 [f"{index:02d}" for index in range(len(kept))])
+
+    async def test_a_page_of_maximal_lists_pages_without_omitting_a_list(self):
+        for label, character in MAXIMAL_TEXT.items():
+            with self.subTest(text=label):
+                self.values[STATES] = [state(f"todo.synthetic_{index:02d}", "15") for index in range(4)]
+                self.values[TODO_ITEMS] = {}
+                for row in self.values[STATES]:
+                    self.maximal(character, row["entity_id"])
+                seen, cursor = [], None
+                for _page in range(10):
+                    arguments = {"limit": 4} | ({"cursor": cursor} if cursor else {})
+                    reply = await self.run_list(**arguments)
+                    self.assertEqual(reply.get("omitted_ids", []), [])
+                    self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
+                    for row in reply["todo_lists"]:
+                        self.assertEqual(row["item_counts"], counts(15, 15))
+                        self.assertGreaterEqual(len(row["items"]), 1)
+                        seen.append(row["entity_id"])
+                    if not reply["has_more"]:
+                        break
+                    self.assertEqual(reply["page_limit_reason"], "response_size_limit")
+                    cursor = reply["next_cursor"]
+                self.assertEqual(seen, [f"todo.synthetic_{index:02d}" for index in range(4)])
+
+    async def test_a_list_that_fits_is_not_truncated(self):
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary="x" * 200, description="y" * 200)] * contracts_todo_kept()}
+        row = self.rows(await self.run_list())["todo.synthetic_chores"]
+        self.assertEqual((len(row["items"]), row["items_truncated"]), (contracts_todo_kept(), False))
+
+    async def test_an_item_that_alone_passes_the_bound_drops_every_item_and_says_so(self):
+        text = "\U0001f600" * contracts.MAX_TEXT
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary=text, due=text, description=text)] * 3}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertEqual((row["items"], row["items_truncated"], row["item_counts"]["total"]), ([], True, 3))
+        self.assertIn("todo_items_truncated", reply["partial_reasons"])
+
+    async def test_text_past_the_sanitizer_length_is_measured_as_the_sanitizer_returns_it(self):
+        # 100 000 raw characters are returned as 1024 plus the suffix, so they cost what a maximal field costs.
+        text = "x" * 100_000
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item(summary=text)] * 2}
+        row = self.rows(await self.run_list())["todo.synthetic_chores"]
+        self.assertEqual((len(row["items"]), row["items_truncated"]), (2, False))
+
+    async def test_redacted_item_text_still_fits_the_reply_limit(self):
+        text = (f"{SECRET} " * 200)[:contracts.MAX_TEXT]
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary=text, description=text)] * contracts_todo_kept()}
+        reply = await self.run_list(limit=1)
+        self.assertNotIn(SECRET, json.dumps(reply))
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
+
 
 
 class TodoSourceTests(TodoBase):

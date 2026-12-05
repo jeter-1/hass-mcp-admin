@@ -138,7 +138,8 @@ HAMCP-599 (2.15, D19: "599 a") also returns the first 15 items of each list
 in Core's order as `items` (`summary`, `status`, `due`, `description`; the
 item `uid` is not read out), with `items_truncated` and the partial reason
 `todo_items_truncated` when more exist (the counts stay the full totals).
-This replaces sheet C4 ("no item text"). The cap is 15 so that a page of
+This replaces sheet C4 ("no item text"). A list returns up to 15 items,
+fewer when text is large (trailing items are dropped by JSON size, counted and flagged), so that a page of
 lists with maximal text still fits the reply limit. Item text is the owner's
 own data; the shared sanitizer redacts secret-bearing text and shortens
 long text. A wrong-kind text field is `null` and named

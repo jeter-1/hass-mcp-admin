@@ -301,8 +301,9 @@ async def list_todo_lists(
 
     Each list's entity_id, name, icon, supported_features and item_counts
     (total, needs_action, completed, no_status, unrecognized), and its
-    first 15 items (summary, status, due, description; the item uid is not
-    returned, items_truncated is true when more exist), read for the page's
+    first 15 items (summary, status, due, description; fewer when their text is
+    large; the item uid is not returned, items_truncated is true when more
+    exist), read for the page's
     lists only. Item text is the owner's own data. A list whose items
     cannot be read has item_counts and items null and the result is
     partial. Pages in entity_id order: pass next_cursor back

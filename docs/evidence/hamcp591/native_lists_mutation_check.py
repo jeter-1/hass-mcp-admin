@@ -802,7 +802,13 @@ MUTANTS = {
     "todo_items_cap_dropped": (
         "core_reads", "enumerate(items[:TODO_ITEMS_KEPT])", "enumerate(items)"),
     "todo_overflow_uncounted": (
-        "core_reads", "max(0, len(items) - TODO_ITEMS_KEPT)", "0"),
+        "core_reads", "len(items) - len(entries),", "0,"),
+    "todo_byte_bound_removed": (
+        "core_reads", "TODO_ITEMS_MAX_BYTES = 30_000", "TODO_ITEMS_MAX_BYTES = 10 ** 9"),
+    "todo_bound_counts_python_length": (
+        "core_reads", "size += _json_text_bytes(value)", "size += len(value)"),
+    "todo_bound_ignores_the_item_just_over": (
+        "core_reads", "        if room < 0:\n            break\n", "        if room < -TODO_ITEMS_MAX_BYTES:\n            break\n"),
     "todo_item_uid_returned": (
         "core_reads", '    for key in ("summary", "status", "due", "description"):\n        value = source.get(key)\n',
         '    for key in ("summary", "status", "due", "description", "uid"):\n        value = source.get(key)\n'),

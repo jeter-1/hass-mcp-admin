@@ -63,8 +63,9 @@ the page's lists only, each list's item counts by status and its first
 ``TODO_ITEMS_KEPT`` items (``summary``, ``status``, ``due``, ``description``)
 from ``todo/item/list``. HAMCP-599 (sheet B1, Codex subject: "your data to
 your own AI clients") supersedes the 2.14 "no item text" rule (sheet C4):
-the items past the cap are counted (``items_truncated``,
-``todo_items_truncated``). The ``state`` (the open item count) and the item
+the items past the cap, and the trailing ones whose JSON size passes
+``TODO_ITEMS_MAX_BYTES`` (non-ASCII text is escaped), are counted
+(``items_truncated``, ``todo_items_truncated``). The ``state`` (the open item count) and the item
 ``uid`` are withheld.
 
 ``get_system_health`` reads Core's ``system_health/info`` once through the
