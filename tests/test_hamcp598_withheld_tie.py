@@ -158,6 +158,29 @@ class WithheldTieTests(w3.World):
         # A shown alias still ties, and an absent id with an absent alias does not.
         self.assertNotIn("config_files_differ", warning_codes(result))
 
+    async def test_a_duplicate_withheld_alias_or_ambiguous_name_ties_nothing(self):
+        alias = "Porch auth lights"
+        self.drop_registry("automation.porch_lights")
+        state = self.state("automation.porch_lights")
+        del state["attributes"]["id"]
+        state["attributes"]["friendly_name"] = alias
+        porch = {key: value for key, value in BODIES["automation.porch_lights"].items() if key != "id"}
+        # Two file items with the same withheld alias.
+        self.files = self.tree(automations=[BODIES["automation.morning"], {**porch, "alias": alias},
+                                            {**porch, "alias": alias}])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertNotIn("config_files_differ", warning_codes(result))
+        # Two loaded id-less entities with that name, one file item.
+        twin = {"entity_id": "automation.twin", "state": "on",
+                "attributes": {"friendly_name": alias}, "last_changed": state.get("last_changed"),
+                "last_updated": state.get("last_updated")}
+        self.values["states"].append({**state, **twin})
+        self.files = self.tree(automations=[BODIES["automation.morning"], {**porch, "alias": alias}])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertNotIn("config_files_differ", warning_codes(result))
+
     async def test_a_screened_shown_alias_and_id_paths_are_unchanged(self):
         result = await self.go(query="sunset", search_types=["automation"])
         self.assertEqual(shape(result), SUNSET)
@@ -170,6 +193,23 @@ class WithheldTieTests(w3.World):
         codes = {code for _, _, code in reasons_of(result)}
         self.assertIn("body_source_failed", codes)
         self.assertNotIn("body_id_withheld", codes)
+
+
+class ScriptDuplicateTests(unittest.TestCase):
+    def test_two_items_with_one_withheld_key_tie_neither(self):
+        from ha_mcp_engineering.search import configs
+
+        digest = config_files.tie_digest("synthetic_hidden_key_598")
+        items = tuple(config_files.ScriptBody(None, "withheld", None, "absent", {"n": n}, None, digest)
+                      for n in (1, 2))
+        registry = {"script.wake": {"platform": "script", "unique_id": "synthetic_hidden_key_598"}}
+        result = configs._script_map(items, ["script.wake"], registry)
+        self.assertEqual(result.bodies, {})
+        self.assertEqual(result.mapped, 0)
+        self.assertFalse(result.differ)
+        one = configs._script_map(items[:1], ["script.wake"], registry)
+        self.assertEqual(one.bodies, {"script.wake": {"n": 1}})
+        self.assertFalse(one.differ)
 
 
 class TieDigestTests(unittest.TestCase):
