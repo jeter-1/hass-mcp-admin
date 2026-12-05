@@ -34,6 +34,7 @@ WORD_TEXTS = (
     "Private session cookie", "front_door_token_light",
 )
 KNOWN = "synthetic-known-598"
+KNOWN_KEY = "synthetic_known_598"
 SUNSET = [("automation.porch_lights", False, True)]
 
 
@@ -137,6 +138,44 @@ class WordIdentityTests(w3.World):
         result = await self.go(query="switch.fan", search_types=["script"])
         self.assertEqual(shape(result, "scripts"), [("script.wake", False, True)])
         self.assertEqual(reasons_of(result), {})
+
+    def bind_script(self, key):
+        for row in self.values["config/entity_registry/list"]:
+            if row["entity_id"] == "script.wake":
+                row["unique_id"] = key
+        self.files = self.tree(scripts={key: BODIES["script.wake"]})
+
+    async def test_a_script_key_with_a_word_is_shown_and_its_body_is_searched(self):
+        for key in ("auth_wake", "synthetic_session_wake", "cookie_token_wake"):
+            with self.subTest(key=key):
+                self.bind_script(key)
+                result = await self.go(query="switch.fan", search_types=["script"])
+                self.assertEqual([(r["entity_id"], r["match_in_config"]) for r in result["scripts"]],
+                                 [("script.wake", True)])
+                self.assertEqual(reasons_of(result), {})
+                self.assertEqual(dict(self.report["config_files"])["mapped"], {"script": 1})
+
+    async def test_a_script_key_with_a_known_secret_is_withheld_and_never_shown(self):
+        self.secrets = (KNOWN_KEY,)
+        for key in (KNOWN_KEY, f"auth_{KNOWN_KEY}"):
+            with self.subTest(key=key):
+                self.bind_script(key)
+                result = await self.go(query="wake", search_types=["script"])
+                self.assertEqual([(r["entity_id"], r["match_in_config"]) for r in result["scripts"]],
+                                 [("script.wake", False)])
+                self.assertIn(("not_searched", "script", "body_id_withheld"), reasons_of(result))
+                self.assertNotIn(KNOWN_KEY, json.dumps(result))
+                self.assertNotIn(KNOWN_KEY, json.dumps(self.report, default=str))
+                body = await self.go(query="switch.fan", search_types=["script"])
+                self.assertEqual(body["scripts"], [])
+
+    async def test_a_script_body_string_with_a_word_is_still_not_matched_under_a_word_key(self):
+        key = "auth_wake"
+        self.bind_script(key)
+        self.files = self.tree(scripts={key: {**BODIES["script.wake"], "description": "synthetic auth marker 598"}})
+        result = await self.go(query="synthetic auth marker", search_types=["script"])
+        self.assertEqual([(r["entity_id"], r["match_in_config"]) for r in result["scripts"]]
+                         if result["scripts"] else [], [])
 
     async def test_a_known_secret_id_is_still_withheld_and_never_shown(self):
         self.secrets = (KNOWN,)

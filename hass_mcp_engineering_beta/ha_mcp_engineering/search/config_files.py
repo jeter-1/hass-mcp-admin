@@ -1957,7 +1957,13 @@ def _script_body(
 ) -> ScriptBody | None:
     if type(config) is not dict:
         return None
-    base = (rule.context(str(object_id)),)
+    # HAMCP-598 (architect ruling, within D17): a script's key is its id, as an
+    # automation's id is. The key is shown when the global sanitizer leaves it
+    # unchanged and is not the root of the body's walk path, so a credential
+    # word in it no longer treats the whole body as under a credential key. A
+    # key the sanitizer changes is withheld and its script never ties.
+    key_shown = type(object_id) in (str, int) and rule._identity_kept(str(object_id))
+    base: tuple[str, ...] = ()
     blueprint = "use_blueprint" in config
     source = config
     try:
@@ -1980,7 +1986,7 @@ def _script_body(
         ):
             return None
         corpus, not_read = None, exc.cause
-    if type(object_id) in (str, int) and rule._key_kept(str(object_id), ()):
+    if key_shown:
         key, key_state = str(object_id), "shown"
     else:
         key, key_state = None, "withheld"

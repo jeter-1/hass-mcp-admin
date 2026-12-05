@@ -981,7 +981,8 @@ or write path. The native search row is the last one below.
     withheld only when the global sanitizer changes it (a configured known
     secret, a credential pattern or a marker collision), the
     same standard as `list_automations`; a credential word in it does not
-    withhold it (HAMCP-598). A literal secret in a body that is neither a
+    withhold it (HAMCP-598); a script's key is its id and is judged the
+    same way, and its body is searched when the key is shown. A literal secret in a body that is neither a
     configured known secret nor pattern-matched is not scrubbed from the
     match corpus, and `secrets.yaml` is not opened. Scenes are matched
     from their Core state attributes. Neither has a fallback.
