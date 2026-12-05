@@ -720,17 +720,15 @@ MUTANTS = {
         '            return self._record(_unavailable(name, failed[0].reason))\n'
         '        partial = {"item_failures"} if failed else set()\n'),
     # PR 4: the zone and to-do projections.
-    "zone_member_ids_returned": ("projections", "        return len(ids)\n", "        return ids\n"),
     "zone_member_id_kinds_unchecked": (
-        "projections", "    if type(ids) is list and all(type(item) is str for item in ids):\n",
-        "    if type(ids) is list:\n"),
+        "projections", "    if type(members) is list and all(type(item) is str for item in members):\n",
+        "    if type(members) is list:\n"),
     "zone_member_drift_unnamed": (
-        "projections", "        return len(ids)\n    invalid.append(field)\n    return None\n",
-        "        return len(ids)\n    return None\n"),
-    "zone_coordinates_returned": (
-        "projections", '    return ({"name": name, "icon": icon, "radius": radius, **flags,\n',
-        '    return ({"name": name, "icon": icon, "radius": radius, **flags,\n'
-        '             "latitude": attributes.get("latitude"), "longitude": attributes.get("longitude"),\n'),
+        "projections", "    invalid.append(field)\n    return None, None, False\n",
+        "    return None, None, False\n"),
+    "zone_coordinate_range_unchecked": (
+        "projections", "    if type(value) in (int, float) and -limit <= value <= limit:\n",
+        "    if type(value) in (int, float):\n"),
     "zone_attributes_kind_unchecked": (
         "projections", '    if attributes is INVALID or type(attributes) is not dict:\n        return ({"name": None, "icon": None, "radius"',
         '    if attributes is INVALID:\n        return ({"name": None, "icon": None, "radius"'),

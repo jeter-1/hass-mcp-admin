@@ -112,11 +112,18 @@ the one new read):
 registry. Each zone returns `entity_id`, `name`, `icon`, `radius`, `passive`,
 `editable`, `source` (`storage` with its stored `zone_id`, `not_stored` for
 a YAML zone or `zone.home`, null when the registry cannot say) and
-`person_count` and `device_tracker_count`. Latitude, longitude and the
-person and device tracker ids are never returned (sheet C3: "withhold
-latitude/longitude and person/tracker ids"). `zone.home`'s name is
-returned like every other zone's (Josh, Q-F: "QF 2"). It never creates,
-changes or deletes a zone.
+`person_count` and `device_tracker_count`. HAMCP-599 (2.15, sheet:
+"your data to your own AI clients") returns the zone's latitude and
+longitude unrounded and the `person_ids` and `device_tracker_ids` of its
+occupants, with the cap and note a group's members have (first 200 ids,
+`*_ids_truncated`, partial reason `member_list_truncated`; the counts stay
+the full lengths). `personal_data` names the personal fields a row returns
+with a value, so a client can tell them apart. A wrong-kind or out-of-range
+coordinate is withheld and named in `invalid_fields`. It replaces sheet C3
+("withhold latitude/longitude and person/tracker ids") for zones; the
+state is still never read. `zone.home`'s name is returned like every
+other zone's (Josh, Q-F: "QF 2"). It never creates, changes or deletes a
+zone.
 
 `list_todo_lists` reads the `todo.*` rows of `GET /api/states` and, for the
 page's lists only, `todo/item/list` once per list. Each list returns

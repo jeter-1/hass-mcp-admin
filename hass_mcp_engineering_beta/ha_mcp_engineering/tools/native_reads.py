@@ -272,13 +272,15 @@ async def list_zones(
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
-    """List Home Assistant zones without their locations. Read-only.
+    """List Home Assistant zones with their locations. Read-only.
 
     Each zone's entity_id, name, icon, radius (meters), passive and
     editable, source (storage with its stored zone_id, not_stored for a
-    YAML zone or zone.home, null when the entity registry cannot say) and
-    how many persons and device trackers are in it. Latitude, longitude
-    and the person and tracker ids are never returned. Pages in
+    YAML zone or zone.home, null when the entity registry cannot say),
+    latitude and longitude (unrounded) and the person and device tracker
+    ids in it with their full counts. The location and ids are personal
+    data: personal_data names the ones a zone returns. Each id list keeps
+    its first 200 ids (member_list_truncated says more exist). Pages in
     entity_id order: pass
     next_cursor back as cursor while has_more is true; a changed zone set
     refuses the cursor. An unreadable entity registry or an unexpected

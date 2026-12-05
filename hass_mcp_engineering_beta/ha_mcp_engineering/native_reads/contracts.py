@@ -2,7 +2,8 @@
 
 Release 2.14.0 decision sheet, approved by Josh as recommended (relayed by
 the architect, 2026-12-02): native reads replace delegated ha-mcp reads, and
-no personal field is returned (B1). Each list reads only fixed rows of
+no personal field is returned (B1) until HAMCP-599 (release 2.15.0) returns
+the zone fields below under a Codex-reviewed projection. Each list reads only fixed rows of
 ``search.core_contracts.READS`` under the request's Core lease, projects a
 closed field set and pages with the PC-1 cursor (``paging``). No write,
 service call, reload or delegated read is reachable; the one subscription
@@ -50,9 +51,12 @@ reply, not a paged list.
 ``icon``, ``friendly_name``) with each zone's source from
 ``config/entity_registry/list``: a stored zone's entity is registered on
 the ``zone`` platform with its stored id as ``unique_id``; a YAML zone and
-``zone.home`` are not registered. Sheet B1/C3: the coordinates and the
-person and tracker ids are withheld, and only their counts are returned.
-``zone.home``'s name is returned like every other zone's (Q-F).
+``zone.home`` are not registered. HAMCP-599 (sheet B1, Codex subject: "your
+data to your own AI clients"): ``latitude`` and ``longitude`` are returned
+unrounded, and the ``persons`` and ``device_trackers`` ids with a group
+member list's projection and cap (``MAX_MEMBERS``, ``member_list_truncated``),
+beside the full counts. ``personal_data`` names the personal fields a row
+returns. ``zone.home``'s name is returned like every other zone's (Q-F).
 
 ``list_todo_lists`` lists ``todo.*`` rows of ``GET /api/states`` and, for
 the page's lists only, each list's item counts by status from
@@ -260,7 +264,10 @@ ZONES = ListContract(
     requirements=core.requirements_for(("states", "entity_registry")),
     row_key="zones",
     identity="entity_id",
-    partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # sources could not be resolved
+    partial_reasons=_ROW_REASONS | {
+        "entity_registry_unavailable",  # sources could not be resolved
+        "member_list_truncated",        # a zone listed more than MAX_MEMBERS persons or trackers
+    },
 )
 TODO_LISTS = ListContract(
     name="list_todo_lists",

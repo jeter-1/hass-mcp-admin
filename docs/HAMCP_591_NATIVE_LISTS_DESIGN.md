@@ -318,7 +318,8 @@ and `hamcp501` pins pass).
 `passive`, `editable`, `person_count`, `device_tracker_count` and `invalid_fields`. `source` is
 `storage` (with `zone_id`, the registry `unique_id`) for a `zone`-platform entry, `not_stored` for an entity
 that is unregistered or another platform's, and null when the registry cannot say (partial
-`entity_registry_unavailable`). Latitude, longitude, the person and tracker ids and the state are never
+`entity_registry_unavailable`). (2.14 design; HAMCP-599 in 2.15 returns latitude, longitude and the person and
+tracker ids with `personal_data` and a 200-id cap, see `docs/SECURITY.md`.) The state is never
 read; `zone.home`'s name is returned like every other zone's (Q-F). Admission: `core.basic_rest_read` and
 `core.non_device_registry_read`.
 

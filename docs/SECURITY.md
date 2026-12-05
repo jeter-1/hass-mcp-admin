@@ -1751,9 +1751,11 @@ native tools, `list_zones` and `list_todo_lists`, twins of the delegated
 no permission, add-on option, client, Supervisor call, upstream route,
 fallback or write path.
 
-- **Personal data withheld (sheet B1).** A zone's latitude and longitude
-  and the ids of the persons and device trackers in it are never read out;
-  only `person_count` and `device_tracker_count` are returned (C3).
+- **Personal data withheld (sheet B1).** In 2.14 a zone's latitude and
+  longitude and the ids of the persons and device trackers in it are never
+  read out; only `person_count` and `device_tracker_count` are returned
+  (C3). HAMCP-599 supersedes this for zones in 2.15 (see the 2.15 note
+  after this section).
   `zone.home`'s name is returned like every other zone's (Josh, Q-F:
   "QF 2"). No
   to-do item's text, uid, due date or description is returned; each list
@@ -1788,6 +1790,17 @@ fallback or write path.
   listed. Under enforce, a delegated `ha_get_zone` or `ha_get_todo` call
   whose arguments or output name a hidden entity is refused instead
   (HAMCP-499).
+
+HAMCP-599 (2.15.0, Josh's direction: your data to your own AI clients)
+changes what `list_zones` returns; it adds no tool, permission, route,
+read or write path. A zone now returns its latitude and longitude
+unrounded and the ids of its persons and device trackers, read from the
+same `zone.*` state attributes as before. The ids use a group's member
+projection and cap (200, with `*_ids_truncated` and the partial reason
+`member_list_truncated`); a wrong-kind or out-of-range coordinate is
+withheld and named in `invalid_fields`; `personal_data` marks the personal
+fields a row carries. The state is still not read. The output passes the
+sanitizer and the reply bound like every other row.
 
 The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
 tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,

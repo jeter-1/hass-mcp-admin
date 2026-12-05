@@ -662,7 +662,7 @@ async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple
     rows = ((entity_id, row) for entity_id, row in zone_states.value.items() if entity_id.startswith("zone."))
 
     def project(entity_id, row):
-        fields, drifted = project_zone(row)
+        fields, drifted, own = project_zone(row)
         invalid = set(drifted)
         drift: list[str] = []
         platform, status = _platform(entity_id, entities, drift)
@@ -677,7 +677,7 @@ async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple
                 source, zone_id = "storage", unique_id
             else:
                 invalid.add("zone_id")
-        return {"zone_id": zone_id, "source": source, **fields}, sorted(invalid), set()
+        return {"zone_id": zone_id, "source": source, **fields}, sorted(invalid), own
 
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
