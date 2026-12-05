@@ -1,0 +1,161 @@
+"""HAMCP-598 (D17, option D): an id or alias is not withheld for a word in it.
+
+Synthetic fixtures only. ha-mcp scrubs resolved secret values; it never
+withholds an id or an alias because it contains a word such as "auth".
+Engineering already returns an automation's or script's id and alias under the
+global sanitizer's standard (``list_automations``, ``get_automation_config``,
+``get_script_config``). The configuration search used the credential-word screen
+on the same two fields, which withheld a legitimate item and made ties between
+items depend on a withheld value. The search now shows an item's own id and
+alias unless the global sanitizer changes it: a configured known secret, a
+credential pattern, a marker collision or a failed sanitization.
+Every other string of a body keeps the full screen, and ``secrets.yaml`` stays
+unopened.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+
+from tests import test_hamcp481_native_search_engine as w3  # noqa: E402
+from tests.test_hamcp481_native_search_engine import BODIES, reasons_of  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
+
+WORD_TEXTS = (
+    "synthetic_auth_1700000000002", "synthetic_session_1700000000002",
+    "synthetic_private_1700000000002", "synthetic_cookie_1700000000002",
+    "synthetic_token_1700000000002", "synthetic_secret_1700000000002",
+    "Private session cookie", "front_door_token_light",
+)
+KNOWN = "synthetic-known-598"
+SUNSET = [("automation.porch_lights", False, True)]
+
+
+def shape(result, kind="automations"):
+    return [(r["entity_id"], r["match_in_name"], r["match_in_config"]) for r in result[kind]]
+
+
+class DisplayTests(unittest.TestCase):
+    """The id/alias standard, on the reader's own display step."""
+
+    def rule(self):
+        return config_files._RuleK((KNOWN,))
+
+    def shown(self, text, key="alias"):
+        return config_files._display(self.rule(), {key: text}, key, ())
+
+    def test_a_credential_word_does_not_withhold_an_id_or_an_alias(self):
+        for text in WORD_TEXTS:
+            for key in ("id", "alias"):
+                with self.subTest(text=text, key=key):
+                    self.assertEqual(self.shown(text, key), (text, "shown"))
+
+    def test_a_secret_or_a_credential_pattern_still_withholds_it(self):
+        for text in (KNOWN, f"porch {KNOWN} lights", "https://user:pw@host.example/x",
+                     "password=synthetic-pw-598", "Bearer abcdefghijklmnop0123456789",
+                     "[REDACTED:token]"):
+            for key in ("id", "alias"):
+                with self.subTest(text=text, key=key):
+                    self.assertEqual(self.shown(text, key), (None, "withheld"))
+
+    def test_a_reference_or_a_structure_is_still_withheld(self):
+        rule = self.rule()
+        self.assertEqual(config_files._display(rule, {"id": config_files.SecretRef("demo")}, "id", ()),
+                         (None, "withheld"))
+        for value in ({"a": 1}, ["x"]):
+            self.assertEqual(config_files._display(rule, {"alias": value}, "alias", ()),
+                             (None, "withheld"))
+        self.assertEqual(config_files._display(rule, {}, "alias", ()), (None, "absent"))
+
+    def test_a_non_text_scalar_is_shown_as_text_as_before(self):
+        self.assertEqual(config_files._display(self.rule(), {"id": 1700000000002}, "id", ()),
+                         ("1700000000002", "shown"))
+
+    def test_a_body_string_keeps_the_credential_word_screen(self):
+        # The change is the id and alias positions only (A18, decision 2).
+        rule = self.rule()
+        self.assertEqual(rule.withheld("synthetic auth token note", ("description",), 3, "value"),
+                         (True, None))
+        self.assertEqual(rule.withheld("synthetic auth token note", ("alias",), 3, "value"),
+                         (True, None))
+        self.assertEqual(rule.withheld("synthetic auth token note", ("alias",), 3, "identity"),
+                         (False, "synthetic auth token note"))
+
+
+class WordIdentityTests(w3.World):
+    # NativeBodyTests' helpers, without rerunning its tests.
+    tree = w3.NativeBodyTests.tree
+    drop_registry = w3.NativeBodyTests.drop_registry
+    state = w3.NativeBodyTests.state
+
+    def bind_porch(self, item_id, *, extra=()):
+        for row in self.values["config/entity_registry/list"]:
+            if row["entity_id"] == "automation.porch_lights":
+                row["unique_id"] = item_id
+        self.state("automation.porch_lights")["attributes"]["id"] = item_id
+        porch = {**BODIES["automation.porch_lights"], "id": item_id}
+        self.files = self.tree(automations=[BODIES["automation.morning"], porch, *extra])
+
+    async def test_an_automation_with_a_word_in_its_id_ties_and_matches_its_body(self):
+        for item_id in WORD_TEXTS:
+            with self.subTest(item_id=item_id):
+                self.bind_porch(item_id)
+                result = await self.go(query="sunset", search_types=["automation"])
+                self.assertEqual(shape(result), SUNSET)
+                self.assertEqual(reasons_of(result), {})
+                self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 2})
+                self.assertNotIn(item_id, json.dumps(result))
+
+    async def test_an_id_less_automation_with_a_word_in_its_alias_ties_by_alias(self):
+        alias = "Porch auth session lights"
+        porch = {key: value for key, value in BODIES["automation.porch_lights"].items() if key != "id"}
+        self.drop_registry("automation.porch_lights")
+        del self.state("automation.porch_lights")["attributes"]["id"]
+        self.state("automation.porch_lights")["attributes"]["friendly_name"] = alias
+        self.files = self.tree(automations=[BODIES["automation.morning"], {**porch, "alias": alias}])
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(shape(result), SUNSET)
+        self.assertEqual(reasons_of(result), {})
+
+    async def test_two_items_with_one_word_id_are_a_plain_duplicate_and_tie_neither(self):
+        item_id = "synthetic_auth_1700000000002"
+        twin = {**BODIES["automation.porch_lights"], "id": item_id, "alias": "Twin"}
+        self.bind_porch(item_id, extra=(twin,))
+        result = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+        self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 1})
+
+    async def test_a_script_with_a_word_in_its_alias_ties_and_shows_it(self):
+        script = {**BODIES["script.wake"], "alias": "Private cookie wake"}
+        self.files = self.tree(scripts={"wake": script})
+        result = await self.go(query="switch.fan", search_types=["script"])
+        self.assertEqual(shape(result, "scripts"), [("script.wake", False, True)])
+        self.assertEqual(reasons_of(result), {})
+
+    async def test_a_known_secret_id_is_still_withheld_and_never_shown(self):
+        self.secrets = (KNOWN,)
+        self.bind_porch(KNOWN)
+        result = await self.go(query="porch", search_types=["automation"])
+        self.assertEqual([(r["entity_id"], r["match_in_config"]) for r in result["automations"]],
+                         [("automation.porch_lights", False)])
+        self.assertIn(("not_searched", "automation", "body_id_withheld"), reasons_of(result))
+        self.assertNotIn(KNOWN, json.dumps(result))
+        self.assertNotIn(KNOWN, json.dumps(self.report, default=str))
+        sunset = await self.go(query="sunset", search_types=["automation"])
+        self.assertEqual(sunset["automations"], [])
+
+    async def test_a_body_string_with_a_word_is_still_not_matched(self):
+        body = {**BODIES["automation.porch_lights"], "description": "synthetic auth marker 598"}
+        self.files = self.tree(automations=[BODIES["automation.morning"], body])
+        result = await self.go(query="synthetic auth marker", search_types=["automation"])
+        self.assertEqual(result["automations"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

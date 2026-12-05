@@ -206,6 +206,7 @@ from ..sanitization import (
     SECRET_REFERENCE_NAME,
     key_category,
     normalize_key,
+    sanitize_untrusted_data,
 )
 from . import core_contracts as c
 
@@ -1142,6 +1143,17 @@ class _RuleK:
                 self._keys[cache_key] = kept
         return kept
 
+    def _identity_kept(self, text: str) -> bool:
+        """HAMCP-598 (D17): an automation or script id or alias is shown unless
+        the global sanitizer changes it (a known secret, a credential pattern
+        or a marker collision). A credential word in the text is
+        not a reason to withhold it: list_automations and
+        get_automation_config return the same id and alias under the same
+        standard, and ha-mcp withholds secret values, not words."""
+
+        result = sanitize_untrusted_data(text, known_secrets=self.known_secrets)
+        return not result.failed_closed and result.value == text
+
     def _ref_name(self, node: Any, cpath: tuple[str, ...]) -> tuple[bool, Any]:
         name = None
         if type(node) is SecretRef:
@@ -1202,9 +1214,12 @@ class _RuleK:
             cache_key = (node, position, cpath)
             kept = self._strings.get(cache_key)
             if kept is None:
-                kept = screen(
-                    node, self.known_secrets, position=position, path=cpath
-                ).kept
+                if position == _IDENTITY:
+                    kept = self._identity_kept(node)
+                else:
+                    kept = screen(
+                        node, self.known_secrets, position=position, path=cpath
+                    ).kept
                 if len(self._strings) < _CACHE_CAP:
                     self._strings[cache_key] = kept
             return (False, node) if kept else _HIDE
@@ -1222,6 +1237,10 @@ def _mint_match(text: str) -> Any:
         or _ENV_REF_DEFAULT.fullmatch(text)
     )
 
+
+# The position of an item's own id or alias (HAMCP-598): every other string of
+# a body keeps the full screen.
+_IDENTITY = "identity"
 
 _CORPUS = "corpus"
 _PREFILTER = "prefilter"
@@ -1303,7 +1322,7 @@ def _display(
     value = item[key]
     if type(value) in _REFS:
         return None, "withheld"
-    withheld, shown = rule.withheld(value, cpath + (rule.context(key),), 3, "value")
+    withheld, shown = rule.withheld(value, cpath + (rule.context(key),), 3, _IDENTITY)
     if withheld or type(shown) in (dict, list):
         return None, "withheld"
     return str(shown), "shown"
