@@ -1819,6 +1819,11 @@ class AuthenticatedMcpGateway:
                     # other value; the value itself never enters audit.
                     summary_flag = parameters.get("summary", False)
                     audit_parameters["summary"] = summary_flag if type(summary_flag) is bool else None
+                    # HAMCP-615: the export flag the same way, kept only when
+                    # the caller sent it so other calls audit as before.
+                    if "export" in parameters:
+                        export_flag = parameters["export"]
+                        audit_parameters["export"] = export_flag if type(export_flag) is bool else None
                 elif tool_name in ("get_automation_trace", "get_script_trace"):
                     # HAMCP-446: the summary cursor never enters audit (as
                     # HAMCP-475); the view is kept only when it is a view.

@@ -13,7 +13,7 @@ tool-specific bounded intent. They exclude access secrets, authentication
 material, authenticated URLs, raw cursors, full configuration, traces, logs,
 history, diffs, and unbounded analytical evidence.
 
-`get_audit_log(lines=50, event="", cursor="", summary=false)` is read-only. Its effective
+`get_audit_log(lines=50, event="", cursor="", summary=false, export=false)` is read-only. Its effective
 page size is always clamped to 1 through 500: zero and negative values produce
 at most one record, the default remains 50, and values above 500 produce at
 most 500. Event
@@ -266,3 +266,52 @@ calls. The response is one line, with no `_page` trailer:
 - The description gains one line naming `summary`. Tool count, category,
   risk, route, provider and policy are unchanged.
 - There is no persisted format: the summary is derived on each call.
+
+## Export (HAMCP-615)
+
+`export=true` reads the whole retained log as one checksummed export, so a
+client that can only receive replies (no stored file is reachable) can verify
+that it received every page, once, in order.
+
+- One export id (16 hex characters) names the walk. The pages are the pages of
+  the ordinary walk (same rows, same order, same response limit, same
+  sanitization), chained by `next_cursor`. `lines` and `event` work as for a
+  page; the first call carries no cursor, each later call passes the previous
+  `next_cursor` and `export=true` again.
+- Every page's `_page` trailer gains an `export` object:
+  `{"id": ..., "page": N, "page_sha256": ...}`. `page_sha256` is the sha256 of
+  that page's row bytes exactly as returned (each row and its newline, never
+  the trailer or an empty-page message).
+- The last page (`next_cursor` null, `complete` true) adds
+  `records_total`, the number of rows the export returned, and `export_sha256`,
+  the sha256 of every page's row bytes concatenated in page order, and, when
+  nonzero, `omitted_oversized_total` and `skipped_undecodable_total` (the sums
+  of the per-page `omitted_oversized` and `skipped_undecodable`). A client
+  verifies the export by hashing each page body, then the concatenation.
+- The running digest and counters are kept in memory only: no record content,
+  nothing persisted, at most 8 live exports, each dropped after 900 seconds
+  idle, when it completes, or at restart. A page can be taken once and in
+  order. A repeated or skipped page is `stale_cursor` with
+  `reason: export_page_out_of_order`; an export that expired, was dropped or
+  was lost to a restart is `stale_cursor` with `reason: export_expired`. A
+  client then starts a new export. A cursor of the other mode, or for another
+  `event`, is `stale_cursor` with `reason: query_changed`.
+- `export` with `summary` is refused with `validation_failure`
+  (`field: export`, `reason: not_allowed_with_summary`); an `export` that is
+  not a JSON boolean is refused with `reason: not_a_boolean`. As for
+  `summary`, a refusal keeps only argument names in the call's audit record;
+  an accepted call records `export` as a boolean, only when it was sent.
+- Rotation: the walk reads the current then the rotated file as for a page, so
+  the retention disclosure on the last page is unchanged. Rows written during
+  the walk can be missed or, if the file rotates twice, the walk is stale; the
+  digests cover the rows returned, not a snapshot of the log.
+
+### Migration review (public input schema)
+
+- Additive only: one optional input, `export` (boolean, default `false`).
+  `lines`, `event`, `cursor` and `summary` keep their names, types and
+  defaults; no input is required.
+- Output: without `export`, every response, trailer and cursor is
+  byte-identical to before. The description gains three lines naming `export`.
+  Tool count, category, risk, route, provider and policy are unchanged.
+- There is no persisted format: the export state is in memory.
