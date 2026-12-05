@@ -167,6 +167,9 @@ def yaml_response(path="recorder"):
     })
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class RaceTransport(signed._GatewayTransport):
     """A synthetic transport with hooks around the dispatch linearization.
 
@@ -1239,6 +1242,7 @@ def synthetic_core_entry(version):
     return core_entry(version, typed_operations=True)
 
 
+@signed_reference_required
 class CoreTests(Harness):
     asyncSetUp = core_continuity.CoreContinuityTests.asyncSetUp
     runtime = core_continuity.CoreContinuityTests.runtime

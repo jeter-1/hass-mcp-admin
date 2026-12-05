@@ -25,5 +25,18 @@ def signed_reference_patch():
 
 
 def signed_reference_required(target):
-    """Class or method decorator: every runtime profile needs an exact signed reference."""
-    return signed_reference_patch()(target)
+    """Method decorator, or class decorator that also covers setUp and asyncSetUp.
+
+    A class is patched from setUp, so an admission made while the fixture is
+    built (before any test method runs) already sees the exclusions.
+    """
+    if not isinstance(target, type):
+        return signed_reference_patch()(target)
+    inherited = target.setUp
+
+    def setUp(self):
+        self.enterContext(signed_reference_patch())
+        inherited(self)
+
+    target.setUp = setUp
+    return target

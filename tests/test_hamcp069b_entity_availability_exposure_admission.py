@@ -130,6 +130,9 @@ def pending_details(body: bytes) -> dict:
     return details
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class DormantProfileTests(unittest.TestCase):
     def test_profiles_are_runtime_only_and_outside_compiled_authority(self):
         self.assertEqual(ids(CORE_ENTITY_AVAILABILITY_EXPOSURE_PROFILES), {AVAILABILITY, EXPOSURE})
@@ -463,6 +466,7 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.health_snapshot()["fallback_count"], 0)
 
 
+@signed_reference_required
 class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     """A TEST-signed entry with the exact references admits the profiles."""
 
