@@ -596,6 +596,21 @@ class CoreLaneAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.cache = Path(self.tmp.name) / "core.json"
         sys.path.insert(0, str(ROOT / "scripts"))
 
+    def test_signed_reference_regime_excludes_every_capability_and_restores(self):
+        import core_registry_contract_lane as lane
+        from ha_mcp_engineering.ha_core_readmission import registry
+        from ha_mcp_engineering.ha_core_readmission.profiles import CORE_RUNTIME_CAPABILITY_PROFILES
+        before = registry.CAPABILITY_CHECK_EXCLUSIONS
+        with lane.signed_reference_regime():
+            self.assertEqual(registry.CAPABILITY_CHECK_EXCLUSIONS,
+                             {p.capability_id for p in CORE_RUNTIME_CAPABILITY_PROFILES})
+            self.assertEqual(lane.expected_admission(()), set())
+        self.assertIs(registry.CAPABILITY_CHECK_EXCLUSIONS, before)
+        with self.assertRaises(RuntimeError):
+            with lane.signed_reference_regime():
+                raise RuntimeError("lane failure")
+        self.assertIs(registry.CAPABILITY_CHECK_EXCLUSIONS, before)
+
     def synthetic(self, runtime, version, *, data=None):
         """Route runtime.configure to a source returning every capability's evidence."""
         from ha_mcp_engineering.ha_core_readmission.source import capability_evidence_for_probes

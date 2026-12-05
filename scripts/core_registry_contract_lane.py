@@ -5,6 +5,7 @@ source probes. This is candidate contract evidence, not publication authority.
 """
 
 import base64
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -133,6 +134,23 @@ def _assert_basis(health, listed_ids):
         assert decision["reason_code"] == (
             "verified_compatible_contract_matched" if decision["capability_id"] in listed_ids
             else CAPABILITY_CHECKS_REASON), decision
+
+
+@contextmanager
+def signed_reference_regime():
+    """Pin a signed-batch lane to the signed-reference path (HAMCP-156).
+
+    The signed-batch lanes assert the exact references a signing batch lists,
+    including capabilities it leaves dormant and the step that extends it. A
+    runtime that also admits on capability checks would admit all of them, so
+    these lanes exclude every runtime capability from capability checks and keep
+    proving that a signed reference is what selects. The default path (an
+    unsigned Core admitted on capability checks) is proven by
+    configure_with_test_authority.
+    """
+    every = frozenset(profile.capability_id for profile in CORE_RUNTIME_CAPABILITY_PROFILES)
+    with patch.object(registry_module, "CAPABILITY_CHECK_EXCLUSIONS", every):
+        yield
 
 
 def expected_admission(listed_ids):
