@@ -27,6 +27,7 @@ from tests.test_hamcp591_native_lists import (  # noqa: E402
 )
 from ha_mcp_engineering import capabilities, security_metadata  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission import routes as core_routes  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
@@ -409,6 +410,17 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual((LISTING.schema, LISTING.row_key, LISTING.identity),
                          ("assistant-exposure-list-v1", "entities", "entity_id"))
         self.assertIn("exposure_unavailable", LISTING.partial_reasons)
+
+    def test_the_gateway_admission_tuple_is_the_read_contract(self):
+        # HAMCP600-R1-1: the routes entry is what the gateway acquires, so it
+        # must be exactly the contract's requirements and the pair the read
+        # needs (the websocket read and the non-device registry read).
+        routed = core_routes.STATIC_TOOL_CORE_REQUIREMENTS[LISTING.name]
+        pair = ("core.basic_websocket_read", "core.non_device_registry_read")
+        self.assertEqual(tuple(routed), pair)
+        self.assertEqual(tuple(LISTING.requirements), pair)
+        self.assertEqual(tuple(routed), tuple(LISTING.requirements))
+        self.assertEqual(tuple(LISTING.requirements), tuple(core.requirements_for(LISTING.reads)))
 
     def test_the_exposure_list_command_stays_never_sent(self):
         self.assertIn(NEVER_SENT, security_metadata.NEVER_SENT_COMMANDS)
