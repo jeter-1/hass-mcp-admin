@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.4.2-beta.19 - 2.15.0 build, in progress (HAMCP-608)
+
+Builds on 2.4.2-beta.18 (2.14.0 build, HAMCP-590, #627). In progress: items
+land through reviewed pull requests into `release/2.15.0`, and the final
+release pull request completes this entry.
+
+- Version materialized on `release/2.15.0`, created from `main` at 9ef2a6b5,
+  so item pull requests carry no version change. The release transition is
+  from 2.4.2-beta.18 to 2.4.2-beta.19.
+- Planned (2.15.0 decision sheet, answered "All as recommended" by Josh on
+  2026-12-05): capability-based Core compatibility for reads and
+  readback-verified writes (HAMCP-603, the HAMCP-156 build), and items
+  HAMCP-609, 487, 610, 611, 504, 612, 579, 607, 614, 600, 599, 584, 598,
+  615, 602 and 605. None has landed yet.
+- New in-progress `V2_4_2_BETA19` release notes and acceptance contract.
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.18 - 2.14.0 build, all items landed (HAMCP-590)
 
 Builds on 2.4.2-beta.17 (2.13.0 build, HAMCP-573, #598). Every item pull
