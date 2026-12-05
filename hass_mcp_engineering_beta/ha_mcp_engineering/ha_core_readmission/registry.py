@@ -1,13 +1,17 @@
 """Core authority selection over the existing authenticated journal lifecycle."""
 
+import re
 from pathlib import Path
 
 from ..ha_mcp_readmission.registry import RegistryBinding, SignedReleaseRegistry
 from ..signed_registry.canonical import sha256_digest
-from .models import (CORE_IDENTITY, CORE_PROTOCOL, CoreAuthoritySelection,
-                     CoreAuthoritySource, CoreAuthorityStatus)
-from .profiles import CORE_RUNTIME_CAPABILITY_PROFILES, compiled_exact_authority
-from .probe_profiles import compiled_probe_profile, known_probe_profile
+from .models import (CORE_IDENTITY, CORE_PROTOCOL, SIGNED_REFERENCE_STALE_REASON,
+                     CoreAuthoritySelection, CoreAuthoritySource,
+                     CoreAuthorityStatus)
+from .profiles import (CORE_RUNTIME_CAPABILITY_PROFILES, SUPPORTED_CORE_RELEASES,
+                       compiled_exact_authority)
+from .probe_profiles import (CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE,
+                             compiled_probe_profile, known_probe_profile)
 from .registry_models import CORE_REGISTRY_ID, CORE_REGISTRY_KEY_ID, CoreRegistryEnvelope
 
 
@@ -22,6 +26,31 @@ CORE_REGISTRY_BINDING = RegistryBinding(
     url=CORE_REGISTRY_URL,
     envelope_type=CoreRegistryEnvelope,
 )
+
+# Capability ids that must carry an exactly matching signed reference before
+# they are selected: the mechanism for a future profile whose contract the
+# runtime checks cannot verify by themselves. Empty today (HAMCP-156: every
+# compiled runtime profile is verified by its own fresh observation). It is
+# consulted only when no matching signed reference exists, never changes
+# `auto_eligible`, and never overrides a denial.
+CAPABILITY_CHECK_EXCLUSIONS: frozenset[str] = frozenset()
+_RELEASE_VERSION = re.compile(r"[0-9]{4}\.[0-9]{1,2}\.[0-9]+")
+
+
+def _default_probe_profile(version: str):
+    """Strict profile for a Core with no compiled and no signed profile.
+
+    Same release family as a compiled release uses that release's profile;
+    otherwise the newest strict profile. A version that is not a plain
+    YYYY.M.P release has no default, so nothing is collected for it.
+    """
+    if not _RELEASE_VERSION.fullmatch(version):
+        return None
+    family = version.rsplit(".", 1)[0]
+    for release, _commit, _digest in SUPPORTED_CORE_RELEASES:
+        if release.rsplit(".", 1)[0] == family:
+            return compiled_probe_profile(release)
+    return CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE
 
 
 class CoreReleaseRegistry(SignedReleaseRegistry):
@@ -52,8 +81,13 @@ class CoreReleaseRegistry(SignedReleaseRegistry):
         if compiled is not None:
             return compiled
         entry = authority.entry_for(CORE_IDENTITY, version)
-        return None if entry is None else known_probe_profile(
-            entry.probe_profile_id, entry.probe_profile_sha256)
+        if entry is not None:
+            return known_probe_profile(
+                entry.probe_profile_id, entry.probe_profile_sha256)
+        # No signed listing: only a fresh registry (which also carries every
+        # denial and revocation) lets the code-owned default profile collect.
+        return (_default_probe_profile(version)
+                if authority.positive_authority_current else None)
 
     def selections(self, version: str) -> tuple[CoreAuthoritySelection, ...]:
         authority = self.authority()
@@ -68,16 +102,35 @@ class CoreReleaseRegistry(SignedReleaseRegistry):
             if profile.capability_id in compiled_ids:
                 continue
             reference = references.get(profile.capability_id)
-            matches = bool(
-                probe is not None and reference is not None
+            exact = bool(
+                reference is not None
                 and reference.profile_id == profile.profile_id
                 and reference.profile_version == profile.profile_version
                 and reference.adapter_id == profile.adapter_id
                 and reference.contract_fingerprint == profile.contract_fingerprint
-                and profile.auto_eligible
             )
-            if not denied and not matches:
-                continue
+            basis = None
+            if not denied:
+                if probe is None or not profile.auto_eligible:
+                    continue
+                if not exact:
+                    # Capability checks decide (HAMCP-156): an unlisted
+                    # capability, a stale reference (`reference` present but
+                    # not exact) or no entry. Fresh registry authority only.
+                    if (not authority.positive_authority_current
+                            or profile.capability_id in CAPABILITY_CHECK_EXCLUSIONS):
+                        continue
+                    basis = "stale" if reference is not None else "capability_checks"
+            reason = ("verified_core_registry_denial" if denied
+                      else SIGNED_REFERENCE_STALE_REASON if basis == "stale"
+                      else "verified_core_compatible_release")
+            material = {
+                "model": "core-registry-selection-v1", "version": version,
+                "profile": profile.to_mapping(), "denied": bool(denied),
+                "entry": None if entry is None else entry.to_mapping(),
+            }
+            if basis is not None:
+                material["basis"] = basis
             result.append(CoreAuthoritySelection(
                 source=CoreAuthoritySource.VERIFIED_COMPATIBILITY,
                 status=(CoreAuthorityStatus.DENY_ONLY if denied
@@ -89,13 +142,8 @@ class CoreReleaseRegistry(SignedReleaseRegistry):
                 subject_version=version,
                 protocol=CORE_PROTOCOL,
                 capability_ids=(profile.capability_id,),
-                reason_code=("verified_core_registry_denial" if denied
-                             else "verified_core_compatible_release"),
-                evidence_fingerprint=sha256_digest({
-                    "model": "core-registry-selection-v1", "version": version,
-                    "profile": profile.to_mapping(), "denied": bool(denied),
-                    "entry": None if entry is None else entry.to_mapping(),
-                }),
+                reason_code=reason,
+                evidence_fingerprint=sha256_digest(material),
             ))
         return tuple(result)
 

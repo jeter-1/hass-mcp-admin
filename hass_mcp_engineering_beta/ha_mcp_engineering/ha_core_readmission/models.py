@@ -19,6 +19,9 @@ MODEL_VERSION = 1
 SURFACE = "home_assistant_core"
 CORE_IDENTITY = "home-assistant-core"
 CORE_PROTOCOL = "ha-rest-websocket-v1"
+# A signed reference that no longer matches the compiled profile on any of its
+# four identity fields: the capability checks decide and health discloses it.
+SIGNED_REFERENCE_STALE_REASON = "signed_reference_stale"
 MAX_IDENTIFIER_CHARS = 128
 MAX_REASON_CHARS = 96
 MAX_CAPABILITIES = 64
