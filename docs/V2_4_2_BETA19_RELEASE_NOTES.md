@@ -63,6 +63,9 @@ Each line applies only once its item lands.
   that lowers `response_size_limit` below about 35,000 can still leave out a
   list with maximal item text, named in `omitted_ids`. How much a redaction
   marker expands item text is not proven bounded.
+- HAMCP-609: the digest of dropped values joins them with U+001F, as earlier
+  releases did, so two different dropped sets can share a digest only when a
+  dropped configuration value itself contains that control character.
 
 ## Core 2026.12.0 changes to disclose
 
