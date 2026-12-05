@@ -1,0 +1,98 @@
+# Engineering 2.4.2-beta.19 release notes
+
+**Status: in progress.** Engineering 2.4.2-beta.19 is the 2.15.0 build. It
+builds on 2.4.2-beta.18 (the 2.14.0 build, HAMCP-590, #627). Its content lands
+through item pull requests into the `release/2.15.0` integration branch, and
+the final release pull request completes these notes.
+
+On 2026-12-05 Josh answered the 2.15.0 decision sheet "All as recommended";
+its item A1 names this version declaration.
+
+Acceptance: [`V2_4_2_BETA19_ACCEPTANCE.md`](V2_4_2_BETA19_ACCEPTANCE.md).
+Per-release records: [release index](RELEASES.md).
+
+## Current state
+
+The version is materialized on `release/2.15.0`, created from `main` at
+9ef2a6b5 (2.4.2-beta.18). Nothing is published or deployed.
+
+## Items
+
+An item that has not landed is not part of this release, and these notes
+make no claim about its behavior. The final release pull request describes
+each landed item's behavior from the landed source.
+
+| Item | Scope | State |
+| --- | --- | --- |
+| HAMCP-603 | HAMCP-156 build: capability-based compatibility for Core reads and readback-verified writes | not landed |
+| HAMCP-609, HAMCP-487 | Dependency analysis stops at the analysis bounds; over-bound location context | not landed |
+| HAMCP-610 | Trace watch expiry notice | not landed |
+| HAMCP-611, HAMCP-504 | Disclosure that Core keeps only the last 5 runs of an automation nobody watches, with a one-step watch hint | not landed |
+| HAMCP-612 | Apply verifier depth raised; the single and list forms Core accepts are accepted, with exact readback | not landed |
+| HAMCP-579 | Integrity analysis states its coverage gap in replies and adds service checks | not landed |
+| HAMCP-607 | Dependency analysis digests any exit value over 512 bytes | not landed |
+| HAMCP-614 | `render_template` and automation/script write rejections show Core's reason | not landed |
+| HAMCP-600 | Native assistant exposure list | not landed |
+| HAMCP-599 | Native personal-data reads for zones, to-do items and the overview | not landed |
+| HAMCP-584, HAMCP-598 | Blueprint visibility refusal narrowed; search tie for a withheld automation | not landed |
+| HAMCP-615 | Audit export in one step with a checksum | not landed |
+| HAMCP-602 | Session label marked non-authoritative | not landed |
+| HAMCP-605 | Sanitizer scans numbers and booleans; startup refusal of a weak secret | not landed |
+| HAMCP-597 | Dashboard risk warning for a tile with a `toggle` card feature (gap 2) | not landed |
+
+Not in this build:
+- ha-mcp 9.4.0 admission and the ha-mcp parts of the read-provider gates
+  (ha-mcp stays on 9.2.0 until 2.16.0 removes it);
+- the nine delegated fail-open guards;
+- integrity device checks (HAMCP-579), the background trace failure sweep
+  (HAMCP-611), the other write-rejection sites (HAMCP-614) and default icon
+  toggles on dashboards (HAMCP-597 gap 1), all planned as 2.16 rows;
+- HAMCP-601 (delegated-twin retirement and the remaining parity gaps) and
+  the HAMCP-530 visibility-policy build. The beta.18 notes assigned both to
+  2.15; the approved 2.15.0 decision sheet does not include them.
+
+## Core 2026.12.0 changes to disclose
+
+**Draft.** These are Home Assistant Core 2026.12.0 changes, recorded by
+independent reviews of Core 2026.12.0 and of ha-mcp 9.2.0 on that Core. They
+are not caused by Engineering. Core applies them whenever Core 2026.12.0 is
+running. Engineering returns the changed reads only after a later, separately
+authorized step admits Core 2026.12.0. The final release pull request
+confirms each one from the landed source.
+
+- Automation `references` also include trigger and condition
+  `options.entity_id` and `options.device_id` values, so the referenced sets
+  can gain ids. The shape is unchanged.
+- Statistics `change` converts offset units as a difference (10 °C is 18 °F,
+  not 50 °F).
+- An `input_text` value that is invalid reads back as empty.
+- Legacy assistant-exposure rows are deleted after 30 days missing.
+- The repairs set shrinks when a config subentry is deleted, and
+  `system_health` reachability can change.
+- The helper-flow catalog gains `compensation`.
+- Every successful authentication makes Core record `last_used_at` and
+  `last_used_ip` on the long-lived access token, saved to Core storage. This
+  includes Engineering's own Core observation, which authenticates before
+  admission is decided, so it happens as soon as Core 2026.12.0 runs. It is a
+  write caused by reads; it does not copy the token secret.
+
+Capability checks prove that a response has the expected shape, not that its
+values mean the same thing as before. The value changes above are the kind
+no shape check sees.
+
+## Evidence
+
+**Pending.** The final release pull request binds each landed item's
+evidence and the single Evidence tier log of the final release head.
+
+## Tool catalog
+
+**Pending.** The final release pull request states the expected connector
+tool counts from the landed source. After upgrading, refresh the connector in
+the client to see new tools.
+
+## Rollback
+
+**Pending.** The final release pull request states the rollback target and
+whether rolling back is safe, from the storage, provider and option changes
+that actually landed.
