@@ -6,6 +6,7 @@ source probes. This is candidate contract evidence, not publication authority.
 
 import base64
 from contextlib import contextmanager
+import functools
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -151,6 +152,16 @@ def signed_reference_regime():
     every = frozenset(profile.capability_id for profile in CORE_RUNTIME_CAPABILITY_PROFILES)
     with patch.object(registry_module, "CAPABILITY_CHECK_EXCLUSIONS", every):
         yield
+
+
+def signed_reference_lane(function):
+    """Run an async lane pinned to the signed-reference path (see signed_reference_regime)."""
+    @functools.wraps(function)
+    async def pinned(*args, **kwargs):
+        with signed_reference_regime():
+            return await function(*args, **kwargs)
+    pinned.signed_reference_lane = True
+    return pinned
 
 
 def expected_admission(listed_ids):

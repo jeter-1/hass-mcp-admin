@@ -54,6 +54,7 @@ from ha_mcp_engineering.thread_matter_topology import (
 from ha_mcp_engineering.request_context import begin_request, end_request
 
 from core_lane_proof import transition
+from core_registry_contract_lane import signed_reference_lane
 import lane_failure_diagnostics as diagnostics
 
 TOOL = "get_thread_matter_topology"
@@ -277,6 +278,7 @@ async def disposable_authority(configured, entry, refs, path):
     return runtime
 
 
+@signed_reference_lane
 @diagnostics.checked("helper_setup", "helper_contract")
 async def run(configured, entry, directory, *, mode, anchor, expectations, read_stub_record, read_devices,
               stub_control, stub_state, reload_matter):
