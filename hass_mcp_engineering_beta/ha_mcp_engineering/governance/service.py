@@ -24,7 +24,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from ..audit import AuditLogger, AuditRecord
 from ..clients.paths import UnsafeRequestPathError, rest_path
-from ..clients.rest import ExpectedHttpStatus, HomeAssistantRestClient
+from ..clients.rest import (
+    ExpectedHttpStatus,
+    HomeAssistantRestClient,
+    carried_provider_reason,
+)
 from ..errors import (
     DASHBOARD_ADMISSION_REFUSAL_CATEGORIES,
     DashboardProviderError,
@@ -1049,6 +1053,7 @@ class AutomationGateway:
                         "reason": "configuration_write_rejected",
                         "provider_status": status,
                         "provider_response_received": True,
+                        **carried_provider_reason(details),
                     }
                 ) from exc
             raise
@@ -15440,6 +15445,7 @@ class ChangeGovernanceService:
                             exc.details.get("provider_response_received")
                             is True
                         ),
+                        **carried_provider_reason(exc.details),
                     }
                     operation.failure_information = {
                         "error_code": root_error.value,
@@ -15449,6 +15455,7 @@ class ChangeGovernanceService:
                             exc.details.get("provider_response_received")
                             is True
                         ),
+                        **carried_provider_reason(exc.details),
                     }
                     self._record(
                         plan,
