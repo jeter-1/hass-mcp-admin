@@ -168,7 +168,6 @@ import hmac
 import logging
 import os
 import re
-import secrets
 import stat
 import time
 from typing import Any, Callable
@@ -1899,7 +1898,7 @@ def _slug_ok(object_id: Any) -> bool:
 # module. The key is per process and never persisted, so a digest cannot be
 # checked against a guess outside the process, and the result is never
 # serialized (``repr=False`` on the fields, no wire or audit use).
-_TIE_KEY = secrets.token_bytes(32)
+_TIE_KEY = os.urandom(32)
 
 
 def tie_digest(value: Any) -> bytes | None:
@@ -1951,8 +1950,8 @@ def _automation_body(ctx: _Context, rule: _RuleK, item: Any) -> AutomationBody |
             else:
                 if not _minimal_ok(result.raw, True):
                     return None
-                source = result.filtered
                 raw = result.raw
+                source = result.filtered
         elif not _minimal_ok(item, True):
             return None
         corpus, not_read = _walk(rule, _Budget(ctx), source, (), _CORPUS), None
@@ -1987,8 +1986,8 @@ def _script_body(
             else:
                 if not _slug_ok(object_id) or not _minimal_ok(result.raw, False):
                     return None
-                source = result.filtered
                 raw = result.raw
+                source = result.filtered
         elif not _slug_ok(object_id) or not _minimal_ok(config, False):
             return None
         corpus, not_read = _walk(rule, _Budget(ctx), source, base, _CORPUS), None
