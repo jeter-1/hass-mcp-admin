@@ -12,6 +12,9 @@ Offline: synthetic gateways, no Home Assistant.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
+import logging
 from pathlib import Path
 import sys
 import unittest
@@ -414,6 +417,57 @@ class GatewayStateReadTests(unittest.TestCase):
         )
         with self.assertRaises(RuntimeError):
             run(bridge.read_entity_state(TARGET))
+
+
+class StateValueNeverLoggedTests(unittest.TestCase):
+    """No log record or console write may carry the state value (HAMCP603-R1-01)."""
+
+    def capture(self, action):
+        records = []
+
+        class Handler(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        handler = Handler(level=logging.NOTSET)
+        root = logging.getLogger()
+        previous = root.level
+        root.addHandler(handler)
+        root.setLevel(logging.NOTSET)
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                action()
+        finally:
+            root.removeHandler(handler)
+            root.setLevel(previous)
+        return "\n".join(records) + out.getvalue() + err.getvalue()
+
+    def test_the_gateway_read_of_a_secret_state_logs_nothing_with_the_value(self):
+        for answer in ({"state": SECRET_STATE, "attributes": {"k": SECRET_STATE}},
+                       {"state": "unknown"}, {"state": 3}):
+            with self.subTest(answer=repr(answer)[:30]):
+                rest = _Rest(answer)
+                bridge = ExistingConfigurationGatewayBridge(
+                    resources.ConfigurationResourceGateway(rest, _WebSocket())
+                )
+                logged = self.capture(lambda: run(bridge.read_entity_state(TARGET)))
+                self.assertNotIn(SECRET_STATE, logged)
+
+    def test_the_observe_path_logs_nothing_with_the_value_when_the_reader_raises(self):
+        for shape in (RuntimeError(SECRET_STATE),
+                      {"status": "present", "length": 3, "state": SECRET_STATE}):
+            with self.subTest(shape=type(shape).__name__):
+                logged = self.capture(
+                    lambda: run(_observe(_config(min=1, max=9), shape))
+                )
+                self.assertNotIn(SECRET_STATE, logged)
+
+    def test_the_capture_sees_a_log_record_and_a_console_write(self):
+        # Proves the harness: a leak through either channel would be caught.
+        self.assertIn(SECRET_STATE, self.capture(
+            lambda: logging.getLogger("synthetic").warning("v=%s", SECRET_STATE)))
+        self.assertIn(SECRET_STATE, self.capture(lambda: print(SECRET_STATE)))
 
 
 class _RecordingDelegate:
