@@ -69,7 +69,11 @@ A newer Core that is not listed (for example 2026.12.0) uses the frontend of the
 newest listed release at or below it (HAMCP-603, owner decision O9 F). Its
 frontend build was not itself reviewed, so the choice is a disclosed fallback:
 `frontend_commit` reports the commit that was used, and the release number must be
-a plain `YYYY.M.P` release (no leading zeros, no suffix). A Core older than every
+a plain `YYYY.M.P` release (no leading zeros, no suffix). The report header states
+the basis in two further keys: `frontend_profile_basis` is `exact` (the Core is
+listed), `newest_reviewed_at_or_below` (the fallback above) or `none_reviewed`
+(no reviewed frontend applies), and `frontend_profile_core` names the listed Core
+whose frontend was used, or is null when the basis is `none_reviewed`. A Core older than every
 listed release, or a version that is not a plain release number, gets no
 fallback: it reports the profile commit with `default_rules_applicable` false,
 keeps literal observations, and reports `source_gate_pending` wherever a control
