@@ -58,6 +58,11 @@ Each line applies only once its item lands.
 - HAMCP-612: a plan that only rewrites an action list as a single step (or
   back) shows "Changed action steps"; the call and its safety level are
   unchanged. HAMCP-625 tracks the fix for 2.16.0.
+- HAMCP-599: each to-do list returns at most its first 15 items, and fewer
+  when their text is large (at most 30,000 JSON bytes per list). A deployment
+  that lowers `response_size_limit` below about 35,000 can still leave out a
+  list with maximal item text, named in `omitted_ids`. How much a redaction
+  marker expands item text is not proven bounded.
 
 ## Core 2026.12.0 changes to disclose
 
