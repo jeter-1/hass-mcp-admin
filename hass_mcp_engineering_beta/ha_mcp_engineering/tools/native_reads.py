@@ -297,13 +297,15 @@ async def list_todo_lists(
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
-    """List Home Assistant to-do lists with item counts. Read-only.
+    """List Home Assistant to-do lists with item counts and items. Read-only.
 
     Each list's entity_id, name, icon, supported_features and item_counts
-    (total, needs_action, completed, no_status, unrecognized), read for
-    the page's lists only. No item's text, due date or description is
-    returned. A list whose items cannot be read has item_counts null and
-    the result is partial. Pages in entity_id order: pass next_cursor back
+    (total, needs_action, completed, no_status, unrecognized), and its
+    first 15 items (summary, status, due, description; the item uid is not
+    returned, items_truncated is true when more exist), read for the page's
+    lists only. Item text is the owner's own data. A list whose items
+    cannot be read has item_counts and items null and the result is
+    partial. Pages in entity_id order: pass next_cursor back
     as cursor while has_more is true; a changed set of lists refuses the
     cursor. Never adds, changes, moves or removes an item.
     """
@@ -337,18 +339,19 @@ async def get_system_health() -> str:
 async def get_overview() -> str:
     """Summarize the Home Assistant system. Read-only.
 
-    system_info has the Core version only. system_summary has
-    total_entities, total_domains and total_areas. domain_stats lists each
+    system_info has the Core version, location_name, time_zone and
+    language. system_summary has total_entities, total_domains and
+    total_areas. domain_stats lists each
     entity domain's count, unavailable_count and unknown_count (most
     entities first, first 100). area_analysis lists each registry area's
     area_id and entity count (first 100 by area_id), with
     unassigned_entity_count. repairs lists the repair issues that are not
     ignored (first 50), with repair_count and dismissed_repair_count.
     updates counts the update entities that are on, with their entity_ids
-    (first 64). No location, time zone, language, URL, entity name, state
-    text or attribute is returned; withheld names the fields
-    ha_get_overview returns that this tool does not. A part Home Assistant
-    could not read is null and the result is partial. Changes nothing.
+    (first 64). No base URL, entity name, state text or attribute is
+    returned; withheld names the fields ha_get_overview returns that this
+    tool does not. A part Home Assistant could not read is null and the
+    result is partial. Changes nothing.
     """
 
     return await _run(contracts.OVERVIEW, "Returned the overview.", _OVERVIEW_PARTIAL, {},

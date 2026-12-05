@@ -338,12 +338,15 @@ Every key the twins admit (`providers/upstream_reads_9_2_keys.py` `ha_get_zone` 
 native field, a reply key or a named exclusion (`tests/test_hamcp591_native_zones_todo.py` `ParityTests`).
 Excluded by decision: zone `latitude` and `longitude` and member ids (C3), and to-do item text, uids and the
 item filter (C4). Parity therefore fails by decision and both twins stay.
+[2.15, HAMCP-599, D19: superseded for zone coordinates and member ids and for the to-do item `summary`,
+`status`, `due` and `description`, which are now returned; the item `uid` and the item filter stay excluded.]
 
 ### 12.5 Disclosed choices (beyond the sheet's words)
 
 - `zone.home`'s name: the design proposed withholding it as the home's location name (B1 withholds the
   overview location); Josh decided Q-F ("QF 2"): it is returned like every other zone's name, with no
   `name_withheld` field. Coordinates and member ids stay withheld (B1, C3).
+  [2.15, HAMCP-599: coordinates and member ids are now returned.]
 - The tool is named `list_todo_lists`, not a to-do items tool, because it returns lists, not items.
 - `source` vocabulary `storage`, `not_stored` or null; the twin's YAML/home split is not reproduced.
 - Up to 200 sequential `todo/item/list` reads per page, made only for the page's window.
@@ -544,7 +547,8 @@ stays (B1, B8).
   Assistant's own `update.*` entities that are `on` (`updates`); the twin's `ha_mcp_update` and its
   `update_available` describe the ha-mcp server, not the household, and are not returned.
 
-- Withheld by B1 (the overview location): `location_name`, `time_zone`, and the `full` level's `country`,
+- [2.15, HAMCP-599, D19: `location_name`, `time_zone` and `language` are now returned in `system_info`; the rest
+  of this item still holds.] Withheld by B1 (the overview location): `location_name`, `time_zone`, and the `full` level's `country`,
   `currency`, `unit_system`, `latitude`, `longitude`, `elevation`, `internal_url`, `external_url` and
   `allowlist_external_dirs`. `base_url` is withheld: it is Engineering's own Core URL, not the household's.
 - Withheld as free text: the per-domain `states_summary` and every entity's `friendly_name` and `state`

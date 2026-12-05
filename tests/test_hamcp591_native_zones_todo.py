@@ -71,7 +71,8 @@ ZONE_KEYS = {"entity_id", "zone_id", "source", "name", "icon", "radius", "passiv
 ZONE_ABSENT = {"latitude": None, "longitude": None, "person_count": None, "person_ids": None,
                "person_ids_truncated": False, "device_tracker_count": None, "device_tracker_ids": None,
                "device_tracker_ids_truncated": False, "personal_data": []}
-TODO_KEYS = {"entity_id", "name", "icon", "supported_features", "item_counts", "invalid_fields"}
+TODO_KEYS = {"entity_id", "name", "icon", "supported_features", "item_counts", "items", "items_truncated",
+             "invalid_fields"}
 COUNT_KEYS = ("total", "needs_action", "completed", "no_status", "unrecognized")
 
 
@@ -90,6 +91,15 @@ def item(status="needs_action", **extra):
     row = {"uid": "synthetic-uid", "summary": SUMMARY_NEEDLE, "status": status}
     row.update(extra)
     return row
+
+
+def contracts_todo_kept():
+    return core_reads.TODO_ITEMS_KEPT
+
+
+def entry(summary=SUMMARY_NEEDLE, status="needs_action", due=None, description=None):
+    # One returned item: the four fields, never the uid.
+    return {"summary": summary, "status": status, "due": due, "description": description}
 
 
 def counts(total=0, needs_action=0, completed=0, no_status=0, unrecognized=0):
@@ -510,7 +520,7 @@ class TodoBase(Base):
 
 
 class TodoProjectionTests(TodoBase):
-    async def test_every_list_is_projected_with_its_counts(self):
+    async def test_every_list_is_projected_with_its_counts_and_items(self):
         reply = await self.run_list()
         self.assertEqual((reply["schema"], reply["completeness"], reply["partial_reasons"]),
                          ("todo-list-v1", "complete", []))
@@ -519,20 +529,104 @@ class TodoProjectionTests(TodoBase):
         self.assertEqual(list(rows), ["todo.synthetic_chores", "todo.synthetic_groceries"])
         self.assertEqual(rows["todo.synthetic_chores"], {
             "entity_id": "todo.synthetic_chores", "name": "Synthetic chores", "icon": "mdi:broom",
-            "supported_features": 7, "item_counts": counts(4, 1, 2, 1), "invalid_fields": []})
+            "supported_features": 7, "item_counts": counts(4, 1, 2, 1),
+            "items": [entry(), entry(status="completed"), entry(status="completed"), entry(status=None)],
+            "items_truncated": False, "invalid_fields": []})
         self.assertEqual(rows["todo.synthetic_groceries"]["item_counts"], counts(3, 2, 1))
+        self.assertEqual(rows["todo.synthetic_groceries"]["items"], [
+            entry(due=DUE_NEEDLE, description=DESCRIPTION_NEEDLE), entry(), entry(status="completed")])
         for row in rows.values():
             self.assertEqual(set(row), TODO_KEYS)
             self.assertEqual(tuple(row["item_counts"]), COUNT_KEYS)
+            for kept in row["items"]:
+                self.assertEqual(tuple(kept), ("summary", "status", "due", "description"))
         self.assertEqual([(source["source"], source["status"]) for source in reply["sources"]],
                          [("states", "complete"), ("todo_items", "complete")])
 
-    async def test_item_text_and_list_state_never_reach_the_reply(self):
+    async def test_item_text_is_returned_but_the_uid_and_list_state_are_not(self):
         rendered = json.dumps(await self.run_list())
-        for needle in (SUMMARY_NEEDLE, DESCRIPTION_NEEDLE, DUE_NEEDLE, "synthetic-uid", STATE_NEEDLE,
-                       '"state"', '"items"'):
+        for needle in (SUMMARY_NEEDLE, DESCRIPTION_NEEDLE, DUE_NEEDLE):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, rendered)
+        for needle in ("synthetic-uid", STATE_NEEDLE, '"state"', '"uid"'):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, rendered)
+
+    async def test_items_keep_core_order_and_the_cap_counts_the_rest(self):
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item("completed" if index % 2 else "needs_action", summary=f"synthetic item {index}")
+            for index in range(kept + 3)]}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertEqual([kept_item["summary"] for kept_item in row["items"]],
+                         [f"synthetic item {index}" for index in range(kept)])
+        self.assertEqual((row["item_counts"]["total"], row["items_truncated"]), (kept + 3, True))
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]),
+                         ("partial", ["todo_items_truncated"]))
+        self.assertNotIn(f"synthetic item {kept}", json.dumps(reply))
+        self.assertFalse(self.rows(reply)["todo.synthetic_groceries"]["items_truncated"])
+
+    async def test_exactly_the_cap_is_not_truncated(self):
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item()] * kept}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertEqual((len(row["items"]), row["items_truncated"], reply["partial_reasons"]),
+                         (kept, False, []))
+
+    async def test_the_truncation_reason_counts_only_for_a_returned_list(self):
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item()] * (kept + 1)}
+        reply = await self.run_list(limit=1)
+        self.assertEqual([row["entity_id"] for row in reply["todo_lists"]], ["todo.synthetic_chores"])
+        self.assertEqual(reply["partial_reasons"], ["todo_items_truncated"])
+        second = await self.run_list(limit=1, cursor=reply["next_cursor"])
+        self.assertEqual(second["partial_reasons"], [])
+
+    async def test_a_wrong_kind_item_text_is_withheld_and_named(self):
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(), item(summary=7), item(due=["2026-12-24"], description={"synthetic": 1}),
+            item(due=None, description=None)]}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertEqual(row["items"], [entry(), entry(summary=None), entry(), entry()])
+        self.assertEqual(row["invalid_fields"], ["items[1].summary", "items[2].description", "items[2].due"])
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["field_drift"]))
+        self.assertEqual(row["item_counts"], counts(4, 4))
+
+    async def test_a_drifted_item_beyond_the_cap_is_not_named(self):
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item()] * kept + [item(summary=7)]}
+        row = self.rows(await self.run_list())["todo.synthetic_chores"]
+        self.assertEqual(row["invalid_fields"], [])
+
+    async def test_a_secret_in_item_text_is_redacted(self):
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary=f"call {SECRET} today", description=f"code {SECRET}")]}
+        reply = await self.run_list()
+        self.assertNotIn(SECRET, json.dumps(reply))
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+        self.assertGreaterEqual(reply["redaction"]["redacted_field_count"], 1)
+
+    async def test_long_item_text_is_shortened(self):
+        long_text = "synthetic " * 300
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item(summary=long_text,
+                                                                           description=long_text)]}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertLessEqual(len(row["items"][0]["summary"]), contracts.MAX_TEXT + 64)
+        self.assertIn("truncated_text", reply["partial_reasons"])
+
+    async def test_a_full_list_of_maximal_text_still_fits_the_reply_limit(self):
+        long_text = "x" * (contracts.MAX_TEXT * 2)
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary=long_text, due=long_text, description=long_text)] * kept}
+        reply = await self.run_list(limit=1)
+        self.assertEqual([row["entity_id"] for row in reply["todo_lists"]], ["todo.synthetic_chores"])
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
 
     async def test_each_list_is_read_once_in_page_order(self):
         await self.run_list()
@@ -547,6 +641,10 @@ class TodoProjectionTests(TodoBase):
         self.assertEqual((reply["total"], reply["completeness"]), (0, "complete"))
         self.assertEqual(self.dispatched(), [STATES])
         self.assertEqual([source["source"] for source in reply["sources"]], ["states"])
+
+    def test_the_cap_is_fifteen_items(self):
+        # 20 maximal-text items overflowed the reply limit; the full-page test below binds the upper side.
+        self.assertEqual(core_reads.TODO_ITEMS_KEPT, 15)
 
     async def test_an_empty_list_counts_zero(self):
         self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": []}
@@ -595,12 +693,15 @@ class TodoSourceTests(TodoBase):
         self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["item_counts_unavailable"]))
         [todo_source] = [source for source in reply["sources"] if source["source"] == "todo_items"]
         self.assertEqual((todo_source["status"], todo_source["partial"]), ("partial", ["item_failures"]))
+        self.assertEqual((rows["todo.synthetic_chores"]["items"], rows["todo.synthetic_chores"]["items_truncated"]),
+                         (None, False))
 
     async def test_every_list_failing_is_null_and_partial(self):
         for name in self.values[TODO_ITEMS]:
             self.values[TODO_ITEMS][name] = RuntimeError("synthetic")
         reply = await self.run_list()
         self.assertEqual([row["item_counts"] for row in reply["todo_lists"]], [None, None])
+        self.assertEqual([row["items"] for row in reply["todo_lists"]], [None, None])
         self.assertEqual(reply["partial_reasons"], ["item_counts_unavailable"])
         [todo_source] = [source for source in reply["sources"] if source["source"] == "todo_items"]
         self.assertEqual(todo_source["status"], "unavailable")
@@ -828,7 +929,8 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("latitude and longitude (unrounded) and the person and device tracker ids", description)
         self.assertIn("personal_data names the ones a zone returns", description)
         self.assertNotIn("never returned", description)
-        self.assertIn("No item's text", " ".join(todo.description.split()))
+        self.assertIn("first 15 items (summary, status, due, description", " ".join(todo.description.split()))
+        self.assertNotIn("No item's text", todo.description)
 
     def test_registered_routed_and_cataloged(self):
         for contract, policy_id, requirements in (
@@ -853,6 +955,27 @@ class RegistrationTests(unittest.TestCase):
                                  ("none", contract.profile, "engineering"))
                 self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS[name], requirements)
                 self.assertEqual(set(contract.requirements), set(requirements))
+
+    def test_the_disclosed_semantics_change_bumps_the_trust_profile(self):
+        # HAMCP-599 (Codex #641 R641-01): the capability text and the profile
+        # id change with what the read returns; schema and policy ids do not.
+        for contract, profile, schema, policy_id, returned, never in (
+                (ZONES, "zone-list-read-v2", "zone-list-v1", "zone_list_read_v1",
+                 ("latitude and longitude", "person and device tracker ids", "personal_data"),
+                 ("without coordinates", "never read out")),
+                (TODO, "todo-list-read-v2", "todo-list-v1", "todo_list_read_v1",
+                 ("first 15 items", "summary, status, due date and description"),
+                 ("without item text", "no item summary"))):
+            with self.subTest(contract.name):
+                self.assertEqual((contract.profile, contract.schema), (profile, schema))
+                [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == contract.name]
+                self.assertEqual(matrix["trust_profile"], profile)
+                self.assertEqual(routing.ANALYTICAL_PROVIDER_POLICIES[contract.name]["policy_id"], policy_id)
+                text = matrix["required_semantics"] + " " + matrix["security_justification"]
+                for phrase in returned:
+                    self.assertIn(phrase, text)
+                for phrase in never:
+                    self.assertNotIn(phrase, text)
 
     def test_cursor_audit_entries(self):
         for name in (ZONES.name, TODO.name):
@@ -933,6 +1056,40 @@ class CoreRowTests(unittest.TestCase):
             item(), item(), item("completed"), item(None), {"uid": "x"}]})
         self.assertEqual((result.status, result.partial), (core.COMPLETE, ()))
         self.assertEqual(dict(result.value), counts(5, 2, 1, 2))
+
+    def test_items_are_kept_in_order_without_the_uid(self):
+        result = core_reads.project_todo_items({"items": [
+            item(description=DESCRIPTION_NEEDLE, due=DUE_NEEDLE), item("completed", summary="second"),
+            {"uid": "synthetic-uid"}]})
+        self.assertEqual([(fields, invalid) for fields, invalid in result.entries], [
+            (entry(due=DUE_NEEDLE, description=DESCRIPTION_NEEDLE), ()),
+            (entry("second", "completed"), ()),
+            (entry(None, None), ())])
+        self.assertEqual(result.dropped, 0)
+        self.assertNotIn("synthetic-uid", repr(result))
+
+    def test_items_past_the_cap_are_counted_not_kept(self):
+        kept = core_reads.TODO_ITEMS_KEPT
+        result = core_reads.project_todo_items({"items": [item()] * (kept + 4)})
+        self.assertEqual((len(result.entries), result.dropped, result.value["total"]), (kept, 4, kept + 4))
+        result = core_reads.project_todo_items({"items": [item()] * kept})
+        self.assertEqual((len(result.entries), result.dropped), (kept, 0))
+
+    def test_item_text_of_the_wrong_kind_is_withheld_and_named(self):
+        result = core_reads.project_todo_items({"items": [
+            item(), item(summary=7, due=1.5, description=["x"]), item(status="synthetic")]})
+        self.assertEqual(result.entries[1], (entry(None, "needs_action"), (
+            "items[1].summary", "items[1].due", "items[1].description")))
+        # An unrecognized status is counted and withheld unnamed.
+        self.assertEqual(result.entries[2], (entry(status=None), ()))
+        self.assertEqual(result.value["unrecognized"], 1)
+
+    def test_a_bad_item_is_an_empty_entry(self):
+        for bad in ("needs_action", None, ["x"], 7):
+            with self.subTest(bad=bad):
+                result = core_reads.project_todo_items({"items": [bad]})
+                self.assertEqual(result.entries, ((entry(None, None), ()),))
+                self.assertEqual(result.value["unrecognized"], 1)
 
     def test_unrecognized_items_are_drift(self):
         for bad in (item("synthetic"), item(7), item(["needs_action"]), "needs_action", None, ["x"]):
@@ -1029,7 +1186,7 @@ class ParityTests(unittest.TestCase):
         "editable": ("field", "editable"), "source": ("field", "source"),
         "persons": ("field", "person_count"), "device_trackers": ("field", "device_tracker_count"),
         "zones": ("reply", "zones"), "count": ("reply", "returned"),
-        "latitude": ("excluded", "C3: coordinates withheld"), "longitude": ("excluded", "C3: coordinates withheld"),
+        "latitude": ("field", "latitude"), "longitude": ("field", "longitude"),
         "zone": ("excluded", "one zone's detail; ha_get_zone stays (B1)"),
         "message": ("excluded", "ha-mcp's own advice text"), "warnings": ("excluded", "the envelope's warnings"),
         "success": ("excluded", "the Engineering envelope reports success and errors"),
@@ -1039,8 +1196,8 @@ class ParityTests(unittest.TestCase):
         "supported_features": ("field", "supported_features"), "status": ("field", "item_counts"),
         "todo_lists": ("reply", "todo_lists"), "count": ("reply", "returned"),
         "state": ("excluded", "the open item count; item_counts holds it"),
-        "items": ("excluded", "C4: no item text"), "summary": ("excluded", "C4: no item text"),
-        "uid": ("excluded", "C4: item ids are not returned"),
+        "items": ("field", "items"), "summary": ("field", "items"),
+        "uid": ("excluded", "HAMCP-599: the item uid is not returned"),
         "status_filter": ("excluded", "an argument of the item read; ha_get_todo stays (B1)"),
         "message": ("excluded", "ha-mcp's own advice text"), "warnings": ("excluded", "the envelope's warnings"),
         "success": ("excluded", "the Engineering envelope reports success and errors"),

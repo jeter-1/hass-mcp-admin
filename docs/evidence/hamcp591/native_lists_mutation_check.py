@@ -747,8 +747,11 @@ MUTANTS = {
         "sorted(invalid)\n"),
     # PR 4: contracts.
     "zone_registry_reason_closed": (
-        "contracts", '    partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # sources could not be resolved\n',
-        "    partial_reasons=_ROW_REASONS,\n"),
+        "contracts", '        "entity_registry_unavailable",  # sources could not be resolved\n', ""),
+    "zone_member_reason_closed": (
+        "contracts", '        "member_list_truncated",        # a zone listed more than MAX_MEMBERS persons or trackers\n', ""),
+    "todo_truncation_reason_closed": (
+        "contracts", '        "todo_items_truncated",      # a list had more than TODO_ITEMS_KEPT items\n', ""),
     "todo_counts_reason_closed": ('contracts', '        "item_counts_unavailable",   # a list\'s todo/item/list read failed\n', ""),
     "todo_status_reason_closed": ('contracts', '        "unrecognized_item_status",  # an item\'s status is not one Core defines\n', ""),
     # PR 4: the zone list.
@@ -784,8 +787,36 @@ MUTANTS = {
         '    except core.CoreReadError:\n        raise c.refusal("authority_unavailable") from None\n',
         "    counts = await session.todo_item_counts([entry[1] for entry in entries[offset: offset + request.limit]])\n"),
     "todo_counts_unavailable_unreported": (
-        "service", '            return {**fields, "item_counts": None}, invalid, {"item_counts_unavailable"}\n',
-        '            return {**fields, "item_counts": None}, invalid, set()\n'),
+        "service", '                    {"item_counts_unavailable"})\n', '                    set())\n'),
+    "todo_items_not_nulled_when_unavailable": (
+        "service", '{**fields, "item_counts": None, "items": None, "items_truncated": False}',
+        '{**fields, "item_counts": None, "items": [], "items_truncated": False}'),
+    "todo_truncation_unreported": (
+        "service", '        if outcome.dropped:\n            own.add("todo_items_truncated")\n', ""),
+    "todo_truncation_flag_dropped": (
+        "service", '"items_truncated": bool(outcome.dropped)}', '"items_truncated": False}'),
+    "todo_withheld_item_field_unnamed": (
+        "service", '                invalid = sorted({*invalid, *withheld})\n', "                pass\n"),
+    "todo_items_cap_widened": ("core_reads", "TODO_ITEMS_KEPT = 15", "TODO_ITEMS_KEPT = 16"),
+    "todo_items_cap_narrowed": ("core_reads", "TODO_ITEMS_KEPT = 15", "TODO_ITEMS_KEPT = 14"),
+    "todo_items_cap_dropped": (
+        "core_reads", "enumerate(items[:TODO_ITEMS_KEPT])", "enumerate(items)"),
+    "todo_overflow_uncounted": (
+        "core_reads", "max(0, len(items) - TODO_ITEMS_KEPT)", "0"),
+    "todo_item_uid_returned": (
+        "core_reads", '    for key in ("summary", "status", "due", "description"):\n        value = source.get(key)\n',
+        '    for key in ("summary", "status", "due", "description", "uid"):\n        value = source.get(key)\n'),
+    "todo_item_text_kind_unchecked": (
+        "core_reads", "        elif value is not None and type(value) is not str:\n            invalid.append(",
+        "        elif False:\n            invalid.append("),
+    "todo_item_text_drift_unnamed": (
+        "core_reads", '            invalid.append(f"items[{position}].{key}")\n', "            pass\n"),
+    "todo_item_status_widened": (
+        "core_reads", "            if value is not None and not (type(value) is str and value in c.TODO_STATUSES):\n",
+        "            if False:\n"),
+    "todo_item_description_dropped": (
+        "core_reads", '    for key in ("summary", "status", "due", "description"):\n        value = source.get(key)\n',
+        '    for key in ("summary", "status", "due"):\n        value = source.get(key)\n'),
     "todo_unrecognized_unreported": ("service", '            own.add("unrecognized_item_status")\n', "            pass\n"),
     "todo_drift_unreported": (
         "service", '        elif outcome.status == core.PARTIAL:\n            own.add("field_drift")\n', ""),
@@ -972,8 +1003,10 @@ MUTANTS = {
         "tool", "    return _registered(get_system_health, _HEALTH_ANNOTATIONS)\n", "    return _registered(get_system_health)\n"),
     # PR 6: the core_config and repair_issues rows (Q-A, additive).
     "overview_config_field_added": (
-        "core_contracts", '    "core_config": MappingProxyType({"version": STR}),\n',
-        '    "core_config": MappingProxyType({"version": STR, "location_name": STR}),\n'),
+        "core_contracts", '    "core_config": MappingProxyType({"version": STR, "location_name": STR, "time_zone": STR,\n',
+        '    "core_config": MappingProxyType({"latitude": STR, "version": STR, "location_name": STR, "time_zone": STR,\n'),
+    "overview_config_language_dropped": (
+        "core_contracts", '                                     "language": STR}),\n', '                                     }),\n'),
     "overview_repair_field_added": (
         "core_contracts", '        "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,\n',
         '        "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,\n'
@@ -1061,8 +1094,16 @@ MUTANTS = {
     "overview_config_unavailable_unreported": (
         "service", '        reasons.add("system_info_unavailable")\n', "        pass\n"),
     "overview_invalid_version_kept": (
-        "service", '        if version is INVALID:\n            invalid.add("core_config.version")\n            version = None\n',
+        "service", '            if value is INVALID:\n                invalid.add(f"core_config.{key}")\n                value = None\n',
         ""),
+    "overview_location_withheld_again": (
+        "service", 'for key in ("version", "location_name", "time_zone", "language"):', 'for key in ("version",):'),
+    "overview_language_withheld_again": (
+        "service", 'for key in ("version", "location_name", "time_zone", "language"):',
+        'for key in ("version", "location_name", "time_zone"):'),
+    "overview_withheld_location_listed": (
+        "contracts", '"repairs.translation_placeholders", "system_info.base_url",',
+        '"repairs.translation_placeholders", "system_info.language", "system_info.base_url",'),
     "overview_areas_unavailable_unreported": (
         "service", '        reasons.add("areas_unavailable")\n', "        pass\n"),
     "overview_state_reasons_dropped": (

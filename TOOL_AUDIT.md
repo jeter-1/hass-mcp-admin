@@ -40,7 +40,7 @@ or deletes a script. The delegated `ha_config_get_script` stays (Josh, "Qp
 counts, repairs, update_available only"; Q-A for its two new reads):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policy `overview_read_v1` (trust profile
-  `overview-read-v1`);
+  `overview-read-v2` since HAMCP-599; `overview-read-v1` in 2.14);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -53,8 +53,13 @@ It reads `GET /api/states`, `get_config`, the area, entity and device
 registries and `repairs/list_issues`. It returns the Core version, entity
 counts by domain with unavailable and unknown counts, entity counts by
 registry area id, the active repair issues (ten fixed fields) with the
-dismissed count, and the `update.*` entity ids that are `on`. No location,
-coordinate, time zone, URL, path, component list, name, state text,
+dismissed count, and the `update.*` entity ids that are `on`. HAMCP-599
+(2.15, D19: "599 a") adds `system_info.location_name`, `time_zone` and
+`language` (the owner's own data to the owner's own AI client; shared
+sanitizer, so secret-bearing text is redacted and a long value shortened;
+a value of the wrong kind or an absent one is `null` and named in
+`invalid_fields` as `core_config.<field>`). No coordinate, base URL,
+internal or external URL, path, component list, entity name, state text,
 attribute or translation placeholder is returned (sheet B1). The first 100
 domains and areas, 50 repairs and 64 update entity ids are returned; the
 rest are counted and the result is partial. It does not read ha-mcp's
@@ -97,8 +102,8 @@ evidence tools (Josh, 2.14.0 decision sheet: "All as recommended"; Q-A for
 the one new read):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policies `zone_list_read_v1` and
-  `todo_list_read_v1` (trust profiles `zone-list-read-v1` and
-  `todo-list-read-v1`);
+  `todo_list_read_v1` (trust profiles `zone-list-read-v2` and
+  `todo-list-read-v2` since HAMCP-599; `-v1` in 2.14);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -128,11 +133,20 @@ zone.
 `list_todo_lists` reads the `todo.*` rows of `GET /api/states` and, for the
 page's lists only, `todo/item/list` once per list. Each list returns
 `entity_id`, `name`, `icon`, `supported_features` and `item_counts`
-(`total`, `needs_action`, `completed`, `no_status`, `unrecognized`). No
-item's text, uid, due date or description is returned (sheet C4:
-"list-level only (entity_id, name, item counts by status); no item text").
-A list whose items cannot be read has `item_counts` null and the result is
-partial. It never adds, changes, moves or removes an item.
+(`total`, `needs_action`, `completed`, `no_status`, `unrecognized`).
+HAMCP-599 (2.15, D19: "599 a") also returns the first 15 items of each list
+in Core's order as `items` (`summary`, `status`, `due`, `description`; the
+item `uid` is not read out), with `items_truncated` and the partial reason
+`todo_items_truncated` when more exist (the counts stay the full totals).
+This replaces sheet C4 ("no item text"). The cap is 15 so that a page of
+lists with maximal text still fits the reply limit. Item text is the owner's
+own data; the shared sanitizer redacts secret-bearing text and shortens
+long text. A wrong-kind text field is `null` and named
+`items[<position>].<field>` in `invalid_fields`; an unrecognized status or a
+non-object item is `null` and not named (as it is already counted
+`unrecognized`). A list whose items cannot be read has `item_counts` and
+`items` null and the result is partial. It never adds, changes, moves or
+removes an item.
 
 Both page up to 200 (default 100) by `entity_id` with the shared PC-1
 cursor. Neither reads ha-mcp's opt-in visibility filter (HAMCP-499), so in

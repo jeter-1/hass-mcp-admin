@@ -73,6 +73,9 @@ class ReadResult:
     dropped: int = 0
     items: MappingProxyType = field(default_factory=lambda: MappingProxyType({}))
     observed: int | None = None
+    # HAMCP-599: ``todo_items`` only; each kept item's fields and the names of
+    # its fields withheld as invalid, in Core's order.
+    entries: tuple = ()
 
 
 def utc_now() -> datetime:
@@ -103,13 +106,14 @@ def _unavailable(read: str, reason: str) -> ReadResult:
                       reason if reason in c.UNAVAILABLE_REASONS else "source_unavailable")
 
 
-def _finished(read: str, value: Any, partial: set[str], dropped: int = 0, items=None) -> ReadResult:
+def _finished(read: str, value: Any, partial: set[str], dropped: int = 0, items=None,
+              entries: tuple = ()) -> ReadResult:
     if not partial <= c.PARTIAL_REASONS:
         # Only the closed vocabulary leaves this module.
         partial = (partial & c.PARTIAL_REASONS) | {"field_drift"}
     return ReadResult(read, c.PARTIAL if partial else c.COMPLETE, None, value,
                       tuple(sorted(partial)), dropped,
-                      MappingProxyType(dict(items or {})))
+                      MappingProxyType(dict(items or {})), entries=entries)
 
 
 def _kind_valid(kind: str, value: Any) -> bool:
@@ -344,11 +348,41 @@ def project_exposure(entity_id: str, raw: Any) -> ReadResult:
     return _finished(name, MappingProxyType(settings), partial)
 
 
+# HAMCP-599: the items one list keeps; the rest are counted, not returned.
+TODO_ITEMS_KEPT = 15
+
+
+def _todo_entry(position: int, item: Any) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """One kept item's ``summary``, ``status``, ``due`` and ``description``
+    (the item's ``uid`` is not kept). An absent or null value is ``None``. A
+    text field of the wrong kind is withheld and named as
+    ``items[position].<field>``. A status Core does not define, and an item
+    that is not a mapping, are withheld unnamed: ``project_todo_items``
+    already counts them as ``unrecognized``."""
+
+    source = item if type(item) is dict else {}
+    invalid: list[str] = []
+    fields: dict[str, Any] = {}
+    for key in ("summary", "status", "due", "description"):
+        value = source.get(key)
+        if key == "status":
+            if value is not None and not (type(value) is str and value in c.TODO_STATUSES):
+                value = None
+        elif value is not None and type(value) is not str:
+            invalid.append(f"items[{position}].{key}")
+            value = None
+        fields[key] = value
+    return fields, tuple(invalid)
+
+
 def project_todo_items(raw: Any) -> ReadResult:
-    """HAMCP-591: one list's ``todo/item/list`` reply reduced to its item
-    counts by status; no item's text is kept. An item that is not a mapping,
-    or whose status Core does not define, counts as ``unrecognized`` and is
-    drift; an item without a status counts as ``no_status``."""
+    """HAMCP-591/599: one list's ``todo/item/list`` reply reduced to its item
+    counts by status and its first ``TODO_ITEMS_KEPT`` items' ``summary``,
+    ``status``, ``due`` and ``description`` (sheet B1, Codex subject: "your
+    data to your own AI clients"). An item that is not a mapping, or whose
+    status Core does not define, counts as ``unrecognized`` and is drift; an
+    item without a status counts as ``no_status``. The items past the cap are
+    counted in ``dropped``; the item ``uid`` is never kept."""
 
     name = "todo_items"
     items = raw.get("items") if type(raw) is dict else None
@@ -371,7 +405,9 @@ def project_todo_items(raw: Any) -> ReadResult:
             partial.add("field_drift")
         counts[key] += 1
         counts["total"] += 1
-    return _finished(name, MappingProxyType(counts), partial)
+    entries = tuple(_todo_entry(position, item) for position, item in enumerate(items[:TODO_ITEMS_KEPT]))
+    return _finished(name, MappingProxyType(counts), partial, max(0, len(items) - TODO_ITEMS_KEPT),
+                     entries=entries)
 
 
 def project_repair_issues(raw: Any) -> ReadResult:
@@ -707,8 +743,9 @@ class CoreReadSession:
                             else project_exposure(entity_id, raw))
 
     async def todo_item_counts(self, entity_ids) -> ReadResult:
-        """HAMCP-591: the item counts of up to ``TODO_LISTS_PER_READ``
-        ``todo.*`` lists, one ``todo/item/list`` read each, in order.
+        """HAMCP-591/599: the item counts and first items of up to
+        ``TODO_LISTS_PER_READ`` ``todo.*`` lists, one ``todo/item/list`` read
+        each, in order.
 
         Each list keeps its own outcome in ``items``. A failed list makes the
         result partial (``item_failures``); every list failing makes it
