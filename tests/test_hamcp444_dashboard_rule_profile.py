@@ -25,11 +25,17 @@ class _VersionText(str):
     pass
 
 
-# Neighbouring releases, retired pins, near-miss spellings and non-strings.
-UNMAPPED = ("2026.9.4", "2026.10.1", "2026.10.3", "2026.11.1", "2026.11.2", "2026.11.4",
-            "2026.12.0", "2026.11", "2026.11.3.0", "2026.11.03", " 2026.11.3", "2026.11.3 ",
-            "2026.11.3\n", "v2026.11.3", "2026.11.3b0", "2026.11.0rc1", "", None, 2026.11,
-            ["2026.11.3"], ("2026.11.3",), b"2026.11.3", _VersionText("2026.11.3"))
+# Releases older than every listed Core, near-miss spellings and non-strings: no
+# reviewed profile applies, so the defaults stay off (source_gate_pending).
+UNMAPPED = ("2026.9.4", "2026.10.1", "2026.10.3", "2025.12.9", "2026.11", "2026.11.3.0", "2026.11.03",
+            "2026.011.3", " 2026.11.3", "2026.11.3 ", "2026.11.3\n", "v2026.11.3", "2026.11.3b0",
+            "2026.11.0rc1", "", None, 2026.11, ["2026.11.3"], ("2026.11.3",), b"2026.11.3",
+            _VersionText("2026.11.3"))
+# Newer than a listed Core and not listed itself: the newest listed release at or
+# below it supplies the frontend, and the basis says so (HAMCP-603, O9).
+FALLBACK = {"2026.11.1": ("2026.11.0", PROFILE), "2026.11.2": ("2026.11.0", PROFILE),
+            "2026.11.4": ("2026.11.3", LATER), "2026.11.10": ("2026.11.3", LATER),
+            "2026.12.0": ("2026.11.3", LATER), "2027.1.0": ("2026.11.3", LATER)}
 # Every rule whose control exists only through a reviewed built-in default.
 DEFAULT_RULES = {"button_default", "tile_default", "tile_icon_default", "row_default",
                  "entities_helper", "entities_service", "entities_header"}
@@ -83,10 +89,30 @@ class FrontendMapTests(unittest.TestCase):
             with self.subTest(version=version):
                 self.assertEqual(rules.frontend_profile(version), (commit, True))
 
-    def test_every_other_core_reports_the_profile_commit_with_default_rules_off(self):
+    def test_a_core_older_than_every_listed_release_reports_the_profile_commit_with_default_rules_off(self):
         for version in UNMAPPED:
             with self.subTest(version=version):
                 self.assertEqual(rules.frontend_profile(version), (PROFILE, False))
+                self.assertEqual(rules.frontend_profile_basis(version), (PROFILE, False, "none_reviewed", None))
+
+    def test_a_newer_core_uses_the_newest_listed_release_at_or_below_it_and_says_so(self):
+        for version, (listed, commit) in FALLBACK.items():
+            with self.subTest(version=version):
+                self.assertEqual(rules.frontend_profile(version), (commit, True))
+                self.assertEqual(rules.frontend_profile_basis(version),
+                                 (commit, True, "newest_reviewed_at_or_below", listed))
+
+    def test_a_listed_core_reports_the_exact_basis(self):
+        for version, commit in MAPPED.items():
+            with self.subTest(version=version):
+                self.assertEqual(rules.frontend_profile_basis(version), (commit, True, "exact", version))
+
+    def test_the_fallback_never_reaches_a_release_below_the_oldest_listed(self):
+        oldest = min(rules.FRONTEND_BY_CORE, key=rules._release)
+        self.assertEqual(oldest, "2026.11.0")
+        for version in ("2026.10.99", "2026.9.9", "2025.12.0", "2026.1.0"):
+            with self.subTest(version=version):
+                self.assertEqual(rules.frontend_profile_basis(version)[1:], (False, "none_reviewed", None))
 
     def test_every_default_site_follows_the_map(self):
         config = view(
@@ -118,6 +144,13 @@ class FrontendMapTests(unittest.TestCase):
                 self.assertEqual(len(gated), len(sites))
                 self.assertEqual(len(of(result, "control", pointer=explicit, rule_id="explicit_action")), 1)
                 self.assertEqual(result["coverage"]["controls"], "partial")
+        for version in FALLBACK:
+            with self.subTest(version=version, basis="newest_reviewed_at_or_below"):
+                result = scan(config, version)
+                defaults = [x for x in result["items"] if x["kind"] == "control" and x["rule_id"] in DEFAULT_RULES]
+                self.assertEqual({x["rule_id"] for x in defaults}, DEFAULT_RULES)
+                self.assertEqual({x["pointer"] for x in defaults}, sites)
+                self.assertEqual(of(result, "coverage_gap", reason="source_gate_pending"), [])
 
 
 class ReportHeaderTests(unittest.TestCase):
@@ -146,12 +179,20 @@ class ReportHeaderTests(unittest.TestCase):
                 self.assertEqual(header["coverage"]["controls"], "complete")
 
     def test_unmapped_core_reports_the_profile_commit_and_no_defaults(self):
-        for version in ("2026.9.4", "2026.10.1", "2026.11.1", "2026.11.2", "2026.12.0"):
+        for version in ("2026.9.4", "2026.10.1"):
             with self.subTest(version=version):
                 header = self.header(version)
                 self.assertEqual((header["core_version"], header["frontend_commit"]), (version, PROFILE))
                 self.assertFalse(header["default_rules_applicable"])
                 self.assertEqual(header["coverage"]["controls"], "partial")
+
+    def test_a_newer_unlisted_core_reports_the_frontend_of_the_newest_listed_release_below_it(self):
+        for version, (_, commit) in FALLBACK.items():
+            with self.subTest(version=version):
+                header = self.header(version)
+                self.assertEqual((header["core_version"], header["frontend_commit"]), (version, commit))
+                self.assertTrue(header["default_rules_applicable"])
+                self.assertEqual(header["coverage"]["controls"], "complete")
 
 
 class ConditionRuleTests(unittest.TestCase):
@@ -295,11 +336,17 @@ class TileIconTests(unittest.TestCase):
     def test_icon_defaults_still_follow_the_map(self):
         card = {"type": "tile", "entity": "sensor.synthetic_reading", "icon_tap_action": {"action": "none"},
                 "icon_hold_action": {"action": "toggle"}}
-        result = scan(view(card), "2026.11.2")
+        result = scan(view(card), "2026.10.3")
         self.assertEqual([(x["slot"], x["rule_id"]) for x in of(result, "control")],
                          [("icon_tap_action", "explicit_action"), ("icon_hold_action", "explicit_action")])
         self.assertEqual([(x["pointer"], x["reason"]) for x in of(result, "coverage_gap")],
                          [("/views/0/cards/0", "source_gate_pending")])
+        # A newer, unlisted Core uses the newest listed release at or below it.
+        result = scan(view(card), "2026.11.2")
+        self.assertEqual([(x["slot"], x["rule_id"]) for x in of(result, "control")],
+                         [("tap_action", "tile_default"), ("icon_tap_action", "explicit_action"),
+                          ("icon_hold_action", "explicit_action")])
+        self.assertEqual(of(result, "coverage_gap"), [])
 
 
 class SectionTests(unittest.TestCase):
