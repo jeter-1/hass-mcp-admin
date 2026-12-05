@@ -127,14 +127,14 @@ def _bounded_evidence_loss(
                 item if isinstance(item, str) else str(item)
                 for item in list(values)[index:]
             ]
-            loss = loss or LOSS_AGGREGATE
+            loss = LOSS_AGGREGATE if loss in (None, LOSS_SANITIZED) else loss
             break
         total += encoded
         retained.append(safe)
     if dropped:
         # One terminal digest keeps the dropped set observable for drift
         # detection instead of letting truncation look like absence.
-        retained.append("omitted:" + _evidence_digest("".join(dropped)))
+        retained.append("omitted:" + _evidence_digest("\x1f".join(dropped)))
     return tuple(retained), loss
 
 

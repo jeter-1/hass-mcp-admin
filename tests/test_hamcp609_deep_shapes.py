@@ -16,6 +16,7 @@ invented; nothing here reads live data.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 import sys
 import unittest
@@ -436,6 +437,50 @@ class OwnPathDigestBoundaryTests(unittest.TestCase):
         self.assertNotIn("evidence_bound", material)
 
 
+class OwnPathDigestFormTests(unittest.TestCase):
+    """609-R1-H2: the stored copy is a literal function of the full label."""
+
+    def test_the_stored_copy_is_the_first_32_hex_digits_of_the_full_label(self):
+        label = LOCATION_PREFIX + LONG_PATH
+        expected = LOCATION_PREFIX + "sha256:" + hashlib.sha256(
+            label.encode("utf-8")
+        ).hexdigest()[:32]
+        (stored,) = _obligation(LONG_PATH).context_provenance
+        self.assertEqual(expected, stored)
+        self.assertRegex(stored, r"^configuration_path:sha256:[0-9a-f]{32}$")
+
+
+class DroppedSetIdentityTests(unittest.TestCase):
+    """609-R1-H1: the omitted digest identifies the dropped values, not their concatenation."""
+
+    def selectors(self, *tail):
+        # 15 values of 128 bytes and one of 118 fill 2038 of the 2048-byte aggregate.
+        head = tuple(f"{index:03d}" + "h" * 125 for index in range(15)) + ("t" * 118,)
+        return head + tail
+
+    def omitted(self, obligation):
+        (last,) = [v for v in obligation.literal_selectors if v.startswith("omitted:")]
+        return last
+
+    def test_tails_with_the_same_concatenation_differ(self):
+        one = _obligation("$.a", literal_selectors=self.selectors("1234567890ab", "c"))
+        two = _obligation("$.a", literal_selectors=self.selectors("1234567890a", "bc"))
+        for obligation in (one, two):
+            self.assertEqual(
+                "obligation_selector_aggregate_limit_exceeded", obligation.evidence_bound
+            )
+        self.assertNotEqual(self.omitted(one), self.omitted(two))
+        self.assertNotEqual(obligation_fingerprint(one), obligation_fingerprint(two))
+
+    def test_the_digest_is_the_unit_separator_join_of_the_dropped_values(self):
+        tail = ("1234567890ab", "c", "dd")
+        obligation = _obligation("$.a", literal_selectors=self.selectors(*tail))
+        expected = "omitted:sha256:" + hashlib.sha256(
+            "\x1f".join(tail).encode("utf-8")
+        ).hexdigest()[:32]
+        self.assertEqual(expected, self.omitted(obligation))
+
+
 class OwnPathDigestFailClosedTests(unittest.TestCase):
     """Only the exact own-location copy is digested; every other loss fails."""
 
@@ -502,6 +547,24 @@ class OwnPathDigestFailClosedTests(unittest.TestCase):
             ),
         )
         self.assertFailed(obligation, "obligation_value_limit_exceeded")
+
+    def test_a_sanitized_value_does_not_hide_a_later_aggregate_bound(self):
+        # 609-R1-M1: the aggregate arm names its bound after a sanitized loss.
+        selectors = ("Bearer abcdefghijklmnopqrstuvwxyz0123456789",) + tuple(
+            f"v{index:04d}" + "q" * 95 for index in range(30)
+        )
+        obligation = _obligation("$.a", literal_selectors=selectors)
+        self.assertFailed(obligation, "obligation_selector_aggregate_limit_exceeded")
+        (entry,) = bounded_source_entries((obligation,)).public()["bounded_sources"]
+        self.assertEqual("obligation_selector_aggregate_limit_exceeded", entry["reason_code"])
+        self.assertEqual("MAX_OBLIGATION_SELECTOR_AGGREGATE_BYTES", entry["bound"])
+
+    def test_an_earlier_value_loss_still_wins_over_a_later_aggregate(self):
+        selectors = ("x" * 140,) + tuple(f"v{index:04d}" + "q" * 95 for index in range(30))
+        self.assertFailed(
+            _obligation("$.a", literal_selectors=selectors),
+            "obligation_value_limit_exceeded",
+        )
 
     def test_a_digested_path_is_not_marked_evidence_bounded(self):
         obligation = _obligation(LONG_PATH)
