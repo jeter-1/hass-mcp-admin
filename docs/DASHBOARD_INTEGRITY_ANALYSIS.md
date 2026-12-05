@@ -106,7 +106,8 @@ references, but their downstream merge is not certified. Header group membership
 is conditional. Potential controls are not current service eligibility, physical
 scope or authorization. Confirmation is only absent/present/unresolved;
 `more-info` may expose controls, and Assist/custom events have unresolved scope.
-Unmapped Core versions retain literal observations and mark defaults unsupported;
+Cores older than every listed release, and versions that are not plain `YYYY.M.P`
+releases, retain literal observations and mark defaults unsupported;
 `default_rules_applicable` states the rule profile's applicability.
 
 The deterministic item stream contains entity references, controls and coverage
