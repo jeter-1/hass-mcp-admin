@@ -2137,7 +2137,10 @@ One newly reachable deletion is limited to Engineering's own trace store
   `known_secrets` widens to the gateway's redaction set. A blueprint item
   whose visibility reads a withheld input value, or whose blueprint
   carries a visibility declaration at a withheld path, is refused as
-  `blueprint_refused`. The audit holds a closed summary with no path, name
+  `blueprint_refused` only when the substituted configuration, or what
+  is shown of it, differs between the declaration holding and not
+  holding (HAMCP-584); otherwise it is read. At most four withheld
+  declarations are tried; more are refused. The audit holds a closed summary with no path, name
   or content. The ha-mcp automation, script and scene sub-calls are no
   longer reachable from `ha_search`, and there is no fallback to them; the
   flow-helper sub-call is unchanged.

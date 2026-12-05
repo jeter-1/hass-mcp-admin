@@ -115,9 +115,13 @@ Changes from the source:
   instance's path or input key, and one as a visibility condition's field
   value, as does a visibility condition that reads an input value rule K
   does not show as written (its outcome would disclose a predicate on the
-  withheld value), and as does any visibility declaration (a section's or an
-  input's ``visible``) that rule K does not show as written, whether or not
-  it decides a substitution; ``selector`` and ``source_url`` are not
+  withheld value), and as does a visibility declaration (a section's or an
+  input's ``visible``) that rule K does not show as written when the
+  substituted configuration, or what is shown of it, differs between the
+  declaration being satisfied and not (HAMCP-584; every combination of up to
+  ``MAX_WITHHELD_DECLARATIONS`` withheld declarations is tried, and more
+  refuse); a withheld declaration the substitution does not depend on does not
+  refuse the item; ``selector`` and ``source_url`` are not
   validated and ``min_version`` is not compared;
 - each item's body is the substituted configuration Core would run, but each
   blueprint default and instance input is withheld first at its written path
@@ -219,6 +223,7 @@ MAX_SEARCH_BYTES = 8 * 1024 * 1024
 MAX_FILES = 1_000
 MAX_INCLUDE_DEPTH = 8
 MAX_ITEM_NODES = 20_000
+MAX_WITHHELD_DECLARATIONS = 4
 MAX_SEARCH_NODES = 1_000_000
 MAX_ITEMS = c.MAX_ITEMS
 MAX_COMPOSE_DEPTH = 512
@@ -1555,7 +1560,6 @@ class _Blueprint:
         self.data = data
         self.inputs: dict[str, Any] = {}
         self.default_paths: dict[str, tuple[str, ...]] = {}
-        self.visibility: dict[str, Any] = {}
         self.declarations: list[tuple[str, ...]] = []
         for key, value in data["blueprint"]["input"].items():
             if value and "visible" in value:
@@ -1570,16 +1574,32 @@ class _Blueprint:
                     self.default_paths[name] = (
                         "blueprint", "input", key, "input", name, "default",
                     )
-                    self.visibility[name] = _combine_visible(
-                        value.get("visible"), (item or {}).get("visible")
-                    )
             else:
                 self.inputs[key] = value
                 self.default_paths[key] = ("blueprint", "input", key, "default")
-                self.visibility[key] = _combine_visible((value or {}).get("visible"))
+        self.visibility = self.visibility_with({})
         self._prefiltered: Any = None
         self._prefilter_cause: str | None = None
-        self._declaration_withheld: bool | None = None
+        self._withheld_declarations: tuple[tuple[str, ...], ...] | None = None
+
+    def visibility_with(self, forced: dict[tuple[str, ...], bool]) -> dict[str, Any]:
+        """Each input's visibility, a declaration in ``forced`` taken as given."""
+
+        def declared(path: tuple[str, ...], holder: Any) -> Any:
+            return forced[path] if path in forced else (holder or {}).get("visible")
+
+        visibility: dict[str, Any] = {}
+        for key, value in self.data["blueprint"]["input"].items():
+            section = declared(("blueprint", "input", key, "visible"), value)
+            if value and "input" in value:
+                for name, item in value["input"].items():
+                    visibility[name] = _combine_visible(
+                        section,
+                        declared(("blueprint", "input", key, "input", name, "visible"), item),
+                    )
+            else:
+                visibility[key] = _combine_visible(section)
+        return visibility
 
     def prefiltered(self, ctx: _Context, rule: _RuleK) -> Any:
         if self._prefiltered is None and self._prefilter_cause is None:
@@ -1591,17 +1611,18 @@ class _Blueprint:
             raise _ItemNotRead(self._prefilter_cause)
         return self._prefiltered
 
-    def declaration_withheld(self, ctx: _Context, rule: _RuleK) -> bool:
-        # Rule K does not show a visibility declaration as written: whether
-        # or not it decides a substitution, the item is refused (Q29 c). The
-        # prefiltered tree marks what is withheld from the file's root down
-        # and keeps each scalar as written, so its declaration is then shown
+    def withheld_declarations(self, ctx: _Context, rule: _RuleK) -> tuple[tuple[str, ...], ...]:
+        # The visibility declarations rule K does not show as written (Q29 c).
+        # The prefiltered tree marks what is withheld from the file's root down
+        # and keeps each scalar as written, so a declaration is then shown
         # (corpus mode) at its path and compared with the declaration as
         # written.
-        if self._declaration_withheld is None:
+        if self._withheld_declarations is None:
             prefiltered = self.prefiltered(ctx, rule)
-            self._declaration_withheld = any(
-                _walk(
+            self._withheld_declarations = tuple(
+                path
+                for path in self.declarations
+                if _walk(
                     rule,
                     _Budget(ctx),
                     _dig(prefiltered, path),
@@ -1609,9 +1630,8 @@ class _Blueprint:
                     _CORPUS,
                 )
                 != _dig(self.data, path)
-                for path in self.declarations
             )
-        return self._declaration_withheld
+        return self._withheld_declarations
 
 
 _MINIMAL = "minimal"
@@ -1747,6 +1767,22 @@ class _Substituted:
     filtered: dict[Any, Any]
 
 
+def _identical(first: Any, second: Any) -> bool:
+    """Equal in value and type throughout (``1`` and ``True`` differ)."""
+
+    if type(first) is not type(second):
+        return False
+    if type(first) is _Substituted:
+        return _identical(first.raw, second.raw) and _identical(first.filtered, second.filtered)
+    if type(first) is dict:
+        return first.keys() == second.keys() and all(
+            _identical(value, second[key]) for key, value in first.items()
+        )
+    if type(first) in (list, tuple):
+        return len(first) == len(second) and all(map(_identical, first, second))
+    return bool(first == second)
+
+
 def _instance(
     ctx: _Context,
     rule: _RuleK,
@@ -1796,7 +1832,10 @@ def _instance(
         raise _ItemNotRead("blueprint_refused")
     if blueprint is _MINIMAL:
         return None
-    if blueprint.declarations and blueprint.declaration_withheld(ctx, rule):
+    withheld_declarations = (
+        blueprint.withheld_declarations(ctx, rule) if blueprint.declarations else ()
+    )
+    if len(withheld_declarations) > MAX_WITHHELD_DECLARATIONS:
         raise _ItemNotRead("blueprint_refused")
 
     values = dict(validated_use["input"])
@@ -1807,8 +1846,7 @@ def _instance(
             sources[name] = "default"
     item_tree: list[Any] = []
 
-    def filtered_value(name: str) -> Any:
-        source = sources[name]
+    def filtered_value(name: str, source: str) -> Any:
         if source == "instance":
             if not item_tree:
                 item_tree.append(_walk(rule, _Budget(ctx), item, base, _PREFILTER))
@@ -1825,7 +1863,7 @@ def _instance(
         # refused instead. The prefiltered tree keeps each scalar as written,
         # so the value is also shown (corpus mode) at its written path.
         if name not in checked:
-            prefiltered = filtered_value(name)
+            prefiltered = filtered_value(name, sources[name])
             if sources[name] == "instance":
                 path = base + tuple(
                     rule.context(key) for key in ("use_blueprint", "input", name)
@@ -1838,29 +1876,47 @@ def _instance(
             )
         return checked[name]
 
-    for name in _get_hidden_fields(blueprint.visibility, values, withheld):
-        spec = blueprint.inputs.get(name)
-        if isinstance(spec, dict):
-            values[name] = spec.get("default")
-            sources[name] = "default" if "default" in spec else "none"
-        else:
-            values[name] = None
-            sources[name] = "none"
-    if set(blueprint.inputs) - set(values):
-        return None
-    try:
-        processed = _substitute(_Budget(ctx), blueprint.data, values)
-    except _Undefined:
-        return None
-    raw = {**processed, **instance}
-    raw.pop("use_blueprint")
-    raw.pop("blueprint")
+    def resolve(visibility: dict[str, Any]) -> _Substituted | None:
+        resolved = dict(values)
+        origin = dict(sources)
+        for name in _get_hidden_fields(visibility, values, withheld):
+            spec = blueprint.inputs.get(name)
+            if isinstance(spec, dict):
+                resolved[name] = spec.get("default")
+                origin[name] = "default" if "default" in spec else "none"
+            else:
+                resolved[name] = None
+                origin[name] = "none"
+        if set(blueprint.inputs) - set(resolved):
+            return None
+        try:
+            processed = _substitute(_Budget(ctx), blueprint.data, resolved)
+        except _Undefined:
+            return None
+        raw = {**processed, **instance}
+        raw.pop("use_blueprint")
+        raw.pop("blueprint")
 
-    filtered_values = {name: filtered_value(name) for name in sources}
-    filtered = {**_substitute(_Budget(ctx), blueprint.data, filtered_values), **instance}
-    filtered.pop("use_blueprint")
-    filtered.pop("blueprint")
-    return _Substituted(raw, filtered)
+        filtered_values = {name: filtered_value(name, origin[name]) for name in origin}
+        filtered = {**_substitute(_Budget(ctx), blueprint.data, filtered_values), **instance}
+        filtered.pop("use_blueprint")
+        filtered.pop("blueprint")
+        return _Substituted(raw, filtered)
+
+    outcome = resolve(blueprint.visibility)
+    # A withheld declaration refuses the item only when what is shown of the
+    # substitution depends on it (HAMCP-584): the outcome would otherwise
+    # disclose whether the declaration holds. Every combination of the
+    # withheld declarations is tried, whatever the actual one is, so the
+    # refusal does not itself depend on it.
+    for combination in range(2 ** len(withheld_declarations) if withheld_declarations else 0):
+        forced = {
+            path: bool(combination >> index & 1)
+            for index, path in enumerate(withheld_declarations)
+        }
+        if not _identical(resolve(blueprint.visibility_with(forced)), outcome):
+            raise _ItemNotRead("blueprint_refused")
+    return outcome
 
 
 # ---------------------------------------------------------------------------
