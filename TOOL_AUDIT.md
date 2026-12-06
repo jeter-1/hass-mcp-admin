@@ -215,6 +215,39 @@ The delegated `ha_config_list_dashboard_resources` and
 `ha_get_entity_exposure` stay (named-OKs record, B8: "keep the rest until
 their gaps close in 2.15").
 
+## Assistant exposure list (2.15.0 build, HAMCP-600)
+
+`list_assistant_exposure` is a native, read-only, Engineering-owned
+evidence tool, the paged counterpart of `get_assistant_exposure` (Josh,
+2.15.0 decision sheet: "All as recommended", F1; file approval "600a" for
+`tools/registry.py`):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `assistant_exposure_list_read_v1`
+  (trust profile `assistant-exposure-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- Core gate: `core.basic_websocket_read` and `core.non_device_registry_read`.
+
+It lists the entity registry in `entity_id` order and, for the page's
+entities only, reads each entity's stored exposure with one
+`config/entity_registry/get_entries` command. Each row returns `entity_id`,
+`exposed_to` (`conversation`, `cloud.alexa`, `cloud.google_assistant`: true
+or false as stored, null when nothing is stored), `is_exposed_anywhere` and
+`invalid_fields`. The reply's `coverage` states the limit: only the entity
+registry is read (`source: entity_registry`), so an exposure Core keeps only
+in YAML configuration is not read (`legacy_yaml_exposure: not_read`) and an
+entity without a registry entry is not listed
+(`entities_without_registry_entry: not_listed`). An entity whose read fails
+has null values with the reason `exposure_unavailable`. `homeassistant/expose_entity/list`
+is never sent, and no exposure is created, changed or removed.
+
+It pages up to 200 (default 100) with the shared PC-1 cursor. The per-entity
+`get_assistant_exposure` and the delegated `ha_get_entity_exposure` stay
+unchanged.
+
 ## Helper list (2.14.0 build, HAMCP-591)
 
 `list_helpers` is a native, read-only, Engineering-owned evidence tool

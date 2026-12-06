@@ -553,7 +553,7 @@ class ArgumentTests(unittest.TestCase):
         # in tests/test_hamcp591_native_overview.py.
         self.assertEqual(set(contracts.CONTRACTS),
                          {"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
-                          "list_dashboard_resources", "get_assistant_exposure", "list_zones",
+                          "list_dashboard_resources", "get_assistant_exposure", "list_assistant_exposure", "list_zones",
                           "list_todo_lists", "get_system_health", "get_overview"})
         self.assertEqual(set(contracts.CONTRACTS), set(routing.NATIVE_LIST_TOOLS))
         self.assertEqual(CATEGORIES.filters[0], contracts.Filter("scope", core.CATEGORY_SCOPE, True))
@@ -703,7 +703,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(routing.NATIVE_LIST_TOOLS,
                          frozenset({"list_scenes", "list_labels", "list_categories", "list_groups",
                                     "list_helpers", "list_dashboard_resources", "get_assistant_exposure",
-                                    "list_zones", "list_todo_lists", "get_system_health", "get_overview"}))
+                                    "list_assistant_exposure", "list_zones", "list_todo_lists", "get_system_health", "get_overview"}))
 
     def test_policy_gate_refuses_every_weakened_decision(self):
         other_capability = next(capability for capability in routing.ProviderCapability

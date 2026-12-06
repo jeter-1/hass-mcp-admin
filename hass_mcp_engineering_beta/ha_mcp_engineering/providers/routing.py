@@ -161,6 +161,7 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_helpers": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_dashboard_resources": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_assistant_exposure": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_assistant_exposure": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_zones": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_todo_lists": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_system_health": ProviderCapability.CONFIGURATION_DEFINITIONS,
@@ -415,6 +416,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_assistant_exposure": {
         "policy_id": "assistant_exposure_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "config/entity_registry/get_entries for one strict entity id in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_assistant_exposure": {
+        "policy_id": "assistant_exposure_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config/entity_registry/list and, for the page's entities only, config/entity_registry/get_entries for one strict entity id each, in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent; shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_zones": {
@@ -736,8 +742,8 @@ def helper_settings_policy_allows_read() -> bool:
 
 
 NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
-                               "list_dashboard_resources", "get_assistant_exposure", "list_zones",
-                               "list_todo_lists", "get_system_health", "get_overview"})
+                               "list_dashboard_resources", "get_assistant_exposure", "list_assistant_exposure",
+                               "list_zones", "list_todo_lists", "get_system_health", "get_overview"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:

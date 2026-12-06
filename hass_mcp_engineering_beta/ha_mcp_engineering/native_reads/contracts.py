@@ -43,7 +43,12 @@ fragment and user information are withheld (sheet B2: "query string
 stripped (tokens can live there)"). ``get_assistant_exposure`` reads one
 entity's registry entry and returns each known assistant's stored
 ``should_expose`` (sheet B3: "per-entity reads only now"); it is one
-reply, not a paged list.
+reply, not a paged list. ``list_assistant_exposure`` (HAMCP-600, sheet F1)
+pages ``config/entity_registry/list`` and, for the page's entities only,
+reads each one's stored exposure with the same ``get_entries`` read; it
+never sends ``homeassistant/expose_entity/list`` and so does not see an
+exposure kept outside the registry (legacy YAML-only exposure), which every
+reply discloses in ``coverage``.
 
 ``list_zones`` lists ``zone.*`` rows of ``GET /api/states`` (Core 2026.11.3
 ``components/zone/__init__.py`` ``Zone``: ``latitude``, ``longitude``,
@@ -260,6 +265,26 @@ ASSISTANT_EXPOSURE = ListContract(
     filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),
     paged=False,
 )
+# Disclosed in every list_assistant_exposure reply (sheet F1): the list reads
+# each registry entity's stored settings, so an exposure Core keeps outside
+# the registry (legacy YAML-only) is not in it.
+EXPOSURE_COVERAGE = {
+    "source": "entity_registry",
+    "legacy_yaml_exposure": "not_read",
+    "entities_without_registry_entry": "not_listed",
+}
+ASSISTANT_EXPOSURE_LIST = ListContract(
+    name="list_assistant_exposure",
+    schema="assistant-exposure-list-v1",
+    profile="assistant-exposure-list-read-v1",
+    reads=("entity_registry", "entity_exposure_entries"),
+    requirements=core.requirements_for(("entity_registry", "entity_exposure_entries")),
+    row_key="entities",
+    identity="entity_id",
+    partial_reasons=_ROW_REASONS | {
+        "exposure_unavailable",  # an entity's get_entries read failed or returned no entry
+    },
+)
 ZONES = ListContract(
     name="list_zones",
     schema="zone-list-v1",
@@ -334,7 +359,7 @@ OVERVIEW = ListContract(
     paged=False,
 )
 CONTRACTS = {contract.name: contract for contract in (
-    LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ZONES, TODO_LISTS,
+    LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ASSISTANT_EXPOSURE_LIST, ZONES, TODO_LISTS,
     SYSTEM_HEALTH, OVERVIEW)}
 # Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
 RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})

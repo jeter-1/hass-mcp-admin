@@ -3581,6 +3581,24 @@
        "anchor": "async def get_assistant_exposure("
       }
      ]
+    },
+    {
+     "tool": "list_assistant_exposure",
+     "provider": "direct_ha_api",
+     "purpose_binding": "assistant_exposure_list_read_v1",
+     "admission": "native; core.basic_websocket_read + core.non_device_registry_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-600: Engineering-native list of assistant exposure for every entity in the entity registry, paged. Reads config/entity_registry/list for the inventory and then config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) for the page's entities only, under the request's Core lease, one sequential read per entity. Returns entity_id and should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored; no other registry field. homeassistant/expose_entity/list is never sent. Partial by disclosure: an exposure kept only in YAML configuration, or for an entity with no registry entry, is not read (coverage: legacy_yaml_exposure not_read, entities_without_registry_entry not_listed); an entity whose read fails has null values and the reason exposure_unavailable. No exposure change is reachable. The per-entity get_assistant_exposure and the delegated ha_get_entity_exposure are unchanged.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_assistant_exposure\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_assistant_exposure("
+      }
+     ]
     }
    ],
    "write_paths": [
@@ -7339,7 +7357,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "16c46fee2113d8b965d4ecf0f0604df96ef48cf27087a20c8371f1b00791eef0",
+   "fingerprint": "2ba886e5851366667ff76fdcd9acb32e6345387aabbd488be32c19d1801e7c68",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7517,6 +7535,7 @@
     "native:incident_correlation": "967ad9c01aee32bb",
     "native:inspect_governance_record": "1ab18bfa64e9988d",
     "native:list_areas": "e33d9064cf137fa6",
+    "native:list_assistant_exposure": "f03498c0872f3039",
     "native:list_automation_traces": "9b773cef2798d81a",
     "native:list_automations": "bc3c2b0aa5274a36",
     "native:list_blueprints": "4a3dcf3ec97681ca",
@@ -7605,7 +7624,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "a461c3f7e9caed583b8b7f71fa0de9d932e55ba37e6416503071aa18db41fa8f",
+   "fingerprint": "b337dc5e1679f03a4e81e14e4041c36c030794ef8c697104b5a18716704c5dd9",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7635,6 +7654,7 @@
     "analytical_policy:ha_search": "daf182355db4ceb9",
     "analytical_policy:handoff_generation": "56fedd8926eb442c",
     "analytical_policy:incident_correlation": "294ec14845704317",
+    "analytical_policy:list_assistant_exposure": "3fb1f4445092554a",
     "analytical_policy:list_categories": "94cd5f76040b22f8",
     "analytical_policy:list_dashboard_resources": "f88de5293f29ee44",
     "analytical_policy:list_groups": "f552a79a7d2fbec9",
@@ -7700,6 +7720,7 @@
     "provider_matrix:handoff_generation": "a09ba7747e029885",
     "provider_matrix:incident_correlation": "333171d6247e731f",
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
+    "provider_matrix:list_assistant_exposure": "81c07c8b4750f9a0",
     "provider_matrix:list_categories": "4abe2b2488b9baba",
     "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
     "provider_matrix:list_dashboards": "d14feb2fbc9d8c95",
@@ -7847,6 +7868,7 @@
     "tool_capability:incident_correlation": "a614470e245a4d87",
     "tool_capability:inspect_governance_record": "bbf1fc33a8c96874",
     "tool_capability:list_areas": "6ff2c24fade2efe6",
+    "tool_capability:list_assistant_exposure": "f51fc2e30ae1c558",
     "tool_capability:list_automation_traces": "3892788c46cd16ff",
     "tool_capability:list_automations": "4387679d18f6817b",
     "tool_capability:list_blueprints": "f4a74831b727f2af",
