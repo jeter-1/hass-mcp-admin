@@ -540,6 +540,17 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
             )
             for source_type, keys in origins.items()
         }
+        # A YAML script the current reader also read is the reader's, as in
+        # entity analysis; a withdrawn reader hands it back to the YAML copy.
+        reader_ids = (
+            frozenset()
+            if withheld["script_reader"]
+            else frozenset(item for item, _ in visible_scripts.source_providers)
+        )
+        if not withheld["script_reader"] and not withheld["yaml_script"]:
+            documents["script"] = max(
+                0, documents["script"] - stored_documents.get("yaml_script_shadowed", 0)
+            )
         counts: Counter = Counter()
         literal = []
         for reference in stored.references if stored is not None else ():
@@ -547,6 +558,12 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 continue
             key = origins.get(reference.source_type, {}).get(reference.origin)
             if key is None or withheld.get(key, False):
+                continue
+            if (
+                reference.origin == "yaml"
+                and reference.source_type == "script"
+                and reference.source_id in reader_ids
+            ):
                 continue
             if reference.service is None:
                 counts[(reference.source_type, reference.reason or "unresolved")] += 1
@@ -580,12 +597,13 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                     reference.source_type,
                     admitted,
                 )
+        limited = bool((stored.gaps if stored is not None else {}).get("service_reference_limit_exceeded"))
         check = {
             "service_list": list_status,
             "sources": {
                 item: {
                     "coverage": (
-                        "checked"
+                        ("bounded" if limited else "checked")
                         if documents.get(item, 0) > 0
                         else "no_documents_examined"
                     ),

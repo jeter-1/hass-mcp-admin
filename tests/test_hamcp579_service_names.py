@@ -17,6 +17,7 @@ Every value is synthetic. No live dependency is used.
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import sys
@@ -488,6 +489,146 @@ class WithdrawalServiceTests(Harness):
             sorted([MISSING_SERVICE, "synthetic_domain_579.reader_script"]), remaining)
 
 
+class ShadowedScriptWithdrawalTests(Harness):
+    """HAMCP579-R1-01: a YAML script the reader shadowed returns when the reader is withdrawn."""
+
+    SAME = "synthetic_same_579"
+    ONLY = "synthetic_yamlonly_579"
+    SAME_SERVICE = "synthetic_domain_579.same_yaml"
+    ONLY_SERVICE = "synthetic_domain_579.only_yaml"
+
+    async def prepare(self):
+        await self.setup_home(service_home(
+            service_automation("synthetic_n579", {"action": PRESENT_SERVICE}),
+            scripts=[script(self.SAME, sequence({"action": PRESENT_SERVICE}))],
+        ), documents={"script": {
+            self.SAME: sequence({"action": self.SAME_SERVICE}),
+            self.ONLY: sequence({"action": self.ONLY_SERVICE}),
+        }})
+
+    async def test_the_yaml_copy_is_skipped_only_while_the_reader_is_current(self):
+        await self.prepare()
+        reply = await self.integrity(source_types=["script"])
+        self.assertEqual([(self.ONLY_SERVICE, self.ONLY)], found_in(reply, "script"))
+        row = reply.data["service_name_check"]["sources"]["script"]
+        self.assertEqual((2, 2), (row["documents_examined"], row["literal_references"]))
+        self.script_reader.active = False
+        reply = await self.integrity(source_types=["script"])
+        self.assertEqual(
+            sorted([(self.SAME_SERVICE, self.SAME), (self.ONLY_SERVICE, self.ONLY)]),
+            found_in(reply, "script"))
+        row = reply.data["service_name_check"]["sources"]["script"]
+        self.assertEqual((2, 2), (row["documents_examined"], row["literal_references"]))
+
+
+class CapServiceTests(Harness):
+    """HAMCP579-R1-02: every origin counts against the cap, and a drop is named."""
+
+    CAP = 2
+
+    def capped(self):
+        from ha_mcp_engineering.dependency import provider, script_sources, yaml_sources
+
+        stack = ExitStack()
+        for module in (provider, script_sources, yaml_sources):
+            stack.enter_context(patch.object(module, "MAX_SERVICE_REFERENCES", self.CAP))
+        self.addCleanup(stack.close)
+
+    def assert_named(self, reply, source_type):
+        check = reply.data["service_name_check"]
+        self.assertGreater(check["bounded"].get("service_reference_limit_exceeded", 0), 0)
+        self.assertEqual("bounded", check["sources"][source_type]["coverage"])
+        self.assertLessEqual(len(self.index.snapshot.service_references.references), self.CAP)
+
+    async def test_three_one_call_scripts_store_at_most_the_cap_and_name_the_drop(self):
+        self.capped()
+        await self.setup_home(service_home(
+            service_automation("synthetic_o579", {"action": PRESENT_SERVICE}),
+            scripts=[script(f"synthetic_cap_{name}_579", sequence({"action": f"synthetic_domain_579.{name}"}))
+                     for name in ("one", "two", "three")],
+        ), documents={}, yaml_reader=False)
+        reply = await self.integrity(source_types=["script"])
+        self.assert_named(reply, "script")
+        self.assertLessEqual(len(missing_services(reply)), self.CAP)
+
+    async def test_five_automation_calls_store_the_cap_and_name_the_drop(self):
+        self.capped()
+        await self.setup_home(service_home(
+            service_automation(
+                "synthetic_p579", *({"action": f"synthetic_domain_579.step{i}"} for i in range(5))),
+            service_automation("synthetic_q579", {"action": MISSING_SERVICE}),
+        ))
+        reply = await self.integrity(source_types=["automation"])
+        self.assert_named(reply, "automation")
+        # Six automation calls, two kept; the harness's own scripts add to the count.
+        self.assertGreaterEqual(
+            reply.data["service_name_check"]["bounded"]["service_reference_limit_exceeded"], 4)
+        self.assertEqual(
+            self.CAP,
+            len([item for item in self.index.snapshot.service_references.references
+                 if item.origin == "automation"]))
+
+    async def test_an_unbounded_source_is_still_reported_checked(self):
+        await self.setup_home(service_home(service_automation("synthetic_r579", {"action": MISSING_SERVICE})))
+        reply = await self.integrity(source_types=["automation"])
+        check = reply.data["service_name_check"]
+        self.assertEqual("checked", check["sources"]["automation"]["coverage"])
+        self.assertNotIn("service_reference_limit_exceeded", check["bounded"])
+
+
+class UnusableServiceListTests(Harness):
+    """HAMCP579-R1-03: a service list that cannot be trusted whole yields no finding."""
+
+    async def reply_with(self, body, *, limit=None):
+        await self.setup_home(service_home(service_automation("synthetic_s579", {"action": MISSING_SERVICE})))
+        inner = self.rest.request
+
+        async def request(method, path, *args, **kwargs):
+            if method == "GET" and str(path) == "/services":
+                return body() if callable(body) else body
+            return await inner(method, path, *args, **kwargs)
+
+        self.rest.request = request
+        if limit is None:
+            return await self.integrity(source_types=["automation"])
+        from ha_mcp_engineering.integrity import provider
+
+        with patch.object(provider, limit[0], limit[1]):
+            return await self.integrity(source_types=["automation"])
+
+    def assert_unusable(self, reply):
+        self.assertEqual([], missing_services(reply))
+        self.assertEqual("unavailable", reply.data["service_name_check"]["service_list"])
+
+    async def test_a_list_over_the_name_bound_is_unavailable_not_partial(self):
+        # The missing name is not in the first names read; a partial set would report it.
+        self.assert_unusable(await self.reply_with(
+            [{"domain": "synthetic_domain_579", "services": {f"s{i}": {} for i in range(3)}}],
+            limit=("MAX_SERVICE_NAMES", 1)))
+
+    async def test_a_list_over_the_domain_bound_is_unavailable(self):
+        self.assert_unusable(await self.reply_with(
+            [{"domain": f"d{i}", "services": {}} for i in range(3)],
+            limit=("MAX_SERVICE_LIST_DOMAINS", 2)))
+
+    async def test_a_body_that_is_not_a_list_is_unavailable(self):
+        self.assert_unusable(await self.reply_with({"domain": "light", "services": {}}))
+
+    async def test_a_row_that_is_not_a_mapping_is_unavailable(self):
+        self.assert_unusable(await self.reply_with(
+            [{"domain": "light", "services": {"turn_on": {}}}, "synthetic_bad_row"]))
+
+    async def test_a_row_with_a_bad_domain_or_services_is_unavailable(self):
+        for row in ({"domain": 7, "services": {}}, {"domain": "light", "services": []},
+                    {"domain": "light", "services": {3: {}}}):
+            with self.subTest(row=row):
+                self.assert_unusable(await self.reply_with([row]))
+
+    async def test_a_usable_small_list_still_reports_the_missing_service(self):
+        reply = await self.reply_with([{"domain": "light", "services": {"turn_on": {}}}])
+        self.assertEqual([MISSING_SERVICE], [item["target_service"] for item in missing_services(reply)])
+
+
 class SchemaTests(unittest.TestCase):
     def test_the_tool_schema_finding_types_equal_the_integrity_finding_types(self):
         from ha_mcp_engineering.integrity.models import FINDING_TYPES
@@ -657,14 +798,18 @@ class MergeTests(unittest.TestCase):
              ("a_d.y", "yaml"), ("a_d.t", "yaml")},
             {(item.service, item.origin) for item in merged.references})
 
-    def test_the_reader_is_authoritative_over_a_yaml_script_of_the_same_id(self):
+    def test_a_shadowed_yaml_script_is_kept_and_counted_for_the_query_to_skip(self):
+        # The reader's authority is judged at query time, so a YAML copy of the
+        # same id survives the build and is counted as shadowed (HAMCP579-R1-01).
         merged = self.merged(
             reader=self.refs("script", "a_d.reader", source_id="synthetic_same579"),
             reader_ids=["synthetic_same579"],
             yaml={"refs": self.refs("script", "a_d.yaml", source_id="synthetic_same579"),
-                  "script_ids": ["synthetic_same579"]})
-        self.assertEqual(["a_d.reader"], [item.service for item in merged.references])
-        self.assertEqual(0, merged.documents["yaml_script"])
+                  "script_ids": ["synthetic_same579", "synthetic_only579"]})
+        self.assertEqual(
+            {("a_d.reader", "script_reader"), ("a_d.yaml", "yaml")},
+            {(item.service, item.origin) for item in merged.references})
+        self.assertEqual((2, 1), (merged.documents["yaml_script"], merged.documents["yaml_script_shadowed"]))
 
     def test_a_failed_yaml_read_contributes_no_names_and_no_documents(self):
         merged = self.merged(yaml={
@@ -687,7 +832,15 @@ class MergeTests(unittest.TestCase):
                 automation=self.refs("automation", "a_d.1", "a_d.2"),
                 reader=self.refs("script", "a_d.3", "a_d.4", "a_d.5"))
         self.assertEqual(3, len(merged.references))
-        self.assertEqual(1, merged.gaps["service_reference_limit_exceeded"])
+        self.assertEqual(2, merged.gaps["service_reference_limit_exceeded"])
+
+    def test_automation_references_alone_are_capped_and_named(self):
+        from ha_mcp_engineering.dependency import provider
+
+        with patch.object(provider, "MAX_SERVICE_REFERENCES", 2):
+            merged = self.merged(automation=self.refs("automation", "a_d.1", "a_d.2", "a_d.3", "a_d.4", "a_d.5"))
+        self.assertEqual(2, len(merged.references))
+        self.assertEqual(3, merged.gaps["service_reference_limit_exceeded"])
 
 
 if __name__ == "__main__" and "--generate" in sys.argv:

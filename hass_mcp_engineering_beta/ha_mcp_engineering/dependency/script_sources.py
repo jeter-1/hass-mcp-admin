@@ -375,7 +375,10 @@ async def collect_script_diagnostics(
         refs, ref_gaps = extract_service_references(
             config, source_type="script", source_id=key, source_entity_id=entity,
         )
-        service_refs.extend(refs[: MAX_SERVICE_REFERENCES - len(service_refs)])
+        room = MAX_SERVICE_REFERENCES - len(service_refs)
+        service_refs.extend(refs[:room])
+        if len(refs) > room:
+            service_gaps["service_reference_limit_exceeded"] += len(refs) - room
         service_gaps.update(ref_gaps)
         if isinstance(config.get("sequence"), list):
             service_documents["script"] += 1

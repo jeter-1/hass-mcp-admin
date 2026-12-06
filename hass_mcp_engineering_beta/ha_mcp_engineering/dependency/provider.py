@@ -785,29 +785,30 @@ def _merged_service_references(
 
     HAMCP-579: each reference keeps the read that supplied it (``origin``), so
     a read whose authority is later withdrawn withholds only its own
-    references.  A script read through the script reader is authoritative over
-    a YAML copy of the same script id; a YAML source whose read failed
-    contributes nothing.  ``documents`` is keyed by origin.
+    references.  A YAML script that a script reader also read is kept here;
+    the integrity query skips it only while that reader is current, as entity
+    analysis does.  A YAML source whose read failed contributes nothing.
+    ``documents`` is keyed by origin; ``yaml_script_shadowed`` counts the YAML
+    scripts the reader covers.  Every origin counts against one total cap, and
+    each reference past it is counted in ``service_reference_limit_exceeded``.
     """
 
-    references = list(automation.references)
+    references = list(automation.references[:MAX_SERVICE_REFERENCES])
+    dropped = len(automation.references) - len(references)
     documents = {"automation": automation.documents.get("automation", 0)}
     gaps = dict(automation.gaps)
     reader_ids: set[str] = set()
 
-    def merge(extra: ServiceReferences | None, origin: str, *, skip: set[str] = frozenset()):
+    def merge(extra: ServiceReferences | None, origin: str):
+        nonlocal dropped
         if extra is None:
             return
         for code, count in extra.gaps.items():
             gaps[code] = gaps.get(code, 0) + count
         for item in extra.references:
-            if item.source_type == "script" and item.source_id in skip:
-                continue
             if len(references) >= MAX_SERVICE_REFERENCES:
-                gaps["service_reference_limit_exceeded"] = (
-                    gaps.get("service_reference_limit_exceeded", 0) + 1
-                )
-                break
+                dropped += 1
+                continue
             references.append(replace(item, origin=origin))
 
     if script_diagnostics is not None and script_diagnostics.service_references is not None:
@@ -830,11 +831,16 @@ def _merged_service_references(
             gaps=extra.gaps,
         )
         documents["yaml_template"] = 0 if "template" in failed else extra.documents.get("template", 0)
-        documents["yaml_script"] = (
+        documents["yaml_script"] = 0 if "script" in failed else len(yaml_sources.script_ids)
+        documents["yaml_script_shadowed"] = (
             0 if "script" in failed
-            else len([item for item in yaml_sources.script_ids if item not in reader_ids])
+            else len([item for item in yaml_sources.script_ids if item in reader_ids])
         )
-        merge(kept, "yaml", skip=reader_ids)
+        merge(kept, "yaml")
+    if dropped:
+        gaps["service_reference_limit_exceeded"] = (
+            gaps.get("service_reference_limit_exceeded", 0) + dropped
+        )
     return ServiceReferences(
         references=tuple(references), documents=documents, gaps=gaps,
     )
@@ -1623,7 +1629,12 @@ class DirectHaDependencyProvider(DependencySourceProvider):
                     action_config, source_type="automation",
                     source_id=internal_id, source_entity_id=source_entity_id,
                 )
-                service_refs.extend(refs)
+                room = MAX_SERVICE_REFERENCES - len(service_refs)
+                service_refs.extend(refs[:room])
+                if len(refs) > room:
+                    service_gaps["service_reference_limit_exceeded"] = (
+                        service_gaps.get("service_reference_limit_exceeded", 0) + len(refs) - room
+                    )
                 service_documents["automation"] += 1
                 for code, count in gaps.items():
                     service_gaps[code] = service_gaps.get(code, 0) + count

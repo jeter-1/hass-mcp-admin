@@ -473,7 +473,10 @@ async def collect_yaml_sources(
         refs, ref_gaps = extract_service_references(
             config, source_type=source_type, source_id=source_id, source_entity_id=entity,
         )
-        service_refs.extend(refs[: MAX_SERVICE_REFERENCES - len(service_refs)])
+        room = MAX_SERVICE_REFERENCES - len(service_refs)
+        service_refs.extend(refs[:room])
+        if len(refs) > room:
+            service_gaps["service_reference_limit_exceeded"] += len(refs) - room
         service_gaps.update(ref_gaps)
         if source_type != "script" or isinstance(config.get("sequence"), list):
             service_documents[source_type] += 1
