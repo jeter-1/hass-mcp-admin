@@ -3924,12 +3924,30 @@ class ConfigCheckRest:
     def __init__(self) -> None:
         self.requests: list[tuple[str, str]] = []
         self.validation_result: Any = {"result": "valid", "errors": None}
+        # HAMCP-603: an input_text update also reads the runtime state through
+        # GET /states/<id>; the websocket fake supplies the stored item.
+        self.state_source: Any = None
+
+    def _input_text_state(self, path: str) -> dict[str, Any] | None:
+        prefix = "/states/input_text."
+        if self.state_source is None or not path.startswith(prefix):
+            return None
+        item = self.state_source.stored("input_text", path[len(prefix):])
+        if item is None:
+            return None
+        initial = item.get("initial")
+        value = initial if isinstance(initial, str) and initial else "a" * max(
+            int(item.get("min") or 0), 1
+        )
+        return {"entity_id": path[len("/states/"):], "state": value}
 
     async def request(self, method: str, path: str, **_: Any) -> Any:
         require_core_authority(self, method, str(path))
         self.requests.append((method, str(path)))
         if (method, str(path)) == CONFIG_CHECK:
             return copy.deepcopy(self.validation_result)
+        if method == "GET" and (state := self._input_text_state(str(path))) is not None:
+            return state
         raise AssertionError(f"unreviewed REST request: {method} {path}")
 
 
@@ -3943,6 +3961,7 @@ class StorageHelperServiceTestCase(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.temp.name)
         self.ws = SyntheticStorageHelperWebSocket()
         self.rest = ConfigCheckRest()
+        self.rest.state_source = self.ws
         self.gateway = resources.ConfigurationResourceGateway(
             self.rest,  # type: ignore[arg-type]
             self.ws,  # type: ignore[arg-type]
@@ -4066,7 +4085,11 @@ class StorageHelperServiceTestCase(unittest.IsolatedAsyncioTestCase):
         for command in self.ws.commands:
             if command.get("type") != f"{kind}/update":
                 self.assertEqual({"type": f"{kind}/list"}, command)
+        state_read = ("GET", f"/states/{kind}.synthetic_item")
         for request in self.rest.requests:
+            # input_text edits also read the live state once (HAMCP-603 PR4).
+            if kind == "input_text" and updates and request == state_read:
+                continue
             self.assertEqual(CONFIG_CHECK, request)
 
     def persisted_text(self) -> str:
