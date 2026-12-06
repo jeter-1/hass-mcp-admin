@@ -20,7 +20,7 @@ from ..errors import (
 )
 from ..observability import METRICS
 from ..request_context import current_telemetry
-from ..sanitization import SANITIZATION_FAILURE_MARKER, TRUNCATION_SUFFIX, sanitize_untrusted_data
+from ..sanitization import SANITIZATION_FAILURE_MARKER, sanitize_untrusted_data
 from .paths import Route, request_url, require_route
 from .single_read import SINGLE_READ, session_options, response_text
 from . import logbook
@@ -49,11 +49,6 @@ def endpoint_category(path: str) -> str:
 # ``{message, path, code, ...}`` entries. The body was read and dropped, so the
 # caller saw only "HTTP 400". Only these routes and this status are read; the
 # reason is a closed, bounded, sanitized copy and never the raw body.
-PROVIDER_REASON_ROUTES = frozenset({
-    ("POST", "/template"),
-    ("POST", "/config/automation/config/{}"),
-    ("POST", "/config/script/config/{}"),
-})
 PROVIDER_REASON_STATUS = 400
 PROVIDER_REASON_MAX_BODY_CHARS = 16_384
 PROVIDER_REASON_MAX_TEXT_CHARS = 256
@@ -64,11 +59,31 @@ PROVIDER_REASON_MAX_CODE_CHARS = 64
 PROVIDER_REASON_UNAVAILABLE = {"reason_detail": "unavailable"}
 _REASON_CODE = re.compile(r"[A-Za-z0-9_.:-]+")
 _REASON_INT_LIMIT = 2**63
+# A cut is marked with plain dots, not TRUNCATION_SUFFIX: that suffix reads as an
+# Engineering marker, so the plan-content screen would rewrite a stored receipt
+# that carried it and the bounded reason would be lost.
+_REASON_CUT = "..."
 
 
-def provider_reason_route(method: str, template: str, status: int) -> bool:
+def provider_reason_route(method: str, route: Any, status: int) -> bool:
     """Whether Core's reply for this request carries a reason worth keeping."""
-    return status == PROVIDER_REASON_STATUS and (method, template) in PROVIDER_REASON_ROUTES
+    if status != PROVIDER_REASON_STATUS or method != "POST":
+        return False
+    return (route.template == "/template"
+            or route.template == "/config/automation/config/{}"
+            or route.template == "/config/script/config/{}")
+
+
+def _reason_code(value: Any, known_secrets: tuple[str, ...]) -> str | None:
+    """``value`` when it is a short closed-grammar code that survives the sanitizer unchanged."""
+    if (type(value) is not str or len(value) > PROVIDER_REASON_MAX_CODE_CHARS
+            or not _REASON_CODE.fullmatch(value)):
+        return None
+    safe = sanitize_untrusted_data(value, known_secrets=known_secrets).value
+    if (type(safe) is not str or len(safe) > PROVIDER_REASON_MAX_CODE_CHARS
+            or not _REASON_CODE.fullmatch(safe)):
+        return None
+    return safe
 
 
 def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str | None:
@@ -83,7 +98,7 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
     if type(safe) is not str:
         return SANITIZATION_FAILURE_MARKER
     if len(safe) > limit:
-        safe = safe[: limit - len(TRUNCATION_SUFFIX)] + TRUNCATION_SUFFIX
+        safe = safe[: limit - len(_REASON_CUT)] + _REASON_CUT
     return safe
 
 
@@ -139,9 +154,8 @@ def bounded_provider_reason(body: Any, known_secrets: tuple[str, ...] = ()) -> d
             path = _reason_path(entry.get("path"), secrets)
             if path is not None:
                 item["path"] = path
-            code = entry.get("code")
-            if (type(code) is str and len(code) <= PROVIDER_REASON_MAX_CODE_CHARS
-                    and _REASON_CODE.fullmatch(code)):
+            code = _reason_code(entry.get("code"), secrets)
+            if code is not None:
                 item["code"] = code
             kept.append(item)
         if kept:
@@ -182,8 +196,8 @@ def carried_provider_reason(details: Any) -> dict[str, Any]:
                     (type(s) is int or (type(s) is str and len(s) <= PROVIDER_REASON_MAX_SEGMENT_CHARS))
                     for s in path):
                 item["path"] = list(path)
-            code = entry.get("code")
-            if type(code) is str and len(code) <= PROVIDER_REASON_MAX_CODE_CHARS:
+            code = _reason_code(entry.get("code"), ())
+            if code is not None:
                 item["code"] = code
             items.append(item)
         if items:
@@ -280,10 +294,10 @@ class HomeAssistantRestClient:
                             "endpoint_category": category,
                             "provider_response_received": True,
                         }
-                        if provider_reason_route(method, route.template, response.status):
+                        if provider_reason_route(method, route, response.status):
                             details["provider_reason"] = bounded_provider_reason(
                                 text,
-                                (self.settings.ha_token, self.settings.access_secret),
+                                (self.settings.ha_token, getattr(self.settings, "access_secret", "")),
                             )
                         if response.status == 404 and route.template == "/states/{}":
                             error = EntityNotFoundError(details=details)

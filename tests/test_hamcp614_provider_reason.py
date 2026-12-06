@@ -14,6 +14,7 @@ import copy
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -31,11 +32,11 @@ from ha_mcp_engineering.clients import rest as rest_module  # noqa: E402
 from ha_mcp_engineering.clients.paths import rest_path  # noqa: E402
 from ha_mcp_engineering.clients.rest import (  # noqa: E402
     HomeAssistantRestClient,
-    PROVIDER_REASON_ROUTES,
     bounded_provider_reason,
     carried_provider_reason,
     provider_reason_route,
 )
+from ha_mcp_engineering.sanitization import marker_like_text  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
     AutomationNotFoundError,
     HomeAssistantApiError,
@@ -117,7 +118,9 @@ class ReasonShapeTests(unittest.TestCase):
         self.assertEqual(exact, "a" * limit)
         over = bounded_provider_reason(body({"message": "a" * (limit + 1)}))["message"]
         self.assertEqual(len(over), limit)
-        self.assertTrue(over.endswith("...<truncated>"))
+        self.assertTrue(over.endswith("..."))
+        # The cut is not marker-like, so the plan-content screen keeps the text.
+        self.assertFalse(marker_like_text(over))
 
     def test_whitespace_runs_collapse_to_one_line(self):
         reason = bounded_provider_reason(body({"message": "line one\n\n  line\ttwo\r\n"}))
@@ -171,6 +174,19 @@ class ReasonShapeTests(unittest.TestCase):
                 entry = bounded_provider_reason(body({"message": "m", "errors": [
                     {"message": "e", "code": code}]}))["errors"][0]
                 self.assertEqual("code" in entry, kept)
+
+    def test_a_secret_or_credential_shaped_code_is_dropped_not_carried(self):
+        short_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJ4In0.c2lnbmF0dXJl"
+        for secret_code in (PLANTED_ACCESS, PLANTED_TOKEN, short_jwt):
+            with self.subTest(code=secret_code):
+                reason = bounded_provider_reason(body({"message": "m", "errors": [
+                    {"message": "e", "code": secret_code},
+                    {"message": "f", "code": "required_key"}]}),
+                    (PLANTED_TOKEN, PLANTED_ACCESS))
+                text = json.dumps(reason)
+                self.assertNotIn(secret_code, text)
+                self.assertNotIn("code", reason["errors"][0])
+                self.assertEqual(reason["errors"][1]["code"], "required_key")
 
 
 class ReasonBoundConstantTests(unittest.TestCase):
@@ -408,17 +424,45 @@ class RouteAllowListTests(unittest.IsolatedAsyncioTestCase):
                 "POST", rest_path("/template"), body={"template": "{{ 21.5 }}"}, raw=True), "21.5")
 
     def test_the_allow_list_is_exactly_the_three_reviewed_routes(self):
-        self.assertEqual(PROVIDER_REASON_ROUTES, frozenset({
-            ("POST", "/template"),
-            ("POST", "/config/automation/config/{}"),
-            ("POST", "/config/script/config/{}"),
-        }))
-        self.assertTrue(provider_reason_route("POST", "/template", 400))
+        for template in ("/template", "/config/automation/config/{}", "/config/script/config/{}"):
+            with self.subTest(template=template):
+                self.assertTrue(provider_reason_route("POST", SimpleNamespace(template=template), 400))
         for method, template, status in (
             ("POST", "/template", 401), ("POST", "/template", 500), ("GET", "/template", 400),
             ("POST", "/config/scene/config/{}", 400), ("DELETE", "/config/script/config/{}", 400),
         ):
-            self.assertFalse(provider_reason_route(method, template, status))
+            with self.subTest(method=method, template=template, status=status):
+                self.assertFalse(provider_reason_route(
+                    method, SimpleNamespace(template=template), status))
+
+
+class ClientSecretsTests(unittest.IsolatedAsyncioTestCase):
+    """The client reads its secrets tolerantly: a lane has no access secret."""
+
+    async def post_with(self, settings, text):
+        sessions = FakeSessions(400, text)
+        with patch("ha_mcp_engineering.clients.rest.aiohttp.ClientSession", new=sessions):
+            with self.assertRaises(HomeAssistantApiError) as caught:
+                await HomeAssistantRestClient(settings).request(
+                    "POST", rest_path("/template"), body={"template": "x"}, raw=True)
+        return caught.exception.details["provider_reason"]
+
+    async def test_the_access_secret_is_removed_when_the_settings_have_one(self):
+        settings = SimpleNamespace(api_url="http://core/api", ha_timeout_seconds=10, ha_token=PLANTED_TOKEN,
+                                   access_secret=PLANTED_ACCESS)
+        reason = await self.post_with(settings, body({
+            "message": f"Error rendering template: {PLANTED_ACCESS} and {PLANTED_TOKEN}",
+            "errors": [{"message": "e", "code": PLANTED_ACCESS}]}))
+        self.assertNotIn(PLANTED_ACCESS, json.dumps(reason))
+        self.assertNotIn(PLANTED_TOKEN, json.dumps(reason))
+        self.assertIn("message", reason)
+
+    async def test_settings_without_an_access_secret_still_give_the_reason(self):
+        settings = SimpleNamespace(api_url="http://core/api", ha_timeout_seconds=10, ha_token=PLANTED_TOKEN)
+        reason = await self.post_with(settings, body({
+            "message": f"Error rendering template: {PLANTED_TOKEN} bad"}))
+        self.assertNotIn(PLANTED_TOKEN, json.dumps(reason))
+        self.assertTrue(reason["message"].startswith("Error rendering template:"))
 
 
 class RenderTemplateReplyTests(unittest.IsolatedAsyncioTestCase):
@@ -541,6 +585,29 @@ class ReceiptTests(plans.ConfigurationPlanTestCase):
         self.assertEqual(operation["execution_receipt"]["provider_reason"], reason)
         self.assertEqual(operation["failure_information"]["provider_reason"], reason)
         self.assertIs(operation["failure_information"]["mutation_dispatched"], False)
+        stored = self.repository.get(created["plan_id"])
+        self.assertEqual(
+            next(op for op in stored.operations
+                 if op.failure_information and op.failure_information.get("provider_reason"))
+            .failure_information["provider_reason"], reason)
+
+    async def test_a_cut_message_survives_the_receipt_and_the_stored_plan(self):
+        created = await self.create_hvac_plan()
+        await self.approve(created)
+        reason = bounded_provider_reason(body({"message": "w" * 400}))
+        self.assertEqual(len(reason["message"]),
+                         rest_module.PROVIDER_REASON_MAX_TEXT_CHARS)
+        self.gateway.fail_write_target = ("input_number", "input_number.hvac_target")
+        self.gateway.fail_write_exception = ConfigurationMutationNotDispatchedError(details={
+            "operation": "automation_configuration_write", "resource_id": "hvac_guard",
+            "reason": "configuration_write_rejected", "provider_status": 400,
+            "provider_response_received": True, "provider_reason": reason,
+        })
+        with self.assertRaises(plans.GovernanceError) as raised:
+            await self.service.apply(created["plan_id"], created["plan_hash"])
+        operation = next(op for op in raised.exception.details["operations"]
+                         if op["execution_receipt"].get("reason") == "configuration_write_rejected")
+        self.assertEqual(operation["execution_receipt"]["provider_reason"], reason)
         stored = self.repository.get(created["plan_id"])
         self.assertEqual(
             next(op for op in stored.operations
