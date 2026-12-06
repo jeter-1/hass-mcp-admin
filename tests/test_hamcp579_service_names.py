@@ -33,6 +33,16 @@ from tests.test_hamcp482_integrity_scripts_templates import Harness, home, seque
 GOLDEN = ROOT / "tests" / "fixtures" / "hamcp579" / "index_identity_golden.json"
 MISSING_SERVICE = "synthetic_domain_579.synthetic_missing_service"
 MISSING_DEVICE = "synthetic_device_579"
+# The six finding types the tip (79574858) reports. A query naming exactly
+# these is validated to the same list the tip's default query was.
+TIP_FINDING_TYPES = [
+    "missing_entity_reference",
+    "disabled_entity_reference",
+    "registry_only_entity_reference",
+    "unavailable_entity_reference",
+    "orphan_registry_candidate",
+    "unresolved_dynamic_reference",
+]
 
 
 def identity_scripts():
@@ -42,6 +52,26 @@ def identity_scripts():
         {"action": MISSING_SERVICE},
         {"action": "light.turn_on", "target": {"device_id": MISSING_DEVICE}},
     ))]
+
+
+async def prepared(harness, **query) -> dict:
+    """Run one first-page query; return its first page and prepared snapshot."""
+
+    before = set(harness.service.pagination_snapshots._values)
+    reply = await harness.integrity(limit=1, **query)
+    added = [
+        value for key, value in harness.service.pagination_snapshots._values.items()
+        if key not in before
+    ]
+    assert len(added) == 1, "the first page must have stored one prepared snapshot"
+    stored = added[0]
+    return {
+        "query_fingerprint": stored.query_fingerprint,
+        "evidence_fingerprint": stored.evidence_fingerprint,
+        "index_fingerprint": stored.index_fingerprint,
+        "diagnostic_fingerprint": stored.diagnostic_fingerprint,
+        "first_page_finding_ids": [item["finding_id"] for item in reply.data["findings"]],
+    }
 
 
 async def capture(harness: "Harness") -> dict:
@@ -54,10 +84,6 @@ async def capture(harness: "Harness") -> dict:
 
     await harness.setup_home(home(scripts=identity_scripts()))
     snapshot = harness.index.snapshot
-    reply = await harness.integrity(limit=1)
-    stored = list(harness.service.pagination_snapshots._values.values())
-    assert len(stored) == 1, "the first page must have stored one prepared snapshot"
-    prepared = stored[0]
     targets = sorted({item.target_entity_id for item in snapshot.findings})[:3]
     bindings = {
         entity_id: stable_hash(build_helper_dependency_risk_binding(
@@ -69,14 +95,12 @@ async def capture(harness: "Harness") -> dict:
         "snapshot_fingerprint": snapshot.fingerprint,
         "snapshot_generation": snapshot.generation,
         "finding_count": len(snapshot.findings),
-        "prepared_integrity_snapshot": {
-            "query_fingerprint": prepared.query_fingerprint,
-            "evidence_fingerprint": prepared.evidence_fingerprint,
-            "index_fingerprint": prepared.index_fingerprint,
-            "diagnostic_fingerprint": prepared.diagnostic_fingerprint,
-        },
         "helper_dependency_binding_hashes": bindings,
-        "first_page_finding_ids": [item["finding_id"] for item in reply.data["findings"]],
+        # A query that names the tip's six types: every identity of its
+        # prepared snapshot and its first page must be unchanged.
+        "tip_types_query": await prepared(harness, finding_types=TIP_FINDING_TYPES),
+        # The default query: at the tip it names exactly those six types.
+        "default_query": await prepared(harness),
     }
 
 
@@ -91,7 +115,17 @@ class IdentityUnchangedTests(unittest.IsolatedAsyncioTestCase):
     async def test_identity_values_equal_those_written_by_the_tip_code(self):
         golden = json.loads(GOLDEN.read_text())
         self.assertRegex(golden["provenance"]["source_commit"], r"^[0-9a-f]{40}$")
-        self.assertEqual(golden["values"], await capture(self.harness))
+        now = await capture(self.harness)
+        expected = dict(golden["values"])
+        default, default_now = expected.pop("default_query"), now.pop("default_query")
+        self.assertEqual(expected, now)
+        # The default query names every finding type, and a new type changes
+        # that list, so only its query fingerprint may differ from the tip's;
+        # every identity of the evidence it was built from is unchanged.
+        self.assertNotEqual(default.pop("query_fingerprint"), default_now.pop("query_fingerprint"))
+        default.pop("first_page_finding_ids")
+        default_now.pop("first_page_finding_ids")
+        self.assertEqual(default, default_now)
 
 
 if __name__ == "__main__" and "--generate" in sys.argv:
