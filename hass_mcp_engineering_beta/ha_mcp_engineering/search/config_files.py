@@ -121,9 +121,10 @@ Changes from the source:
   declaration being satisfied and not (HAMCP-584; every combination of up to
   ``MAX_WITHHELD_DECLARATIONS`` withheld declarations is tried, and more
   refuse; a withheld declaration is never evaluated as written, and one that
-  reads an input with a visibility declaration of its own refuses); a
-  withheld declaration the substitution does not depend on does not refuse
-  the item; ``selector`` and ``source_url`` are not
+  reads an input the combined visibility can hide, by a declaration of its
+  own other than ``true`` or by a section condition, refuses; an input with
+  ``visible: true`` cannot be hidden); a withheld declaration the
+  substitution does not depend on does not refuse the item; ``selector`` and ``source_url`` are not
   validated and ``min_version`` is not compared;
 - each item's body is the substituted configuration Core would run, but each
   blueprint default and instance input is withheld first at its written path
@@ -1872,8 +1873,9 @@ def _instance(
         raise _ItemNotRead("blueprint_refused")
     # A fixed truth stands for the declaration at every evaluation only while
     # the inputs it reads cannot be hidden (and so dropped) in between; a
-    # declaration that reads an input with a visibility declaration of its own
-    # is refused, from the blueprint alone.
+    # declaration that reads an input the combined visibility can hide (its
+    # own declaration other than `true`, or a section condition) is refused,
+    # from the blueprint alone. `visible: true` is not hideable.
     if any(
         blueprint.visibility.get(field, []) != []
         for declared in withheld_declarations

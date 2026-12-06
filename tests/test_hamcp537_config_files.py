@@ -1582,8 +1582,9 @@ def check_blueprint_declaration_bulk(m):
 
 def check_blueprint_declaration_hideable(m):
     # A withheld declaration is one fixed truth only while the inputs it reads
-    # cannot be hidden between its evaluations; one that reads an input with a
-    # visibility declaration of its own is refused, whatever the instance.
+    # cannot be hidden between its evaluations; one that reads an input the
+    # combined visibility can hide (its own declaration other than `true`, or
+    # a section condition) is refused, whatever the instance.
     same = {**DECL_INSTANCE, "message_in": HIDDEN_DEFAULT}
     gate = {"name": "Mode", "visible": {"field": "target_one", "operator": "exists"}}
     for kwargs in ({"section_visible": decl_gate(KNOWN)}, {"input_visible": decl_gate(KNOWN)},
