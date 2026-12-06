@@ -120,8 +120,10 @@ Changes from the source:
   substituted configuration, or what is shown of it, differs between the
   declaration being satisfied and not (HAMCP-584; every combination of up to
   ``MAX_WITHHELD_DECLARATIONS`` withheld declarations is tried, and more
-  refuse); a withheld declaration the substitution does not depend on does not
-  refuse the item; ``selector`` and ``source_url`` are not
+  refuse; a withheld declaration is never evaluated as written, and one that
+  reads an input with a visibility declaration of its own refuses); a
+  withheld declaration the substitution does not depend on does not refuse
+  the item; ``selector`` and ``source_url`` are not
   validated and ``min_version`` is not compared;
 - each item's body is the substituted configuration Core would run, but each
   blueprint default and instance input is withheld first at its written path
@@ -1620,6 +1622,15 @@ class _Blueprint:
                 visibility[key] = _combine_visible(section)
         return visibility
 
+    def declared_fields(self, path: tuple[str, ...]) -> tuple[str, ...]:
+        """The inputs a visibility declaration, as written, reads."""
+
+        declared = _dig(self.data, path)
+        if type(declared) is bool:
+            return ()
+        conditions = declared if isinstance(declared, list) else [declared]
+        return tuple(condition["field"] for condition in conditions)
+
     def prefiltered(self, ctx: _Context, rule: _RuleK) -> Any:
         if self._prefiltered is None and self._prefilter_cause is None:
             try:
@@ -1859,6 +1870,16 @@ def _instance(
     )
     if len(withheld_declarations) > MAX_WITHHELD_DECLARATIONS:
         raise _ItemNotRead("blueprint_refused")
+    # A fixed truth stands for the declaration at every evaluation only while
+    # the inputs it reads cannot be hidden (and so dropped) in between; a
+    # declaration that reads an input with a visibility declaration of its own
+    # is refused, from the blueprint alone.
+    if any(
+        blueprint.visibility.get(field, []) != []
+        for declared in withheld_declarations
+        for field in blueprint.declared_fields(declared)
+    ):
+        raise _ItemNotRead("blueprint_refused")
 
     values = dict(validated_use["input"])
     sources = dict.fromkeys(values, "instance")
@@ -1925,22 +1946,28 @@ def _instance(
         filtered.pop("blueprint")
         return _Substituted(raw, filtered)
 
-    outcome = resolve(blueprint.visibility)
     # A withheld declaration refuses the item only when what is shown of the
     # substitution depends on it (HAMCP-584): the outcome would otherwise
-    # disclose whether the declaration holds. Every combination of the
-    # withheld declarations is tried, whatever the actual one is, so the
-    # refusal does not itself depend on it.
-    # The whole set is resolved before the decision, so the work done (and a
-    # search-node or deadline failure inside it) is the same whichever
-    # combination first differs.
+    # disclose whether the declaration holds. A withheld declaration is never
+    # evaluated as written: its condition would read an input whose value may
+    # be the withheld operand (the comparison, and the raise on a withheld
+    # input, would then depend on the declaration), and a condition list stops
+    # at its first failing condition. Each is taken as one fixed truth, and
+    # every combination of them is resolved, whatever the actual declarations
+    # are; the work done (and a search-node or deadline failure inside it) is
+    # then the same whatever they are, and so is the outcome when the
+    # combinations agree.
+    outcome: Any = None
     differs = False
-    for combination in range(2 ** len(withheld_declarations) if withheld_declarations else 0):
+    for combination in range(2 ** len(withheld_declarations)):
         forced = {
             path: bool(combination >> index & 1)
             for index, path in enumerate(withheld_declarations)
         }
-        if not _identical(resolve(blueprint.visibility_with(forced)), outcome):
+        resolved = resolve(blueprint.visibility_with(forced))
+        if combination == 0:
+            outcome = resolved
+        elif not _identical(resolved, outcome):
             differs = True
     if differs:
         raise _ItemNotRead("blueprint_refused")

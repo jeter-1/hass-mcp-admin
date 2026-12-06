@@ -2184,16 +2184,21 @@ One newly reachable deletion is limited to Engineering's own trace store
   source cause `internal`, and the rows stay name-only. The configuration
   read's rule K screen decides what a body's corpus may show, and
   `known_secrets` widens to the gateway's redaction set. A blueprint item
-  whose visibility condition reads a withheld input value is always
-  refused as `blueprint_refused`. A blueprint item whose blueprint carries
-  a visibility declaration that rule K does not show as written (at a
-  withheld path, or with a secret operand) is refused as
-  `blueprint_refused` only when the substituted configuration, or what
-  is shown of it, differs between some assignment of those declarations
-  and the declarations as written (HAMCP-584); otherwise it is read. Every
-  assignment is tried before the decision, so the work done and a
-  search-node or deadline failure do not depend on which declarations
-  hold. At most four withheld declarations are tried; more are refused.
+  whose visibility condition, in a declaration rule K shows as written,
+  reads a withheld input value is refused as `blueprint_refused`. A blueprint
+  item whose blueprint carries a visibility declaration that rule K does not
+  show as written (at a withheld path, or with a secret operand) is refused
+  as `blueprint_refused` only when the substituted configuration, or what
+  is shown of it, differs between assignments of those declarations
+  (HAMCP-584); otherwise it is read. Such a declaration is never evaluated
+  as written: each is taken as one fixed truth and every assignment is
+  resolved, whatever the declarations are, so neither the outcome nor the
+  work done (a search-node or deadline failure included) depends on
+  whether a declaration holds or on the value of an input it reads, and a
+  condition that reads a withheld value is not an equality test on it. A
+  withheld declaration that reads an input which has a visibility
+  declaration of its own is refused, from the blueprint alone. At most four
+  withheld declarations are tried; more are refused.
   The audit holds a closed summary with no path, name
   or content. The ha-mcp automation, script and scene sub-calls are no
   longer reachable from `ha_search`, and there is no fallback to them; the

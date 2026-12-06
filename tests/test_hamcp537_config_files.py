@@ -1270,7 +1270,7 @@ def decl_inputs(section="grouped", section_visible=UNSET, input_visible=UNSET, e
     }
 
 
-def decl_result(m, inputs_yaml, *, extra=None, packaged=False, instance_inputs=None, body=None):
+def decl_result(m, inputs_yaml, *, extra=None, packaged=False, instance_inputs=None, body=None, **run_kwargs):
     """The read of the Decl item, for a blueprint ``input`` given as YAML."""
 
     bp_text = (
@@ -1286,7 +1286,7 @@ def decl_result(m, inputs_yaml, *, extra=None, packaged=False, instance_inputs=N
         if packaged else "automation:\n" + item
     )
     with blueprint_tree(instance, bp_text=bp_text, extra=extra) as root:
-        return run(m, root)
+        return run(m, root, **run_kwargs)
 
 
 def decl_run(m, inputs_yaml, **kwargs):
@@ -1475,14 +1475,14 @@ def check_blueprint_declaration_four(m):
         assert outcome == (None, "blueprint_refused"), (gate, outcome)
 
 
-def search_node_threshold(m, inputs):
+def search_node_threshold(m, inputs, **kwargs):
     """The least search-node cap under which the Decl read does not fail."""
 
     low, high = 1, 5000
     while low < high:
         middle = (low + high) // 2
         with mock.patch.object(m, "MAX_SEARCH_NODES", middle):
-            failed = decl_result(m, json.dumps(inputs)).outcome == "source_failed"
+            failed = decl_result(m, json.dumps(inputs), **kwargs).outcome == "source_failed"
         low, high = (middle + 1, high) if failed else (low, middle)
     return low
 
@@ -1500,6 +1500,104 @@ def check_blueprint_declaration_budget(m):
             assert decl_run(m, json.dumps(inputs)) == (None, "blueprint_refused"), name
     assert thresholds["holds"] == thresholds["does not hold"], thresholds
     assert 1 < thresholds["holds"] < 5000, thresholds
+
+
+def check_blueprint_declaration_oracle(m):
+    # R2-H1: a withheld declaration is never an equality oracle. The instance
+    # message is the default's, so the declaration decides nothing; the three
+    # gate values (a plain one that does not match, one that does not match
+    # either, and the withheld operand itself) must give one outcome, the
+    # read, without the operand, and the same work (the search-node cap at
+    # which the read starts to fail).
+    same = {**DECL_INSTANCE, "message_in": HIDDEN_DEFAULT}
+    for kwargs in ({"section_visible": decl_gate(KNOWN)}, {"input_visible": decl_gate(KNOWN)},
+                   {"section_visible": decl_gate(KNOWN), "input_visible": decl_gate(KNOWN)},
+                   {"section_visible": [decl_gate(KNOWN), decl_gate(OPEN)]},
+                   {"section_visible": [decl_gate(OPEN), decl_gate(KNOWN)]}):
+        inputs = decl_inputs(**kwargs)
+        outcomes, thresholds = [], []
+        for gate in (OPEN, CLOSED, KNOWN):
+            instance = {**same, "mode_gate": gate}
+            outcomes.append(decl_run(m, json.dumps(inputs), instance_inputs=instance))
+            thresholds.append(search_node_threshold(m, inputs, instance_inputs=instance))
+        assert all(outcome == outcomes[0] for outcome in outcomes), (kwargs, outcomes)
+        assert message_of(outcomes[0]) == HIDDEN_DEFAULT, (kwargs, outcomes)
+        assert KNOWN not in repr(outcomes), (kwargs, outcomes)
+        assert len(set(thresholds)) == 1 and 1 < thresholds[0] < 5000, (kwargs, thresholds)
+
+
+BULK = list(range(300))
+
+
+def check_blueprint_declaration_bulk(m):
+    # R2-H1: a condition list in a withheld declaration is not walked as
+    # written. Its second condition reads a public input that holds 300
+    # values (its operand is the withheld one), which the walk would visit only when the first comparison holds;
+    # so the nodes visited, the search-node cap at which the read fails and
+    # the deadline samples taken must be the same for either gate.
+    same = {**DECL_INSTANCE, "message_in": HIDDEN_DEFAULT, "bulk_in": BULK}
+    inputs = decl_inputs(
+        section_visible=[decl_gate(OPEN), {"field": "bulk_in", "operator": "not_eq", "value": KNOWN}],
+        extra_inputs={"bulk_in": {"name": "Bulk"}},
+    )
+    assert not shown_as_written(inputs, "grouped", "visible")
+    thresholds, samples = {}, {}
+    for name, gate in (("holds", OPEN), ("does not hold", CLOSED)):
+        instance = {**same, "mode_gate": gate}
+        assert message_of(decl_run(m, json.dumps(inputs), instance_inputs=instance)) == HIDDEN_DEFAULT, name
+        thresholds[name] = search_node_threshold(m, inputs, instance_inputs=instance)
+        calls = []
+
+        def clock():
+            calls.append(1)
+            return 0.0
+
+        decl_result(m, json.dumps(inputs), instance_inputs=instance, clock=clock)
+        samples[name] = len(calls)
+    assert thresholds["holds"] == thresholds["does not hold"], thresholds
+    assert 300 < thresholds["holds"] < 5000, thresholds
+    assert samples["holds"] == samples["does not hold"], samples
+    # A cap, or a deadline, anywhere between the two paths' old costs fails
+    # both reads or neither.
+    for cap in (thresholds["holds"] - 1, thresholds["holds"]):
+        failed = []
+        for gate in (OPEN, CLOSED):
+            with mock.patch.object(m, "MAX_SEARCH_NODES", cap):
+                result = decl_result(m, json.dumps(inputs), instance_inputs={**same, "mode_gate": gate})
+            failed.append(result.outcome)
+        assert failed[0] == failed[1], (cap, failed)
+    for sample in range(1, samples["holds"] + 2):
+        outcomes = []
+        for gate in (OPEN, CLOSED):
+            taken = []
+
+            def clock():
+                taken.append(1)
+                return 0.0 if len(taken) <= sample else 100.0
+
+            result = decl_result(m, json.dumps(inputs), instance_inputs={**same, "mode_gate": gate}, clock=clock)
+            outcomes.append((result.outcome, result.cause))
+        assert outcomes[0] == outcomes[1], (sample, outcomes)
+
+
+def check_blueprint_declaration_hideable(m):
+    # A withheld declaration is one fixed truth only while the inputs it reads
+    # cannot be hidden between its evaluations; one that reads an input with a
+    # visibility declaration of its own is refused, whatever the instance.
+    same = {**DECL_INSTANCE, "message_in": HIDDEN_DEFAULT}
+    gate = {"name": "Mode", "visible": {"field": "target_one", "operator": "exists"}}
+    for kwargs in ({"section_visible": decl_gate(KNOWN)}, {"input_visible": decl_gate(KNOWN)},
+                   {"section_visible": [{"field": "target_one", "operator": "exists"}, decl_gate(KNOWN)]}):
+        assert message_of(decl_body(m, instance_inputs=same, **kwargs)) == HIDDEN_DEFAULT, kwargs
+        outcome = decl_body(m, instance_inputs=same, extra_inputs={"mode_gate": gate}, **kwargs)
+        assert outcome == (None, "blueprint_refused"), (kwargs, outcome)
+    outcome = decl_body(m, instance_inputs=same, extra_inputs={"mode_gate": {**gate, "visible": False}},
+                        section_visible=decl_gate(KNOWN))
+    assert outcome == (None, "blueprint_refused"), outcome
+    # A declaration that reads nothing (a boolean) is not refused for it.
+    extra = {"mode_gate": gate, "api_key": {"default": "plain-key-SYNTHETIC", "visible": True}}
+    assert not shown_as_written(decl_inputs(extra_inputs=extra), "api_key", "visible")
+    assert message_of(decl_body(m, instance_inputs=same, extra_inputs=extra)) == HIDDEN_DEFAULT
 
 
 def check_blueprint_declaration_nan(m):
@@ -1819,15 +1917,20 @@ MUTANTS = (
     ("visibility_in_data", '    if condition["field"] in data and withheld(condition["field"]):\n', '    if withheld(condition["field"]):\n', "check_blueprint_visibility_public"),
     ("visibility_over_refusal", "        for name in _get_hidden_fields(visibility, values, withheld):\n", '        if any(withheld(n) for n in values):\n            raise _ItemNotRead("blueprint_refused")\n        for name in _get_hidden_fields(visibility, values, withheld):\n', "check_blueprint_success"),
     ("visibility_refuse_all", '    if condition["field"] in data and withheld(condition["field"]):\n', "    if True:\n", "check_blueprint_visibility_public"),
-    ("declaration_guard", "        if not _identical(resolve(blueprint.visibility_with(forced)), outcome):\n", "        if False:\n", "check_blueprint_declaration_withheld"),
+    ("declaration_guard", "        elif not _identical(resolved, outcome):\n", "        elif False:\n", "check_blueprint_declaration_withheld"),
     ("declaration_refuse_all", "    if len(withheld_declarations) > MAX_WITHHELD_DECLARATIONS:\n", "    if withheld_declarations:\n", "check_blueprint_declaration_independent"),
     ("declaration_cap", "    if len(withheld_declarations) > MAX_WITHHELD_DECLARATIONS:\n", "    if False:\n", "check_blueprint_declaration_cap"),
     ("declaration_cap_off_by_one", "    if len(withheld_declarations) > MAX_WITHHELD_DECLARATIONS:\n", "    if len(withheld_declarations) >= MAX_WITHHELD_DECLARATIONS:\n", "check_blueprint_declaration_cap"),
     ("declaration_forced", "            return forced[path] if path in forced else (holder or {}).get(\"visible\")\n", "            return (holder or {}).get(\"visible\")\n", "check_blueprint_declaration_withheld"),
     ("declaration_forced_value", "            return forced[path] if path in forced else (holder or {}).get(\"visible\")\n", "            return True if path in forced else (holder or {}).get(\"visible\")\n", "check_blueprint_declaration_withheld"),
-    ("declaration_combinations", "    for combination in range(2 ** len(withheld_declarations) if withheld_declarations else 0):\n", "    for combination in range(1 if withheld_declarations else 0):\n", "check_blueprint_declaration_combination"),
-    ("declaration_combinations_capped", "    for combination in range(2 ** len(withheld_declarations) if withheld_declarations else 0):\n", "    for combination in range(2 ** min(len(withheld_declarations), 3) if withheld_declarations else 0):\n", "check_blueprint_declaration_four"),
-    ("declaration_early_exit", "            differs = True\n", "            raise _ItemNotRead(\"blueprint_refused\")\n", "check_blueprint_declaration_budget"),
+    ("declaration_combinations", "    for combination in range(2 ** len(withheld_declarations)):\n", "    for combination in range(1):\n", "check_blueprint_declaration_combination"),
+    ("declaration_combinations_capped", "    for combination in range(2 ** len(withheld_declarations)):\n", "    for combination in range(2 ** min(len(withheld_declarations), 3)):\n", "check_blueprint_declaration_four"),
+    ("declaration_as_written", "        resolved = resolve(blueprint.visibility_with(forced))\n", "        resolved = resolve(blueprint.visibility if combination == 0 else blueprint.visibility_with(forced))\n", "check_blueprint_declaration_oracle"),
+    ("declaration_as_written_bulk", "        resolved = resolve(blueprint.visibility_with(forced))\n", "        resolved = resolve(blueprint.visibility if combination == 0 else blueprint.visibility_with(forced))\n", "check_blueprint_declaration_bulk"),
+    ("declaration_hideable", "        blueprint.visibility.get(field, []) != []\n", "        False\n", "check_blueprint_declaration_hideable"),
+    ("declaration_hideable_false", "        blueprint.visibility.get(field, []) != []\n", "        blueprint.visibility.get(field, []) is False\n", "check_blueprint_declaration_hideable"),
+    ("declaration_fields_first", '        return tuple(condition["field"] for condition in conditions)\n', '        return tuple(condition["field"] for condition in conditions[:1])\n', "check_blueprint_declaration_hideable"),
+    ("declaration_fields_bool", "        if type(declared) is bool:\n            return ()\n", "", "check_blueprint_declaration_hideable"),
     ("declaration_identical_nan", "    if type(first) is float and first != first:\n", "    if False:\n", "check_blueprint_declaration_nan"),
     ("declaration_combination_bit", "            path: bool(combination >> index & 1)\n", "            path: bool(combination >> index & 1) and index == 0\n", "check_blueprint_declaration_combination"),
     ("declaration_identical_type", "    if type(first) is not type(second):\n        return False\n", "", "check_blueprint_declaration_type"),
@@ -1876,6 +1979,12 @@ EQUIVALENT = {
         "each path-dependent withholding is already in it; the corpus walk only "
         "adds how a kept scalar is shown (a mint string as a name), which then "
         "differs from the declaration as written at any path",
+    ),
+    "declaration_early_exit": (
+        "            differs = True\n", "            raise _ItemNotRead(\"blueprint_refused\")\n",
+        "every combination is resolved whatever the actual declarations are, "
+        "so stopping at the first difference does the same work for any "
+        "declaration (check_blueprint_declaration_oracle pins that work)",
     ),
     "o_nofollow": (
         "os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC", "os.O_RDONLY | os.O_CLOEXEC",
