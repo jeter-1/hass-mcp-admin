@@ -263,6 +263,10 @@ class TraceSnapshotService:
         # newest detail the watch fetched (D11 F1).
         self.unreadable_evictions = {}
         self.ring_sizes = {}
+        # HAMCP-611 (R2): stored automation ID -> watch ID of the watches the
+        # last index refresh held, ``None`` until the index was first
+        # observed. In process only, replaced whole; read without I/O.
+        self.watched_ids = None
         # HAMCP-546 (PR C, Q2), kept the same way: watch ID -> failed_conditions
         # runs not stored because the watch held their path.
         self.duplicate_blocked = {}
@@ -644,6 +648,7 @@ class TraceSnapshotService:
                  for w in sorted(index["watches"], key=lambda w: w["watch_id"])
                  for basis in (self._stuck_basis(w, index, now_ms),) if basis is not None]
         stuck.sort(key=lambda row: (-row[0], row[2]["watch_id"]))
+        self.watched_ids = {w["automation_id"]: w["watch_id"] for w in index["watches"]}
         self.summary = {
             "status": "observed", "active": len(index["watches"]), "limit": c.MAX_WATCHES,
             **{key: value for key, value in self._lifecycle(index, now_ms).items()
@@ -674,6 +679,25 @@ class TraceSnapshotService:
         if summary is None:
             return {"status": "not_yet_observed"}
         return sanitize_trace_detail(summary, known_secrets=self.known_secrets).value
+
+    def watch_state(self, automation_id):
+        """HAMCP-611 (R2): whether an automation is watched, from memory only.
+
+        No disk I/O, store lock or Core call. ``None`` before the watch list
+        was first observed (the caller must not read that as unwatched).
+        Otherwise ``watched`` and, for a watch, the run ring size its newest
+        fetched detail states (``ring_size_source`` says whether that is the
+        automation's config or Core's assumed default).
+        """
+
+        watched = self.watched_ids
+        if watched is None or type(automation_id) is not str:
+            return None
+        watch_id = watched.get(self._persisted(automation_id))
+        if watch_id is None:
+            return {"watched": False}
+        size, source = self.ring_sizes.get(watch_id, (CORE_DEFAULT_STORED_TRACES, RING_ASSUMED))
+        return {"watched": True, "ring_size": size, "ring_size_source": source}
 
     @staticmethod
     def _dirty(index):
