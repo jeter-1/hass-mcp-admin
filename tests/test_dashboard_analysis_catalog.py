@@ -111,6 +111,9 @@ def _without_hamcp242_health_disclosure(case, descriptor):
     return descriptor
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_old_native_descriptors_are_identical_and_only_one_is_added(self):
         from ha_mcp_engineering.tools import get_registered_server
@@ -155,7 +158,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "list_zones", "list_todo_lists",  # + HAMCP-591
                           "get_system_health",  # + HAMCP-591
                           "get_overview",  # + HAMCP-591
-                          "get_script_config"})  # + HAMCP-592 PR-5
+                          "get_script_config",  # + HAMCP-592 PR-5
+                          "list_assistant_exposure"})  # + HAMCP-600
         # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         current = without_hamcp594_descriptor_changes(self, current)
@@ -185,8 +189,10 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         from hamcp226_228_descriptor_changes import (without_hamcp226_descriptor_change,
                                                      without_hamcp228_capture_changes)
         from hamcp473_descriptor_changes import without_hamcp473_descriptor_change  # + HAMCP-473
+        from hamcp579_descriptor_changes import without_hamcp579_descriptor_change  # + HAMCP-579
         current["configuration_integrity_analysis"] = without_hamcp226_descriptor_change(
-            self, without_hamcp473_descriptor_change(self, current["configuration_integrity_analysis"]))
+            self, without_hamcp473_descriptor_change(self, without_hamcp579_descriptor_change(
+                self, current["configuration_integrity_analysis"])))
         current["capture_automation_baseline"] = without_hamcp228_capture_changes(
             self, current["capture_automation_baseline"],
             baseline["descriptors"]["capture_automation_baseline"]["description"])
@@ -369,6 +375,7 @@ class InnerPayloadTests(unittest.TestCase):
             self.assertNotIn("synthetic-private-value", str(error.exception))
 
 
+@signed_reference_required
 class AssembledTests(unittest.IsolatedAsyncioTestCase):
     """Real locked SDK, real admission/hash/projection/page work, loopback only.
 

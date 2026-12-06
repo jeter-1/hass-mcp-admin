@@ -1,11 +1,13 @@
 """HAMCP-596 (Q-B C1): a file item whose id or key was withheld is counted.
 
-Synthetic fixtures only. The credential-word screen withholds an automation id
-that contains a word such as "auth", and Rule K withholds a script key equal
-to a known secret. Such an item ties to no loaded entity, so its entity is
-name-only (``body_not_read``, counted in entities). The closed code
-``not_searched`` ``body_id_withheld`` now counts those file items, in items.
-No guard changes: the id is still never tied, compared or shown.
+Synthetic fixtures only. An automation id equal to a configured known secret,
+and a script key equal to one, are withheld. Such an item ties to no loaded
+entity, so its entity is name-only (``body_not_read``, counted in entities).
+The closed code ``not_searched`` ``body_id_withheld`` now counts those file
+items, in items. No guard changes: the id is still never tied, compared or
+shown. HAMCP-598 (D17): a credential word in an id or alias no longer
+withholds it (tests/test_hamcp598_identity_words.py), so these fixtures are
+known secrets, not words.
 """
 
 from __future__ import annotations
@@ -23,9 +25,9 @@ from tests import test_hamcp481_native_search_engine as w3  # noqa: E402
 from tests.test_hamcp481_native_search_engine import BODIES, reasons_of  # noqa: E402
 from ha_mcp_engineering.search import reply  # noqa: E402
 
-# Synthetic ids the credential-word screen withholds (substring match).
-WITHHELD_IDS = ("synthetic_auth_1700000000002", "synthetic_session_1700000000002",
-                "synthetic_private_1700000000002", "synthetic_cookie_1700000000002")
+# Synthetic ids that are configured known secrets, so the search withholds them.
+WITHHELD_IDS = ("synthetic_known_a_1700000000002", "synthetic_known_b_1700000000002",
+                "synthetic_known_c_1700000000002", "synthetic_known_d_1700000000002")
 NOT_READ = ("not_searched", "automation", "body_not_read")
 ID_WITHHELD = ("not_searched", "automation", "body_id_withheld")
 
@@ -38,8 +40,10 @@ class BodyIdWithheldTests(w3.World):
 
     def bind_porch(self, item_id):
         """The loaded porch entity, its registry row and its file item all
-        carry ``item_id``, as Core would after loading that item."""
+        carry ``item_id``, as Core would after loading that item. The id is a
+        configured known secret, so the search withholds it."""
 
+        self.secrets = (item_id,)
         for row in self.values["config/entity_registry/list"]:
             if row["entity_id"] == "automation.porch_lights":
                 row["unique_id"] = item_id
@@ -93,6 +97,7 @@ class BodyIdWithheldTests(w3.World):
         self.bind_porch(WITHHELD_IDS[0])
         unloaded = {**BODIES["automation.porch_lights"], "id": WITHHELD_IDS[1], "alias": "Unloaded"}
         porch = {**BODIES["automation.porch_lights"], "id": WITHHELD_IDS[0]}
+        self.secrets = WITHHELD_IDS[:2]
         self.files = self.tree(automations=[BODIES["automation.morning"], porch, unloaded])
         result = await self.go(query="porch", search_types=["automation"])
         self.assertEqual(reasons_of(result), {NOT_READ: 1, ID_WITHHELD: 2})
@@ -105,7 +110,8 @@ class BodyIdWithheldTests(w3.World):
         porch = {key: value for key, value in BODIES["automation.porch_lights"].items() if key != "id"}
         self.drop_registry("automation.porch_lights")
         del self.state("automation.porch_lights")["attributes"]["id"]
-        for alias in ("Porch lights", "Porch auth lights"):
+        self.secrets = ("Porch hidden lights",)
+        for alias in ("Porch lights", "Porch hidden lights"):
             with self.subTest(alias=alias):
                 self.files = self.tree(automations=[BODIES["automation.morning"], {**porch, "alias": alias}])
                 result = await self.go(query="porch", search_types=["automation"])

@@ -230,7 +230,8 @@ from .configuration_definitions import registered_tool as configuration_definiti
 from .helper_settings import registered_tool as helper_settings_tool
 from .script_config import registered_tool as script_config_tool
 from .native_reads import (
-    registered_assistant_exposure_tool, registered_categories_tool, registered_dashboard_resources_tool,
+    registered_assistant_exposure_list_tool, registered_assistant_exposure_tool, registered_categories_tool,
+    registered_dashboard_resources_tool,
     registered_groups_tool, registered_helpers_tool, registered_labels_tool, registered_overview_tool,
     registered_scenes_tool, registered_system_health_tool, registered_todo_lists_tool, registered_zones_tool,
 )
@@ -260,6 +261,7 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_integration_inspection": integ
                     "list_helpers": registered_helpers_tool(),
                     "list_dashboard_resources": registered_dashboard_resources_tool(),
                     "get_assistant_exposure": registered_assistant_exposure_tool(),
+                    "list_assistant_exposure": registered_assistant_exposure_list_tool(),
                     "list_zones": registered_zones_tool(),
                     "list_todo_lists": registered_todo_lists_tool(),
                     "get_system_health": registered_system_health_tool(),

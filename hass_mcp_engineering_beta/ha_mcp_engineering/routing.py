@@ -60,6 +60,7 @@ from .request_context import (
     begin_request,
     current_telemetry,
     end_request,
+    screened_session_label,
 )
 
 
@@ -185,7 +186,7 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "get_history_slices", "get_incident_logs", "get_integration_inspection",
             "get_script_trace", "get_statistics", "get_trace_snapshot",
             "get_unregistered_entities", "handoff_generation",
-            "incident_correlation", "list_automations", "list_categories",
+            "incident_correlation", "list_assistant_exposure", "list_automations", "list_categories",
             "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",
             "list_entity_registry", "list_execution_tasks", "list_groups",
             "list_helpers", "list_labels", "list_scenes", "list_todo_lists", "list_trace_snapshots",
@@ -209,7 +210,8 @@ CONTINUATION_CURSOR_MAX_CHARS = {
             "dashboard_integrity_analysis", "get_automation_trace", "get_backup_inventory",
             "get_change_plan", "get_helper_settings", "get_integration_inspection",
             "get_script_trace", "get_statistics",
-            "get_unregistered_entities", "list_automations", "list_categories",
+            "get_unregistered_entities", "list_assistant_exposure", "list_automations",
+            "list_categories",
             "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",
             "list_entity_registry",
             "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_scenes",
@@ -388,6 +390,14 @@ _TRACE_SNAPSHOT_FIELDS = {
                                              "priority", "displace", "include_lapsed",
                                              "include_condition_failures", "drop_snapshots"}),
 }
+
+
+def _session_label_audit(label: str | None) -> dict[str, object]:
+    """HAMCP-602 (D8): the audit fields for a client-sent, non-authoritative label."""
+
+    if label is None:
+        return {}
+    return {"session_label": label, "session_label_authoritative": False}
 
 
 def _delegated_audit_attribution(
@@ -879,6 +889,9 @@ class AuthenticatedMcpGateway:
         client_ip = self._client_ip(scope)
         caller_id = self._caller_id(client_ip)
         telemetry.caller_id = caller_id
+        telemetry.session_label = screened_session_label(
+            self._header(scope, b"x-session-label"), known_secrets=self._known_secrets
+        )
         tool_name = None
         log_tool_name = None
         rpc_method = None
@@ -1819,6 +1832,11 @@ class AuthenticatedMcpGateway:
                     # other value; the value itself never enters audit.
                     summary_flag = parameters.get("summary", False)
                     audit_parameters["summary"] = summary_flag if type(summary_flag) is bool else None
+                    # HAMCP-615: the export flag the same way, kept only when
+                    # the caller sent it so other calls audit as before.
+                    if "export" in parameters:
+                        export_flag = parameters["export"]
+                        audit_parameters["export"] = export_flag if type(export_flag) is bool else None
                 elif tool_name in ("get_automation_trace", "get_script_trace"):
                     # HAMCP-446: the summary cursor never enters audit (as
                     # HAMCP-475); the view is kept only when it is a view.
@@ -2021,6 +2039,7 @@ class AuthenticatedMcpGateway:
                     access=access,
                     authenticated=True,
                     caller_id=caller_id,
+                    session_label=telemetry.session_label,
                     parameters=audit_parameters,
                     result_status=(
                         telemetry.result_status
@@ -2102,6 +2121,7 @@ class AuthenticatedMcpGateway:
                         "request_id": request_id,
                         "authenticated": True,
                         "caller_id": caller_id,
+                        **_session_label_audit(telemetry.session_label),
                         "mcp_method": rpc_method or "invalid",
                         "result_status": "failure",
                         "error_code": telemetry.error_code,

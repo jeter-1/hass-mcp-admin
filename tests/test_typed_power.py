@@ -369,7 +369,7 @@ class PowerBoundaryTests(unittest.TestCase):
         self.assertEqual(set(tool.parameters['properties']), {'entity_id','action','operation_id'})
         self.assertEqual(tool.parameters['properties']['action']['enum'], ['turn_on','turn_off'])
         self.assertFalse(tool.annotations.readOnlyHint)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
         self.assertEqual(capability_for_tool('control_power')['provider'], 'upstream_typed_power')
         self.assertEqual(routing_for_tool('control_power').fallback_providers, ())
         matrix = next(x for x in CAPABILITY_PROVIDER_MATRIX if x['tool']=='control_power')
@@ -457,6 +457,9 @@ class PowerGatewayTests(unittest.TestCase):
             self.assertIsNone(seen[0].ordinary_power_binding)
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class PowerSignedAuthorityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from tests.test_core_update_continuity import CoreContinuityTests
@@ -488,6 +491,7 @@ class PowerSignedAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(guard.revalidate(token,commits)); guard.finish(commits)
         self.assertIsNone(await guard.acquire(target))
 
+    @signed_reference_required
     async def test_missing_signed_positive_authority_cannot_grant_power(self):
         self.fixture.raw = self.fixture.signer.journal_raw(entries=[])
         runtime, _ = await self.fixture.runtime()

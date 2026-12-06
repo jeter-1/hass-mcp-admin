@@ -1400,6 +1400,17 @@ async def _trace_item_id(automation_id: Any) -> tuple[Any, str | None]:
     return item_id, (automation_id if entry is not None else None)
 
 
+def _trace_watch_notice():
+    """HAMCP-610 (N1): the in-memory trace watch notice, or ``None``; never raises."""
+
+    try:
+        from ..trace_snapshots.runtime import TRACE_SNAPSHOTS
+
+        return TRACE_SNAPSHOTS.trace_notice()
+    except Exception:
+        return None
+
+
 @mcp.tool()
 async def list_automation_traces(
     automation_id: str,
@@ -1437,13 +1448,32 @@ async def list_automation_traces(
         with_trigger=True,
     )
     slim = [header.row() for header in normalized.headers]
+    watch_notice = _trace_watch_notice()
     # HAMCP-508 SI-5: the list is Core's stored ring, not every recent run.
     runs = sum(not header.not_triggered for header in normalized.headers)
     not_triggered = len(slim) - runs
     # The headers come newest first; a page is a window over them.
     ordered = slim if order == "newest" else slim[::-1]
     page = ordered[offset : offset + limit]
-    return dump({
+    retention = {
+        "source": "core_stored_trace_ring",
+        "default_stored_traces": CORE_DEFAULT_STORED_TRACES,
+        "stored_traces_read": False,
+        "runs_ring_returned": runs,
+        "not_triggered_ring_returned": not_triggered,
+        "ring_full": max(runs, not_triggered) >= CORE_DEFAULT_STORED_TRACES,
+        "note": (
+            "Core keeps only the newest traces per ring for each automation "
+            "(default 5; the automation's trace.stored_traces overrides it). "
+            "Older runs are not in this list."
+        ),
+    }
+    watch = _trace_watch_disclosure(
+        item_id, max(runs, not_triggered), retention["ring_full"], normalized.source_truncated)
+    if watch is not None:
+        retention["watch"] = watch
+        retention["ring_full"] = watch.pop("ring_full")
+    reply = {
         "automation_id": entity_id,
         "traces": page,
         "returned": len(page),
@@ -1452,20 +1482,62 @@ async def list_automation_traces(
         "order": order,
         "has_more": offset + len(page) < len(slim),
         "source_truncated": normalized.source_truncated,
-        "retention": {
-            "source": "core_stored_trace_ring",
-            "default_stored_traces": CORE_DEFAULT_STORED_TRACES,
-            "stored_traces_read": False,
-            "runs_ring_returned": runs,
-            "not_triggered_ring_returned": not_triggered,
-            "ring_full": max(runs, not_triggered) >= CORE_DEFAULT_STORED_TRACES,
-            "note": (
-                "Core keeps only the newest traces per ring for each automation "
-                "(default 5; the automation's trace.stored_traces overrides it). "
-                "Older runs are not in this list."
-            ),
-        },
-    })
+        "retention": retention,
+    }
+    if watch_notice is not None:
+        reply["watch_notice"] = watch_notice
+    return dump(reply)
+
+
+def _trace_watch_disclosure(
+    item_id: Any, ring_count: int, default_full: bool, source_truncated: bool = False,
+) -> dict[str, Any] | None:
+    """HAMCP-611 (R2) and HAMCP-504: what the trace watch says about this ring.
+
+    In-memory only (no disk, no Core read, nothing dispatched). A watched
+    automation's ring size is the one its newest fetched detail stated, so
+    ``ring_full`` follows it instead of the assumed 5; an unwatched
+    automation's full ring comes with a suggest-only offer of the watch,
+    since runs older than the ring are gone from Core and a failure between
+    two looks leaves no evidence. Nothing is returned when the ring is not
+    full and the automation is not watched, so the common reply is unchanged.
+    A list Core sent past the normalizer's bound is only a window over the
+    ring, so its count cannot show spare capacity: a watched ring stays full
+    when the list is truncated, even below the learned size (a complete list
+    still compares the count with the learned size).
+    """
+
+    from ..trace_snapshots.runtime import TRACE_SNAPSHOTS
+
+    state = TRACE_SNAPSHOTS.watch_state(item_id)
+    watched = None if state is None else state["watched"]
+    size = CORE_DEFAULT_STORED_TRACES
+    source = "assumed_default"
+    if watched is True:
+        size, source = state["ring_size"], state["ring_size_source"]
+    full = (source_truncated or ring_count >= size) if watched is True else default_full
+    if watched is not True and not full:
+        return None
+    block: dict[str, Any] = {
+        "watched": watched, "ring_full": full, "ring_size": size, "ring_size_source": source,
+    }
+    if watched is True:
+        block["note"] = (
+            "A trace watch captures this automation's new runs; this list is still only "
+            "Core's ring.")
+    else:
+        block["runs_may_have_rotated"] = True
+        block["note"] = (
+            "The ring is full, so older runs may already be gone from Core and no copy is kept "
+            "for an automation nobody watches. watched is null when the watch list has not been "
+            "read yet.")
+        if type(item_id) is str and AUTOMATION_CONFIG_ID_PATTERN.fullmatch(item_id):
+            block["watch_offer"] = {
+                "tool": "set_automation_trace_watch",
+                "arguments": {"action": "add", "automation_id": item_id, "mode": "failures"},
+                "suggestion_only": True,
+            }
+    return block
 
 
 def _trace_step_group(path: Any) -> str | None:
@@ -1633,6 +1705,9 @@ async def get_automation_trace(
     }
     if entity_id is not None:
         metadata["automation_id"] = entity_id
+    watch_notice = _trace_watch_notice()
+    if watch_notice is not None:
+        metadata["watch_notice"] = watch_notice
     return json.dumps(
         {
             "success": True,
@@ -1675,6 +1750,9 @@ async def _automation_trace_full(
     }
     if entity_id is not None:
         metadata["automation_id"] = entity_id
+    watch_notice = _trace_watch_notice()
+    if watch_notice is not None:
+        metadata["watch_notice"] = watch_notice
     if sections is not None:
         metadata["sections"] = sorted(sections)
     if deduplicate:
@@ -3356,6 +3434,9 @@ AUDIT_PAGE_TRAILER_KEY = "_page"
 MAX_AUDIT_CURSOR_CHARS = 512
 _AUDIT_CURSOR_KEY = secrets.token_bytes(32)
 _AUDIT_CURSOR_FIELDS = frozenset({"v", "file", "event", "before", "prefix"})
+# HAMCP-615: only an export cursor carries these, so every other cursor is
+# byte-for-byte what it was.
+_AUDIT_EXPORT_CURSOR_FIELDS = _AUDIT_CURSOR_FIELDS | {"export", "page"}
 
 
 def _audit_digest(value: str) -> str:
@@ -3448,15 +3529,21 @@ def _audit_whole_rows(handle: Any) -> tuple[int, Any]:
     return offset, mac
 
 
-def _encode_audit_cursor(*, file: str, event: str, before: int, prefix: str) -> str:
+def _encode_audit_cursor(
+    *, file: str, event: str, before: int, prefix: str, export: str = "", page: int = 0
+) -> str:
+    fields: dict[str, Any] = {
+        "v": 1,
+        "file": file,
+        "event": event,
+        "before": int(before),
+        "prefix": prefix,
+    }
+    if export:
+        fields["export"] = export
+        fields["page"] = int(page)
     payload = json.dumps(
-        {
-            "v": 1,
-            "file": file,
-            "event": event,
-            "before": int(before),
-            "prefix": prefix,
-        },
+        fields,
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -3491,7 +3578,7 @@ def _decode_audit_cursor(cursor: str) -> dict[str, Any]:
         value = json.loads(payload.decode("utf-8"))
         if (
             not isinstance(value, dict)
-            or set(value) != _AUDIT_CURSOR_FIELDS
+            or set(value) not in (_AUDIT_CURSOR_FIELDS, _AUDIT_EXPORT_CURSOR_FIELDS)
             or type(value["v"]) is not int
             or value["v"] != 1
             or type(value["before"]) is not int
@@ -3501,6 +3588,15 @@ def _decode_audit_cursor(cursor: str) -> dict[str, Any]:
             )
         ):
             raise ValueError("cursor fields")
+        if "export" in value and (
+            not isinstance(value["export"], str)
+            or not value["export"]
+            or type(value["page"]) is not int
+            or value["page"] < 2
+        ):
+            raise ValueError("export cursor fields")
+        value.setdefault("export", "")
+        value.setdefault("page", 0)
         return value
     except Exception as exc:
         raise GovernanceError(
@@ -3516,12 +3612,15 @@ def _audit_page_trailer(
     oversized: int = 0,
     undecodable: int = 0,
     retention: bool = False,
+    export: Mapping[str, Any] | None = None,
 ) -> str:
     page: dict[str, Any] = {
         "returned": returned,
         "next_cursor": next_cursor,
         "complete": complete,
     }
+    if export is not None:
+        page["export"] = dict(export)
     if retention:
         # HAMCP-555: complete covers every generation still kept; any
         # generation older than the rotated file was deleted by rotation.
@@ -3679,6 +3778,74 @@ def _audit_summary(event: str) -> str:
             kept_events -= 1
 
 
+# HAMCP-615 (E064): an export is one id whose pages chain by cursor. Each page
+# trailer carries the sha256 of that page's row bytes (the rows as returned,
+# newest first, not the trailer); the last page adds the record count and the
+# sha256 over every page's row bytes in order, so one export verifies end to
+# end by concatenating the pages. The running state is in memory only, bounded
+# in count and lifetime, and lost on restart (the cursor is then stale). It
+# holds counts and a running digest, never record content. A page is taken
+# once and in order; a retry of a lost page restarts the export.
+AUDIT_EXPORT_MAX_LIVE = 8
+AUDIT_EXPORT_TTL_SECONDS = 900.0
+
+
+@dataclasses.dataclass
+class _AuditExport:
+    export_id: str
+    digest: Any
+    records: int = 0
+    oversized: int = 0
+    undecodable: int = 0
+    next_page: int = 1
+    expires: float = 0.0
+
+
+_AUDIT_EXPORTS: dict[str, _AuditExport] = {}
+
+
+def _audit_export_sweep() -> None:
+    now = time.monotonic()
+    for export_id in [key for key, value in _AUDIT_EXPORTS.items() if value.expires <= now]:
+        del _AUDIT_EXPORTS[export_id]
+
+
+def _audit_export_open(claim: dict[str, Any] | None) -> _AuditExport:
+    """The export a page belongs to: a new one, or the one the cursor names.
+
+    Nothing is registered until the page is built, so a refused page leaves no
+    state behind.
+    """
+
+    _audit_export_sweep()
+    if claim is None:
+        return _AuditExport(secrets.token_hex(8), hashlib.sha256())
+    state = _AUDIT_EXPORTS.get(claim["export"])
+    if state is None:
+        raise _audit_stale("export_expired")
+    if state.next_page != claim["page"]:
+        raise _audit_stale("export_page_out_of_order")
+    return state
+
+
+def _audit_export_commit(
+    state: _AuditExport, rows: bytes, returned: int, oversized: int, undecodable: int, final: bool
+) -> None:
+    if final:
+        _AUDIT_EXPORTS.pop(state.export_id, None)
+        return
+    state.digest.update(rows)
+    state.records += returned
+    state.oversized += oversized
+    state.undecodable += undecodable
+    state.next_page += 1
+    state.expires = time.monotonic() + AUDIT_EXPORT_TTL_SECONDS
+    _AUDIT_EXPORTS.pop(state.export_id, None)
+    _AUDIT_EXPORTS[state.export_id] = state
+    while len(_AUDIT_EXPORTS) > AUDIT_EXPORT_MAX_LIVE:
+        del _AUDIT_EXPORTS[next(iter(_AUDIT_EXPORTS))]
+
+
 def _audit_stale(reason: str) -> GovernanceError:
     return GovernanceError(
         ErrorCode.STALE_CURSOR, details={"field": "cursor", "reason": reason}
@@ -3692,6 +3859,7 @@ def _audit_page(
     event: str,
     event_binding: str,
     lines: int,
+    export: _AuditExport | None = None,
 ) -> str:
     """One page of one generation, newest rows first; raises on a stale cursor.
 
@@ -3704,6 +3872,65 @@ def _audit_page(
     generations older than it were deleted.
     """
 
+    next_page = export.next_page + 1 if export is not None else 0
+    export_id = export.export_id if export is not None else ""
+
+    def trailer(
+        rows_text: str | None,
+        returned: int,
+        next_cursor: str | None,
+        oversized_n: int,
+        undecodable_n: int,
+        retention_flag: bool,
+    ) -> str:
+        # HAMCP-615: ``rows_text`` None measures the trailer with digest
+        # placeholders of the same width, so fitting a page never hashes it.
+        block = None
+        if export is not None:
+            body = (rows_text or "").encode("utf-8")
+            block = {
+                "id": export.export_id,
+                "page": export.next_page,
+                "page_sha256": hashlib.sha256(body).hexdigest() if rows_text is not None else "0" * 64,
+            }
+            if next_cursor is None:
+                whole = export.digest.copy()
+                whole.update(body)
+                block["records_total"] = export.records + returned
+                block["export_sha256"] = whole.hexdigest() if rows_text is not None else "0" * 64
+                if export.oversized + oversized_n:
+                    block["omitted_oversized_total"] = export.oversized + oversized_n
+                if export.undecodable + undecodable_n:
+                    block["skipped_undecodable_total"] = export.undecodable + undecodable_n
+        return _audit_page_trailer(
+            returned,
+            next_cursor,
+            next_cursor is None,
+            oversized=oversized_n,
+            undecodable=undecodable_n,
+            retention=retention_flag,
+            export=block,
+        )
+
+    def emit(
+        prefix: str,
+        rows_text: str,
+        returned: int,
+        next_cursor: str | None,
+        oversized_n: int,
+        undecodable_n: int,
+        retention_flag: bool,
+    ) -> str:
+        text = prefix + rows_text + trailer(
+            rows_text, returned, next_cursor, oversized_n, undecodable_n, retention_flag
+        )
+        if export is not None:
+            _audit_export_commit(
+                export, rows_text.encode("utf-8"), returned, oversized_n, undecodable_n,
+                next_cursor is None,
+            )
+        return text
+
     # One fstat per file: its size is the snapshot a page reads up to.
     stats = {
         id(handle): os.fstat(handle.fileno())
@@ -3714,7 +3941,7 @@ def _audit_page(
     if claim is None:
         target = current if current is not None else rotated
         if target is None:
-            return "No audit log yet.\n" + _audit_page_trailer(0, None, True)
+            return emit("No audit log yet.\n", "", 0, None, 0, 0, False)
     else:
         target = next(
             (
@@ -3744,6 +3971,8 @@ def _audit_page(
                         event=event_binding,
                         before=rotated_end,
                         prefix=_audit_prefix_digest(rotated_mac),
+                        export=export_id,
+                        page=next_page,
                     )
             successor_cursor.append(value)
         return successor_cursor[0]
@@ -3797,10 +4026,8 @@ def _audit_page(
         raise _audit_stale("audit_log_rewritten")
     if not rows:
         if successor() is not None:
-            return _audit_page_trailer(0, successor(), False, undecodable=undecodable)
-        return "No matching entries.\n" + _audit_page_trailer(
-            0, None, True, undecodable=undecodable, retention=retention
-        )
+            return emit("", "", 0, successor(), 0, undecodable, False)
+        return emit("No matching entries.\n", "", 0, None, 0, undecodable, retention)
     page = list(rows)
     budget = SETTINGS.response_size_limit
     sizes = [len(row.encode("utf-8")) for _, row, _, _ in page]
@@ -3817,19 +4044,20 @@ def _audit_page(
                 event=event_binding,
                 before=page[-kept][0],
                 prefix=_audit_prefix_digest(page[-kept][2]),
+                export=export_id,
+                page=next_page,
             )
             if older
             else successor()
         )
-        trailer = _audit_page_trailer(
-            kept,
-            next_cursor,
-            next_cursor is None,
-            undecodable=undecodable - (page[-kept][3] if older else 0),
-            retention=retention and next_cursor is None,
-        )
-        if total + len(trailer.encode("utf-8")) <= budget:
-            return "".join(row for _, row, _, _ in page[-kept:]) + trailer
+        kept_undecodable = undecodable - (page[-kept][3] if older else 0)
+        retention_flag = retention and next_cursor is None
+        measured = trailer(None, kept, next_cursor, 0, kept_undecodable, retention_flag)
+        if total + len(measured.encode("utf-8")) <= budget:
+            return emit(
+                "", "".join(row for _, row, _, _ in page[-kept:]), kept, next_cursor,
+                0, kept_undecodable, retention_flag,
+            )
         total -= sizes[-kept]
         kept -= 1
     # The newest row alone exceeds the limit. It is skipped, never cut, and
@@ -3842,17 +4070,16 @@ def _audit_page(
             event=event_binding,
             before=newest_start,
             prefix=_audit_prefix_digest(newest_prefix),
+            export=export_id,
+            page=next_page,
         )
         if older
         else successor()
     )
-    return _audit_page_trailer(
-        0,
-        next_cursor,
-        next_cursor is None,
-        oversized=1,
-        undecodable=undecodable - (newest_skipped_before if older else 0),
-        retention=retention and next_cursor is None,
+    return emit(
+        "", "", 0, next_cursor, 1,
+        undecodable - (newest_skipped_before if older else 0),
+        retention and next_cursor is None,
     )
 
 
@@ -3887,13 +4114,17 @@ async def get_audit_log(
     event: str = "",
     cursor: str = "",
     summary: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
+    export: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
 ) -> str:
     """Tail this server's own audit log (tool calls, auth failures, rate
     limit events). Optional event filter: tool_call, auth_failure,
     auth_failure_throttled, rate_limited.
     Pages fit the response limit; the last line is always a _page trailer.
     To read older entries, pass its next_cursor until complete is true.
-    summary=true returns per-event and per-tool counts for the whole log instead."""
+    summary=true returns per-event and per-tool counts for the whole log instead.
+    export=true reads the whole log as one checksummed export: each page's
+    trailer carries the export id and the sha256 of its rows, and the last
+    page the record count and the sha256 of all pages in order."""
     # HAMCP-535: every refusal below returns the structured failure; none is
     # raised.
     started = time.perf_counter()
@@ -3903,6 +4134,16 @@ async def get_audit_log(
         return _audit_log_refusal(GovernanceError(
             ErrorCode.VALIDATION_FAILURE,
             details={"field": "summary", "reason": "not_a_boolean"},
+        ), started)
+    if type(export) is not bool:
+        return _audit_log_refusal(GovernanceError(
+            ErrorCode.VALIDATION_FAILURE,
+            details={"field": "export", "reason": "not_a_boolean"},
+        ), started)
+    if summary and export:
+        return _audit_log_refusal(GovernanceError(
+            ErrorCode.VALIDATION_FAILURE,
+            details={"field": "export", "reason": "not_allowed_with_summary"},
         ), started)
     if summary:
         if cursor:
@@ -3919,7 +4160,9 @@ async def get_audit_log(
     except GovernanceError as refusal:
         return _audit_log_refusal(refusal, started)
     event_binding = _audit_digest(event)
-    if claim is not None and claim["event"] != event_binding:
+    if claim is not None and (
+        claim["event"] != event_binding or bool(claim["export"]) != export
+    ):
         return _audit_log_refusal(GovernanceError(
             ErrorCode.STALE_CURSOR,
             details={"field": "cursor", "reason": "query_changed"},
@@ -3930,7 +4173,8 @@ async def get_audit_log(
     except GovernanceError as refusal:
         return _audit_log_refusal(refusal, started)
     try:
-        return _audit_page(current, rotated, claim, event, event_binding, lines)
+        state = _audit_export_open(claim) if export else None
+        return _audit_page(current, rotated, claim, event, event_binding, lines, state)
     except GovernanceError as refusal:
         return _audit_log_refusal(refusal, started)
     finally:

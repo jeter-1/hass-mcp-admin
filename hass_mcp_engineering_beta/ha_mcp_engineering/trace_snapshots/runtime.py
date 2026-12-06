@@ -20,6 +20,20 @@ class TraceSnapshotRuntime:
         # ``command`` (one connection per frame).
         self.poller = TraceWatchPoller(self.service, core_runtime, session=watch_session)
 
+    def attach_notifier(self, notifier):
+        """HAMCP-610: the advisory push for expiring and lapsed watches."""
+
+        if self.service is not None:
+            self.service.notifier = notifier
+
+    def trace_notice(self):
+        """HAMCP-610 (N1): the watch notice for a trace-family reply, or ``None``."""
+
+        try:
+            return None if self.service is None else self.service.trace_notice()
+        except Exception:
+            return None
+
     def require(self):
         if self.service is None:
             raise TraceSnapshotError("authority_unavailable")
@@ -41,6 +55,14 @@ class TraceSnapshotRuntime:
         if session is not None:
             health["session"] = session.health()
         return health
+
+    def watch_state(self, automation_id):
+        """HAMCP-611 (R2): in-memory watch state; ``None`` when it cannot be said."""
+
+        try:
+            return None if self.service is None else self.service.watch_state(automation_id)
+        except Exception:
+            return None
 
     def watch_health(self):
         """HAMCP-296 ``get_server_health`` block; a failure degrades only this block."""

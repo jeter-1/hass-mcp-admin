@@ -567,6 +567,78 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
     return reply
 
 
+def _merge_exposure_sources(session, name: str = "entity_exposure_entries") -> None:
+    """One source record for a page's per-entity exposure reads: the
+    worst status, the union of partial reasons and the read count."""
+
+    mine = [source for source in session.sources if source["source"] == name]
+    if len(mine) < 2:
+        return
+    rank = {core.COMPLETE: 0, core.PARTIAL: 1, core.UNAVAILABLE: 2}
+    worst = max(mine, key=lambda source: rank[source["status"]])
+    merged = {**worst, "partial": sorted({reason for source in mine for reason in source["partial"]}),
+              "observed": len(mine)}
+    first = session.sources.index(mine[0])
+    session.sources[:] = [source for source in session.sources if source["source"] != name]
+    session.sources.insert(first, merged)
+
+
+async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                                  known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of the entity registry with each entity's stored assistant
+    exposure, or a closed ``contracts.refusal``.
+
+    The registry is listed and the cursor checked first; the exposure is
+    read, one ``get_entries`` per entity, only for the page's window.
+    An entity whose read fails has every value ``None`` and the result is
+    partial. ``homeassistant/expose_entity/list`` is never sent, so an
+    exposure Core keeps outside the registry is not read (``coverage``).
+    """
+
+    contract = c.ASSISTANT_EXPOSURE_LIST
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, entities = await _read(contract, session_factory,
+                                    lambda session: session.inventory("entity_registry"))
+    reasons = _source_reasons(entities)
+    rows = list(entities.value.items())
+    listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
+    _clean, entries, _digest, offset = listing
+    outcomes: dict[str, Any] = {}
+    try:
+        for entry in entries[offset: offset + request.limit]:
+            entity_id = entry[1]
+            if type(entity_id) is str and core.STRICT_ENTITY_ID.fullmatch(entity_id):
+                outcomes[entity_id] = await session.exposure_entry(entity_id)
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    _merge_exposure_sources(session)
+
+    def project(entity_id, _row):
+        outcome = outcomes.get(entity_id)
+        if outcome is None or outcome.status == core.UNAVAILABLE or outcome.value is None:
+            return ({"exposed_to": {assistant: None for assistant in core.EXPOSURE_ASSISTANTS},
+                     "is_exposed_anywhere": None}, [], {"exposure_unavailable"})
+        invalid: list[str] = []
+        exposed_to = {}
+        for assistant in core.EXPOSURE_ASSISTANTS:
+            value = outcome.value[assistant]
+            if value is INVALID:
+                invalid.append(assistant)
+                value = None
+            exposed_to[assistant] = value
+        values = list(exposed_to.values())
+        anywhere = True if True in values else False if all(value is False for value in values) else None
+        own = {"field_drift"} if outcome.status == core.PARTIAL and not invalid else set()
+        return {"exposed_to": exposed_to, "is_exposed_anywhere": anywhere}, sorted(invalid), own
+
+    head = {"coverage": dict(c.EXPOSURE_COVERAGE)}
+    page = _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget - len(_compact(head)), listing=listing)
+    return {**head, **page}
+
+
 async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                             known_secrets: tuple, budget: int) -> dict:
     """Core's system health in ``ha_get_system_health``'s ``platform``
@@ -662,7 +734,7 @@ async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple
     rows = ((entity_id, row) for entity_id, row in zone_states.value.items() if entity_id.startswith("zone."))
 
     def project(entity_id, row):
-        fields, drifted = project_zone(row)
+        fields, drifted, own = project_zone(row)
         invalid = set(drifted)
         drift: list[str] = []
         platform, status = _platform(entity_id, entities, drift)
@@ -677,7 +749,7 @@ async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple
                 source, zone_id = "storage", unique_id
             else:
                 invalid.add("zone_id")
-        return {"zone_id": zone_id, "source": source, **fields}, sorted(invalid), set()
+        return {"zone_id": zone_id, "source": source, **fields}, sorted(invalid), own
 
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
@@ -686,13 +758,16 @@ async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple
 
 async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                           known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of to-do lists with their item counts by status, or a
-    closed ``contracts.refusal``.
+    """One page of to-do lists with their item counts by status and first
+    items, or a closed ``contracts.refusal``.
 
-    Item counts are read only for the page's window, one ``todo/item/list``
-    read per list, after the cursor is checked. A list whose read fails has
-    ``item_counts`` null and the result is partial; no item's text is read
-    out (sheet C4).
+    Items are read only for the page's window, one ``todo/item/list`` read
+    per list, after the cursor is checked. A list whose read fails has
+    ``item_counts`` and ``items`` null and the result is partial. HAMCP-599
+    (sheet B1, "your data to your own AI clients"): each list returns its
+    first ``TODO_ITEMS_KEPT`` items' summary, status, due date and
+    description; the rest are counted (``items_truncated``,
+    ``todo_items_truncated``). The item ``uid`` is not returned.
     """
 
     contract = c.TODO_LISTS
@@ -714,13 +789,20 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
         fields, invalid = project_todo_list(row)
         outcome = None if counts.status == core.UNAVAILABLE else counts.items.get(entity_id)
         if outcome is None or outcome.status == core.UNAVAILABLE:
-            return {**fields, "item_counts": None}, invalid, {"item_counts_unavailable"}
+            return ({**fields, "item_counts": None, "items": None, "items_truncated": False}, invalid,
+                    {"item_counts_unavailable"})
         own = set()
         if outcome.value["unrecognized"]:
             own.add("unrecognized_item_status")
         elif outcome.status == core.PARTIAL:
             own.add("field_drift")
-        return {**fields, "item_counts": dict(outcome.value)}, invalid, own
+        for _fields, withheld in outcome.entries:
+            if withheld:
+                invalid = sorted({*invalid, *withheld})
+        if outcome.dropped:
+            own.add("todo_items_truncated")
+        return ({**fields, "item_counts": dict(outcome.value), "items": [dict(entry) for entry, _ in outcome.entries],
+                 "items_truncated": bool(outcome.dropped)}, invalid, own)
 
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
@@ -785,7 +867,9 @@ def _repairs(issues, invalid: set[str]) -> tuple[list[dict], int]:
 async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                        known_secrets: tuple, budget: int) -> dict:
     """The cautious system overview (sheet C8), or a closed
-    ``contracts.refusal``.
+    ``contracts.refusal``. HAMCP-599 (sheet B1, "your data to your own AI
+    clients"): ``system_info`` also returns Core's ``location_name``,
+    ``time_zone`` and ``language``; ``base_url`` is still not returned.
 
     Only the states are required. An unreadable ``get_config``, registry or
     repair list leaves its part null with a partial reason; the rest is
@@ -831,11 +915,13 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
     if config.status == core.UNAVAILABLE:
         reasons.add("system_info_unavailable")
     else:
-        version = config.value["version"]
-        if version is INVALID:
-            invalid.add("core_config.version")
-            version = None
-        system_info = {"version": version}
+        system_info = {}
+        for key in ("version", "location_name", "time_zone", "language"):
+            value = config.value[key]
+            if value is INVALID:
+                invalid.add(f"core_config.{key}")
+                value = None
+            system_info[key] = value
 
     areas = registries["area_registry"]
     area_counts = unassigned = None

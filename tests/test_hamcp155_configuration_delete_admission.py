@@ -143,6 +143,9 @@ def apply_target(target_id: str = "porch_light") -> SimpleNamespace:
     return SimpleNamespace(target_type="automation", target_id=target_id)
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class DormantProfileTests(unittest.TestCase):
     def test_profile_is_runtime_only_and_outside_compiled_authority(self):
         self.assertEqual(ids(CORE_CONFIGURATION_DELETE_PROFILES), {DELETE})
@@ -372,6 +375,7 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
 SHIPPED_COMPATIBLE = 22
 
 
+@signed_reference_required
 class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     """A TEST-signed entry with the exact reference admits the profile."""
 

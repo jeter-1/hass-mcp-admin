@@ -91,21 +91,24 @@ def _evidence_digest(value: str) -> str:
     return "sha256:" + hashlib.sha256(encoded).hexdigest()[:32]
 
 
-def _bounded_evidence_values(
+# HAMCP-609 C3: what made a list lose target-specific detail. ``value`` and
+# ``aggregate`` are the two fixed bounds; ``sanitized`` is a secret-bearing
+# value replaced whole, which is not a bound and is never named as one.
+LOSS_VALUE = "value"
+LOSS_AGGREGATE = "aggregate"
+LOSS_SANITIZED = "sanitized"
+
+
+def _bounded_evidence_loss(
     values: tuple[str, ...] | list[str],
     *,
     aggregate_bytes: int,
-) -> tuple[tuple[str, ...], bool]:
-    """Bound and sanitize one evidence value list.
-
-    Returns the retained values and whether target-specific detail was lost,
-    either because a value was oversized, because sanitization replaced
-    secret-bearing material, or because the aggregate bound dropped values.
-    """
+) -> tuple[tuple[str, ...], str | None]:
+    """``_bounded_evidence_values`` naming the first loss: value, aggregate or sanitized."""
 
     retained: list[str] = []
     total = 0
-    detail_lost = False
+    loss: str | None = None
     dropped: list[str] = []
     for index, value in enumerate(values):
         original = value if isinstance(value, str) else str(value)
@@ -114,25 +117,25 @@ def _bounded_evidence_values(
         ).value
         if not isinstance(safe, str) or safe != original:
             safe = _evidence_digest(original)
-            detail_lost = True
+            loss = loss or LOSS_SANITIZED
         if len(safe.encode("utf-8")) > MAX_OBLIGATION_VALUE_BYTES:
             safe = _evidence_digest(original)
-            detail_lost = True
+            loss = LOSS_VALUE if loss in (None, LOSS_SANITIZED) else loss
         encoded = len(safe.encode("utf-8"))
         if total + encoded > aggregate_bytes:
             dropped = [
                 item if isinstance(item, str) else str(item)
                 for item in list(values)[index:]
             ]
-            detail_lost = True
+            loss = LOSS_AGGREGATE if loss in (None, LOSS_SANITIZED) else loss
             break
         total += encoded
         retained.append(safe)
     if dropped:
         # One terminal digest keeps the dropped set observable for drift
         # detection instead of letting truncation look like absence.
-        retained.append("omitted:" + _evidence_digest("".join(dropped)))
-    return tuple(retained), detail_lost
+        retained.append("omitted:" + _evidence_digest("\x1f".join(dropped)))
+    return tuple(retained), loss
 
 
 def _bounded_evidence_text(value: str | None) -> tuple[str | None, bool]:
@@ -147,6 +150,76 @@ def _bounded_evidence_text(value: str | None) -> tuple[str | None, bool]:
     if len(safe.encode("utf-8")) > MAX_OBLIGATION_TEXT_BYTES:
         return _evidence_digest(original), True
     return safe, False
+
+
+_PATH_CONTEXT_PREFIX = "configuration_path:"
+
+
+def _digest_own_path_context(
+    values: tuple[str, ...] | list[str],
+    config_path: str,
+) -> tuple[tuple[str, ...], bool]:
+    """Digest an over-bound copy of the obligation's own location.
+
+    HAMCP-609: a ``configuration_path:`` context value that repeats this
+    obligation's ``config_path`` names no selector, and the full path stays in
+    ``config_path`` (which is not bounded here), so digesting the copy loses no
+    target-specific detail. Only that exact copy, when it exceeds the
+    per-value bound and the sanitizer leaves it unchanged, is replaced. A
+    sanitizer-altered path, a path that is not this obligation's own and any
+    other over-bound context value are left for the bounding below, so their
+    loss still fails closed. An in-bound copy is never touched, so an exact
+    obligation keeps its fingerprint.
+    """
+
+    if not isinstance(config_path, str):
+        return tuple(values), False
+    label = _PATH_CONTEXT_PREFIX + config_path
+    retained: list[str] = []
+    digested = False
+    for value in values:
+        if (
+            isinstance(value, str)
+            and value == label
+            and len(value.encode("utf-8")) > MAX_OBLIGATION_VALUE_BYTES
+        ):
+            safe = sanitize_untrusted_data(
+                value, registry=extraction_registry()
+            ).value
+            if isinstance(safe, str) and safe == value:
+                retained.append(_PATH_CONTEXT_PREFIX + _evidence_digest(value))
+                digested = True
+                continue
+        retained.append(value)
+    return tuple(retained), digested
+
+
+def _evidence_bound_reason(
+    losses: tuple[tuple[str, str | None], ...],
+) -> str | None:
+    """The reason naming the first bound that fired, or ``None``.
+
+    A sanitized value is replaced whole but is not a bound, so it names none.
+    """
+
+    for name, loss in losses:
+        if loss == LOSS_VALUE:
+            return EVIDENCE_VALUE_BOUND_REASON
+        if loss == LOSS_AGGREGATE:
+            return EVIDENCE_BOUND_REASONS[name]
+    return None
+
+
+# HAMCP-609 C3: the ``reason_code`` an over-bound obligation reports in
+# ``bounded_sources`` when its own reason names no bound. ``bound_table()``
+# maps each to the constant it enforces.
+EVIDENCE_BOUND_REASONS = {
+    "exact_entity_ids": "obligation_exact_aggregate_limit_exceeded",
+    "literal_selectors": "obligation_selector_aggregate_limit_exceeded",
+    "context_provenance": "obligation_context_aggregate_limit_exceeded",
+    "possible_entity_domains": "obligation_domain_aggregate_limit_exceeded",
+}
+EVIDENCE_VALUE_BOUND_REASON = "obligation_value_limit_exceeded"
 
 
 @dataclass(frozen=True)
@@ -191,6 +264,13 @@ class DependencyObligation:
     # Set when bounding or sanitization replaced or dropped evidence, so a
     # reader can distinguish "no such value" from "value not retained".
     evidence_bounded: bool = False
+    # Derived while binding, never constructor input and never fingerprinted:
+    # the own-location context copy was digested without losing detail
+    # (HAMCP-609), and the bound that turned the obligation into a coverage
+    # failure (HAMCP-609 C3), or ``None`` when none did or the loss was a
+    # sanitized value rather than a bound.
+    context_digested: bool = field(default=False, init=False)
+    evidence_bound: str | None = field(default=None, init=False)
 
     @property
     def coverage_failure_authority(self) -> bool:
@@ -264,31 +344,39 @@ class DependencyObligation:
         silently truncated.
         """
 
-        exact, exact_lost = _bounded_evidence_values(
+        own_path_context, context_digested = _digest_own_path_context(
+            self.context_provenance, self.config_path
+        )
+        exact, exact_loss = _bounded_evidence_loss(
             self.exact_entity_ids,
             aggregate_bytes=MAX_OBLIGATION_EXACT_AGGREGATE_BYTES,
         )
-        selectors, selector_lost = _bounded_evidence_values(
+        selectors, selector_loss = _bounded_evidence_loss(
             self.literal_selectors,
             aggregate_bytes=MAX_OBLIGATION_SELECTOR_AGGREGATE_BYTES,
         )
-        context, context_lost = _bounded_evidence_values(
-            self.context_provenance,
+        context, context_loss = _bounded_evidence_loss(
+            own_path_context,
             aggregate_bytes=MAX_OBLIGATION_CONTEXT_AGGREGATE_BYTES,
         )
         if self.possible_entity_domains is None:
             domains: tuple[str, ...] | None = None
-            domain_lost = False
+            domain_loss = None
         else:
-            domains, domain_lost = _bounded_evidence_values(
+            domains, domain_loss = _bounded_evidence_loss(
                 self.possible_entity_domains,
                 aggregate_bytes=MAX_OBLIGATION_DOMAIN_AGGREGATE_BYTES,
             )
+        exact_lost = exact_loss is not None
+        selector_lost = selector_loss is not None
+        context_lost = context_loss is not None
+        domain_lost = domain_loss is not None
         external, external_lost = _bounded_evidence_text(
             self.external_template_name
         )
         source_name, name_lost = _bounded_evidence_text(self.source_name)
         source_state, state_lost = _bounded_evidence_text(self.source_state)
+        object.__setattr__(self, "context_digested", context_digested)
         object.__setattr__(self, "exact_entity_ids", exact)
         object.__setattr__(self, "literal_selectors", selectors)
         object.__setattr__(self, "context_provenance", context)
@@ -317,6 +405,18 @@ class DependencyObligation:
             exact_lost or selector_lost or domain_lost or context_lost
         )
         if target_detail_lost:
+            object.__setattr__(
+                self,
+                "evidence_bound",
+                _evidence_bound_reason(
+                    (
+                        ("exact_entity_ids", exact_loss),
+                        ("literal_selectors", selector_loss),
+                        ("context_provenance", context_loss),
+                        ("possible_entity_domains", domain_loss),
+                    )
+                ),
+            )
             object.__setattr__(self, "limit_exceeded", True)
             object.__setattr__(self, "outcome", "coverage_failure")
             object.__setattr__(
@@ -517,6 +617,45 @@ class LabelSelectorAuthorityEvidence:
     malformed_unattributable_record_count: int = 0
 
 
+@dataclass(frozen=True)
+class ServiceReference:
+    """One service call a configuration names, as written.
+
+    ``service`` is the literal ``domain.service`` name, or ``None`` when the
+    name cannot be checked: ``reason`` then says why (``dynamic`` for a
+    templated name, ``malformed`` for a literal that is not a service name,
+    ``ambiguous`` for a step naming more than one of ``action``/``service``).
+    A name is never guessed from a template.
+    """
+
+    source_type: str
+    source_id: str
+    source_entity_id: str | None
+    config_path: str
+    service: str | None
+    reason: str | None = None
+    #: Which read supplied the document: ``automation``, ``script_reader`` (a
+    #: loaded or stored script) or ``yaml``.  A withdrawn read withholds only
+    #: its own references.
+    origin: str = "automation"
+
+
+@dataclass(frozen=True)
+class ServiceReferences:
+    """The service names read from configuration, per source type.
+
+    HAMCP-579: a side field of the dependency snapshot.  It is deliberately
+    outside ``snapshot_fingerprint``: a stored approval or cursor binds that
+    fingerprint, and adding a service-name check must not move it for a home
+    whose configuration did not change.  ``documents`` counts the documents
+    walked per source type, so a source type with no count was not checked.
+    """
+
+    references: tuple[ServiceReference, ...] = ()
+    documents: dict[str, int] = field(default_factory=dict)
+    gaps: dict[str, int] = field(default_factory=dict)
+
+
 @dataclass
 class DependencyScanResult:
     findings: list[DependencyFinding]
@@ -565,6 +704,12 @@ class DependencyScanResult:
     # read.  Group-member helpers are held elevated from it; it is never
     # fingerprinted, and absence means membership is unresolved.
     expand_snapshot_evidence: ExpandSnapshotEvidence | None = field(
+        default=None, repr=False, compare=False
+    )
+    # HAMCP-579: service names the configuration calls, for the missing-service
+    # check.  Never fingerprinted (see ``ServiceReferences``) and never
+    # dependency authority; it is not read by ``entity_dependency_analysis``.
+    service_references: ServiceReferences | None = field(
         default=None, repr=False, compare=False
     )
 
@@ -624,6 +769,12 @@ class DependencyIndexSnapshot:
     # read.  Group-member helpers are held elevated from it; it is never
     # fingerprinted, and absence means membership is unresolved.
     expand_snapshot_evidence: ExpandSnapshotEvidence | None = field(
+        default=None, repr=False, compare=False
+    )
+    # HAMCP-579: service names the configuration calls, for the missing-service
+    # check.  Never fingerprinted (see ``ServiceReferences``) and never
+    # dependency authority; it is not read by ``entity_dependency_analysis``.
+    service_references: ServiceReferences | None = field(
         default=None, repr=False, compare=False
     )
     # HAMCP-191 D4: the identity record of the strings this build bounded;
@@ -759,6 +910,9 @@ def snapshot_fingerprint(
     home_assistant_version_status: str = "unavailable",
     semantic_evidence: ReviewedCoreSemantics | None = None,
 ) -> str:
+    # HAMCP-579: ``ServiceReferences`` is deliberately not a parameter.  The
+    # fingerprint binds stored approvals and cursors; service names are a side
+    # field (like ``source_epoch``) so adding the check cannot move it.
     payload = {
         "generation": generation,
         "findings": [

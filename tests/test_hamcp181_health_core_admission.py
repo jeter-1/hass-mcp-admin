@@ -35,6 +35,7 @@ from ha_mcp_engineering.governance import scene_configuration as scene_configura
 from ha_mcp_engineering.ha_core_readmission.routes import SCRIPT_TRACE_PROFILE  # noqa: E402
 from ha_mcp_engineering.governance.service import ChangeGovernanceService  # noqa: E402
 from ha_mcp_engineering.governance.storage import ChangePlanRepository  # noqa: E402
+from support.core_signed_reference_required import signed_reference_required
 
 
 # health key -> (profiles that health reads, pending reason)
@@ -203,6 +204,7 @@ class HealthCoreAdmissionTests(unittest.TestCase):
         )
 
 
+@signed_reference_required
 class SignedRegistryHealthAdmissionTests(unittest.IsolatedAsyncioTestCase):
     """The real Core runtime: a TEST-signed reference admits the delete profile."""
 

@@ -19,8 +19,10 @@ from ha_mcp_engineering.ha_core_readmission.profiles import (
 from ha_mcp_engineering.ha_core_readmission.probe_profiles import CHILD_DEVICE_PROBE_PROFILE
 from ha_mcp_engineering.ha_core_readmission.source import capability_evidence_for_probes
 from ha_mcp_engineering.ha_core_readmission import stable_observation, CoreReadmissionCoordinator
+from support.core_signed_reference_required import signed_reference_required
 
 
+@signed_reference_required
 class CoreAuthorityTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_runtime_lease_public_success_and_missing_authority_no_send(self):
         from types import SimpleNamespace

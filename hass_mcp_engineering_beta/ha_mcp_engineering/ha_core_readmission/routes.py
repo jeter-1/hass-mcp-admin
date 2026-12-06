@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from ..entity_ids import validate_entity_id
 from .probe_profiles import (
-    CoreProbeProfile, compiled_probe_profile, CHILD_DEVICE_PROBE_PROFILE,
+    CoreProbeProfile, CHILD_DEVICE_PROBE_PROFILE,
     CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE,
 )
 
@@ -22,9 +22,6 @@ DEVICE_DEPENDENT_DELEGATED_TOOLS = frozenset(
         "ha_search",
     }
 )
-
-CORE_2026_9_RELEASES = frozenset({"2026.9.0", "2026.9.1"})
-CORE_2026_9_DEVICE_ADAPTER_RELEASES = frozenset({"8.4.3"})
 
 _F3_DASHBOARD_OPERATIONS = frozenset(
     {("update_existing_dashboard", "update_dashboard")}
@@ -352,6 +349,10 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # DASHBOARD_RESOURCES and ASSISTANT_EXPOSURE requirements).
     "list_dashboard_resources": ("core.basic_websocket_read",),
     "get_assistant_exposure": ("core.basic_websocket_read",),
+    # HAMCP-600: config/entity_registry/list with one get_entries read per
+    # listed entity (native_reads.contracts.ASSISTANT_EXPOSURE_LIST.requirements;
+    # a test pins the equality).
+    "list_assistant_exposure": ("core.basic_websocket_read", "core.non_device_registry_read"),
     # HAMCP-591: GET /api/states with config/entity_registry/list, and GET
     # /api/states with todo/item/list (native_reads.contracts ZONES and
     # TODO_LISTS requirements).
@@ -774,12 +775,14 @@ def delegated_provider_compatibility(
     other's authority.
     """
 
-    probe_profile = probe_profile or compiled_probe_profile(core_version or "")
-    if (
-        tool_name not in DEVICE_DEPENDENT_DELEGATED_TOOLS
-        or probe_profile is None
-        or not probe_profile.strict_device_registry
-    ):
+    if tool_name not in DEVICE_DEPENDENT_DELEGATED_TOOLS:
+        return True, None
+    # No selected profile (an unobserved, revoked, denied or unreviewed Core)
+    # never proves the device contract; the compiled-version table is not a
+    # fallback for it (HAMCP-603 G8).
+    if probe_profile is None:
+        return False, "ha_mcp_child_device_contract_unproven"
+    if not probe_profile.strict_device_registry:
         return True, None
     # The exact 8.5.0 and 8.6.0 adapters preserve child-device/effective-area semantics.
     # Keep the signed Core profile and its fingerprint byte-for-byte unchanged;
@@ -1418,8 +1421,6 @@ def f3_entry_admission_profiles(identities: Any) -> tuple[str, ...]:
 
 __all__ = [
     "CONDITIONAL_CORE_STATIC_TOOLS",
-    "CORE_2026_9_DEVICE_ADAPTER_RELEASES",
-    "CORE_2026_9_RELEASES",
     "CORE_INDEPENDENCE_BASES",
     "CORE_INDEPENDENT_STATIC_TOOLS",
     "CORE_AUTHORITY_CHANGED_SINCE_PLAN",

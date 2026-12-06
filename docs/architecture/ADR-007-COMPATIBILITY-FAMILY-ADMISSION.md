@@ -1,6 +1,12 @@
 # ADR-007: Evidence-bound compatibility-family admission
 
-Status: accepted for staged Engineering 2.2.0-beta.23
+Status: accepted for staged Engineering 2.2.0-beta.23. **Superseded and closed
+by [ADR-025](ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md)** for Engineering
+2.4.2-beta.19 (release 2.15.0): Josh, 2026-12-04, "Q3 156 replaces it, close it"
+(D3). The text below is the historical record. This is not
+[ADR-007-GOVERNED-OPERATIONAL-ADMINISTRATION](ADR-007-GOVERNED-OPERATIONAL-ADMINISTRATION.md),
+which is unchanged. ha-mcp stays on its exact registry in 2.15 and is removed in
+2.16 (D11).
 
 ## Context
 

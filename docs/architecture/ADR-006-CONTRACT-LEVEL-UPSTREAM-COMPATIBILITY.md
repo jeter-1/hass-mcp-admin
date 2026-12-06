@@ -74,6 +74,11 @@ path for generating an exact entry when an exact patch release has only
 reviewed nonsemantic drift. It does not change this exact-entry runtime
 prerequisite or the per-tool admission boundary below.
 
+> Annotation (2.15.0): ADR-007's family admission is superseded by
+> [ADR-025](ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md) for Core; ha-mcp
+> stays exact in 2.15 and is removed in 2.16. The paragraph above is unchanged
+> history.
+
 Health retains the bounded observation separately in
 `observed_upstream_server_name`, `observed_upstream_server_version`,
 `observed_protocol_version`, and `observed_identity_status`. The status is

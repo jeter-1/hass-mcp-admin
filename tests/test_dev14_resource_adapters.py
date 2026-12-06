@@ -779,7 +779,6 @@ class AutomationVerificationNormalizationTests(unittest.TestCase):
 
     def test_malformed_reviewed_nested_container_fails_closed(self):
         for step in (
-            {"parallel": {"service": "light.turn_on"}},
             {"choose": [{"conditions": []}]},
             {"repeat": {"count": 1}},
             {"sequence": [{"service": "light.turn_on"}]},
@@ -808,6 +807,25 @@ class AutomationVerificationNormalizationTests(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertFalse(result.semantic_match)
                 self.assertFalse(result.normalization_valid)
+
+    def test_a_single_dict_parallel_is_its_one_element_list(self):
+        # Home Assistant Core accepts one step where a sequence is expected
+        # (HAMCP-612, D19): the single form reads as a list of one, so it
+        # matches that list exactly and still differs from a different step.
+        single = copy.deepcopy(AUTOMATION)
+        single["action"] = [{"parallel": {"service": "light.turn_on"}}]
+        listed = copy.deepcopy(AUTOMATION)
+        listed["action"] = [{"parallel": [{"service": "light.turn_on"}]}]
+        other = copy.deepcopy(AUTOMATION)
+        other["action"] = [{"parallel": [{"service": "light.turn_off"}]}]
+        for approved, observed in ((single, listed), (listed, single), (single, single)):
+            result = self.comparison(approved, observed)
+            self.assertTrue(result.semantic_match)
+            self.assertTrue(result.normalization_valid)
+        for observed in (other, {**single, "action": [{"parallel": {"service": "light.turn_off"}}]}):
+            result = self.comparison(single, observed)
+            self.assertFalse(result.semantic_match)
+            self.assertTrue(result.normalization_valid)
 
     def test_top_level_alias_collisions_fail_closed(self):
         for alias, canonical in (

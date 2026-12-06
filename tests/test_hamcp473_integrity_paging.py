@@ -96,7 +96,9 @@ class CompactWalkTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(page["pagination"]["clamp_reason"] == "compact_page_budget"
                             for page in pages[:-1]))
         self.assertTrue(all(page["pagination"]["returned"] >= 30 for page in pages[:-1]))
-        self.assertEqual(len(pages), 41)
+        # HAMCP-579: each page also carries the ~570-character service_name_check
+        # block, so the compact budget fits fewer findings per page (41 before).
+        self.assertEqual(len(pages), 42)
         self.assertEqual(len(provider.calls), 1)
         self.assertEqual(provider.value, original)
         self.assertEqual(len(service.pagination_snapshots._values), 0)

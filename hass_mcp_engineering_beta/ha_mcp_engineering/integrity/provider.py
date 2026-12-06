@@ -50,9 +50,18 @@ NO_SCRIPT_DIAGNOSTIC_WARNING = (
 )
 
 
+# HAMCP-579: the sources whose service-name calls are extracted, and the
+# bounds on the Core service list read to check them.
+SERVICE_CHECK_SOURCE_TYPES = ("automation", "script", "template")
+MAX_SERVICE_LIST_DOMAINS = 2_000
+MAX_SERVICE_NAMES = 10_000
+MISSING_SERVICE_TYPE = "missing_service_reference"
+
+
 # HAMCP-226: the screened fields of each index reference (``untrusted_text``).
 REFERENCE_IDENTIFIER_KEYS = (
     "target_entity_id",
+    "service",
     "source_id",
     "source_entity_id",
     "config_path",
@@ -377,6 +386,13 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
             visible_scripts, visible_globals, yaml_scripts, script_dropped
         )
 
+        service_references, service_names, service_check = (
+            await self._service_name_check(
+                snapshot, requested, query, current_states, admit,
+                visible_scripts, visible_globals,
+            )
+        )
+
         coverage = [
             _inventory_coverage(
                 "current_states",
@@ -468,6 +484,9 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
             bounded_sources=bounded,
             orphan_scope_complete=set(requested) == set(SOURCE_TYPES),
             diagnostic_fingerprint=_fold_identity(visible_globals, visible_scripts),
+            service_references=service_references,
+            service_names=service_names,
+            service_check=service_check,
             incomplete_inbound_sources=tuple(
                 item.source_type
                 for item in coverage
@@ -479,6 +498,155 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 )
             ),
         )
+
+    async def _service_name_check(
+        self, snapshot, requested, query, current_states, admit,
+        visible_scripts=None, visible_globals=None,
+    ) -> tuple[list[dict[str, Any]], frozenset[str] | None, dict[str, Any]]:
+        """Admit the literal service calls in scope and read the Core list.
+
+        HAMCP-579: the extracted names are a side field of the snapshot, outside
+        its fingerprint. The Core service list is read once, and only when a
+        literal call is in scope and ``missing_service_reference`` is selected.
+        A templated, malformed or ambiguous name is counted and never guessed.
+        """
+
+        stored = getattr(snapshot, "service_references", None)
+        scope = [item for item in SERVICE_CHECK_SOURCE_TYPES if item in requested]
+        selected = MISSING_SERVICE_TYPE in query.get("finding_types", ())
+        # A read whose authority was withdrawn withholds only its own references
+        # and document counts, as it does for entity references.
+        def unavailable(row) -> bool:
+            return row is None or row.completeness == "unavailable"
+
+        withheld = {
+            "script_reader": visible_scripts is None or unavailable(visible_scripts.coverage),
+            "yaml_template": visible_globals is None
+            or unavailable(visible_globals.coverage_for("template")),
+            "yaml_script": visible_globals is None
+            or unavailable(visible_globals.coverage_for("script")),
+        }
+        origins = {
+            "automation": {"automation": "automation"},
+            "script": {"script_reader": "script_reader", "yaml": "yaml_script"},
+            "template": {"yaml": "yaml_template"},
+        }
+        stored_documents = dict(stored.documents) if stored is not None else {}
+        documents = {
+            source_type: sum(
+                stored_documents.get(key, 0)
+                for key in keys.values()
+                if not withheld.get(key, False)
+            )
+            for source_type, keys in origins.items()
+        }
+        # A YAML script the current reader also read is the reader's, as in
+        # entity analysis; a withdrawn reader hands it back to the YAML copy.
+        reader_ids = (
+            frozenset()
+            if withheld["script_reader"]
+            else frozenset(item for item, _ in visible_scripts.source_providers)
+        )
+        if not withheld["script_reader"] and not withheld["yaml_script"]:
+            documents["script"] = max(
+                0, documents["script"] - stored_documents.get("yaml_script_shadowed", 0)
+            )
+        counts: Counter = Counter()
+        literal = []
+        for reference in stored.references if stored is not None else ():
+            if reference.source_type not in scope:
+                continue
+            key = origins.get(reference.source_type, {}).get(reference.origin)
+            if key is None or withheld.get(key, False):
+                continue
+            if (
+                reference.origin == "yaml"
+                and reference.source_type == "script"
+                and reference.source_id in reader_ids
+            ):
+                continue
+            if reference.service is None:
+                counts[(reference.source_type, reference.reason or "unresolved")] += 1
+            else:
+                counts[(reference.source_type, "literal")] += 1
+                literal.append(reference)
+
+        names = None
+        list_status = "not_requested"
+        admitted: list[dict[str, Any]] = []
+        if selected and literal:
+            names = await self._service_names()
+            list_status = "read" if names is not None else "unavailable"
+        elif selected:
+            list_status = "not_needed"
+        if names is not None:
+            for reference in literal:
+                admit(
+                    {
+                        "service": reference.service,
+                        "source_type": reference.source_type,
+                        "source_id": reference.source_id,
+                        "source_entity_id": reference.source_entity_id,
+                        "config_path": reference.config_path,
+                        "source_state": (
+                            (current_states.get(reference.source_entity_id or "") or {}).get("state")
+                            if reference.source_type == "automation"
+                            else None
+                        ),
+                    },
+                    reference.source_type,
+                    admitted,
+                )
+        limited = bool((stored.gaps if stored is not None else {}).get("service_reference_limit_exceeded"))
+        check = {
+            "service_list": list_status,
+            "sources": {
+                item: {
+                    "coverage": (
+                        ("bounded" if limited else "checked")
+                        if documents.get(item, 0) > 0
+                        else "no_documents_examined"
+                    ),
+                    "documents_examined": documents.get(item, 0),
+                    "literal_references": counts[(item, "literal")],
+                    "not_checkable": {
+                        reason: counts[(item, reason)]
+                        for reason in ("dynamic", "malformed", "ambiguous")
+                    },
+                }
+                for item in scope
+            },
+            "bounded": {
+                str(key)[:64]: int(value)
+                for key, value in sorted((stored.gaps if stored is not None else {}).items())[:10]
+            },
+            "dynamic_names_inferred": False,
+        }
+        return admitted, names, check
+
+    async def _service_names(self) -> frozenset[str] | None:
+        """The registered ``domain.service`` names; ``None`` means unavailable."""
+
+        try:
+            rows = await self.rest_client.request("GET", rest_path("/services"))
+        except Exception:
+            return None
+        if not isinstance(rows, list) or len(rows) > MAX_SERVICE_LIST_DOMAINS:
+            return None
+        names: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            domain, entries = row.get("domain"), row.get("services")
+            if not isinstance(domain, str) or not isinstance(entries, dict):
+                return None
+            for name in entries:
+                if not isinstance(name, str):
+                    return None
+                names.add(f"{domain}.{name}".lower())
+                if len(names) > MAX_SERVICE_NAMES:
+                    return None
+        return frozenset(names)
 
     async def _current_states(self) -> tuple[dict[str, dict[str, Any]], int, int]:
         """``(states, withheld rows, withheld text fields)``."""

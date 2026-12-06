@@ -137,6 +137,9 @@ def entity_arguments(value) -> dict:
     return arguments
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class RecordingCore:
     """Wraps a real Core runtime and records every gateway acquisition."""
 
@@ -403,6 +406,7 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.health_snapshot()["fallback_count"], 0)
 
 
+@signed_reference_required
 class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = october.OctoberSignedSelectionTests.asyncSetUp
     publish = october.OctoberSignedSelectionTests.publish

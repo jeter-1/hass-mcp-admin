@@ -1,0 +1,35 @@
+{
+  "provenance": {
+    "generated_by": "python tests/test_hamcp579_service_names.py --generate",
+    "note": "Written by the shipped dependency and integrity code before HAMCP-579 service names; do not edit by hand.",
+    "source_commit": "79574858bc44b74ab5e51e4e288c10951c47bfd0"
+  },
+  "values": {
+    "default_query": {
+      "diagnostic_fingerprint": "568054c8b5b5f9bce704d431fffb259d3ff08031cf8bc95de8242a99e4c30ecb",
+      "evidence_fingerprint": "bc397ac3f05c3e7a4ac2d5e408734a2dffe65b324807f7c67ffdb894601ab677",
+      "first_page_finding_ids": [
+        "integrity_1734a9cbe81b600228b97a1d"
+      ],
+      "index_fingerprint": "9bc435d80929b32d2f4a9cc5045d2b78bd900d1693759135535f2e03354fd0c2",
+      "query_fingerprint": "ae2adcf5a20c05065612ae1ce9cbe2bda570101b50e11b869d30df74d1b7312e"
+    },
+    "finding_count": 6,
+    "helper_dependency_binding_hashes": {
+      "binary_sensor.synthetic_door": "a35c2a1b709d0a49f214bf49bddda9b5ef05f3ad59e0577b0134e25120fda0b8",
+      "input_text.synthetic_target": "723d6683d77ddc7a5ca7c04ae77eb9b29b7e1c34065910f3a1847d264cff0faa",
+      "light.synthetic_kitchen": "815dd5cf2c5ed59bf8839df649719d418f1e5f2fa2e43437f479cf692aa6904d"
+    },
+    "snapshot_fingerprint": "9bc435d80929b32d2f4a9cc5045d2b78bd900d1693759135535f2e03354fd0c2",
+    "snapshot_generation": 1,
+    "tip_types_query": {
+      "diagnostic_fingerprint": "568054c8b5b5f9bce704d431fffb259d3ff08031cf8bc95de8242a99e4c30ecb",
+      "evidence_fingerprint": "bc397ac3f05c3e7a4ac2d5e408734a2dffe65b324807f7c67ffdb894601ab677",
+      "first_page_finding_ids": [
+        "integrity_1734a9cbe81b600228b97a1d"
+      ],
+      "index_fingerprint": "9bc435d80929b32d2f4a9cc5045d2b78bd900d1693759135535f2e03354fd0c2",
+      "query_fingerprint": "ae2adcf5a20c05065612ae1ce9cbe2bda570101b50e11b869d30df74d1b7312e"
+    }
+  }
+}

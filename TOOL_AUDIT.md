@@ -2,6 +2,17 @@
 
 Date: 2026-07-10
 
+## Audit log export (2.15.0 build, HAMCP-615)
+
+`get_audit_log` gains an optional `export` input (a JSON boolean, default
+false): the whole retained log as one export id whose pages chain by cursor,
+each page's trailer carrying the sha256 of its rows and the last page the
+record count and the sha256 of all pages in order. It is read-only and writes
+no file. It is a public input schema change, reviewed in `docs/AUDIT_LOG.md`.
+The tool's audit record adds `export` (bool or `null`) when it was sent. The
+only state is an in-memory digest and counters: at most 8 live exports, 15
+minutes idle, none across a restart. A call without `export` is unchanged.
+
 ## Script configuration (2.14.0 build, HAMCP-592)
 
 `get_script_config` is a native, read-only, Engineering-owned evidence tool
@@ -40,7 +51,7 @@ or deletes a script. The delegated `ha_config_get_script` stays (Josh, "Qp
 counts, repairs, update_available only"; Q-A for its two new reads):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policy `overview_read_v1` (trust profile
-  `overview-read-v1`);
+  `overview-read-v2` since HAMCP-599; `overview-read-v1` in 2.14);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -53,8 +64,13 @@ It reads `GET /api/states`, `get_config`, the area, entity and device
 registries and `repairs/list_issues`. It returns the Core version, entity
 counts by domain with unavailable and unknown counts, entity counts by
 registry area id, the active repair issues (ten fixed fields) with the
-dismissed count, and the `update.*` entity ids that are `on`. No location,
-coordinate, time zone, URL, path, component list, name, state text,
+dismissed count, and the `update.*` entity ids that are `on`. HAMCP-599
+(2.15, D19: "599 a") adds `system_info.location_name`, `time_zone` and
+`language` (the owner's own data to the owner's own AI client; shared
+sanitizer, so secret-bearing text is redacted and a long value shortened;
+a value of the wrong kind or an absent one is `null` and named in
+`invalid_fields` as `core_config.<field>`). No coordinate, base URL,
+internal or external URL, path, component list, entity name, state text,
 attribute or translation placeholder is returned (sheet B1). The first 100
 domains and areas, 50 repairs and 64 update entity ids are returned; the
 rest are counted and the result is partial. It does not read ha-mcp's
@@ -97,8 +113,8 @@ evidence tools (Josh, 2.14.0 decision sheet: "All as recommended"; Q-A for
 the one new read):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policies `zone_list_read_v1` and
-  `todo_list_read_v1` (trust profiles `zone-list-read-v1` and
-  `todo-list-read-v1`);
+  `todo_list_read_v1` (trust profiles `zone-list-read-v2` and
+  `todo-list-read-v2` since HAMCP-599; `-v1` in 2.14);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -112,20 +128,37 @@ the one new read):
 registry. Each zone returns `entity_id`, `name`, `icon`, `radius`, `passive`,
 `editable`, `source` (`storage` with its stored `zone_id`, `not_stored` for
 a YAML zone or `zone.home`, null when the registry cannot say) and
-`person_count` and `device_tracker_count`. Latitude, longitude and the
-person and device tracker ids are never returned (sheet C3: "withhold
-latitude/longitude and person/tracker ids"). `zone.home`'s name is
-returned like every other zone's (Josh, Q-F: "QF 2"). It never creates,
-changes or deletes a zone.
+`person_count` and `device_tracker_count`. HAMCP-599 (2.15, sheet:
+"your data to your own AI clients") returns the zone's latitude and
+longitude unrounded and the `person_ids` and `device_tracker_ids` of its
+occupants, with the cap and note a group's members have (first 200 ids,
+`*_ids_truncated`, partial reason `member_list_truncated`; the counts stay
+the full lengths). `personal_data` names the personal fields a row returns
+with a value, so a client can tell them apart. A wrong-kind or out-of-range
+coordinate is withheld and named in `invalid_fields`. It replaces sheet C3
+("withhold latitude/longitude and person/tracker ids") for zones; the
+state is still never read. `zone.home`'s name is returned like every
+other zone's (Josh, Q-F: "QF 2"). It never creates, changes or deletes a
+zone.
 
 `list_todo_lists` reads the `todo.*` rows of `GET /api/states` and, for the
 page's lists only, `todo/item/list` once per list. Each list returns
 `entity_id`, `name`, `icon`, `supported_features` and `item_counts`
-(`total`, `needs_action`, `completed`, `no_status`, `unrecognized`). No
-item's text, uid, due date or description is returned (sheet C4:
-"list-level only (entity_id, name, item counts by status); no item text").
-A list whose items cannot be read has `item_counts` null and the result is
-partial. It never adds, changes, moves or removes an item.
+(`total`, `needs_action`, `completed`, `no_status`, `unrecognized`).
+HAMCP-599 (2.15, D19: "599 a") also returns the first 15 items of each list
+in Core's order as `items` (`summary`, `status`, `due`, `description`; the
+item `uid` is not read out), with `items_truncated` and the partial reason
+`todo_items_truncated` when more exist (the counts stay the full totals).
+This replaces sheet C4 ("no item text"). A list returns up to 15 items,
+fewer when text is large (trailing items are dropped by JSON size, counted and flagged), so that a page of
+lists with maximal text still fits the reply limit. Item text is the owner's
+own data; the shared sanitizer redacts secret-bearing text and shortens
+long text. A wrong-kind text field is `null` and named
+`items[<position>].<field>` in `invalid_fields`; an unrecognized status or a
+non-object item is `null` and not named (as it is already counted
+`unrecognized`). A list whose items cannot be read has `item_counts` and
+`items` null and the result is partial. It never adds, changes, moves or
+removes an item.
 
 Both page up to 200 (default 100) by `entity_id` with the shared PC-1
 cursor. Neither reads ha-mcp's opt-in visibility filter (HAMCP-499), so in
@@ -181,6 +214,39 @@ stripped query, fragment or user information is not).
 The delegated `ha_config_list_dashboard_resources` and
 `ha_get_entity_exposure` stay (named-OKs record, B8: "keep the rest until
 their gaps close in 2.15").
+
+## Assistant exposure list (2.15.0 build, HAMCP-600)
+
+`list_assistant_exposure` is a native, read-only, Engineering-owned
+evidence tool, the paged counterpart of `get_assistant_exposure` (Josh,
+2.15.0 decision sheet: "All as recommended", F1; file approval "600a" for
+`tools/registry.py`):
+- category `evidence`, routing `engineering_native`, provider `engineering`,
+  data provider `direct_ha_api`, policy `assistant_exposure_list_read_v1`
+  (trust profile `assistant-exposure-list-read-v1`);
+- capability `configuration_definitions` (reused, so the provider models are
+  unchanged);
+- risk `read`, writes `none`, fallback `none`, additive;
+- annotations `readOnlyHint` true, `destructiveHint` false,
+  `idempotentHint` true and `openWorldHint` false;
+- Core gate: `core.basic_websocket_read` and `core.non_device_registry_read`.
+
+It lists the entity registry in `entity_id` order and, for the page's
+entities only, reads each entity's stored exposure with one
+`config/entity_registry/get_entries` command. Each row returns `entity_id`,
+`exposed_to` (`conversation`, `cloud.alexa`, `cloud.google_assistant`: true
+or false as stored, null when nothing is stored), `is_exposed_anywhere` and
+`invalid_fields`. The reply's `coverage` states the limit: only the entity
+registry is read (`source: entity_registry`), so an exposure Core keeps only
+in YAML configuration is not read (`legacy_yaml_exposure: not_read`) and an
+entity without a registry entry is not listed
+(`entities_without_registry_entry: not_listed`). An entity whose read fails
+has null values with the reason `exposure_unavailable`. `homeassistant/expose_entity/list`
+is never sent, and no exposure is created, changed or removed.
+
+It pages up to 200 (default 100) with the shared PC-1 cursor. The per-entity
+`get_assistant_exposure` and the delegated `ha_get_entity_exposure` stay
+unchanged.
 
 ## Helper list (2.14.0 build, HAMCP-591)
 
@@ -665,7 +731,7 @@ renewal and no larger cap (Josh, C6).
   24 (Josh, C3 and Q3).
 - 2,161 is refused as before: `invalid_request` and `invalid_arguments`,
   with provider `none` and no Core call.
-- The warning window is a tenth of the term, kept between 24 and 168 hours
+- The warning window is a tenth of the term, kept between 48 and 168 hours (the 48-hour floor is HAMCP-610)
   and never more than half the term.
 - The description is rewritten.
 
@@ -684,8 +750,11 @@ and `watch_notice`. The lifecycle block's `warning_window_hours` reports the
 
 **`watch_notice`** appears while a watch is in its warning window or lapsed
 in the last 7 days. It holds at most 10 items: `automation_id`, `status`,
-the times and `window_hours`. It is shown on `list_trace_snapshots` and in
-`get_server_health` `trace_watches`, never on a get. The
+the times and `window_hours`. It is in the response data of
+`list_trace_snapshots`, `list_automation_traces` and the watch `list`
+action; in the reply metadata of `capture_automation_trace`,
+`get_trace_snapshot` and both `get_automation_trace` views; and in
+`get_server_health` as `trace_watches.watch_notice`. The
 `list_trace_snapshots` description gains one sentence; its inputs are
 unchanged.
 
@@ -977,7 +1046,14 @@ or write path. The native search row is the last one below.
     raises the `config_files_differ` warning. A file item whose automation
     id or script key was withheld is never tied or shown and is counted as
     `not_searched` `body_id_withheld` (HAMCP-596, 2.14.0); that count is in
-    file items, while `body_not_read` counts entities. Scenes are matched
+    file items, while `body_not_read` counts entities. An id or alias is
+    withheld only when the global sanitizer changes it (a configured known
+    secret, a credential pattern or a marker collision), the
+    same standard as `list_automations`; a credential word in it does not
+    withhold it (HAMCP-598); a script's key is its id and is judged the
+    same way, and its body is searched when the key is shown. A literal secret in a body that is neither a
+    configured known secret nor pattern-matched is not scrubbed from the
+    match corpus, and `secrets.yaml` is not opened. Scenes are matched
     from their Core state attributes. Neither has a fallback.
   - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
     `search_types` asks for them. The engine reads

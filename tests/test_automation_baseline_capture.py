@@ -82,6 +82,9 @@ def fixture(count=3):
         'configs': {str(i): {'id': str(i), 'mode': 'single', 'actions': [{'variables': {'unicode': '\u00e9', 'number': 1.0, 'secret': SECRET}}]} for i in range(count)},
     }
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class Core:
     def __init__(self):
         self.generation = 1
@@ -616,6 +619,7 @@ class ContractTests(unittest.TestCase):
             self.assertIsNone(projector.identifier(value))
         self.assertEqual(projector.identifier('valid-id'),'valid-id')
 
+@signed_reference_required
 class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_capture_error_reasons_preserve_public_envelope_and_retry_guidance(self):
         from ha_mcp_engineering.audit_baseline.capture_runtime import AUTOMATION_BASELINE_CAPTURE
@@ -681,7 +685,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         from ha_mcp_engineering.providers.routing import routing_for_tool
         from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements
         tools=registered_tools(get_registered_server()); tool=tools['capture_automation_baseline']
-        self.assertEqual(len(tools),103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(len(tools),104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
         # HAMCP-228: a capture writes one Engineering-local stored baseline;
         # its Home Assistant access stays read-only.
         self.assertFalse(tool.annotations.readOnlyHint)

@@ -99,6 +99,9 @@ def short_trace(run_id: str, start: str, **extra) -> dict:
     }
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class AdmissionCore:
     def __init__(self, available: bool = True):
         self.available = available
@@ -371,6 +374,7 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.calls, [])
 
 
+@signed_reference_required
 class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = october.OctoberSignedSelectionTests.asyncSetUp
     publish = october.OctoberSignedSelectionTests.publish

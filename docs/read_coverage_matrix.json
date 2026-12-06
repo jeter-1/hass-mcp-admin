@@ -3581,6 +3581,24 @@
        "anchor": "async def get_assistant_exposure("
       }
      ]
+    },
+    {
+     "tool": "list_assistant_exposure",
+     "provider": "direct_ha_api",
+     "purpose_binding": "assistant_exposure_list_read_v1",
+     "admission": "native; core.basic_websocket_read + core.non_device_registry_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-600: Engineering-native list of assistant exposure for every entity in the entity registry, paged. Reads config/entity_registry/list for the inventory and then config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) for the page's entities only, under the request's Core lease, one sequential read per entity. Returns entity_id and should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored; no other registry field. homeassistant/expose_entity/list is never sent. Partial by disclosure: an exposure kept only in YAML configuration, or for an entity with no registry entry, is not read (coverage: legacy_yaml_exposure not_read, entities_without_registry_entry not_listed); an entity whose read fails has null values and the reason exposure_unavailable. No exposure change is reachable. The per-entity get_assistant_exposure and the delegated ha_get_entity_exposure are unchanged.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_assistant_exposure\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_assistant_exposure("
+      }
+     ]
     }
    ],
    "write_paths": [
@@ -4294,7 +4312,7 @@
    "name": "Entity states, search, overview and templates",
    "group": "Integrations, states and services",
    "completeness": "complete",
-   "completeness_reason": "Current state of any entity is exactly readable (get_entity, ha_get_state); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only), read directly from Core (direct_ha_api); ha_get_overview stays until 2.15 (decision B8).",
+   "completeness_reason": "Current state of any entity is exactly readable (get_entity, ha_get_state); bulk search is bounded/truncating by design. Native overview (get_overview, HAMCP-591): the cautious subset of ha_get_overview (decision C8: version, counts, repairs and available updates only; HAMCP-599 adds the location name, time zone and language to the version), read directly from Core (direct_ha_api); ha_get_overview stays until 2.15 (decision B8).",
    "read_paths": [
     {
      "tool": "get_entity",
@@ -4408,7 +4426,7 @@
      "purpose_binding": "overview_read_v1",
      "admission": "native; core.basic_rest_read + core.basic_websocket_read + core.non_device_registry_read + core.direct_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 6: Engineering-native overview under the request's Core lease from GET /api/states, get_config (version only), the area, entity and device registries and repairs/list_issues (native_reads.contracts.OVERVIEW). Decision C8, the cautious option: Core version, entity, domain and area totals, per-domain counts with unavailable and unknown counts (first 100 domains by count), entity counts by effective registry area (first 100 areas) and the unassigned count, the repairs that are not ignored (first 50, twin field order, Core's learn_more_url and translation_placeholders withheld) with the ignored count, and the update entity ids whose state is on (first 64). No attribute, name, location, unit, time zone, component list or entity sample is returned. Only the states are required: an unreadable config, registry or repair list leaves its part null with a partial reason; a later read error refuses as authority_unavailable. Drifted fields are named in invalid_fields. Counts cover every entity in the states; the twin's visibility filter is not applied. No write is reachable. The delegated ha_get_overview stays until 2.15 (decision B8).",
+     "detail": "HAMCP-591 PR 6: Engineering-native overview under the request's Core lease from GET /api/states, get_config (version, location_name, time_zone and language), the area, entity and device registries and repairs/list_issues (native_reads.contracts.OVERVIEW). Decision C8, the cautious option: Core version, entity, domain and area totals, per-domain counts with unavailable and unknown counts (first 100 domains by count), entity counts by effective registry area (first 100 areas) and the unassigned count, the repairs that are not ignored (first 50, twin field order, Core's learn_more_url and translation_placeholders withheld) with the ignored count, and the update entity ids whose state is on (first 64). HAMCP-599 (Josh, D19 \"599 a\") adds system_info.location_name, time_zone and language, sanitized, a wrong-kind or absent value named core_config.field in invalid_fields. No attribute, entity name, coordinate, base URL, unit, component list or entity sample is returned. Only the states are required: an unreadable config, registry or repair list leaves its part null with a partial reason; a later read error refuses as authority_unavailable. Drifted fields are named in invalid_fields. Counts cover every entity in the states; the twin's visibility filter is not applied. No write is reachable. The delegated ha_get_overview stays until 2.15 (decision B8).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4659,7 +4677,7 @@
    "name": "Zones, to-do lists, calendar events",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591): radius, flags, source and person and tracker counts, no coordinates or member ids. Native to-do list list (list_todo_lists, HAMCP-591): lists with item counts by status, no item text. The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes.",
+   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 200), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and the first 15 items, fewer when their text is large (summary, status, due, description; no uid). The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes.",
    "read_paths": [
     {
      "tool": "ha_get_zone",
@@ -4689,7 +4707,7 @@
      "purpose_binding": "zone_list_read_v1",
      "admission": "native; core.basic_rest_read + core.non_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 4: Engineering-native list of every zone (storage, YAML and zone.home) from the zone.* rows of GET /api/states and config/entity_registry/list (search.core_contracts states and entity_registry) under the request's Core lease. Returns entity_id, zone_id, source (storage, not_stored or null), name, icon, radius, passive, editable, person_count, device_tracker_count and invalid_fields. Latitude, longitude and the person and device tracker ids are never returned (decision C3); zone.home's name is returned like every other zone's (Q-F). Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. No create, update or delete is reachable. The delegated ha_get_zone stays until 2.15 (decision B1).",
+     "detail": "HAMCP-591 PR 4: Engineering-native list of every zone (storage, YAML and zone.home) from the zone.* rows of GET /api/states and config/entity_registry/list (search.core_contracts states and entity_registry) under the request's Core lease. Returns entity_id, zone_id, source (storage, not_stored or null), name, icon, radius, passive, editable, latitude, longitude, person_count, person_ids, device_tracker_count, device_tracker_ids, the two truncation flags, personal_data and invalid_fields. HAMCP-599 (Josh, sheet D-series: your data to your own AI clients) returns the coordinates unrounded and the occupant ids with a group member list's cap of 200 (partial reason member_list_truncated); personal_data names the personal fields a row returns; zone.home's name is returned like every other zone's (Q-F). Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. No create, update or delete is reachable. The delegated ha_get_zone stays until 2.15 (decision B1).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4751,7 +4769,7 @@
      "purpose_binding": "todo_list_read_v1",
      "admission": "native; core.basic_rest_read + core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 4: Engineering-native list of the to-do lists from the todo.* rows of GET /api/states and, for the page's lists only, todo/item/list once per list (search.core_contracts todo_items) under the request's Core lease. Returns entity_id, name, icon, supported_features, item_counts (total, needs_action, completed, no_status, unrecognized) and invalid_fields. No item's text, uid, due date or description is returned (decision C4: list-level only); the state (open item count) is not read. A list whose items cannot be read has item_counts null and the result is partial. Pages of at most 200 by entity_id with a set-bound cursor. No item change is reachable. The delegated ha_get_todo stays until 2.15 (decision B1).",
+     "detail": "HAMCP-591 PR 4: Engineering-native list of the to-do lists from the todo.* rows of GET /api/states and, for the page's lists only, todo/item/list once per list (search.core_contracts todo_items) under the request's Core lease. Returns entity_id, name, icon, supported_features, item_counts (total, needs_action, completed, no_status, unrecognized), items (the first 15 in Core's order, fewer when their text is large: summary, status, due, description), items_truncated and invalid_fields. HAMCP-599 (Josh, D19 \"599 a\") returns the item text to the owner's own AI client, replacing decision C4 (no item text); the item uid is not returned, secret-bearing text is redacted and long text shortened by the shared sanitizer, a wrong-kind text field is withheld and named items[position].field, and the partial reason todo_items_truncated names a capped list; the state (open item count) is not read. A list whose items cannot be read has item_counts and items null and the result is partial. Pages of at most 200 by entity_id with a set-bound cursor. No item change is reachable. The delegated ha_get_todo stays until 2.15 (decision B1).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7339,7 +7357,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "16c46fee2113d8b965d4ecf0f0604df96ef48cf27087a20c8371f1b00791eef0",
+   "fingerprint": "2ba886e5851366667ff76fdcd9acb32e6345387aabbd488be32c19d1801e7c68",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7517,6 +7535,7 @@
     "native:incident_correlation": "967ad9c01aee32bb",
     "native:inspect_governance_record": "1ab18bfa64e9988d",
     "native:list_areas": "e33d9064cf137fa6",
+    "native:list_assistant_exposure": "f03498c0872f3039",
     "native:list_automation_traces": "9b773cef2798d81a",
     "native:list_automations": "bc3c2b0aa5274a36",
     "native:list_blueprints": "4a3dcf3ec97681ca",
@@ -7605,7 +7624,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "1faa4ec419a169acff4dc20c85d79a8c96c2a8c462da9beb8c73e09c34c4e69c",
+   "fingerprint": "5e8ebe9d83a1349e784e821c66582873b2a37e235e31b7a958d2d5e0a8e01096",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7622,7 +7641,7 @@
     "analytical_policy:get_history_slices": "2f410fee7f655a1c",
     "analytical_policy:get_integration_inspection": "85402013290ea72e",
     "analytical_policy:get_marketplace_inventory": "ea56f36e53cd76cd",
-    "analytical_policy:get_overview": "a774779ab0512185",
+    "analytical_policy:get_overview": "7926d83caed03766",
     "analytical_policy:get_recorder_settings": "6a0227c762f9894c",
     "analytical_policy:get_script_config": "4169b221c1666e86",
     "analytical_policy:get_script_trace": "877fb353e476a1fc",
@@ -7635,6 +7654,7 @@
     "analytical_policy:ha_search": "daf182355db4ceb9",
     "analytical_policy:handoff_generation": "56fedd8926eb442c",
     "analytical_policy:incident_correlation": "294ec14845704317",
+    "analytical_policy:list_assistant_exposure": "3fb1f4445092554a",
     "analytical_policy:list_categories": "94cd5f76040b22f8",
     "analytical_policy:list_dashboard_resources": "f88de5293f29ee44",
     "analytical_policy:list_groups": "f552a79a7d2fbec9",
@@ -7642,8 +7662,8 @@
     "analytical_policy:list_labels": "bf7f506fce77db77",
     "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
-    "analytical_policy:list_todo_lists": "7595ade32008e39e",
-    "analytical_policy:list_zones": "6ab603911a9a6360",
+    "analytical_policy:list_todo_lists": "a0bc20f01d1d22c9",
+    "analytical_policy:list_zones": "4380c29d4ef4044d",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
     "direct_read_policy:get_automation_config": "5e16eaf0928110b0",
@@ -7684,7 +7704,7 @@
     "provider_matrix:get_history_slices": "12826be3f0519669",
     "provider_matrix:get_incident_logs": "835913ae0566d5a0",
     "provider_matrix:get_integration_inspection": "03c06ab7e5d46b33",
-    "provider_matrix:get_overview": "47d8e73e5da9657f",
+    "provider_matrix:get_overview": "0ec54d920c67695d",
     "provider_matrix:get_recorder_settings": "65cf21ccb99937ff",
     "provider_matrix:get_script_config": "b1d65a063261ecab",
     "provider_matrix:get_state_runs": "2be8f085740cd42f",
@@ -7700,6 +7720,7 @@
     "provider_matrix:handoff_generation": "a09ba7747e029885",
     "provider_matrix:incident_correlation": "333171d6247e731f",
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
+    "provider_matrix:list_assistant_exposure": "81c07c8b4750f9a0",
     "provider_matrix:list_categories": "4abe2b2488b9baba",
     "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
     "provider_matrix:list_dashboards": "d14feb2fbc9d8c95",
@@ -7708,9 +7729,9 @@
     "provider_matrix:list_labels": "ec727eaaf1bd19f7",
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
     "provider_matrix:list_services": "ccad9f364543778c",
-    "provider_matrix:list_todo_lists": "3491407bbdcbfda4",
+    "provider_matrix:list_todo_lists": "2f273d39346dfcd3",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
-    "provider_matrix:list_zones": "ea0f34c2feb7b863",
+    "provider_matrix:list_zones": "40fd88010bd189b4",
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
     "provider_matrix:search_entities": "3182271b806aa7b6",
     "provider_matrix:search_services": "486f6d5fa8212689",
@@ -7847,6 +7868,7 @@
     "tool_capability:incident_correlation": "a614470e245a4d87",
     "tool_capability:inspect_governance_record": "bbf1fc33a8c96874",
     "tool_capability:list_areas": "6ff2c24fade2efe6",
+    "tool_capability:list_assistant_exposure": "f51fc2e30ae1c558",
     "tool_capability:list_automation_traces": "3892788c46cd16ff",
     "tool_capability:list_automations": "4387679d18f6817b",
     "tool_capability:list_blueprints": "f4a74831b727f2af",

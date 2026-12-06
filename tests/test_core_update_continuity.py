@@ -25,11 +25,13 @@ from core_registry_fixtures import CoreSigner, ProjectedCoreSource, core_entry, 
 from support import core_bindings
 from support import ha_mcp_920_receipts
 from support.core_gate import reconcile_through_gate
+from support.core_signed_reference_required import signed_reference_required
 
 STATE_RECEIPT = "r19-state"
 STATE_ARGUMENTS = ha_mcp_920_receipts.receipt(STATE_RECEIPT)[0]
 
 
+@signed_reference_required
 class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -131,33 +133,8 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(runtime.acquire(required))
         self.assertEqual(runtime.health_snapshot()["active_commit_count"], 0)
 
-    async def test_disposable_lane_harness_exercises_real_signature_and_projection(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
-        from core_registry_contract_lane import configure_with_test_authority
-        from tests.test_ha_core_2026_9_integration import settings
-        # HAMCP-437 (I2b): the only untyped lane binding (2026.9.2) is retired, so
-        # the harness runs on the reviewed 2026.10.3 lane and its typed profiles.
-        version = "2026.10.3"
-        records = json.loads((ROOT / "tests/fixtures/core_2026_10_device_registry/records.json").read_text())
-        runtime = CoreRuntime()
-        configure = runtime.configure
-
-        def synthetic_transport(configured, *, release_registry):
-            source = ProjectedCoreSource(release_registry, version, typed_operations=True)
-            source.fixture = deepcopy(records)
-            configure(configured, release_registry=release_registry, source=source)
-
-        image = ("ghcr.io/home-assistant/home-assistant:2026.10.3@"
-                 "sha256:407b89cd11a8cb67d388d21739a226c74acbbebe1ac59e3b83b11b43ce76b98f")
-        with patch.object(runtime, "configure", side_effect=synthetic_transport):
-            await configure_with_test_authority(runtime, settings(), cache_path=self.cache,
-                                                expected_image=image, core_version=version)
-        self.assert_admitted(runtime, 20)
-        with self.assertRaises(AssertionError):
-            await configure_with_test_authority(runtime, settings(), cache_path=self.cache,
-                                                expected_image="unbound", core_version=version)
-
     async def test_unknown_release_stays_withheld_without_signed_authority(self):
+        # Under the signed-reference-required regime (class decorator); the capability-check rule is pinned in test_core_capability_admission.
         runtime, _ = await self.runtime("2026.9.3")
         self.assert_admitted(runtime, 0)
         self.assertIsNone(runtime.acquire(("core.basic_rest_read",)))
@@ -175,74 +152,6 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
                 lane_entry(version)
         # Controls generated to be absent from the reviewed list (HAMCP-159 R2).
         for version in (*core_bindings.unreviewed_versions(), "latest", "../core", None):
-            with self.subTest(version=version), self.assertRaises(ValueError):
-                lane_entry(version)
-
-    async def test_core10_disposable_lanes_bind_name_parts_probe_and_exact_fixture(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
-        from core_registry_contract_lane import configure_with_test_authority, lane_entry
-        from ha_mcp_engineering.ha_core_readmission.probe_profiles import (
-            CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE, CHILD_DEVICE_PROBE_PROFILE,
-        )
-        from tests.test_ha_core_2026_9_integration import settings
-        records = json.loads((ROOT / "tests/fixtures/core_2026_10_device_registry/records.json").read_text())
-        expected_digests = {
-            "2026.10.3": "sha256:407b89cd11a8cb67d388d21739a226c74acbbebe1ac59e3b83b11b43ce76b98f",
-            "2026.11.0": "sha256:c6c1ca9931036bf3a2c4cc088d8db25dfea3b33935a5ecc83c40349462e2f69e",
-            # HAMCP-444: the dashboard lane's Core.
-            "2026.11.3": "sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847",
-        }
-        for version, digest in expected_digests.items():
-            with self.subTest(version=version):
-                entry = lane_entry(version)
-                self.assertEqual(entry["version"], version)
-                self.assertEqual(entry["image_index_digest"], digest)
-                self.assertEqual(entry["entry_id"], "disposable-core-" + version + "-" + digest[7:15])
-                self.assertEqual(set(entry["architecture_manifests"]), {"linux/amd64", "linux/arm64"})
-                self.assertEqual(compiled_exact_authority(version), ())
-                runtime = CoreRuntime()
-                configure = runtime.configure
-                seen = {}
-
-                def synthetic_transport(configured, *, release_registry, version=version):
-                    source = ProjectedCoreSource(release_registry, version, typed_operations=True)
-                    source.fixture = deepcopy(records)
-                    seen["registry"] = release_registry
-                    configure(configured, release_registry=release_registry, source=source)
-                image = "ghcr.io/home-assistant/home-assistant:" + version + "@" + digest
-                with patch.object(runtime, "configure", side_effect=synthetic_transport):
-                    await configure_with_test_authority(
-                        runtime, settings(), cache_path=self.cache.with_name(version + ".json"),
-                        expected_image=image, core_version=version)
-                self.assert_admitted(runtime, 20)  # + HAMCP-311: the disposable lane signs every compiled typed profile
-                # Carried from the retired 2026.9.4 lane test (HAMCP-444): the lane admits no
-                # integration-inspection metadata read.
-                self.assertIsNone(runtime.acquire(("core.integration_inspection_metadata_read",)))
-                probe = seen["registry"].probe_profile_for(version)
-                self.assertEqual(probe, CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE)
-                self.assertNotEqual(probe, CHILD_DEVICE_PROBE_PROFILE)
-                with self.assertRaises(AssertionError):
-                    await configure_with_test_authority(
-                        CoreRuntime(), settings(), cache_path=self.cache.with_name(version + "-x.json"),
-                        expected_image="ghcr.io/home-assistant/home-assistant:" + version,
-                        core_version=version)
-                # Pre-2026.10 device records cannot satisfy the bound name-parts
-                # probe; the lane must not admit them under the 10.x fixture.
-                legacy = CoreRuntime()
-                legacy_configure = legacy.configure
-
-                def legacy_transport(configured, *, release_registry, version=version):
-                    legacy_configure(configured, release_registry=release_registry,
-                                     source=ProjectedCoreSource(release_registry, version, typed_operations=True))
-                with patch.object(legacy, "configure", side_effect=legacy_transport), \
-                        self.assertRaises(AssertionError):
-                    await configure_with_test_authority(
-                        legacy, settings(), cache_path=self.cache.with_name(version + "-legacy.json"),
-                        expected_image=image, core_version=version)
-                self.assertLess(legacy.health_snapshot()["compatible_count"], 19)
-        # A Core without a reviewed binding has no disposable fixture; the
-        # versions are generated to be absent from the reviewed list.
-        for version in (*core_bindings.unreviewed_versions(), "2026.10"):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 lane_entry(version)
 
@@ -567,7 +476,7 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ha_get_hacs_info", tools)
         self.assertNotIn("ha_search", tools)
         self.assertIn("ha_search", gateway._internal)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 129)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 130)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
         self.assertNotIn("ha_get_operation_status", tools)
         result = json.loads(await tools["ha_get_state"].run(dict(STATE_ARGUMENTS)))
         self.assertTrue(result["success"])
@@ -671,6 +580,156 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
             change(entry)
             with self.assertRaises(RegistryValidationError):
                 CoreRegistryEnvelope.from_bytes(self.signer.raw(entries=[entry]))
+
+
+class CoreLaneAuthorityTests(unittest.IsolatedAsyncioTestCase):
+    """The disposable-lane helper proves both admission rules (HAMCP-603 PR1).
+
+    Not run under the signed-reference regime: stage 1 of the helper needs the
+    capability-check path (an unlisted Core admitted on fresh observations, one
+    excluded capability refused) and stage 2 the signed step on top of it.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = Path(self.tmp.name) / "core.json"
+        sys.path.insert(0, str(ROOT / "scripts"))
+
+    def test_signed_reference_regime_excludes_every_capability_and_restores(self):
+        import core_registry_contract_lane as lane
+        from ha_mcp_engineering.ha_core_readmission import registry
+        from ha_mcp_engineering.ha_core_readmission.profiles import CORE_RUNTIME_CAPABILITY_PROFILES
+        before = registry.CAPABILITY_CHECK_EXCLUSIONS
+        with lane.signed_reference_regime():
+            self.assertEqual(registry.CAPABILITY_CHECK_EXCLUSIONS,
+                             {p.capability_id for p in CORE_RUNTIME_CAPABILITY_PROFILES})
+            self.assertEqual(lane.expected_admission(()), set())
+        self.assertIs(registry.CAPABILITY_CHECK_EXCLUSIONS, before)
+        with self.assertRaises(RuntimeError):
+            with lane.signed_reference_regime():
+                raise RuntimeError("lane failure")
+        self.assertIs(registry.CAPABILITY_CHECK_EXCLUSIONS, before)
+
+    def synthetic(self, runtime, version, *, data=None):
+        """Route runtime.configure to a source returning every capability's evidence."""
+        from ha_mcp_engineering.ha_core_readmission.source import capability_evidence_for_probes
+        from test_core_2026_10_device_registry import probe_inputs
+        configure = runtime.configure
+
+        def transport(configured, *, release_registry):
+            class Source:
+                async def capture_core_snapshot(self):
+                    evidence = capability_evidence_for_probes(**probe_inputs(
+                        release_registry.probe_profile_for(version), data, version))
+                    return {"identity": CORE_IDENTITY, "connected": True, "authenticated": True,
+                            "session_id": "synthetic-lane", "rest_config": {"version": version},
+                            "websocket_auth_ok": {"type": "auth_ok", "ha_version": version},
+                            "websocket_get_config": {"version": version},
+                            "capability_evidence": evidence}
+            configure(configured, release_registry=release_registry, source=Source())
+        return patch.object(runtime, "configure", side_effect=transport)
+
+    def expected(self, result):
+        from ha_mcp_engineering.ha_core_readmission.profiles import (
+            CORE_CAPABILITY_PROFILES, CORE_RUNTIME_CAPABILITY_PROFILES, CORE_TYPED_OPERATION_PROFILES)
+        signed = len(CORE_CAPABILITY_PROFILES) + len(CORE_TYPED_OPERATION_PROFILES)
+        self.assertEqual(result, {"admitted": len(CORE_RUNTIME_CAPABILITY_PROFILES),
+                                  "signed_references": signed,
+                                  "capability_checks": len(CORE_RUNTIME_CAPABILITY_PROFILES) - signed})
+
+    async def test_disposable_lane_harness_exercises_real_signature_and_projection(self):
+        from core_registry_contract_lane import configure_with_test_authority
+        from tests.test_ha_core_2026_9_integration import settings
+        # HAMCP-437 (I2b): the only untyped lane binding (2026.9.2) is retired, so
+        # the harness runs on the reviewed 2026.10.3 lane and its typed profiles.
+        version = "2026.10.3"
+        image = ("ghcr.io/home-assistant/home-assistant:2026.10.3@"
+                 "sha256:407b89cd11a8cb67d388d21739a226c74acbbebe1ac59e3b83b11b43ce76b98f")
+        runtime = CoreRuntime()
+        with self.synthetic(runtime, version):
+            result = await configure_with_test_authority(runtime, settings(), cache_path=self.cache,
+                                                         expected_image=image, core_version=version)
+        self.expected(result)
+        health = runtime.health_snapshot()
+        self.assertEqual(health["compatible_count"], result["admitted"])
+        self.assertEqual(health["fallback_count"], 0)
+        with self.assertRaises(AssertionError):
+            await configure_with_test_authority(CoreRuntime(), settings(), cache_path=self.cache,
+                                                expected_image="unbound", core_version=version)
+
+    async def test_lane_helper_refuses_when_a_capability_is_not_admitted(self):
+        # Refusal arm: a Core whose evidence lacks one capability's observation is
+        # not admitted for it, so the exact expected set is not met.
+        from core_registry_contract_lane import configure_with_test_authority
+        from tests.test_ha_core_2026_9_integration import settings
+        version = "2026.10.3"
+        image = ("ghcr.io/home-assistant/home-assistant:2026.10.3@"
+                 "sha256:407b89cd11a8cb67d388d21739a226c74acbbebe1ac59e3b83b11b43ce76b98f")
+        runtime = CoreRuntime()
+        thin = ProjectedCoreSource
+        configure = runtime.configure
+
+        def transport(configured, *, release_registry):
+            configure(configured, release_registry=release_registry,
+                      source=thin(release_registry, version, typed_operations=True))
+        with patch.object(runtime, "configure", side_effect=transport), self.assertRaises(AssertionError):
+            await configure_with_test_authority(runtime, settings(), cache_path=self.cache,
+                                                expected_image=image, core_version=version)
+        self.assertEqual(runtime.health_snapshot()["fallback_count"], 0)
+
+    async def test_core10_disposable_lanes_bind_name_parts_probe_and_exact_fixture(self):
+        from core_registry_contract_lane import configure_with_test_authority, lane_entry
+        from ha_mcp_engineering.ha_core_readmission.probe_profiles import (
+            CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE, CHILD_DEVICE_PROBE_PROFILE,
+        )
+        from tests.test_ha_core_2026_9_integration import settings
+        legacy_data = json.loads((ROOT / "tests/fixtures/ha_core_2026_9_device_registry.json").read_text())
+        expected_digests = {
+            "2026.10.3": "sha256:407b89cd11a8cb67d388d21739a226c74acbbebe1ac59e3b83b11b43ce76b98f",
+            "2026.11.0": "sha256:c6c1ca9931036bf3a2c4cc088d8db25dfea3b33935a5ecc83c40349462e2f69e",
+            # HAMCP-444: the dashboard lane's Core.
+            "2026.11.3": "sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847",
+        }
+        for version, digest in expected_digests.items():
+            with self.subTest(version=version):
+                entry = lane_entry(version)
+                self.assertEqual(entry["version"], version)
+                self.assertEqual(entry["image_index_digest"], digest)
+                self.assertEqual(entry["entry_id"], "disposable-core-" + version + "-" + digest[7:15])
+                self.assertEqual(set(entry["architecture_manifests"]), {"linux/amd64", "linux/arm64"})
+                self.assertEqual(compiled_exact_authority(version), ())
+                runtime = CoreRuntime()
+                image = "ghcr.io/home-assistant/home-assistant:" + version + "@" + digest
+                with self.synthetic(runtime, version):
+                    result = await configure_with_test_authority(
+                        runtime, settings(), cache_path=self.cache.with_name(version + ".json"),
+                        expected_image=image, core_version=version)
+                self.expected(result)  # + HAMCP-311: the lane signs every compiled typed profile
+                # The lane now admits the integration-inspection metadata read too, on
+                # its capability checks rather than a signed reference (HAMCP-156).
+                health = runtime.health_snapshot()
+                admitted = {p["capability_id"] for p in health["authority_profiles"]
+                            if p["disposition"].startswith("admitted_")}
+                self.assertIn("core.integration_inspection_metadata_read", admitted)
+                with self.assertRaises(AssertionError):
+                    await configure_with_test_authority(
+                        CoreRuntime(), settings(), cache_path=self.cache.with_name(version + "-x.json"),
+                        expected_image="ghcr.io/home-assistant/home-assistant:" + version,
+                        core_version=version)
+                # Pre-2026.10 device records cannot satisfy the bound name-parts
+                # probe; the lane must not admit them under the 10.x fixture.
+                legacy = CoreRuntime()
+                with self.synthetic(legacy, version, data=legacy_data), self.assertRaises(AssertionError):
+                    await configure_with_test_authority(
+                        legacy, settings(), cache_path=self.cache.with_name(version + "-legacy.json"),
+                        expected_image=image, core_version=version)
+                self.assertLess(legacy.health_snapshot()["compatible_count"], result["admitted"])
+        # A Core without a reviewed binding has no disposable fixture; the
+        # versions are generated to be absent from the reviewed list.
+        for version in (*core_bindings.unreviewed_versions(), "2026.10"):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                lane_entry(version)
 
 
 if __name__ == "__main__":

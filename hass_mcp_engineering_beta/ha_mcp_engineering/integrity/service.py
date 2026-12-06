@@ -70,6 +70,7 @@ COMPACT_FINDING_KEYS = (
     "severity",
     "confidence",
     "target_entity_id",
+    "target_service",
     "source_type",
     "source_id",
     "source_entity_id",
@@ -413,6 +414,8 @@ class ConfigurationIntegrityAnalysisService:
             ],
             "evidence_references": public_evidence,
             "source_coverage_matrix": coverage,
+            # HAMCP-579: what the service-name check did and did not cover.
+            "service_name_check": bundle.service_check,
             **bounded.public(),
             "dynamic_reference_summary": {
                 "unresolved_in_requested_scope_count": in_scope_dynamic_count,
@@ -1114,6 +1117,7 @@ def _limitations() -> list[str]:
         "Registry absence from the state machine is not sufficient proof of obsolescence.",
         "Unsupported or unrequested configuration sources may still consume an entity.",
         "External systems and integrations may reference entity IDs outside inspected Home Assistant configuration.",
+        "Entity IDs are checked; service names as service_name_check states; device IDs are not.",
         "Dynamic templates may conceal active use and never produce an invented target entity ID.",
         "User-disabled and integration-disabled entities may be intentionally retained.",
         "Home Assistant may recreate an entity after an integration reload.",

@@ -522,7 +522,7 @@ class InverseCollectionTests(unittest.IsolatedAsyncioTestCase):
         fixture = inverse_fixtures.RollbackTests()
         await fixture.asyncSetUp()
         try:
-            source = await fixture.seed()
+            source = await fixture.fresh()
             _, request = await fixture.rollback(source)
             await fixture.approve(request)
             runtime = fixture.runtime

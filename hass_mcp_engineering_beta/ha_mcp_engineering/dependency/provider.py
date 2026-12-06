@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import abstractmethod
 import asyncio
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import heapq
 import hmac
@@ -42,6 +42,8 @@ from .extraction import (
     discharge_resolved_blueprint_source_obligation,
     expand_state_rejection_entity_id,
     extract_document_with_obligations,
+    MAX_SERVICE_REFERENCES,
+    extract_service_references,
     make_coverage_failure_obligation,
     project_obligations,
     resolve_literal_label_obligations,
@@ -58,6 +60,8 @@ from .models import (
     LabelSelectorAuthorityEvidence,
     OBLIGATION_LEDGER_MODEL,
     SOURCE_TYPES,
+    ServiceReference,
+    ServiceReferences,
     SourceCoverageItem,
 )
 
@@ -774,6 +778,74 @@ class DependencySourceProvider(EngineeringEvidenceProvider):
         raise NotImplementedError
 
 
+def _merged_service_references(
+    automation: ServiceReferences, script_diagnostics, yaml_sources
+) -> ServiceReferences:
+    """The automation, script and YAML service names as one side field.
+
+    HAMCP-579: each reference keeps the read that supplied it (``origin``), so
+    a read whose authority is later withdrawn withholds only its own
+    references.  A YAML script that a script reader also read is kept here;
+    the integrity query skips it only while that reader is current, as entity
+    analysis does.  A YAML source whose read failed contributes nothing.
+    ``documents`` is keyed by origin; ``yaml_script_shadowed`` counts the YAML
+    scripts the reader covers.  Every origin counts against one total cap, and
+    each reference past it is counted in ``service_reference_limit_exceeded``.
+    """
+
+    references = list(automation.references[:MAX_SERVICE_REFERENCES])
+    dropped = len(automation.references) - len(references)
+    documents = {"automation": automation.documents.get("automation", 0)}
+    gaps = dict(automation.gaps)
+    reader_ids: set[str] = set()
+
+    def merge(extra: ServiceReferences | None, origin: str):
+        nonlocal dropped
+        if extra is None:
+            return
+        for code, count in extra.gaps.items():
+            gaps[code] = gaps.get(code, 0) + count
+        for item in extra.references:
+            if len(references) >= MAX_SERVICE_REFERENCES:
+                dropped += 1
+                continue
+            references.append(replace(item, origin=origin))
+
+    if script_diagnostics is not None and script_diagnostics.service_references is not None:
+        reader_ids = {item for item, _ in script_diagnostics.source_providers}
+        documents["script_reader"] = script_diagnostics.service_references.documents.get("script", 0)
+        merge(script_diagnostics.service_references, "script_reader")
+    if yaml_sources is not None and yaml_sources.service_references is not None:
+        extra = yaml_sources.service_references
+        failed = {
+            source_type
+            for source_type, row in (
+                ("template", yaml_sources.template_coverage),
+                ("script", yaml_sources.script_coverage),
+            )
+            if row.completeness == "unavailable"
+        }
+        kept = ServiceReferences(
+            references=tuple(item for item in extra.references if item.source_type not in failed),
+            documents={},
+            gaps=extra.gaps,
+        )
+        documents["yaml_template"] = 0 if "template" in failed else extra.documents.get("template", 0)
+        documents["yaml_script"] = 0 if "script" in failed else len(yaml_sources.script_ids)
+        documents["yaml_script_shadowed"] = (
+            0 if "script" in failed
+            else len([item for item in yaml_sources.script_ids if item in reader_ids])
+        )
+        merge(kept, "yaml")
+    if dropped:
+        gaps["service_reference_limit_exceeded"] = (
+            gaps.get("service_reference_limit_exceeded", 0) + dropped
+        )
+    return ServiceReferences(
+        references=tuple(references), documents=documents, gaps=gaps,
+    )
+
+
 class DirectHaDependencyProvider(DependencySourceProvider):
     provider_id = "direct_ha_api"
     capabilities = frozenset(
@@ -1353,6 +1425,10 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         state_trigger_values: list[Any] = []
         failed = 0
         automation_call_documents = []
+        # HAMCP-579: service names, kept beside (not inside) the findings.
+        service_refs: list[ServiceReference] = []
+        service_gaps: dict[str, int] = {}
+        service_documents = {"automation": 0}
         blueprint_failures = 0
         parse_started = time.perf_counter()
         for state, config, failure in results:
@@ -1548,6 +1624,20 @@ class DirectHaDependencyProvider(DependencySourceProvider):
                     source_state=state.get("state"),
                 )
             )
+            if isinstance(action_config, dict):
+                refs, gaps = extract_service_references(
+                    action_config, source_type="automation",
+                    source_id=internal_id, source_entity_id=source_entity_id,
+                )
+                room = MAX_SERVICE_REFERENCES - len(service_refs)
+                service_refs.extend(refs[:room])
+                if len(refs) > room:
+                    service_gaps["service_reference_limit_exceeded"] = (
+                        service_gaps.get("service_reference_limit_exceeded", 0) + len(refs) - room
+                    )
+                service_documents["automation"] += 1
+                for code, count in gaps.items():
+                    service_gaps[code] = service_gaps.get(code, 0) + count
             consequence = automation_action_consequence_profile(
                 action_config, digest_key=digest_key
             )
@@ -2070,6 +2160,15 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         if dashboard_profile["read_attempts"]:
             request_counts["dashboard_configuration"] += dashboard_profile["read_attempts"]
             request_time_ms["dashboard_configuration"] += dashboard_profile["read_time_ms"]
+        service_references = _merged_service_references(
+            ServiceReferences(
+                references=tuple(service_refs),
+                documents=service_documents,
+                gaps=service_gaps,
+            ),
+            script_diagnostics,
+            yaml_sources,
+        )
         return DependencyScanResult(
             findings,
             dynamic,
@@ -2145,6 +2244,7 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             global_sources=global_sources,
             state_trigger_values=state_trigger_values,
             expand_snapshot_evidence=expand_snapshot_evidence,
+            service_references=service_references,
             automation_action_profiles=automation_action_profiles,
             automation_read_failures=automation_read_failures,
             label_memberships=label_memberships,

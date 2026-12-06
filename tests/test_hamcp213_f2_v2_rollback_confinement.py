@@ -270,14 +270,11 @@ class BehavioralConfinementTests(rollback.RollbackTests):
         source, _cached = await self.seed_records()
         admitted = self.service._load(source["plan_id"], f3_rollback_source=True)
         self.assertEqual(admitted.policy_decision.policy_version, "f2-v2")
-        result, request = await self.rollback(source)
-        self.assertEqual(result["status"], "rollback_plan_created")
-        inverse = self.repository.get(request["plan_id"])
-        # The inverse carries current policy; the f2-v2 decision never
-        # authorizes the new dispatch.
-        self.assertEqual(inverse.policy_decision.policy_version, POLICY_VERSION)
-        self.assertTrue(policy_snapshot_matches(inverse))
-        # Creating the inverse granted the source no lasting authority.
+        # HAMCP-609 (D24): this historical source's target has an over-bound
+        # configuration path, so rollback creation is refused for it. The
+        # source still grants no authority afterwards.
+        await self.assert_pre_upgrade_refused(source)
+        # Refusing the inverse leaves the source with no lasting authority.
         await self.assert_refused(
             lambda: self.service._load(source["plan_id"]),
             {ErrorCode.POLICY_SNAPSHOT_MISMATCH},

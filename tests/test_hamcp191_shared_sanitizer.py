@@ -575,13 +575,17 @@ SANITIZER_SITES = {
     # _fit used by project and project_window; read echoes a sanitized name.
     ("clients/logbook.py", "LogbookReader.read", "sanitize_untrusted_data"): (1, "logbook"),
     ("clients/logbook.py", "_fit", "sanitize_untrusted_data"): (1, "logbook"),
+    # HAMCP-614: Core's 400 reason on a template or configuration POST.
+    ("clients/rest.py", "_reason_code", "sanitize_untrusted_data"): (1, "logs"),
+    ("clients/rest.py", "_reason_text", "sanitize_untrusted_data"): (1, "logs"),
     ("dashboard_analysis/models.py", "_scalar", "sanitize_untrusted_data"): (1, "identifier"),
     ("dashboard_analysis/models.py", "validate_projection", "sanitize_untrusted_data"): (1, "identifier"),
     ("dashboard_analysis/provider.py", "safe_entity", "sanitize_untrusted_data"): (1, "identifier"),
     ("dependency/bounded_sources.py", "_shown", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/extraction.py", "_bounded", "redact_data"): (1, "analysis"),
     ("dependency/models.py", "_bounded_evidence_text", "sanitize_untrusted_data"): (1, "analysis"),
-    ("dependency/models.py", "_bounded_evidence_values", "sanitize_untrusted_data"): (1, "analysis"),
+    ("dependency/models.py", "_bounded_evidence_loss", "sanitize_untrusted_data"): (1, "analysis"),
+    ("dependency/models.py", "_digest_own_path_context", "sanitize_untrusted_data"): (1, "analysis"),
     ("dependency/provider.py", "DirectHaDependencyProvider._scan_sources", "redact_data"): (2, "analysis"),
     ("dependency/provider.py", "_bounded_provider_identity", "redact_data"): (1, "analysis"),
     ("dependency/provider.py", "_EffectDisplayFilter._clean", "redact_data"): (1, "analysis"),
@@ -645,6 +649,12 @@ SANITIZER_SITES = {
     ("marketplace_inventory.py", "sanitize_records", "sanitize_untrusted_data"): (1, "delegated"),
     # HAMCP-591: the native list reads (list_scenes, list_labels, list_categories, list_groups) sanitize each id and page value.
     ("native_reads/service.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-598 (D17): the native ha_search body source shows an automation or
+    # script id, alias or key only when the global sanitizer leaves it unchanged.
+    # Family "delegated": the text reaches the ha_search reply (search/reply.py,
+    # the same family), and the module's other screens are the delegated
+    # configuration read's (providers/upstream_yaml_reader.screen).
+    ("search/config_files.py", "_RuleK._identity_kept", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/core_logs.py", "CoreLogReader.evidence", "sanitize_log_lines"): (1, "logs"),
     ("providers/operational_lifecycle.py", "_safe_text", "sanitize_untrusted_data"): (1, "governance"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
