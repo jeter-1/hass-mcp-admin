@@ -185,6 +185,26 @@ class RollbackTests(ConfigurationPlanTestCase):
         p=json.loads((HISTORICAL/'PROVENANCE.json').read_text())
         return {'plan_id':p['source_plan_id'],'plan_hash':p['source_plan_hash']}
 
+    async def fresh(self):
+        """A plan prepared and partly applied by the code under test.
+
+        HAMCP-609 (D24): the scenario tests run on fresh plans, so they cover
+        the current rollback and resume paths; the historical store is
+        covered separately by the pre-upgrade refusal test.
+        """
+        if getattr(self,'_fresh_used',False):
+            # A subTest loop asks again: start from an empty store, as seed()
+            # did, so nothing from the previous plan (locks, tasks) carries over.
+            shutil.rmtree(self.root/'plans')
+            self.repository = ChangePlanRepository(self.root/'plans')
+            self.service = ChangeGovernanceService(self.repository, self.gateway,
+                AuditLogger(str(self.audit_path), 'synthetic-rollback-audit'), now=self.service.now)
+            await self.restart_runtime()
+        self._fresh_used=True
+        created,_=await self.forward()
+        self.gateway.calls.clear()
+        return created
+
     def drift(self, index):
         m=list(fixtures.fixture().values())[index]
         self.gateway.configs[(m['resource_type'],m['target_id'])]['description']='synthetic external drift'
@@ -220,6 +240,96 @@ class RollbackTests(ConfigurationPlanTestCase):
     async def rollback(self, source):
         result=await self.service.rollback_change(source['plan_id'],source['plan_hash'])
         return result,{'plan_id':result['rollback_plan_id'],'plan_hash':result['plan_hash']}
+
+    async def assert_pre_upgrade_refused(self, source):
+        """HAMCP-609 (D24): a plan prepared before the upgrade whose target has
+        an over-bound configuration path is refused at rollback creation.
+
+        Its stored prepared-task hashes were computed before an over-bound copy
+        of the target's own path was digested, so they no longer match.
+        Nothing is approved, dispatched or written.
+        """
+        with self.assertRaises(GovernanceError) as refused:await self.rollback(source)
+        self.assertEqual(refused.exception.code,ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+        self.assertEqual(self.writes(),[])
+
+    def over_bound_paths(self):
+        """Run-time record of the over-bound own paths the new code digests."""
+        from ha_mcp_engineering.dependency import models
+        digested=[]
+        original=models._digest_own_path_context
+        def spy(values,path):
+            result=original(values,path)
+            if result[1]:digested.append(len((models._PATH_CONTEXT_PREFIX+path).encode()))
+            return result
+        return digested,patch.object(models,'_digest_own_path_context',spy)
+
+    async def test_plan_prepared_on_the_new_code_with_an_over_bound_path_rolls_back_and_resumes(self):
+        from ha_mcp_engineering.dependency import models
+        from ha_mcp_engineering.f3.executor import SimulatedProcessLoss
+        digested,spy=self.over_bound_paths()
+        with spy:
+            source,_=await self.forward()
+            _,request=await self.rollback(source);await self.approve(request)
+            self.gateway.calls.clear()
+            factory=self.runtime._executor
+            def create(seconds):
+                executor=factory(seconds)
+                def stop(stage):
+                    if stage=='after_verified_result_before_lock_release':raise SimulatedProcessLoss(stage)
+                executor._fault_hook=stop;return executor
+            with patch.object(self.runtime,'_executor',side_effect=create):
+                with self.assertRaises(SimulatedProcessLoss):await self.apply_request(request)
+            self.assertEqual(len(self.writes()),1)
+            # A second integration reloads the prepared task from disk and must
+            # re-derive the same hashes for the over-bound path.
+            await self.restart_runtime()
+            result=await self.apply_request(request)
+        self.assertEqual(result['task_state'],'succeeded_verified')
+        self.assertEqual(len(self.writes()),5)
+        self.assertEqual(len(set(self.writes())),5)
+        self.assertTrue(digested,'the fixture must exercise an over-bound own path')
+        self.assertTrue(all(size>models.MAX_OBLIGATION_VALUE_BYTES for size in digested),digested)
+
+    async def test_every_pre_upgrade_entry_is_refused_once_and_leaves_the_store_unchanged(self):
+        # D24: proven here once, for the historical store, instead of in each
+        # scenario test (those run on fresh plans).
+        def snapshot():
+            return {p.name:p.read_bytes() for p in sorted((self.root/'plans').rglob('*')) if p.is_file()}
+        for entry in ('first call','repeated call','after a restart','stale plan hash'):
+            with self.subTest(entry=entry):
+                source=await self.seed()
+                before=snapshot()
+                if entry=='after a restart':await self.restart_runtime()
+                if entry=='stale plan hash':source={**source,'plan_hash':'0'*64}
+                with self.assertRaises(GovernanceError) as refused:await self.rollback(source)
+                if entry=='stale plan hash':
+                    self.assertNotEqual(refused.exception.code,ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+                else:
+                    self.assertEqual(refused.exception.code,ErrorCode.EXECUTION_TASK_STORAGE_ERROR)
+                    if entry=='repeated call':await self.assert_pre_upgrade_refused(source)
+                self.assertEqual(self.writes(),[])
+                self.assertEqual(snapshot(),before)
+
+    async def test_the_refusal_is_limited_to_pre_upgrade_plans_with_an_over_bound_path(self):
+        from ha_mcp_engineering.dependency import models
+        # In-bound or foreign path values are returned untouched, so an exact
+        # obligation keeps its fingerprint.
+        short='automation.fixture.actions.0'
+        label=models._PATH_CONTEXT_PREFIX+short
+        self.assertEqual(models._digest_own_path_context((label,),short),((label,),False))
+        long_path='a.'*(models.MAX_OBLIGATION_VALUE_BYTES)
+        long_label=models._PATH_CONTEXT_PREFIX+long_path
+        self.assertEqual(models._digest_own_path_context((long_label,),short),((long_label,),False))
+        self.assertTrue(models._digest_own_path_context((long_label,),long_path)[1])
+        # Without the digest the pre-upgrade plan's stored hashes match again:
+        # the over-bound own path is the only cause of the refusal.
+        source=await self.seed()
+        await self.assert_pre_upgrade_refused(source)
+        with patch.object(models,'_digest_own_path_context',side_effect=lambda values,path:(tuple(values),False)):
+            result,request=await self.rollback(source)
+        self.assertEqual(result['status'],'rollback_plan_created')
+        self.assertEqual(self.writes(),[])
 
     async def test_full_inverse_fresh_approval_exact_order_and_no_repeated_dispatch(self):
         source,forward=await self.forward()
@@ -271,7 +381,7 @@ class RollbackTests(ConfigurationPlanTestCase):
     async def test_continuous_union_at_every_boundary_and_fenced_previous_handles(self):
         from ha_mcp_engineering.f3.locks import DurableLockStore, LockConflict, LockOwnershipError
         from tests.test_f3_lock_manager import _owner, _request, TIMING
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         other=DurableLockStore(self.root/'plans')
         execute=self.runtime._execute_child;boundaries=[];handles=[]
         async def check(plan,task,d,*args,**kwargs):
@@ -298,7 +408,7 @@ class RollbackTests(ConfigurationPlanTestCase):
 
     async def test_reconstruction_before_release_retains_and_live_lease_continues(self):
         from ha_mcp_engineering.f3.executor import SimulatedProcessLoss
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         factory=self.runtime._executor
         def create(seconds):
             executor=factory(seconds)
@@ -322,7 +432,7 @@ class RollbackTests(ConfigurationPlanTestCase):
 
     async def test_expired_between_child_ownership_refuses_and_settles_partial(self):
         from ha_mcp_engineering.f3.executor import SimulatedProcessLoss
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         execute=self.runtime._execute_child
         async def stop(plan,task,d,*args,**kwargs):
             if d['operation_ordinal']==1:raise SimulatedProcessLoss('retained predecessor')
@@ -344,7 +454,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         from ha_mcp_engineering.f3.locks import LockOwnershipError
         from ha_mcp_engineering.f3.models import LockOwner
         from ha_mcp_engineering.f3_runtime.runtime import PRODUCTION_LOCK_TIMING
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         factory=self.runtime._executor;count=0;checked=[]
         def create(seconds):
             nonlocal count
@@ -378,7 +488,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertEqual(checked,[True]);self.assertEqual(result['task_state'],'succeeded_verified')
 
     async def test_lease_expiring_during_source_proof_cannot_grant_fresh_ownership(self):
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         base=self.service.now();clock=[base];self.service.now=lambda:clock[0]
         execute=self.runtime._execute_child;acquire=self.runtime._inverse_lock_acquire
         proof=self.runtime.require_rollback_source;active=False;advanced=False
@@ -410,7 +520,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         from ha_mcp_engineering.f3.executor import SimulatedProcessLoss
         for stage in ('after_transfer_commit','after_lock_acquisition_before_token_persistence','after_lock_acquisition_before_preflight'):
             with self.subTest(stage=stage):
-                source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+                source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
                 factory=self.runtime._executor;count=0
                 transfer=self.runtime.locks.transfer_complete
                 def interrupted_transfer(*args,**kwargs):
@@ -445,7 +555,7 @@ class RollbackTests(ConfigurationPlanTestCase):
     async def test_recovery_cancellation_after_transfer_preserves_history_readiness_and_new_owner(self):
         from ha_mcp_engineering.f3.locks import DurableLockStore
         from tests.test_f3_lock_manager import _owner, _request, TIMING
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         first=self.runtime;clock=[self.service.now()];self.service.now=lambda:clock[0]
         service2=ChangeGovernanceService(ChangePlanRepository(self.root/'plans'),self.gateway,
             AuditLogger(str(self.audit_path),'synthetic-rollback-audit'),now=lambda:clock[0])
@@ -495,7 +605,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         from ha_mcp_engineering.f3.locks import LockWaitCancelled
         from ha_mcp_engineering.f3.persistence import ExecutionClaimLost, ExecutionStorageError
         from ha_mcp_engineering.f3_runtime.runtime import _InverseAcquisitionRepository, PRODUCTION_LOCK_TIMING
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         factory=self.runtime._executor;count=0;seen={}
         def create(seconds):
             nonlocal count
@@ -536,7 +646,7 @@ class RollbackTests(ConfigurationPlanTestCase):
 
     async def test_token_publication_write_failure_remains_a_storage_fault(self):
         import os
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         factory=self.runtime._executor;count=0;failed=[];armed=False;replace=os.replace
         def write_failure(src,dst):
             if armed and str(dst).endswith('.child.json') and not failed:
@@ -566,7 +676,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertEqual(len(self.writes()),1)
 
     async def test_transfer_durable_failure_preserves_prefix_and_cleanup_is_recoverable(self):
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         original=self.runtime.locks.transfer_complete
         def fail(*args,**kwargs):
             def write_failure(stage):
@@ -588,7 +698,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         from tests.test_f3_lock_manager import TIMING
         for reason in ('cancelled_successor','held_predecessor'):
             with self.subTest(reason=reason):
-                source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+                source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
                 acquire=self.runtime._inverse_lock_acquire
                 def refuse(requests,*,owner,timing,now):
                     d=self.runtime.children.declaration(owner.task_id)
@@ -643,8 +753,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         source=await self.seed()
         old_id=json.loads((HISTORICAL/'PROVENANCE.json').read_text())['cached_prohibited_inverse_id']
         path=self.root/'plans'/f'{old_id}.json'; before=path.read_bytes()
-        _, request=await self.rollback(source)
-        self.assertNotEqual(request['plan_id'],old_id)
+        await self.assert_pre_upgrade_refused(source)
         self.assertEqual(path.read_bytes(),before)
         # HAMCP-213 f2-v3: the shipped f2-v2 inverse is exact historical
         # evidence only; it can be read but never loaded as current authority.
@@ -655,14 +764,12 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertEqual(refused.exception.code,ErrorCode.POLICY_SNAPSHOT_MISMATCH)
         self.assertEqual(old.policy_decision.policy_class.value,'prohibited')
         self.assertIsNone(inverse.bound(old))
-        await self.approve(request)
-        self.assertEqual((await self.apply_request(request))['task_state'],'succeeded_verified')
         self.assertEqual(path.read_bytes(),before)
 
     async def test_each_creation_drift_selects_only_safe_callers_and_reports_exclusions(self):
         for changed in range(5):
             with self.subTest(changed=changed):
-                source=await self.seed();self.drift(changed)
+                source=await self.fresh();self.drift(changed)
                 created,request=await self.rollback(source)
                 proof=inverse.bound(self.repository.get(request['plan_id']))
                 self.assertFalse(proof['complete']);self.assertNotIn(0,proof['selected'])
@@ -681,7 +788,7 @@ class RollbackTests(ConfigurationPlanTestCase):
     async def test_each_member_drift_after_approval_preserves_approval_and_blocks_writes(self):
         for changed in range(5):
             with self.subTest(changed=changed):
-                source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+                source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
                 before=self.repository.get(request['plan_id']).approval
                 self.drift(changed)
                 result=await self.apply_request(request)
@@ -694,7 +801,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         for final in (False,True):
             for changed in range(5):
                 with self.subTest(final=final,changed=changed):
-                    source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+                    source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
                     count=0
                     async def drift_write(*args):
                         nonlocal count
@@ -709,7 +816,7 @@ class RollbackTests(ConfigurationPlanTestCase):
                     if not final:self.assertFalse(any(c[2]=='script' for c in self.writes()))
 
     async def test_public_context_and_copied_tampered_markers_cannot_grant_authority(self):
-        source=await self.seed();_,request=await self.rollback(source)
+        source=await self.fresh();_,request=await self.rollback(source)
         plan=self.repository.get(request['plan_id'])
         for mutate in (
             lambda p:setattr(p,'plan_id','f'*32),
@@ -739,7 +846,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertEqual(self.writes(),[])
 
     async def test_source_receipt_unknown_missing_wrong_binding_and_corruption_refuse_locally(self):
-        source=await self.seed()
+        source=await self.fresh()
         plan=self.repository.get(source['plan_id'])
         task=self.service.task_repository.get_for_plan(source['plan_id'])
         declarations=self.runtime.children.declarations_for_task(task.task_id)
@@ -773,7 +880,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertEqual((await self.apply_request(other))['task_state'],'succeeded_verified')
 
     async def test_source_evidence_loss_after_approval_does_not_consume_or_fault_unrelated_work(self):
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         before=self.repository.get(request['plan_id']).approval
         original=self.repository.get
         with patch.object(self.repository,'get',side_effect=lambda pid:None if pid==source['plan_id'] else original(pid)):
@@ -787,7 +894,7 @@ class RollbackTests(ConfigurationPlanTestCase):
     async def test_validation_identity_approval_hash_expiry_and_absent_f3_refuse(self):
         for refusal in ('validation','identity','hash','expiry','no_f3'):
             with self.subTest(refusal=refusal):
-                source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+                source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
                 before=self.repository.get(request['plan_id']).approval
                 now=self.service.now
                 if refusal=='validation':self.gateway.validation_result={'result':'invalid','errors':['synthetic']}
@@ -818,7 +925,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertEqual(self.writes(),[])
 
     async def test_lost_reply_and_cancellation_never_repeat_inverse_dispatch(self):
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         self.gateway.fail_after_write_target=('automation','fixture_bedtime')
         result=await self.apply_request(request)
         for _ in range(2):
@@ -837,7 +944,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         from ha_mcp_engineering.f3.models import LockTiming
         for reason in ('core_identity_or_generation','lock'):
             with self.subTest(reason=reason):
-                source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+                source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
                 before=self.repository.get(request['plan_id']).approval
                 if reason=='core_identity_or_generation':
                     core=SimpleNamespace(reconcile_once=AsyncMock(),acquire_f3=Mock(return_value=None))
@@ -857,7 +964,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         from ha_mcp_engineering.f3.executor import SimulatedProcessLoss
         for stage in ('after_durable_intent_before_provider_invocation','after_verified_result_before_lock_release'):
             with self.subTest(stage=stage):
-                source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+                source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
                 executor=self.runtime._executor;injected=False
                 def create(seconds):
                     result=executor(seconds)
@@ -893,7 +1000,7 @@ class RollbackTests(ConfigurationPlanTestCase):
                     self.assertEqual(len([w for w in writes if w[3]=='fixture_bedtime']),1)
 
     async def test_real_durable_child_failure_remains_fail_closed(self):
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         from ha_mcp_engineering.f3.persistence import ExecutionStorageError
         with patch.object(self.runtime.children,'claim',side_effect=ExecutionStorageError('synthetic durable failure')):
             with self.assertRaises(ExecutionStorageError):await self.apply_request(request)
@@ -901,7 +1008,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertFalse(self.runtime.readiness_state()['execution_ready'])
 
     async def test_concurrent_inverse_requests_reuse_one_unapproved_attempt(self):
-        source=await self.seed()
+        source=await self.fresh()
         original=self.gateway.read
         async def interleaved(*args):
             await asyncio.sleep(.001)
@@ -916,7 +1023,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertEqual(self.writes(),[])
 
     async def test_link_before_plan_crash_recreates_only_unapproved_attempt(self):
-        source=await self.seed()
+        source=await self.fresh()
         snapshot=self.runtime._rollback_source_snapshot(self.repository.get(source['plan_id']))
         target=inverse.proof_id(snapshot)
         original=self.service._record
@@ -934,7 +1041,7 @@ class RollbackTests(ConfigurationPlanTestCase):
         self.assertEqual(self.writes(),[])
 
     async def test_source_loss_between_inverse_children_keeps_recovery_local(self):
-        source=await self.seed();_,request=await self.rollback(source);await self.approve(request)
+        source=await self.fresh();_,request=await self.rollback(source);await self.approve(request)
         original_get=self.repository.get;original_write=self.gateway.write;missing=False
         async def lose_source(*args):
             nonlocal missing

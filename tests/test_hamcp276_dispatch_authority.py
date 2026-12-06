@@ -209,6 +209,9 @@ async def guard_lease(case, guard, prepared):
         case.fail(f"the guard refused with {refused.diagnostic_code}")
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class SignedCore(unittest.IsolatedAsyncioTestCase):
     """The real ``CoreRuntime`` behind a TEST-signed registry (not seq 15)."""
 
@@ -287,6 +290,7 @@ async def signed_core(case: unittest.IsolatedAsyncioTestCase, *withheld: str) ->
     return authority
 
 
+@signed_reference_required
 class RealCoreServiceTests(HelperOptionsServiceTestCase):
     """Real service and F3 runtime on the real Core runtime."""
 
@@ -640,6 +644,7 @@ class CountingAdapter:
         return "preflight"
 
 
+@signed_reference_required
 class F3AuthorityMatrixTests(HelperOptionsServiceTestCase):
     """Every activated F3 identity across the real Core lease boundary."""
 

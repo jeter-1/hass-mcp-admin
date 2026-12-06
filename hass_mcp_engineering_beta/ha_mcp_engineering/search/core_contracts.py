@@ -117,8 +117,9 @@ which native search never declares. Core 2026.11.3 ``todo/item/list``
 and replies ``{"items": [...]}``, each item's ``status`` ``needs_action`` or
 ``completed`` when set; an unknown entity is an error reply. It is a
 ``todo_items`` read, sent only through ``todo_items_payload`` for one
-``todo.*`` entity. Only each list's item counts by status are kept; no
-item's text, due date or description leaves the projection (sheet C4).
+``todo.*`` entity. Each list's item counts by status and (HAMCP-599, sheet
+B1: "your data to your own AI clients") its first items' summary, status,
+due date and description are kept; the item ``uid`` is not.
 
 HAMCP-591 (Q-A, additive only; sheet B4: "bounded subscription in the
 WebSocket client, with a security section"): ``system_health`` for
@@ -141,8 +142,9 @@ counts, repairs, update_available only"): ``core_config`` and
 ``repair_issues`` for ``get_overview``, which native search never declares.
 Core 2026.11.3 ``get_config`` (``components/websocket_api/commands.py``
 706-716, no admin check) replies with ``core_config.py`` ``as_dict``
-(687-723); it is an ``info`` read reduced to ``version``, so no location,
-coordinate, URL, allowlist, path or component list leaves the projection.
+(687-723); it is an ``info`` read reduced to ``version``, ``location_name``,
+``time_zone`` and ``language`` (HAMCP-599), so no coordinate, URL, allowlist,
+path or component list leaves the projection.
 ``repairs/list_issues`` (``components/repairs/websocket_api.py`` 88-117, no
 admin check) replies ``{"issues": [...]}`` with the active, not hidden
 issues; it is the one ``issues`` read, each issue identified by its
@@ -380,8 +382,10 @@ ROW_FIELDS = MappingProxyType({
     # A YAML resource has no ``id``; the native projection checks ``type``.
     "dashboard_resources": MappingProxyType({"id": STR, "type": STR, "url": STR}),
     "dashboard_resource_mode": MappingProxyType({"resource_mode": STR}),
-    # HAMCP-591 C8: only the version leaves ``get_config``.
-    "core_config": MappingProxyType({"version": STR}),
+    # HAMCP-591 C8 and HAMCP-599: only the version, location name, time zone
+    # and language leave ``get_config``.
+    "core_config": MappingProxyType({"version": STR, "location_name": STR, "time_zone": STR,
+                                     "language": STR}),
     # ha-mcp 9.2.0 ``_REPAIR_PROJECTION_FIELDS``; the identity pair is checked
     # by ``project_repair_issues``.
     "repair_issues": MappingProxyType({

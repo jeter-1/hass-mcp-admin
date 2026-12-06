@@ -24,6 +24,7 @@ involved; the caller owns container start-up, image identity and teardown.
 import asyncio
 import base64
 from datetime import datetime, timezone
+import functools
 import hashlib
 import json
 from pathlib import Path
@@ -1008,6 +1009,17 @@ def verify_result(lane, result, *, core_version=CORE_VERSION, predecessor_count=
             "scenarios": list(scenarios), "result": "PASS"}
 
 
+def _signed_reference_lane(function):
+    """Run the lane pinned to the signed-reference path (HAMCP-156)."""
+    @functools.wraps(function)
+    async def pinned(*args, **kwargs):
+        from core_registry_contract_lane import signed_reference_regime
+        with signed_reference_regime():
+            return await function(*args, **kwargs)
+    return pinned
+
+
+@_signed_reference_lane
 async def run(lane, configured, entry, directory, *, mode):
     """Run one lane against an owned loopback Core; the caller owns start-up, identity and teardown."""
     # The caller names the mode; nothing here reads the environment to choose one.

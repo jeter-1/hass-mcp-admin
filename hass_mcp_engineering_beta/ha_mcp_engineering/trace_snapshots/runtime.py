@@ -20,6 +20,20 @@ class TraceSnapshotRuntime:
         # ``command`` (one connection per frame).
         self.poller = TraceWatchPoller(self.service, core_runtime, session=watch_session)
 
+    def attach_notifier(self, notifier):
+        """HAMCP-610: the advisory push for expiring and lapsed watches."""
+
+        if self.service is not None:
+            self.service.notifier = notifier
+
+    def trace_notice(self):
+        """HAMCP-610 (N1): the watch notice for a trace-family reply, or ``None``."""
+
+        try:
+            return None if self.service is None else self.service.trace_notice()
+        except Exception:
+            return None
+
     def require(self):
         if self.service is None:
             raise TraceSnapshotError("authority_unavailable")

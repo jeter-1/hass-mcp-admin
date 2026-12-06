@@ -58,6 +58,7 @@ from ha_mcp_engineering.signed_registry import canonical_json
 from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
 
 from core_lane_proof import transition
+from core_registry_contract_lane import signed_reference_lane
 import lane_failure_diagnostics as diagnostics
 from lane_session import lane_session, refuse_redirect
 
@@ -610,6 +611,7 @@ async def refusal_form(attempt, code):
     return receipt["terminal_outcome"]
 
 
+@signed_reference_lane
 @diagnostics.checked("helper_setup", "helper_contract")
 async def run(configured, entry, directory, *, mode, stub_url, stub_hashes, upstream_version):
     """Run only device_configuration_entity; caller owns startup, identity and teardown proof."""

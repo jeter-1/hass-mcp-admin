@@ -32,6 +32,7 @@ from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGatew
 from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
 
 from core_lane_proof import transition
+from core_registry_contract_lane import signed_reference_lane
 import lane_failure_diagnostics as diagnostics
 
 CAPABILITY = "core.typed_helper_value_operation"
@@ -99,6 +100,7 @@ class ObservedProvider(HelperProvider):
         return result
 
 
+@signed_reference_lane
 @diagnostics.checked("helper_setup", "helper_contract")
 async def run(configured, entry, directory, *, mode):
     """Run only helper_value; caller owns startup, identity and teardown proof."""

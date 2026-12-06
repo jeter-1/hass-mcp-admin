@@ -759,6 +759,8 @@ async def _serve(settings: Settings) -> None:
     )
     notification_task = None
     if notification_manager is not None and notification_manager.configured:
+        # HAMCP-610: the same configured service carries the trace watch push.
+        TRACE_SNAPSHOTS.attach_notifier(notification_manager)
         notification_manager.reconcile_pending(
             GOVERNANCE.require().pending_external_reviews()
         )

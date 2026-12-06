@@ -111,6 +111,9 @@ def _without_hamcp242_health_disclosure(case, descriptor):
     return descriptor
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_old_native_descriptors_are_identical_and_only_one_is_added(self):
         from ha_mcp_engineering.tools import get_registered_server
@@ -369,6 +372,7 @@ class InnerPayloadTests(unittest.TestCase):
             self.assertNotIn("synthetic-private-value", str(error.exception))
 
 
+@signed_reference_required
 class AssembledTests(unittest.IsolatedAsyncioTestCase):
     """Real locked SDK, real admission/hash/projection/page work, loopback only.
 

@@ -51,6 +51,7 @@ from ha_mcp_engineering.request_context import begin_request, end_request
 from ha_mcp_engineering.signed_registry import canonical_json
 
 from core_lane_proof import transition
+from core_registry_contract_lane import signed_reference_lane
 import lane_failure_diagnostics as diagnostics
 
 CAPABILITY = "core.thread_matter_topology_read"
@@ -168,6 +169,7 @@ class RawCore:
                 return reply
 
 
+@signed_reference_lane
 @diagnostics.checked("helper_setup", "helper_contract")
 async def run(configured, entry, directory, *, mode):
     """Run only thread_matter_topology; caller owns startup, identity and teardown proof."""

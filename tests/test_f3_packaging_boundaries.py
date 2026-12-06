@@ -116,6 +116,7 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_typed_helper_value.py",  # HAMCP-311: mirrors test_typed_power
     "tests/test_hamcp297_device_configuration.py",  # HAMCP-297: f3 lock contracts and models
     "tests/test_hamcp346_storage_helper_edits.py",  # HAMCP-346: f3 lock contracts and models
+    "tests/test_hamcp603_input_text_state_readback.py",  # HAMCP-603 PR4: f3 runtime audited gateway
     "tests/test_trigger_condition_verification.py",
     "tests/test_configuration_reverification.py",
     "tests/test_f3_runtime_integration.py",

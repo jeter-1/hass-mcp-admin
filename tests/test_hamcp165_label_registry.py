@@ -146,6 +146,9 @@ def arguments(*operations: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class DormantProfileTests(unittest.TestCase):
     def test_profile_is_runtime_only_and_outside_compiled_authority(self):
         (profile,) = CORE_LABEL_REGISTRY_PROFILES
@@ -392,6 +395,7 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runtime.health_snapshot()["fallback_count"], 0)
 
 
+@signed_reference_required
 class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     """A TEST-signed entry with the exact reference admits the profile."""
 

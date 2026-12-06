@@ -29,6 +29,30 @@ class ExistingConfigurationGatewayBridge:
     ) -> dict[str, Any] | None:
         return await self._gateway.read(resource_type, target_id)
 
+    async def read_entity_state(self, entity_id: str) -> dict[str, Any]:
+        """Read one entity's runtime state through the fixed GET /states/<id>.
+
+        Only a closed shape leaves this method: a status category and, for a
+        present state, its length.  The state value, its attributes and any
+        error body are never returned, logged or placed in an error.
+        """
+
+        state = await self._gateway.rest_client.request(
+            "GET",
+            rest_path("/states/{}", entity_id, kinds=("entity_id",)),
+            expected_statuses=frozenset({404}),
+        )
+        if isinstance(state, ExpectedHttpStatus):
+            return {"status": "absent", "length": None}
+        value = state.get("state") if isinstance(state, dict) else None
+        if not isinstance(value, str):
+            return {"status": "unreadable", "length": None}
+        if value == "unknown":
+            return {"status": "unknown", "length": None}
+        if value == "unavailable":
+            return {"status": "unavailable", "length": None}
+        return {"status": "present", "length": len(value)}
+
     async def validate_all(self) -> Any:
         return await self._gateway.validate_all()
 
