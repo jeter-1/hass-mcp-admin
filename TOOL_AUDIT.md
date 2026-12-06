@@ -988,7 +988,14 @@ or write path. The native search row is the last one below.
     raises the `config_files_differ` warning. A file item whose automation
     id or script key was withheld is never tied or shown and is counted as
     `not_searched` `body_id_withheld` (HAMCP-596, 2.14.0); that count is in
-    file items, while `body_not_read` counts entities. Scenes are matched
+    file items, while `body_not_read` counts entities. An id or alias is
+    withheld only when the global sanitizer changes it (a configured known
+    secret, a credential pattern or a marker collision), the
+    same standard as `list_automations`; a credential word in it does not
+    withhold it (HAMCP-598); a script's key is its id and is judged the
+    same way, and its body is searched when the key is shown. A literal secret in a body that is neither a
+    configured known secret nor pattern-matched is not scrubbed from the
+    match corpus, and `secrets.yaml` is not opened. Scenes are matched
     from their Core state attributes. Neither has a fallback.
   - Dashboards (HAMCP-447, 2.11.0 Lane B2): searched natively when
     `search_types` asks for them. The engine reads
