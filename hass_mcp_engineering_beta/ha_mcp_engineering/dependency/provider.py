@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import abstractmethod
 import asyncio
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import heapq
 import hmac
@@ -42,6 +42,7 @@ from .extraction import (
     discharge_resolved_blueprint_source_obligation,
     expand_state_rejection_entity_id,
     extract_document_with_obligations,
+    MAX_SERVICE_REFERENCES,
     extract_service_references,
     make_coverage_failure_obligation,
     project_obligations,
@@ -775,6 +776,68 @@ class DependencySourceProvider(EngineeringEvidenceProvider):
     @abstractmethod
     async def scan(self) -> DependencyScanResult:
         raise NotImplementedError
+
+
+def _merged_service_references(
+    automation: ServiceReferences, script_diagnostics, yaml_sources
+) -> ServiceReferences:
+    """The automation, script and YAML service names as one side field.
+
+    HAMCP-579: each reference keeps the read that supplied it (``origin``), so
+    a read whose authority is later withdrawn withholds only its own
+    references.  A script read through the script reader is authoritative over
+    a YAML copy of the same script id; a YAML source whose read failed
+    contributes nothing.  ``documents`` is keyed by origin.
+    """
+
+    references = list(automation.references)
+    documents = {"automation": automation.documents.get("automation", 0)}
+    gaps = dict(automation.gaps)
+    reader_ids: set[str] = set()
+
+    def merge(extra: ServiceReferences | None, origin: str, *, skip: set[str] = frozenset()):
+        if extra is None:
+            return
+        for code, count in extra.gaps.items():
+            gaps[code] = gaps.get(code, 0) + count
+        for item in extra.references:
+            if item.source_type == "script" and item.source_id in skip:
+                continue
+            if len(references) >= MAX_SERVICE_REFERENCES:
+                gaps["service_reference_limit_exceeded"] = (
+                    gaps.get("service_reference_limit_exceeded", 0) + 1
+                )
+                break
+            references.append(replace(item, origin=origin))
+
+    if script_diagnostics is not None and script_diagnostics.service_references is not None:
+        reader_ids = {item for item, _ in script_diagnostics.source_providers}
+        documents["script_reader"] = script_diagnostics.service_references.documents.get("script", 0)
+        merge(script_diagnostics.service_references, "script_reader")
+    if yaml_sources is not None and yaml_sources.service_references is not None:
+        extra = yaml_sources.service_references
+        failed = {
+            source_type
+            for source_type, row in (
+                ("template", yaml_sources.template_coverage),
+                ("script", yaml_sources.script_coverage),
+            )
+            if row.completeness == "unavailable"
+        }
+        kept = ServiceReferences(
+            references=tuple(item for item in extra.references if item.source_type not in failed),
+            documents={},
+            gaps=extra.gaps,
+        )
+        documents["yaml_template"] = 0 if "template" in failed else extra.documents.get("template", 0)
+        documents["yaml_script"] = (
+            0 if "script" in failed
+            else len([item for item in yaml_sources.script_ids if item not in reader_ids])
+        )
+        merge(kept, "yaml", skip=reader_ids)
+    return ServiceReferences(
+        references=tuple(references), documents=documents, gaps=gaps,
+    )
 
 
 class DirectHaDependencyProvider(DependencySourceProvider):
@@ -2086,6 +2149,15 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         if dashboard_profile["read_attempts"]:
             request_counts["dashboard_configuration"] += dashboard_profile["read_attempts"]
             request_time_ms["dashboard_configuration"] += dashboard_profile["read_time_ms"]
+        service_references = _merged_service_references(
+            ServiceReferences(
+                references=tuple(service_refs),
+                documents=service_documents,
+                gaps=service_gaps,
+            ),
+            script_diagnostics,
+            yaml_sources,
+        )
         return DependencyScanResult(
             findings,
             dynamic,
@@ -2161,11 +2233,7 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             global_sources=global_sources,
             state_trigger_values=state_trigger_values,
             expand_snapshot_evidence=expand_snapshot_evidence,
-            service_references=ServiceReferences(
-                references=tuple(service_refs),
-                documents=service_documents,
-                gaps=service_gaps,
-            ),
+            service_references=service_references,
             automation_action_profiles=automation_action_profiles,
             automation_read_failures=automation_read_failures,
             label_memberships=label_memberships,

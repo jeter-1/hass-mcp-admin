@@ -388,7 +388,8 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
 
         service_references, service_names, service_check = (
             await self._service_name_check(
-                snapshot, requested, query, current_states, admit
+                snapshot, requested, query, current_states, admit,
+                visible_scripts, visible_globals,
             )
         )
 
@@ -499,7 +500,8 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         )
 
     async def _service_name_check(
-        self, snapshot, requested, query, current_states, admit
+        self, snapshot, requested, query, current_states, admit,
+        visible_scripts=None, visible_globals=None,
     ) -> tuple[list[dict[str, Any]], frozenset[str] | None, dict[str, Any]]:
         """Admit the literal service calls in scope and read the Core list.
 
@@ -512,11 +514,39 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
         stored = getattr(snapshot, "service_references", None)
         scope = [item for item in SERVICE_CHECK_SOURCE_TYPES if item in requested]
         selected = MISSING_SERVICE_TYPE in query.get("finding_types", ())
-        documents = dict(stored.documents) if stored is not None else {}
+        # A read whose authority was withdrawn withholds only its own references
+        # and document counts, as it does for entity references.
+        def unavailable(row) -> bool:
+            return row is None or row.completeness == "unavailable"
+
+        withheld = {
+            "script_reader": visible_scripts is None or unavailable(visible_scripts.coverage),
+            "yaml_template": visible_globals is None
+            or unavailable(visible_globals.coverage_for("template")),
+            "yaml_script": visible_globals is None
+            or unavailable(visible_globals.coverage_for("script")),
+        }
+        origins = {
+            "automation": {"automation": "automation"},
+            "script": {"script_reader": "script_reader", "yaml": "yaml_script"},
+            "template": {"yaml": "yaml_template"},
+        }
+        stored_documents = dict(stored.documents) if stored is not None else {}
+        documents = {
+            source_type: sum(
+                stored_documents.get(key, 0)
+                for key in keys.values()
+                if not withheld.get(key, False)
+            )
+            for source_type, keys in origins.items()
+        }
         counts: Counter = Counter()
         literal = []
         for reference in stored.references if stored is not None else ():
             if reference.source_type not in scope:
+                continue
+            key = origins.get(reference.source_type, {}).get(reference.origin)
+            if key is None or withheld.get(key, False):
                 continue
             if reference.service is None:
                 counts[(reference.source_type, reference.reason or "unresolved")] += 1

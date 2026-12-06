@@ -634,6 +634,10 @@ class ServiceReference:
     config_path: str
     service: str | None
     reason: str | None = None
+    #: Which read supplied the document: ``automation``, ``script_reader`` (a
+    #: loaded or stored script) or ``yaml``.  A withdrawn read withholds only
+    #: its own references.
+    origin: str = "automation"
 
 
 @dataclass(frozen=True)
