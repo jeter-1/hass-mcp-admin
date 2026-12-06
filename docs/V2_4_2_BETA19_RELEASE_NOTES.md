@@ -96,6 +96,14 @@ Each line applies only once its item lands.
   exact-version pin on notify, backup creation, reload and the two
   restarts. HAMCP-630 decides for 2.16.0 whether these operations need a
   Core version pin at all, and how.
+- HAMCP-603 (PR5, #649): Core admission is by capability (ADR-025). With a
+  fresh signed registry, a Core version that has no exact authority gets each
+  capability whose own checks pass (`verified_capability_checks`); a signed
+  denial or revocation of the exact version still wins. The checks prove
+  shape, not meaning: see "Core 2026.12.0 changes to disclose". A Core
+  admitted this way has no recorded source commit or image digest; compiled
+  exact authority and signed references keep theirs. Digesting real responses
+  (HAMCP-604) is superseded and not built.
 - HAMCP-579 (service checks): integrity replies gain the finding type
   `missing_service_reference` and a `service_name_check` block on every page
   (Josh, 2026-12-06, "579 plumbing yes"), so a compact reply can need one
@@ -150,11 +158,23 @@ confirms each one from the landed source.
   can gain ids. The shape is unchanged.
 - Statistics `change` converts offset units as a difference (10 °C is 18 °F,
   not 50 °F).
+- `search/related` for an automation or a script resolves device-action
+  entity ids and drops an id that does not resolve.
+- Core ignores `lovelace.mode`. An install that sets only
+  `lovelace.mode: yaml`, with no `resource_mode`, now reports
+  `resource_mode: storage`, serves resources from storage, and no longer has
+  the YAML dashboard Core used to synthesize. An install that sets
+  `resource_mode` is unchanged.
+- A rejected automation or script configuration (HTTP 400) also carries an
+  `errors` array beside `message`. Successful saves are unchanged.
 - An `input_text` value that is invalid reads back as empty.
 - Legacy assistant-exposure rows are deleted after 30 days missing.
 - The repairs set shrinks when a config subentry is deleted, and
   `system_health` reachability can change.
 - The helper-flow catalog gains `compensation`.
+- The HTTP configuration gains the setting `ssl_peer_certificate_remote`
+  (default false). Engineering's HTTP security summary drops keys it does not
+  know, so its reply is unchanged.
 - Every successful authentication makes Core record `last_used_at` and
   `last_used_ip` on the long-lived access token, saved to Core storage. This
   includes Engineering's own Core observation, which authenticates before
