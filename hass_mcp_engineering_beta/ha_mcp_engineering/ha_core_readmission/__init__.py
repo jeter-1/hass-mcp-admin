@@ -47,8 +47,6 @@ from .profiles import (
     compiled_exact_authority,
 )
 from .routes import (
-    CORE_2026_9_DEVICE_ADAPTER_RELEASES,
-    CORE_2026_9_RELEASES,
     DELEGATED_CORE_REQUIREMENTS,
     DEVICE_DEPENDENT_DELEGATED_TOOLS,
     STATIC_TOOL_CORE_REQUIREMENTS,
@@ -63,8 +61,6 @@ from .runtime import CORE_READMISSION, CoreRouteAuthority, CoreRuntime
 __all__ = [
     "CORE_2026_9_1_AUTHORITY",
     "CORE_2026_9_AUTHORITY",
-    "CORE_2026_9_DEVICE_ADAPTER_RELEASES",
-    "CORE_2026_9_RELEASES",
     "CORE_2026_9_RELEASE_AUTHORITIES",
     "CORE_CAPABILITY_PROFILES",
     "CORE_IDENTITY",
