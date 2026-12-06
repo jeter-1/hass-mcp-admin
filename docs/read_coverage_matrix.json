@@ -7624,7 +7624,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "b337dc5e1679f03a4e81e14e4041c36c030794ef8c697104b5a18716704c5dd9",
+   "fingerprint": "5e8ebe9d83a1349e784e821c66582873b2a37e235e31b7a958d2d5e0a8e01096",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7641,7 +7641,7 @@
     "analytical_policy:get_history_slices": "2f410fee7f655a1c",
     "analytical_policy:get_integration_inspection": "85402013290ea72e",
     "analytical_policy:get_marketplace_inventory": "ea56f36e53cd76cd",
-    "analytical_policy:get_overview": "a774779ab0512185",
+    "analytical_policy:get_overview": "7926d83caed03766",
     "analytical_policy:get_recorder_settings": "6a0227c762f9894c",
     "analytical_policy:get_script_config": "4169b221c1666e86",
     "analytical_policy:get_script_trace": "877fb353e476a1fc",
@@ -7662,8 +7662,8 @@
     "analytical_policy:list_labels": "bf7f506fce77db77",
     "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
-    "analytical_policy:list_todo_lists": "7595ade32008e39e",
-    "analytical_policy:list_zones": "6ab603911a9a6360",
+    "analytical_policy:list_todo_lists": "a0bc20f01d1d22c9",
+    "analytical_policy:list_zones": "4380c29d4ef4044d",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
     "direct_read_policy:get_automation_config": "5e16eaf0928110b0",

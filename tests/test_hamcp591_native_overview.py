@@ -864,6 +864,12 @@ class RegistrationTests(unittest.TestCase):
             self.assertIn(phrase, text)
         for phrase in ("without the location", "no location", "No location", "version only"):
             self.assertNotIn(phrase, text)
+        # Integration review R-INT-01 (D32): the policy scope says the same.
+        scope = routing.ANALYTICAL_PROVIDER_POLICIES[OVERVIEW.name]["scope"]
+        for phrase in ("location name, time zone and language", "no coordinate, base URL, entity name"):
+            self.assertIn(phrase, scope)
+        for phrase in ("no location", "update entity ids only"):
+            self.assertNotIn(phrase, scope)
 
     def test_no_cursor_audit_entry(self):
         self.assertNotIn(OVERVIEW.name, tool_routing.CONTINUATION_CURSOR_ARGUMENTS)
