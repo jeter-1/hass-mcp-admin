@@ -74,6 +74,15 @@ Each line applies only once its item lands.
   nothing. Josh accepted this on 2026-12-05 ("1. 642 3 2. 626 a"); for this
   release it replaces HAMCP-487's goal of leaving stored prepared-task hashes
   unchanged.
+- HAMCP-614: automation and script applies through the F3 path do not show
+  Core's reason yet; `render_template` and the legacy receipt path do. Josh
+  accepted this on 2026-12-05 ("1. 626 time yes 2. 645 a"). HAMCP-618 tracks
+  the F3 change for 2.16.0.
+- HAMCP-626: `list_change_plans` stops building rows after about 2 seconds
+  and returns a shorter page with `page_limit_reason` set to the new value
+  `"time_limit"`; follow `next_cursor` for the rest. The work still runs on
+  the event loop, so one slow row can still hold it briefly; HAMCP-628 tracks
+  moving it off the loop for 2.16.0.
 
 ## Core 2026.12.0 changes to disclose
 
