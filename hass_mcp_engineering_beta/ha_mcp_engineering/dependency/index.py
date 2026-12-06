@@ -664,6 +664,7 @@ class DependencyIndex:
             global_sources=scan.global_sources,
             state_trigger_values=tuple(scan.state_trigger_values),
             expand_snapshot_evidence=scan.expand_snapshot_evidence,
+            service_references=scan.service_references,
             sanitizer_registry=registry,
         )
         # Revalidate after the last read and all parsing, before publishing.

@@ -293,7 +293,9 @@ class ScriptIntakeTests(Harness):
         for entry in entries:
             self.assertEqual(entry["source_type"], "script")
             self.assertEqual((entry["bound"], entry["bound_value"]), ("MAX_SCRIPT_REFERENCES", 2))
-        self.assertEqual(len(of(data, "script")) - len(of(data, "script", "unresolved_dynamic_reference")), 2)
+        # Service-name findings (HAMCP-579) are not entity references and sit outside this budget.
+        self.assertEqual(len(of(data, "script")) - len(of(data, "script", "unresolved_dynamic_reference"))
+                         - len(of(data, "script", "missing_service_reference")), 2)
 
 
     async def test_script_dynamics_have_their_own_budget(self):

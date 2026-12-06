@@ -465,6 +465,7 @@ async def configuration_integrity_analysis(
             "unavailable_entity_reference",
             "orphan_registry_candidate",
             "unresolved_dynamic_reference",
+            "missing_service_reference",
         ]
     ] = [],
     include_orphan_candidates: bool = True,
@@ -478,6 +479,8 @@ async def configuration_integrity_analysis(
 
     Reports exact references to missing, disabled, or registry-only entities,
     conservative orphan-registry candidates, and unresolved dynamic references.
+    It also reports literal service calls to a service Home Assistant does not
+    register (missing_service_reference); a templated name is never guessed.
     This read-only operation never deletes, rewrites, or changes Home Assistant.
     To walk every finding, use detail_level compact with limit 100 and follow
     next_cursor; severities and finding_types narrow the walk.

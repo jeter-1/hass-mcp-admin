@@ -158,7 +158,7 @@ Do not edit the generated block by hand.
 | Dashboards | [Dashboard metadata (title/icon/visibility registry rows)](#dashboard-metadata) | partial | 2 | 1 | RCG-048, RCG-049 |
 | Dashboards | [Dashboard resources (Lovelace resource list)](#dashboard-resources) | partial | 2 | 0 | RCG-050 |
 | Dashboards | [YAML-mode dashboards (dashboard body in YAML files)](#yaml-dashboards) | unavailable | 1 | 0 | RCG-051, RCG-052 |
-| Registries | [Entity registry (metadata, availability, exposure)](#entity-registry) | partial | 4 | 2 | RCG-053, RCG-054 |
+| Registries | [Entity registry (metadata, availability, exposure)](#entity-registry) | partial | 5 | 2 | RCG-053, RCG-054 |
 | Registries | [Device registry](#device-registry) | partial | 2 | 0 | RCG-055, RCG-056 |
 | Registries | [Area registry](#area-registry) | partial | 2 | 0 | RCG-057 |
 | Registries | [Floor registry](#floor-registry) | partial | 2 | 0 | RCG-058 |
@@ -664,6 +664,7 @@ Completeness: **partial**. Direct list is a slim projection; the full registry r
 | `ha_get_entity` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 (automatic_read) | upstream:ha_get_entity 9.2.0; signed:core.delegated_device_effective_area compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Exact per-entity registry entry (labels, categories, aliases etc. as upstream returns) through the gateway; sanitization and size bound apply. | `upstream_tool_policy_9_2_0.json` `"ha_get_entity"`<br>`routes.py` `"ha_get_entity",` |
 | `ha_get_entity_exposure` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 | upstream:ha_get_entity_exposure 9.2.0; signed:core.delegated_device_effective_area compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Assistant exposure read for entities via ha-mcp (use in exposure planning not verified). | `upstream_tool_policy_9_2_0.json` `"ha_get_entity_exposure"`<br>`routes.py` `"ha_get_entity_exposure",` |
 | `get_assistant_exposure` | direct_ha_api | assistant_exposure_read_v1 | native; core.basic_websocket_read compiled-active | partial | HAMCP-591 PR 3: Engineering-native read of one entity's assistant exposure from config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) under the request's Core lease, for one strict entity_id. Returns should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored; no other registry field. homeassistant/expose_entity/list is never sent (decision B3: per-entity reads only). Partial when the entity has no registry entry (Core keeps its exposure elsewhere) or a stored setting drifts. No exposure change is reachable. The delegated ha_get_entity_exposure stays until 2.15 (decision B8). | `routing.py` `"get_assistant_exposure": ProviderCapability`<br>`routes.py` `"get_assistant_exposure": ("core.basic_websocket_read"`<br>`service.py` `async def get_assistant_exposure(` |
+| `list_assistant_exposure` | direct_ha_api | assistant_exposure_list_read_v1 | native; core.basic_websocket_read + core.non_device_registry_read compiled-active | partial | HAMCP-600: Engineering-native list of assistant exposure for every entity in the entity registry, paged. Reads config/entity_registry/list for the inventory and then config/entity_registry/get_entries (search.core_contracts entity_exposure_entries) for the page's entities only, under the request's Core lease, one sequential read per entity. Returns entity_id and should_expose for each known assistant (conversation, cloud.alexa, cloud.google_assistant), null when nothing is stored; no other registry field. homeassistant/expose_entity/list is never sent. Partial by disclosure: an exposure kept only in YAML configuration, or for an entity with no registry entry, is not read (coverage: legacy_yaml_exposure not_read, entities_without_registry_entry not_listed); an entity whose read fails has null values and the reason exposure_unavailable. No exposure change is reachable. The per-entity get_assistant_exposure and the delegated ha_get_entity_exposure are unchanged. | `routing.py` `"list_assistant_exposure": ProviderCapability`<br>`service.py` `async def list_assistant_exposure(` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
@@ -1250,9 +1251,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 206 | `16c46fee2113d8b9` |
+| tool_catalog | 207 | `2ba886e585136666` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 270 | `a461c3f7e9caed58` |
+| provider_registry | 273 | `b337dc5e1679f03a` |
 
 <!-- END GENERATED -->

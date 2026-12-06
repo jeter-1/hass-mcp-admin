@@ -167,6 +167,81 @@ def classify_integrity(
             )
         )
 
+    if "missing_service_reference" in selected_types and bundle.service_names is not None:
+        # HAMCP-579: a literal service call whose name Core does not register.
+        # Without the Core service list nothing is concluded.
+        service_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+        for item in bundle.service_references:
+            service = str(item.get("service") or "").lower()
+            if not service or service in bundle.service_names:
+                continue
+            service_groups[
+                (
+                    service,
+                    str(item.get("source_type") or "unknown")[:64],
+                    str(item.get("source_id") or "unknown")[:128],
+                )
+            ].append(item)
+        for (service, source_type, source_id), items in sorted(service_groups.items()):
+            source_enabled = _source_enabled(items[0].get("source_state"))
+            paths = tuple(
+                sorted({str(item.get("config_path") or "unknown")[:256] for item in items})[:20]
+            )
+            references = []
+            for item in items:
+                reference_id = stable_id(
+                    "integrity_evidence",
+                    "missing_service_reference",
+                    service,
+                    source_type,
+                    source_id,
+                    item.get("config_path"),
+                )
+                references.append(reference_id)
+                evidence[reference_id] = IntegrityEvidenceReference(
+                    reference_id=reference_id,
+                    evidence_kind="exact_static_service_reference",
+                    summary="An exact static service name was compared with the Core service list.",
+                    confidence="exact",
+                    target_service=service,
+                    source_type=source_type,
+                    source_id=source_id,
+                    source_entity_id=_optional(item.get("source_entity_id"), 128),
+                    configuration_paths=(str(item.get("config_path") or "unknown")[:256],),
+                )
+            state = (
+                "enabled " if source_enabled is True
+                else "disabled " if source_enabled is False
+                else ""
+            )
+            findings.append(
+                IntegrityFinding(
+                    finding_id=stable_id(
+                        "integrity", "missing_service_reference", service, source_type, source_id
+                    ),
+                    rule_id="missing_service_reference",
+                    finding_type="missing_service_reference",
+                    severity="high" if source_enabled is True else "medium",
+                    confidence="exact",
+                    target_service=service,
+                    source_type=source_type,
+                    source_id=source_id,
+                    source_entity_id=_optional(items[0].get("source_entity_id"), 128),
+                    source_enabled=source_enabled,
+                    explanation=(
+                        f"{_article(state + source_type)} {state}{source_type} calls the service {service}, "
+                        "which is not in the Home Assistant Core service list."
+                    ),
+                    consequence=(
+                        "The call fails when the step runs; a service that an integration registers only after it loads may be absent now and present later."
+                    ),
+                    configuration_paths=paths,
+                    evidence_references=tuple(sorted(set(references))),
+                    manual_review_required=True,
+                    remediation_required=True,
+                )
+            )
+
     if "unresolved_dynamic_reference" in selected_types:
         # HAMCP-490: the first evidence reference seen for each path-based
         # finding ID, so distinct evidence at one path keeps a distinct ID.

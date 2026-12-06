@@ -1,15 +1,16 @@
-"""HAMCP-579: the integrity reply states that service names and device IDs are not checked.
+"""HAMCP-579: the integrity reply states what its reference checks do not cover.
 
-Until a service or device check exists (devices: HAMCP-619), a client must not
-read a clean reply as proof that every service and device reference is valid.
+Entity IDs are checked, service names are checked as ``service_name_check``
+states, and device IDs are not checked (devices: HAMCP-619). A client must not
+read a clean reply as proof that every device reference is valid.
 The reply says so in one ``explicit_limitations`` sentence on every page and detail level.
 These tests run the real integrity service over a synthetic home that calls a
 service that does not exist and names a device that does not exist, and prove:
 
 * the gap is stated on every detail level and on a continuation page;
 * the gap is stated even when the reply has no finding at all;
-* the reply reports no service or device finding type, so the sentence is
-  not hiding a check that already ran;
+* the reply has no device finding type and never names a device ID, so the
+  sentence is not hiding a device check that already ran;
 * the existing limitations are kept and the list is deterministic.
 
 Every value is synthetic. No live dependency is used.
@@ -34,7 +35,7 @@ from tests.test_hamcp482_integrity_scripts_templates import Harness, home, seque
 MISSING_SERVICE = "synthetic_domain_579.synthetic_missing_service"
 MISSING_DEVICE = "synthetic_device_579"
 
-GAP = "Only entity references are checked: service names and device IDs are not."
+GAP = "Entity IDs are checked; service names as service_name_check states; device IDs are not."
 
 
 def gap_scripts():
@@ -75,14 +76,13 @@ class ReferenceKindGapTests(Harness):
         self.assertEqual(data["findings"], [])
         self.assertEqual(len(stated(data, GAP)), 1)
 
-    async def test_no_service_or_device_finding_is_reported(self):
+    async def test_no_device_finding_is_reported(self):
         await self.setup_home(home(scripts=gap_scripts()))
         data = (await self.integrity()).data
         reported = {item["finding_type"] for item in data["findings"]}
         self.assertTrue(reported <= set(FINDING_TYPES))
-        self.assertFalse([name for name in FINDING_TYPES if "service" in name or "device" in name])
+        self.assertFalse([name for name in FINDING_TYPES if "device" in name])
         for item in data["findings"]:
-            self.assertNotIn(MISSING_SERVICE, str(item))
             self.assertNotIn(MISSING_DEVICE, str(item))
 
 

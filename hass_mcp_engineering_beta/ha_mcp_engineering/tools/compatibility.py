@@ -1455,6 +1455,24 @@ async def list_automation_traces(
     # The headers come newest first; a page is a window over them.
     ordered = slim if order == "newest" else slim[::-1]
     page = ordered[offset : offset + limit]
+    retention = {
+        "source": "core_stored_trace_ring",
+        "default_stored_traces": CORE_DEFAULT_STORED_TRACES,
+        "stored_traces_read": False,
+        "runs_ring_returned": runs,
+        "not_triggered_ring_returned": not_triggered,
+        "ring_full": max(runs, not_triggered) >= CORE_DEFAULT_STORED_TRACES,
+        "note": (
+            "Core keeps only the newest traces per ring for each automation "
+            "(default 5; the automation's trace.stored_traces overrides it). "
+            "Older runs are not in this list."
+        ),
+    }
+    watch = _trace_watch_disclosure(
+        item_id, max(runs, not_triggered), retention["ring_full"], normalized.source_truncated)
+    if watch is not None:
+        retention["watch"] = watch
+        retention["ring_full"] = watch.pop("ring_full")
     reply = {
         "automation_id": entity_id,
         "traces": page,
@@ -1464,23 +1482,62 @@ async def list_automation_traces(
         "order": order,
         "has_more": offset + len(page) < len(slim),
         "source_truncated": normalized.source_truncated,
-        "retention": {
-            "source": "core_stored_trace_ring",
-            "default_stored_traces": CORE_DEFAULT_STORED_TRACES,
-            "stored_traces_read": False,
-            "runs_ring_returned": runs,
-            "not_triggered_ring_returned": not_triggered,
-            "ring_full": max(runs, not_triggered) >= CORE_DEFAULT_STORED_TRACES,
-            "note": (
-                "Core keeps only the newest traces per ring for each automation "
-                "(default 5; the automation's trace.stored_traces overrides it). "
-                "Older runs are not in this list."
-            ),
-        },
+        "retention": retention,
     }
     if watch_notice is not None:
         reply["watch_notice"] = watch_notice
     return dump(reply)
+
+
+def _trace_watch_disclosure(
+    item_id: Any, ring_count: int, default_full: bool, source_truncated: bool = False,
+) -> dict[str, Any] | None:
+    """HAMCP-611 (R2) and HAMCP-504: what the trace watch says about this ring.
+
+    In-memory only (no disk, no Core read, nothing dispatched). A watched
+    automation's ring size is the one its newest fetched detail stated, so
+    ``ring_full`` follows it instead of the assumed 5; an unwatched
+    automation's full ring comes with a suggest-only offer of the watch,
+    since runs older than the ring are gone from Core and a failure between
+    two looks leaves no evidence. Nothing is returned when the ring is not
+    full and the automation is not watched, so the common reply is unchanged.
+    A list Core sent past the normalizer's bound is only a window over the
+    ring, so its count cannot show spare capacity: a watched ring stays full
+    when the list is truncated, even below the learned size (a complete list
+    still compares the count with the learned size).
+    """
+
+    from ..trace_snapshots.runtime import TRACE_SNAPSHOTS
+
+    state = TRACE_SNAPSHOTS.watch_state(item_id)
+    watched = None if state is None else state["watched"]
+    size = CORE_DEFAULT_STORED_TRACES
+    source = "assumed_default"
+    if watched is True:
+        size, source = state["ring_size"], state["ring_size_source"]
+    full = (source_truncated or ring_count >= size) if watched is True else default_full
+    if watched is not True and not full:
+        return None
+    block: dict[str, Any] = {
+        "watched": watched, "ring_full": full, "ring_size": size, "ring_size_source": source,
+    }
+    if watched is True:
+        block["note"] = (
+            "A trace watch captures this automation's new runs; this list is still only "
+            "Core's ring.")
+    else:
+        block["runs_may_have_rotated"] = True
+        block["note"] = (
+            "The ring is full, so older runs may already be gone from Core and no copy is kept "
+            "for an automation nobody watches. watched is null when the watch list has not been "
+            "read yet.")
+        if type(item_id) is str and AUTOMATION_CONFIG_ID_PATTERN.fullmatch(item_id):
+            block["watch_offer"] = {
+                "tool": "set_automation_trace_watch",
+                "arguments": {"action": "add", "automation_id": item_id, "mode": "failures"},
+                "suggestion_only": True,
+            }
+    return block
 
 
 def _trace_step_group(path: Any) -> str | None:

@@ -165,8 +165,10 @@ class RC1PublicContractTests(unittest.TestCase):
         schemas = without_hamcp446_schema_changes(self, schemas)
         from hamcp226_228_descriptor_changes import without_hamcp226_finding_type
         from hamcp473_descriptor_changes import without_hamcp473_inputs  # + HAMCP-473
+        from hamcp579_descriptor_changes import without_hamcp579_finding_type  # + HAMCP-579
         schemas["configuration_integrity_analysis"] = without_hamcp226_finding_type(
-            self, without_hamcp473_inputs(self, schemas["configuration_integrity_analysis"]))
+            self, without_hamcp473_inputs(self, without_hamcp579_finding_type(
+                self, schemas["configuration_integrity_analysis"])))
         from hamcp247_descriptor_changes import without_hamcp247_detail_section
         schemas["list_capabilities"] = without_hamcp247_detail_section(
             self, schemas["list_capabilities"])
@@ -270,6 +272,8 @@ class RC1PublicContractTests(unittest.TestCase):
                         "get_overview",
                         # HAMCP-592 PR-5: additive script config read.
                         "get_script_config",
+                        # HAMCP-600: additive assistant exposure list read.
+                        "list_assistant_exposure",
                     )
                 )
             ),
@@ -567,7 +571,7 @@ class RC1PublicContractTests(unittest.TestCase):
             BETA26_DIRECT_POLICY_SHA256,
         )
         self.assertEqual(len(CAPABILITIES), 25)
-        self.assertEqual(len(classifications), 103)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config
+        self.assertEqual(len(classifications), 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
         self.assertEqual(PLANNED_CAPABILITIES, ())
         self.assertEqual(SCHEMA_VERSION, "1")
 

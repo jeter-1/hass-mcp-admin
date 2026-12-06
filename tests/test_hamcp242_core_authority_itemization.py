@@ -310,6 +310,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_system_health",  # HAMCP-591
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
+        "list_assistant_exposure",  # HAMCP-600
         "list_blueprints",
         "list_categories",  # HAMCP-591
         "list_dashboard_resources",  # HAMCP-591
@@ -380,6 +381,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
         "list_areas",
+        "list_assistant_exposure",  # HAMCP-600
         "list_entity_registry",
         "list_helpers",  # HAMCP-591
         "list_labels",  # HAMCP-591
