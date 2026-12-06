@@ -33,8 +33,12 @@ from typing import Any, Callable
 
 from ..recorder_settings.projection import gateway_envelope, packages_status
 from ..untrusted_text import screen
-from .extraction import extract_document_with_obligations
-from .models import DependencyFinding, SourceCoverageItem
+from .extraction import (
+    MAX_SERVICE_REFERENCES,
+    extract_document_with_obligations,
+    extract_service_references,
+)
+from .models import DependencyFinding, ServiceReference, ServiceReferences, SourceCoverageItem
 
 READER_PURPOSE = "dependency_index"
 YAML_PROVIDER = "upstream_read_gateway"
@@ -112,6 +116,8 @@ class YamlSources:
     terminals: tuple[tuple[str, str, str | None, str], ...] = ()
     script_ids: tuple[str, ...] = ()
     profile: dict[str, Any] = field(default_factory=dict, compare=False)
+    # HAMCP-579: the service names the YAML template and script documents call.
+    service_references: ServiceReferences | None = field(default=None, compare=False, repr=False)
 
 
 def _digest(value: Any) -> str:
@@ -449,6 +455,9 @@ async def collect_yaml_sources(
     terminals: list[tuple[str, str, str | None, str]] = []
     documents: list[tuple[str, str, str]] = []
     findings_bounded = False
+    service_refs: list[ServiceReference] = []
+    service_gaps: Counter = Counter()
+    service_documents: Counter = Counter()
 
     def analyse(source_type: str, source_id: str, config: dict, entity: str | None,
                 name: str | None, gaps: Counter) -> None:
@@ -461,6 +470,16 @@ async def collect_yaml_sources(
         except Exception:
             gaps[f"{source_type}_extraction_failed"] += 1
             return
+        refs, ref_gaps = extract_service_references(
+            config, source_type=source_type, source_id=source_id, source_entity_id=entity,
+        )
+        room = MAX_SERVICE_REFERENCES - len(service_refs)
+        service_refs.extend(refs[:room])
+        if len(refs) > room:
+            service_gaps["service_reference_limit_exceeded"] += len(refs) - room
+        service_gaps.update(ref_gaps)
+        if source_type != "script" or isinstance(config.get("sequence"), list):
+            service_documents[source_type] += 1
         documents.append((source_type, source_id, _digest(config)))
         if unresolved:
             gaps[f"{source_type}_dynamic_reference_unresolved"] += len(unresolved)
@@ -558,4 +577,5 @@ async def collect_yaml_sources(
          "script_sources": len(script_ids), "inline_packages": packages_read,
          "package_state": package_state, "ui_template_helpers": ui_helpers,
          "references_withheld": counter["references_withheld"]},
+        ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
     )

@@ -21,6 +21,7 @@ from .models import (
     DependencyFinding,
     DependencyObligation,
     DynamicReference,
+    ServiceReference,
     evidence_id,
     extraction_registry,
     obligation_fingerprint,
@@ -1337,6 +1338,127 @@ def extract_document_obligation_evidence(
 # Canonical shared safety API used by provider, governance, and F3.  Keep the
 # longer name as a descriptive compatibility alias for focused callers.
 extract_document_with_obligations = extract_document_obligation_evidence
+
+
+#: HAMCP-579: a literal service name is ``domain.service`` in lower-case ASCII.
+#: The shape bounds what a reported name can carry, so a service name is never
+#: a vehicle for other text.
+_SERVICE_NAME = re.compile(r"[a-z0-9_]{1,64}\.[a-z0-9_]{1,64}\Z", re.ASCII)
+_TEMPLATE_MARKERS = ("{{", "{%", "{#")
+MAX_SERVICE_ACTION_NODES = 10_000
+MAX_SERVICE_ACTION_DEPTH = 32
+MAX_SERVICE_REFERENCES = 10_000
+#: The members of a document that hold an action sequence, per source type.
+SERVICE_ROOT_KEYS = {
+    "automation": ("action", "actions"),
+    "script": ("sequence",),
+    "template": ("action", "actions"),
+}
+
+
+def extract_service_references(
+    config: dict[str, Any],
+    *,
+    source_type: str,
+    source_id: str,
+    source_entity_id: str | None,
+) -> tuple[list[ServiceReference], dict[str, int]]:
+    """Return the service names an action sequence calls, parse only.
+
+    A literal ``domain.service`` is reported by name.  A templated name is
+    reported as not checkable and is never rendered or guessed; so is a
+    literal that is not a service name, and a step with more than one of
+    ``action``/``service``/``service_template``.  A step with ``enabled:
+    false`` is skipped.  The walk follows the same action containers as
+    ``script_calls`` and never enters service ``data`` or ``target``.
+    """
+
+    references: list[ServiceReference] = []
+    gaps: dict[str, int] = {}
+    visited = 0
+
+    def gap(code: str) -> None:
+        gaps[code] = gaps.get(code, 0) + 1
+
+    def add(path: str, service: str | None, reason: str | None) -> None:
+        if len(references) >= MAX_SERVICE_REFERENCES:
+            gap("service_reference_limit_exceeded")
+            return
+        references.append(ServiceReference(
+            source_type=source_type, source_id=source_id,
+            source_entity_id=source_entity_id, config_path=path,
+            service=service, reason=reason,
+        ))
+
+    def step(value: dict[str, Any], path: str) -> None:
+        keys = [key for key in ("action", "service", "service_template") if key in value]
+        if not keys:
+            return
+        if len(keys) != 1:
+            gap("service_reference_ambiguous")
+            add(path, None, "ambiguous")
+            return
+        key = keys[0]
+        name = value[key]
+        location = f"{path}.{key}"
+        if key == "service_template" or not isinstance(name, str) or any(
+            marker in name for marker in _TEMPLATE_MARKERS
+        ):
+            add(location, None, "dynamic")
+        elif _SERVICE_NAME.fullmatch(name):
+            add(location, name, None)
+        else:
+            add(location, None, "malformed")
+
+    def walk(value: Any, path: str, depth: int) -> None:
+        nonlocal visited
+        visited += 1
+        if visited > MAX_SERVICE_ACTION_NODES:
+            gap("service_reference_nodes_exceeded")
+            return
+        if depth > MAX_SERVICE_ACTION_DEPTH:
+            gap("service_reference_depth_exceeded")
+            return
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                if visited >= MAX_SERVICE_ACTION_NODES:
+                    gap("service_reference_nodes_exceeded")
+                    return
+                walk(item, f"{path}[{index}]", depth + 1)
+            return
+        if not isinstance(value, dict):
+            gap("service_reference_action_invalid")
+            return
+        if value.get("enabled") is False:
+            return
+        if "enabled" in value and value["enabled"] is not True:
+            gap("service_reference_enabled_unresolved")
+            return
+        step(value, path)
+        for key in ("sequence", "then", "else", "default", "parallel"):
+            if key in value:
+                walk(value[key], f"{path}.{key}", depth + 1)
+        options = value.get("choose")
+        if isinstance(options, list):
+            for index, option in enumerate(options[:MAX_SERVICE_ACTION_NODES]):
+                visited += 1
+                if isinstance(option, dict) and "sequence" in option:
+                    walk(option["sequence"], f"{path}.choose[{index}].sequence", depth + 1)
+        elif "choose" in value:
+            gap("service_reference_action_invalid")
+        repeat = value.get("repeat")
+        if isinstance(repeat, dict) and "sequence" in repeat:
+            walk(repeat["sequence"], f"{path}.repeat.sequence", depth + 1)
+        elif "repeat" in value:
+            gap("service_reference_action_invalid")
+
+    present = [key for key in SERVICE_ROOT_KEYS.get(source_type, ()) if key in config]
+    if len(present) > 1:
+        gap("service_reference_root_ambiguous")
+    else:
+        for key in present:
+            walk(config[key], f"$.{key}", 0)
+    return references, gaps
 
 
 def discharge_resolved_blueprint_source_obligation(

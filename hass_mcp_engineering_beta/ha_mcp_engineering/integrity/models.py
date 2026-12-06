@@ -17,6 +17,7 @@ FINDING_TYPES = (
     "unavailable_entity_reference",
     "orphan_registry_candidate",
     "unresolved_dynamic_reference",
+    "missing_service_reference",
 )
 SEVERITIES = ("high", "medium", "low", "info")
 COVERAGE_VALUES = {
@@ -94,6 +95,8 @@ class IntegrityEvidenceReference:
     excerpt: str | None = None
     target_state: str | None = None
     target_last_changed: str | None = None
+    # HAMCP-579: the ``domain.service`` name a missing-service finding is about.
+    target_service: str | None = None
 
     def public(self, *, detail_level: str = "standard") -> dict[str, Any]:
         value = asdict(self)
@@ -143,6 +146,7 @@ class IntegrityFinding:
     disabled_classification: str | None = None
     target_state: str | None = None
     target_last_changed: str | None = None
+    target_service: str | None = None
 
     def public(self, *, include_evidence: bool = True) -> dict[str, Any]:
         value = asdict(self)
@@ -176,6 +180,14 @@ class IntegrityEvidenceBundle:
     # binding) and the in-scope partition sources whose rows are incomplete.
     diagnostic_fingerprint: str = ""
     incomplete_inbound_sources: tuple[str, ...] = ()
+    # HAMCP-579: literal service references in the requested scope, the Core
+    # service names (``None`` when the list could not be read) and the
+    # per-source summary of what was and was not checked. None of these is
+    # part of ``evidence_fingerprint``: a stored page carries its own findings,
+    # so a cursor does not depend on them, and the golden identity test pins it.
+    service_references: list[dict[str, Any]] = field(default_factory=list)
+    service_names: frozenset[str] | None = None
+    service_check: dict[str, Any] = field(default_factory=dict)
 
     @property
     def required_coverage_complete(self) -> bool:
@@ -186,6 +198,8 @@ class IntegrityEvidenceBundle:
         return not self.required_coverage_complete
 
     def evidence_fingerprint(self) -> str:
+        # HAMCP-579: ``service_references``, ``service_names`` and
+        # ``service_check`` are deliberately not part of this payload.
         payload = {
             "references": [
                 (

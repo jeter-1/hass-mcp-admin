@@ -14,11 +14,16 @@ import time
 from typing import Any, Callable
 
 from ..sanitization import sanitize_untrusted_data
-from .extraction import extract_document_with_obligations
+from .extraction import (
+    MAX_SERVICE_REFERENCES,
+    extract_document_with_obligations,
+    extract_service_references,
+)
 from .script_calls import _refused, extract_script_calls, MAX_CALLS
 from .bounded_sources import MAX_SCRIPT_BOUNDED_OBLIGATIONS
 from .models import (
-    DependencyFinding, DependencyObligation, DynamicReference, SourceCoverageItem,
+    DependencyFinding, DependencyObligation, DynamicReference, ServiceReference,
+    ServiceReferences, SourceCoverageItem,
     dynamic_reference_fingerprint,
 )
 
@@ -116,6 +121,9 @@ class ScriptDiagnostics:
     # HAMCP-226: coverage-failure terminals of analysed scripts, so the
     # over-bound scripts can be named (``bounded_sources``).
     bounded_obligations: tuple[DependencyObligation, ...] = ()
+    # HAMCP-579: the service names the analysed scripts call, a side field like
+    # the snapshot's.  Never fingerprinted; a withdrawn view carries none.
+    service_references: ServiceReferences | None = field(default=None, compare=False, repr=False)
 
     def provider_for(self, script_id: str) -> str:
         return dict(self.source_providers).get(script_id, STORED_SCRIPT_PROVIDER)
@@ -283,6 +291,9 @@ async def collect_script_diagnostics(
     mapped = dict(candidates)
     calls: list[DependencyFinding] = []
     call_errors: Counter[str] = Counter()
+    service_refs: list[ServiceReference] = []
+    service_gaps: Counter[str] = Counter()
+    service_documents: Counter[str] = Counter()
 
     def collect_calls(source_type, source_id, source_entity_id, config):
         extracted_calls, gaps = extract_script_calls(
@@ -361,6 +372,16 @@ async def collect_script_diagnostics(
             config=config, secret=secret,
         )
         collect_calls("script", key, entity, config)
+        refs, ref_gaps = extract_service_references(
+            config, source_type="script", source_id=key, source_entity_id=entity,
+        )
+        room = MAX_SERVICE_REFERENCES - len(service_refs)
+        service_refs.extend(refs[:room])
+        if len(refs) > room:
+            service_gaps["service_reference_limit_exceeded"] += len(refs) - room
+        service_gaps.update(ref_gaps)
+        if isinstance(config.get("sequence"), list):
+            service_documents["script"] += 1
         documents.append((key, _digest(config)))
         document_providers[key] = provider
         successes += 1
@@ -549,5 +570,6 @@ async def collect_script_diagnostics(
         tuple(calls), tuple(f"{key}: {count}" for key, count in sorted(call_errors.items())),
         tuple(sorted(document_providers.items())),
         tuple(item for _, item in sorted(bounded.items())),
+        ServiceReferences(tuple(service_refs), dict(service_documents), dict(service_gaps)),
     )
     return result.visible()
