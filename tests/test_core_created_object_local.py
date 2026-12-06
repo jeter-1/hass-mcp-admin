@@ -1223,8 +1223,23 @@ class StorageCore:
 
     async def request(self, method, path, *args, **kwargs):
         require_core_authority(self, method, str(path))
+        if method == "GET" and (state := self.input_text_state(str(path))) is not None:
+            # HAMCP-603 PR4: an input_text edit reads the live state once to check its length.
+            return state
         assert (method, str(path)) == ("POST", "/config/core/check_config"), (method, str(path))
         return {"result": "valid", "errors": None}
+
+    def input_text_state(self, path):
+        """The state of a held input_text, as Core keeps it: the stored initial, else a value that fits."""
+        prefix = "/states/input_text."
+        if not path.startswith(prefix) or path[len("/states/"):] not in self.states:
+            return None
+        item = self.items["input_text"].get(path[len(prefix):])
+        if item is None:
+            return None
+        initial = item.get("initial")
+        value = initial if isinstance(initial, str) and initial else "a" * max(int(item.get("min") or 0), 1)
+        return {"entity_id": path[len("/states/"):], "state": value}
 
     def update(self, kind, payload, coerce=None):
         message = deepcopy(payload)
@@ -1450,7 +1465,10 @@ class StorageScenarios(unittest.IsolatedAsyncioTestCase):
         # Engineering only listed, updated and checked the configuration; the lane's client did the rest.
         self.assertLessEqual(set(self.log.kinds), {
             *(kind + verb for kind in acceptance.STORAGE_DOMAINS for verb in ("/list", "/update")),
-            "POST /config/core/check_config"})
+            "POST /config/core/check_config", "GET /states/{}"})
+        # HAMCP-603 PR4: the one state read is the input_text edit's length check, once per input_text update.
+        self.assertEqual(self.log.kinds.count("GET /states/{}"),
+                         [kind for kind, _ in updates].count("input_text/update"))
         self.assertEqual(receipt["fixture_absence"], ABSENT)
         self.assertEqual((self.store.items, self.store.entries, self.store.states),
                          ({kind: {} for kind in acceptance.STORAGE_DOMAINS}, {}, set()))

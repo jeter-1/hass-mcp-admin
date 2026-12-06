@@ -82,6 +82,9 @@ def fixture(count=3):
         'configs': {str(i): {'id': str(i), 'mode': 'single', 'actions': [{'variables': {'unicode': '\u00e9', 'number': 1.0, 'secret': SECRET}}]} for i in range(count)},
     }
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class Core:
     def __init__(self):
         self.generation = 1
@@ -616,6 +619,7 @@ class ContractTests(unittest.TestCase):
             self.assertIsNone(projector.identifier(value))
         self.assertEqual(projector.identifier('valid-id'),'valid-id')
 
+@signed_reference_required
 class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_capture_error_reasons_preserve_public_envelope_and_retry_guidance(self):
         from ha_mcp_engineering.audit_baseline.capture_runtime import AUTOMATION_BASELINE_CAPTURE

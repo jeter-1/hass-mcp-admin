@@ -57,21 +57,29 @@ An unusable inventory reports an unknown omitted count as null, not a fabricated
 
 The rule profile is frontend 20261028.4 at
 `a67b691a451e0b3fc469679b07158f963a61842c` (HAMCP-444). Built-in defaults apply
-only to the exact Core releases in `FRONTEND_BY_CORE` in
-`dashboard_analysis/rules.py`: Core 2026.11.0, which pins frontend 20261028.4,
-and Core 2026.11.3, which pins frontend 20261028.8 at
-`1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa`. The 20261028.8 source was compared
-with 20261028.4 and needs no rule change. The rules were first traced through
+to the Core releases in `FRONTEND_BY_CORE` in `dashboard_analysis/rules.py`: Core
+2026.11.0, which pins frontend 20261028.4, and Core 2026.11.3, which pins frontend
+20261028.8 at `1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa`. The 20261028.8 source was
+compared with 20261028.4 and needs no rule change. The rules were first traced through
 frontend 20260826.7 at `380e9b5a81ada29a1d187b4123c54fb3d6fbcc89` (Core 2026.9.4);
 that complete reference's 3,614 regular files were verified against SHA-256 and
 Git blob identities.
 
-Defaults stay off for every other Core, because each Core release pins one
-frontend build and only the mapped builds were reviewed. A default that the
-reviewed source does not cover could name a control the running frontend does
-not create, or miss one it does. Such a Core reports the profile commit with
-`default_rules_applicable` false, keeps literal observations, and reports
-`source_gate_pending` wherever a control exists only by default. The 20261028.4
+A newer Core that is not listed (for example 2026.12.0) uses the frontend of the
+newest listed release at or below it (HAMCP-603, owner decision O9 F). Its
+frontend build was not itself reviewed, so the choice is a disclosed fallback:
+`frontend_commit` reports the commit that was used, and the release number must be
+a plain `YYYY.M.P` release (no leading zeros, no suffix). The report header states
+the basis in two further keys: `frontend_profile_basis` is `exact` (the Core is
+listed), `newest_reviewed_at_or_below` (the fallback above) or `none_reviewed`
+(no reviewed frontend applies), and `frontend_profile_core` names the listed Core
+whose frontend was used, or is null when the basis is `none_reviewed`. A Core older than every
+listed release, or a version that is not a plain release number, gets no
+fallback: it reports the profile commit with `default_rules_applicable` false,
+keeps literal observations, and reports `source_gate_pending` wherever a control
+exists only by default, because a default that the reviewed source does not
+cover could name a control the running frontend does not create, or miss one it
+does. The 20261028.4
 profile also reports these gaps: a `state` or `numeric_state` condition with a
 Core-form `entity_id` (the source prefers it over `entity`) and nested section
 `sections` are `unsupported_component`; a condition whose `enabled` is not
@@ -98,7 +106,8 @@ references, but their downstream merge is not certified. Header group membership
 is conditional. Potential controls are not current service eligibility, physical
 scope or authorization. Confirmation is only absent/present/unresolved;
 `more-info` may expose controls, and Assist/custom events have unresolved scope.
-Unmapped Core versions retain literal observations and mark defaults unsupported;
+Cores older than every listed release, and versions that are not plain `YYYY.M.P`
+releases, retain literal observations and mark defaults unsupported;
 `default_rules_applicable` states the rule profile's applicability.
 
 The deterministic item stream contains entity references, controls and coverage

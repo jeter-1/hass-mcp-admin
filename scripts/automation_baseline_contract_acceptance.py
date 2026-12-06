@@ -115,8 +115,10 @@ def screen_export(observation, index, *, core_version, retry_allowed):
 
 async def run_disposable(configured, *, expected_image, core_version):
     """Preserve a bounded source location on failure, never exception values."""
+    from core_registry_contract_lane import signed_reference_regime
     try:
-        return await _run_disposable(configured, expected_image=expected_image, core_version=core_version)
+        with signed_reference_regime():
+            return await _run_disposable(configured, expected_image=expected_image, core_version=core_version)
     except Exception as exc:
         cursor = exc.__traceback__
         lines = []

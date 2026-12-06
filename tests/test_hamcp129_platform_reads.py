@@ -330,6 +330,9 @@ def default_response(tool, arguments):
     return ok(entries_payload([config_entry(1), config_entry(2, domain="zha")]))
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class Transport(_GatewayTransport):
     def __init__(self, tools, version):
         super().__init__(tools, version=version)
@@ -1492,6 +1495,7 @@ import tests.test_core_update_continuity as core_continuity  # noqa: E402
 from core_registry_fixtures import core_entry  # noqa: E402
 
 
+@signed_reference_required
 class CoreRouteTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = core_continuity.CoreContinuityTests.asyncSetUp
     runtime = core_continuity.CoreContinuityTests.runtime

@@ -153,6 +153,9 @@ def error_frame(command_id: int, code, message: str = "Unknown command.") -> str
                        "error": {"code": code, "message": message}})
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class AdmissionCore:
     def __init__(self, available: bool = True, version: str = CORE_VERSION):
         self.available = available
@@ -1713,6 +1716,7 @@ class UnadmittedCompiledCoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app.calls, [])
 
 
+@signed_reference_required
 class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     """Test-only ephemeral CoreSigner key; nothing here is production-signed."""
 

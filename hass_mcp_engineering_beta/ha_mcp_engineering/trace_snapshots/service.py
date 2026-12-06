@@ -233,6 +233,9 @@ class TraceSnapshotService:
         # HAMCP-296: the trace-watch health summary, refreshed by every store
         # transaction; health reads it without disk I/O or the store lock.
         self.summary = None
+        # HAMCP-610: the optional advisory push (a notification manager),
+        # attached at startup; ``None`` pushes nothing.
+        self.notifier = None
         # HAMCP-503 TB-3: watch ID -> {"polls", "last_at_ms", "listed_at_ms"}
         # for polls whose Core run ring may have evicted runs since the
         # previous listing. In process only, never written: it resets on
@@ -539,9 +542,10 @@ class TraceSnapshotService:
     def _notice(self, index, now_ms):
         """HAMCP-546 (C6, design f1): the ``watch_notice``; ``None`` when nothing is due.
 
-        Shown only on list_trace_snapshots, the watch ``list`` action and
-        health, never on a get. Built from the index already loaded: no Core
-        call and no store write.
+        Carried in the response data of list_trace_snapshots and the watch
+        ``list`` action, in health, and (HAMCP-610) in the reply of the other
+        trace-family tools through ``trace_notice``. Built from the index
+        already loaded: no Core call and no store write.
         """
 
         soon = sorted((w for w in index["watches"] if self._expiring_soon(w, index, now_ms)),
@@ -580,6 +584,7 @@ class TraceSnapshotService:
             if key in announced or not self._expiring_soon(watch, index, now_ms):
                 continue
             window_hours = round(self._window_ms(watch, index) / 3_600_000, 1)
+            self._push("expiring", watch)
             if self._write_audit({
                 "event": "trace_watch_expiring", "tool_name": "set_automation_trace_watch",
                 "request_id": watch["request_id"], "result_status": "expiring",
@@ -703,8 +708,51 @@ class TraceSnapshotService:
         for name in pending:
             self.store.remove_pending(name)
 
+    def _tidy_audited(self, index, removed, expired):
+        """``_tidy`` after a save that committed ``expired``; a raise still audits it.
+
+        The lapse is already on disk, so a failing unlink must not lose its
+        audit row and push (HAMCP-610 R1-2). The normal path audits once, at
+        the caller, after this returns.
+        """
+
+        try:
+            self._tidy(index, removed)
+        except BaseException:
+            self._audit_watch_expiry(expired)
+            raise
+
+    def _push(self, kind, watch):
+        """HAMCP-610: ask the notifier for one fixed-text push; never raises."""
+
+        notifier = self.notifier
+        if notifier is None:
+            return
+        try:
+            notifier.notify_trace_watch(kind, watch["watch_id"], watch["expires_at_ms"])
+        except Exception:
+            pass
+
+    def trace_notice(self):
+        """HAMCP-610 (N1): the bounded ``watch_notice`` for a trace-family reply.
+
+        From the in-memory summary only: no Core call, no store write, no
+        lock. ``None`` when nothing is due or the summary is not yet built;
+        any failure also gives ``None``, so a read never fails on it.
+        """
+
+        try:
+            summary = self.summary
+            notice = summary.get("watch_notice") if isinstance(summary, dict) else None
+            if notice is None:
+                return None
+            return sanitize_trace_detail(notice, known_secrets=self.known_secrets).value
+        except Exception:
+            return None
+
     def _audit_watch_expiry(self, expired):
         for watch in expired:
+            self._push("expired", watch)
             self._write_audit({
                 "event": "trace_watch_expired", "tool_name": "set_automation_trace_watch",
                 "request_id": watch["request_id"], "result_status": "expired",
@@ -737,7 +785,7 @@ class TraceSnapshotService:
             removed, expired = self._sweep(index, now_ms)
             if removed or expired or self._dirty(index):
                 self._save(index)
-            self._tidy(index, removed)
+            self._tidy_audited(index, removed, expired)
         self._audit_watch_expiry(expired)
         self._announce_expiring(index, now_ms)
         return index
@@ -916,7 +964,7 @@ class TraceSnapshotService:
             if not stored and watch is None:
                 if removed or expired or self._dirty(index):
                     self._save(index)
-                self._tidy(index, removed)
+                self._tidy_audited(index, removed, expired)
                 self._audit_watch_expiry(expired)
                 return outcomes, [], [], []
             if audit is not None and (stored or evicted):
@@ -942,7 +990,7 @@ class TraceSnapshotService:
                             pass
                 raise
             # Evicted and swept files go only after the index no longer names them.
-            self._tidy(index, [*removed, *evicted])
+            self._tidy_audited(index, [*removed, *evicted], expired)
             self.signatures.update(pending)
             held = {e["snapshot_id"] for e in index["snapshots"]}
             self.signatures = {k: v for k, v in self.signatures.items() if k in held}
@@ -950,9 +998,16 @@ class TraceSnapshotService:
         return outcomes, [item.entry for item in stored], evicted, unreadable
 
     def _tidy_after(self, index, removed, expired):
+        """Save and tidy a sweep on a path that then returns or refuses early.
+
+        Those paths never reach the caller's own ``_audit_watch_expiry``, so a
+        lapse saved here is audited and pushed here, once (HAMCP-610 R1-2).
+        """
+
         if removed or expired or self._dirty(index):
             self._save(index)
-        self._tidy(index, removed)
+        self._tidy_audited(index, removed, expired)
+        self._audit_watch_expiry(expired)
 
     @staticmethod
     def _on_loop(check):
@@ -1254,7 +1309,7 @@ class TraceSnapshotService:
             if removed or expired or damaged or self._dirty(index):
                 self._save(index)
             # A damaged file is unlinked only after the index no longer names it.
-            self._tidy(index, removed)
+            self._tidy_audited(index, removed, expired)
         self._audit_watch_expiry(expired)
         if entry is None:
             raise c.TraceSnapshotError("snapshot_not_found")
@@ -1594,7 +1649,7 @@ class TraceSnapshotService:
             if changed is not None or removed or expired or self._dirty(index):
                 self._save(index)
             # Dropped files go only after the index no longer names them.
-            self._tidy(index, [*removed, *dropped])
+            self._tidy_audited(index, [*removed, *dropped], expired)
             gone = set(dropped)
             self.signatures = {k: v for k, v in self.signatures.items() if k not in gone}
         self._audit_watch_expiry(expired)
@@ -1688,7 +1743,7 @@ class TraceSnapshotService:
                 raise self._audit_failed(now_ms) from None
             if rows or removed or expired or self._dirty(index):
                 self._save(index)
-            self._tidy(index, removed)
+            self._tidy_audited(index, removed, expired)
         self._audit_watch_expiry(expired)
         return index, results
 

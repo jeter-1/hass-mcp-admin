@@ -1,0 +1,177 @@
+{
+  "provenance": {
+    "generated_by": "python tests/test_hamcp609_context_path_bound.py --generate",
+    "note": "Written by the shipped dependency code before HAMCP-609; do not edit by hand.",
+    "source_commit": "71c1593eb6a8159d0d17a0599558a9ec323e2c0a"
+  },
+  "shapes": {
+    "automation_blueprint_use": [
+      {
+        "config_path": "$.use_blueprint.input.lights",
+        "fingerprint": "9b41a91ed59c425697a704a5999892acae738bc5ea3b4b55561aea5c8fb3132a"
+      },
+      {
+        "config_path": "$.use_blueprint.input.lights",
+        "fingerprint": "6c647886abb651a1e3ede48c2de1025178814330535b7a09e2507e98e1b6c3c0"
+      },
+      {
+        "config_path": "$.use_blueprint.input.motion",
+        "fingerprint": "ca5d51d0024b39c786a1841fa8eb8e0f8681354d261ea87cce0eed687a2aec06"
+      },
+      {
+        "config_path": "$.use_blueprint.path",
+        "fingerprint": "f8b2999810c463e794ee4cae373eabb8a383785a04cead160b03e618fa93692d"
+      }
+    ],
+    "automation_door_lock": [
+      {
+        "config_path": "$.actions[0].if[0].condition",
+        "fingerprint": "e684eb7b24e23437bc297e5621538c367f8766b81814948f32101dd52b268db1"
+      },
+      {
+        "config_path": "$.actions[0].if[0].entity_id",
+        "fingerprint": "4e4657b40e12151f252ef953a66a3bfa6a95dc59ca07f9f57bb5777e6fb85eb4"
+      },
+      {
+        "config_path": "$.actions[0].if[0].state",
+        "fingerprint": "f3a39033d31a318872e81222754369ed9047af05fc4166a1d184524ac14dc627"
+      },
+      {
+        "config_path": "$.actions[0].then[0].choose[0].conditions[0].condition",
+        "fingerprint": "1ecd2dc64d9092e108662551ea6473099086eb47a3030efc3bb350e6360689f2"
+      },
+      {
+        "config_path": "$.actions[0].then[0].choose[0].conditions[0].entity_id",
+        "fingerprint": "7a590ee16902afd3946e99d3f3e89a154b30954b93eca8a480415a6677f49992"
+      },
+      {
+        "config_path": "$.actions[0].then[0].choose[0].conditions[0].state",
+        "fingerprint": "8f11b0b89cc6e3f740b4cc87727c51848565a75f8c3955506d87886fde16cbef"
+      },
+      {
+        "config_path": "$.actions[0].then[0].choose[0].sequence[0].target.entity_id",
+        "fingerprint": "c89c1d858fec1e03b12a9b02bee1dc9b0b934c97eda5699f7e4026a3598520f4"
+      },
+      {
+        "config_path": "$.actions[0].then[0].choose[0].sequence[1].choose[0].conditions[0].condition",
+        "fingerprint": "e589deb7346d21a6faf5e59bb1024ba41b697115a91879336b44d6dd6c53a68f"
+      },
+      {
+        "config_path": "$.actions[0].then[0].choose[0].sequence[1].choose[0].conditions[0].entity_id",
+        "fingerprint": "fbec4cf97dd7350be09daf1db42c8611aa53454df0ffafc6e31e623307712c44"
+      },
+      {
+        "config_path": "$.actions[0].then[0].choose[0].sequence[1].choose[0].conditions[0].state",
+        "fingerprint": "0e75cb4f226f3158c10f0dd9b830b0325cf879df1e7434294a6db55d4dcdff36"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "93c6b75c64c377b4e472e5174260663eb1dd89221fa08b78e960ad8ae0904b97"
+      },
+      {
+        "config_path": "$.conditions[0].condition",
+        "fingerprint": "0dff406200488c553350f7a8f1d9296e6c1b9748c8dbca932024294981f109ab"
+      },
+      {
+        "config_path": "$.conditions[0].entity_id",
+        "fingerprint": "3daf4114ffb6ab2ccd053bf1f0a4f615364062c8db48576fa2c3de0a1889aa9e"
+      },
+      {
+        "config_path": "$.conditions[0].state",
+        "fingerprint": "c37ec49a2d17747f79f9b2f445d74fa511f205c7142c8f1b5191b026b68c3d53"
+      },
+      {
+        "config_path": "$.conditions[1].condition",
+        "fingerprint": "2309d4bcaccfe743e9f9bab7da37b9bddd2d6c78bc660c19b926041b63131ac2"
+      },
+      {
+        "config_path": "$.conditions[1].value_template",
+        "fingerprint": "6cf4a22309348c50f142dade44bf72572b42bc303f5f07c2c0c8a7eb7a792f79"
+      },
+      {
+        "config_path": "$.triggers[0].entity_id",
+        "fingerprint": "a188e2aeccd6b52cab0cac3d8d932822560f969a067f432753b5ec5d92dc7714"
+      },
+      {
+        "config_path": "$.triggers[2].entity_id",
+        "fingerprint": "8ff291b27fdda41f8afd830a00396759ce98dbee751395701be016111ed30e62"
+      }
+    ],
+    "automation_templates": [
+      {
+        "config_path": "$.actions[0].target.entity_id",
+        "fingerprint": "eaa6d59b8497dff7dc5d5d1111425d869f2b24280395651c90c2690524eca352"
+      },
+      {
+        "config_path": "$.actions[0].target.entity_id",
+        "fingerprint": "56e78e6a6468dfef943f0d9171370bc0efadf201cb307fddc32f1dc33b2e903c"
+      },
+      {
+        "config_path": "$.actions[0].target.entity_id",
+        "fingerprint": "1ce1033d8dae3ee90464e5606a577b5ec2694c5ab5a0c4d81ff2d120d0259e6a"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "d7a51a030fb9d02966f33914b9452f39802c1518629f0038af7a1b348c24118b"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "c0b8520114745652d696e84110df82be096803154ec8d90dca3b7d158072f78e"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "090c0f71c9c88ce73923dd5caa758a5360654ce24317973bc06544ddbfa22b0a"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "e1ea4a9b08795684d5765798bb90b319aa38f5f622fd802b87d52029e90a2481"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "f6fabc1842e422ec19c5f978dbf0f8f588fd21d283bb07dfc371ba1b35327e36"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "44803bfd318ffcb61831b5f911ba81867176d4a0781366350cb687fbbc03e77b"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "b4ed5884f63035e59be438202671a57340d21fa80305597d630dd073bf364a44"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "728fd438ea6b9dd315a2e4f45a6a5db940bfff507701e1b5bc0fcda25bca31bf"
+      },
+      {
+        "config_path": "$.actions[1].target.entity_id",
+        "fingerprint": "0571b887bee9dde265897738b40a3b4a9d32da51a6d4dfb21dc113ab0428c733"
+      },
+      {
+        "config_path": "$.actions[2].data.message",
+        "fingerprint": "af1b4d147c6a98ab63dccf0aebc2ee0e5546bcd97f244d66c444d6b0cbffe33b"
+      },
+      {
+        "config_path": "$.triggers[0]",
+        "fingerprint": "06ce94b6adf5549310202833242fb5f02f00e9c48b640f676c811384e9faacc8"
+      },
+      {
+        "config_path": "$.triggers[0].event_data.entity_id",
+        "fingerprint": "69c3209a21839e0d2d2587dc09402de388ea449e77287fabf69c99d1b7df5474"
+      }
+    ],
+    "script_close_up": [
+      {
+        "config_path": "$.sequence[0].target.entity_id",
+        "fingerprint": "171cd514cfab0deec10871a7f5dbacc8ca54fd5c4c418f9127c712dc8d9808c5"
+      },
+      {
+        "config_path": "$.sequence[1].parallel[0].target.entity_id",
+        "fingerprint": "22b887591fc9badbe3b867a40c7808ddabade2b819ea53116cc7dc58e43a05cf"
+      },
+      {
+        "config_path": "$.sequence[1].parallel[1].target.entity_id",
+        "fingerprint": "1bf13a563fb4d8498732131be83071220c8b1d49be78294bfdf76afecf44500c"
+      }
+    ]
+  }
+}

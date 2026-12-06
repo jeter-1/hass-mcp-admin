@@ -21,6 +21,7 @@ from ha_mcp_engineering.ha_core_readmission.profiles import CORE_RUNTIME_CAPABIL
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.ha_mcp_readmission.registry import ReleaseRegistryOperationalError
 from ha_mcp_engineering.signed_registry import canonical_json
+from support.core_signed_reference_required import signed_reference_required
 
 EVIDENCE = ROOT / "docs/evidence/hamcp269"
 PUBLIC_KEY = ROOT / "docs/evidence/hamcp222/core-public-key.txt"
@@ -37,6 +38,7 @@ ADDITIONS = (
 )
 
 
+@signed_reference_required
 class SignedCoreSequence15Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

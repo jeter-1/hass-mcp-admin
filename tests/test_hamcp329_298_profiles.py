@@ -63,6 +63,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
 )
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.source import capability_evidence_for_probes  # noqa: E402
+from support.core_signed_reference_required import signed_reference_required
 
 REFERENCE_KEYS = ("capability_id", "profile_id", "profile_version", "adapter_id", "contract_fingerprint")
 NEW = (SCENE_CREATE_DELETE_PROFILE, CREATED_HELPER_DELETE_PROFILE)
@@ -234,6 +235,7 @@ class RouteTests(unittest.TestCase):
         self.assertLessEqual(set(NEW), F3_ENTRY_ADMISSION_PROFILES)
 
 
+@signed_reference_required
 class SignedSelectionTests(unittest.IsolatedAsyncioTestCase):
     """Test-only signer; one synthetic Core whose version each test selects."""
 

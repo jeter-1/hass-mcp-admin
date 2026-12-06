@@ -184,6 +184,16 @@ _AREA_CONTROL_DOMAINS = frozenset(
 )
 _HEADER_FOOTER_KEYS = frozenset({"header", "footer"})
 _AREA_CONTROLS_FEATURE = "area-controls"
+# HAMCP-597 gap 2: the ``toggle`` card feature (``hui-toggle-card-feature``,
+# frontend 20261028.4, commit a67b691a) renders a switch that calls
+# ``turn_on`` or ``turn_off`` on the card's own ``entity``.  It renders for
+# exactly these domains, and only on a ``tile`` card (the one card here that
+# renders card features for them).
+_TOGGLE_FEATURE = "toggle"
+_TOGGLE_FEATURE_CARD = "tile"
+_TOGGLE_FEATURE_DOMAINS = frozenset(
+    {"switch", "input_boolean", "light", "fan", "siren", "automation"}
+)
 _STRUCTURAL_INDEX_MAX_DIGITS = 5
 _RISK_STAGE = "risk_analysis"
 
@@ -1052,6 +1062,32 @@ def _default_control_findings(
                         "present": "exclude_entities" in value,
                         "value": value.get("exclude_entities"),
                     },
+                ),
+            )
+
+    # Toggle feature: a switch for the card's own entity.  Warning-level
+    # (``toggle``) only, the same category a tile's default toggle gets.
+    if (
+        isinstance(features, list)
+        and value.get("type") == _TOGGLE_FEATURE_CARD
+        and _entity_domain(value.get("entity")) in _TOGGLE_FEATURE_DOMAINS
+    ):
+        for index, feature in enumerate(features):
+            if not (
+                isinstance(feature, dict) and feature.get("type") == _TOGGLE_FEATURE
+            ):
+                continue
+            add(
+                RiskCategory.TOGGLE,
+                (*tokens, "features", str(index)),
+                _entity_domain(value.get("entity")),
+                _domain_reason(RiskCategory.TOGGLE, "tile_toggle_feature"),
+                context_binding(
+                    "f3-dashboard-default-control-semantic-binding-v1",
+                    shape="tile_toggle_feature",
+                    complete_control=feature,
+                    control_entity=value.get("entity"),
+                    container_card_type=value.get("type"),
                 ),
             )
 

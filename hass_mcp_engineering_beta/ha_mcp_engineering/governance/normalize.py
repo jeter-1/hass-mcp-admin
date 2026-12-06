@@ -20,7 +20,7 @@ UNSUPPORTED_AUTOMATION_ACTION_FAMILY = (
 )
 MAX_AUTOMATION_ACTION_NAME_LENGTH = 200
 MAX_AUTOMATION_TEMPLATE_LENGTH = 60_000
-MAX_AUTOMATION_ACTION_DEPTH = 4
+MAX_AUTOMATION_ACTION_DEPTH = 8
 AUTOMATION_ACTION_STEP_MODIFIERS = frozenset(
     {"alias", "continue_on_error", "enabled"}
 )
@@ -684,6 +684,10 @@ def _verification_action_sequence(
     depth: int,
     allow_sequence_wrapper: bool = False,
 ) -> list[dict[str, Any]]:
+    if isinstance(value, dict):
+        # Home Assistant Core accepts one step where a sequence is expected;
+        # it is read as a one-element sequence, like a list of one.
+        value = [value]
     if depth > MAX_AUTOMATION_ACTION_DEPTH or not isinstance(value, list):
         raise AutomationVerificationNormalizationError(
             "unsupported automation action sequence", path=path
@@ -949,7 +953,7 @@ def _verification_action_step(
         parallel_fields = AUTOMATION_ACTION_STEP_MODIFIERS | {"parallel"}
         if (
             not set(normalized).issubset(parallel_fields)
-            or not isinstance(normalized.get("parallel"), list)
+            or not isinstance(normalized.get("parallel"), (list, dict))
             or not normalized["parallel"]
         ):
             raise AutomationVerificationNormalizationError(

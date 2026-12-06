@@ -35,8 +35,10 @@ from ha_mcp_engineering.providers.upstream_power import PowerProvider
 from ha_mcp_engineering.request_context import begin_request, end_request
 from tests.test_typed_fan import Clock, Transport
 from tests.test_typed_power import PowerTransport
+from support.core_signed_reference_required import signed_reference_required
 
 
+@signed_reference_required
 class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
@@ -251,6 +253,7 @@ class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.settled()
 
     async def test_unknown_release_expiry_and_invalid_signature_never_reach_provider(self):
+        # Under the signed-reference-required regime (class decorator); the capability-check rule is pinned in test_core_capability_admission.
         for failure in ('unknown', 'expired', 'signature'):
             with self.subTest(failure=failure):
                 if failure == 'unknown':

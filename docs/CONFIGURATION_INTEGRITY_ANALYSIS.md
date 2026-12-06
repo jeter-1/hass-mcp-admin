@@ -525,6 +525,17 @@ ID, and server version. The `severities` filter is not recorded: the audit
 argument allowlist is in `routing.py`, which HAMCP-473 did not change. They never contain raw cursor material, configuration,
 unbounded evidence, authentication material, or secrets.
 
+## What is not checked (HAMCP-579)
+
+The analysis classifies entity references only. A service or action name that an
+automation, script or template calls is not checked against Home Assistant's
+service list, and a `device_id` is not checked against the device registry, so a
+call to a service that does not exist, or a reference to a deleted device, is
+not reported. Every reply says so in one `explicit_limitations` sentence: "Only
+entity references are checked: service names and device IDs are not." A clean
+reply is therefore not proof that those references are valid. A service check and a
+device check (HAMCP-619) are tracked work, not part of this reply.
+
 ## Read-only guarantees
 
 The implementation has no service execution, entity-registry update,

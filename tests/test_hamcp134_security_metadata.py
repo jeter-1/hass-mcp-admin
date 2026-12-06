@@ -234,6 +234,9 @@ def profile_keyword(name: str):
     raise AssertionError(f"{name} missing")
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class AdmissionCore:
     def __init__(self, available: bool = True, version: str = CORE_VERSION):
         self.available = available
@@ -1520,6 +1523,7 @@ class EndToEndLoopbackTests(LoopbackTestCase):
         self.assertNotIn("synthhome", json.dumps(rendered))
 
 
+@signed_reference_required
 class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
     """Test-only ephemeral CoreSigner key; nothing here is production-signed."""
 

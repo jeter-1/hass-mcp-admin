@@ -3421,7 +3421,8 @@ class LaneSourceShape(unittest.TestCase):
         "from ha_mcp_engineering.request_context import begin_request, end_request",
         "from ha_mcp_engineering.signed_registry import canonical_json",
         "from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry",
-        "from core_lane_proof import transition", "import lane_failure_diagnostics as diagnostics",
+        "from core_lane_proof import transition", "from core_registry_contract_lane import signed_reference_lane",
+        "import lane_failure_diagnostics as diagnostics",
         "from lane_session import lane_session, refuse_redirect",
     )
     DIAGNOSTICS_IMPORTS = (

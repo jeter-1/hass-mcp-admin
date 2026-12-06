@@ -457,6 +457,9 @@ class PowerGatewayTests(unittest.TestCase):
             self.assertIsNone(seen[0].ordinary_power_binding)
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
 class PowerSignedAuthorityTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         from tests.test_core_update_continuity import CoreContinuityTests
@@ -488,6 +491,7 @@ class PowerSignedAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(guard.revalidate(token,commits)); guard.finish(commits)
         self.assertIsNone(await guard.acquire(target))
 
+    @signed_reference_required
     async def test_missing_signed_positive_authority_cannot_grant_power(self):
         self.fixture.raw = self.fixture.signer.journal_raw(entries=[])
         runtime, _ = await self.fixture.runtime()

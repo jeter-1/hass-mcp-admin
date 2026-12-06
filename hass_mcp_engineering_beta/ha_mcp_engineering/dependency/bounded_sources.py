@@ -78,6 +78,7 @@ def bound_table() -> dict[str, tuple[str, int]]:
     from . import extraction as e
     from . import global_sources as g
     from . import index as i
+    from . import models as m
     from . import obligation_ledger as o
     from . import provider as p
     from . import yaml_sources as y
@@ -139,6 +140,13 @@ def bound_table() -> dict[str, tuple[str, int]]:
         "yaml_template_source_limit_exceeded": bound(y, "MAX_YAML_TEMPLATE_SOURCES"),
         "yaml_script_source_limit_exceeded": bound(y, "MAX_YAML_SCRIPT_SOURCES"),
         "yaml_finding_limit_exceeded": bound(y, "MAX_YAML_FINDINGS"),
+        # HAMCP-609: an obligation whose own evidence outgrew its bound keeps
+        # its original reason; it reports the bound that fired under these.
+        "obligation_value_limit_exceeded": bound(m, "MAX_OBLIGATION_VALUE_BYTES"),
+        "obligation_exact_aggregate_limit_exceeded": bound(m, "MAX_OBLIGATION_EXACT_AGGREGATE_BYTES"),
+        "obligation_selector_aggregate_limit_exceeded": bound(m, "MAX_OBLIGATION_SELECTOR_AGGREGATE_BYTES"),
+        "obligation_context_aggregate_limit_exceeded": bound(m, "MAX_OBLIGATION_CONTEXT_AGGREGATE_BYTES"),
+        "obligation_domain_aggregate_limit_exceeded": bound(m, "MAX_OBLIGATION_DOMAIN_AGGREGATE_BYTES"),
     }
 
 
@@ -177,6 +185,7 @@ def bounded_source_entries(
         reason = str(getattr(item, "reason_code", "") or "")
         if reason in READ_FAILURE_REASON_CODES:
             continue
+        reason = _reported_reason(item, reason)
         source_type = str(getattr(item, "source_type", "") or "unknown")
         if wanted is not None and source_type not in wanted:
             continue
@@ -202,6 +211,19 @@ def bounded_source_entries(
     return BoundedSources(
         listed, len(entries) - len(listed), withheld, len(entries) + withheld
     )
+
+
+def _reported_reason(item: Any, reason: str) -> str:
+    """The obligation's own reason, or the evidence bound that fired.
+
+    Bounded evidence keeps the obligation's original reason, which often names
+    no bound (HAMCP-609). A reason the table already knows is left alone.
+    """
+
+    named = getattr(item, "evidence_bound", None)
+    if isinstance(named, str) and named and reason not in bound_table():
+        return named
+    return reason
 
 
 def _entry(source_type, source_id, source_entity_id, reason, known_secrets):

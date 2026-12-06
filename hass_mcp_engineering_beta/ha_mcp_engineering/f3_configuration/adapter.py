@@ -887,6 +887,12 @@ class ConfigurationOperationAdapter:
             observed = await self.gateway.read(
                 operation.resource_type, operation.target.target_id
             )
+            state_effect = await self.strategy.observe_state(
+                self.gateway,
+                operation.target.target_id,
+                operation.proposed_config(),
+                observed,
+            )
         except Exception as exc:
             readback_code = self.strategy.observe_error_code(exc)
             self._emit(
@@ -918,6 +924,7 @@ class ConfigurationOperationAdapter:
             operation.proposed_config(),
             observed,
         )
+        comparison = state_effect.apply(comparison)
         identity_match = resource_identity_matches(
             operation.resource_type,
             operation.target.target_id,
@@ -943,7 +950,10 @@ class ConfigurationOperationAdapter:
             "configuration_check_status": config_status,
             "mismatch_fields": list(bounded_mismatches(mismatches)),
         }
-        codes: tuple[str, ...] = ("exact_readback_completed",)
+        codes: tuple[str, ...] = (
+            "exact_readback_completed",
+            *state_effect.codes,
+        )
         # HAMCP-069B: a tolerated new exposure key is always reported, in the
         # closed code alphabet (``tolerated_new_exposure_key_cloud_alexa``).
         codes += tuple(

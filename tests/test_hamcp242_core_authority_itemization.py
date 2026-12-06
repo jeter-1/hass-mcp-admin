@@ -66,6 +66,7 @@ from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime  # noqa: 
 from ha_mcp_engineering.tool_framework import run_structured  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from ha_mcp_engineering.tools.registry import ENGINEERING_STATIC_TOOL_NAMES  # noqa: E402
+from support.core_signed_reference_required import signed_reference_patch, signed_reference_required  # noqa: E402
 
 from tests.test_ha_core_capability_auto_readmission import (  # noqa: E402
     _evidence,
@@ -526,6 +527,7 @@ class _LiveCase(unittest.IsolatedAsyncioTestCase):
         return envelope["data"]["home_assistant_core_authority"]
 
 
+@signed_reference_required
 class LiveCaseTests(_LiveCase):
     async def test_sequence_14_lists_exactly_the_three_pending_profiles(self):
         projection = await self.admit(signed_sequence_14_entry())
@@ -666,6 +668,8 @@ class PublicEnvelopeRefusalTests(_LiveCase):
     """
 
     async def asyncSetUp(self) -> None:
+        # The admission below happens in setUp, so the patch is entered here.
+        self.enterContext(signed_reference_patch())
         await super().asyncSetUp()
         await self.admit(signed_sequence_14_entry())
         patcher = patch.object(

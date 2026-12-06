@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from ..entity_ids import validate_entity_id
 from .probe_profiles import (
-    CoreProbeProfile, compiled_probe_profile, CHILD_DEVICE_PROBE_PROFILE,
+    CoreProbeProfile, CHILD_DEVICE_PROBE_PROFILE,
     CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE,
 )
 
@@ -778,12 +778,14 @@ def delegated_provider_compatibility(
     other's authority.
     """
 
-    probe_profile = probe_profile or compiled_probe_profile(core_version or "")
-    if (
-        tool_name not in DEVICE_DEPENDENT_DELEGATED_TOOLS
-        or probe_profile is None
-        or not probe_profile.strict_device_registry
-    ):
+    if tool_name not in DEVICE_DEPENDENT_DELEGATED_TOOLS:
+        return True, None
+    # No selected profile (an unobserved, revoked, denied or unreviewed Core)
+    # never proves the device contract; the compiled-version table is not a
+    # fallback for it (HAMCP-603 G8).
+    if probe_profile is None:
+        return False, "ha_mcp_child_device_contract_unproven"
+    if not probe_profile.strict_device_registry:
         return True, None
     # The exact 8.5.0 and 8.6.0 adapters preserve child-device/effective-area semantics.
     # Keep the signed Core profile and its fingerprint byte-for-byte unchanged;

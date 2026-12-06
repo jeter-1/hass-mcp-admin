@@ -1,12 +1,16 @@
 """Closed configured-behavior rules for frontend 20261028.4, also reviewed for 20261028.8.
 
 Source/line/test provenance is in docs/evidence/dashboard-analysis-source-review.json.
-Built-in defaults apply only to the exact Core releases in FRONTEND_BY_CORE; every
-other Core reports source_gate_pending wherever a control exists only by default.
+Built-in defaults apply to the Core releases in FRONTEND_BY_CORE and, with the basis
+disclosed, to a newer Core through the newest listed release at or below it
+(HAMCP-603, O9). A Core older than every listed release, or one whose version is not
+a plain release number, reports source_gate_pending wherever a control exists only
+by default.
 This is a configuration inspection, never a browser or service-eligibility test.
 Only fixed structural keys are visited. Raw values never leave the worker.
 """
 
+import re
 from types import MappingProxyType
 
 from . import contracts as c
@@ -32,11 +36,39 @@ ACTIONS = frozenset({"none", "more-info", "toggle", "perform-action", "call-serv
 SLOTS = ("tap_action", "hold_action", "double_tap_action")
 
 
-def frontend_profile(core_version):
-    """(frontend commit, default rules applicable) for an exact Core release."""
+_RELEASE = re.compile(r"([0-9]{4})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)\Z")
+BASIS_EXACT = "exact"
+BASIS_NEWEST_AT_OR_BELOW = "newest_reviewed_at_or_below"
+BASIS_NONE = "none_reviewed"
+
+
+def _release(value):
+    match = _RELEASE.match(value) if type(value) is str else None
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def frontend_profile_basis(core_version):
+    """(frontend commit, default rules applicable, basis, listed Core used).
+
+    An exact listed release uses its own frontend. A newer release uses the newest
+    listed release at or below it, and the basis says so. Anything else keeps the
+    profile commit with the defaults off.
+    """
     if type(core_version) is str and core_version in FRONTEND_BY_CORE:
-        return FRONTEND_BY_CORE[core_version], True
-    return PROFILE_COMMIT, False
+        return FRONTEND_BY_CORE[core_version], True, BASIS_EXACT, core_version
+    observed = _release(core_version)
+    if observed is not None:
+        listed = [(_release(name), name) for name in FRONTEND_BY_CORE]
+        below = [pair for pair in listed if pair[0] <= observed]
+        if below:
+            name = max(below)[1]
+            return FRONTEND_BY_CORE[name], True, BASIS_NEWEST_AT_OR_BELOW, name
+    return PROFILE_COMMIT, False, BASIS_NONE, None
+
+
+def frontend_profile(core_version):
+    """(frontend commit, default rules applicable) for an observed Core release."""
+    return frontend_profile_basis(core_version)[:2]
 
 
 def truthy(value):

@@ -24,7 +24,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from ..audit import AuditLogger, AuditRecord
 from ..clients.paths import UnsafeRequestPathError, rest_path
-from ..clients.rest import ExpectedHttpStatus, HomeAssistantRestClient
+from ..clients.rest import (
+    ExpectedHttpStatus,
+    HomeAssistantRestClient,
+    carried_provider_reason,
+)
 from ..errors import (
     DASHBOARD_ADMISSION_REFUSAL_CATEGORIES,
     DashboardProviderError,
@@ -487,6 +491,10 @@ OPERATIONAL_PLAN_CREATION_EVENTS = {
 }
 MAX_CONFIGURATION_OPERATIONS = 8
 MAX_PLAN_PROJECTION_FAILURES = 20
+# HAMCP-626 (D25): list_plans runs on the event loop, so one call may spend at
+# most about this long building rows before it returns a cursor. The row that
+# crosses the line is already built, so a page can overshoot by one row.
+PLAN_LIST_TIME_BUDGET_SECONDS = 2.0
 PLAN_OBSERVABILITY_CURSOR_VERSION = 3
 PLAN_OBSERVABILITY_ORDERING_VERSION = 2
 PLAN_OBSERVABILITY_DEFAULT_PAGE_SIZE = 20
@@ -1049,6 +1057,7 @@ class AutomationGateway:
                         "reason": "configuration_write_rejected",
                         "provider_status": status,
                         "provider_response_received": True,
+                        **carried_provider_reason(details),
                     }
                 ) from exc
             raise
@@ -1058,6 +1067,11 @@ class AutomationGateway:
 
 
 class ChangeGovernanceService:
+    # HAMCP-626: the clock and budget list_plans measures a page against; a
+    # test replaces the clock instead of waiting.
+    _plan_list_clock = staticmethod(time.monotonic)
+    _plan_list_time_budget = PLAN_LIST_TIME_BUDGET_SECONDS
+
     def __init__(
         self,
         repository: ChangePlanRepository,
@@ -4122,7 +4136,13 @@ class ChangeGovernanceService:
             "created_at": plan.created_at,
             "updated_at": plan.updated_at,
             "expires_at": plan.expires_at,
-            "apply_allowed": bool(self._public(plan, include_configs=False)["apply_allowed"]),
+            # HAMCP-626: the public view rescans the stored plan, so it is built
+            # once per row and also feeds execution_task below.
+            "apply_allowed": bool(
+                (public := self._public(plan, include_configs=False))[
+                    "apply_allowed"
+                ]
+            ),
         }
         if plan.contract_version == OPERATIONAL_PLAN_CONTRACT_VERSION:
             value.update(
@@ -4142,7 +4162,6 @@ class ChangeGovernanceService:
                     "configuration_check_status": plan.configuration_check_status,
                 }
             )
-        public = self._public(plan, include_configs=False)
         value["execution_task"] = public["execution_task"]
         return value
 
@@ -10252,6 +10271,17 @@ class ChangeGovernanceService:
         enumerated = 0
         failures: list[tuple[ChangePlan, ErrorCode]] = []
         index = offset
+        # HAMCP-626: building a row rescans the stored plan, and this read runs
+        # on the event loop. Once the rows kept so far fill the page budget,
+        # no later row can be returned, so none is built. A row over half the
+        # budget is not counted: fill_page may omit it by name instead of
+        # stopping, so counting it could cut a page the earlier walk filled.
+        budget_chars = 0
+        # HAMCP-626 (D25): the same stop on wall-clock time. It is checked only
+        # after a row is kept, so every page builds at least one row, and it
+        # leaves scan_end at the next unexamined candidate for the cursor.
+        deadline = self._plan_list_clock() + self._plan_list_time_budget
+        time_stopped = False
         while len(selected) < bounded_limit and index < len(candidates):
             plan_id = candidates[index]
             index += 1
@@ -10265,12 +10295,26 @@ class ChangeGovernanceService:
                 effective_status = self._effective_plan_status(plan)
                 if status and effective_status != status:
                     continue
-                selected.append(self._summary(plan))
+                row = self._summary(plan)
+                selected.append(row)
                 positions.append(index - 1)
             except GovernanceError as exc:
                 if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
                     raise
                 failures.append((plan, exc.code))
+                continue
+            if page_budget_chars is not None:
+                size = len(json.dumps(row, separators=(",", ":"), default=str))
+                if size <= page_budget_chars // 2:
+                    budget_chars += size + 1
+                    if budget_chars >= page_budget_chars:
+                        break
+            if (
+                len(selected) < bounded_limit
+                and self._plan_list_clock() >= deadline
+            ):
+                time_stopped = True
+                break
         indexed_failures = dict(self._projection_failure_index)
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
@@ -10296,7 +10340,7 @@ class ChangeGovernanceService:
             records_enumerated=enumerated,
             plans_before=plan_metrics,
         )
-        return paging.fill_page(
+        page = paging.fill_page(
             selected,
             codec=codec,
             query=fingerprint,
@@ -10318,6 +10362,11 @@ class ChangeGovernanceService:
             positions=positions,
             scan_end=index,
         )
+        if time_stopped and page["page_limit_reason"] == "limit":
+            # fill_page saw a page that ended short of the limit and called it
+            # "limit"; the walk stopped on time (a size stop keeps its reason).
+            page["page_limit_reason"] = "time_limit"
+        return page
 
     def approve(self, plan_id: str, expected_plan_hash: str, approval_note: str = "") -> dict[str, Any]:
         """Request external approval without granting authority to the MCP caller."""
@@ -15440,6 +15489,7 @@ class ChangeGovernanceService:
                             exc.details.get("provider_response_received")
                             is True
                         ),
+                        **carried_provider_reason(exc.details),
                     }
                     operation.failure_information = {
                         "error_code": root_error.value,
@@ -15449,6 +15499,7 @@ class ChangeGovernanceService:
                             exc.details.get("provider_response_received")
                             is True
                         ),
+                        **carried_provider_reason(exc.details),
                     }
                     self._record(
                         plan,

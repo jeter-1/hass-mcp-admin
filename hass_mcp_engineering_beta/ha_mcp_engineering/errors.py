@@ -938,6 +938,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "SemanticProjectionError",
     "SeparatorOnlySecretPathError",
     "SimulatedProcessLoss",
+    "StateReadbackIncomplete",
     "StaticToolTargetRefused",
     "StatsCapExceeded",
     "StoreError",
