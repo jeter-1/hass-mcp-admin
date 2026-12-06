@@ -14,7 +14,9 @@ boundaries without replacing working operation-specific verification.
 This decision inherits rather than supersedes:
 
 - [ADR-007](ADR-007-GOVERNED-OPERATIONAL-ADMINISTRATION.md) for constrained
-  operational providers;
+  operational providers (GOVERNED-OPERATIONAL-ADMINISTRATION, unchanged; not the
+  `ADR-007-COMPATIBILITY-FAMILY-ADMISSION` that [ADR-025](ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md)
+  supersedes);
 - [ADR-008](ADR-008-DURABLE-EXECUTION-TASKS.md) for task schema 1 and durable
   events; and
 - ADR-012 (policy, risk, and elevated approval) for policy and external

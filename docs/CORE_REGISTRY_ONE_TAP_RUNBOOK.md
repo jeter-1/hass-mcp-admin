@@ -48,6 +48,17 @@ Rules:
 > authority, and the verified cache does not authorize a new version. Upgrading
 > first leaves Core-backed capabilities unavailable until `registry` carries
 > the release.
+>
+> **2.15.0 (ADR-025, Josh "Q3 156 replaces it, close it").** The publication
+> above is no longer a precondition for every capability. With a fresh signed
+> registry, a capability whose own checks pass on the new Core is admitted
+> without an exact entry (`verified_capability_checks`), and a signed denial or
+> revocation still wins. A publication is still what gives a release exact
+> authority, and it is still needed for any capability that has no passing
+> checks or is listed in `CAPABILITY_CHECK_EXCLUSIONS` (empty today). Checks
+> prove shape, not meaning: read the Core release notes and the
+> [update notes](CORE_RELEASE_REGISTRY.md#update-notes) before upgrading. The
+> steps in this runbook are unchanged.
 
 ## 1. Prerequisites
 
