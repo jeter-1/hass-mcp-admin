@@ -2301,6 +2301,23 @@ delegated read, and no limit is raised.
   read-only and returns counts, bounded event and tool names and timestamps
   only: no record content, parameters or cursor material. Nothing new is
   persisted.
+- **Audit log export (HAMCP-615).** `get_audit_log` `export=true` reads the
+  whole retained audit log as one export: one export id, pages chained by the
+  signed cursor, each page's trailer carrying the sha256 of that page's rows,
+  and the last page the record count (`records_total`), the sha256 over every
+  page's rows in order (`export_sha256`) and, when nonzero,
+  `omitted_oversized_total` and `skipped_undecodable_total`. It is read-only
+  and writes no file; the rows are the ordinary rows that still fit with the
+  larger export trailer (a row that fits only the smaller ordinary trailer is
+  omitted and counted in `omitted_oversized_total`), so redaction and the
+  response limit are unchanged. The only state is an
+  in-memory running digest and counters (no record content), at most 8 live
+  exports, each dropped after 15 minutes idle or on completion; a restart
+  changes the cursor key, so an old export cursor is `INVALID_CURSOR`. A
+  page is taken once and in order: a repeated, skipped or lost page, an
+  expired export or a cursor of the other mode is a `STALE_CURSOR`, never a
+  silent restart. `export` with `summary` is refused. A call without `export`
+  is unchanged, including its cursor bytes.
 - **Disclosure only (HAMCP-514, HAMCP-515, HAMCP-512, HAMCP-495,
   HAMCP-321).** Provider and capability names in a Core-unavailable
   refusal, consistent collision flags, template completeness, lifecycle

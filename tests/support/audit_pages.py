@@ -9,6 +9,9 @@ import json
 AUDIT_EMPTY_MESSAGES = frozenset({"No audit log yet.", "No matching entries."})
 _TRAILER_FIELDS = {"returned", "next_cursor", "complete"}
 _OPTIONAL_TRAILER_FIELDS = {"omitted_oversized", "skipped_undecodable"}
+# HAMCP-615: an export page names its export; the shape is checked by the
+# export tests, which read it with ``split_audit_page`` and then inspect it.
+_EXPORT_FIELD = "export"
 _MAX_CURSOR_CHARS = 512
 # HAMCP-555: a walk's last page discloses that rotation deleted any older
 # generation when a rotated file is kept.
@@ -32,7 +35,7 @@ def split_audit_page(rendered):
     page = value["_page"]
     fields = set(page)
     if not _TRAILER_FIELDS <= fields <= (
-        _TRAILER_FIELDS | _OPTIONAL_TRAILER_FIELDS | {_RETENTION_FIELD}
+        _TRAILER_FIELDS | _OPTIONAL_TRAILER_FIELDS | {_RETENTION_FIELD, _EXPORT_FIELD}
     ):
         raise AssertionError(f"unexpected _page fields: {sorted(fields)}")
     if (
