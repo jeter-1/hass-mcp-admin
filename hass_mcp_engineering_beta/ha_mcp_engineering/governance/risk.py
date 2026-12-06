@@ -370,12 +370,24 @@ def _action_roots(config: dict[str, Any]) -> list[tuple[str, Any]]:
     return roots
 
 
+def _as_action_list(value: Any) -> Any:
+    """Return a single-dict action container as a one-element list.
+
+    Home Assistant Core accepts one step where a sequence is expected.  Any
+    other non-list value is returned unchanged so the callers still treat it as
+    unresolved, the same as before.
+    """
+
+    return [value] if isinstance(value, dict) else value
+
+
 def _action_nodes(
     value: Any,
     path: str,
     *,
     allow_sequence_wrapper: bool = False,
 ) -> Iterable[tuple[str, dict[str, Any]]]:
+    value = _as_action_list(value)
     if not isinstance(value, list):
         return
     for index, step in enumerate(value):
@@ -426,6 +438,7 @@ def _action_steps(
 ) -> Iterable[tuple[str, dict[str, Any]]]:
     """Yield every bounded action step with its execution-order path."""
 
+    value = _as_action_list(value)
     if not isinstance(value, list):
         return
     for index, step in enumerate(value):
@@ -551,6 +564,7 @@ def _bounded_action_analysis_coverage(config: dict[str, Any]) -> dict[str, Any]:
         if depth > _HELPER_ACTION_ANALYSIS_DEPTH_LIMIT:
             fail("action_analysis_depth_limit_exceeded", path, value)
             break
+        value = _as_action_list(value)
         if not isinstance(value, list):
             continue
         for index, step in enumerate(value):
@@ -680,6 +694,7 @@ def _unresolved_action_paths(
     *,
     allow_sequence_wrapper: bool = False,
 ) -> Iterable[str]:
+    value = _as_action_list(value)
     if not isinstance(value, list):
         yield path
         return

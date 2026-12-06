@@ -34,16 +34,18 @@ def _optional_time(row: dict, key: str, invalid: list[str]) -> float | None:
     return None
 
 
-def _members(attributes: dict, invalid: list[str]) -> tuple[int | None, list[str] | None, bool]:
-    """The ``entity_id`` member list: its count, its first MAX_MEMBERS ids and
-    whether it was capped. Absent or null is ``None``, not drift."""
+def _members(attributes: dict, invalid: list[str], key: str = "entity_id",
+             field: str = "entity_ids") -> tuple[int | None, list[str] | None, bool]:
+    """A member id list (``entity_id`` by default): its count, its first
+    MAX_MEMBERS ids and whether it was capped. Absent or null is ``None``,
+    not drift; a wrong kind is withheld and ``field`` is named."""
 
-    members = attributes.get("entity_id", _ABSENT)
+    members = attributes.get(key, _ABSENT)
     if members is _ABSENT or members is None:
         return None, None, False
     if type(members) is list and all(type(item) is str for item in members):
         return len(members), list(members[: c.MAX_MEMBERS]), len(members) > c.MAX_MEMBERS
-    invalid.append("entity_ids")
+    invalid.append(field)
     return None, None, False
 
 
@@ -232,32 +234,40 @@ def project_resource(row: Any) -> tuple[dict[str, Any], list[str]]:
     return {"type": resource_type, "url": url, "url_withheld": withheld}, sorted(invalid)
 
 
-def _id_count(attributes: dict, key: str, field: str, invalid: list[str]) -> int | None:
-    """How many ids a list attribute holds; the ids are never read out.
-    Absent or null is ``None``, not drift."""
+def _coordinate(attributes: dict, key: str, limit: float, invalid: list[str]) -> float | None:
+    """A zone's latitude or longitude, unrounded. Absent or null is ``None``;
+    a non-number, a boolean or a number outside +-``limit`` degrees (NaN and
+    the infinities compare outside it) is withheld and named."""
 
-    ids = attributes.get(key)
-    if ids is None:
+    value = attributes.get(key)
+    if value is None:
         return None
-    if type(ids) is list and all(type(item) is str for item in ids):
-        return len(ids)
-    invalid.append(field)
+    if type(value) in (int, float) and -limit <= value <= limit:
+        return value
+    invalid.append(key)
     return None
 
 
-def project_zone(row: dict) -> tuple[dict[str, Any], list[str]]:
-    """A ``zone.*`` state row's allowlisted attributes and sorted invalid
-    names.
+def project_zone(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
+    """A ``zone.*`` state row's allowlisted attributes, its sorted invalid
+    names and its own reasons.
 
-    ``latitude``, ``longitude``, the ``persons`` and ``device_trackers`` ids
-    and the state are never read (sheet C3); only the two id counts are.
+    HAMCP-599 (sheet B1, Codex subject: "your data to your own AI clients"):
+    ``latitude`` and ``longitude`` are returned unrounded, and the
+    ``persons`` and ``device_trackers`` ids with the same projection and cap
+    as a group's members (``_members``); ``person_count`` and
+    ``device_tracker_count`` are the full lengths. ``personal_data`` names
+    the personal fields this row returns with a value (an empty id list is
+    not one). The state is never read.
     ``zone.home``'s name is returned like every other zone's (Q-F).
     """
 
     attributes = row.get("attributes")
     if attributes is INVALID or type(attributes) is not dict:
-        return ({"name": None, "icon": None, "radius": None, "passive": None,
-                 "editable": None, "person_count": None, "device_tracker_count": None}, ["attributes"])
+        return ({"name": None, "icon": None, "radius": None, "passive": None, "editable": None,
+                 "latitude": None, "longitude": None, "person_count": None, "person_ids": None,
+                 "person_ids_truncated": False, "device_tracker_count": None, "device_tracker_ids": None,
+                 "device_tracker_ids_truncated": False, "personal_data": []}, ["attributes"], set())
     invalid: list[str] = []
     name = _optional_str(attributes, "friendly_name", "name", invalid)
     icon = _optional_str(attributes, "icon", "icon", invalid)
@@ -272,10 +282,19 @@ def project_zone(row: dict) -> tuple[dict[str, Any], list[str]]:
             invalid.append(key)
             value = None
         flags[key] = value
-    return ({"name": name, "icon": icon, "radius": radius, **flags,
-             "person_count": _id_count(attributes, "persons", "person_count", invalid),
-             "device_tracker_count": _id_count(attributes, "device_trackers", "device_tracker_count", invalid)},
-            sorted(invalid))
+    latitude = _coordinate(attributes, "latitude", 90, invalid)
+    longitude = _coordinate(attributes, "longitude", 180, invalid)
+    person_count, person_ids, persons_capped = _members(attributes, invalid, "persons", "person_count")
+    tracker_count, tracker_ids, trackers_capped = _members(
+        attributes, invalid, "device_trackers", "device_tracker_count")
+    personal = {"latitude": latitude, "longitude": longitude, "person_ids": person_ids,
+                "device_tracker_ids": tracker_ids}
+    return ({"name": name, "icon": icon, "radius": radius, **flags, "latitude": latitude,
+             "longitude": longitude, "person_count": person_count, "person_ids": person_ids,
+             "person_ids_truncated": persons_capped, "device_tracker_count": tracker_count,
+             "device_tracker_ids": tracker_ids, "device_tracker_ids_truncated": trackers_capped,
+             "personal_data": sorted(key for key, value in personal.items() if value not in (None, []))},
+            sorted(invalid), {"member_list_truncated"} if persons_capped or trackers_capped else set())
 
 
 def project_todo_list(row: dict) -> tuple[dict[str, Any], list[str]]:
