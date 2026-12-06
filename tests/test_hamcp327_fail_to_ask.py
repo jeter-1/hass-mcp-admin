@@ -67,7 +67,7 @@ def _nest(inner, depth):
     return inner
 
 
-def _bounded(entity_id):
+def _bounded(entity_id, levels=5):
     """A deep lock automation: its condition path exceeds the provenance bound."""
     gate = {"choose": [{
         "conditions": [{"condition": "state", "entity_id": entity_id, "state": "on"}],
@@ -75,7 +75,7 @@ def _bounded(entity_id):
     }]}
     return {"alias": "Front door lock bedtime",
             "triggers": [{"trigger": "time", "at": "22:00:00"}],
-            "actions": [{"repeat": {"count": 3, "sequence": _nest([gate], 5)}}]}
+            "actions": [{"repeat": {"count": 3, "sequence": _nest([gate], levels)}}]}
 
 
 def configs(*shapes):
@@ -91,7 +91,10 @@ def configs(*shapes):
             "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.synthetic_porch"}}]}
     if "bounded" in shapes:
         # Josh's three bounded automations read other entities.
-        result["front_door_lock_bedtime"] = _bounded("binary_sensor.synthetic_bed")
+        # Deeper than MAX_CONFIGURATION_DEPTH: the walk cannot finish, so the
+        # automation stays opaque. (HAMCP-609 digests an over-long path, so a
+        # long path alone no longer produces a coverage failure.)
+        result["front_door_lock_bedtime"] = _bounded("binary_sensor.synthetic_bed", levels=40)
     if "bounded_guest" in shapes:
         # C-iv: the same bounded shape whose literal read is the helper itself.
         result["front_door_lock_bedtime"] = _bounded(GUEST)
@@ -251,8 +254,11 @@ class PartialCoverageEvidenceTests(Hamcp327Base):
                 self.assertEqual(safety["known_consumers"], [])
                 self.assertEqual(safety["known_consumer_count"], 0)
                 self.assertEqual(safety["template_reader_count"], 1)
-                self.assertEqual(safety["potential_physical_consequence"], "safety_critical")
-                self.assertIn("not proven to react to this helper", safety["consequence"])
+                # Past the depth bound the lock action itself is unseen too.
+                self.assertEqual(safety["potential_physical_consequence"], "unknown")
+                self.assertFalse(safety["coverage_complete"])
+                self.assertIn("obligation_coverage_failure", safety["coverage_reason_codes"])
+                self.assertIn("automation.front_door_lock_bedtime", safety["template_readers"])
                 self.assertEqual(request_summary(self.telemetry)["safety_gate"], "not_safety_critical")
         self.assertEqual(self.transport.writes, 2)
         self.settled()
@@ -266,12 +272,16 @@ class IntactIdBoundedTests(Hamcp327Base):
     async def test_fixture_reproduces_the_c_iv_shape(self):
         index = self.runtime.require().index
         snapshot, *_ = await index.get(refresh=True)
-        failed = [item for item in snapshot.obligations
-                  if item.coverage_failure_authority and GUEST in item.exact_entity_ids]
-        self.assertTrue(failed)
-        self.assertTrue(all(len(str(item.config_path).encode()) > MAX_OBLIGATION_VALUE_BYTES for item in failed))
+        # HAMCP-609: the over-bound path is digested in the obligation's own
+        # context, so the literal read is now an exact obligation, not a loss.
+        exact = [item for item in snapshot.obligations
+                 if not item.coverage_failure_authority and GUEST in item.exact_entity_ids]
+        self.assertTrue(exact)
+        self.assertFalse([item for item in snapshot.obligations if item.coverage_failure_authority])
+        self.assertTrue(all(len(str(item.config_path).encode()) > MAX_OBLIGATION_VALUE_BYTES for item in exact))
+        self.assertTrue(all(item.context_digested for item in exact))
         evidence = await read_helper_dependency_evidence(GUEST)
-        self.assertEqual(evidence["binding"]["exact_dependency_obligation_count"], 0)
+        self.assertEqual(evidence["binding"]["exact_dependency_obligation_count"], 1)
 
     async def test_intact_id_safety_critical_consumer_asks_without_dispatch(self):
         request = self.request(GUEST, "turn_on")
@@ -310,7 +320,7 @@ class UnattributedGapTests(Hamcp327Base):
         binding = evidence["binding"]
         self.assertTrue(binding["execution_contract_complete"])
         self.assertEqual(binding["physical_consequence"], "safety_critical")
-        self.assertEqual(binding["exact_dependency_obligation_count"], 0)
+        self.assertEqual(binding["exact_dependency_obligation_count"], 1)
         consumer = next(item for item in binding["downstream_profiles"]
                         if item["automation_id"] == "automation.front_door_lock_bedtime")
         self.assertEqual(consumer["evidence_class"], "referenced")
