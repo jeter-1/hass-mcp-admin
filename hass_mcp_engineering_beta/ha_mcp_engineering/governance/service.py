@@ -4122,7 +4122,13 @@ class ChangeGovernanceService:
             "created_at": plan.created_at,
             "updated_at": plan.updated_at,
             "expires_at": plan.expires_at,
-            "apply_allowed": bool(self._public(plan, include_configs=False)["apply_allowed"]),
+            # HAMCP-626: the public view rescans the stored plan, so it is built
+            # once per row and also feeds execution_task below.
+            "apply_allowed": bool(
+                (public := self._public(plan, include_configs=False))[
+                    "apply_allowed"
+                ]
+            ),
         }
         if plan.contract_version == OPERATIONAL_PLAN_CONTRACT_VERSION:
             value.update(
@@ -4142,7 +4148,6 @@ class ChangeGovernanceService:
                     "configuration_check_status": plan.configuration_check_status,
                 }
             )
-        public = self._public(plan, include_configs=False)
         value["execution_task"] = public["execution_task"]
         return value
 
@@ -10252,6 +10257,12 @@ class ChangeGovernanceService:
         enumerated = 0
         failures: list[tuple[ChangePlan, ErrorCode]] = []
         index = offset
+        # HAMCP-626: building a row rescans the stored plan, and this read runs
+        # on the event loop. Once the rows kept so far fill the page budget,
+        # no later row can be returned, so none is built. A row over half the
+        # budget is not counted: fill_page may omit it by name instead of
+        # stopping, so counting it could cut a page the earlier walk filled.
+        budget_chars = 0
         while len(selected) < bounded_limit and index < len(candidates):
             plan_id = candidates[index]
             index += 1
@@ -10265,12 +10276,20 @@ class ChangeGovernanceService:
                 effective_status = self._effective_plan_status(plan)
                 if status and effective_status != status:
                     continue
-                selected.append(self._summary(plan))
+                row = self._summary(plan)
+                selected.append(row)
                 positions.append(index - 1)
             except GovernanceError as exc:
                 if exc.code not in PLAN_PROJECTION_FAILURE_CODES:
                     raise
                 failures.append((plan, exc.code))
+                continue
+            if page_budget_chars is not None:
+                size = len(json.dumps(row, separators=(",", ":"), default=str))
+                if size <= page_budget_chars // 2:
+                    budget_chars += size + 1
+                    if budget_chars >= page_budget_chars:
+                        break
         indexed_failures = dict(self._projection_failure_index)
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
