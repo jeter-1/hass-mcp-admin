@@ -96,6 +96,18 @@ Each line applies only once its item lands.
   exact-version pin on notify, backup creation, reload and the two
   restarts. HAMCP-630 decides for 2.16.0 whether these operations need a
   Core version pin at all, and how.
+- HAMCP-579 (service checks): integrity replies gain the finding type
+  `missing_service_reference` and a `service_name_check` block on every page
+  (Josh, 2026-12-06, "579 plumbing yes"), so a compact reply can need one
+  more page. Engineering now reads Core's service list (`GET /services`). The
+  default query's `query_fingerprint` changes, because it hashes the
+  finding-type list; a fingerprint saved before the upgrade does not match.
+- HAMCP-579 (service checks): once any source drops a service reference at
+  the reference cap, every source with documents reports `bounded` instead of
+  `checked`; the stored references are still checked. Dynamic, malformed or
+  ambiguous service names are reported as not checkable. Device ids
+  (HAMCP-619, 2.16.0), entity-level template action keys and blueprint
+  scripts without `sequence` are not checked.
 - HAMCP-626: `list_change_plans` stops building rows after about 2 seconds
   and returns a shorter page with `page_limit_reason` set to the new value
   `"time_limit"`; follow `next_cursor` for the rest. The work still runs on
