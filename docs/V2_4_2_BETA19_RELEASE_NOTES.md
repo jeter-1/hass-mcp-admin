@@ -78,6 +78,12 @@ Each line applies only once its item lands.
   Core's reason yet; `render_template` and the legacy receipt path do. Josh
   accepted this on 2026-12-05 ("1. 626 time yes 2. 645 a"). HAMCP-618 tracks
   the F3 change for 2.16.0.
+- HAMCP-584: a blueprint item is also refused when a withheld visibility
+  declaration reads an input that its visibility can hide (a declaration of
+  its own other than `true`, or a section condition), even where the item
+  would have been shown. Nothing is lost against beta.18, but fewer items are
+  read in this case than the rest of HAMCP-584 allows. Josh accepted this on
+  2026-12-05 ("584 edge yes").
 - HAMCP-626: `list_change_plans` stops building rows after about 2 seconds
   and returns a shorter page with `page_limit_reason` set to the new value
   `"time_limit"`; follow `next_cursor` for the rest. The work still runs on
