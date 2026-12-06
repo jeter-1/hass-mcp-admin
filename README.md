@@ -16,9 +16,9 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current source version is **2.4.2-beta.19**, the 2.15.0 build. It is in
-progress: its items land through reviewed pull requests into the
-`release/2.15.0` integration branch (HAMCP-608). Read the
+The current source version is **2.4.2-beta.19**, the 2.15.0 build. Every
+item has landed through reviewed pull requests into the `release/2.15.0`
+integration branch (HAMCP-608); it is not yet released. Read the
 [2.4.2-beta.19 release notes](docs/V2_4_2_BETA19_RELEASE_NOTES.md) and the
 [2.4.2-beta.19 acceptance contract](docs/V2_4_2_BETA19_ACCEPTANCE.md).
 
@@ -27,8 +27,8 @@ pull request #627 merged it to `main` as b63899e9, and it was published on
 2026-12-03 with tag `v2.4.2-beta.18`; read its
 [release notes](docs/V2_4_2_BETA18_RELEASE_NOTES.md) and
 [acceptance contract](docs/V2_4_2_BETA18_ACCEPTANCE.md) for its catalog
-(129 tools), installed acceptance and rollback. The final 2.4.2-beta.19
-release pull request states this version's catalog and rollback.
+(129 tools), installed acceptance and rollback. The 2.4.2-beta.19
+release notes state this version's catalog (130 tools) and rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on

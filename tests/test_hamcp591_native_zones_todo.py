@@ -1073,13 +1073,18 @@ class RegistrationTests(unittest.TestCase):
     def test_the_disclosed_semantics_change_bumps_the_trust_profile(self):
         # HAMCP-599 (Codex #641 R641-01): the capability text and the profile
         # id change with what the read returns; schema and policy ids do not.
-        for contract, profile, schema, policy_id, returned, never in (
+        # Integration review R-INT-01 (D32): the policy scope says the same.
+        for contract, profile, schema, policy_id, returned, never, scope_returned, scope_never in (
                 (ZONES, "zone-list-read-v2", "zone-list-v1", "zone_list_read_v1",
                  ("latitude and longitude", "person and device tracker ids", "personal_data"),
-                 ("without coordinates", "never read out")),
+                 ("without coordinates", "never read out"),
+                 ("latitude, longitude and person and device tracker ids returned", "personal_data"),
+                 ("no coordinates", "counts only")),
                 (TODO, "todo-list-read-v2", "todo-list-v1", "todo_list_read_v1",
                  ("first 15 items", "summary, status, due date and description"),
-                 ("without item text", "no item summary"))):
+                 ("without item text", "no item summary"),
+                 ("first 15 items' summary, status, due date and description",),
+                 ("no item text", "counts by status only"))):
             with self.subTest(contract.name):
                 self.assertEqual((contract.profile, contract.schema), (profile, schema))
                 [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == contract.name]
@@ -1090,6 +1095,11 @@ class RegistrationTests(unittest.TestCase):
                     self.assertIn(phrase, text)
                 for phrase in never:
                     self.assertNotIn(phrase, text)
+                scope = routing.ANALYTICAL_PROVIDER_POLICIES[contract.name]["scope"]
+                for phrase in scope_returned:
+                    self.assertIn(phrase, scope)
+                for phrase in scope_never:
+                    self.assertNotIn(phrase, scope)
 
     def test_cursor_audit_entries(self):
         for name in (ZONES.name, TODO.name):

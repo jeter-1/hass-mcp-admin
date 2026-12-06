@@ -1254,6 +1254,6 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 | tool_catalog | 207 | `2ba886e585136666` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 273 | `b337dc5e1679f03a` |
+| provider_registry | 273 | `5e8ebe9d83a1349e` |
 
 <!-- END GENERATED -->
