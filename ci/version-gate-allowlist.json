@@ -70,9 +70,9 @@
         "9.1.2": 1
       },
       "finding": "gate",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Per-release selector row: require_selector_agreement requires the strict-full form only for a version in this set and leaves any other version unchanged (checked against clients/ha_mcp_endpoint.py in the 2.15 R2-2 correction)",
       "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: ha-mcp stays on 9.2.0 in 2.15 and is removed in 2.16 (D11); the strict-full check at its use skips a version outside this set, so no other ha-mcp version may be admitted before it goes"
+      "basis": "pin: ha-mcp stays on 9.2.0 in 2.15 and is removed in 2.16 (D11); require_selector_agreement requires the strict-full selector form only for a version in this set and leaves any other version unchanged, so this is a per-release selector pin, not an admission list"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/clients/ha_mcp_endpoint.py",
@@ -94,7 +94,7 @@
         "9.1.2": 1
       },
       "finding": "gate",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Per-release argument rewrite for the delegated best-practices read; a version without a row keeps the reviewed pass-through (checked against clients/mcp.py in the 2.15 R2-2 correction)",
       "expiry": "Phase 6 (ha-mcp removal)",
       "basis": "pin: ha-mcp stays on 9.2.0 in 2.15 and is removed in 2.16 (D11); per-release argument rewrites for the delegated best-practices tool"
     },
@@ -440,7 +440,7 @@
         "9.1.2": 1
       },
       "finding": "gate",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Exact reviewed Core and ha-mcp adapter bindings for the device-dependent delegated tools; any other combination returns ha_mcp_child_device_contract_unproven (checked against routes.py in the 2.15 R2-2 correction)",
       "expiry": "Phase 6 (ha-mcp removal)",
       "basis": "pin: ha-mcp stays on 9.2.0 in 2.15 and is removed in 2.16 (D11); the delegated ha-mcp device adapters are an exact reviewed set"
     },
@@ -576,7 +576,7 @@
         "8.2.0": 2
       },
       "finding": "gate",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Exact (entry id, upstream version, protocol) response contracts for the lifecycle add-on envelope; a key outside the table yields no contract (checked against providers/operational_lifecycle.py in the 2.15 R2-2 correction)",
       "expiry": "Phase 6 (ha-mcp removal)",
       "basis": "pin: the ha-mcp lifecycle and backup providers gate on the ha-mcp exact release registry (unchanged in 2.15, D11; removed with ha-mcp in 2.16); this is an ha-mcp version gate, not a Core pin (D31, HAMCP-630); the add-on response contracts are exact reviewed envelopes"
     },

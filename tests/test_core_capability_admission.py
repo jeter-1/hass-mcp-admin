@@ -641,11 +641,35 @@ class FourOperationalWritesTests(AdmissionBase):
                     self.core.acquire_f3_decision(self.prepared(identity))
                     .requirements_admitted)
 
+    # The 19 ids listed in ADR-025, CORE_RELEASE_REGISTRY.md and design section 6.
+    DOCUMENTED_MUTATION_CAPABLE = frozenset({
+        "core.typed_helper_operation",
+        "core.f3_mutation_verification",
+        "core.governed_configuration_operation",
+        "core.typed_fan_operation",
+        "core.typed_power_operation",
+        "core.typed_helper_value_operation",
+        "core.entity_registry_metadata_operation",
+        "core.entity_registry_availability_operation",
+        "core.entity_assistant_exposure_operation",
+        "core.label_registry_operation",
+        "core.configuration_delete_operation",
+        "core.config_entry_helper_options_operation",
+        "core.typed_input_select_option_operation",
+        "core.dashboard_metadata_operation",
+        "core.scene_configuration_operation",
+        "core.device_configuration_entity_operation",
+        "core.scene_create_delete_operation",
+        "core.created_helper_delete_operation",
+        "core.storage_collection_helper_configuration_operation",
+    })
+
     def test_nineteen_runtime_profiles_are_mutation_capable_and_admitted_on_checks(self):
         capable = {p.capability_id for p in RUNTIME_PROFILES
                    if p.capability_class.mutation_capable}
         self.assertEqual(len(RUNTIME_PROFILES), 39)
-        self.assertEqual(len(capable), 19)
+        self.assertEqual(len(self.DOCUMENTED_MUTATION_CAPABLE), 19)
+        self.assertEqual(capable, self.DOCUMENTED_MUTATION_CAPABLE)
         self.assertTrue(self.LEASE <= capable)
 
     def test_notify_posts_with_no_core_version_check(self):
