@@ -2,6 +2,17 @@
 
 Date: 2026-07-10
 
+## Audit log export (2.15.0 build, HAMCP-615)
+
+`get_audit_log` gains an optional `export` input (a JSON boolean, default
+false): the whole retained log as one export id whose pages chain by cursor,
+each page's trailer carrying the sha256 of its rows and the last page the
+record count and the sha256 of all pages in order. It is read-only and writes
+no file. It is a public input schema change, reviewed in `docs/AUDIT_LOG.md`.
+The tool's audit record adds `export` (bool or `null`) when it was sent. The
+only state is an in-memory digest and counters: at most 8 live exports, 15
+minutes idle, none across a restart. A call without `export` is unchanged.
+
 ## Script configuration (2.14.0 build, HAMCP-592)
 
 `get_script_config` is a native, read-only, Engineering-owned evidence tool
