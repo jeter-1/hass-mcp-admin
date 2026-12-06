@@ -295,6 +295,21 @@ class CarriedReasonTests(unittest.TestCase):
         reason = carried_provider_reason(details)["provider_reason"]
         self.assertEqual(reason["errors"], [{"message": "e"}] * 4)
 
+    def test_a_code_outside_the_grammar_or_a_bare_jwt_is_not_carried(self):
+        # The rebuild re-applies the code check itself: a length-only copy
+        # would pass a short secret-shaped or free-text code on to the receipt.
+        short_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJ4In0.c2lnbmF0dXJl"
+        for bad in (short_jwt, "has space", "<script>", "a/b", ""):
+            with self.subTest(code=bad):
+                details = {"provider_reason": {"message": "m", "errors": [
+                    {"message": "e", "code": bad}]}}
+                carried = carried_provider_reason(details)["provider_reason"]["errors"]
+                self.assertEqual(carried, [{"message": "e"}])
+        kept = {"provider_reason": {"message": "m", "errors": [
+            {"message": "e", "code": "required_key"}]}}
+        self.assertEqual(carried_provider_reason(kept)["provider_reason"]["errors"],
+                         [{"message": "e", "code": "required_key"}])
+
 
 class FakeResponse:
     def __init__(self, status, text):
