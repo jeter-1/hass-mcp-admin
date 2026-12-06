@@ -511,7 +511,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
 
         stored = getattr(snapshot, "service_references", None)
         scope = [item for item in SERVICE_CHECK_SOURCE_TYPES if item in requested]
-        selected = MISSING_SERVICE_TYPE in query["finding_types"]
+        selected = MISSING_SERVICE_TYPE in query.get("finding_types", ())
         documents = dict(stored.documents) if stored is not None else {}
         counts: Counter = Counter()
         literal = []
