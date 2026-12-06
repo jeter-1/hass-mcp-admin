@@ -427,7 +427,8 @@ class StateValueNeverLoggedTests(unittest.TestCase):
 
         class Handler(logging.Handler):
             def emit(self, record):
-                records.append(record.getMessage())
+                # The rendered record, so exception text and tracebacks count.
+                records.append(self.format(record))
 
         handler = Handler(level=logging.NOTSET)
         root = logging.getLogger()
@@ -468,6 +469,14 @@ class StateValueNeverLoggedTests(unittest.TestCase):
         self.assertIn(SECRET_STATE, self.capture(
             lambda: logging.getLogger("synthetic").warning("v=%s", SECRET_STATE)))
         self.assertIn(SECRET_STATE, self.capture(lambda: print(SECRET_STATE)))
+
+        def raised():
+            try:
+                raise RuntimeError(SECRET_STATE)
+            except RuntimeError:
+                logging.getLogger("synthetic").exception("state read failed")
+
+        self.assertIn(SECRET_STATE, self.capture(raised))
 
 
 class _RecordingDelegate:
