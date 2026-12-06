@@ -56,7 +56,9 @@ REPLY_KEYS = {
     "repair_count", "dismissed_repair_count", "repairs", "repairs_truncated", "updates", "withheld",
     "invalid_fields",
 }
-# Values Core returns that are never returned natively.
+# Values in Core's config. HAMCP-599 (D19): the first three are returned in
+# ``system_info`` (the owner's own data to the owner's own AI client); every
+# other needle is never returned natively.
 NEEDLES = {
     "location_name": "Synthetic-Location-Needle",
     "time_zone": "Synthetic/Time_Zone_Needle",
@@ -74,6 +76,7 @@ NEEDLES = {
     "placeholder": "Synthetic-Placeholder-Needle",
     "error": "Synthetic-Error-Needle",
 }
+RETURNED_NEEDLES = ("location_name", "time_zone", "language")
 LATITUDE = 12.3456789
 
 
@@ -150,7 +153,8 @@ ISSUE_IGNORED = issue("synthetic_integration", "synthetic_issue_b", ignored=True
 ISSUE_C = issue("homeassistant", "synthetic_issue_c", severity=None, is_fixable=None,
                 breaks_in_ha_version="2027.1.0", issue_domain="synthetic_other", translation_key=None)
 EXPECTED = {
-    "system_info": {"version": "2026.11.3"},
+    "system_info": {"version": "2026.11.3", "location_name": NEEDLES["location_name"],
+                    "time_zone": NEEDLES["time_zone"], "language": NEEDLES["language"]},
     "system_summary": {"total_entities": 8, "total_domains": 4, "total_areas": 3},
     "domain_stats": [
         {"domain": "update", "count": 3, "unavailable_count": 0, "unknown_count": 0},
@@ -221,16 +225,42 @@ class ReplyTests(OverviewBase):
         # Each repair keeps the twin's fields in the twin's order.
         self.assertEqual(list(reply["repairs"][0]), list(core.ROW_FIELDS["repair_issues"]))
 
-    async def test_no_personal_or_free_text_value_is_returned(self):
+    async def test_the_location_time_zone_and_language_are_returned(self):
+        reply = await self.read()
+        self.assertEqual(reply["system_info"], {"version": "2026.11.3", "location_name": NEEDLES["location_name"],
+                                                "time_zone": NEEDLES["time_zone"],
+                                                "language": NEEDLES["language"]})
+        self.assertPartial(reply, set())
+        self.assertEqual(reply["invalid_fields"], [])
+        self.assertNotIn("system_info.location_name", reply["withheld"])
+        self.assertNotIn("system_info.time_zone", reply["withheld"])
+        self.assertNotIn("system_info.language", reply["withheld"])
+
+    async def test_no_other_personal_or_free_text_value_is_returned(self):
         rendered = json.dumps(await self.read())
         for label, needle in {**NEEDLES, "latitude": str(LATITUDE)}.items():
+            if label in RETURNED_NEEDLES:
+                continue
             with self.subTest(needle=label):
                 self.assertNotIn(needle, rendered)
-        for key in ("location_name", "time_zone", "latitude", "internal_url", "learn_more_url",
+        for key in ("latitude", "longitude", "internal_url", "external_url", "learn_more_url",
                     "translation_placeholders", "components", "friendly_name", "states_summary",
-                    "base_url", "language"):
+                    "base_url", "config_dir", "country", "currency", "elevation", "unit_system"):
             with self.subTest(key=key):
                 self.assertNotIn(f'"{key}"', rendered)
+
+    async def test_a_secret_in_the_location_name_is_redacted(self):
+        self.values[CONFIG] = {**config(), "location_name": f"Home {SECRET}"}
+        reply = await self.read()
+        self.assertNotIn(SECRET, json.dumps(reply))
+        self.assertEqual(reply["redaction"]["redacted_field_count"], 1)
+
+    async def test_a_long_location_name_is_shortened(self):
+        self.values[CONFIG] = {**config(), "location_name": "L" * 5000}
+        reply = await self.read()
+        self.assertLessEqual(len(reply["system_info"]["location_name"]), 1024 + len("...<truncated>"))
+        self.assertTrue(reply["system_info"]["location_name"].endswith("...<truncated>"))
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 1)
 
     async def test_an_unreadable_config_leaves_system_info_null(self):
         self.values[CONFIG] = HomeAssistantApiError(NEEDLES["error"])
@@ -347,11 +377,36 @@ class ReplyTests(OverviewBase):
                 self.values[CONFIG] = {**config(), "version": value}
                 reply = await self.read()
                 self.assertPartial(reply, {"field_drift"})
-                self.assertEqual(reply["system_info"], {"version": None})
+                self.assertEqual(reply["system_info"], {**EXPECTED["system_info"], "version": None})
                 self.assertEqual(reply["invalid_fields"], ["core_config.version"])
         self.values[CONFIG] = {key: value for key, value in config().items() if key != "version"}
         reply = await self.read()
-        self.assertEqual((reply["system_info"], reply["invalid_fields"]), ({"version": None}, ["core_config.version"]))
+        self.assertEqual((reply["system_info"], reply["invalid_fields"]),
+                         ({**EXPECTED["system_info"], "version": None}, ["core_config.version"]))
+
+    async def test_location_time_zone_and_language_drift_is_named(self):
+        for key in RETURNED_NEEDLES:
+            for value in (123, None, ["synthetic"], {"synthetic": 1}, True):
+                with self.subTest(key=key, value=value):
+                    self.values[CONFIG] = {**config(), key: value}
+                    reply = await self.read()
+                    self.assertPartial(reply, {"field_drift"})
+                    self.assertEqual(reply["system_info"], {**EXPECTED["system_info"], key: None})
+                    self.assertEqual(reply["invalid_fields"], [f"core_config.{key}"])
+            with self.subTest(key=key, value="absent"):
+                self.values[CONFIG] = {name: value for name, value in config().items() if name != key}
+                reply = await self.read()
+                self.assertPartial(reply, {"field_drift"})
+                self.assertEqual(reply["system_info"], {**EXPECTED["system_info"], key: None})
+                self.assertEqual(reply["invalid_fields"], [f"core_config.{key}"])
+
+    async def test_every_system_info_field_can_drift_together(self):
+        self.values[CONFIG] = {**config(), "version": 1, "location_name": 2, "time_zone": 3, "language": 4}
+        reply = await self.read()
+        self.assertEqual(reply["system_info"], {"version": None, "location_name": None, "time_zone": None,
+                                                "language": None})
+        self.assertEqual(reply["invalid_fields"], ["core_config.language", "core_config.location_name",
+                                                   "core_config.time_zone", "core_config.version"])
 
     async def test_state_drift_is_counted_and_named(self):
         rows = overview_states()
@@ -529,13 +584,13 @@ class ParityTests(unittest.TestCase):
         "is_fixable": ("field", "repairs.is_fixable"),
         "issue_domain": ("field", "repairs.issue_domain"),
         "issue_id": ("field", "repairs.issue_id"),
-        "language": ("withheld", "system_info.language"),
+        "language": ("field", "system_info.language"),
         # The twin's update_available is ha-mcp's own (ha_mcp_update); the
         # sheet's "update_available" is read as ``updates`` (design 14.5).
         "latest": ("withheld", "ha_mcp_update"),
         "update_available": ("withheld", "ha_mcp_update"),
         "limit": ("withheld", "pagination"),
-        "location_name": ("withheld", "system_info.location_name"),
+        "location_name": ("field", "system_info.location_name"),
         "monitoring_sensors": ("withheld", "ai_insights"),
         "most_common_domains": ("withheld", "ai_insights"),
         "name": ("withheld", "area_analysis.name"),
@@ -551,7 +606,7 @@ class ParityTests(unittest.TestCase):
         "success": ("envelope", "success"),
         "system_info": ("field", "system_info"),
         "system_summary": ("field", "system_summary"),
-        "time_zone": ("withheld", "system_info.time_zone"),
+        "time_zone": ("field", "system_info.time_zone"),
         "total_areas": ("field", "system_summary.total_areas"),
         "total_domains": ("field", "system_summary.total_domains"),
         "total_entities": ("field", "system_summary.total_entities"),
@@ -774,7 +829,9 @@ class RegistrationTests(unittest.TestCase):
         description = " ".join(tool.description.split())
         self.assertIn("Read-only", description)
         self.assertIn("Changes nothing", description)
-        self.assertIn("No location, time zone, language, URL", description)
+        self.assertIn("location_name, time_zone and language", description)
+        self.assertIn("No base URL, entity name, state text or attribute", description)
+        self.assertNotIn("No location, time zone, language, URL", description)
 
     def test_registered_routed_and_cataloged(self):
         name = OVERVIEW.name
@@ -793,6 +850,20 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual((matrix["fallback_policy"], matrix["trust_profile"], matrix["selected_provider"]),
                          ("none", OVERVIEW.profile, "engineering"))
         self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS[name], OVERVIEW.requirements)
+
+    def test_the_disclosed_semantics_change_bumps_the_trust_profile(self):
+        # HAMCP-599 (D19): the capability text and the profile id change with
+        # what the read returns; the schema and policy ids do not.
+        self.assertEqual((OVERVIEW.profile, OVERVIEW.schema), ("overview-read-v2", "overview-v1"))
+        [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == OVERVIEW.name]
+        self.assertEqual(matrix["trust_profile"], "overview-read-v2")
+        self.assertEqual(routing.ANALYTICAL_PROVIDER_POLICIES[OVERVIEW.name]["policy_id"], "overview_read_v1")
+        text = matrix["required_semantics"] + " " + matrix["security_justification"]
+        for phrase in ("location name, time zone and language", "without the base URL, entity names",
+                       "version, location name, time zone and language"):
+            self.assertIn(phrase, text)
+        for phrase in ("without the location", "no location", "No location", "version only"):
+            self.assertNotIn(phrase, text)
 
     def test_no_cursor_audit_entry(self):
         self.assertNotIn(OVERVIEW.name, tool_routing.CONTINUATION_CURSOR_ARGUMENTS)
@@ -830,7 +901,8 @@ class CoreRowTests(unittest.TestCase):
             read = core.READS[name]
             self.assertEqual((read.transport, read.command, read.requirement, read.attested, read.shape), row)
             self.assertNotIn(name, core.WHOLE_ROWS)
-        self.assertEqual(dict(core.ROW_FIELDS["core_config"]), {"version": core.STR})
+        self.assertEqual(dict(core.ROW_FIELDS["core_config"]), {
+            "version": core.STR, "location_name": core.STR, "time_zone": core.STR, "language": core.STR})
         self.assertEqual(dict(core.ROW_FIELDS["repair_issues"]), {
             "issue_id": core.STR, "domain": core.STR, "severity": core.OPTIONAL_STR,
             "translation_key": core.OPTIONAL_STR, "ignored": core.BOOL, "dismissed_version": core.OPTIONAL_STR,
@@ -856,9 +928,11 @@ class CoreRowTests(unittest.TestCase):
                 with self.subTest(path=path.name, name=name):
                     self.assertNotIn(name, path.read_text(encoding="utf-8"))
 
-    def test_the_config_is_reduced_to_the_version(self):
+    def test_the_config_is_reduced_to_the_version_location_time_zone_and_language(self):
         result = core_reads.project_info("core_config", config())
-        self.assertEqual((result.status, dict(result.value)), (core.COMPLETE, {"version": "2026.11.3"}))
+        self.assertEqual((result.status, dict(result.value)), (core.COMPLETE, {
+            "version": "2026.11.3", "location_name": NEEDLES["location_name"],
+            "time_zone": NEEDLES["time_zone"], "language": NEEDLES["language"]}))
 
     def test_the_repair_projection(self):
         result = core_reads.project_repair_issues({"issues": [ISSUE_A, ISSUE_IGNORED]})

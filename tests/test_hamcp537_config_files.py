@@ -1632,7 +1632,7 @@ MUTANTS = (
     ("script_reserved", " and object_id not in _SCRIPT_RESERVED", "", "check_script_slug"),
     ("script_seen", "            if object_id in kept:\n                continue\n", "", "check_script_slug"),
     ("script_blueprint_slug", "                if not _slug_ok(object_id) or not _minimal_ok(result.raw, False):\n", "                if not _minimal_ok(result.raw, False):\n", "check_script_blueprint_slug"),
-    ("script_key_screen", "    if type(object_id) in (str, int) and rule._key_kept(str(object_id), ()):\n", "    if type(object_id) in (str, int):\n", "check_display"),
+    ("script_key_screen", "    key_shown = type(object_id) in (str, int) and rule._identity_kept(str(object_id))\n", "    key_shown = type(object_id) in (str, int)\n", "check_display"),
     ("display_ref", '    if type(value) in _REFS:\n        return None, "withheld"\n', "", "check_display"),
     ("blueprint_filtered", "                source = result.filtered\n        elif not _minimal_ok(item, True):", "                source = result.raw\n        elif not _minimal_ok(item, True):", "check_blueprint_instance_input_withheld"),
     ("blueprint_default_prefilter", "            return _dig(blueprint.prefiltered(ctx, rule), blueprint.default_paths[name])\n", "            return values[name]\n", "check_blueprint_success"),

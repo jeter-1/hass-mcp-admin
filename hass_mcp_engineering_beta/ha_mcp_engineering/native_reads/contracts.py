@@ -2,7 +2,8 @@
 
 Release 2.14.0 decision sheet, approved by Josh as recommended (relayed by
 the architect, 2026-12-02): native reads replace delegated ha-mcp reads, and
-no personal field is returned (B1). Each list reads only fixed rows of
+no personal field is returned (B1) until HAMCP-599 (release 2.15.0) returns
+the zone fields below under a Codex-reviewed projection. Each list reads only fixed rows of
 ``search.core_contracts.READS`` under the request's Core lease, projects a
 closed field set and pages with the PC-1 cursor (``paging``). No write,
 service call, reload or delegated read is reachable; the one subscription
@@ -50,15 +51,22 @@ reply, not a paged list.
 ``icon``, ``friendly_name``) with each zone's source from
 ``config/entity_registry/list``: a stored zone's entity is registered on
 the ``zone`` platform with its stored id as ``unique_id``; a YAML zone and
-``zone.home`` are not registered. Sheet B1/C3: the coordinates and the
-person and tracker ids are withheld, and only their counts are returned.
-``zone.home``'s name is returned like every other zone's (Q-F).
+``zone.home`` are not registered. HAMCP-599 (sheet B1, Codex subject: "your
+data to your own AI clients"): ``latitude`` and ``longitude`` are returned
+unrounded, and the ``persons`` and ``device_trackers`` ids with a group
+member list's projection and cap (``MAX_MEMBERS``, ``member_list_truncated``),
+beside the full counts. ``personal_data`` names the personal fields a row
+returns. ``zone.home``'s name is returned like every other zone's (Q-F).
 
 ``list_todo_lists`` lists ``todo.*`` rows of ``GET /api/states`` and, for
-the page's lists only, each list's item counts by status from
-``todo/item/list`` (sheet B1/C4: "list-level only (entity_id, name, item
-counts by status); no item text"). The ``state`` (the open item count) and
-every item's text, due date and description are withheld.
+the page's lists only, each list's item counts by status and its first
+``TODO_ITEMS_KEPT`` items (``summary``, ``status``, ``due``, ``description``)
+from ``todo/item/list``. HAMCP-599 (sheet B1, Codex subject: "your data to
+your own AI clients") supersedes the 2.14 "no item text" rule (sheet C4):
+the items past the cap, and the trailing ones whose JSON size passes
+``TODO_ITEMS_MAX_BYTES`` (non-ASCII text is escaped), are counted
+(``items_truncated``, ``todo_items_truncated``). The ``state`` (the open item count) and the item
+``uid`` are withheld.
 
 ``get_system_health`` reads Core's ``system_health/info`` once through the
 bounded subscription in ``clients/websocket.py`` (``read_system_health``,
@@ -73,11 +81,11 @@ a paged list.
 
 ``get_overview`` is the cautious composite sheet C8 approved ("version,
 counts, repairs, update_available only"; ``ha_get_overview`` stays until
-2.15): Core's version, entity counts by domain
+2.15): Core's version, location name, time zone and language (HAMCP-599,
+sheet B1), entity counts by domain
 (with the ``unavailable`` and ``unknown`` counts), entity counts by registry
 area, the active repair issues and the ``update.*`` entities that are
-``on``. No location, time zone, language, URL, entity name, state text or
-attribute is returned; ``OVERVIEW_WITHHELD`` names the twin's fields it
+``on``. No URL, entity name, state text or attribute is returned; ``OVERVIEW_WITHHELD`` names the twin's fields it
 does not return. It is one reply, not a paged list.
 """
 
@@ -117,7 +125,7 @@ OVERVIEW_WITHHELD = (
     "ai_insights", "area_analysis.domains", "area_analysis.name", "domain_stats.entities",
     "domain_stats.states_summary", "domain_stats.truncated", "ha_mcp_update", "pagination",
     "repairs.learn_more_url", "repairs.translation_placeholders", "system_info.base_url",
-    "system_info.language", "system_info.location_name", "system_info.state", "system_info.time_zone",
+    "system_info.state",
     "system_summary.filtered_domains", "system_summary.total_services",
 )
 
@@ -255,17 +263,20 @@ ASSISTANT_EXPOSURE = ListContract(
 ZONES = ListContract(
     name="list_zones",
     schema="zone-list-v1",
-    profile="zone-list-read-v1",
+    profile="zone-list-read-v2",
     reads=("states", "entity_registry"),
     requirements=core.requirements_for(("states", "entity_registry")),
     row_key="zones",
     identity="entity_id",
-    partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # sources could not be resolved
+    partial_reasons=_ROW_REASONS | {
+        "entity_registry_unavailable",  # sources could not be resolved
+        "member_list_truncated",        # a zone listed more than MAX_MEMBERS persons or trackers
+    },
 )
 TODO_LISTS = ListContract(
     name="list_todo_lists",
     schema="todo-list-v1",
-    profile="todo-list-read-v1",
+    profile="todo-list-read-v2",
     reads=("states", "todo_items"),
     requirements=core.requirements_for(("states", "todo_items")),
     row_key="todo_lists",
@@ -273,6 +284,7 @@ TODO_LISTS = ListContract(
     partial_reasons=_ROW_REASONS | {
         "item_counts_unavailable",   # a list's todo/item/list read failed
         "unrecognized_item_status",  # an item's status is not one Core defines
+        "todo_items_truncated",      # a list had more than TODO_ITEMS_KEPT items
     },
 )
 SYSTEM_HEALTH = ListContract(
@@ -300,7 +312,7 @@ _OVERVIEW_READS = ("states", "core_config", "area_registry", "entity_registry", 
 OVERVIEW = ListContract(
     name="get_overview",
     schema="overview-v1",
-    profile="overview-read-v1",
+    profile="overview-read-v2",
     reads=_OVERVIEW_READS,
     requirements=core.requirements_for(_OVERVIEW_READS),
     row_key="",
