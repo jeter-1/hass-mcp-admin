@@ -182,10 +182,17 @@ object instead of a bare list. Clients that read the list must read `traces`:
 - `retention`: the list is Core's stored trace ring, not every recent run. Core keeps
   each automation's newest traces in two rings, runs and not-triggered, of
   `default_stored_traces` (5) each unless the automation's `trace.stored_traces`
-  overrides it. The tool reads only `trace/list`, so `stored_traces_read` is false and
-  the override is not known. `runs_ring_returned` and `not_triggered_ring_returned`
-  count each ring, and `ring_full` is true when either holds at least the default cap,
-  which means older runs were probably evicted and are not in the list.
+  overrides it. The tool reads only `trace/list`, so `stored_traces_read` is false.
+  `runs_ring_returned` and `not_triggered_ring_returned` count each ring, and
+  `ring_full` is true when either holds at least the default cap, which means older
+  runs were probably evicted and are not in the list. For an automation with a trace
+  watch, `ring_full` instead follows the ring size the watch learned from the
+  automation's `trace.stored_traces` (`retention.watch.ring_size` and
+  `ring_size_source`; `stored_traces_read` stays false), and a list that is
+  `source_truncated` stays full, because a count cut at 100 cannot show spare
+  capacity. When the ring is full and the automation is not watched,
+  `retention.watch` says the older runs may have rotated and offers
+  `set_automation_trace_watch` as a suggestion only; nothing is dispatched.
 
 Normalized headers are deduplicated by run ID, ordered by instant and run ID, bounded
 before detail retrieval, filtered before `trace/get`, and capped by `trace_limit`.

@@ -53,6 +53,7 @@ class TraceReply(unittest.IsolatedAsyncioTestCase):
         # no trace/get, and nothing dispatched to the watch tool.
         command.assert_awaited_once_with(
             {"type": "trace/list", "domain": "automation", "item_id": automation_id})
+        self.payload = payload
         return payload["retention"], runtime
 
 
@@ -126,6 +127,34 @@ class WatchedRing(TraceReply):
         retention, _ = await self.call(_trace_rows(5), self.state(5, "assumed_default"))
         self.assertTrue(retention["ring_full"])
         self.assertEqual(retention["watch"]["ring_size_source"], "assumed_default")
+
+    async def test_a_truncated_list_below_the_learned_size_stays_full(self):
+        # HAMCP-611 r1 (H611-1): 101 headers, learned size 101. The list is
+        # cut at 100, so the count can never reach 101; it must not read as
+        # spare capacity.
+        retention, _ = await self.call(_trace_rows(101), self.state(101))
+        self.assertTrue(self.payload["source_truncated"])
+        self.assertEqual(retention["runs_ring_returned"], 100)
+        self.assertTrue(retention["ring_full"])
+        self.assertEqual(retention["watch"]["ring_size"], 101)
+
+    async def test_a_truncated_list_stays_full_for_a_cap_far_above_the_bound(self):
+        retention, _ = await self.call(_trace_rows(150), self.state(150))
+        self.assertTrue(self.payload["source_truncated"])
+        self.assertTrue(retention["ring_full"])
+
+    async def test_a_complete_list_short_of_the_learned_size_is_not_full(self):
+        # 80 headers against a learned 150: nothing was cut, the ring is short.
+        retention, _ = await self.call(_trace_rows(80), self.state(150))
+        self.assertFalse(self.payload["source_truncated"])
+        self.assertFalse(retention["ring_full"])
+        self.assertEqual(retention["watch"]["ring_size"], 150)
+
+    async def test_a_truncated_list_for_an_unwatched_automation_is_unchanged(self):
+        retention, _ = await self.call(_trace_rows(150), {"watched": False})
+        self.assertTrue(self.payload["source_truncated"])
+        self.assertTrue(retention["ring_full"])
+        self.assertTrue(retention["watch"]["runs_may_have_rotated"])
 
     async def test_the_reply_is_otherwise_the_unwatched_reply(self):
         retention, _ = await self.call(_trace_rows(5), self.state(10))

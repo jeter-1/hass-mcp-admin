@@ -1456,7 +1456,8 @@ async def list_automation_traces(
             "Older runs are not in this list."
         ),
     }
-    watch = _trace_watch_disclosure(item_id, max(runs, not_triggered), retention["ring_full"])
+    watch = _trace_watch_disclosure(
+        item_id, max(runs, not_triggered), retention["ring_full"], normalized.source_truncated)
     if watch is not None:
         retention["watch"] = watch
         retention["ring_full"] = watch.pop("ring_full")
@@ -1473,7 +1474,9 @@ async def list_automation_traces(
     })
 
 
-def _trace_watch_disclosure(item_id: Any, ring_count: int, default_full: bool) -> dict[str, Any] | None:
+def _trace_watch_disclosure(
+    item_id: Any, ring_count: int, default_full: bool, source_truncated: bool = False,
+) -> dict[str, Any] | None:
     """HAMCP-611 (R2) and HAMCP-504: what the trace watch says about this ring.
 
     In-memory only (no disk, no Core read, nothing dispatched). A watched
@@ -1483,6 +1486,10 @@ def _trace_watch_disclosure(item_id: Any, ring_count: int, default_full: bool) -
     since runs older than the ring are gone from Core and a failure between
     two looks leaves no evidence. Nothing is returned when the ring is not
     full and the automation is not watched, so the common reply is unchanged.
+    A list Core sent past the normalizer's bound is only a window over the
+    ring, so its count cannot show spare capacity: a watched ring stays full
+    when the list is truncated, even below the learned size (a complete list
+    still compares the count with the learned size).
     """
 
     from ..trace_snapshots.runtime import TRACE_SNAPSHOTS
@@ -1493,7 +1500,7 @@ def _trace_watch_disclosure(item_id: Any, ring_count: int, default_full: bool) -
     source = "assumed_default"
     if watched is True:
         size, source = state["ring_size"], state["ring_size_source"]
-    full = ring_count >= size if watched is True else default_full
+    full = (source_truncated or ring_count >= size) if watched is True else default_full
     if watched is not True and not full:
         return None
     block: dict[str, Any] = {
