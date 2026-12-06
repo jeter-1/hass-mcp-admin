@@ -58,6 +58,14 @@ work the release notes list under "Not in this build".
 | HAMCP-602 | Non-authoritative session label | not landed |
 | HAMCP-605 | Sanitizer numbers and booleans; weak-secret startup refusal | not landed |
 | HAMCP-597 | Dashboard tile `toggle` feature warning (gap 2) | not landed |
+| HAMCP-626 | `list_change_plans` page building bounded | not landed |
+
+Owner-accepted behavior change, once HAMCP-609/487 lands: rolling back or
+resuming a governed plan prepared before the upgrade whose target has a
+configuration path longer than about 109 bytes is refused with
+`EXECUTION_TASK_STORAGE_ERROR` (fail closed). Josh accepted this on
+2026-12-05 ("1. 642 3 2. 626 a"). The historical-rollback tests expect that
+refusal; it is not a failure of this contract.
 
 ## 1. Source and offline acceptance
 

@@ -39,6 +39,7 @@ each landed item's behavior from the landed source.
 | HAMCP-602 | Session label marked non-authoritative | not landed |
 | HAMCP-605 | Sanitizer scans numbers and booleans; startup refusal of a weak secret | not landed |
 | HAMCP-597 | Dashboard risk warning for a tile with a `toggle` card feature (gap 2) | not landed |
+| HAMCP-626 | `list_change_plans` builds only the rows a page holds | not landed |
 
 Not in this build:
 - ha-mcp 9.4.0 admission and the ha-mcp parts of the read-provider gates
@@ -66,6 +67,13 @@ Each line applies only once its item lands.
 - HAMCP-609: the digest of dropped values joins them with U+001F, as earlier
   releases did, so two different dropped sets can share a digest only when a
   dropped configuration value itself contains that control character.
+- HAMCP-609, HAMCP-487: after the upgrade, rolling back or resuming a
+  governed plan prepared before the upgrade is refused with
+  `EXECUTION_TASK_STORAGE_ERROR` when the plan's target has a configuration
+  path longer than about 109 bytes. The refusal fails closed and changes
+  nothing. Josh accepted this on 2026-12-05 ("1. 642 3 2. 626 a"); for this
+  release it replaces HAMCP-487's goal of leaving stored prepared-task hashes
+  unchanged.
 
 ## Core 2026.12.0 changes to disclose
 
