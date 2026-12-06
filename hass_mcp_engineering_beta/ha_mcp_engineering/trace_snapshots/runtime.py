@@ -42,6 +42,14 @@ class TraceSnapshotRuntime:
             health["session"] = session.health()
         return health
 
+    def watch_state(self, automation_id):
+        """HAMCP-611 (R2): in-memory watch state; ``None`` when it cannot be said."""
+
+        try:
+            return None if self.service is None else self.service.watch_state(automation_id)
+        except Exception:
+            return None
+
     def watch_health(self):
         """HAMCP-296 ``get_server_health`` block; a failure degrades only this block."""
 
