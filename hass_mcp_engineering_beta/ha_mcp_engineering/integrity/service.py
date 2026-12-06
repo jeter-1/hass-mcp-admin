@@ -1114,6 +1114,7 @@ def _limitations() -> list[str]:
         "Registry absence from the state machine is not sufficient proof of obsolescence.",
         "Unsupported or unrequested configuration sources may still consume an entity.",
         "External systems and integrations may reference entity IDs outside inspected Home Assistant configuration.",
+        "Only entity references are checked: service names and device IDs are not.",
         "Dynamic templates may conceal active use and never produce an invented target entity ID.",
         "User-disabled and integration-disabled entities may be intentionally retained.",
         "Home Assistant may recreate an entity after an integration reload.",
