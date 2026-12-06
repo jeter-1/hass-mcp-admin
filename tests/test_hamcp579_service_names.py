@@ -80,6 +80,20 @@ async def capture(harness: "Harness") -> dict:
     }
 
 
+class IdentityUnchangedTests(unittest.IsolatedAsyncioTestCase):
+    """The side field must not move any value a stored approval is bound to."""
+
+    async def asyncSetUp(self):
+        self.harness = Harness()
+        await self.harness.asyncSetUp()
+        self.addAsyncCleanup(self.harness.asyncTearDown)
+
+    async def test_identity_values_equal_those_written_by_the_tip_code(self):
+        golden = json.loads(GOLDEN.read_text())
+        self.assertRegex(golden["provenance"]["source_commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(golden["values"], await capture(self.harness))
+
+
 if __name__ == "__main__" and "--generate" in sys.argv:
     import subprocess
 

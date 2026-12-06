@@ -617,6 +617,41 @@ class LabelSelectorAuthorityEvidence:
     malformed_unattributable_record_count: int = 0
 
 
+@dataclass(frozen=True)
+class ServiceReference:
+    """One service call a configuration names, as written.
+
+    ``service`` is the literal ``domain.service`` name, or ``None`` when the
+    name cannot be checked: ``reason`` then says why (``dynamic`` for a
+    templated name, ``malformed`` for a literal that is not a service name,
+    ``ambiguous`` for a step naming more than one of ``action``/``service``).
+    A name is never guessed from a template.
+    """
+
+    source_type: str
+    source_id: str
+    source_entity_id: str | None
+    config_path: str
+    service: str | None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ServiceReferences:
+    """The service names read from configuration, per source type.
+
+    HAMCP-579: a side field of the dependency snapshot.  It is deliberately
+    outside ``snapshot_fingerprint``: a stored approval or cursor binds that
+    fingerprint, and adding a service-name check must not move it for a home
+    whose configuration did not change.  ``documents`` counts the documents
+    walked per source type, so a source type with no count was not checked.
+    """
+
+    references: tuple[ServiceReference, ...] = ()
+    documents: dict[str, int] = field(default_factory=dict)
+    gaps: dict[str, int] = field(default_factory=dict)
+
+
 @dataclass
 class DependencyScanResult:
     findings: list[DependencyFinding]
@@ -665,6 +700,12 @@ class DependencyScanResult:
     # read.  Group-member helpers are held elevated from it; it is never
     # fingerprinted, and absence means membership is unresolved.
     expand_snapshot_evidence: ExpandSnapshotEvidence | None = field(
+        default=None, repr=False, compare=False
+    )
+    # HAMCP-579: service names the configuration calls, for the missing-service
+    # check.  Never fingerprinted (see ``ServiceReferences``) and never
+    # dependency authority; it is not read by ``entity_dependency_analysis``.
+    service_references: ServiceReferences | None = field(
         default=None, repr=False, compare=False
     )
 
@@ -724,6 +765,12 @@ class DependencyIndexSnapshot:
     # read.  Group-member helpers are held elevated from it; it is never
     # fingerprinted, and absence means membership is unresolved.
     expand_snapshot_evidence: ExpandSnapshotEvidence | None = field(
+        default=None, repr=False, compare=False
+    )
+    # HAMCP-579: service names the configuration calls, for the missing-service
+    # check.  Never fingerprinted (see ``ServiceReferences``) and never
+    # dependency authority; it is not read by ``entity_dependency_analysis``.
+    service_references: ServiceReferences | None = field(
         default=None, repr=False, compare=False
     )
     # HAMCP-191 D4: the identity record of the strings this build bounded;
@@ -859,6 +906,9 @@ def snapshot_fingerprint(
     home_assistant_version_status: str = "unavailable",
     semantic_evidence: ReviewedCoreSemantics | None = None,
 ) -> str:
+    # HAMCP-579: ``ServiceReferences`` is deliberately not a parameter.  The
+    # fingerprint binds stored approvals and cursors; service names are a side
+    # field (like ``source_epoch``) so adding the check cannot move it.
     payload = {
         "generation": generation,
         "findings": [

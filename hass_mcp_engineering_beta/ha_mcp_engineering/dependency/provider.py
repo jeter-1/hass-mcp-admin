@@ -42,6 +42,7 @@ from .extraction import (
     discharge_resolved_blueprint_source_obligation,
     expand_state_rejection_entity_id,
     extract_document_with_obligations,
+    extract_service_references,
     make_coverage_failure_obligation,
     project_obligations,
     resolve_literal_label_obligations,
@@ -58,6 +59,8 @@ from .models import (
     LabelSelectorAuthorityEvidence,
     OBLIGATION_LEDGER_MODEL,
     SOURCE_TYPES,
+    ServiceReference,
+    ServiceReferences,
     SourceCoverageItem,
 )
 
@@ -1353,6 +1356,10 @@ class DirectHaDependencyProvider(DependencySourceProvider):
         state_trigger_values: list[Any] = []
         failed = 0
         automation_call_documents = []
+        # HAMCP-579: service names, kept beside (not inside) the findings.
+        service_refs: list[ServiceReference] = []
+        service_gaps: dict[str, int] = {}
+        service_documents = {"automation": 0}
         blueprint_failures = 0
         parse_started = time.perf_counter()
         for state, config, failure in results:
@@ -1548,6 +1555,15 @@ class DirectHaDependencyProvider(DependencySourceProvider):
                     source_state=state.get("state"),
                 )
             )
+            if isinstance(action_config, dict):
+                refs, gaps = extract_service_references(
+                    action_config, source_type="automation",
+                    source_id=internal_id, source_entity_id=source_entity_id,
+                )
+                service_refs.extend(refs)
+                service_documents["automation"] += 1
+                for code, count in gaps.items():
+                    service_gaps[code] = service_gaps.get(code, 0) + count
             consequence = automation_action_consequence_profile(
                 action_config, digest_key=digest_key
             )
@@ -2145,6 +2161,11 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             global_sources=global_sources,
             state_trigger_values=state_trigger_values,
             expand_snapshot_evidence=expand_snapshot_evidence,
+            service_references=ServiceReferences(
+                references=tuple(service_refs),
+                documents=service_documents,
+                gaps=service_gaps,
+            ),
             automation_action_profiles=automation_action_profiles,
             automation_read_failures=automation_read_failures,
             label_memberships=label_memberships,
