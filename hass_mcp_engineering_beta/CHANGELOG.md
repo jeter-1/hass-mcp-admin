@@ -1,22 +1,55 @@
 # Changelog
 
-## 2.4.2-beta.19 - 2.15.0 build, in progress (HAMCP-608)
+## 2.4.2-beta.19 - 2.15.0 build, all items landed (HAMCP-608)
 
-Builds on 2.4.2-beta.18 (2.14.0 build, HAMCP-590, #627). In progress: items
-land through reviewed pull requests into `release/2.15.0`, and the final
-release pull request completes this entry.
+Builds on 2.4.2-beta.18 (2.14.0 build, HAMCP-590, #627). Every item pull
+request into `release/2.15.0` has merged; nothing is published or
+deployed. The final release pull request binds the Evidence tier log of the
+final release head.
 
 - Version materialized on `release/2.15.0`, created from `main` at 9ef2a6b5,
   so item pull requests carry no version change. The release transition is
-  from 2.4.2-beta.18 to 2.4.2-beta.19.
-- Planned (2.15.0 decision sheet, answered "All as recommended" by Josh on
-  2026-12-05): capability-based Core compatibility for reads and
-  readback-verified writes (HAMCP-603, the HAMCP-156 build), and items
-  HAMCP-609, 487, 610, 611, 504, 612, 579 (gap stated, service checks),
-  607, 614, 600, 599, 584, 598, 615, 602, 605 and 597 (gap 2). None has
-  landed yet. Not planned for 2.15: HAMCP-601 and the HAMCP-530 build.
-- New in-progress `V2_4_2_BETA19` release notes and acceptance contract.
-- Rollback: pending; stated by the final release pull request.
+  from 2.4.2-beta.18 to 2.4.2-beta.19 (HAMCP-608, #629).
+- Decision sheet answered "All as recommended" by Josh on 2026-12-05. Not
+  landed: PR2a, the nine delegated fail-open guards ("Drop it"), and the
+  ha-mcp 9.4.0 work, including PR2b ("Yes x 2"); ha-mcp stays on 9.2.0.
+  HAMCP-601 and the HAMCP-530 build are not in this build.
+- Core admission by capability for reads and readback-verified writes
+  (HAMCP-603: #636, #644, #643, #649; ADR-025 supersedes ADR-007's
+  exact-version rule). Dashboard reports gain the optional header keys
+  `frontend_profile_basis` and `frontend_profile_core` (#644). An
+  `input_text` settings update reads the state back; new client error
+  `StateReadbackIncomplete` (#643).
+- New native read-only tool `list_assistant_exposure` (HAMCP-600, #634).
+- Personal data in reads (HAMCP-599, #641): `list_zones` returns
+  coordinates and occupant ids, `list_todo_lists` up to 15 items per list,
+  `get_overview` the location name, time zone and language; their trust
+  profile ids move to `-v2`.
+- Dependency analysis: over-bound path context digested and the fired bound
+  named (HAMCP-609, 487, #642); exit values over 512 bytes digested
+  (HAMCP-607, #638).
+- Trace watches: `watch_notice` and a fixed-text push in the warning window
+  and on lapse (HAMCP-610, #640); `retention.watch` on
+  `list_automation_traces` (HAMCP-611, 504, #646).
+- Apply verifier: action blocks to eight levels and the single and list
+  forms Core accepts (HAMCP-612, #639).
+- Integrity: stated coverage gap and service checks, new finding type
+  `missing_service_reference` and the `service_name_check` block
+  (HAMCP-579, #648, #650).
+- Core's reason on a refused `render_template` and a rejected
+  automation/script write (HAMCP-614, #645).
+- Blueprint visibility refusal narrowed (HAMCP-584, #633); search shows a
+  withheld automation's id unless the sanitizer changes it (HAMCP-598,
+  #635).
+- Audit: `get_audit_log` `export=true` (HAMCP-615, #637); optional
+  `X-Session-Label` recorded as non-authoritative (HAMCP-602, #631).
+- Startup refuses an all-digit `access_secret` (HAMCP-605, #630).
+- Dashboard risk warning for a tile `toggle` feature (HAMCP-597, #632).
+- `list_change_plans` builds only the rows a page holds (HAMCP-626, #647).
+- Tool catalog: 130 tools (131 with `ha_config_get_yaml`), one more than
+  2.4.2-beta.18; none removed or renamed.
+- Rollback: restore the pre-deploy backup or VM snapshot to
+  2.4.2-beta.18; see the 2.4.2-beta.19 release notes.
 
 ## 2.4.2-beta.18 - 2.14.0 build, all items landed (HAMCP-590)
 

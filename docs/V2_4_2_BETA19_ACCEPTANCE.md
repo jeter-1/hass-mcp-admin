@@ -243,8 +243,11 @@ b63899e9460e6e9857045450654ad9f2f56467cf, image
 (OCI manifest digest
 `sha256:0b9509d87c0e0560974782f085171f208f54a353b0b80cdcd7c9cb4225a98cd3`).
 
-- No add-on option, provider route or delegated read changed; `config.yaml`
-  changes only its version.
+- No add-on option or delegated read changed; `config.yaml` changes only
+  its version. Routing changed: the native `list_assistant_exposure` read
+  policy and its cursor entries (HAMCP-600, #634), the session-label audit
+  fields (HAMCP-602, #631) and the audited `export` flag (HAMCP-615, #637).
+  Restoring the backup returns the 2.4.2-beta.18 routing.
 - Storage written by this release: audit records may carry
   `session_label`, `session_label_authoritative` and the routing `export`
   flag; governed plans prepared on it may store a digested path context
