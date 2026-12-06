@@ -684,8 +684,11 @@ and `watch_notice`. The lifecycle block's `warning_window_hours` reports the
 
 **`watch_notice`** appears while a watch is in its warning window or lapsed
 in the last 7 days. It holds at most 10 items: `automation_id`, `status`,
-the times and `window_hours`. It is shown on `list_trace_snapshots` and in
-`get_server_health` `trace_watches`, never on a get. The
+the times and `window_hours`. It is in the response data of
+`list_trace_snapshots`, `list_automation_traces` and the watch `list`
+action; in the reply metadata of `capture_automation_trace`,
+`get_trace_snapshot` and both `get_automation_trace` views; and in
+`get_server_health` as `trace_watches.watch_notice`. The
 `list_trace_snapshots` description gains one sentence; its inputs are
 unchanged.
 

@@ -542,9 +542,10 @@ class TraceSnapshotService:
     def _notice(self, index, now_ms):
         """HAMCP-546 (C6, design f1): the ``watch_notice``; ``None`` when nothing is due.
 
-        Shown only on list_trace_snapshots, the watch ``list`` action and
-        health, never on a get. Built from the index already loaded: no Core
-        call and no store write.
+        Carried in the response data of list_trace_snapshots and the watch
+        ``list`` action, in health, and (HAMCP-610) in the reply of the other
+        trace-family tools through ``trace_notice``. Built from the index
+        already loaded: no Core call and no store write.
         """
 
         soon = sorted((w for w in index["watches"] if self._expiring_soon(w, index, now_ms)),
