@@ -108,6 +108,28 @@ Each line applies only once its item lands.
   ambiguous service names are reported as not checkable. Device ids
   (HAMCP-619, 2.16.0), entity-level template action keys and blueprint
   scripts without `sequence` are not checked.
+- HAMCP-611, HAMCP-504 (#646): `list_automation_traces` adds
+  `retention.watch` only when the automation is watched, or when its run ring
+  is full and it is not watched; other replies are unchanged. For a full ring
+  nobody watches it states that older runs may already be gone and, for a
+  stored automation id, offers `set_automation_trace_watch` as a suggestion
+  only; the server runs nothing. For a watched automation, `ring_full` uses
+  the ring size the watch read from the automation's config. This state is in
+  memory only and resets on a restart: until the next watch poll or watch
+  change, `watched` is `null` and a watched automation reports
+  `ring_size_source: assumed_default`. HAMCP-504's persisted run counter is
+  not in this build, and Engineering does not tell whether an unwatched
+  automation's failure has already rotated out (HAMCP-617, 2.16).
+- HAMCP-600 (#634): the new read-only, paged tool `list_assistant_exposure`
+  raises the static tool count from 103 to 104. It reads only the entity
+  registry (`config/entity_registry/list`, then one
+  `config/entity_registry/get_entries` read per listed entity) and never sends
+  `homeassistant/expose_entity/list`. So a legacy YAML-only exposure is not
+  read and an entity without a registry entry is not listed; every page says
+  so (`legacy_yaml_exposure: not_read`,
+  `entities_without_registry_entry: not_listed`). It needs the Core
+  capabilities `core.basic_websocket_read` and
+  `core.non_device_registry_read`.
 - HAMCP-626: `list_change_plans` stops building rows after about 2 seconds
   and returns a shorter page with `page_limit_reason` set to the new value
   `"time_limit"`; follow `next_cursor` for the rest. The work still runs on
