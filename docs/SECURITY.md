@@ -1751,15 +1751,18 @@ native tools, `list_zones` and `list_todo_lists`, twins of the delegated
 no permission, add-on option, client, Supervisor call, upstream route,
 fallback or write path.
 
-- **Personal data withheld (sheet B1).** A zone's latitude and longitude
-  and the ids of the persons and device trackers in it are never read out;
-  only `person_count` and `device_tracker_count` are returned (C3).
+- **Personal data withheld (sheet B1).** In 2.14 a zone's latitude and
+  longitude and the ids of the persons and device trackers in it are never
+  read out; only `person_count` and `device_tracker_count` are returned
+  (C3). HAMCP-599 supersedes this for zones in 2.15 (see the 2.15 note
+  after this section).
   `zone.home`'s name is returned like every other zone's (Josh, Q-F:
-  "QF 2"). No
+  "QF 2"). In 2.14 no
   to-do item's text, uid, due date or description is returned; each list
-  returns only its item counts by status (C4). The counts are computed in
-  `search/core_reads.py` (`project_todo_items`), so no item text reaches
-  the native read layer, the sanitizer or the reply.
+  returns only its item counts by status (C4). HAMCP-599 supersedes this
+  for the item text in 2.15 (see the 2.15 note after this section). The
+  counts and, since 2.15, the kept items are computed in
+  `search/core_reads.py` (`project_todo_items`).
 - **Fixed reads.** `list_zones` reads `GET /api/states` and
   `config/entity_registry/list`, rows native search already declares.
   `list_todo_lists` reads `GET /api/states` and one new row in native
@@ -1775,9 +1778,11 @@ fallback or write path.
   the request's Core lease, as the lists above.
 - **Allowlist projection.** A zone returns `entity_id`, `zone_id`,
   `source`, `name`, `icon`, `radius`, `passive`,
-  `editable`, the two counts and `invalid_fields`. A to-do list returns
+  `editable`, the two counts and `invalid_fields` (2.15 adds the
+  coordinates, the id lists and `personal_data`). A to-do list returns
   `entity_id`, `name`, `icon`, `supported_features`, `item_counts` and
-  `invalid_fields`; its state (the open item count) is not read.
+  `invalid_fields` (2.15 adds `items` and `items_truncated`); its state
+  (the open item count) is not read.
 - **No guessed value.** A zone's `source` is null when the registry cannot
   say; a list whose items cannot be read has `item_counts` null; an item
   status Core does not define is counted as `unrecognized`. Each makes the
@@ -1788,6 +1793,50 @@ fallback or write path.
   listed. Under enforce, a delegated `ha_get_zone` or `ha_get_todo` call
   whose arguments or output name a hidden entity is refused instead
   (HAMCP-499).
+
+HAMCP-599 (2.15.0, Josh's direction: your data to your own AI clients)
+changes what `list_zones` returns; it adds no tool, permission, route,
+read or write path. A zone now returns its latitude and longitude
+unrounded and the ids of its persons and device trackers, read from the
+same `zone.*` state attributes as before. The ids use a group's member
+projection and cap (200, with `*_ids_truncated` and the partial reason
+`member_list_truncated`); a wrong-kind or out-of-range coordinate is
+withheld and named in `invalid_fields`; `personal_data` marks the personal
+fields a row carries. The state is still not read. The output passes the
+sanitizer and the reply bound like every other row.
+
+Josh's decision D19 ("599 a") extends the same direction to two more
+reads, again with no new tool, permission, route, read or write path (the
+reads already ran; only their projection changed), and names the protected
+files touched: `search/core_reads.py`, `search/core_contracts.py` and
+`capabilities.py` (wording and trust profile ids only; policy ids and
+schema ids are unchanged).
+
+- **To-do item text.** `list_todo_lists` returns the first 15 items of each
+  list in Core's order as `items` with `summary`, `status`, `due` and
+  `description`, and `items_truncated` with the partial reason
+  `todo_items_truncated` when more exist; the counts stay the full totals.
+  The item `uid` is not read out. A list returns up to 15 items, fewer when
+  text is large: trailing items are dropped (counted, `items_truncated`,
+  `todo_items_truncated`) until the kept items' JSON size, measured as the
+  reply measures it (non-ASCII text is escaped), is within 30 000 bytes, so
+  a list of maximal ASCII, CJK or supplementary-Unicode text keeps its row
+  and counts inside the reply limit (test-bound; Codex #641 R641-02). A
+  deployment that lowers `response_size_limit` below about 35 000 bytes can
+  still omit a maximal list row by name in `omitted_ids`. Item text is the
+  owner's own data going to the owner's own AI client; it passes the shared
+  sanitizer, which redacts secret-bearing text and shortens long text, and
+  a wrong-kind text field is withheld and named `items[position].field`.
+  The text is data for the client to read, never an instruction.
+- **Overview location.** `get_overview`'s `system_info` returns Core's
+  `location_name`, `time_zone` and `language` with the version, from the
+  same `get_config` read. Coordinates, `base_url`, the internal and
+  external URLs, directories, the component list and the other `get_config`
+  fields are still dropped in `search/core_reads.py`. A wrong-kind or absent
+  value is `null` and named `core_config.<field>`.
+- **Trust profile ids.** The disclosed semantics changed, so the profiles
+  are `zone-list-read-v2`, `todo-list-read-v2` and `overview-read-v2`
+  (`capabilities.py` and `native_reads/contracts.py` together).
 
 The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
 tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,
@@ -1852,10 +1901,10 @@ path, Supervisor call, upstream route, fallback or write path.
   `states`, area, entity and device registry rows. Existing rows,
   projections and the Core-authority checks are unchanged, and native
   search output is unchanged (test-bound).
-- **Allowlist projection, no personal data (sheet B1).** `get_config` is
-  reduced to `version` in `search/core_reads.py`, so no location,
-  coordinate, time zone, URL, allowlist, path or component list reaches the
-  native read layer. A repair issue is reduced to ha-mcp 9.2.0's projection
+- **Allowlist projection (sheet B1; HAMCP-599).** In 2.14 `get_config` was
+  reduced to `version`. 2.15 (D19) reduces it to `version`, `location_name`,
+  `time_zone` and `language` in `search/core_reads.py`, so no coordinate,
+  URL, allowlist, path or component list reaches the native read layer. A repair issue is reduced to ha-mcp 9.2.0's projection
   fields; Core's `translation_placeholders` and `learn_more_url` are
   withheld. From the states only the entity id and state are used: no
   attribute, friendly name or entity sample is returned. Areas are returned
@@ -2301,6 +2350,23 @@ delegated read, and no limit is raised.
   read-only and returns counts, bounded event and tool names and timestamps
   only: no record content, parameters or cursor material. Nothing new is
   persisted.
+- **Audit log export (HAMCP-615).** `get_audit_log` `export=true` reads the
+  whole retained audit log as one export: one export id, pages chained by the
+  signed cursor, each page's trailer carrying the sha256 of that page's rows,
+  and the last page the record count (`records_total`), the sha256 over every
+  page's rows in order (`export_sha256`) and, when nonzero,
+  `omitted_oversized_total` and `skipped_undecodable_total`. It is read-only
+  and writes no file; the rows are the ordinary rows that still fit with the
+  larger export trailer (a row that fits only the smaller ordinary trailer is
+  omitted and counted in `omitted_oversized_total`), so redaction and the
+  response limit are unchanged. The only state is an
+  in-memory running digest and counters (no record content), at most 8 live
+  exports, each dropped after 15 minutes idle or on completion; a restart
+  changes the cursor key, so an old export cursor is `INVALID_CURSOR`. A
+  page is taken once and in order: a repeated, skipped or lost page, an
+  expired export or a cursor of the other mode is a `STALE_CURSOR`, never a
+  silent restart. `export` with `summary` is refused. A call without `export`
+  is unchanged, including its cursor bytes.
 - **Disclosure only (HAMCP-514, HAMCP-515, HAMCP-512, HAMCP-495,
   HAMCP-321).** Provider and capability names in a Core-unavailable
   refusal, consistent collision flags, template completeness, lifecycle

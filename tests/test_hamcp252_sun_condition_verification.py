@@ -917,7 +917,8 @@ REFUSAL_LOCATIONS = {
         "/action/0",
     ),
     "unsupported_automation_action_family": (one_step({"and": []}), "/action/0"),
-    "unsupported_automation_action_sequence": ({"action": {"delay": 1}}, "/action"),
+    # A single dict step is a one-element sequence (HAMCP-612, D19); a scalar is not.
+    "unsupported_automation_action_sequence": ({"action": "delay"}, "/action"),
     "unsupported_automation_action_step": (wrap(["x"]), "/action/0"),
     "unsupported_automation_choose_action": (one_step({"choose": {}}), "/action/0"),
     "unsupported_automation_choose_branch": (one_step({"choose": [{"sequence": []}]}), "/action/0/choose/0"),

@@ -30,6 +30,10 @@ class AnalysisOutput:
     partial: bool
 
 
+# HAMCP-607: the longest body-derived path seen on a real house is 124 bytes.
+MAX_EXIT_VALUE_BYTES = 512
+
+
 class EntityDependencyAnalysisService:
     def __init__(self, index: DependencyIndex):
         self.index = index
@@ -201,7 +205,7 @@ class EntityDependencyAnalysisService:
                 "Script call evidence is unavailable; indirect script dependencies cannot be excluded."
             ])
             warnings.extend(graph_gaps)
-        warnings.extend(item.warning + f" Source: {item.source_type}/{item.source_id}, path {_exit_text(item.config_path)}." for item in dynamic)
+        warnings.extend(item.warning + f" Source: {item.source_type}/{item.source_id}, path {_exit_text(item.config_path, self.known_secrets())}." for item in dynamic)
         if dynamic_withheld:
             warnings.append(
                 f"{DYNAMIC_WARNING_LIMIT_ID}: {dynamic_withheld} of {len(dynamic_in_scope)} unresolved dynamic "
@@ -241,7 +245,7 @@ class EntityDependencyAnalysisService:
             {"evidence_id": item.evidence_id, "source_type": item.source_type,
              "source_id": item.source_id, "source_entity_id": item.source_entity_id,
              "target_entity_id": item.target_entity_id, "relation": item.relation,
-             "config_path": _exit_text(item.config_path),
+             "config_path": _exit_text(item.config_path, self.known_secrets()),
              # HAMCP-212: a script's evidence names the source it was read from.
              "provider": (
                  (diagnostic.provider_for(item.source_id) if diagnostic else "upstream_read_gateway")
@@ -269,9 +273,9 @@ class EntityDependencyAnalysisService:
             },
             "assessment": {"rename_or_removal_status": assessment_status, "reason": reason},
             "findings": [
-                _summary_finding(item)
+                _summary_finding(item, self.known_secrets())
                 if detail_level == "summary"
-                else _public_finding(item, include_excerpt=detail_level == "evidence")
+                else _public_finding(item, self.known_secrets(), include_excerpt=detail_level == "evidence")
                 for item in page
             ],
             "source_coverage": [item.public() for item in coverage],
@@ -543,30 +547,35 @@ def _safe_target_metadata(value):
     return {key: value.get(key) for key in allowed if key in value}
 
 
-def _exit_text(value: str) -> str:
-    """HAMCP-592 Q-M: a body-derived path or key leaves through the strict sanitizer.
+def _exit_text(value: str, known_secrets: tuple[str, ...] = ()) -> str:
+    """HAMCP-592 Q-M, HAMCP-607: a body-derived path or key leaves through the strict sanitizer.
 
     A configuration path and a blueprint input name are built from the keys of
     the configuration body, stored or loaded, which no earlier step sanitizes.
-    A value the strict sanitizer would change is replaced whole by its digest,
-    as obligation evidence is (``models._bounded_evidence_text``).
+    A value the strict sanitizer would change, one that contains a configured
+    known secret, or one over ``MAX_EXIT_VALUE_BYTES`` is replaced whole by its
+    digest, as obligation evidence is (``models._bounded_evidence_text``).
     """
     original = value if isinstance(value, str) else str(value)
-    safe = sanitize_untrusted_data(original).value
+    if len(original.encode("utf-8", errors="replace")) > MAX_EXIT_VALUE_BYTES:
+        return _evidence_digest(original)
+    safe = sanitize_untrusted_data(original, known_secrets=known_secrets).value
     if not isinstance(safe, str) or safe != original:
         return _evidence_digest(original)
     return safe
 
 
-def _public_finding(item: DependencyFinding, *, include_excerpt: bool) -> dict[str, Any]:
+def _public_finding(
+    item: DependencyFinding, known_secrets: tuple[str, ...] = (), *, include_excerpt: bool
+) -> dict[str, Any]:
     value = item.public(include_excerpt=include_excerpt)
-    value["config_path"] = _exit_text(item.config_path)
+    value["config_path"] = _exit_text(item.config_path, known_secrets)
     if "blueprint_input" in value:
-        value["blueprint_input"] = _exit_text(item.blueprint_input)
+        value["blueprint_input"] = _exit_text(item.blueprint_input, known_secrets)
     return value
 
 
-def _summary_finding(item: DependencyFinding) -> dict[str, Any]:
+def _summary_finding(item: DependencyFinding, known_secrets: tuple[str, ...] = ()) -> dict[str, Any]:
     value = {
         "evidence_id": item.evidence_id,
         "source_type": item.source_type,
@@ -575,7 +584,7 @@ def _summary_finding(item: DependencyFinding) -> dict[str, Any]:
         "relation": item.relation,
         "direct": item.direct,
         "depth": item.depth,
-        "configuration_path": _exit_text(item.config_path),
+        "configuration_path": _exit_text(item.config_path, known_secrets),
     }
     if not item.direct:
         value["evidence_path"] = list(item.evidence_path)
