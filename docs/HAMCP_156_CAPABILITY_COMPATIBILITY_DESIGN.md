@@ -1,7 +1,9 @@
 # HAMCP-156: Core compatibility by capability, not by exact version — design
 
-Status: design only (release 2.14.0, tracker HAMCP-590). No runtime, test,
-schema, version or protected-path change. The build is planned for 2.15
+Status: design only (release 2.14.0, tracker HAMCP-590). Built in 2.15.0 as
+[ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md); see the
+amendment at section 6. The design itself made no runtime, test, schema,
+version or protected-path change. The build was planned for 2.15
 (register row HAMCP-156, Josh Q6: "design in 2.14, build in 2.15").
 Citation pin: `a1d317cb2bb6ad7e1b99af1f25282496345cc0c0` (`release/2.14.0`
 at 2.4.2-beta.17). Citations are at that pin, relative to
@@ -305,7 +307,27 @@ per-capability probes (section 3.3), with no recorded provenance for that
 patch.
 Health and audit must say so (section 8).
 
-## 6. Write-capable capabilities (decided: C)
+## 6. Write-capable capabilities (decided: C; amended 2026-12-04 to read-back writes)
+
+> **Amendment (2.15.0 build, HAMCP-603).** Josh, 2026-12-04, "Q2 a" (D2), revised
+> the 2.14 decision "QC B+C" below: writes whose result Engineering reads back
+> and confirms are admitted by the same capability checks as reads (19 compiled
+> profiles are mutation-capable; PR4 added the `input_text` state readback).
+> The 2.14 text below said backup creation, reload and the restarts, and notify,
+> stay exact-version. Josh, 2026-12-06, "Pins c" (D31) accepted the landed
+> behaviour for 2.15 instead: on an unlisted, not-held Core with a fresh signed
+> registry, reload, add-on restart and HA restart are admitted on capability
+> checks (each still needs an approved plan), backup creation stops only because
+> ha-mcp 9.2.0 holds it, notify has no Core version pin, and a held or revoked
+> Core gets no admission. HAMCP-630 (2.16) decides whether these four need a Core
+> version pin and how. Option C below is superseded for every capability. The same day, "Q3 156
+> replaces it, close it" (D3) gave the supersession that section 0 item 1 had
+> held for the build; see
+> [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md). The
+> build admits on capability checks against a fresh signed registry and does not
+> add the family entries this section describes. The text below is the 2.14
+> design record, unchanged.
+
 
 Josh, "QC B+C" (section 0, item 3): option C. Capability admission is for
 reads only, and the write side stays exact-version, signed per Core release.

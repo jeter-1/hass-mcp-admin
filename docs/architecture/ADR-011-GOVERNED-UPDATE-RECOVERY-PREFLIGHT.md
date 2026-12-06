@@ -15,7 +15,7 @@ contract have been reviewed together.
 - Stable v1.1.2 remains frozen under `hass_mcp_admin/`.
 - Engineering currently advertises 48 statically registered tools plus 26 reviewed
   delegated reads, for the existing 74-tool fully admitted contract.
-- ADR-007 governs the existing operational backup, reload, add-on restart, and
+- ADR-007 (GOVERNED-OPERATIONAL-ADMINISTRATION, unchanged by ADR-025) governs the existing operational backup, reload, add-on restart, and
   Home Assistant restart contracts. It does not authorize update, restore,
   safe-mode, firmware, or downgrade execution.
 - ADR-008 governs durable execution tasks. E1 neither creates a task nor changes

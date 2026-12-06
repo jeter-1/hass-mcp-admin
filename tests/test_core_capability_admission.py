@@ -3,8 +3,8 @@
 Synthetic data only (versions 2099.x.y, ephemeral signatures, no Home Assistant).
 A Core version the signed journal does not list is selected on its fresh,
 authenticated capability checks. A signed denial, a revocation, a stale
-registry, a failing observation and the exact-version pins on the operational
-writes all still refuse. A signed reference that no longer matches the compiled
+registry and a failing observation all still refuse. The ha-mcp operational
+providers keep their own exact-version gates (see OperationalPinsUnaffectedTests). A signed reference that no longer matches the compiled
 profile is STALE (the capability checks decide; health discloses the reason).
 """
 from __future__ import annotations
@@ -332,6 +332,44 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
         self.assertIsNone(self.registry.probe_profile_for(UNLISTED))
         self.assertEqual(verified(compiled), ())
 
+    async def test_a_failed_fetch_on_a_fresh_cache_still_admits_and_expiry_closes_it(self):
+        # ADR-025: admission by capability needs current positive authority,
+        # not a successful fetch each time.
+        await self.publish()
+        self.raw = None  # the next fetch raises OSError
+        self.assertFalse(await self.registry.refresh())
+        self.assertTrue(self.registry.selections(UNLISTED))
+        await self.reconcile()
+        self.assertEqual(self.admitted(), {p.capability_id for p in RUNTIME_PROFILES})
+        self.now = NOW + timedelta(days=400)
+        self.assertFalse(await self.registry.refresh())
+        self.assertEqual(self.registry.selections(UNLISTED), ())
+
+    async def test_expiry_closes_capability_checks_but_keeps_compiled_exact_authority(self):
+        from ha_mcp_engineering.ha_core_readmission.profiles import SUPPORTED_CORE_RELEASES
+        compiled = SUPPORTED_CORE_RELEASES[-1][0]
+        await self.publish()
+        self.now = NOW + timedelta(days=400)
+        selections = self.registry.selections(compiled)
+        self.assertTrue(selections)
+        self.assertEqual({s.source for s in selections},
+                         {CoreAuthoritySource.COMPILED_EXACT})
+        self.assertEqual(self.registry.selections(UNLISTED), ())
+
+    async def test_surface_denial_also_withholds_compiled_exact_authority(self):
+        from ha_mcp_engineering.ha_core_readmission.profiles import SUPPORTED_CORE_RELEASES
+        compiled = SUPPORTED_CORE_RELEASES[-1][0]
+        await self.publish()
+        self.assertIn(CoreAuthoritySource.COMPILED_EXACT,
+                      {s.source for s in self.registry.selections(compiled)})
+        with patch.object(self.registry, "_surface_denied", True):
+            selections = self.registry.selections(compiled)
+            self.assertTrue(selections)
+            self.assertEqual({s.status for s in selections},
+                             {CoreAuthorityStatus.DENY_ONLY})
+            self.assertNotIn(CoreAuthoritySource.COMPILED_EXACT,
+                             {s.source for s in selections})
+
     async def test_a_profile_that_is_not_auto_eligible_is_never_selected(self):
         target = "core.created_helper_delete_operation"
         profiles = tuple(replace(p, auto_eligible=False) if p.capability_id == target else p
@@ -517,7 +555,7 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
 
 
 class OperationalPinsUnaffectedTests(unittest.TestCase):
-    """D2 rows 5, 15, 16, 17 stay exact-version pins keyed by the ha-mcp version."""
+    """The lifecycle and backup providers gate on the ha-mcp version, never on Core."""
 
     def test_operational_gates_key_on_the_upstream_version_and_not_on_core_selection(self):
         base = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering/providers"
@@ -531,6 +569,117 @@ class OperationalPinsUnaffectedTests(unittest.TestCase):
                 self.assertNotIn("CoreReleaseRegistry", source)
                 self.assertNotIn("ha_core_readmission.registry", source)
                 self.assertNotIn(".selections(", source)
+
+
+class FourOperationalWritesTests(AdmissionBase):
+    """D31 ("Pins c", Josh, 2026-12-06) records the landed behaviour for 2.15.
+
+    Backup creation, controlled reload, add-on restart and HA restart share the
+    F3 lease with the automation, script and helper writes. Core carries no
+    exact-version pin for them: an unlisted, not-held Core with a fresh signed
+    registry grants the Core lease on capability checks, a held or revoked Core
+    grants nothing, and only the ha-mcp provider gate (9.2.0 holds backup)
+    remains. Notify posts with no Core check at all. HAMCP-630 (2.16) decides
+    whether these four need a Core pin and how.
+    """
+
+    FOUR = (
+        ("create_full_home_assistant_backup", "create_full_backup"),
+        ("reload_home_assistant_configuration_domain", "controlled_reload"),
+        ("restart_installed_home_assistant_addon", "restart_addon"),
+        ("restart_home_assistant_core", "restart_home_assistant"),
+    )
+    WRITES_ADMITTED_WITH_THEM = (
+        ("create_automation_configuration", "create_automation_configuration"),
+        ("update_script_configuration", "update_script_configuration"),
+        ("update_input_number_configuration", "update_input_number_configuration"),
+    )
+    LEASE = {"core.f3_mutation_verification",
+             "core.governed_configuration_operation"}
+
+    @staticmethod
+    def prepared(identity):
+        from types import SimpleNamespace
+        return SimpleNamespace(capability_id=identity[0], operation=identity[1])
+
+    def test_no_capability_is_excluded_so_nothing_pins_the_four_on_core(self):
+        self.assertEqual(registry_module.CAPABILITY_CHECK_EXCLUSIONS, frozenset())
+
+    def test_the_four_share_the_lease_of_the_ordinary_configuration_writes(self):
+        from ha_mcp_engineering.ha_core_readmission.routes import f3_requirements
+        for identity in (*self.FOUR, *self.WRITES_ADMITTED_WITH_THEM):
+            with self.subTest(identity=identity):
+                self.assertEqual(
+                    set(f3_requirements(self.prepared(identity))), self.LEASE)
+
+    async def test_an_unlisted_not_held_core_grants_the_core_lease_for_the_four(self):
+        await self.publish()
+        await self.reconcile()
+        self.assertTrue(self.LEASE <= self.admitted())
+        self.assertEqual(self.reasons(self.LEASE), {c: CHECKS for c in self.LEASE})
+        for identity in (*self.FOUR, *self.WRITES_ADMITTED_WITH_THEM):
+            with self.subTest(identity=identity):
+                decision = self.core.acquire_f3_decision(self.prepared(identity))
+                self.assertTrue(decision.requirements_admitted)
+
+    async def test_a_held_or_revoked_core_grants_the_four_nothing(self):
+        await self.publish(revocations=[core_revocation(UNLISTED)])
+        await self.reconcile()
+        for identity in self.FOUR:
+            with self.subTest(identity=identity):
+                decision = self.core.acquire_f3_decision(self.prepared(identity))
+                self.assertFalse(decision.requirements_admitted)
+                self.assertIsNone(decision.authority)
+
+    async def test_without_a_fresh_registry_the_four_are_not_admitted(self):
+        await self.publish()
+        self.now = NOW + timedelta(days=400)
+        await self.reconcile()
+        for identity in self.FOUR:
+            with self.subTest(identity=identity):
+                self.assertFalse(
+                    self.core.acquire_f3_decision(self.prepared(identity))
+                    .requirements_admitted)
+
+    # The 19 ids listed in ADR-025, CORE_RELEASE_REGISTRY.md and design section 6.
+    DOCUMENTED_MUTATION_CAPABLE = frozenset({
+        "core.typed_helper_operation",
+        "core.f3_mutation_verification",
+        "core.governed_configuration_operation",
+        "core.typed_fan_operation",
+        "core.typed_power_operation",
+        "core.typed_helper_value_operation",
+        "core.entity_registry_metadata_operation",
+        "core.entity_registry_availability_operation",
+        "core.entity_assistant_exposure_operation",
+        "core.label_registry_operation",
+        "core.configuration_delete_operation",
+        "core.config_entry_helper_options_operation",
+        "core.typed_input_select_option_operation",
+        "core.dashboard_metadata_operation",
+        "core.scene_configuration_operation",
+        "core.device_configuration_entity_operation",
+        "core.scene_create_delete_operation",
+        "core.created_helper_delete_operation",
+        "core.storage_collection_helper_configuration_operation",
+    })
+
+    def test_nineteen_runtime_profiles_are_mutation_capable_and_admitted_on_checks(self):
+        capable = {p.capability_id for p in RUNTIME_PROFILES
+                   if p.capability_class.mutation_capable}
+        self.assertEqual(len(RUNTIME_PROFILES), 39)
+        self.assertEqual(len(self.DOCUMENTED_MUTATION_CAPABLE), 19)
+        self.assertEqual(capable, self.DOCUMENTED_MUTATION_CAPABLE)
+        self.assertTrue(self.LEASE <= capable)
+
+    def test_notify_posts_with_no_core_version_check(self):
+        source = (ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering/governance"
+                  / "approval_notifications.py").read_text()
+        self.assertIn("/services/notify/{}", source)
+        for needle in ("ha_core_readmission", "CoreReleaseRegistry", ".selections(",
+                       "core_version", "server_version"):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, source)
 
 
 class DelegatedCompatibilityTests(unittest.TestCase):
