@@ -15,7 +15,11 @@ from typing import Any
 from warnings import catch_warnings, simplefilter
 
 from ..clients.paths import UnsafeRequestPathError, rest_path
-from ..clients.rest import ExpectedHttpStatus, HomeAssistantRestClient
+from ..clients.rest import (
+    ExpectedHttpStatus,
+    HomeAssistantRestClient,
+    carried_provider_reason,
+)
 from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import AuthorizationError, HomeAssistantApiError
 from ..request_context import mark_provider_send
@@ -1582,6 +1586,7 @@ class ConfigurationResourceGateway:
                         "reason": "configuration_write_rejected",
                         "provider_status": status,
                         "provider_response_received": True,
+                        **carried_provider_reason(details),
                     }
                 ) from exc
             raise
