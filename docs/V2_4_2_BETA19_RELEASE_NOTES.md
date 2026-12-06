@@ -24,27 +24,29 @@ each landed item's behavior from the landed source.
 
 | Item | Scope | State |
 | --- | --- | --- |
-| HAMCP-603 | HAMCP-156 build: capability-based compatibility for Core reads and readback-verified writes | not landed |
-| HAMCP-609, HAMCP-487 | Dependency analysis stops at the analysis bounds; over-bound location context | not landed |
-| HAMCP-610 | Trace watch expiry notice | not landed |
+| HAMCP-603 | HAMCP-156 build: capability-based compatibility for Core reads and readback-verified writes | PR1 #636, PR3 #644 and PR4 #643 landed; PR5 not landed |
+| HAMCP-609, HAMCP-487 | Dependency analysis stops at the analysis bounds; over-bound location context | landed (#642) |
+| HAMCP-610 | Trace watch expiry notice | landed (#640) |
 | HAMCP-611, HAMCP-504 | Disclosure that Core keeps only the last 5 runs of an automation nobody watches, with a one-step watch hint | not landed |
-| HAMCP-612 | Apply verifier depth raised; the single and list forms Core accepts are accepted, with exact readback | not landed |
-| HAMCP-579 | Integrity analysis states its coverage gap in replies and adds service checks | not landed |
-| HAMCP-607 | Dependency analysis digests any exit value over 512 bytes | not landed |
-| HAMCP-614 | `render_template` and automation/script write rejections show Core's reason | not landed |
+| HAMCP-612 | Apply verifier depth raised; the single and list forms Core accepts are accepted, with exact readback | landed (#639) |
+| HAMCP-579 | Integrity analysis states its coverage gap in replies and adds service checks | coverage-gap statement landed (#648); service checks not landed |
+| HAMCP-607 | Dependency analysis digests any exit value over 512 bytes | landed (#638) |
+| HAMCP-614 | `render_template` and automation/script write rejections show Core's reason | landed (#645) |
 | HAMCP-600 | Native assistant exposure list | not landed |
-| HAMCP-599 | Native personal-data reads for zones, to-do items and the overview | not landed |
-| HAMCP-584, HAMCP-598 | Blueprint visibility refusal narrowed; search tie for a withheld automation | not landed |
-| HAMCP-615 | Audit export in one step with a checksum | not landed |
-| HAMCP-602 | Session label marked non-authoritative | not landed |
-| HAMCP-605 | Sanitizer scans numbers and booleans; startup refusal of a weak secret | not landed |
-| HAMCP-597 | Dashboard risk warning for a tile with a `toggle` card feature (gap 2) | not landed |
-| HAMCP-626 | `list_change_plans` builds only the rows a page holds | not landed |
+| HAMCP-599 | Native personal-data reads for zones, to-do items and the overview | landed (#641) |
+| HAMCP-584, HAMCP-598 | Blueprint visibility refusal narrowed; search tie for a withheld automation | landed (#633, #635) |
+| HAMCP-615 | Audit export in one step with a checksum | landed (#637) |
+| HAMCP-602 | Session label marked non-authoritative | landed (#631) |
+| HAMCP-605 | Startup refusal of an all-digit access secret (the sanitizer class fix for numbers and booleans is not in this build) | landed (#630) |
+| HAMCP-597 | Dashboard risk warning for a tile with a `toggle` card feature (gap 2) | landed (#632) |
+| HAMCP-626 | `list_change_plans` builds only the rows a page holds | landed (#647) |
 
 Not in this build:
 - ha-mcp 9.4.0 admission and the ha-mcp parts of the read-provider gates
   (ha-mcp stays on 9.2.0 until 2.16.0 removes it);
 - the nine delegated fail-open guards;
+- the HAMCP-605 sanitizer class fix for numbers and booleans; the 2.15.0
+  decision kept HAMCP-605 to the startup check;
 - integrity device checks (HAMCP-579), the background trace failure sweep
   (HAMCP-611), the other write-rejection sites (HAMCP-614) and default icon
   toggles on dashboards (HAMCP-597 gap 1), all planned as 2.16 rows;
