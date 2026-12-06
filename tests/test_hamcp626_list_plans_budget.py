@@ -1,9 +1,12 @@
-"""HAMCP-626: list_plans builds no more rows than the page can hold.
+"""HAMCP-626: list_plans builds no more rows than the page can hold, and
+spends no more than its wall-clock budget building them.
 
 ``list_plans`` runs on the event loop. Each row rescans its stored plan, so a
 limit-100 read used to build 100 rows (two public views each) before the page
 budget trimmed the reply. These tests pin the bounded work and that the pages
-callers see are unchanged. Synthetic fixtures only.
+callers see are unchanged. The time budget (D25) is driven by an injected
+clock: no test sleeps, and every other test freezes the clock so the real two
+seconds cannot change a page. Synthetic fixtures only.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -74,6 +78,41 @@ def _compact_size(value) -> int:
     return len(json.dumps(value, separators=(",", ":"), default=str))
 
 
+class _FakeClock:
+    """A clock that moves only when a test moves it."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _freeze_clock(test):
+    """Pin list_plans's clock for ``test``; return the fake clock."""
+
+    clock = _FakeClock()
+    patcher = patch.object(
+        ChangeGovernanceService, "_plan_list_clock", staticmethod(clock)
+    )
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return clock
+
+
+def _advance_per_row(clock, seconds):
+    """Make every built row cost ``seconds`` on ``clock``; returns the patch."""
+
+    real = ChangeGovernanceService._summary
+
+    def timed(service, plan):
+        row = real(service, plan)
+        clock.now += seconds
+        return row
+
+    return patch.object(ChangeGovernanceService, "_summary", timed)
+
+
 class _Counts:
     """Counts row builds and public views made while a block runs."""
 
@@ -126,6 +165,9 @@ class LegacyShapeStoreTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls._tmp.cleanup()
+
+    def setUp(self):
+        _freeze_clock(self)
 
     def _page(self, limit, cursor=""):
         return self.service.list_plans(
@@ -192,6 +234,7 @@ class ConfigurationShapeStoreTests(unittest.IsolatedAsyncioTestCase):
     PLANS = 9
 
     async def asyncSetUp(self):
+        self.clock = _freeze_clock(self)
         self.fixture = f3_fixtures.F3ConfigurationActivationTests()
         await self.fixture.asyncSetUp()
         self.addAsyncCleanup(self.fixture.asyncTearDown)
@@ -316,6 +359,130 @@ class ConfigurationShapeStoreTests(unittest.IsolatedAsyncioTestCase):
                 cursor=page["next_cursor"],
                 page_budget_chars=self.budget,
             )
+
+
+    # HAMCP-626 (D25): the wall-clock budget. The clock moves only when a built
+    # row advances it, so these tests wait for nothing.
+
+    def _timed_walk(self, step, limit=100, **kwargs):
+        pages, cursor = [], ""
+        with _advance_per_row(self.clock, step):
+            while True:
+                page = self.service.list_plans(
+                    status="applied", limit=limit, cursor=cursor, **kwargs
+                )
+                pages.append(page)
+                if not page["has_more"]:
+                    return pages
+                cursor = page["next_cursor"]
+                self.assertLess(len(pages), self.PLANS + 1)
+
+    async def test_the_time_budget_stops_the_page_and_says_so(self):
+        # Rows cost 0.6 s of a 2 s budget: 1.8 s after three, 2.4 s after four.
+        with _advance_per_row(self.clock, 0.6), _Counts() as counts:
+            page = self.service.list_plans(status="applied", limit=100)
+        self.assertEqual(page["returned"], 4)
+        self.assertEqual(counts.summaries, 4)
+        self.assertEqual(page["page_limit_reason"], "time_limit")
+        self.assertTrue(page["has_more"])
+        self.assertTrue(page["next_cursor"])
+        self.assertEqual([row["plan_id"] for row in page["plans"]], self.all_ids[:4])
+
+    async def test_a_time_stopped_walk_returns_every_plan_once_in_order(self):
+        pages = self._timed_walk(0.6)
+        self.assertEqual([page["returned"] for page in pages], [4, 4, 1])
+        self.assertEqual(
+            [page["page_limit_reason"] for page in pages],
+            ["time_limit", "time_limit", None],
+        )
+        seen = [row["plan_id"] for page in pages for row in page["plans"]]
+        self.assertEqual(seen, self.all_ids)
+        self.assertIsNone(pages[-1]["next_cursor"])
+        unbounded = {
+            row["plan_id"]: row
+            for row in self.service.list_plans(status="applied", limit=100)["plans"]
+        }
+        for page in pages:
+            for row in page["plans"]:
+                self.assertEqual(row, unbounded[row["plan_id"]])
+
+    async def test_every_page_builds_at_least_one_row_whatever_the_budget(self):
+        with patch.object(ChangeGovernanceService, "_plan_list_time_budget", 0):
+            pages = self._timed_walk(0.001)
+        self.assertEqual([page["returned"] for page in pages], [1] * self.PLANS)
+        self.assertEqual(
+            [row["plan_id"] for page in pages for row in page["plans"]], self.all_ids
+        )
+        self.assertTrue(all(p["page_limit_reason"] == "time_limit" for p in pages[:-1]))
+        self.assertIsNone(pages[-1]["page_limit_reason"])
+
+    async def test_the_time_stop_comes_before_a_later_size_stop(self):
+        with _advance_per_row(self.clock, 1.1):
+            page = self._page(100)
+        self.assertEqual(page["returned"], 2)
+        self.assertEqual(page["page_limit_reason"], "time_limit")
+        self.assertTrue(page["has_more"])
+
+    async def test_a_size_stop_keeps_its_own_reason_when_time_is_ample(self):
+        with _advance_per_row(self.clock, 0.1), _Counts() as counts:
+            page = self._page(100)
+        self.assertEqual(page["page_limit_reason"], "response_size_limit")
+        self.assertEqual(counts.summaries, page["returned"] + 1)
+
+    async def test_a_limit_stop_keeps_its_own_reason_when_time_runs_out_too(self):
+        with _advance_per_row(self.clock, 1.1):
+            page = self.service.list_plans(status="applied", limit=2)
+        self.assertEqual(page["returned"], 2)
+        self.assertEqual(page["page_limit_reason"], "limit")
+
+    async def test_the_clock_running_out_on_the_last_plan_ends_the_walk(self):
+        # 8 x 0.23 = 1.84 s, 9 x 0.23 = 2.07 s: the budget is spent on the
+        # last candidate, which leaves nothing to continue.
+        with _advance_per_row(self.clock, 0.23):
+            page = self.service.list_plans(status="applied", limit=100)
+        self.assertEqual(page["returned"], self.PLANS)
+        self.assertFalse(page["has_more"])
+        self.assertIsNone(page["next_cursor"])
+        self.assertIsNone(page["page_limit_reason"])
+
+    async def test_a_projection_failure_is_still_reported_on_a_time_stopped_page(self):
+        real = ChangeGovernanceService._summary
+        victim = self.all_ids[0]
+
+        def failing(service, plan):
+            if plan.plan_id == victim:
+                raise GovernanceError(ErrorCode.APPROVAL_AUTHORITY_MISMATCH)
+            row = real(service, plan)
+            self.clock.now += 1.1
+            return row
+
+        with patch.object(ChangeGovernanceService, "_summary", failing):
+            page = self.service.list_plans(status="applied", limit=100)
+        ids = [row["plan_id"] for row in page["plans"]]
+        self.assertEqual(ids, self.all_ids[1:3])
+        self.assertEqual(page["page_limit_reason"], "time_limit")
+        self.assertTrue(page["partial"])
+        self.assertEqual(page["projection_failure_count"], 1)
+        # The cursor resumes after the last candidate examined: nothing repeats.
+        resumed = self.service.list_plans(
+            status="applied", limit=100, cursor=page["next_cursor"]
+        )
+        self.assertEqual(resumed["plans"][0]["plan_id"], self.all_ids[3])
+
+    async def test_a_cursor_from_a_time_stopped_page_is_refused_for_another_status(self):
+        with _advance_per_row(self.clock, 0.6):
+            page = self.service.list_plans(status="applied", limit=100)
+        with self.assertRaises(GovernanceError):
+            self.service.list_plans(
+                status="rejected", limit=100, cursor=page["next_cursor"]
+            )
+
+
+class ProductionTimeBudgetTests(unittest.TestCase):
+    def test_the_default_is_two_real_seconds(self):
+        self.assertEqual(service_module.PLAN_LIST_TIME_BUDGET_SECONDS, 2.0)
+        self.assertEqual(ChangeGovernanceService._plan_list_time_budget, 2.0)
+        self.assertIs(ChangeGovernanceService._plan_list_clock, time.monotonic)
 
 
 if __name__ == "__main__":
