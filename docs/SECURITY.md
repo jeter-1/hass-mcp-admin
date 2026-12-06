@@ -2192,13 +2192,16 @@ One newly reachable deletion is limited to Engineering's own trace store
   is shown of it, differs between assignments of those declarations
   (HAMCP-584); otherwise it is read. Such a declaration is never evaluated
   as written: each is taken as one fixed truth and every assignment is
-  resolved, whatever the declarations are, so neither the outcome nor the
-  work done (a search-node or deadline failure included) depends on
-  whether a declaration holds or on the value of an input it reads, and a
-  condition that reads a withheld value is not an equality test on it. A
-  withheld declaration that reads an input which has a visibility
-  declaration of its own is refused, from the blueprint alone. At most four
-  withheld declarations are tried; more are refused.
+  resolved, whatever the declarations are, so neither whether the item is
+  read or refused nor the work done (a search-node or deadline failure
+  included) depends on whether a declaration holds or on the value of an
+  input it reads, and a condition that reads a withheld value is not an
+  equality test on it. An input the item substitutes is still shown, or
+  redacted by rule K, whatever its value. A withheld declaration that reads
+  an input the combined visibility can hide (a visibility declaration of its
+  own other than `true`, or a section condition that can hide it) is
+  refused, from the blueprint alone; an input with `visible: true` is not
+  hideable. At most four withheld declarations are tried; more are refused.
   The audit holds a closed summary with no path, name
   or content. The ha-mcp automation, script and scene sub-calls are no
   longer reachable from `ha_search`, and there is no fallback to them; the

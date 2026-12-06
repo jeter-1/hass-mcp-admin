@@ -1594,6 +1594,31 @@ def check_blueprint_declaration_hideable(m):
     outcome = decl_body(m, instance_inputs=same, extra_inputs={"mode_gate": {**gate, "visible": False}},
                         section_visible=decl_gate(KNOWN))
     assert outcome == (None, "blueprint_refused"), outcome
+    # The refusal is for an input the combined visibility can hide. An input
+    # with `visible: true` cannot be hidden: the item is one read for every
+    # gate value, the known secret and a string that holds it included.
+    shown = {"mode_gate": {"name": "Mode", "visible": True}}
+    for gate_value in (OPEN, CLOSED, KNOWN, f"open-{KNOWN}"):
+        outcome = decl_body(m, instance_inputs={**same, "mode_gate": gate_value}, extra_inputs=shown,
+                            section_visible=decl_gate(KNOWN))
+        assert message_of(outcome) == HIDDEN_DEFAULT, (gate_value, outcome)
+        assert KNOWN not in repr(outcome), (gate_value, outcome)
+    # An input with no `visible` key of its own, inside a section whose public
+    # condition can hide it, is hideable: the item is refused for every gate
+    # value, a missing one included.
+    inputs = decl_inputs(section_visible=decl_gate(KNOWN))
+    del inputs["mode_gate"]
+    inputs["gate_section"] = {
+        "name": "Gate", "visible": {"field": "target_one", "operator": "exists"},
+        "input": {"mode_gate": {"name": "Mode"}},
+    }
+    assert not shown_as_written(inputs, "grouped", "visible")
+    for gate_value in (OPEN, CLOSED, KNOWN, f"open-{KNOWN}", UNSET):
+        instance = {**same, "mode_gate": gate_value}
+        if gate_value is UNSET:
+            del instance["mode_gate"]
+        outcome = decl_run(m, json.dumps(inputs), instance_inputs=instance)
+        assert outcome == (None, "blueprint_refused"), (gate_value, outcome)
     # A declaration that reads nothing (a boolean) is not refused for it.
     extra = {"mode_gate": gate, "api_key": {"default": "plain-key-SYNTHETIC", "visible": True}}
     assert not shown_as_written(decl_inputs(extra_inputs=extra), "api_key", "visible")
@@ -1929,6 +1954,7 @@ MUTANTS = (
     ("declaration_as_written_bulk", "        resolved = resolve(blueprint.visibility_with(forced))\n", "        resolved = resolve(blueprint.visibility if combination == 0 else blueprint.visibility_with(forced))\n", "check_blueprint_declaration_bulk"),
     ("declaration_hideable", "        blueprint.visibility.get(field, []) != []\n", "        False\n", "check_blueprint_declaration_hideable"),
     ("declaration_hideable_false", "        blueprint.visibility.get(field, []) != []\n", "        blueprint.visibility.get(field, []) is False\n", "check_blueprint_declaration_hideable"),
+    ("declaration_hideable_declared", "        blueprint.visibility.get(field, []) != []\n", "        field in blueprint.visibility\n", "check_blueprint_declaration_hideable"),
     ("declaration_fields_first", '        return tuple(condition["field"] for condition in conditions)\n', '        return tuple(condition["field"] for condition in conditions[:1])\n', "check_blueprint_declaration_hideable"),
     ("declaration_fields_bool", "        if type(declared) is bool:\n            return ()\n", "", "check_blueprint_declaration_hideable"),
     ("declaration_identical_nan", "    if type(first) is float and first != first:\n", "    if False:\n", "check_blueprint_declaration_nan"),
