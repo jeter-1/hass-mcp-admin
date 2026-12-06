@@ -2184,9 +2184,25 @@ One newly reachable deletion is limited to Engineering's own trace store
   source cause `internal`, and the rows stay name-only. The configuration
   read's rule K screen decides what a body's corpus may show, and
   `known_secrets` widens to the gateway's redaction set. A blueprint item
-  whose visibility reads a withheld input value, or whose blueprint
-  carries a visibility declaration at a withheld path, is refused as
-  `blueprint_refused`. The audit holds a closed summary with no path, name
+  whose visibility condition, in a declaration rule K shows as written,
+  reads a withheld input value is refused as `blueprint_refused`. A blueprint
+  item whose blueprint carries a visibility declaration that rule K does not
+  show as written (at a withheld path, or with a secret operand) is refused
+  as `blueprint_refused` only when the substituted configuration, or what
+  is shown of it, differs between assignments of those declarations
+  (HAMCP-584); otherwise it is read. Such a declaration is never evaluated
+  as written: each is taken as one fixed truth and every assignment is
+  resolved, whatever the declarations are, so neither whether the item is
+  read or refused nor the work done (a search-node or deadline failure
+  included) depends on whether a declaration holds or on the value of an
+  input it reads, and a condition that reads a withheld value is not an
+  equality test on it. An input the item substitutes is still shown, or
+  redacted by rule K, whatever its value. A withheld declaration that reads
+  an input the combined visibility can hide (a visibility declaration of its
+  own other than `true`, or a section condition that can hide it) is
+  refused, from the blueprint alone; an input with `visible: true` is not
+  hideable. At most four withheld declarations are tried; more are refused.
+  The audit holds a closed summary with no path, name
   or content. The ha-mcp automation, script and scene sub-calls are no
   longer reachable from `ha_search`, and there is no fallback to them; the
   flow-helper sub-call is unchanged.
