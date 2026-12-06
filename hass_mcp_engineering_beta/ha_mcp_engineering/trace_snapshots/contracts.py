@@ -94,7 +94,7 @@ WATCH_PRIORITIES = ("high", "normal")
 
 # HAMCP-296 lifecycle: at most 20 lapsed records are kept, each for at most
 # 7 days. HAMCP-546 (C3, design D3): a watch warns when its time left is at
-# most its warning window, a tenth of its current term held between 24 h and
+# most its warning window, a tenth of its current term held between 48 h and
 # 168 h and never more than half the term (``warning_window_ms``).
 #
 # HAMCP-296 watch sidecar: everything past the v1 index bounds (watches
@@ -121,7 +121,8 @@ SIDECAR_MODEL_CONDITIONS = "trace-watch-sidecar-v2"
 SIDECAR_BYTES = 4 * 1024 * 1024
 # The longest warning window (168 h, a term of 1,680 h or more).
 EXPIRY_WARNING_HOURS = 168
-EXPIRY_WARNING_MIN_HOURS = 24
+# HAMCP-610 (Josh, 2026-12-04, sheet A9): 48 h, so a weekend does not hide a warning.
+EXPIRY_WARNING_MIN_HOURS = 48
 # HAMCP-546 (C6, design f1): the ``watch_notice`` on list_trace_snapshots,
 # the watch ``list`` action and health names at most this many watches.
 NOTICE_ITEMS = 10
@@ -354,7 +355,7 @@ def utc_text(epoch):
 
 
 def warning_window_ms(term_ms):
-    """HAMCP-546 (design D3): a tenth of the term in [24 h, 168 h], at most half."""
+    """HAMCP-546 (design D3), HAMCP-610: a tenth of the term in [48 h, 168 h], at most half."""
 
     hour = 3_600_000
     tenth = min(max(term_ms / 10, EXPIRY_WARNING_MIN_HOURS * hour), EXPIRY_WARNING_HOURS * hour)

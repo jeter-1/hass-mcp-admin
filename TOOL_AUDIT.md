@@ -698,7 +698,7 @@ renewal and no larger cap (Josh, C6).
   24 (Josh, C3 and Q3).
 - 2,161 is refused as before: `invalid_request` and `invalid_arguments`,
   with provider `none` and no Core call.
-- The warning window is a tenth of the term, kept between 24 and 168 hours
+- The warning window is a tenth of the term, kept between 48 and 168 hours (the 48-hour floor is HAMCP-610)
   and never more than half the term.
 - The description is rewritten.
 
@@ -717,8 +717,11 @@ and `watch_notice`. The lifecycle block's `warning_window_hours` reports the
 
 **`watch_notice`** appears while a watch is in its warning window or lapsed
 in the last 7 days. It holds at most 10 items: `automation_id`, `status`,
-the times and `window_hours`. It is shown on `list_trace_snapshots` and in
-`get_server_health` `trace_watches`, never on a get. The
+the times and `window_hours`. It is in the response data of
+`list_trace_snapshots`, `list_automation_traces` and the watch `list`
+action; in the reply metadata of `capture_automation_trace`,
+`get_trace_snapshot` and both `get_automation_trace` views; and in
+`get_server_health` as `trace_watches.watch_notice`. The
 `list_trace_snapshots` description gains one sentence; its inputs are
 unchanged.
 
