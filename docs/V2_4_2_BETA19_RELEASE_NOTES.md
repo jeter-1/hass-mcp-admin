@@ -86,6 +86,16 @@ Each line applies only once its item lands.
   would have been shown. Nothing is lost against beta.18, but fewer items are
   read in this case than the rest of HAMCP-584 allows. Josh accepted this on
   2026-12-05 ("584 edge yes").
+- HAMCP-603 (PR1, #636): on a Core that is not listed and not held, with a
+  fresh signed registry, integration reload, add-on restart and Home
+  Assistant restart are admitted on capability checks, not on an exact Core
+  version pin; each still needs an approved plan. Backup stops only because
+  ha-mcp 9.2.0 holds it. Notify has no Core version pin; it never had one. A
+  held or revoked Core gets no admission. Josh accepted this on 2026-12-06
+  ("Pins c"); for 2.15 it replaces the decision sheet's O5, which kept an
+  exact-version pin on notify, backup creation, reload and the two
+  restarts. HAMCP-630 decides for 2.16.0 whether these operations need a
+  Core version pin at all, and how.
 - HAMCP-626: `list_change_plans` stops building rows after about 2 seconds
   and returns a shorter page with `page_limit_reason` set to the new value
   `"time_limit"`; follow `next_cursor` for the rest. The work still runs on

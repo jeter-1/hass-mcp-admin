@@ -43,22 +43,22 @@ work the release notes list under "Not in this build".
 
 | Item | Scope | State |
 | --- | --- | --- |
-| HAMCP-603 | Capability-based Core compatibility (reads and readback-verified writes) | not landed |
-| HAMCP-609, 487 | Dependency analysis bounds; over-bound location context | not landed |
-| HAMCP-610 | Trace watch expiry notice | not landed |
+| HAMCP-603 | Capability-based Core compatibility (reads and readback-verified writes) | PR1 #636, PR3 #644, PR4 #643 landed; PR5 not landed |
+| HAMCP-609, 487 | Dependency analysis bounds; over-bound location context | landed (#642) |
+| HAMCP-610 | Trace watch expiry notice | landed (#640) |
 | HAMCP-611, 504 | 5-run retention disclosure and watch hint | not landed |
-| HAMCP-612 | Apply verifier depth and single/list forms, exact readback | not landed |
-| HAMCP-579 | Integrity coverage gap stated; service checks | not landed |
-| HAMCP-607 | Dependency exit values over 512 bytes digested | not landed |
-| HAMCP-614 | Core's reason on `render_template` and automation/script write rejections | not landed |
+| HAMCP-612 | Apply verifier depth and single/list forms, exact readback | landed (#639) |
+| HAMCP-579 | Integrity coverage gap stated; service checks | coverage gap landed (#648); service checks not landed |
+| HAMCP-607 | Dependency exit values over 512 bytes digested | landed (#638) |
+| HAMCP-614 | Core's reason on `render_template` and automation/script write rejections | landed (#645) |
 | HAMCP-600 | Native assistant exposure list | not landed |
-| HAMCP-599 | Native personal-data reads | not landed |
-| HAMCP-584, 598 | Blueprint refusal narrowed; search tie | not landed |
-| HAMCP-615 | Audit export with a checksum | not landed |
-| HAMCP-602 | Non-authoritative session label | not landed |
-| HAMCP-605 | Sanitizer numbers and booleans; weak-secret startup refusal | not landed |
-| HAMCP-597 | Dashboard tile `toggle` feature warning (gap 2) | not landed |
-| HAMCP-626 | `list_change_plans` page building bounded | not landed |
+| HAMCP-599 | Native personal-data reads | landed (#641) |
+| HAMCP-584, 598 | Blueprint refusal narrowed; search tie | landed (#633, #635) |
+| HAMCP-615 | Audit export with a checksum | landed (#637) |
+| HAMCP-602 | Non-authoritative session label | landed (#631) |
+| HAMCP-605 | Startup refusal of an all-digit access secret (the sanitizer class fix is not in this build) | landed (#630) |
+| HAMCP-597 | Dashboard tile `toggle` feature warning (gap 2) | landed (#632) |
+| HAMCP-626 | `list_change_plans` page building bounded | landed (#647) |
 
 Owner-accepted behavior change, once HAMCP-609/487 lands: rolling back or
 resuming a governed plan prepared before the upgrade whose target has a
@@ -66,6 +66,17 @@ configuration path longer than about 109 bytes is refused with
 `EXECUTION_TASK_STORAGE_ERROR` (fail closed). Josh accepted this on
 2026-12-05 ("1. 642 3 2. 626 a"). The historical-rollback tests expect that
 refusal; it is not a failure of this contract.
+
+Owner-accepted behavior, landed with HAMCP-603 PR1 (#636): Josh decided on
+2026-12-06 "Pins c". On a Core that is not listed and not held, with a fresh
+signed registry, integration reload, add-on restart and Home Assistant
+restart are admitted on capability checks; each still needs an approved
+plan. Backup stops only because ha-mcp 9.2.0 holds it. Notify has no Core
+version pin, and never had one. A held or revoked Core gets no admission.
+For 2.15 this replaces the decision sheet's O5 (notify, backup creation, reload, add-on restart
+and Home Assistant restart keeping an exact-version pin). HAMCP-630 (2.16.0) decides whether these operations need
+a Core version pin at all, and how. A test that admits them on such a Core
+is evidence of this decision, not a failure of this contract.
 
 ## 1. Source and offline acceptance
 
