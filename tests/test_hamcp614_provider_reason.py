@@ -173,6 +173,19 @@ class ReasonShapeTests(unittest.TestCase):
                 self.assertEqual("code" in entry, kept)
 
 
+class ReasonBoundConstantTests(unittest.TestCase):
+    """The bounds are pinned as numbers, so a change to one is a reviewed change."""
+
+    def test_the_bounds_are_the_reviewed_values(self):
+        self.assertEqual(rest_module.PROVIDER_REASON_MAX_BODY_CHARS, 16_384)
+        self.assertEqual(rest_module.PROVIDER_REASON_MAX_TEXT_CHARS, 256)
+        self.assertEqual(rest_module.PROVIDER_REASON_MAX_ERRORS, 5)
+        self.assertEqual(rest_module.PROVIDER_REASON_MAX_PATH_SEGMENTS, 8)
+        self.assertEqual(rest_module.PROVIDER_REASON_MAX_SEGMENT_CHARS, 64)
+        self.assertEqual(rest_module.PROVIDER_REASON_MAX_CODE_CHARS, 64)
+        self.assertEqual(rest_module.PROVIDER_REASON_STATUS, 400)
+
+
 class ReasonSanitizingTests(unittest.TestCase):
     def reason(self, value, secrets=(PLANTED_TOKEN, PLANTED_ACCESS)):
         return bounded_provider_reason(body(value), secrets)
@@ -208,6 +221,16 @@ class ReasonSanitizingTests(unittest.TestCase):
         for sentinel in ("SENTINEL_FIELD", "SENTINEL_CONFIG", "SENTINEL_INPUT"):
             self.assertNotIn(sentinel, text)
 
+    def test_a_sanitizer_that_does_not_return_text_withholds_the_field(self):
+        marker = rest_module.SANITIZATION_FAILURE_MARKER
+
+        class Result:
+            value = {"not": "text"}
+            failed_closed = True
+
+        with patch.object(rest_module, "sanitize_untrusted_data", return_value=Result()):
+            self.assertEqual(self.reason({"message": "m"}), {"message": marker})
+
     def test_marker_lookalike_text_is_not_trusted(self):
         reason = self.reason({"message": "x [REDACTED:token] y"})
         self.assertNotEqual(reason["message"], "x [REDACTED:token] y")
@@ -242,15 +265,19 @@ class CarriedReasonTests(unittest.TestCase):
             "message": "m", "errors": [{"message": "e", "path": ["a", 1], "code": "c"}],
             "errors_omitted": 2}})
 
+    def test_at_most_five_carried_errors(self):
+        details = {"provider_reason": {"message": "m", "errors": [
+            {"message": f"e{i}"} for i in range(8)]}}
+        carried = carried_provider_reason(details)["provider_reason"]["errors"]
+        self.assertEqual([e["message"] for e in carried], [f"e{i}" for i in range(5)])
+
     def test_oversize_parts_are_dropped(self):
         details = {"provider_reason": {"message": "m", "errors": [
             {"message": "e" * 300}, {"message": "e", "path": ["a"] * 10},
             {"message": "e", "path": ["a" * 65]}, {"message": "e", "code": "c" * 65},
             {"message": "e", "path": [None]}]}}
         reason = carried_provider_reason(details)["provider_reason"]
-        self.assertEqual(reason["errors"], [
-            {"message": "e", "code": "c" * 65} if False else {"message": "e"},
-            {"message": "e"}, {"message": "e"}, {"message": "e"}])
+        self.assertEqual(reason["errors"], [{"message": "e"}] * 4)
 
 
 class FakeResponse:

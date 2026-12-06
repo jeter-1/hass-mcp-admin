@@ -80,7 +80,7 @@ def _reason_text(value: Any, limit: int, known_secrets: tuple[str, ...]) -> str 
         return None
     result = sanitize_untrusted_data(text, known_secrets=known_secrets)
     safe = result.value
-    if result.failed_closed or type(safe) is not str:
+    if type(safe) is not str:
         return SANITIZATION_FAILURE_MARKER
     if len(safe) > limit:
         safe = safe[: limit - len(TRUNCATION_SUFFIX)] + TRUNCATION_SUFFIX
