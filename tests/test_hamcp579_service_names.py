@@ -541,14 +541,30 @@ class CapServiceTests(Harness):
         self.assertLessEqual(len(self.index.snapshot.service_references.references), self.CAP)
 
     async def test_three_one_call_scripts_store_at_most_the_cap_and_name_the_drop(self):
+        # The automation has no service call, so only the script collector's own
+        # slice drops a call: the merge sees exactly the cap.
         self.capped()
         await self.setup_home(service_home(
-            service_automation("synthetic_o579", {"action": PRESENT_SERVICE}),
+            service_automation("synthetic_o579", {"delay": "00:00:01"}),
             scripts=[script(f"synthetic_cap_{name}_579", sequence({"action": f"synthetic_domain_579.{name}"}))
                      for name in ("one", "two", "three")],
         ), documents={}, yaml_reader=False)
         reply = await self.integrity(source_types=["script"])
         self.assert_named(reply, "script")
+        self.assertEqual(1, reply.data["service_name_check"]["bounded"]["service_reference_limit_exceeded"])
+        self.assertLessEqual(len(missing_services(reply)), self.CAP)
+
+    async def test_three_one_call_yaml_scripts_store_at_most_the_cap_and_name_the_drop(self):
+        self.capped()
+        await self.setup_home(service_home(
+            service_automation("synthetic_o2_579", {"delay": "00:00:01"}),
+        ), documents={"script": {
+            f"synthetic_ycap_{name}_579": sequence({"action": f"synthetic_domain_579.y{name}"})
+            for name in ("one", "two", "three")
+        }}, script_reader=False)
+        reply = await self.integrity(source_types=["script"])
+        self.assert_named(reply, "script")
+        self.assertEqual(1, reply.data["service_name_check"]["bounded"]["service_reference_limit_exceeded"])
         self.assertLessEqual(len(missing_services(reply)), self.CAP)
 
     async def test_five_automation_calls_store_the_cap_and_name_the_drop(self):
