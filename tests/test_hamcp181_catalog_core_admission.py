@@ -44,6 +44,7 @@ from ha_mcp_engineering.health import HEALTH  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 from tests.test_hamcp181_health_core_admission import PROVIDERS, _runtime  # noqa: E402
+from support.core_signed_reference_required import signed_reference_required
 
 # health provider key -> the catalog tool that projects the same admission
 TOOLS = {
@@ -287,6 +288,7 @@ class StaticCatalogTests(unittest.TestCase):
             )
 
 
+@signed_reference_required
 class SignedRegistryCatalogAgreementTests(unittest.IsolatedAsyncioTestCase):
     """The real Core runtime: health and the catalog read one signed generation."""
 

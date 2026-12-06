@@ -33,7 +33,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 from tests.test_hamcp591_native_lists import (  # noqa: E402
     ATTRIBUTE_NEEDLE, BUDGET, ID_SECRET, SECRET, STATE_NEEDLE, Base, SyntheticWebSocket, registry_row, state,
 )
-from ha_mcp_engineering import capabilities, paging  # noqa: E402
+from ha_mcp_engineering import capabilities, paging, sanitization  # noqa: E402
 from ha_mcp_engineering import routing as tool_routing  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
@@ -65,8 +65,14 @@ DESCRIPTION_NEEDLE = "synthetic item description needle"
 DUE_NEEDLE = "2026-12-24"
 STORED_ID = "0123456789abcdef0123456789abcdef"
 ZONE_KEYS = {"entity_id", "zone_id", "source", "name", "icon", "radius", "passive", "editable",
-             "person_count", "device_tracker_count", "invalid_fields"}
-TODO_KEYS = {"entity_id", "name", "icon", "supported_features", "item_counts", "invalid_fields"}
+             "latitude", "longitude", "person_count", "person_ids", "person_ids_truncated",
+             "device_tracker_count", "device_tracker_ids", "device_tracker_ids_truncated", "personal_data",
+             "invalid_fields"}
+ZONE_ABSENT = {"latitude": None, "longitude": None, "person_count": None, "person_ids": None,
+               "person_ids_truncated": False, "device_tracker_count": None, "device_tracker_ids": None,
+               "device_tracker_ids_truncated": False, "personal_data": []}
+TODO_KEYS = {"entity_id", "name", "icon", "supported_features", "item_counts", "items", "items_truncated",
+             "invalid_fields"}
 COUNT_KEYS = ("total", "needs_action", "completed", "no_status", "unrecognized")
 
 
@@ -85,6 +91,15 @@ def item(status="needs_action", **extra):
     row = {"uid": "synthetic-uid", "summary": SUMMARY_NEEDLE, "status": status}
     row.update(extra)
     return row
+
+
+def contracts_todo_kept():
+    return core_reads.TODO_ITEMS_KEPT
+
+
+def entry(summary=SUMMARY_NEEDLE, status="needs_action", due=None, description=None):
+    # One returned item: the four fields, never the uid.
+    return {"summary": summary, "status": status, "due": due, "description": description}
 
 
 def counts(total=0, needs_action=0, completed=0, no_status=0, unrecognized=0):
@@ -133,12 +148,20 @@ class ZoneProjectionTests(ZoneBase):
         self.assertEqual(list(rows), ["zone.home", "zone.synthetic_office", "zone.synthetic_yaml"])
         self.assertEqual(rows["zone.home"], {
             "entity_id": "zone.home", "zone_id": None, "source": "not_stored", "name": HOME_NAME,
-            "icon": "mdi:home", "radius": 100, "passive": False, "editable": True, "person_count": 1,
-            "device_tracker_count": 0, "invalid_fields": []})
+            "icon": "mdi:home", "radius": 100, "passive": False, "editable": True,
+            "latitude": LATITUDE_NEEDLE, "longitude": LONGITUDE_NEEDLE, "person_count": 1,
+            "person_ids": [PERSON_NEEDLE], "person_ids_truncated": False, "device_tracker_count": 0,
+            "device_tracker_ids": [], "device_tracker_ids_truncated": False,
+            "personal_data": ["latitude", "longitude", "person_ids"],
+            "invalid_fields": []})
         self.assertEqual(rows["zone.synthetic_office"], {
             "entity_id": "zone.synthetic_office", "zone_id": STORED_ID, "source": "storage",
             "name": "Synthetic synthetic_office", "icon": "mdi:map-marker",
-            "radius": 150.5, "passive": False, "editable": True, "person_count": 2, "device_tracker_count": 1,
+            "radius": 150.5, "passive": False, "editable": True, "latitude": LATITUDE_NEEDLE,
+            "longitude": LONGITUDE_NEEDLE, "person_count": 2, "person_ids": [PERSON_NEEDLE, "person.synthetic_b"],
+            "person_ids_truncated": False, "device_tracker_count": 1, "device_tracker_ids": [TRACKER_NEEDLE],
+            "device_tracker_ids_truncated": False,
+            "personal_data": ["device_tracker_ids", "latitude", "longitude", "person_ids"],
             "invalid_fields": []})
         self.assertEqual(rows["zone.synthetic_yaml"]["source"], "not_stored")
         self.assertEqual((rows["zone.synthetic_yaml"]["passive"], rows["zone.synthetic_yaml"]["editable"]),
@@ -147,16 +170,44 @@ class ZoneProjectionTests(ZoneBase):
             self.assertEqual(set(row), ZONE_KEYS)
         self.assertEqual([source["source"] for source in reply["sources"]], ["states", "entity_registry"])
 
-    async def test_coordinates_member_ids_and_state_never_reach_the_reply(self):
-        rendered = json.dumps(await self.run_list())
-        for needle in (str(LATITUDE_NEEDLE), str(LONGITUDE_NEEDLE), PERSON_NEEDLE, TRACKER_NEEDLE,
-                       "latitude", "longitude", "persons", "device_trackers", "name_withheld"):
+    async def test_coordinates_and_occupant_ids_are_returned_unrounded_and_marked_personal(self):
+        # HAMCP-599 (sheet B1, "your data to your own AI clients"): the
+        # coordinates leave exactly as Core holds them; ``personal_data``
+        # names every personal field the row returns.
+        reply = await self.run_list()
+        rows = self.rows(reply)
+        office = rows["zone.synthetic_office"]
+        self.assertEqual((office["latitude"], office["longitude"]), (LATITUDE_NEEDLE, LONGITUDE_NEEDLE))
+        self.assertEqual(office["personal_data"], ["device_tracker_ids", "latitude", "longitude", "person_ids"])
+        self.assertEqual(rows["zone.synthetic_yaml"]["personal_data"], ["latitude", "longitude"])
+        rendered = json.dumps(reply)
+        self.assertIn(repr(LATITUDE_NEEDLE), rendered)
+        self.assertIn(repr(LONGITUDE_NEEDLE), rendered)
+
+    async def test_a_zone_with_no_personal_value_returns_an_empty_marker(self):
+        self.values[STATES] = [zone("synthetic_bare", latitude=None, longitude=None, persons=None,
+                                    device_trackers=None)]
+        [row] = (await self.run_list())["zones"]
+        self.assertEqual(row["personal_data"], [])
+        self.assertEqual((row["latitude"], row["longitude"], row["person_ids"], row["device_tracker_ids"]),
+                         (None, None, None, None))
+        self.assertEqual(row["invalid_fields"], [])
+
+    async def test_the_state_never_reaches_the_reply(self):
+        # The state (the person count as text) is never read; the id lists
+        # and coordinates are the only personal fields, and the raw attribute
+        # names do not appear as keys.
+        reply = await self.run_list()
+        for row in reply["zones"]:
+            self.assertEqual(set(row), ZONE_KEYS)
+        rendered = json.dumps(reply)
+        for needle in ('"persons"', '"device_trackers"', "name_withheld", '"state"'):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, rendered)
 
-    async def test_home_returns_its_name_and_withholds_its_location_and_members(self):
+    async def test_home_returns_its_name_location_and_occupants(self):
         # Q-F ("QF 2"): zone.home's name is returned like every other zone's;
-        # its coordinates and member ids stay withheld (B1, C3).
+        # HAMCP-599 returns its location and occupant ids too.
         self.values[STATES] = [zone("home", HOME_NAME, persons=[PERSON_NEEDLE, "person.synthetic_b"],
                                     device_trackers=[TRACKER_NEEDLE])]
         reply = await self.run_list()
@@ -165,37 +216,89 @@ class ZoneProjectionTests(ZoneBase):
                          ("zone.home", HOME_NAME, 2, 1))
         self.assertNotIn("name_withheld", row)
         self.assertEqual(set(row), ZONE_KEYS)
-        rendered = json.dumps(reply)
-        for needle in (str(LATITUDE_NEEDLE), str(LONGITUDE_NEEDLE), PERSON_NEEDLE, TRACKER_NEEDLE,
-                       "latitude", "longitude", "persons", "device_trackers", "name_withheld"):
-            with self.subTest(needle=needle):
-                self.assertNotIn(needle, rendered)
+        self.assertEqual((row["latitude"], row["longitude"]), (LATITUDE_NEEDLE, LONGITUDE_NEEDLE))
+        self.assertEqual((row["person_ids"], row["device_tracker_ids"]),
+                         ([PERSON_NEEDLE, "person.synthetic_b"], [TRACKER_NEEDLE]))
+
+    async def test_occupant_lists_are_capped_like_group_members_with_the_full_count(self):
+        persons = [f"person.synthetic_{index:03d}" for index in range(contracts.MAX_MEMBERS + 5)]
+        trackers = [f"device_tracker.synthetic_{index:03d}" for index in range(contracts.MAX_MEMBERS)]
+        self.values[STATES] = [zone("synthetic_office", persons=persons, device_trackers=trackers)]
+        reply = await self.run_list()
+        [row] = reply["zones"]
+        self.assertEqual(row["person_ids"], persons[: contracts.MAX_MEMBERS])
+        self.assertEqual((row["person_count"], row["person_ids_truncated"]), (len(persons), True))
+        self.assertEqual(row["device_tracker_ids"], trackers)
+        self.assertEqual((row["device_tracker_count"], row["device_tracker_ids_truncated"]),
+                         (contracts.MAX_MEMBERS, False))
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]),
+                         ("partial", ["member_list_truncated"]))
+        self.assertEqual(row["invalid_fields"], [])
+
+    async def test_a_tracker_list_over_the_cap_alone_is_partial_with_the_reason(self):
+        trackers = [f"device_tracker.synthetic_{index:03d}" for index in range(contracts.MAX_MEMBERS + 1)]
+        self.values[STATES] = [zone("synthetic_office", device_trackers=trackers)]
+        reply = await self.run_list()
+        [row] = reply["zones"]
+        self.assertEqual((row["device_tracker_ids_truncated"], row["person_ids_truncated"]), (True, False))
+        self.assertEqual(reply["partial_reasons"], ["member_list_truncated"])
+
+    async def test_a_zone_member_id_is_sanitized_like_any_returned_text(self):
+        self.values[STATES] = [zone("synthetic_office", persons=[f"person.{SECRET}"])]
+        reply = await self.run_list()
+        self.assertNotIn(SECRET, json.dumps(reply))
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+    async def test_a_truncation_reason_is_kept_for_the_rows_the_page_returns_only(self):
+        persons = [f"person.synthetic_{index:03d}" for index in range(contracts.MAX_MEMBERS + 1)]
+        self.values[STATES] = [zone("synthetic_a", persons=persons), zone("synthetic_b")]
+        first = await self.run_list(limit=1)
+        self.assertEqual(first["partial_reasons"], ["member_list_truncated"])
+        second = await self.run_list(limit=1, cursor=first["next_cursor"])
+        self.assertEqual((second["partial_reasons"], second["completeness"]), ([], "complete"))
 
     async def test_absent_attributes_are_null_not_drift(self):
         row = state("zone.synthetic_bare", "0")
         self.values[STATES] = [row]
         [projected] = (await self.run_list())["zones"]
-        self.assertEqual({key: projected[key] for key in ("name", "icon", "radius", "passive", "editable",
-                                                          "person_count", "device_tracker_count")},
-                         dict.fromkeys(("name", "icon", "radius", "passive", "editable", "person_count",
-                                        "device_tracker_count")))
+        self.assertEqual({key: projected[key] for key in ZONE_KEYS - {"entity_id", "zone_id", "source",
+                                                                       "invalid_fields"}},
+                         {"name": None, "icon": None, "radius": None, "passive": None, "editable": None,
+                          **ZONE_ABSENT})
         self.assertEqual(projected["invalid_fields"], [])
 
     async def test_drifted_attributes_are_withheld_and_named(self):
         self.values[STATES] = [zone("synthetic_office", radius="100", passive="no", editable=1,
                                     persons=PERSON_NEEDLE, device_trackers=[TRACKER_NEEDLE, 7],
-                                    friendly_name=7, icon=["mdi:x"])]
+                                    friendly_name=7, icon=["mdi:x"], latitude="12.5", longitude=[1])]
         reply = await self.run_list()
         [row] = reply["zones"]
-        self.assertEqual(row["invalid_fields"], ["device_tracker_count", "editable", "icon", "name", "passive",
-                                                 "person_count", "radius"])
-        self.assertEqual({key: row[key] for key in ("name", "icon", "radius", "passive", "editable",
-                                                    "person_count", "device_tracker_count")},
-                         dict.fromkeys(("name", "icon", "radius", "passive", "editable", "person_count",
-                                        "device_tracker_count")))
+        self.assertEqual(row["invalid_fields"], ["device_tracker_count", "editable", "icon", "latitude",
+                                                 "longitude", "name", "passive", "person_count", "radius"])
+        self.assertEqual({key: row[key] for key in ZONE_KEYS - {"entity_id", "zone_id", "source",
+                                                                 "invalid_fields"}},
+                         {"name": None, "icon": None, "radius": None, "passive": None, "editable": None,
+                          **ZONE_ABSENT})
         self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["field_drift"]))
         self.assertNotIn(PERSON_NEEDLE, json.dumps(reply))
         self.assertNotIn(TRACKER_NEEDLE, json.dumps(reply))
+
+    async def test_a_coordinate_that_is_not_a_finite_in_range_number_is_withheld_and_named(self):
+        for latitude, longitude, names in (
+                (True, False, ["latitude", "longitude"]),
+                (90.0001, 180.0001, ["latitude", "longitude"]),
+                (-91, -181, ["latitude", "longitude"]),
+                (float("nan"), float("inf"), ["latitude", "longitude"]),
+                (90, -180, []),
+                (0, 0, []),
+                (-90.0, 180.0, [])):
+            with self.subTest(latitude=latitude, longitude=longitude):
+                self.values[STATES] = [zone("synthetic_office", latitude=latitude, longitude=longitude)]
+                [row] = (await self.run_list())["zones"]
+                self.assertEqual(row["invalid_fields"], names)
+                self.assertEqual((row["latitude"], row["longitude"]) == (None, None), bool(names))
+                if not names:
+                    self.assertEqual((row["latitude"], row["longitude"]), (latitude, longitude))
 
     async def test_a_boolean_radius_is_drift(self):
         self.values[STATES] = [zone("synthetic_office", radius=True)]
@@ -417,7 +520,7 @@ class TodoBase(Base):
 
 
 class TodoProjectionTests(TodoBase):
-    async def test_every_list_is_projected_with_its_counts(self):
+    async def test_every_list_is_projected_with_its_counts_and_items(self):
         reply = await self.run_list()
         self.assertEqual((reply["schema"], reply["completeness"], reply["partial_reasons"]),
                          ("todo-list-v1", "complete", []))
@@ -426,20 +529,94 @@ class TodoProjectionTests(TodoBase):
         self.assertEqual(list(rows), ["todo.synthetic_chores", "todo.synthetic_groceries"])
         self.assertEqual(rows["todo.synthetic_chores"], {
             "entity_id": "todo.synthetic_chores", "name": "Synthetic chores", "icon": "mdi:broom",
-            "supported_features": 7, "item_counts": counts(4, 1, 2, 1), "invalid_fields": []})
+            "supported_features": 7, "item_counts": counts(4, 1, 2, 1),
+            "items": [entry(), entry(status="completed"), entry(status="completed"), entry(status=None)],
+            "items_truncated": False, "invalid_fields": []})
         self.assertEqual(rows["todo.synthetic_groceries"]["item_counts"], counts(3, 2, 1))
+        self.assertEqual(rows["todo.synthetic_groceries"]["items"], [
+            entry(due=DUE_NEEDLE, description=DESCRIPTION_NEEDLE), entry(), entry(status="completed")])
         for row in rows.values():
             self.assertEqual(set(row), TODO_KEYS)
             self.assertEqual(tuple(row["item_counts"]), COUNT_KEYS)
+            for kept in row["items"]:
+                self.assertEqual(tuple(kept), ("summary", "status", "due", "description"))
         self.assertEqual([(source["source"], source["status"]) for source in reply["sources"]],
                          [("states", "complete"), ("todo_items", "complete")])
 
-    async def test_item_text_and_list_state_never_reach_the_reply(self):
+    async def test_item_text_is_returned_but_the_uid_and_list_state_are_not(self):
         rendered = json.dumps(await self.run_list())
-        for needle in (SUMMARY_NEEDLE, DESCRIPTION_NEEDLE, DUE_NEEDLE, "synthetic-uid", STATE_NEEDLE,
-                       '"state"', '"items"'):
+        for needle in (SUMMARY_NEEDLE, DESCRIPTION_NEEDLE, DUE_NEEDLE):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, rendered)
+        for needle in ("synthetic-uid", STATE_NEEDLE, '"state"', '"uid"'):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, rendered)
+
+    async def test_items_keep_core_order_and_the_cap_counts_the_rest(self):
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item("completed" if index % 2 else "needs_action", summary=f"synthetic item {index}")
+            for index in range(kept + 3)]}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertEqual([kept_item["summary"] for kept_item in row["items"]],
+                         [f"synthetic item {index}" for index in range(kept)])
+        self.assertEqual((row["item_counts"]["total"], row["items_truncated"]), (kept + 3, True))
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]),
+                         ("partial", ["todo_items_truncated"]))
+        self.assertNotIn(f"synthetic item {kept}", json.dumps(reply))
+        self.assertFalse(self.rows(reply)["todo.synthetic_groceries"]["items_truncated"])
+
+    async def test_exactly_the_cap_is_not_truncated(self):
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item()] * kept}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertEqual((len(row["items"]), row["items_truncated"], reply["partial_reasons"]),
+                         (kept, False, []))
+
+    async def test_the_truncation_reason_counts_only_for_a_returned_list(self):
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item()] * (kept + 1)}
+        reply = await self.run_list(limit=1)
+        self.assertEqual([row["entity_id"] for row in reply["todo_lists"]], ["todo.synthetic_chores"])
+        self.assertEqual(reply["partial_reasons"], ["todo_items_truncated"])
+        second = await self.run_list(limit=1, cursor=reply["next_cursor"])
+        self.assertEqual(second["partial_reasons"], [])
+
+    async def test_a_wrong_kind_item_text_is_withheld_and_named(self):
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(), item(summary=7), item(due=["2026-12-24"], description={"synthetic": 1}),
+            item(due=None, description=None)]}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertEqual(row["items"], [entry(), entry(summary=None), entry(), entry()])
+        self.assertEqual(row["invalid_fields"], ["items[1].summary", "items[2].description", "items[2].due"])
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["field_drift"]))
+        self.assertEqual(row["item_counts"], counts(4, 4))
+
+    async def test_a_drifted_item_beyond_the_cap_is_not_named(self):
+        kept = contracts_todo_kept()
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item()] * kept + [item(summary=7)]}
+        row = self.rows(await self.run_list())["todo.synthetic_chores"]
+        self.assertEqual(row["invalid_fields"], [])
+
+    async def test_a_secret_in_item_text_is_redacted(self):
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary=f"call {SECRET} today", description=f"code {SECRET}")]}
+        reply = await self.run_list()
+        self.assertNotIn(SECRET, json.dumps(reply))
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+        self.assertGreaterEqual(reply["redaction"]["redacted_field_count"], 1)
+
+    async def test_long_item_text_is_shortened(self):
+        long_text = "synthetic " * 300
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item(summary=long_text,
+                                                                           description=long_text)]}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertLessEqual(len(row["items"][0]["summary"]), contracts.MAX_TEXT + 64)
+        self.assertIn("truncated_text", reply["partial_reasons"])
 
     async def test_each_list_is_read_once_in_page_order(self):
         await self.run_list()
@@ -454,6 +631,10 @@ class TodoProjectionTests(TodoBase):
         self.assertEqual((reply["total"], reply["completeness"]), (0, "complete"))
         self.assertEqual(self.dispatched(), [STATES])
         self.assertEqual([source["source"] for source in reply["sources"]], ["states"])
+
+    def test_the_cap_is_fifteen_items(self):
+        # Up to 15 items; fewer when their JSON size passes TODO_ITEMS_MAX_BYTES (TodoByteBoundTests).
+        self.assertEqual(core_reads.TODO_ITEMS_KEPT, 15)
 
     async def test_an_empty_list_counts_zero(self):
         self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": []}
@@ -492,6 +673,130 @@ class TodoProjectionTests(TodoBase):
                          (None, ["attributes"], counts(3, 2, 1)))
 
 
+MAXIMAL_TEXT = {"ascii": "x", "cjk": "\u4efb", "supplementary": "\U0001f600"}
+
+
+class TodoByteBoundTests(TodoBase):
+    """HAMCP-599 (Codex #641 r2 R641-02): JSON escapes non-ASCII text (a CJK
+    character is 6 bytes, a supplementary one 12), so the item cap alone let 15
+    maximal items push a list row past the reply limit and the whole list was
+    omitted. The kept items are also bounded by their JSON size."""
+
+    def maximal(self, character, entity_id="todo.synthetic_chores", count=None):
+        text = character * contracts.MAX_TEXT
+        self.values[TODO_ITEMS][entity_id] = {"items": [
+            item(summary=text, due="2026-12-24", description=text)] * (count or contracts_todo_kept())}
+
+    def test_the_bound_is_measured_as_the_sanitizer_returns_text(self):
+        self.assertEqual(core_reads._TODO_TEXT_CHARS, contracts.MAX_TEXT)
+        self.assertEqual(core_reads._TODO_TRUNCATION_SUFFIX, sanitization.TRUNCATION_SUFFIX)
+
+    def test_the_hand_counted_size_equals_json_dumps(self):
+        texts = ["", "x", 'say "hi"\\', "\n\r\t\b\f\x00\x1f\x7f", "caf\u00e9", "\u4efb" * 3, "\U0001f600" * 3,
+                 "\ud800", "mixed \u4efb \U0001f600 \"\\ end"]
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(core_reads._json_text_bytes(text), len(json.dumps(text)))
+        for fields in ({"summary": "a", "status": None, "due": "2026-12-24", "description": "\u4efb\U0001f600"},
+                       {"summary": None, "status": "completed", "due": None, "description": None},
+                       {"summary": "x" * 5_000, "status": "needs_action", "due": "\u4efb" * 5_000,
+                        "description": "\U0001f600" * 2_000}):
+            with self.subTest(fields=list(fields)):
+                shown = {key: (value[:contracts.MAX_TEXT] + sanitization.TRUNCATION_SUFFIX
+                               if type(value) is str and len(value) > contracts.MAX_TEXT else value)
+                         for key, value in fields.items()}
+                self.assertEqual(core_reads._todo_entry_bytes(fields),
+                                 len(json.dumps(shown, separators=(",", ":"))) + 1)
+
+    def test_the_bound_leaves_a_list_row_room_in_the_default_reply(self):
+        self.assertLessEqual(core_reads.TODO_ITEMS_MAX_BYTES + 5_000, BUDGET)
+
+    async def test_maximal_text_keeps_the_list_and_its_counts_whatever_the_characters(self):
+        for label, character in MAXIMAL_TEXT.items():
+            for limit in (1, 20):
+                with self.subTest(text=label, limit=limit):
+                    self.maximal(character)
+                    reply = await self.run_list(limit=limit)
+                    row = self.rows(reply)["todo.synthetic_chores"]
+                    self.assertNotIn("todo.synthetic_chores", reply.get("omitted_ids", []))
+                    self.assertEqual(reply.get("omitted_oversized", 0), 0)
+                    self.assertEqual(row["item_counts"], counts(15, 15))
+                    kept = row["items"]
+                    self.assertTrue(row["items_truncated"])
+                    self.assertLess(len(kept), contracts_todo_kept())
+                    self.assertLessEqual(len(json.dumps(kept, separators=(",", ":"))),
+                                         core_reads.TODO_ITEMS_MAX_BYTES)
+                    self.assertIn("todo_items_truncated", reply["partial_reasons"])
+                    self.assertEqual(reply["completeness"], "partial")
+                    self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
+
+    async def test_the_items_kept_are_the_first_ones_in_core_order(self):
+        for label, character in MAXIMAL_TEXT.items():
+            with self.subTest(text=label):
+                text = character * contracts.MAX_TEXT
+                self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+                    item(summary=f"{index:02d}{text}") for index in range(contracts_todo_kept())]}
+                kept = self.rows(await self.run_list(limit=1))["todo.synthetic_chores"]["items"]
+                self.assertGreaterEqual(len(kept), 1)
+                self.assertEqual([entry["summary"][:2] for entry in kept],
+                                 [f"{index:02d}" for index in range(len(kept))])
+
+    async def test_a_page_of_maximal_lists_pages_without_omitting_a_list(self):
+        for label, character in MAXIMAL_TEXT.items():
+            with self.subTest(text=label):
+                self.values[STATES] = [state(f"todo.synthetic_{index:02d}", "15") for index in range(4)]
+                self.values[TODO_ITEMS] = {}
+                for row in self.values[STATES]:
+                    self.maximal(character, row["entity_id"])
+                seen, cursor = [], None
+                for _page in range(10):
+                    arguments = {"limit": 4} | ({"cursor": cursor} if cursor else {})
+                    reply = await self.run_list(**arguments)
+                    self.assertEqual(reply.get("omitted_ids", []), [])
+                    self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
+                    for row in reply["todo_lists"]:
+                        self.assertEqual(row["item_counts"], counts(15, 15))
+                        self.assertGreaterEqual(len(row["items"]), 1)
+                        seen.append(row["entity_id"])
+                    if not reply["has_more"]:
+                        break
+                    self.assertEqual(reply["page_limit_reason"], "response_size_limit")
+                    cursor = reply["next_cursor"]
+                self.assertEqual(seen, [f"todo.synthetic_{index:02d}" for index in range(4)])
+
+    async def test_a_list_that_fits_is_not_truncated(self):
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary="x" * 200, description="y" * 200)] * contracts_todo_kept()}
+        row = self.rows(await self.run_list())["todo.synthetic_chores"]
+        self.assertEqual((len(row["items"]), row["items_truncated"]), (contracts_todo_kept(), False))
+
+    async def test_an_item_that_alone_passes_the_bound_drops_every_item_and_says_so(self):
+        text = "\U0001f600" * contracts.MAX_TEXT
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary=text, due=text, description=text)] * 3}
+        reply = await self.run_list()
+        row = self.rows(reply)["todo.synthetic_chores"]
+        self.assertEqual((row["items"], row["items_truncated"], row["item_counts"]["total"]), ([], True, 3))
+        self.assertIn("todo_items_truncated", reply["partial_reasons"])
+
+    async def test_text_past_the_sanitizer_length_is_measured_as_the_sanitizer_returns_it(self):
+        # 100 000 raw characters are returned as 1024 plus the suffix, so they cost what a maximal field costs.
+        text = "x" * 100_000
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [item(summary=text)] * 2}
+        row = self.rows(await self.run_list())["todo.synthetic_chores"]
+        self.assertEqual((len(row["items"]), row["items_truncated"]), (2, False))
+
+    async def test_redacted_item_text_still_fits_the_reply_limit(self):
+        text = (f"{SECRET} " * 200)[:contracts.MAX_TEXT]
+        self.values[TODO_ITEMS]["todo.synthetic_chores"] = {"items": [
+            item(summary=text, description=text)] * contracts_todo_kept()}
+        reply = await self.run_list(limit=1)
+        self.assertNotIn(SECRET, json.dumps(reply))
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
+
+
+
 class TodoSourceTests(TodoBase):
     async def test_one_failed_list_is_null_and_partial(self):
         self.values[TODO_ITEMS]["todo.synthetic_chores"] = RuntimeError("synthetic")
@@ -502,12 +807,15 @@ class TodoSourceTests(TodoBase):
         self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["item_counts_unavailable"]))
         [todo_source] = [source for source in reply["sources"] if source["source"] == "todo_items"]
         self.assertEqual((todo_source["status"], todo_source["partial"]), ("partial", ["item_failures"]))
+        self.assertEqual((rows["todo.synthetic_chores"]["items"], rows["todo.synthetic_chores"]["items_truncated"]),
+                         (None, False))
 
     async def test_every_list_failing_is_null_and_partial(self):
         for name in self.values[TODO_ITEMS]:
             self.values[TODO_ITEMS][name] = RuntimeError("synthetic")
         reply = await self.run_list()
         self.assertEqual([row["item_counts"] for row in reply["todo_lists"]], [None, None])
+        self.assertEqual([row["items"] for row in reply["todo_lists"]], [None, None])
         self.assertEqual(reply["partial_reasons"], ["item_counts_unavailable"])
         [todo_source] = [source for source in reply["sources"] if source["source"] == "todo_items"]
         self.assertEqual(todo_source["status"], "unavailable")
@@ -731,9 +1039,12 @@ class RegistrationTests(unittest.TestCase):
                 self.assertEqual((annotations.readOnlyHint, annotations.destructiveHint,
                                   annotations.idempotentHint, annotations.openWorldHint), (True, False, True, False))
                 self.assertIn("Read-only", tool.description)
-        self.assertIn("Latitude, longitude and the person and tracker ids are never returned",
-                      " ".join(zones.description.split()))
-        self.assertIn("No item's text", " ".join(todo.description.split()))
+        description = " ".join(zones.description.split())
+        self.assertIn("latitude and longitude (unrounded) and the person and device tracker ids", description)
+        self.assertIn("personal_data names the ones a zone returns", description)
+        self.assertNotIn("never returned", description)
+        self.assertIn("first 15 items (summary, status, due, description", " ".join(todo.description.split()))
+        self.assertNotIn("No item's text", todo.description)
 
     def test_registered_routed_and_cataloged(self):
         for contract, policy_id, requirements in (
@@ -758,6 +1069,27 @@ class RegistrationTests(unittest.TestCase):
                                  ("none", contract.profile, "engineering"))
                 self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS[name], requirements)
                 self.assertEqual(set(contract.requirements), set(requirements))
+
+    def test_the_disclosed_semantics_change_bumps_the_trust_profile(self):
+        # HAMCP-599 (Codex #641 R641-01): the capability text and the profile
+        # id change with what the read returns; schema and policy ids do not.
+        for contract, profile, schema, policy_id, returned, never in (
+                (ZONES, "zone-list-read-v2", "zone-list-v1", "zone_list_read_v1",
+                 ("latitude and longitude", "person and device tracker ids", "personal_data"),
+                 ("without coordinates", "never read out")),
+                (TODO, "todo-list-read-v2", "todo-list-v1", "todo_list_read_v1",
+                 ("first 15 items", "summary, status, due date and description"),
+                 ("without item text", "no item summary"))):
+            with self.subTest(contract.name):
+                self.assertEqual((contract.profile, contract.schema), (profile, schema))
+                [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == contract.name]
+                self.assertEqual(matrix["trust_profile"], profile)
+                self.assertEqual(routing.ANALYTICAL_PROVIDER_POLICIES[contract.name]["policy_id"], policy_id)
+                text = matrix["required_semantics"] + " " + matrix["security_justification"]
+                for phrase in returned:
+                    self.assertIn(phrase, text)
+                for phrase in never:
+                    self.assertNotIn(phrase, text)
 
     def test_cursor_audit_entries(self):
         for name in (ZONES.name, TODO.name):
@@ -838,6 +1170,40 @@ class CoreRowTests(unittest.TestCase):
             item(), item(), item("completed"), item(None), {"uid": "x"}]})
         self.assertEqual((result.status, result.partial), (core.COMPLETE, ()))
         self.assertEqual(dict(result.value), counts(5, 2, 1, 2))
+
+    def test_items_are_kept_in_order_without_the_uid(self):
+        result = core_reads.project_todo_items({"items": [
+            item(description=DESCRIPTION_NEEDLE, due=DUE_NEEDLE), item("completed", summary="second"),
+            {"uid": "synthetic-uid"}]})
+        self.assertEqual([(fields, invalid) for fields, invalid in result.entries], [
+            (entry(due=DUE_NEEDLE, description=DESCRIPTION_NEEDLE), ()),
+            (entry("second", "completed"), ()),
+            (entry(None, None), ())])
+        self.assertEqual(result.dropped, 0)
+        self.assertNotIn("synthetic-uid", repr(result))
+
+    def test_items_past_the_cap_are_counted_not_kept(self):
+        kept = core_reads.TODO_ITEMS_KEPT
+        result = core_reads.project_todo_items({"items": [item()] * (kept + 4)})
+        self.assertEqual((len(result.entries), result.dropped, result.value["total"]), (kept, 4, kept + 4))
+        result = core_reads.project_todo_items({"items": [item()] * kept})
+        self.assertEqual((len(result.entries), result.dropped), (kept, 0))
+
+    def test_item_text_of_the_wrong_kind_is_withheld_and_named(self):
+        result = core_reads.project_todo_items({"items": [
+            item(), item(summary=7, due=1.5, description=["x"]), item(status="synthetic")]})
+        self.assertEqual(result.entries[1], (entry(None, "needs_action"), (
+            "items[1].summary", "items[1].due", "items[1].description")))
+        # An unrecognized status is counted and withheld unnamed.
+        self.assertEqual(result.entries[2], (entry(status=None), ()))
+        self.assertEqual(result.value["unrecognized"], 1)
+
+    def test_a_bad_item_is_an_empty_entry(self):
+        for bad in ("needs_action", None, ["x"], 7):
+            with self.subTest(bad=bad):
+                result = core_reads.project_todo_items({"items": [bad]})
+                self.assertEqual(result.entries, ((entry(None, None), ()),))
+                self.assertEqual(result.value["unrecognized"], 1)
 
     def test_unrecognized_items_are_drift(self):
         for bad in (item("synthetic"), item(7), item(["needs_action"]), "needs_action", None, ["x"]):
@@ -934,7 +1300,7 @@ class ParityTests(unittest.TestCase):
         "editable": ("field", "editable"), "source": ("field", "source"),
         "persons": ("field", "person_count"), "device_trackers": ("field", "device_tracker_count"),
         "zones": ("reply", "zones"), "count": ("reply", "returned"),
-        "latitude": ("excluded", "C3: coordinates withheld"), "longitude": ("excluded", "C3: coordinates withheld"),
+        "latitude": ("field", "latitude"), "longitude": ("field", "longitude"),
         "zone": ("excluded", "one zone's detail; ha_get_zone stays (B1)"),
         "message": ("excluded", "ha-mcp's own advice text"), "warnings": ("excluded", "the envelope's warnings"),
         "success": ("excluded", "the Engineering envelope reports success and errors"),
@@ -944,8 +1310,8 @@ class ParityTests(unittest.TestCase):
         "supported_features": ("field", "supported_features"), "status": ("field", "item_counts"),
         "todo_lists": ("reply", "todo_lists"), "count": ("reply", "returned"),
         "state": ("excluded", "the open item count; item_counts holds it"),
-        "items": ("excluded", "C4: no item text"), "summary": ("excluded", "C4: no item text"),
-        "uid": ("excluded", "C4: item ids are not returned"),
+        "items": ("field", "items"), "summary": ("field", "items"),
+        "uid": ("excluded", "HAMCP-599: the item uid is not returned"),
         "status_filter": ("excluded", "an argument of the item read; ha_get_todo stays (B1)"),
         "message": ("excluded", "ha-mcp's own advice text"), "warnings": ("excluded", "the envelope's warnings"),
         "success": ("excluded", "the Engineering envelope reports success and errors"),
@@ -965,14 +1331,17 @@ class ParityTests(unittest.TestCase):
 
 
 class ProjectionUnitTests(unittest.TestCase):
-    def test_zone_projection_does_not_depend_on_location_or_member_ids(self):
-        first = projections.project_zone(zone("synthetic_a", persons=["person.a"]))
-        second = projections.project_zone(zone(
-            "synthetic_a", latitude=1.0, longitude=2.0, persons=["person.b"], device_trackers=[]))
-        self.assertEqual(first, second)
-        fields, invalid = first
-        self.assertEqual(invalid, [])
-        self.assertFalse({"latitude", "longitude", "persons", "device_trackers", "state"} & set(fields))
+    def test_zone_projection_returns_location_and_occupants_and_never_the_state(self):
+        fields, invalid, own = projections.project_zone(zone(
+            "synthetic_a", persons=["person.a"], device_trackers=["device_tracker.a"]))
+        self.assertEqual((invalid, own), ([], set()))
+        self.assertEqual((fields["latitude"], fields["longitude"]), (LATITUDE_NEEDLE, LONGITUDE_NEEDLE))
+        self.assertEqual((fields["person_ids"], fields["device_tracker_ids"]),
+                         (["person.a"], ["device_tracker.a"]))
+        self.assertFalse({"persons", "device_trackers", "state"} & set(fields))
+        other, _, _ = projections.project_zone(zone("synthetic_a", latitude=1.0, longitude=2.0,
+                                                    persons=["person.b"], device_trackers=[]))
+        self.assertNotEqual(fields, other)
 
     def test_todo_projection_reads_no_state(self):
         fields, invalid = projections.project_todo_list({"state": STATE_NEEDLE, "attributes": {"icon": "mdi:x"}})
@@ -984,8 +1353,8 @@ class ProjectionUnitTests(unittest.TestCase):
         for attributes in (["synthetic"], "synthetic", 7, None):
             with self.subTest(attributes=attributes):
                 self.assertEqual(projections.project_zone({"attributes": attributes}), (
-                    {"name": None, "icon": None, "radius": None, "passive": None,
-                     "editable": None, "person_count": None, "device_tracker_count": None}, ["attributes"]))
+                    {"name": None, "icon": None, "radius": None, "passive": None, "editable": None,
+                     **ZONE_ABSENT}, ["attributes"], set()))
                 self.assertEqual(projections.project_todo_list({"attributes": attributes}),
                                  ({"name": None, "icon": None, "supported_features": None}, ["attributes"]))
 

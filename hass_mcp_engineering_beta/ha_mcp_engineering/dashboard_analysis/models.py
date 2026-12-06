@@ -29,6 +29,7 @@ _ENUMS = {
     "reason": {"unsupported_component", "dynamic_value", "malformed_selector", "source_partial",
                "structural_limit", "item_limit", "reference_limit", "source_gate_pending"},
     "provider": {"direct_ha_api", "upstream_dashboard"},
+    "frontend_profile_basis": {"exact", "newest_reviewed_at_or_below", "none_reviewed"},
 }
 _COUNTS = {"examined", "retained", "omitted", "invalid", "duplicate"}
 _FLAGS = {"complete", "sanitized", "processing_truncated", "non_atomic", "conditional", "source_projection_exact", "default_rules_applicable"}
@@ -38,7 +39,7 @@ _ITEM_KEYS = {"kind", "id", "pointer", "entity_id", "availability", "provenance"
               "service", "target_expansion", "confirmation", "rule_id", "reason", "conditional",
               "source_projection_exact", "target_references", "slot"}
 _HEADER_KEYS = {"model", "requested_path", "canonical_path", "core_version", "frontend_commit",
-                "default_rules_applicable",
+                "default_rules_applicable", "frontend_profile_basis", "frontend_profile_core",
                 "config_hash", "engineering_config_hash", "projection_hash", "coverage", "sources",
                 "collection_started_at", "collection_finished_at", "non_atomic", "counts", "transport", "authority"}
 
@@ -53,6 +54,9 @@ def _scalar(key, value, known_secrets):
         valid = type(value) is bool
     elif key == "failure":
         valid = value is None or (type(value) is str and value in c.REASONS)
+    elif key == "frontend_profile_core":
+        valid = value is None or (type(value) is str
+                                  and re.fullmatch(r"[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}", value) is not None)
     elif type(value) is str and len(value) <= 256:
         valid = bool(
             (key == "model" and value == c.MODEL)
@@ -125,6 +129,10 @@ def validate_projection(header, items, *, known_secrets=()):
                     _scalar(k, v, known_secrets)
         else:
             _scalar(key, value, known_secrets)
+    if ("frontend_profile_basis" in header) != ("frontend_profile_core" in header) or (
+            "frontend_profile_basis" in header
+            and (header["frontend_profile_core"] is None) != (header["frontend_profile_basis"] == "none_reviewed")):
+        raise c.AnalysisError("malformed_response")
     for item in items:
         if type(item) is not dict or set(item) - _ITEM_KEYS or not {"kind", "pointer"} <= set(item):
             raise c.AnalysisError("malformed_response")

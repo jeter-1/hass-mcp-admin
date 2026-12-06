@@ -45,6 +45,7 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
 )
 from test_ha_mcp_production_readmission import _GatewayTransport, _settings  # noqa: E402
 from support.ha_mcp_captures import capture  # noqa: E402  (HAMCP-437)
+from support.core_signed_reference_required import signed_reference_required
 
 FIXTURE_DIR = ROOT / "tests/fixtures/ha_mcp_9_1_0/device"
 FIXTURE = json.loads((FIXTURE_DIR / "device-results.json").read_text(encoding="utf-8"))
@@ -987,6 +988,7 @@ class HealthRadioSectionTests(unittest.IsolatedAsyncioTestCase):
 # Section 5: Core child-device binding
 # ---------------------------------------------------------------------------
 
+@signed_reference_required
 class CoreChildDeviceBindingTests(unittest.IsolatedAsyncioTestCase):
     PROFILES = (CHILD_DEVICE_PROBE_PROFILE, CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE)
 

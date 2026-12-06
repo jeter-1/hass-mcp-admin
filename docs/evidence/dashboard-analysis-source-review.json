@@ -511,7 +511,8 @@
         "frontend_version": "20261028.8"
       }
     },
-    "unmapped_core": "frontend_commit reports the profile commit and default_rules_applicable is false; built-in defaults stay off (source_gate_pending)",
+    "unmapped_core": "a Core older than every listed release, or a version that is not a plain release number, reports the profile commit with default_rules_applicable false; built-in defaults stay off (source_gate_pending)",
+    "newer_unlisted_core": "HAMCP-603 (O9 F): a newer Core that is not listed uses the frontend of the newest listed release at or below it; that frontend build was not itself reviewed, so frontend_commit discloses the commit used",
     "frontend_execution": false,
     "source_handling": "downloaded frontend source was hash-checked against the git tree blobs and read or diffed only; it was never built or run",
     "blob_identity": {

@@ -89,6 +89,8 @@ def validate_settings(settings: Settings) -> None:
         errors.append(
             f"access_secret is unset or shorter than {MIN_ACCESS_SECRET_LENGTH} characters"
         )
+    elif settings.access_secret.isdigit():
+        errors.append("access_secret must not consist only of digits")
     if not 1 <= settings.port <= 65535:
         errors.append("port must be between 1 and 65535")
     if not 1 <= settings.ingress_port <= 65535:
@@ -757,6 +759,8 @@ async def _serve(settings: Settings) -> None:
     )
     notification_task = None
     if notification_manager is not None and notification_manager.configured:
+        # HAMCP-610: the same configured service carries the trace watch push.
+        TRACE_SNAPSHOTS.attach_notifier(notification_manager)
         notification_manager.reconcile_pending(
             GOVERNANCE.require().pending_external_reviews()
         )

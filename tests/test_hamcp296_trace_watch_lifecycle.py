@@ -197,8 +197,8 @@ class WarningTests(LifecycleCase):
     async def test_expiring_soon_uses_the_smaller_of_24h_and_half_the_term(self):
         # HAMCP-546 (C3): the window now scales with the term (a tenth, kept
         # in [24 h, 168 h], at most half). For these 72 h and 4 h terms it is
-        # still 24 h and 2 h; tests/test_hamcp546_trace_watch_survival.py
-        # covers longer terms.
+        # 36 h (HAMCP-610 raised the floor to 48 h, so half the term) and 2 h;
+        # tests/test_hamcp546_trace_watch_survival.py covers longer terms.
         await self.add("long", duration_hours=72)
         await self.add("short", duration_hours=4)
         value = await self.listed()
@@ -217,7 +217,7 @@ class WarningTests(LifecycleCase):
         # HAMCP-546 (C-6): the lifecycle field reports the window's cap, now
         # 168 h; each watch row and notice item carries its own window.
         self.assertEqual(value["lifecycle"]["warning_window_hours"], c.EXPIRY_WARNING_HOURS)
-        self.assertEqual(value["watches"][0]["warning_window_hours"], 24)
+        self.assertEqual(value["watches"][0]["warning_window_hours"], 36)
         self.assertTrue(value["watches"][0]["expiring_soon"])
 
     async def test_refusals_carry_the_lifecycle_block(self):

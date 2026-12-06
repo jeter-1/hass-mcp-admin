@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ha_mcp_engineering.f3.contracts import F3_ADAPTER_CONTRACT_MODEL
@@ -28,6 +29,7 @@ from ..governance import dashboard_metadata
 from ..governance import scene_configuration
 from ..governance.normalize import stable_hash
 from ..governance.resources import (
+    _STORAGE_HELPER_CORE_DEFAULTS,
     configuration_write_config,
     normalize_resource_config,
     resource_fingerprint,
@@ -44,6 +46,40 @@ from .models import (
 
 
 SUPPORTED_ACTIONS = frozenset({"create", "update"})
+
+STATE_READBACK_INCOMPLETE = "readback_incomplete"
+RUNTIME_VALUE_CLEARED = "runtime_value_cleared"
+INPUT_TEXT_STATE_LENGTH = "input_text_state_length"
+INPUT_TEXT_STATE_INITIAL_UNAPPLIED = "input_text_state_initial_unapplied"
+
+
+class StateReadbackIncomplete(Exception):
+    """The runtime state could not be read; carries no state or message."""
+
+
+@dataclass(frozen=True)
+class StateReadbackEffect:
+    """Closed categories from a runtime-state readback, never a state value."""
+
+    mismatches: tuple[str, ...] = ()
+    codes: tuple[str, ...] = ()
+
+    def apply(self, comparison: Any) -> Any:
+        """Fold a state mismatch into the configuration comparison."""
+
+        if not self.mismatches:
+            return comparison
+        return replace(
+            comparison,
+            semantic_match=False,
+            mismatch_categories=(
+                *comparison.mismatch_categories,
+                *self.mismatches,
+            ),
+        )
+
+
+NO_STATE_READBACK = StateReadbackEffect()
 
 CAPABILITY_IDENTITIES = {
     ("automation", "create"): "create_automation_configuration",
@@ -255,12 +291,29 @@ class ConfigurationStrategy(ABC):
         del operation, provider_config
         return nullcontext()
 
+    async def observe_state(
+        self,
+        gateway: Any,
+        target_id: str,
+        proposed_config: dict[str, Any],
+        observed: dict[str, Any] | None,
+    ) -> StateReadbackEffect:
+        """Runtime-state readback after the configuration readback.
+
+        The default reads nothing.  A strategy that overrides it raises
+        ``StateReadbackIncomplete`` when the state cannot be read.
+        """
+
+        del gateway, target_id, proposed_config, observed
+        return NO_STATE_READBACK
+
     def read_error_code(self, exc: BaseException) -> str:
         del exc
         return "resource_read_unavailable"
 
     def observe_error_code(self, exc: BaseException) -> str:
-        del exc
+        if isinstance(exc, StateReadbackIncomplete):
+            return STATE_READBACK_INCOMPLETE
         return "readback_unavailable"
 
     def dispatch_error_codes(self, exc: BaseException) -> tuple[str, ...]:
@@ -452,6 +505,59 @@ class InputTextConfigurationStrategy(_HelperConfigurationStrategy):
         "pattern",
         "unit_of_measurement",
     )
+
+    async def observe_state(
+        self,
+        gateway: Any,
+        target_id: str,
+        proposed_config: dict[str, Any],
+        observed: dict[str, Any] | None,
+    ) -> StateReadbackEffect:
+        """Check the runtime value after an input_text settings update.
+
+        Core re-validates the current value against the new settings: a value
+        that no longer fits is replaced by the new ``initial`` when that is
+        valid, else cleared (Core 2026.12.0 input_text/entity.py
+        ``async_update_config``).  Only the state's length and whether it is
+        unknown are read.  The pattern is never evaluated here, so a state
+        that violates a changed pattern is not detected.
+        """
+
+        if observed is None:
+            return NO_STATE_READBACK
+        try:
+            shape = await gateway.read_entity_state(target_id)
+        except Exception as exc:
+            raise StateReadbackIncomplete from exc
+        status = shape.get("status") if isinstance(shape, dict) else None
+        length = shape.get("length") if isinstance(shape, dict) else None
+        defaults = _STORAGE_HELPER_CORE_DEFAULTS["input_text"]
+        minimum = proposed_config.get("min", defaults["min"])
+        maximum = proposed_config.get("max", defaults["max"])
+        if not (
+            _plain_int(minimum)
+            and _plain_int(maximum)
+            and minimum <= maximum
+        ):
+            raise StateReadbackIncomplete
+        if status == "present" and _plain_int(length):
+            if length < minimum or length > maximum:
+                return StateReadbackEffect(
+                    mismatches=(INPUT_TEXT_STATE_LENGTH,)
+                )
+            return NO_STATE_READBACK
+        if status == "unknown":
+            initial = proposed_config.get("initial")
+            if isinstance(initial, str) and minimum <= len(initial) <= maximum:
+                return StateReadbackEffect(
+                    mismatches=(INPUT_TEXT_STATE_INITIAL_UNAPPLIED,)
+                )
+            return StateReadbackEffect(codes=(RUNTIME_VALUE_CLEARED,))
+        raise StateReadbackIncomplete
+
+
+def _plain_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 class TimerConfigurationStrategy(_HelperConfigurationStrategy):

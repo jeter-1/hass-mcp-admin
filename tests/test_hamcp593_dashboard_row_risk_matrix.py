@@ -387,7 +387,8 @@ class NamedGapTests(_MatrixHarness):
     """Shapes the risk module does not classify (HAMCP-593 named gaps).
 
     These pin current behavior so a later change is visible; they do not
-    assert that the behavior is correct.
+    assert that the behavior is correct.  (HAMCP-597 closed the tile toggle
+    feature gap; the other shapes below remain open.)
     """
 
     async def test_switch_tile_icon_default_toggle_is_unclassified(self):
@@ -401,10 +402,10 @@ class NamedGapTests(_MatrixHarness):
         )
         self.assert_outcome(created, stored, update, [], high_count=0)
 
-    async def test_switch_tile_toggle_feature_is_unclassified(self):
-        # Gap: the ``toggle`` card feature renders a switch toggle
-        # (hui-toggle-card-feature.ts:38-48), but ``features`` are classified
-        # only for area-controls and for high-consequence card entities.
+    async def test_switch_tile_toggle_feature_is_classified_as_a_toggle(self):
+        # HAMCP-597 gap 2 (was a pinned gap): the ``toggle`` card feature
+        # renders a switch toggle (hui-toggle-card-feature.ts:38-48) and is
+        # now flagged as a toggle at the feature, like any other toggle.
         created, stored, update = await self.plan(
             background_dashboard(0),
             insert_cards([
@@ -414,10 +415,13 @@ class NamedGapTests(_MatrixHarness):
             ]),
         )
         self.assertEqual(
-            {item["category"] for item in self.changed(update)}, {"more_info"}
+            {item["category"] for item in self.changed(update)},
+            {"more_info", TOGGLE},
         )
-        self.assertEqual(self.changed_at(update, f"{CARD}/features"), set())
-        self.assert_standard(created, stored, update)
+        self.assertEqual(
+            self.changed_at(update, f"{CARD}/features/0"), {TOGGLE}
+        )
+        self.assert_elevated(created, stored, update)
 
     async def test_bare_lock_id_in_glance_or_heading_has_no_disclosure(self):
         # Gap (disclosure only): the object item is reported display-only,

@@ -36,6 +36,7 @@ from ha_mcp_engineering.security_metadata import (
 from ha_mcp_engineering.signed_registry import canonical_json
 
 from core_lane_proof import transition
+from core_registry_contract_lane import signed_reference_lane
 import lane_failure_diagnostics as diagnostics
 from lane_session import lane_session
 
@@ -149,6 +150,7 @@ def digest(value):
                                      ensure_ascii=False).encode()).hexdigest()
 
 
+@signed_reference_lane
 @diagnostics.checked("helper_setup", "helper_contract")
 async def run(configured, entry, directory, *, mode):
     """Run only security_metadata; caller owns startup, identity and teardown proof."""

@@ -1649,6 +1649,9 @@ class _AuditedConfigurationGateway:
     async def delete_state_exists(self, entity_id):
         return await self.delegate.delete_state_exists(entity_id)
 
+    async def read_entity_state(self, entity_id):
+        return await self.delegate.read_entity_state(entity_id)
+
     async def delete_consumer_fingerprint(self, entity_id):
         return await self.delegate.delete_consumer_fingerprint(entity_id)
 
