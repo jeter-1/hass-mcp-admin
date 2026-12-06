@@ -7,18 +7,43 @@ This document is an implementation and operator contract, not release authority.
 
 ## What changes for a later Core release
 
-A compatible Core release can be admitted by reviewed, signed data while the
-Engineering executable stays unchanged. A reviewer must establish applicability
-of existing contracts to that exact release. New semantics, adapters or action
-families still require implementation and a new Engineering release. Version
-prefixes, successful probes and a patch number never create authority.
+> **2.15.0 (Engineering 2.4.2-beta.19), [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md).**
+> Josh, 2026-12-04, "Q3 156 replaces it, close it" (D3): this document's former
+> exact-version rule and ADR-007-COMPATIBILITY-FAMILY-ADMISSION are superseded
+> for Core. A Core release without an exact entry is now admitted per capability
+> on its own capability checks, provided the signed registry is fresh and no
+> denial or revocation applies. A signed denial or revocation still wins. The
+> history sections below describe the exact-entry path, which remains valid
+> authority and is unchanged. ADR-007-GOVERNED-OPERATIONAL-ADMINISTRATION is a
+> different ADR and is not affected. ha-mcp keeps its exact registry in 2.15 and
+> is removed in 2.16.
+
+A compatible Core release is admitted per capability, on that capability's own
+checks, while the Engineering executable stays unchanged, provided the signed
+registry is fresh. An exact reviewed or signed entry is no longer needed for a
+capability whose checks pass. New semantics, adapters or action families still
+require implementation and a new Engineering release. Version prefixes,
+successful probes and a patch number never create authority on their own: the
+authority is a fresh signed registry plus compiled contracts plus the capability
+checks together. Only plain `YYYY.M.P` versions get the default probe profile.
+A stale or unreachable registry admits nothing new by capability; compiled exact
+authority is unaffected.
 
 The runtime has three independent inputs:
 
 1. Compiled capability and probe profiles define the only executable contracts.
-2. Compiled exact authority or a verified Core registry record selects those
-   contracts for an exact release. A signed denial takes precedence over either.
-3. Two fresh authenticated Core observations must meet the selected contracts.
+2. Authority selects those contracts for the observed release, in this order: a
+   signed denial or revocation of the exact version wins and selects nothing;
+   compiled exact authority; an exact signed reference matching the compiled
+   profile on profile id, profile version, adapter id and contract fingerprint;
+   otherwise, with a fresh signed registry, the capability's own checks
+   (`verified_capability_checks`). A signed reference that no longer matches the
+   compiled profile reports `signed_reference_stale` and is treated the same way.
+   `CAPABILITY_CHECK_EXCLUSIONS` (empty today) can require an exact signed
+   reference for a named capability.
+3. Two fresh authenticated Core observations must meet the selected contracts. A
+   capability whose observations fail is isolated individually with a closed
+   reason; unrelated capabilities stay admitted.
 
 All three remain necessary. Registry data cannot add a URL, tool, provider,
 argument or code. Core authority is independent of ha-mcp read admission and
@@ -27,6 +52,12 @@ corrected ha-mcp 8.4.3 device adapter at catalog publication and final acquisiti
 Signed references to unknown capabilities/profiles or mismatched fingerprints
 do not enable them; a mismatch affects only capabilities whose prerequisites
 fail. An unknown probe profile supplies no new-release authority.
+
+Writes follow the same rule where Engineering reads the result back and confirms
+it: 13 of the 17 write families are admitted on their capability checks, with
+external approval, exact target binding, pre-dispatch refresh and readback
+unchanged. Notify, backup creation, reload and the restarts keep their exact
+version pins; they are operational providers, not Core capability profiles.
 
 Governed helper planning also consumes this exact semantic applicability.
 The consumed dependency-build authority issues in-memory evidence binding the
@@ -106,6 +137,29 @@ data-driven mechanism, not compatibility of a real Core release. Release admissi
 still requires exact upstream review, disposable integration validation, separate
 registry review/signing/publication and authorized installed acceptance. No new
 production registry entry, release version or deployment is supplied by this change.
+
+## Update notes
+
+What a capability check proves: shape, not meaning. A check confirms that a
+response has the fields and types the compiled contract expects. A value-level
+change inside a field the probe only type-checks passes every check. This is the
+cost of admitting a patch without an exact review (ADR-025, HAMCP-604
+Superseded), so read the Core release notes for changes of this kind before
+relying on a new Core for the affected capability.
+
+Known from Core 2026.12.0, recorded in the 2.15.0 build evidence (HAMCP-603 C1
+and C2) and not re-run for this document; a probe cannot see these:
+
+- Statistics: the `change` offset units differ.
+- `search/related`: entity resolution changed.
+- Lovelace: the `mode` field was removed.
+- Automation and script configuration: an HTTP 400 response carries an `errors`
+  array.
+- `input_text`: an invalid value is cleared instead of rejected.
+- Long-lived access token reads cause a `last_used_at` write.
+- `ssl_peer_certificate_remote` is new.
+
+Add to this list when a later Core release shows another value-level change.
 
 ## Runtime lifecycle
 

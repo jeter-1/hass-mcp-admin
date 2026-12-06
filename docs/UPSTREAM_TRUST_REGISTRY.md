@@ -107,6 +107,11 @@ decision described by
 [`ADR-007`](architecture/ADR-007-COMPATIBILITY-FAMILY-ADMISSION.md). That family
 record is not signed wildcard authority and cannot admit an unlisted release.
 
+> Annotation (2.15.0): ADR-007's family admission is superseded by
+> [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md) for
+> Core. ha-mcp entries stay exact in 2.15 and ha-mcp is removed in 2.16. The text
+> above is unchanged history.
+
 The exact 8.2.0 entry is a full independent review rather than an 8.1.x family
 admission. It binds the annotated tag object, source commit/tree/archive,
 standalone and add-on OCI identities, the complete 78-tool catalog, and the
