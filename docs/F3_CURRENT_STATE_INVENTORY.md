@@ -9,7 +9,9 @@ This document records current behavior before F3 implementation. It is not a
 runtime migration, a new operation, or authority to dispatch. Current behavior
 remains governed by [Change governance](CHANGE_GOVERNANCE.md),
 [Operational administration](OPERATIONAL_ADMINISTRATION.md),
-[ADR-007](architecture/ADR-007-GOVERNED-OPERATIONAL-ADMINISTRATION.md), and
+[ADR-007](architecture/ADR-007-GOVERNED-OPERATIONAL-ADMINISTRATION.md)
+(governed operational administration; not the superseded
+`ADR-007-COMPATIBILITY-FAMILY-ADMISSION`, see ADR-025), and
 [ADR-008](architecture/ADR-008-DURABLE-EXECUTION-TASKS.md).
 
 ## Beta 17 disposition

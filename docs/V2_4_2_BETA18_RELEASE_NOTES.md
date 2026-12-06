@@ -310,6 +310,10 @@ planned for 2.15.
   build is planned for 2.15. Admission basis B and read-only scope C are
   decided ("QC B+C"); the supersession of ADR-007 and the registry
   exact-version rule still need Josh's word at the 2.15 build.
+  *(Annotation, 2.15.0: Josh gave that word on 2026-12-04, "Q3 156 replaces it,
+  close it", and revised the write scope to read-back writes (D2). See
+  [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md). This
+  note is unchanged history.)*
 - **`caller_id` (HAMCP-575, #601).** Docs only: `caller_id` in audit
   records is a hash of the client address. Every client behind the same
   relay peer, such as the Nabu Casa path, shares one value and one

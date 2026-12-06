@@ -22,7 +22,6 @@ from .probe_profiles import CoreProbeProfile, compiled_probe_profile
 MAX_CORE_PROBE_BYTES = 4_000_000
 MAX_CORE_PROBE_ITEMS = 20_000
 MAX_CORE_PROBE_RECONNECTS = 1
-CORE_2026_9_VERSIONS = frozenset({"2026.9.0", "2026.9.1"})
 AUTOMATION_CONTRACT_PROBE_ENTITY_ID = (
     "automation.ha_mcp_engineering_contract_probe_0000000000000000"
 )

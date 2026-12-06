@@ -23,9 +23,6 @@ DEVICE_DEPENDENT_DELEGATED_TOOLS = frozenset(
     }
 )
 
-CORE_2026_9_RELEASES = frozenset({"2026.9.0", "2026.9.1"})
-CORE_2026_9_DEVICE_ADAPTER_RELEASES = frozenset({"8.4.3"})
-
 _F3_DASHBOARD_OPERATIONS = frozenset(
     {("update_existing_dashboard", "update_dashboard")}
 )
@@ -1424,8 +1421,6 @@ def f3_entry_admission_profiles(identities: Any) -> tuple[str, ...]:
 
 __all__ = [
     "CONDITIONAL_CORE_STATIC_TOOLS",
-    "CORE_2026_9_DEVICE_ADAPTER_RELEASES",
-    "CORE_2026_9_RELEASES",
     "CORE_INDEPENDENCE_BASES",
     "CORE_INDEPENDENT_STATIC_TOOLS",
     "CORE_AUTHORITY_CHANGED_SINCE_PLAN",

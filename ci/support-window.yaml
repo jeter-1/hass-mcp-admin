@@ -1,5 +1,11 @@
 # Compatibility support window for Engineering CI (HAMCP-154).
 #
+# 2.15.0 (ADR-025): these slots only select CI lanes. Core admission is by
+# capability, not by exact version, so a Core version outside these slots can be
+# admitted at runtime; tests/test_version_gate_lint.py requires a capability or
+# pin reason for every gate or pin row. A history row is a reviewed claim held to
+# a closed set in that test; a label row is a reviewed claim with no closed set.
+#
 # Josh is the only consumer of the Engineering add-on, so compatibility CI covers
 # only three slots per component:
 #   current   - what is deployed now
