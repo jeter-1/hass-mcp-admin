@@ -2,8 +2,9 @@
 #
 # 2.15.0 (ADR-025): these slots only select CI lanes. Core admission is by
 # capability, not by exact version, so a Core version outside these slots can be
-# admitted at runtime; tests/test_version_gate_lint.py is what stops an exact
-# version gate from returning without a capability or pin reason.
+# admitted at runtime; tests/test_version_gate_lint.py requires a capability or
+# pin reason for every gate or pin row (a history or label row is a reviewed
+# claim, held to a closed set in that test).
 #
 # Josh is the only consumer of the Engineering add-on, so compatibility CI covers
 # only three slots per component:

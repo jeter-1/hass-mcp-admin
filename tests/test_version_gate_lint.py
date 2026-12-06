@@ -11,12 +11,16 @@ without a reason or an expiry, so a support-window rotation surfaces every pin
 it leaves behind.
 
 Classification (HAMCP-156, HAMCP-603 PR5): ``label`` (text nothing compares),
-``history`` (a retired row kept beside the window), ``pin`` (a provenance or
-copied-source pin) and ``gate`` (an exact-version comparison that selects
-authority or dispatch). A ``gate`` or ``pin`` carries a ``basis`` that starts
-``capability:`` (the capability check that decides instead) or ``pin:`` (why an
-exact version is still the right test), so a new exact-version gate cannot be
-listed without one of the two reasons. Core admission itself is by capability
+``history`` (a retained literal that records or describes and does not select
+authority, dispatch or admission), ``pin`` (an exact-version table, provenance
+or copied-source pin kept on purpose) and ``gate`` (an exact-version comparison
+that selects authority or dispatch). A ``gate`` or ``pin`` carries a ``basis``
+that starts ``capability:`` (the capability check that decides instead) or
+``pin:`` (why an exact version is still the right test). The basis is required
+for those two classifications only. The lint cannot tell a selector from a
+description, so ``history`` and ``label`` are reviewed claims: the closed
+``HISTORY_ROWS`` set below makes adding one a visible test edit, and the live
+selectors are named in ``SELECTORS``. Core admission itself is by capability
 checks, not by a version literal (see
 ``docs/architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md``).
 
@@ -222,6 +226,29 @@ def check(hits, entries, window):
     return problems
 
 
+# Rows that still select by an exact version (HAMCP-603 PR5, Cursor r1 R1-2):
+# each must be a gate or pin with a basis, never history.
+SELECTORS = (
+    ("fan/contracts.py", "CORE_VERSION"),
+    ("f3_dashboard/constants.py", "SUPPORTED_UPSTREAM_VERSIONS"),
+    ("f3_dashboard/provider.py", "EXACT_CONTRACTS"),
+    ("providers/ha_2026_8_device_compatibility.py", "ADAPTER_IDS_BY_HA_VERSION"),
+    ("providers/ha_2026_8_device_compatibility.py", "REVIEWED_UPSTREAM_VERSIONS"),
+)
+# The only rows classified history: text, records and labels that nothing compares.
+HISTORY_ROWS = frozenset({
+    ("capabilities.py", "CAPABILITY_PROVIDER_MATRIX.yaml_configuration_read.security_justification"),
+    ("capabilities.py", "CAPABILITY_PROVIDER_MATRIX.yaml_configuration_read.trust_profile"),
+    ("capabilities.py", "_platform_read_profile"),
+    ("clients/ha_mcp_endpoint.py", "UPSTREAM_CATALOG_MODE_OPERATOR_MESSAGE"),
+    ("f3_dashboard/atomicity.py", "HOME_ASSISTANT_RELEASE"),
+    ("f3_dashboard/atomicity.py", "UPSTREAM_SOURCE_COMMITS"),
+    ("providers/upstream_history_9_1.py", "PROJECTION_ID"),
+    ("providers/upstream_reads_9_1_config.py", "GROUP_FIELDS_UNAVAILABLE_WARNING"),
+    ("providers/upstream_reads_9_1_config.py", "TEMPLATE_FIELDS_UNAVAILABLE_WARNING"),
+})
+
+
 class VersionGateLintTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -256,6 +283,22 @@ class VersionGateLintTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(entry["finding"], "gate")
                 self.assertTrue(entry["basis"].startswith("pin: "))
+
+    def test_live_selectors_are_gate_or_pin_with_a_basis(self):
+        entries, _ = load_allowlist(Path(ROOT, ALLOWLIST).read_text(encoding="utf-8"))
+        prefix = RUNTIME.rstrip("/") + "/"
+        for rel, symbol in SELECTORS:
+            with self.subTest(rel=rel, symbol=symbol):
+                entry = entries[(prefix + rel, symbol)]
+                self.assertIn(entry["finding"], BASIS_FINDINGS)
+                self.assertTrue(entry["basis"].split(": ", 1)[1].strip())
+
+    def test_history_rows_are_a_closed_reviewed_set(self):
+        entries, _ = load_allowlist(Path(ROOT, ALLOWLIST).read_text(encoding="utf-8"))
+        prefix = RUNTIME.rstrip("/") + "/"
+        history = {(key[0][len(prefix):], key[1]) for key, entry in entries.items()
+                   if entry["finding"] == "history"}
+        self.assertEqual(history, set(HISTORY_ROWS))
 
     def test_no_entry_awaits_an_owner_decision(self):
         text = Path(ROOT, ALLOWLIST).read_text(encoding="utf-8")

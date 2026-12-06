@@ -26,8 +26,11 @@ require implementation and a new Engineering release. Version prefixes,
 successful probes and a patch number never create authority on their own: the
 authority is a fresh signed registry plus compiled contracts plus the capability
 checks together. Only plain `YYYY.M.P` versions get the default probe profile.
-A stale or unreachable registry admits nothing new by capability; compiled exact
-authority is unaffected.
+New admission by capability needs positive registry authority that is current:
+a failed fetch while the cached registry is still fresh keeps admitting, and once
+the cache expires no Core is selected on its checks. Compiled exact authority for
+a supported release is unaffected by registry freshness, except that a denied
+surface (`surface_denied`) withholds it too.
 
 The runtime has three independent inputs:
 

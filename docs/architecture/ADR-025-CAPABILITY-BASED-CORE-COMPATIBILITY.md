@@ -76,9 +76,13 @@ Core admission is three independent inputs, all required:
 `CAPABILITY_CHECK_EXCLUSIONS` in `ha_core_readmission/registry.py` names
 capability ids that must carry an exactly matching signed reference. It is empty
 today. A profile with `auto_eligible: false` is never selected on its checks
-alone; no compiled profile sets it today. A stale or unreachable registry admits
-nothing new by capability; compiled exact authority is unaffected. Only plain
-`YYYY.M.P` versions get the default probe profile.
+alone; no compiled profile sets it today. New admission by capability needs a
+signed registry whose positive authority is current: a failed fetch while the
+cached registry is still fresh keeps admitting, and once the cache expires no
+Core is selected on its checks. Surface denial (`surface_denied`) also withholds
+compiled exact authority for the denied surface. A Core with compiled exact
+authority for a supported release is otherwise unaffected by registry freshness.
+Only plain `YYYY.M.P` versions get the default probe profile.
 
 Writes follow the same rule. Of the 17 write families the design inventoried,
 13 are read back and confirmed by Engineering and are admitted on their
@@ -117,8 +121,11 @@ Core 2026.12.0 that a probe cannot see.
 (HAMCP-456) list every exact-version literal outside the support window, each
 classified `label`, `history`, `pin` or `gate`. A `gate` or `pin` carries a
 `capability:` or `pin:` basis; a new unlisted literal, an unknown
-classification or a gate without a basis fails. This keeps an exact-version
-gate from returning without a stated reason.
+classification or a `gate` or `pin` without a basis fails. The lint cannot tell
+a selector from a description: classifying a literal as `label` or `history` is
+a reviewed claim that needs no basis. The test file therefore names the live
+selectors (they must be `gate` or `pin`) and holds the closed set of `history`
+rows, so adding one is a visible test edit for review.
 
 ## Consequences
 

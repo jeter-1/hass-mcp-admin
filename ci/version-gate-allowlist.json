@@ -32,7 +32,7 @@
         "9.1.2": 2
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -45,7 +45,7 @@
         "9.1.2": 1
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -59,7 +59,7 @@
         "9.1.2": 1
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -82,7 +82,7 @@
         "9.1.2": 1
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -119,9 +119,10 @@
         "2026.9.0": 1,
         "2026.9.1": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal)",
+      "basis": "pin: integrity check that the shipped template semantic registry sources equal the compiled tag, commit and image digest list (semantic_registry.py); it is not an admission selector for the observed Core"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/atomicity.py",
@@ -130,7 +131,7 @@
         "2026.8.0": 1
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -149,7 +150,7 @@
         "9.1.2": 1
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -163,9 +164,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/constants.py",
@@ -182,9 +184,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/planning.py",
@@ -192,9 +195,10 @@
       "literals": {
         "8.1.1": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/planning.py",
@@ -202,9 +206,10 @@
       "literals": {
         "8.1.1": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/provider.py",
@@ -221,9 +226,10 @@
         "9.1.0": 3,
         "9.1.2": 3
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/raw_evidence.py",
@@ -240,9 +246,10 @@
         "9.1.0": 2,
         "9.1.2": 2
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/registry.py",
@@ -251,9 +258,10 @@
         "7.14.2": 1,
         "8.0.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/registry.py",
@@ -262,9 +270,10 @@
         "8.1.1": 1,
         "8.2.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_runtime/registry.py",
@@ -275,9 +284,10 @@
         "8.1.1": 1,
         "8.2.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/fan/contracts.py",
@@ -285,9 +295,10 @@
       "literals": {
         "2026.9.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "gate",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): Core 2026.9.2 legacy path",
+      "expiry": "Phase 6 (ha-mcp removal)",
+      "basis": "pin: the legacy shipped fan contract path (fan/authority.py acquire) expects Core 2026.9.2; a prepared core_binding or the typed-operation route (core.typed_fan_operation) acquires without this literal; PowerCoreAuthority subclasses that authority"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/fan/contracts.py",
@@ -296,9 +307,10 @@
         "2026.9.2": 1,
         "8.4.3": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal)",
+      "basis": "pin: legacy shipped fan contract keyed by exact Core and ha-mcp versions (capabilities.py typed_fan_execution describes this legacy path); ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/fan/contracts.py",
@@ -311,9 +323,10 @@
         "9.1.0": 3,
         "9.1.2": 3
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal)",
+      "basis": "pin: legacy shipped fan contract tables keyed by exact Core and ha-mcp versions; ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/probe_profiles.py",
@@ -321,9 +334,10 @@
       "literals": {
         "8.5.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal)",
+      "basis": "pin: the child-device name-parts probe profile requires the exact ha-mcp 8.5.0 adapter; ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/probe_profiles.py",
@@ -331,9 +345,10 @@
       "literals": {
         "8.4.3": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal)",
+      "basis": "pin: the child-device probe profile requires the exact corrected ha-mcp 8.4.3 device adapter (docs/CORE_RELEASE_REGISTRY.md); ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/profiles.py",
@@ -436,9 +451,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/helper_value/contracts.py",
@@ -450,9 +466,10 @@
         "9.1.0": 2,
         "9.1.2": 2
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/incident_logs/contracts.py",
@@ -496,9 +513,10 @@
         "9.1.0": 3,
         "9.1.2": 3
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal)",
+      "basis": "pin: legacy shipped power contract tables keyed by exact Core and ha-mcp versions; ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
@@ -506,9 +524,10 @@
       "literals": {
         "2026.8.1": 1
       },
-      "finding": "history",
-      "reason": "Device adapter for ha-mcp 8.1.0-8.2.0 on Core 2026.8.x, a no-op on the supported pair; open whether ha-mcp 9.2.0 still has the split-entity join defect it repaired",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)"
+      "finding": "pin",
+      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
@@ -516,9 +535,10 @@
       "literals": {
         "2026.8.0": 1
       },
-      "finding": "history",
-      "reason": "Device adapter for ha-mcp 8.1.0-8.2.0 on Core 2026.8.x, a no-op on the supported pair; open whether ha-mcp 9.2.0 still has the split-entity join defect it repaired",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)"
+      "finding": "pin",
+      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
@@ -526,9 +546,10 @@
       "literals": {
         "2026.8.1": 1
       },
-      "finding": "history",
-      "reason": "Device adapter for ha-mcp 8.1.0-8.2.0 on Core 2026.8.x, a no-op on the supported pair; open whether ha-mcp 9.2.0 still has the split-entity join defect it repaired",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)"
+      "finding": "pin",
+      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/ha_2026_8_device_compatibility.py",
@@ -538,9 +559,10 @@
         "8.1.1": 1,
         "8.2.0": 1
       },
-      "finding": "history",
-      "reason": "Device adapter for ha-mcp 8.1.0-8.2.0 on Core 2026.8.x, a no-op on the supported pair; open whether ha-mcp 9.2.0 still has the split-entity join defect it repaired",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)"
+      "finding": "pin",
+      "reason": "Exact-version adapter table that still selects an adapter by Core and ha-mcp release (2.15 R1-2)",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: reviewed device-composite adapter (adapt_ha_get_device_composite_result, called from upstream_read_gateway) applies only to ha-mcp 8.1.0, 8.1.1 and 8.2.0 on Core 2026.8.0 and 2026.8.1; any other ha-mcp or Core version returns the payload unchanged; ha-mcp stays exact in 2.15 (D11)"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
@@ -564,9 +586,10 @@
       "literals": {
         "8.5.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py",
@@ -576,9 +599,10 @@
         "9.1.0": 2,
         "9.1.2": 2
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py",
@@ -586,9 +610,10 @@
       "literals": {
         "8.5.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_contracts.py",
@@ -597,9 +622,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_contracts.py",
@@ -616,9 +642,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
@@ -627,9 +654,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
@@ -639,9 +667,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
@@ -649,9 +678,10 @@
       "literals": {
         "7.13.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
@@ -660,9 +690,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_device_projection.py",
@@ -672,9 +703,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_fan.py",
@@ -682,9 +714,10 @@
       "literals": {
         "8.4.3": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_fan.py",
@@ -692,9 +725,10 @@
       "literals": {
         "8.4.3": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_history_9_1.py",
@@ -703,7 +737,7 @@
         "9.1.0": 1
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -716,9 +750,10 @@
         "9.1.0": 3,
         "9.1.2": 3
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_platform_reads.py",
@@ -730,9 +765,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
@@ -740,9 +776,10 @@
       "literals": {
         "8.4.3": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
@@ -750,9 +787,10 @@
       "literals": {
         "8.4.3": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
@@ -760,9 +798,10 @@
       "literals": {
         "8.4.3": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
@@ -770,9 +809,10 @@
       "literals": {
         "8.6.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1.py",
@@ -780,9 +820,10 @@
       "literals": {
         "9.1.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1.py",
@@ -790,9 +831,10 @@
       "literals": {
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1.py",
@@ -800,9 +842,10 @@
       "literals": {
         "9.1.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1.py",
@@ -810,9 +853,10 @@
       "literals": {
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_9_1_config.py",
@@ -821,7 +865,7 @@
         "9.1.0": 1
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -831,7 +875,7 @@
         "9.1.0": 1
       },
       "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
+      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
       "expiry": "Phase 6 (ha-mcp removal)"
     },
     {
@@ -840,9 +884,10 @@
       "literals": {
         "8.6.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_search_8_6.py",
@@ -850,9 +895,10 @@
       "literals": {
         "8.6.0": 2
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_search_8_6.py",
@@ -860,9 +906,10 @@
       "literals": {
         "8.6.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py",
@@ -870,9 +917,10 @@
       "literals": {
         "8.1.0": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py",
@@ -882,9 +930,10 @@
         "9.1.0": 1,
         "9.1.2": 1
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py",
@@ -892,9 +941,10 @@
       "literals": {
         "8.6.0": 2
       },
-      "finding": "history",
-      "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
-      "expiry": "Phase 6 (ha-mcp removal)"
+      "finding": "pin",
+      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
+      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
+      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     }
   ]
 }

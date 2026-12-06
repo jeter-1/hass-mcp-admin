@@ -332,6 +332,44 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
         self.assertIsNone(self.registry.probe_profile_for(UNLISTED))
         self.assertEqual(verified(compiled), ())
 
+    async def test_a_failed_fetch_on_a_fresh_cache_still_admits_and_expiry_closes_it(self):
+        # ADR-025: admission by capability needs current positive authority,
+        # not a successful fetch each time.
+        await self.publish()
+        self.raw = None  # the next fetch raises OSError
+        self.assertFalse(await self.registry.refresh())
+        self.assertTrue(self.registry.selections(UNLISTED))
+        await self.reconcile()
+        self.assertEqual(self.admitted(), {p.capability_id for p in RUNTIME_PROFILES})
+        self.now = NOW + timedelta(days=400)
+        self.assertFalse(await self.registry.refresh())
+        self.assertEqual(self.registry.selections(UNLISTED), ())
+
+    async def test_expiry_closes_capability_checks_but_keeps_compiled_exact_authority(self):
+        from ha_mcp_engineering.ha_core_readmission.profiles import SUPPORTED_CORE_RELEASES
+        compiled = SUPPORTED_CORE_RELEASES[-1][0]
+        await self.publish()
+        self.now = NOW + timedelta(days=400)
+        selections = self.registry.selections(compiled)
+        self.assertTrue(selections)
+        self.assertEqual({s.source for s in selections},
+                         {CoreAuthoritySource.COMPILED_EXACT})
+        self.assertEqual(self.registry.selections(UNLISTED), ())
+
+    async def test_surface_denial_also_withholds_compiled_exact_authority(self):
+        from ha_mcp_engineering.ha_core_readmission.profiles import SUPPORTED_CORE_RELEASES
+        compiled = SUPPORTED_CORE_RELEASES[-1][0]
+        await self.publish()
+        self.assertIn(CoreAuthoritySource.COMPILED_EXACT,
+                      {s.source for s in self.registry.selections(compiled)})
+        with patch.object(self.registry, "_surface_denied", True):
+            selections = self.registry.selections(compiled)
+            self.assertTrue(selections)
+            self.assertEqual({s.status for s in selections},
+                             {CoreAuthorityStatus.DENY_ONLY})
+            self.assertNotIn(CoreAuthoritySource.COMPILED_EXACT,
+                             {s.source for s in selections})
+
     async def test_a_profile_that_is_not_auto_eligible_is_never_selected(self):
         target = "core.created_helper_delete_operation"
         profiles = tuple(replace(p, auto_eligible=False) if p.capability_id == target else p
