@@ -46,12 +46,12 @@ work the release notes list under "Not in this build".
 | HAMCP-603 | Capability-based Core compatibility (reads and readback-verified writes) | PR1 #636, PR3 #644, PR4 #643 landed; PR5 not landed |
 | HAMCP-609, 487 | Dependency analysis bounds; over-bound location context | landed (#642) |
 | HAMCP-610 | Trace watch expiry notice | landed (#640) |
-| HAMCP-611, 504 | 5-run retention disclosure and watch hint | not landed |
+| HAMCP-611, 504 | 5-run retention disclosure and watch hint | landed (#646) |
 | HAMCP-612 | Apply verifier depth and single/list forms, exact readback | landed (#639) |
-| HAMCP-579 | Integrity coverage gap stated; service checks | coverage gap landed (#648); service checks not landed |
+| HAMCP-579 | Integrity coverage gap stated; service checks | landed (#648, #650) |
 | HAMCP-607 | Dependency exit values over 512 bytes digested | landed (#638) |
 | HAMCP-614 | Core's reason on `render_template` and automation/script write rejections | landed (#645) |
-| HAMCP-600 | Native assistant exposure list | not landed |
+| HAMCP-600 | Native assistant exposure list | landed (#634) |
 | HAMCP-599 | Native personal-data reads | landed (#641) |
 | HAMCP-584, 598 | Blueprint refusal narrowed; search tie | landed (#633, #635) |
 | HAMCP-615 | Audit export with a checksum | landed (#637) |

@@ -27,12 +27,12 @@ each landed item's behavior from the landed source.
 | HAMCP-603 | HAMCP-156 build: capability-based compatibility for Core reads and readback-verified writes | PR1 #636, PR3 #644 and PR4 #643 landed; PR5 not landed |
 | HAMCP-609, HAMCP-487 | Dependency analysis stops at the analysis bounds; over-bound location context | landed (#642) |
 | HAMCP-610 | Trace watch expiry notice | landed (#640) |
-| HAMCP-611, HAMCP-504 | Disclosure that Core keeps only the last 5 runs of an automation nobody watches, with a one-step watch hint | not landed |
+| HAMCP-611, HAMCP-504 | Disclosure that Core keeps only the last 5 runs of an automation nobody watches, with a one-step watch hint | landed (#646) |
 | HAMCP-612 | Apply verifier depth raised; the single and list forms Core accepts are accepted, with exact readback | landed (#639) |
-| HAMCP-579 | Integrity analysis states its coverage gap in replies and adds service checks | coverage-gap statement landed (#648); service checks not landed |
+| HAMCP-579 | Integrity analysis states its coverage gap in replies and adds service checks | landed (#648, #650) |
 | HAMCP-607 | Dependency analysis digests any exit value over 512 bytes | landed (#638) |
 | HAMCP-614 | `render_template` and automation/script write rejections show Core's reason | landed (#645) |
-| HAMCP-600 | Native assistant exposure list | not landed |
+| HAMCP-600 | Native assistant exposure list | landed (#634) |
 | HAMCP-599 | Native personal-data reads for zones, to-do items and the overview | landed (#641) |
 | HAMCP-584, HAMCP-598 | Blueprint visibility refusal narrowed; search tie for a withheld automation | landed (#633, #635) |
 | HAMCP-615 | Audit export in one step with a checksum | landed (#637) |
