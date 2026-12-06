@@ -46,6 +46,7 @@ from ha_mcp_engineering.signed_registry import canonical_json
 
 from core_lane_proof import transition
 from core_release_evidence import EXTERNAL_DEPENDENCY
+from core_registry_contract_lane import signed_reference_lane
 import lane_failure_diagnostics as diagnostics
 from lane_session import lane_session
 
@@ -305,6 +306,7 @@ def redaction_canary(raw_record):
     raise FixtureError("redaction_canary_unavailable")
 
 
+@signed_reference_lane
 @diagnostics.checked("helper_setup", "helper_contract")
 async def run(configured, entry, directory, *, mode):
     """Run only marketplace_read; caller owns startup, identity and teardown proof."""

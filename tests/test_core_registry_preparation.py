@@ -20,8 +20,10 @@ from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.ha_core_readmission.registry_models import CoreRegistryEnvelope
 from ha_mcp_engineering.ha_mcp_readmission.registry import ReleaseRegistryOperationalError
 from ha_mcp_engineering.signed_registry import canonical_json
+from support.core_signed_reference_required import signed_reference_required
 
 
+@signed_reference_required
 class CoreRegistryPreparationTests(unittest.TestCase):
     def setUp(self):
         self.signer = CoreSigner()
@@ -211,6 +213,7 @@ class CoreRegistryPreparationTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"preserve")
 
 
+@signed_reference_required
 class CoreCapabilityExtensionTests(unittest.TestCase):
     """Actual preparer/signer/selector; all keys and evidence are synthetic."""
 

@@ -42,6 +42,7 @@ from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.ha_core_readmission.routes import delegated_provider_compatibility
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.source import capability_evidence_for_probes
+from support.core_signed_reference_required import signed_reference_required
 
 FIXTURES = ROOT / 'tests/fixtures/core_2026_10_device_registry'
 SCHEMA = DeviceRegistrySchema.CHILD_DEVICE_NAME_PARTS
@@ -221,6 +222,7 @@ class OctoberDeviceShapeTests(unittest.TestCase):
             self.assertEqual(reason, None if ok else 'ha_mcp_child_device_contract_unproven')
 
 
+@signed_reference_required
 class OctoberSignedSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)

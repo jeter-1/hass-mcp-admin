@@ -670,10 +670,15 @@ async def run_lane(plan: Plan) -> None:
         await wait_states(rest, {FAN: "off", POWER_TARGETS[0]: "off", POWER_TARGETS[1]: "off",
                                  "input_boolean.hamcp_seq17": "off", "input_number.hamcp_seq17": "20.0",
                                  "input_select.hamcp_seq17": "Home"})
-        await configure_with_test_authority(core, configured, cache_path=work / "core-cache.json",
-                                            expected_image=plan.core["image"], core_version=plan.core["version"])
+        authority = await configure_with_test_authority(
+            core, configured, cache_path=work / "core-cache.json",
+            expected_image=plan.core["image"], core_version=plan.core["version"])
         plan.evidence["core_compatible_count"] = core.health_snapshot()["compatible_count"]
-        require(plan.evidence["core_compatible_count"] == 20, "core_typed_authority_incomplete")
+        # The helper proves the exact admitted set from the profile tables on both
+        # paths (signed references and capability checks); the count must match it.
+        require(plan.evidence["core_compatible_count"] == authority["admitted"]
+                == authority["signed_references"] + authority["capability_checks"],
+                "core_typed_authority_incomplete")
 
         # Exact ha-mcp 9.2.0 peer, image only from the reviewed registry row.
         image = plan.peer["image"]

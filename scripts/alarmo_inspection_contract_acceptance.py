@@ -690,9 +690,15 @@ async def close_disposable_authority(runtime):
 
 async def run_disposable(configured, existing_core, *, fixture_receipt, expected_image, core_version):
     """Attach the bounded observer diagnostic to an observation failure (HAMCP-180)."""
+    from core_registry_contract_lane import reconcile_through_gate, signed_reference_regime
     try:
-        return await _run_disposable(configured, existing_core, fixture_receipt=fixture_receipt,
-                                     expected_image=expected_image, core_version=core_version)
+        with signed_reference_regime():
+            result = await _run_disposable(configured, existing_core, fixture_receipt=fixture_receipt,
+                                           expected_image=expected_image, core_version=core_version)
+        # The regime moves the shared runtime's selection token, so touching it inside
+        # the regime retired its generation; admit it again on the default path.
+        await reconcile_through_gate(existing_core)
+        return result
     except ObservationError as exc:
         exc.contract_missing_key = "alarmo_inspection"
         exc.contract_diagnostic = {"observation_failure": exc.diagnostic}

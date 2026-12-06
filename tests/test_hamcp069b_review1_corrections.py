@@ -99,6 +99,10 @@ def protection(created: dict) -> dict:
     return child_disclosures(created)[0]["protection"]
 
 
+from support.core_signed_reference_required import signed_reference_required  # noqa: E402
+
+
+@signed_reference_required
 class ReviewerReproductions(AvailabilityExposureServiceTestCase):
     """The reviewer's six probes, verbatim in intent (review1/reviewer_probes.py)."""
 

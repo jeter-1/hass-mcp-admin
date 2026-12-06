@@ -23,6 +23,8 @@ from .models import (
     MAX_RETIREMENT_HISTORY,
     MAX_SAFE_INTEGER,
     MODEL_VERSION,
+    CAPABILITY_CHECKS_REASON,
+    SIGNED_REFERENCE_STALE_REASON,
     SURFACE,
     CoreAuthoritySelection,
     CoreAuthoritySource,
@@ -1040,6 +1042,8 @@ class CoreReadmissionCoordinator:
             (
                 "compiled_exact_contract_matched"
                 if disposition is CoreDisposition.ADMITTED_EXACT
+                else positive.reason_code
+                if positive.reason_code in (SIGNED_REFERENCE_STALE_REASON, CAPABILITY_CHECKS_REASON)
                 else "verified_compatible_contract_matched"
             ),
             source=positive.source,
