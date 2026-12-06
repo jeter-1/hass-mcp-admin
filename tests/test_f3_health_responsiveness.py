@@ -518,40 +518,14 @@ class ChildCollectionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class InverseCollectionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_inverse_retained_union_is_visible_without_reads_per_child_or_dispatch(self):
+    async def test_pre_upgrade_inverse_with_an_over_bound_path_is_refused_without_dispatch(self):
         fixture = inverse_fixtures.RollbackTests()
         await fixture.asyncSetUp()
         try:
-            source = await fixture.seed()
-            _, request = await fixture.rollback(source)
-            await fixture.approve(request)
-            runtime = fixture.runtime
-            execute = runtime._execute_child
-            paused, resume = asyncio.Event(), asyncio.Event()
-            async def boundary(plan, task, declaration, *args, **kwargs):
-                if declaration['operation_ordinal'] == 1:
-                    paused.set()
-                    await resume.wait()
-                return await execute(plan, task, declaration, *args, **kwargs)
-            with patch.object(runtime, '_execute_child', side_effect=boundary):
-                applying = asyncio.create_task(fixture.apply_request(request))
-                try:
-                    await asyncio.wait_for(paused.wait(), 30)
-                    expected = runtime.health()
-                    calls = list(fixture.gateway.calls)
-                    parents = fixture.service.task_repository
-                    with patch.object(parents, 'get', wraps=parents.get) as read:
-                        actual = (await fixture.service.async_health_summary())["f3"]
-                    self.assertEqual(actual, expected)
-                    self.assertEqual(read.call_count, 0)
-                    self.assertEqual(calls, fixture.gateway.calls)
-                    self.assertGreater(actual['recovery_backlog']['retained_lock_count'], 0)
-                    self.assertGreater(actual['recovery_backlog']['returned_count'], 0)
-                finally:
-                    resume.set()
-                    result = await applying
-            self.assertEqual(result['task_state'], 'succeeded_verified')
-            self.assertEqual(len(fixture.writes()), 5)
+            # HAMCP-609 (D24): a plan prepared before the upgrade whose target
+            # has an over-bound configuration path is refused at rollback
+            # creation, so there is no inverse to apply and collect.
+            await fixture.assert_pre_upgrade_refused(await fixture.seed())
         finally:
             await fixture.asyncTearDown()
             fixture.doCleanups()
