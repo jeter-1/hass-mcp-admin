@@ -165,8 +165,10 @@ class RC1PublicContractTests(unittest.TestCase):
         schemas = without_hamcp446_schema_changes(self, schemas)
         from hamcp226_228_descriptor_changes import without_hamcp226_finding_type
         from hamcp473_descriptor_changes import without_hamcp473_inputs  # + HAMCP-473
+        from hamcp579_descriptor_changes import without_hamcp579_finding_type  # + HAMCP-579
         schemas["configuration_integrity_analysis"] = without_hamcp226_finding_type(
-            self, without_hamcp473_inputs(self, schemas["configuration_integrity_analysis"]))
+            self, without_hamcp473_inputs(self, without_hamcp579_finding_type(
+                self, schemas["configuration_integrity_analysis"])))
         from hamcp247_descriptor_changes import without_hamcp247_detail_section
         schemas["list_capabilities"] = without_hamcp247_detail_section(
             self, schemas["list_capabilities"])
