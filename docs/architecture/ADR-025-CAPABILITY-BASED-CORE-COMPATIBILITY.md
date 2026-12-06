@@ -33,10 +33,12 @@ Q5 yes / Q6 2.16 / Q7 send now".
   2.14 design had held the supersession until the 2.15 build
   (`HAMCP_156_CAPABILITY_COMPATIBILITY_DESIGN.md` section 0 item 1).
 - **D2 (Q2 a).** HAMCP-156 admits reversible, readback-verified writes by the
-  same capability checks as reads after an upstream update. An exact-version pin
-  stays only for writes Engineering cannot read back and confirm. This revises
+  same capability checks as reads after an upstream update. This revises
   the 2.14 decision "Q-C: B+C" (reads only, writes exact-version), which is why
   `HAMCP_156_CAPABILITY_COMPATIBILITY_DESIGN.md` section 6 is amended.
+- **D31 ("Pins c").** For 2.15 the landed behaviour for notify, backup creation,
+  reload and the restarts is accepted and disclosed, replacing the pins O5 had
+  named. See "Backup creation, reload, restarts and notify (D31)" below.
 - **D11.** 2.15 keeps ha-mcp on 9.2.0. 2.16 removes ha-mcp.
 
 ## Context
@@ -84,14 +86,53 @@ compiled exact authority for the denied surface. A Core with compiled exact
 authority for a supported release is otherwise unaffected by registry freshness.
 Only plain `YYYY.M.P` versions get the default probe profile.
 
-Writes follow the same rule. Of the 17 write families the design inventoried,
-13 are read back and confirmed by Engineering and are admitted on their
-capability checks; external approval, exact target binding, F3 pre-dispatch
-refresh and readback are unchanged. HAMCP-603 PR4 adds the missing `input_text`
-state readback. Four keep an exact-version pin because they cannot be read back
-or undone: notify, backup creation, reload and the restarts. They are
-operational providers with their own pins, not Core capability profiles, and
-this change does not touch them.
+Writes follow the same rule (decision D31 below). Of the 39 compiled runtime
+capability profiles, 19 are mutation-capable, and on an unlisted, not-held Core
+with a fresh signed registry every one of them is admitted on its capability
+checks; external approval, exact target binding, F3 pre-dispatch refresh and
+readback are unchanged. They are:
+
+core.typed_helper_operation, core.f3_mutation_verification,
+core.governed_configuration_operation, core.typed_fan_operation,
+core.typed_power_operation, core.typed_helper_value_operation,
+core.entity_registry_metadata_operation,
+core.entity_registry_availability_operation,
+core.entity_assistant_exposure_operation, core.label_registry_operation,
+core.configuration_delete_operation, core.config_entry_helper_options_operation,
+core.typed_input_select_option_operation, core.dashboard_metadata_operation,
+core.scene_configuration_operation, core.device_configuration_entity_operation,
+core.scene_create_delete_operation, core.created_helper_delete_operation,
+core.storage_collection_helper_configuration_operation.
+
+HAMCP-603 PR4 adds the missing `input_text` state readback.
+
+### Backup creation, reload, restarts and notify (D31)
+
+Josh, 2026-12-06, verbatim: "Pins c" (named-oks D31). Decided: accept the landed
+behaviour for 2.15. It replaces O5 ("Writes still pinned under D2: notify (no
+readback), backup creation (cannot be undone), integration reload, add-on/HA
+restart") for 2.15. The code does not pin these four on the Core version, and
+this ADR no longer says it does. Stated plainly, on an unlisted, not-held Core
+with a fresh signed registry:
+
+- **Integration reload, add-on restart and HA restart** are admitted on capability
+  checks. They share the F3 lease (`core.f3_mutation_verification` plus
+  `core.governed_configuration_operation`) with the automation, script and helper
+  writes, and `CAPABILITY_CHECK_EXCLUSIONS` is empty. Each still needs an approved
+  plan, exact external approval and the operational provider's own gate.
+- **Backup creation** gets the same Core lease. It stops only because ha-mcp
+  9.2.0 holds the backup provider (`provider_disposition("backup")`), a gate keyed
+  on the ha-mcp version.
+- **Notify** has no Core version pin and never had one. There is no notify
+  capability or provider surface; the approval notification posts
+  `/services/notify/{service}` with no Core check.
+- A held or revoked Core, a signed denial, a denied surface, or a registry that
+  is no longer current grants none of these.
+
+`tests/test_core_capability_admission.py` (`FourOperationalWritesTests`) records
+this. Whether these four need a Core version pin at all, and how (a signed-entry
+requirement per Core release against capability checks), is HAMCP-630, a 2.16
+row, Medium.
 
 ## What the checks prove
 

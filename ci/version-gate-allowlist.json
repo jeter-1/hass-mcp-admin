@@ -578,7 +578,7 @@
       "finding": "gate",
       "reason": "Historical per-version reviewed row kept beside the window version (Step 1 F2 sweep: agent-classified as history, not re-checked)",
       "expiry": "Phase 6 (ha-mcp removal)",
-      "basis": "pin: lifecycle, backup creation, reload and restart keep an exact-version pin because they cannot be undone (D2); the add-on response contracts are exact reviewed envelopes"
+      "basis": "pin: the ha-mcp lifecycle and backup providers gate on the ha-mcp exact release registry (unchanged in 2.15, D11; removed with ha-mcp in 2.16); this is an ha-mcp version gate, not a Core pin (D31, HAMCP-630); the add-on response contracts are exact reviewed envelopes"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_blueprint.py",

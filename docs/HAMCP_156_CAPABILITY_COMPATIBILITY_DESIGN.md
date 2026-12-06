@@ -311,11 +311,16 @@ Health and audit must say so (section 8).
 
 > **Amendment (2.15.0 build, HAMCP-603).** Josh, 2026-12-04, "Q2 a" (D2), revised
 > the 2.14 decision "QC B+C" below: writes whose result Engineering reads back
-> and confirms are admitted by the same capability checks as reads (13 of the 17
-> write families; PR4 added the `input_text` state readback). Notify, backup
-> creation, reload and the restarts keep exact-version pins and are operational
-> providers, not Core capability profiles. Option C below is therefore superseded
-> for the read-back families and stands only for those four. The same day, "Q3 156
+> and confirms are admitted by the same capability checks as reads (19 compiled
+> profiles are mutation-capable; PR4 added the `input_text` state readback).
+> The 2.14 text below said backup creation, reload and the restarts, and notify,
+> stay exact-version. Josh, 2026-12-06, "Pins c" (D31) accepted the landed
+> behaviour for 2.15 instead: on an unlisted, not-held Core with a fresh signed
+> registry, reload, add-on restart and HA restart are admitted on capability
+> checks (each still needs an approved plan), backup creation stops only because
+> ha-mcp 9.2.0 holds it, notify has no Core version pin, and a held or revoked
+> Core gets no admission. HAMCP-630 (2.16) decides whether these four need a Core
+> version pin and how. Option C below is superseded for every capability. The same day, "Q3 156
 > replaces it, close it" (D3) gave the supersession that section 0 item 1 had
 > held for the build; see
 > [ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md). The

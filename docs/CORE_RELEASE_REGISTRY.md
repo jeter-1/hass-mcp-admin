@@ -56,11 +56,31 @@ Signed references to unknown capabilities/profiles or mismatched fingerprints
 do not enable them; a mismatch affects only capabilities whose prerequisites
 fail. An unknown probe profile supplies no new-release authority.
 
-Writes follow the same rule where Engineering reads the result back and confirms
-it: 13 of the 17 write families are admitted on their capability checks, with
-external approval, exact target binding, pre-dispatch refresh and readback
-unchanged. Notify, backup creation, reload and the restarts keep their exact
-version pins; they are operational providers, not Core capability profiles.
+Writes follow the same rule (Josh, 2026-12-06, "Pins c", D31). Of the 39 compiled
+runtime capability profiles, 19 are mutation-capable and are admitted on their
+capability checks on an unlisted, not-held Core with a fresh signed registry;
+external approval, exact target binding, pre-dispatch refresh and readback are
+unchanged. They are:
+
+core.typed_helper_operation, core.f3_mutation_verification,
+core.governed_configuration_operation, core.typed_fan_operation,
+core.typed_power_operation, core.typed_helper_value_operation,
+core.entity_registry_metadata_operation,
+core.entity_registry_availability_operation,
+core.entity_assistant_exposure_operation, core.label_registry_operation,
+core.configuration_delete_operation, core.config_entry_helper_options_operation,
+core.typed_input_select_option_operation, core.dashboard_metadata_operation,
+core.scene_configuration_operation, core.device_configuration_entity_operation,
+core.scene_create_delete_operation, core.created_helper_delete_operation,
+core.storage_collection_helper_configuration_operation.
+
+On that Core, integration reload, add-on restart and HA restart are admitted on
+capability checks (each still needs an approved plan). Backup creation gets the
+same Core lease and stops only because ha-mcp 9.2.0 holds the backup provider.
+Notify has no Core version pin; it never had one. A held or revoked Core gets no
+admission. This accepts the landed behaviour for 2.15; whether these four need a
+Core version pin, and how, is HAMCP-630 (2.16, Medium). See
+[ADR-025](architecture/ADR-025-CAPABILITY-BASED-CORE-COMPATIBILITY.md).
 
 Governed helper planning also consumes this exact semantic applicability.
 The consumed dependency-build authority issues in-memory evidence binding the
