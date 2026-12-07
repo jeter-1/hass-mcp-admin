@@ -66,8 +66,9 @@ REVIEWED_CORE_BINDINGS = {
                              CHILD_DEVICE_NAME_PARTS, True, "9.2.0", http_storage_version=3),
     # HAMCP-636: the production Core. The HTTP config store stays storage version 3
     # (minor 1 -> 2 adds ssl_peer_certificate_remote); the device and entity registry
-    # storage versions are unchanged. Differing contract-read files are judged in
-    # docs/evidence/hamcp636.
+    # storage versions are unchanged. The binding-relevant differing files are judged in
+    # docs/evidence/hamcp636; the other differing files have no per-file judgment there and
+    # are covered only by the Cursor C2 command-level diff cited in that README.
     "2026.12.0": CoreBinding("sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6",
                              CHILD_DEVICE_NAME_PARTS, True, "9.2.0", http_storage_version=3),
 }

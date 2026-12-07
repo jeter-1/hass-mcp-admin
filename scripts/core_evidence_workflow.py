@@ -141,6 +141,20 @@ def observed_attempts(run, artifacts, jobs):
             for release in sorted(attempt_releases(artifacts, jobs) | refused)]
 
 
+# The six lane harnesses whose CI gate (core_lane_host.ci_context) admits only their REVIEWED_ANCHORS.
+# Thread/Matter A2 has no list of its own: its CI context is A1's.
+LANE_ANCHOR_MODULES = ("core_helper_value_local", "core_marketplace_read_local", "core_security_metadata_local",
+                       "core_thread_matter_topology_local", "core_device_configuration_local",
+                       "core_created_object_local")
+LANE_ANCHOR_REFUSAL = "reviewed_binding_lane_anchor_missing"
+
+
+def lanes_missing_anchor(version):
+    """The lane harnesses that do not list ``version`` among their reviewed anchors."""
+    import importlib
+    return sorted(name for name in LANE_ANCHOR_MODULES if version not in importlib.import_module(name).REVIEWED_ANCHORS)
+
+
 def refusal_message(proof):
     if proof["inherited"] is not False or not proof["differing_files"]:
         raise ValueError("not an O3 refusal")
@@ -150,7 +164,11 @@ def refusal_message(proof):
 
 
 def fail_refusal(directory):
-    message = refusal_message(read_json(directory / "comparison.json"))
+    if (directory / "refusal.json").exists():
+        reason = read_json(directory / "refusal.json")
+        message = reason["reason"] + ": " + ", ".join(reason["lanes"])
+    else:
+        message = refusal_message(read_json(directory / "comparison.json"))
     summary(message)
     raise SystemExit(message)
 
@@ -367,6 +385,16 @@ def prepare(directory, acceptance, requested, withhold=()):
     write(directory / "comparison.json", proof)
     from core_lane_bindings import REVIEWED_CORE_BINDINGS, provenance_name
     if version in REVIEWED_CORE_BINDINGS:
+        # A binding no evidence lane would admit must not run: the lanes would be dropped silently and a
+        # partial candidate handed to the owner gate. Any lane missing the anchor refuses (HAMCP-636 R1).
+        missing = lanes_missing_anchor(version)
+        if missing:
+            write(directory / "refusal.json", {"reason": LANE_ANCHOR_REFUSAL, "lanes": missing})
+            summary("Refused " + version + ": " + LANE_ANCHOR_REFUSAL + " — lanes without the reviewed anchor: "
+                    + ", ".join(missing))
+            output(refused=True, run=False, release=version, matrix='{"include":[]}', groups='{"include":[]}',
+                   registry_exists=exists)
+            return
         # A reviewed binding PR (HAMCP-489): the release is its own main anchor, pinned by its committed
         # fixture, which must equal the live source and image. Any disagreement refuses; never derived.
         fixture = read_json(ROOT / "tests/fixtures" / provenance_name(version))
