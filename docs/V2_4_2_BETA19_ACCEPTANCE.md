@@ -1,11 +1,11 @@
 # Engineering 2.4.2-beta.19 acceptance
 
-**Status: release candidate.** This contract covers the 2.15.0 build,
-released as 2.4.2-beta.19. It follows 2.4.2-beta.18 (the 2.14.0 build,
-HAMCP-590, #627). Its content landed through item pull requests #629-#650
-into the `release/2.15.0` integration branch. The items still marked
-**pending** below are the final head's Evidence log, its `validate` run and
-the integration review; the release pull request names them.
+**Status: released.** This contract covers the 2.15.0 build, released as
+2.4.2-beta.19. It follows 2.4.2-beta.18 (the 2.14.0 build, HAMCP-590, #627).
+Its content landed through item pull requests #629-#651 into the
+`release/2.15.0` integration branch, and release pull request #652 carried
+it to `main`. Sections 1 to 4 are recorded below. Josh deployed it and
+accepted the installed release on 2026-12-06 (section 4).
 
 See also the release notes:
 [`V2_4_2_BETA19_RELEASE_NOTES.md`](V2_4_2_BETA19_RELEASE_NOTES.md).
@@ -23,7 +23,8 @@ materialized, unstaged release whatever its base
 at 9ef2a6b5, and item pull requests carry no version change of their own.
 
 The release is materialized in all three version authorities, with no staged
-declaration left. Nothing is published or deployed.
+declaration left. It was published on 2026-12-06 (section 3), then
+deployed and accepted the same day (section 4).
 
 The contract has four stages:
 1. source and offline acceptance;
@@ -31,8 +32,10 @@ The contract has four stages:
 3. publication;
 4. installed read-only acceptance.
 
-It authorizes none of the later stages. It does not lift the hold on Core
-2026.12.0, ha-mcp 9.4.0 or the ha_mcp_tools component.
+It authorizes none of the later stages. It did not lift the hold on Core
+2026.12.0, ha-mcp 9.4.0 or the ha_mcp_tools component. After acceptance,
+Josh updated Core alone to 2026.12.0 for the HAMCP-156 check (section 4);
+ha-mcp 9.4.0 and ha_mcp_tools stay held.
 
 ## Items
 
@@ -157,22 +160,73 @@ decisions in this build".
 
 ### Final release head
 
-- **Integration review.** **Pending.** One independent Cursor review of the
-  whole branch, `main` 9ef2a6b5 to the final head.
-- **Evidence.** **Pending.** The single Evidence tier log of the final head,
-  named in the release pull request.
-- **`validate`.** **Pending.** The final head's run, including the full-tier
-  dispatch the release contract asks for.
+The final release head is b5ab9fc6, the merge of #651 into
+`release/2.15.0`. #651 carried the final notes and acceptance and the two
+integration-review corrections. Its tree, 86a18143, equals the tree of
+#651's head a8a8f75a.
+- **Integration review: READY.** One Cursor review (grok-4.7-xhigh-fast) of
+  the whole branch, `main` 9ef2a6b5 to the head. Round 1, on 2df02e8c,
+  returned READY_WITH_FOLLOW_UP with two findings. R-INT-01 (Medium): the
+  provider policy scope text of the three HAMCP-599 reads still described
+  the 2.4.2-beta.18 rows; corrected in a8a8f75a under owner decision D32
+  (Josh, 2026-12-06, "Routing scope yes"). R-INT-02 (Low): changelog, README
+  and rollback text; corrected in 4f14a5ba. Round 2, on a8a8f75a, returned
+  READY.
+- **Evidence tier: passed** on a8a8f75a (base `main` 9ef2a6b5), 2026-12-06
+  13:26-14:34 CST. It ran `check.ps1 -Tier Evidence -Parallel 4 -BaseRef
+  origin/main` with `-AuthorizedProtectedPath` for the 55 protected files,
+  one exact file each, under a 3 GiB memory cap. 18 of 18 steps passed. The
+  unit suite ran 17,749 tests once in 11 shards, 21 skipped.
+  `validation.json` sha256
+  `cbadf81dced2ca333cffeb47ce5e33b9319c89e12b212d855a6138837ded8442`.
+- **Readiness sweep: ready, 3 of 3.** `scripts/release_readiness.py
+  --contract-run 47705245418 --core-run 47700650571` on b5ab9fc6 returned
+  rc 0 at 16:05 CST: the support window, the contract matrix on the
+  full-tier run (section 2) and Core evidence on #652's own run. Earlier
+  sweeps returned 1 of 3 (14:54 CST, before the runs) and 2 of 3 (15:21 CST,
+  against the pull request run, which has no rollback lane).
 
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. **Pending.**
+release transition. **Passed.** Release pull request #652 (`release/2.15.0`
+at b5ab9fc6 into `main` at 9ef2a6b5):
+- CI 47700650562 (21 jobs), Core evidence 47700650571 and Policy locks
+  47700650648 (`pull_request`, b5ab9fc6, first attempt): all `success`, by
+  15:19 CST.
+- Full-tier CI 47705245418 (`workflow_dispatch` on `release/2.15.0` at
+  b5ab9fc6, started by Josh, relayed): `success`, 15:39-16:02 CST, 22 of 22
+  jobs, among them `validate`, Real HA `ha-2026-11-3` (current) and
+  `ha-2026-11-0` (rollback), and the exact-image lanes for amd64 and arm64.
+- The head carries two `validate` checks, both `success`: 146251317450
+  from the pull request run and 146265430981 from the dispatch. The merge
+  run (section 3) checked the pull request run's check before it merged,
+  with the dispatch check among its `dispatch_runs`, and required
+  `validate`, `policy-workflow-lint` and `policy-secret-scan`.
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. **Pending.**
+head-bound workflow. **Done.**
+- The Ready action on #652 (`jeter-1`, 2026-12-06 at 17:27 CST) started the
+  head-bound merge workflow, run 47716283671 (`success`, first attempt). It
+  merged #652 at 17:28 CST as `main`
+  cb8e6d9f4a542cbdc5f8abf73627b2fe7a3adb0c, with parents 9ef2a6b5 and
+  b5ab9fc6; its tree is b5ab9fc6's. The workflow skipped deleting
+  `release/2.15.0`, which is protected.
+- Workflow run 47716399617 ("Publish reviewed Engineering release",
+  `success`, first attempt, 17:28-17:57 CST, 32 of 32 jobs) published that
+  commit:
+  - version image `ghcr.io/jeter-1/hass-mcp-engineering-beta:2.4.2-beta.19`;
+  - commit image
+    `ghcr.io/jeter-1/hass-mcp-engineering-beta:sha-cb8e6d9f4a542cbdc5f8abf73627b2fe7a3adb0c`;
+  - OCI manifest digest
+    `sha256:661f3f4fea51cdc3f62abdcd31155f4d93e145425972cb3dd95ed4636dcda519`,
+    for linux/amd64 and linux/arm64;
+  - annotated tag `v2.4.2-beta.19` at cb8e6d9f;
+  - a GitHub pre-release, published at 17:57 CST.
+- The publication watchdog, run 47719247440, succeeded at 17:58 CST.
+- Deploying it was Josh's separate decision (section 4).
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
@@ -196,8 +250,10 @@ plan, applies a change or sends a notification.
      whose trailer carries the export id, page number and the sha256 of its
      rows. Following the chain to its last page is optional.
    - **HAMCP-610, HAMCP-611.** `list_automation_traces` for one watched
-     automation returns `retention.watch`; `watch_notice` appears only if
-     that watch is in its warning window or has lapsed.
+     automation returns `retention.watch`. `watch_notice` is server-wide: it
+     appears when any watch on the server is in its warning window or has
+     lapsed, whichever automation the call names, and lists up to 10 of
+     them.
    - **HAMCP-579.** `configuration_integrity_analysis` with its default
      query returns `explicit_limitations` naming the coverage gap and a
      `service_name_check` block.
@@ -217,7 +273,9 @@ plan, applies a change or sends a notification.
      the time budget says `page_limit_reason` `time_limit`.
    - **HAMCP-614.** `render_template` with a template Core rejects (for
      example `{{ 1 + }}`) is refused with Core's reason as
-     `provider_reason`.
+     `provider_reason`. For a template, Core sends a `message` only; the
+     `errors` entries with a path and code come only from automation and
+     script configuration writes on Core 2026.12.0.
 
    Not checked after deploy, because each needs a write, a plan or a
    client-side setting: the HAMCP-603 PR4 `input_text` readback, the HAMCP-612
@@ -232,6 +290,81 @@ plan, applies a change or sends a notification.
 
 PASS needs every check. If a step fails, record the response in the release
 task. Whether to roll back is Josh's decision.
+
+### Result: accepted by Josh
+
+HA Admin ran this stage on 2026-12-06 and reported at 19:18 CST, after Josh
+deployed the release. The values are HA Admin's report as Josh relayed it,
+with the architect's check. The architect holds the full report, and the
+author of this record did not observe the values. Only closed fields and
+results are recorded here. The deploy steps before the first start are not
+recorded here.
+
+- **Identity (step 1).** Passed: `2.4.2-beta.19`, build cb8e6d9f, not
+  dirty, ha-mcp 9.2.0, Core 2026.11.3. Core admission `admitted_compatible`
+  with 39 compatible profiles and no `signed_reference_stale`.
+- **Tool catalog (step 3).** Passed: 131 tools with the optional
+  `ha_config_get_yaml` enabled.
+- **Item checks (step 2).** Every check passed against this contract:
+  - **HAMCP-600.** Passed.
+  - **HAMCP-599.** Passed. A row reported `partial` only because one
+    token-like value was redacted, which is the truthful result.
+  - **HAMCP-615.** Passed.
+  - **HAMCP-610, HAMCP-611.** Passed on `retention.watch`. `watch_notice`
+    listed lapsed watches of other automations. That is the server-wide
+    notice HAMCP-610 built; this contract's earlier wording, "only if that
+    watch is in its warning window", was wrong about the scope and is
+    corrected above. When the call named the automation by its
+    configuration id, the reply's `automation_id` was null (a note for
+    2.16).
+  - **HAMCP-579.** Passed, with no missing services.
+  - **HAMCP-609, HAMCP-607.** Passed; the automation source was complete.
+  - **HAMCP-603 PR3.** Passed: `exact`, 2026.11.3.
+  - **HAMCP-598.** Passed on the return: the automation came back by its
+    name. The body tie itself was not exercised, because the searched word
+    is not in that automation's body. With `include_config`, the bodies
+    were withheld; that is the earlier HAMCP-454 behavior, not HAMCP-598.
+  - **HAMCP-626.** Passed: `limit` 100 returned each page in about 2.2 s,
+    cut short with `page_limit_reason` `time_limit`. Before this release
+    the same read took 29-71 s. Both pages carried the same 4
+    `projection_failures` (a note for 2.16).
+  - **HAMCP-614.** Passed: refused with `provider_reason` carrying Core's
+    `message`, and no code, as the corrected step above states.
+- **Not established live.** The steps' own not-checked list above.
+- **Reviewer family.** HA Admin, the architect and the author of this
+  record are all Claude models. No reviewer from another model family
+  observed the installed run, and the architect did not re-read it live.
+- **Result.** PASS WITH NOTES (the architect's check, against this
+  contract). Accepted by Josh on 2026-12-06 (relayed): asked "accept 2.15",
+  Josh answered, verbatim, "Yes".
+
+### HAMCP-156 check on Core 2026.12.0
+
+After acceptance, Josh updated Home Assistant Core alone from 2026.11.3 to
+2026.12.0, with a VM snapshot and his full backup taken about 25 minutes
+before as the rollback point. ha-mcp 9.2.0 and the ha_mcp_tools component
+were not changed. HA Admin checked Engineering 2.4.2-beta.19 on the new Core
+and reported at 19:46 CST, relayed by Josh with the architect's check; the
+author of this record did not observe it.
+
+- **Engineering was not restarted.** Core authority was retired for 77 s
+  while Core restarted, then restored. Stored plans were kept, and no plan
+  was rejected as stale.
+- **Admission.** The unsigned Core 2026.12.0 was admitted on capability
+  checks: `admitted_compatible`, 39 compatible profiles, none withheld,
+  reason `verified_capability_checks`, no `signed_reference_stale`.
+- **Reads.** All passed, including `dashboard_integrity_analysis` reporting
+  `newest_reviewed_at_or_below` with 2026.11.3, `list_change_plans` cut
+  short by `time_limit` in about 2.2 s, and one delegated ha-mcp 9.2.0
+  read.
+- **Governed write.** An icon change on a test helper and its revert, each
+  approved in the panel, both `succeeded_verified` with exact readback; the
+  fingerprint returned to its earlier value.
+- **Not run** (D31): backup, integration reload, add-on restart and Home
+  Assistant restart.
+- **Result.** PASS. This is the HAMCP-156 check that routine Core updates
+  keep working without an Engineering release. The hold on ha-mcp 9.4.0 and
+  ha_mcp_tools stays until the 2.16.0 ha-mcp removal.
 
 ## Rollback
 
