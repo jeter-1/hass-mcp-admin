@@ -5,15 +5,18 @@ Core 2026.12.0 to the reviewed lane bindings and to the **candidate** slot of th
 support window, so CI boots it with ha-mcp 9.2.0. It is not a signed admission, a
 registry candidate, CI attestation, or approval to upgrade a live system. Signing
 and the house update are separate owner steps. Nothing under
-`hass_mcp_engineering_beta/`, `.github/workflows/`, `.release/`, `upstream-trust/`,
-`config.yaml` or `Dockerfile` changes; there is no runtime change.
+`hass_mcp_engineering_beta/`, `.release/`, `upstream-trust/`, `config.yaml` or
+`Dockerfile` changes; there is no runtime change. The one workflow edit is
+`.github/workflows/ci.yml` (owner decision D15, "Q-F a"): `kitchen_sink:` is now
+loaded for Core 2026.9 or later, so the
+Core 2026.12.0 candidate lane gets the child devices the contract phase expects.
 
 ## F1: candidate, not the ordered rotation
 
 The block asked for 2026.12.0 as `current` and 2026.11.3 as `rollback`. That
 cannot land without breaking an existing contract. The `pull_request` run of
 `core-release-evidence.yml` passes `--acceptance`, and
-`scripts/core_evidence_workflow.py:253-262` (`acceptance_target`) follows the
+`scripts/core_evidence_workflow.py:263-280` (`acceptance_target`) follows the
 window's current Core and refuses unless it is a signed entry of
 `upstream-trust/ha-core-release-registry.json` ("acceptance requires a signed
 current Core"). 2026.12.0 is not signed (newest signed: 2026.11.3). With the
