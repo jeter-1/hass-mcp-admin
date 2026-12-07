@@ -954,14 +954,17 @@ delegated provider or fallback.
   after a restart, so a damaged record is found only when a cache miss reads
   it.
 
-  `watch_notice` names expiring and recently lapsed watches, at most 10
-  items. It is server-wide: it lists every such watch on the server,
-  whichever automation a call names. It appears on `list_trace_snapshots`,
-  the watch `list` action and `get_server_health`, and since HAMCP-610 also
-  on `capture_automation_trace`, `get_trace_snapshot`,
-  `list_automation_traces` and `get_automation_trace` and its full variant.
-  It is built from the in-memory summary, leaves screened like the rest of
-  the result, sends no Core frame and writes nothing. There is no persistent
+  `watch_notice` names expiring and recently lapsed watches. It is
+  server-wide: it draws from every such watch on the server, whichever
+  automation a call names, and lists at most 10 of them, with the full count
+  in `items_total`. It appears on `list_trace_snapshots`, the watch `list`
+  action and `get_server_health`, and since HAMCP-610 also on
+  `capture_automation_trace`, `get_trace_snapshot`, `list_automation_traces`
+  and `get_automation_trace` and its full variant. `list_trace_snapshots`
+  and the watch `list` action build it from the index loaded for that call;
+  the other carriers read the in-memory summary and omit the notice until
+  that summary exists. It leaves screened like the rest of the result, sends
+  no Core frame and writes nothing. There is no persistent
   notification and no automatic renewal (Josh, C6).
 
   Each watch gets one best-effort `trace_watch_expiring` audit row per term.
