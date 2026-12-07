@@ -1,10 +1,9 @@
 # Engineering 2.4.2-beta.19 release notes
 
-**Status: release candidate.** Engineering 2.4.2-beta.19 is the 2.15.0
-build. It builds on 2.4.2-beta.18 (the 2.14.0 build, HAMCP-590, #627). Its
-content landed through item pull requests #629-#650 into the
-`release/2.15.0` integration branch; the release pull request into `main`
-carries these notes.
+**Status: released.** Engineering 2.4.2-beta.19 is the 2.15.0 build. It
+builds on 2.4.2-beta.18 (the 2.14.0 build, HAMCP-590, #627). Its content
+landed through item pull requests #629-#651 into the `release/2.15.0`
+integration branch, and release pull request #652 carried it to `main`.
 
 On 2026-12-05 Josh answered the 2.15.0 decision sheet "All as recommended";
 its item A1 names this version declaration.
@@ -14,13 +13,20 @@ Per-release records: [release index](RELEASES.md).
 
 ## Current state
 
-The version is materialized on `release/2.15.0`, created from `main` at
-9ef2a6b5 (2.4.2-beta.18). Every planned item pull request has landed; the
-last, #649, merged as c8ad615a. Nothing is published or deployed.
+Released. #652 merged on 2026-12-06 as `main`
+cb8e6d9f4a542cbdc5f8abf73627b2fe7a3adb0c, and the publish workflow published
+it the same day: tag `v2.4.2-beta.19`, image
+`ghcr.io/jeter-1/hass-mcp-engineering-beta:sha-cb8e6d9f4a542cbdc5f8abf73627b2fe7a3adb0c`
+(OCI manifest digest
+`sha256:661f3f4fea51cdc3f62abdcd31155f4d93e145425972cb3dd95ed4636dcda519`)
+and a GitHub pre-release (acceptance, section 3). Josh deployed it and
+accepted the installed release on 2026-12-06 (acceptance, section 4).
 
-This release does not lift the hold on Home Assistant Core 2026.12.0,
-ha-mcp 9.4.0 or the ha_mcp_tools component. ha-mcp stays on 9.2.0 until
-2.16.0 removes it.
+This release did not lift the hold on Home Assistant Core 2026.12.0,
+ha-mcp 9.4.0 or the ha_mcp_tools component. After acceptance, Josh updated
+Core alone to 2026.12.0, and Engineering kept working on it without a
+restart (acceptance, section 4, HAMCP-156 check). ha-mcp 9.4.0 and
+ha_mcp_tools stay held; ha-mcp stays on 9.2.0 until 2.16.0 removes it.
 
 ## Before you upgrade
 
@@ -49,7 +55,7 @@ ha-mcp 9.4.0 or the ha_mcp_tools component. ha-mcp stays on 9.2.0 until
 
 | Item | Scope | State |
 | --- | --- | --- |
-| HAMCP-603 | HAMCP-156 build: capability-based compatibility for Core reads and readback-verified writes | landed: PR1 #636, PR3 #644, PR4 #643, PR5 #649; PR2a and PR2b dropped |
+| HAMCP-603 | HAMCP-156 build: capability-based compatibility for Core reads and readback-verified writes | landed: PR1 #636, PR3 #644, PR4 #643, PR5 #649; PR2a and PR2b dropped; checked installed on Core 2026.12.0 |
 | HAMCP-609, HAMCP-487 | Dependency analysis stops at the analysis bounds; over-bound location context | landed (#642) |
 | HAMCP-610 | Trace watch expiry notice | landed (#640) |
 | HAMCP-611, HAMCP-504 | Disclosure that Core keeps only the last 5 runs of an automation nobody watches, with a one-step watch hint | landed (#646) |
@@ -96,6 +102,10 @@ Not in this build:
   is selected for a device-dependent delegated tool, the route is refused
   with `ha_mcp_child_device_contract_unproven`, also on a revoked, denied or
   unobserved Core. The version-gate lint (HAMCP-456) checks the allowlist.
+  Installed on 2026-12-06, it admitted the unlisted Core 2026.12.0 this way
+  after Josh updated Core, with no Engineering release or restart; reads and
+  one governed write with its revert passed (acceptance, section 4,
+  HAMCP-156 check). That is the outcome the HAMCP-156 design asked for.
 - **Dashboard frontend fallback (HAMCP-603 PR3, #644).** For a Core newer
   than the reviewed ones, dashboard analysis uses the frontend profile of the
   newest listed release at or below it. The report header gains two optional
@@ -114,8 +124,10 @@ Not in this build:
   or one containing the configured Home Assistant secret, is returned as its
   `sha256:` digest.
 - **Trace watches (HAMCP-610, #640; HAMCP-611, HAMCP-504, #646).**
-  Trace-family replies carry `watch_notice` while a watch is in its warning
-  window (now at least 48 h) or has lapsed. With
+  Trace-family replies carry `watch_notice` while any watch on the server is
+  in its warning window (now at least 48 h) or has lapsed. The notice is
+  server-wide: it lists up to 10 such watches, whichever automation the call
+  names. With
   `approval_notification_service` configured, a short fixed-text push goes
   out once per watch per window and once on lapse. `list_automation_traces`
   adds `retention.watch` (see Known limitations).
@@ -130,8 +142,9 @@ Not in this build:
   `findings_by_type` key.
 - **Core's reason on rejections (HAMCP-614, #645).** A refused
   `render_template` and a rejected automation/script configuration write
-  (HTTP 400) state Core's message and, on Core 2026.12.0, its `errors`
-  entries with path and code.
+  (HTTP 400) state Core's message. On Core 2026.12.0, a rejected automation
+  or script configuration write also carries its `errors` entries with path
+  and code; a refused template carries the message only.
 - **Assistant exposure list (HAMCP-600, #634).** New read-only, paged tool
   `list_assistant_exposure`.
 - **Personal-data reads (HAMCP-599, #641).** See "Before you upgrade". The
@@ -196,7 +209,7 @@ Josh's words are quoted exactly, as recorded in the 2.15.0 decision record.
 - HAMCP-612: a plan that only rewrites an action list as a single step (or
   back) shows "Changed action steps"; the call and its safety level are
   unchanged. HAMCP-625 tracks the fix for 2.16.0.
-- HAMCP-599: each to-do list returns at most its first 15 items, and fewer
+- HAMCP-599: each to-do list returns up to 15 items, and fewer
   when their text is large (at most 30,000 JSON bytes per list). A deployment
   that lowers `response_size_limit` below about 35,000 can still leave out a
   list with maximal item text, named in `omitted_ids`. How much a redaction
@@ -316,8 +329,9 @@ reviews of Core 2026.12.0 and of ha-mcp 9.2.0 on that Core (the HAMCP-603
 C1-C3 evidence); `docs/CORE_RELEASE_REGISTRY.md` lists the value-level ones.
 They are not caused by Engineering and were not re-run for this release.
 Core applies them whenever Core 2026.12.0 is running. Engineering returns the
-changed reads only after a later, separately authorized step admits Core
-2026.12.0.
+changed reads only once it admits Core 2026.12.0. On 2026-12-06, after Josh
+updated Core to 2026.12.0, Engineering admitted it on capability checks
+(acceptance, section 4, HAMCP-156 check).
 
 - Automation `references` also include trigger and condition
   `options.entity_id` and `options.device_id` values, so the referenced sets
@@ -353,9 +367,12 @@ no shape check sees.
 
 ## Evidence
 
-**Pending.** The acceptance, section 1, binds each item pull request's
-merged head, merge commit, head CI run and review record. The single Evidence
-tier log of the final release head is added here when it has run.
+**Passed.** The acceptance, section 1, binds each item pull request's
+merged head, merge commit, head CI run and review record, and the final
+release head's integration review (READY), Evidence tier (18 of 18 steps,
+17,749 tests) and readiness sweep (3 of 3). Section 2 records the release
+CI, section 3 the publication and section 4 the installed acceptance and the
+HAMCP-156 check on Core 2026.12.0.
 
 ## Tool catalog
 

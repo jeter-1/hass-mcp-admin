@@ -954,11 +954,17 @@ delegated provider or fallback.
   after a restart, so a damaged record is found only when a cache miss reads
   it.
 
-  `watch_notice` names expiring and recently lapsed watches, at most 10
-  items. It appears only on `list_trace_snapshots`, the watch `list` action
-  and `get_server_health`; a get or a capture never carries it. It is built
-  from the index already loaded, leaves screened like the rest of the
-  result, sends no Core frame and writes nothing. There is no persistent
+  `watch_notice` names expiring and recently lapsed watches. It is
+  server-wide: it draws from every such watch on the server, whichever
+  automation a call names, and lists at most 10 of them, with the full count
+  in `items_total`. It appears on `list_trace_snapshots`, the watch `list`
+  action and `get_server_health`, and since HAMCP-610 also on
+  `capture_automation_trace`, `get_trace_snapshot`, `list_automation_traces`
+  and `get_automation_trace` and its full variant. `list_trace_snapshots`
+  and the watch `list` action build it from the index loaded for that call;
+  the other carriers read the in-memory summary and omit the notice until
+  that summary exists. It leaves screened like the rest of the result, sends
+  no Core frame and writes nothing. There is no persistent
   notification and no automatic renewal (Josh, C6).
 
   Each watch gets one best-effort `trace_watch_expiring` audit row per term.
@@ -1851,9 +1857,9 @@ files touched: `search/core_reads.py`, `search/core_contracts.py` and
 `capabilities.py` (wording and trust profile ids only; policy ids and
 schema ids are unchanged).
 
-- **To-do item text.** `list_todo_lists` returns the first 15 items of each
-  list in Core's order as `items` with `summary`, `status`, `due` and
-  `description`, and `items_truncated` with the partial reason
+- **To-do item text.** `list_todo_lists` returns up to 15 items of each
+  list, from the start of Core's order, as `items` with `summary`,
+  `status`, `due` and `description`, and `items_truncated` with the partial reason
   `todo_items_truncated` when more exist; the counts stay the full totals.
   The item `uid` is not read out. A list returns up to 15 items, fewer when
   text is large: trailing items are dropped (counted, `items_truncated`,
