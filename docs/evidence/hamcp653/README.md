@@ -140,7 +140,13 @@ C2 found no contract-affecting hunk and this review agrees. Two differences in c
 - `matter/semantic_tags.py` and `helpers/validation_errors.py` are newly imported modules absent
   from the contract-read manifests; a manifest widening is a protected-data change for another row.
 - The Real HA 2026.12.0 candidate lane failed on PR #654 (`child_device_registry`, run
-  47905147217); that is outside this review and is reported to the architect separately.
+  47905147217). Diagnosed (HAMCP-654, S0-F2) as workflow only: `.github/workflows/ci.yml:521`
+  loads `kitchen_sink:` only for Core 2026.9 to 2026.11, so on 2026.12.0 no child device exists.
+  A local disposable 2026.12.0 with `kitchen_sink:` has four child devices, each owning a
+  `switch.*` entity; the child-device registry code and the `config/device_registry/list`
+  handler are unchanged from 2026.11.3. Not a Core contract effect; outside this review.
+- `prepare()` refuses a reviewed binding any lane omits (HAMCP-636 R1). The anchors here are
+  what lifts that refusal for 2026.12.0; a test pins that no lane lacks it.
 
 ## Deliberately not changed
 

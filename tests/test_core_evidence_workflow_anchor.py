@@ -709,6 +709,14 @@ class Candidate_2026_12_0(unittest.TestCase):
         value.update(changes)
         return value
 
+    def test_prepare_s_lane_guard_lists_no_lane_missing_the_candidate(self):
+        # HAMCP-636 R1: this pull request lifts prepare()'s reviewed_binding_lane_anchor_missing refusal for 2026.12.0.
+        self.assertEqual(w.lanes_missing_anchor(NEXT), [])
+        for module in LANES:
+            with self.subTest(module=module.__name__), \
+                    mock.patch.object(module, "REVIEWED_ANCHORS", module.REVIEWED_ANCHORS - {NEXT}):
+                self.assertEqual(w.lanes_missing_anchor(NEXT), [module.__name__])
+
     def test_the_candidate_is_admitted_over_the_signed_2026_11_3(self):
         self.assertEqual(e.verify_context(self.ctx(), RUN)["anchor"], NEXT)
         self.assertEqual(e.verify_context(self.ctx(), RUN)["predecessor"], ANCHOR)
