@@ -1,6 +1,6 @@
 # HAMCP-636: Core 2026.12.0 binding review (release 2.16.0, Step 0 S0-1)
 
-This is preparer evidence for a draft binding PR into `release/2.16.0`. It adds
+This is preparer evidence for a draft binding PR into `main` (evidence groups run only from main; the orchestrator merges main into `release/2.16.0` afterwards). It adds
 Core 2026.12.0 to the reviewed lane bindings and to the **candidate** slot of the
 support window, so CI boots it with ha-mcp 9.2.0. It is not a signed admission, a
 registry candidate, CI attestation, or approval to upgrade a live system. Signing
@@ -19,7 +19,7 @@ window's current Core and refuses unless it is a signed entry of
 current Core"). 2026.12.0 is not signed (newest signed: 2026.11.3). With the
 rotation applied, four tests in `tests.test_core_release_evidence` fail on exactly
 that message; re-pinning them would weaken the contract, so they were left alone.
-The architect ruled option A (HAMCP-489 precedent): 2026.12.0 is the candidate,
+The architect ruled option A (HAMCP-489 precedent) and Josh confirmed it on 2026-12-07 ("1. A"): 2026.12.0 is the candidate,
 `current` stays 2026.11.3, `rollback` stays 2026.11.0. **Rotation to current waits
 on an owner signing of 2026.12.0.** The PR tier (current + candidate) still runs the
 Real HA, Alarmo and baseline lanes on Core 2026.12.0 with ha-mcp 9.2.0.
