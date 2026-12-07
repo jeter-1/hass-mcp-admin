@@ -28,7 +28,7 @@ from core_release_evidence import canonical, read_json
 # signal, subprocess, resources and canonical stay reachable here: the lane's tests patch them through it.
 VERSION = "2026.11.0"
 # CI mode's reviewed anchors (HAMCP-489); this lane has no anchor-keyed source hashes, only the child.
-REVIEWED_ANCHORS = frozenset({VERSION, "2026.11.3"})
+REVIEWED_ANCHORS = frozenset({VERSION, "2026.11.3", "2026.12.0"})
 JOURNAL_SHA256 = "8df3665c8c27222541f99682dcc3b65b8f65d590b726f2f5bb0e74b55e71b82c"
 LANE = "ha-2026-11-0-helper"
 CORE = "beta25-real-ha-" + LANE
