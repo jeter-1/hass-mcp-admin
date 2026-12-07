@@ -108,15 +108,20 @@ review those and take them from C2.
 
 - Production digest not compared (no live access); the match between this digest
   and the running production image is unverified.
-- 153 of the 160 differing files have no per-file judgment here; C2 covers the
-  commands Engineering sends, not every file.
+- 153 of the 160 differing files have no per-file judgment here; they are covered
+  only by the cited Cursor C2 diff, which covers the commands Engineering sends, not
+  every file. The per-file lane judgments are HAMCP-653.
 - No lane or Core evidence group has run on 2026.12.0 as of this commit. The Real
   HA, Alarmo and baseline lanes run in the PR tier; the **Core evidence groups do not
   run on a pull request or on a `release/*` branch** (`core-release-evidence.yml:97`
   and `:118`; `core_evidence_workflow.py:282-283`). They need this binding on `main`
   and an owner dispatch with `core_version=2026.12.0`.
-- Per-lane 2026.11.3-style anchor source-hash records (HAMCP-489) were not added for
-  2026.12.0; whether the groups need them is open with the architect.
+- Per-lane 2026.11.3-style anchor source-hash records (HAMCP-489) are not in this pull
+  request; they are HAMCP-653. Without them every evidence lane refuses the 2026.12.0
+  anchor (`lane_anchor_unreviewed`), so `prepare()` refuses a reviewed binding that any
+  lane omits (`reviewed_binding_lane_anchor_missing`, `core_evidence_workflow.py`
+  `lanes_missing_anchor`; Cursor r1 HAMCP636-R1, architect ruling). Until HAMCP-653 merges, an
+  evidence run for 2026.12.0 refuses by design.
 - The frontend profile and any live Home Assistant behavior.
 
 ## The 160 differing files
