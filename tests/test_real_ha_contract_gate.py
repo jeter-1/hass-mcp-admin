@@ -1426,6 +1426,63 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn('docker network rm "$HA_CONTRACT_NETWORK"', cleanup_script)
         self.assertFalse(any(step.get("continue-on-error") for step in job["steps"]))
 
+    def test_kitchen_sink_gate_is_core_2026_9_or_later(self):
+        # HAMCP-654 (D15): the gate compares year.minor numerically, so a new Core release
+        # needs no workflow edit. Run the committed step text, up to its closing fi.
+        import shutil
+        import subprocess
+        import tempfile
+
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is unavailable")
+        job = self.ci["jobs"]["real-ha-contract-tests"]
+        target = next(
+            step
+            for step in job["steps"]
+            if step.get("name") == "Start disposable exact target Home Assistant Core"
+        )
+        lines = str(target["run"]).splitlines()
+        gate = "\n".join(lines[: lines.index("fi") + 1] if "fi" in lines else lines[:4])
+        self.assertIn("kitchen_sink:", gate)
+        self.assertNotIn("docker", gate)
+        cases = {
+            "2026.8.4": False,
+            "2026.8.0": False,
+            "2025.12.1": False,
+            "2026.9.0": True,
+            "2026.9.4": True,
+            "2026.10.0": True,
+            "2026.11.0": True,
+            "2026.11.3": True,
+            "2026.12.0": True,
+            "2026.12.1": True,
+            "2027.1.0": True,
+            "2030.2.3": True,
+            "": False,
+            "latest": False,
+            "2026": False,
+            "2026.9": False,
+            "dev": False,
+        }
+        for version, expected in cases.items():
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "configuration.yaml"
+                config.write_text("", encoding="utf-8")
+                result = subprocess.run(
+                    [bash, "-c", gate],
+                    env={
+                        "PATH": "/usr/bin:/bin",
+                        "HA_CONTRACT_VERSION": version,
+                        "REAL_HA_CONTRACT_DIR": directory,
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("kitchen_sink:" in config.read_text(encoding="utf-8"), expected)
+
     def test_real_ha_device_fixture_is_a_normal_two_entry_switch_platform(self):
         self.assertEqual(
             {

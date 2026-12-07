@@ -518,7 +518,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$HA_CONTRACT_VERSION" == 2026.9.* || "$HA_CONTRACT_VERSION" == 2026.10.* || "$HA_CONTRACT_VERSION" == 2026.11.* ]]; then
+          if [[ "$HA_CONTRACT_VERSION" =~ ^([0-9]+)\.([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} > 2026 || (10#${BASH_REMATCH[1]} == 2026 && 10#${BASH_REMATCH[2]} >= 9) )); then
             printf '%s\n' 'kitchen_sink:' >> "$REAL_HA_CONTRACT_DIR/configuration.yaml"
           fi
           python3 -I -S scripts/ci_image_pull.py "$HA_CONTRACT_IMAGE"
