@@ -155,7 +155,7 @@ class Verify(unittest.TestCase):
                 self.refused("main_predecessor_invalid", main_ctx(predecessor=predecessor))
 
     def test_unreviewed_anchor_refuses(self):
-        for anchor in ("2026.11.2", "2026.11.4", "2026.12.0"):
+        for anchor in ("2026.11.2", "2026.11.4", "2026.12.1"):
             with self.subTest(anchor=anchor):
                 self.refused("unreviewed binding anchor", main_ctx(anchor=anchor))
 
@@ -246,8 +246,8 @@ class LaneContext(unittest.TestCase):
     def test_lane_data_without_a_reviewed_binding_refuses(self):
         for module in LANES:
             with self.subTest(module=module.__name__), \
-                    mock.patch.object(module, "REVIEWED_ANCHORS", frozenset({PREDECESSOR, ANCHOR, "2026.12.0"})):
-                self.assertEqual(self.refused(module, main_ctx(anchor="2026.12.0")), "lane_anchor_unreviewed")
+                    mock.patch.object(module, "REVIEWED_ANCHORS", frozenset({PREDECESSOR, ANCHOR, "2026.12.1"})):
+                self.assertEqual(self.refused(module, main_ctx(anchor="2026.12.1")), "lane_anchor_unreviewed")
 
     def test_off_actions_or_another_commit_still_refuses(self):
         for module in LANES:
