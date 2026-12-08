@@ -7,11 +7,14 @@ from datetime import datetime, timezone
 import re
 from typing import Any, Awaitable, Callable
 
+from ..clients.logbook import decode_records
 from ..clients.paths import rest_path
 from ..clients.rest import HomeAssistantRestClient
 from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import (
     AuthorizationError,
+    ErrorCode,
+    GovernanceError,
     HomeAssistantApiError,
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
@@ -20,7 +23,6 @@ from ..providers.native_operational import (
     CONFIG_ENTRY_RELOAD_SERVICE,
     NativeOperationalError,
     NativeOperationalProvider,
-    NativeProviderEvidence,
     is_config_entry_id,
 )
 from ..providers.operational_lifecycle import (
@@ -853,11 +855,6 @@ class OperationalLifecycleGateway:
             )
         ):
             mismatch.append("engineering_runtime")
-        if not isinstance(provider, NativeProviderEvidence) and (
-            provider.server_version
-            != baseline.get("runtime", {}).get("upstream_version")
-        ):
-            mismatch.append("upstream_identity")
         runtime_checks = {
             "governance_storage_status": runtime.get(
                 "governance_storage_status"
@@ -873,14 +870,10 @@ class OperationalLifecycleGateway:
             "audit_write_failures": runtime.get(
                 "audit_write_failures"
             ),
-            "upstream_admission_status": runtime.get(
-                "upstream_admission_status"
-            ),
-            "upstream_catalog_fingerprint": runtime.get(
-                "upstream_catalog_fingerprint"
-            ),
             "fallback_count": runtime.get("fallback_count"),
         }
+        # A native restart reads no ha-mcp version, catalog or admission
+        # state (R3); an unrelated upstream change cannot hold it pending.
         if runtime_checks["governance_storage_status"] != "healthy":
             mismatch.append("governance_storage")
         if runtime_checks["audit_storage_status"] != "healthy":
@@ -894,12 +887,6 @@ class OperationalLifecycleGateway:
             mismatch.append("governance_persistence")
         if runtime_checks["audit_write_failures"] != 0:
             mismatch.append("audit_continuity")
-        if runtime_checks["upstream_admission_status"] != "admitted_exact":
-            mismatch.append("upstream_admission")
-        if runtime_checks["upstream_catalog_fingerprint"] != (
-            planned_runtime.get("upstream_catalog_fingerprint")
-        ):
-            mismatch.append("upstream_catalog")
         if (
             runtime_checks["dependency_index_state"]
             not in {
@@ -1103,21 +1090,23 @@ class OperationalLifecycleGateway:
     async def read_home_assistant_start_evidence(
         self, since: datetime, until: datetime
     ) -> dict[str, Any]:
-        """One bounded read-only look for Core's own "started" entry.
+        """One bounded, single-attempt look for Core's own "started" entry.
 
         Core writes ``domain: homeassistant, message: started`` (no
-        ``entity_id``) to its logbook on every start.  Only that exact shape,
-        later than ``since``, counts.  The read is one unfiltered request on
-        the registered ``/logbook`` route: it is never retried, never falls
-        back, and an oversize, malformed or ambiguous window is
-        ``unverified`` rather than a pass.  Transport failures raise
-        ``LifecycleGatewayError`` like every other read here.
+        ``entity_id`` key at all) to its logbook on every start.  Only that
+        exact shape, strictly later than ``since`` (the confirmed send) and no
+        later than ``until`` (the restart deadline), counts.  The read uses the
+        existing bounded logbook transport (``logbook_read``): the 1 MiB body
+        cap, identity encoding, no redirect and no reconnect retry.  It is
+        never retried and never falls back.  An oversize, malformed or
+        ambiguous window is ``unverified`` rather than a pass.  Transport
+        failures raise ``LifecycleGatewayError`` like every other read here.
         """
 
         since_utc = since.astimezone(timezone.utc)
         until_utc = until.astimezone(timezone.utc)
         try:
-            raw = await self.rest.request(
+            text = await self.rest.request(
                 "GET",
                 rest_path(
                     "/logbook/{}",
@@ -1125,6 +1114,8 @@ class OperationalLifecycleGateway:
                     kinds=("timestamp",),
                     query=[("end_time", until_utc.isoformat())],
                 ),
+                raw=True,
+                logbook_read=True,
             )
         except AuthorizationError:
             raise LifecycleGatewayError("permission_failure") from None
@@ -1132,30 +1123,50 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError("provider_timeout") from None
         except HomeAssistantUnavailableError:
             raise LifecycleGatewayError("provider_unavailable") from None
+        except GovernanceError as exc:
+            if exc.code is ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED:
+                return _start_evidence("unverified", "oversize")
+            raise LifecycleGatewayError("provider_error") from None
         except HomeAssistantApiError as exc:
-            if exc.details.get("status") in {502, 503, 504}:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            status = details.get("status")
+            if status in {502, 503, 504}:
                 raise LifecycleGatewayError(
                     "provider_unavailable"
                 ) from None
+            if status is None and not details.get("provider_response_received"):
+                # The bounded transport refused the body: encoded, redirected,
+                # not text or not JSON.
+                return _start_evidence("unverified", "malformed")
             raise LifecycleGatewayError("provider_error") from None
-        if not isinstance(raw, list):
+        if not isinstance(text, str):
+            return _start_evidence("unverified", "malformed")
+        try:
+            raw = await asyncio.to_thread(decode_records, text)
+        except GovernanceError as exc:
+            if exc.code is ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED:
+                return _start_evidence("unverified", "oversize")
+            return _start_evidence("unverified", "malformed")
+        except HomeAssistantApiError:
             return _start_evidence("unverified", "malformed")
         if len(raw) > START_EVIDENCE_MAX_ENTRIES:
             return _start_evidence("unverified", "oversize", len(raw))
         started: list[datetime] = []
         for item in raw:
-            if not isinstance(item, dict):
-                return _start_evidence("unverified", "malformed", len(raw))
             if (
                 item.get("domain") != "homeassistant"
                 or item.get("message") != "started"
-                or item.get("entity_id")
             ):
+                continue
+            # A start entry has no entity: any ``entity_id`` key (even a
+            # falsy one) is a different or malformed row, never a start.
+            if "entity_id" in item:
                 continue
             when = _parse_aware_timestamp(item.get("when"))
             if when is None:
                 return _start_evidence("unverified", "malformed", len(raw))
-            if when > since_utc:
+            when = when.astimezone(timezone.utc)
+            if since_utc < when <= until_utc:
                 started.append(when)
         if len(started) > START_EVIDENCE_MAX_MATCHES:
             return _start_evidence(
@@ -1168,7 +1179,7 @@ class OperationalLifecycleGateway:
             "start_entry_after_send",
             len(raw),
             len(started),
-            min(started).astimezone(timezone.utc).isoformat(),
+            min(started).isoformat(),
         )
 
     async def _restart_start_evidence(

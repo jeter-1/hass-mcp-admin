@@ -499,6 +499,10 @@ class OperationalEvidenceProjection:
     manual_review_reason_code: str | None = None
     selective_hold_keys: tuple[str, ...] = ()
     jsonl_authoritative: bool = False
+    # The exact send time the runtime recorded at the send boundary (HAMCP-644
+    # R1).  ``None`` when no send was observed; the restart verification then
+    # proves nothing.  This is the ONE send-time input the strategy uses.
+    provider_send_at: str | None = None
 
     def validate(self, operation: PreparedOperationalOperation) -> None:
         validate_prepared_operational_authority(operation)

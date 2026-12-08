@@ -51,8 +51,11 @@ Core 2026.12.0 never answers the restart call (its stop handler runs inside
 the call), so a Core response is neither expected nor required. A native
 restart is `verified` only when all of these hold:
 
-1. the send is confirmed: the durable one-dispatch intent exists (a Core
-   response, when one does arrive, also confirms it);
+1. the send is confirmed: a send time was recorded when the one dispatch was
+   handed to the Core connection, or a Core response arrived. The durable
+   intent alone proves authorization, not the send, so a crash after the
+   intent, or a connection that failed before the call, is never a confirmed
+   send;
 2. an outage was observed after the dispatch and inside the plan's restart
    deadline, then Core reconnected;
 3. Core's own logbook holds one `homeassistant` entry with message `started`
@@ -61,10 +64,14 @@ restart is `verified` only when all of these hold:
 
 The start entry comes from one bounded, read-only, unfiltered GET of the
 registered `/logbook` route per verification poll. It is never retried and
-never falls back. The window opens at the durable intent time, which is
-earlier than the exact send (the exact send time is held in memory only), so
-an entry written between the intent and the send would count; that gap is
-disclosed. Two to five start entries in the window count as found using the
+never falls back. The window opens at the recorded send time (kept in memory
+and persisted with the task), not at the earlier intent, so an entry written
+between the intent and the send cannot count. The recorded time is taken just
+before the connection call, so a start entry written in the short gap before
+the frame actually leaves is a disclosed residual; closing it needs a
+frame-written signal from the Core connection. A native restart does not
+compare the upstream version or catalog at any point; only `restart_addon`
+keeps that gate. Two to five start entries in the window count as found using the
 earliest. More than five start entries, more than 2000 logbook entries, a
 non-list reply, a non-object entry, a matching entry whose `when` does not
 parse as an aware timestamp, a missing window, or a transport failure is

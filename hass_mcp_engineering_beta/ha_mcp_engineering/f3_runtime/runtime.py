@@ -1633,7 +1633,25 @@ class _OperationalEvidenceReader:
             manual_review_reason_code=reason,
             selective_hold_keys=holds,
             jsonl_authoritative=False,
+            provider_send_at=self._provider_send_at(operation),
         )
+
+    def _provider_send_at(self, operation: Any) -> str | None:
+        """The recorded send time of this child, in memory else persisted."""
+
+        child_id = operation.child_execution_id
+        observed = self.runtime._provider_call_started_at.get(child_id)
+        if isinstance(observed, str):
+            return observed
+        try:
+            task = self.runtime.service._load_task(operation.public_task_id)
+        except Exception:
+            return None
+        stored = task.verification_summary.get(
+            dispatch_projection.SEND_TIME_SUMMARY_KEY
+        )
+        value = stored.get(child_id) if isinstance(stored, dict) else None
+        return value if isinstance(value, str) else None
 
 
 class _AuditedConfigurationGateway:
@@ -1937,6 +1955,21 @@ class _AuditedInputSelectGateway:
         return result
 
 
+# A dispatched operational failure whose category says Core or the provider
+# answered with an error is a received response, not a lost one (R5).
+_OPERATIONAL_REJECTION_CATEGORIES = frozenset(
+    {"operation_rejected", "operation_failed", "backup_rejected", "backup_failed"}
+)
+
+
+def _operational_failure_audit(exc: Exception) -> str:
+    if not getattr(exc, "dispatched", False):
+        return "provider_invocation_refused"
+    if getattr(exc, "category", None) in _OPERATIONAL_REJECTION_CATEGORIES:
+        return "provider_response_received"
+    return "provider_response_lost"
+
+
 class _EvidenceCapturingBackupGateway:
     """Persist only C2's bounded backup identity evidence."""
 
@@ -1967,11 +2000,7 @@ class _EvidenceCapturingBackupGateway:
                 name, before_dispatch=boundary
             )
         except Exception as exc:
-            self.auditor(
-                "provider_response_lost"
-                if getattr(exc, "dispatched", False)
-                else "provider_invocation_refused"
-            )
+            self.auditor(_operational_failure_audit(exc))
             raise
         self.auditor("provider_response_received")
         self.recorder(
@@ -2009,11 +2038,7 @@ class _EvidenceCapturingLifecycleGateway:
         try:
             result = await call(boundary)
         except Exception as exc:
-            self.auditor(
-                "provider_response_lost"
-                if getattr(exc, "dispatched", False)
-                else "provider_invocation_refused"
-            )
+            self.auditor(_operational_failure_audit(exc))
             raise
         self.auditor("provider_response_received")
         return result

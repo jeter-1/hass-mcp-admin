@@ -700,6 +700,7 @@ class SyntheticF3EvidenceSource:
             provider_response_received=(
                 record.provider_response_received if record is not None else False
             ),
+            provider_send_at=values.get("provider_send_at"),
             provider_operation_id=values.get("provider_operation_id"),
             provider_backup_id=values.get("provider_backup_id"),
             outage_observed=values.get("outage_observed") is True,

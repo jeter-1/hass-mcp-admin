@@ -284,8 +284,12 @@ class FullBackupOperationStrategy(OperationalStrategy):
         except OperationalGatewayError as exc:
             if not exc.dispatched:
                 raise
+            # operation_rejected is the native provider's explicit Core
+            # rejection (response received); the legacy names stay for the
+            # ha-mcp-shaped gateway.
             confirmed = exc.category in {
                 "permission_failure",
+                "operation_rejected",
                 "backup_rejected",
                 "backup_failed",
             }
@@ -677,17 +681,16 @@ class HomeAssistantRestartOperationStrategy(OperationalStrategy):
                 "registered_tool_count",
                 "engineering_tool_count",
                 "delegated_tool_count",
-                "upstream_version",
-                "upstream_protocol",
-                "upstream_catalog_fingerprint",
             )
         ):
+            # A native restart is a Core call.  No ha-mcp version, protocol,
+            # catalog or admission state is read or compared here (R3);
+            # only ``restart_addon`` keeps that exact gate.
             return False, "stale_baseline", ("runtime_identity",), fresh
         if (
             runtime.get("governance_storage_status") != "healthy"
             or runtime.get("audit_storage_status") != "healthy"
             or runtime.get("audit_write_failures") != 0
-            or runtime.get("upstream_admission_status") != "admitted_exact"
             or runtime.get("fallback_count") not in {0, None}
         ):
             return False, "storage_unhealthy", ("runtime_storage",), fresh
@@ -730,12 +733,14 @@ class HomeAssistantRestartOperationStrategy(OperationalStrategy):
         self.metrics.increment(self.operation, "expensive_probes")
         # HAMCP-644 / D24: Core 2026.12 never answers a restart call (its
         # stop handler runs inside the call), so a response is not required.
-        # The send is confirmed by the durable one-dispatch intent; the
-        # restart itself is proven by the observed outage plus Core's own
-        # "started" logbook entry later than that intent.
-        send_confirmed = provider_response_received or (
-            evidence.dispatch_intent_recorded and evidence.dispatch_count == 1
-        )
+        # A durable dispatch intent only proves the send was authorized, not
+        # that it happened (a connection failure after the intent leaves the
+        # intent in place).  The send is confirmed by the exact send time the
+        # runtime recorded at the send boundary, and the restart itself is
+        # proven by the observed outage plus Core's own "started" logbook
+        # entry strictly after that send time and before the deadline.
+        send_at = evidence.provider_send_at
+        send_confirmed = provider_response_received or send_at is not None
         try:
             result = await self.gateway.verify_home_assistant_restart(
                 baseline=prepared.baseline,
@@ -743,7 +748,7 @@ class HomeAssistantRestartOperationStrategy(OperationalStrategy):
                 authoritative_outage_observed=outage,
                 outage_observation_window_open=not outage,
                 outage_observation_deadline=evidence.evidence_deadline,
-                restart_window_start=evidence.intent_committed_at,
+                restart_window_start=send_at,
             )
         except LifecycleGatewayError as exc:
             return StrategyObservation(

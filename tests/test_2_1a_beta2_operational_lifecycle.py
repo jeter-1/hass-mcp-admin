@@ -4554,21 +4554,24 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 self.available = True
                 self.successful_reads = []
 
-            async def request(self, _method, path):
+            async def request(self, _method, path, **kwargs):
                 if not self.available:
                     raise HomeAssistantUnavailableError()
                 if str(path).startswith("/logbook/"):
-                    # HAMCP-644 / D24: Core's own start entry, after the send.
-                    return [
-                        {
-                            "domain": "homeassistant",
-                            "message": "started",
-                            "name": "Home Assistant",
-                            "when": (
-                                started_at + timedelta(seconds=75)
-                            ).isoformat(),
-                        }
-                    ]
+                    # HAMCP-644 / D24: Core's own start entry, after the send,
+                    # read through the bounded raw logbook transport.
+                    return json.dumps(
+                        [
+                            {
+                                "domain": "homeassistant",
+                                "message": "started",
+                                "name": "Home Assistant",
+                                "when": (
+                                    started_at + timedelta(seconds=75)
+                                ).isoformat(),
+                            }
+                        ]
+                    )
                 self.successful_reads.append(
                     DeterministicDateTime.now(timezone.utc)
                 )
@@ -4798,9 +4801,9 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 }
             ]
 
-            async def request(self, _method, path):
+            async def request(self, _method, path, **kwargs):
                 if str(path).startswith("/logbook/"):
-                    return list(self.started)
+                    return json.dumps(list(self.started))
                 return {
                     "location_name": "Test Home",
                     "version": "2026.7.4",

@@ -4752,8 +4752,16 @@ class ChangeGovernanceService:
         try:
             evidence = await self.operational_gateway.planning_evidence()
         except OperationalGatewayError as exc:
+            # A planning refusal names its classified reason and stage; an
+            # empty details object told the caller nothing (E022).
             raise GovernanceError(
-                self._operational_error_code(exc.category, dispatched=False)
+                self._operational_error_code(exc.category, dispatched=False),
+                details={
+                    **_operational_failure_details(
+                        str(exc.category), dispatched=False
+                    ),
+                    "failure_stage": "planning",
+                },
             ) from None
         provider_evidence = evidence.get("provider")
         baseline = evidence.get("baseline")
@@ -4766,7 +4774,15 @@ class ChangeGovernanceService:
             or not isinstance(baseline.get("backup_ids"), list)
             or baseline.get("operation_state") != "idle"
         ):
-            raise GovernanceError(ErrorCode.BACKUP_PROVIDER_UNAVAILABLE)
+            raise GovernanceError(
+                ErrorCode.BACKUP_PROVIDER_UNAVAILABLE,
+                details={
+                    **_operational_failure_details(
+                        "backup_baseline_unusable", dispatched=False
+                    ),
+                    "failure_stage": "planning",
+                },
+            )
         risk = ChangeRiskAssessment(
             level=RiskLevel.MEDIUM,
             reasons=[
@@ -14468,6 +14484,7 @@ class ChangeGovernanceService:
                     ) from None
                 if exc.category in {
                     "permission_failure",
+                    "operation_rejected",
                     "backup_rejected",
                     "backup_failed",
                 }:
@@ -14650,6 +14667,7 @@ class ChangeGovernanceService:
             "provider_unavailable": ErrorCode.BACKUP_PROVIDER_UNAVAILABLE,
             "permission_failure": ErrorCode.BACKUP_PERMISSION_FAILURE,
             "backup_rejected": ErrorCode.BACKUP_CREATION_REJECTED,
+            "operation_rejected": ErrorCode.BACKUP_CREATION_REJECTED,
             "backup_failed": ErrorCode.BACKUP_CREATION_FAILED,
             "provider_timeout": ErrorCode.BACKUP_OPERATION_TIMEOUT,
             "verification_timeout": ErrorCode.BACKUP_VERIFICATION_TIMEOUT,

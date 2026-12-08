@@ -9,7 +9,11 @@ until the 2.17 add-on build and keeps the exact gate; that is disclosed, and
 this file pins both halves so neither changes silently.
 """
 import asyncio
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import unittest
 
@@ -20,8 +24,16 @@ from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
     LifecycleGatewayError,
     OperationalLifecycleGateway,
 )
+from ha_mcp_engineering.f3.operational_observability import (  # noqa: E402
+    OperationalMetrics,
+)
+from ha_mcp_engineering.f3.operational_strategies import (  # noqa: E402
+    HomeAssistantRestartOperationStrategy,
+)
 from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NATIVE_PROVIDER,
     NativeOperationalProvider,
+    native_provider_evidence,
 )
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleProviderError,
@@ -125,6 +137,139 @@ class NativeWorkIgnoresTheUpstreamCatalogTests(unittest.TestCase):
         self.assertFalse(ctx.exception.dispatched)
         self.assertEqual(provider.calls, ["restart_addon"])
         self.assertEqual([p for p in ws.sent if p["type"] == "call_service"], [])
+
+
+RUNTIME = {
+    "server_version": "2.4.2-beta.20",
+    "build_sha": "a" * 40,
+    "registered_tool_count": 74,
+    "engineering_tool_count": 48,
+    "delegated_tool_count": 26,
+    "governance_storage_status": "healthy",
+    "governance_plan_count": 1,
+    "audit_storage_status": "healthy",
+    "audit_write_failures": 0,
+    "dependency_index_state": "valid",
+    "dependency_prewarm_state": "complete",
+    "upstream_version": "7.14.2",
+    "upstream_protocol": "2025-03-26",
+    "upstream_catalog_fingerprint": "catalog-one",
+    "upstream_admission_status": "admitted_exact",
+    "fallback_count": 0,
+}
+HOME = {"location_name": "Home", "version": "2026.12.0"}
+UPSTREAM_DRIFT = (
+    {"upstream_version": "7.15.0"},
+    {"upstream_protocol": "2026-01-01"},
+    {"upstream_catalog_fingerprint": "catalog-two"},
+    {"upstream_admission_status": "refused"},
+    {"upstream_admission_status": None, "upstream_version": None,
+     "upstream_catalog_fingerprint": None, "upstream_protocol": None},
+)
+
+
+class FreshEvidenceGateway:
+    def __init__(self, runtime):
+        self.runtime = runtime
+
+    async def planning_evidence(self, operation, target):
+        return {
+            "provider": native_provider_evidence(operation),
+            "baseline": {
+                "configuration_validation": {"status": "valid"},
+                "home_assistant": dict(HOME),
+                "runtime": self.runtime,
+            },
+        }
+
+
+def prepared_restart():
+    return SimpleNamespace(
+        provider_id=NATIVE_PROVIDER,
+        provider_evidence=native_provider_evidence("restart_home_assistant"),
+        target=SimpleNamespace(target_id="core"),
+        baseline={"home_assistant": dict(HOME), "runtime": deepcopy(RUNTIME)},
+    )
+
+
+def preflight(runtime):
+    strategy = HomeAssistantRestartOperationStrategy(
+        FreshEvidenceGateway(runtime), metrics=OperationalMetrics()
+    )
+    return run(strategy.preflight_evidence(prepared_restart()))
+
+
+class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
+    """R3: an approved native restart reads no ha-mcp state at execution."""
+
+    def test_unchanged_runtime_is_eligible(self):
+        eligible, reason, _fields, _fresh = preflight(deepcopy(RUNTIME))
+        self.assertTrue(eligible, reason)
+
+    def test_upstream_drift_or_absence_does_not_hold_the_restart(self):
+        for drift in UPSTREAM_DRIFT:
+            with self.subTest(drift=drift):
+                runtime = {**RUNTIME, **drift}
+                eligible, reason, fields, _fresh = preflight(runtime)
+                self.assertTrue(eligible, (reason, fields))
+
+    def test_engineering_and_storage_checks_still_refuse(self):
+        for drift in (
+            {"build_sha": "b" * 40},
+            {"server_version": "9.9.9"},
+            {"registered_tool_count": 75},
+            {"governance_storage_status": "degraded"},
+            {"audit_storage_status": "degraded"},
+            {"audit_write_failures": 1},
+            {"fallback_count": 1},
+        ):
+            with self.subTest(drift=drift):
+                eligible, _reason, _fields, _fresh = preflight({**RUNTIME, **drift})
+                self.assertFalse(eligible)
+
+    def test_verification_ignores_upstream_state_and_the_provider_probe(self):
+        started = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+        deadline = started + timedelta(seconds=240)
+        entry = {"domain": "homeassistant", "message": "started",
+                 "when": (started + timedelta(seconds=60)).isoformat()}
+
+        class Rest:
+            async def request(self, method, path, *args, **kwargs):
+                if str(path).startswith("/logbook/"):
+                    return json.dumps([entry])
+                return dict(HOME)
+
+        for drift in UPSTREAM_DRIFT:
+            with self.subTest(drift=drift):
+                provider = CatalogDriftedProvider()
+                lifecycle = OperationalLifecycleGateway(
+                    provider,
+                    Rest(),
+                    None,
+                    configuration_validator=valid_configuration,
+                    runtime_snapshot=lambda drift=drift: {**RUNTIME, **drift},
+                    process_instance_id="process-one",
+                    native=NativeOperationalProvider(FakeWebSocket()),
+                )
+
+                async def valid():
+                    return {"status": "valid"}
+
+                lifecycle.configuration_validation = valid
+                result = run(
+                    lifecycle.verify_home_assistant_restart(
+                        baseline={"home_assistant": dict(HOME),
+                                  "runtime": deepcopy(RUNTIME)},
+                        restart_dispatch_confirmed=True,
+                        authoritative_outage_observed=True,
+                        outage_observation_window_open=False,
+                        outage_observation_deadline=deadline.isoformat(),
+                        restart_window_start=started.isoformat(),
+                    )
+                )
+                self.assertEqual(result["status"], "verified", result)
+                self.assertEqual(result["mismatch_fields"], [])
+                self.assertEqual(provider.calls, [])
 
 
 if __name__ == "__main__":
