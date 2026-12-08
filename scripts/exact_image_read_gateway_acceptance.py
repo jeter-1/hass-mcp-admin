@@ -156,6 +156,21 @@ def engineering_expectation(
     )
 
 
+def optional_wire_names(
+    optional_exposed: frozenset[str], base_names: frozenset[str] | set[str]
+) -> frozenset[str]:
+    """The names an admitted optional reader is advertised under (HAMCP-642).
+
+    A reader whose name an Engineering-native tool owns is exposed under the
+    ``ha_mcp__`` alias; one with no native twin keeps its own name.
+    """
+
+    return frozenset(
+        f"{ALIAS_PREFIX}{name}" if name in base_names else name
+        for name in optional_exposed
+    )
+
+
 def retired_exposed_names(policy: Any, retired_upstream: frozenset[str]) -> set[str]:
     """Policy read routes whose upstream read the image under test retired."""
 
@@ -2015,10 +2030,7 @@ async def inspect_engineering(
             # HAMCP-642: the native ha_config_get_yaml owns the public name until
             # the delegated route is retired, so the admitted upstream reader is
             # exposed under the alias.
-            optional_wire = frozenset(
-                f"{ALIAS_PREFIX}{name}" if name in base_names else name
-                for name in optional_exposed
-            )
+            optional_wire = optional_wire_names(optional_exposed, base_names)
             require(optional_wire <= names, "admitted optional reader is not advertised")
             require(
                 not prohibited_optional & names,
