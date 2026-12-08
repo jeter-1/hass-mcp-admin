@@ -811,7 +811,7 @@ class ReachabilityTests(unittest.TestCase):
                     self.assertEqual(bool(names & {"dashboards", "dashboard_config"}), "dashboard" in types)
                     reads |= names
         self.assertEqual(reads, {"states", "entity_registry", "search_related", *configs._HELPER_LISTS,
-                                 "dashboards", "dashboard_config"})
+                                 "dashboards", "dashboard_config", "config_entries"})
 
     # Design section 8.3 (HAMCP-537): the files read is confined to one module.
     FILE_OPENERS = {"open", "scandir", "listdir", "walk", "read_text", "read_bytes", "iterdir",
@@ -1489,10 +1489,10 @@ class ConfigTests(World):
         # HAMCP-643: flow-helper rows come from the config entries, in entry
         # id order; the highest score still comes first.
         self.values["config_entries/get"] = [
-            {"entry_id": "a", "domain": "template", "title": "Kitchen", "state": "loaded"},
+            {"entry_id": "a", "domain": "template", "title": "Kitchn lite", "state": "loaded"},
             {"entry_id": "b", "domain": "template", "title": "Kitchen light", "state": "loaded"}]
-        result = await self.go(query="kitchen light", search_types=["helper"])
-        self.assertEqual([r["name"] for r in result["helpers"]], ["Kitchen light", "Kitchen"])
+        result = await self.go(query="kitchen light", search_types=["helper"], exact_match=False)
+        self.assertEqual([r["name"] for r in result["helpers"]], ["Kitchen light", "Kitchn lite"])
 
 
 class NativeBodyTests(World):

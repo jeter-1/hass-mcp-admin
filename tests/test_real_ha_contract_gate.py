@@ -1615,7 +1615,8 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn('"internal_only_not_listed"', source)
         self.assertIn("if name == native_search.NAME:", source)
         self.assertIn('metadata.get("provider") == "engineering"', source)
-        self.assertIn('metadata.get("subcall_route") == "admitted"', source)
+        # HAMCP-643: no delegated sub-call route exists for native search.
+        self.assertIn('metadata.get("subcall_route") != "admitted"', source)
         # HAMCP-537 D-5: the domain-filtered search discloses no bodies.
         self.assertIn('and "config_bodies" not in metadata', source)
         self.assertIn('"child_effective_area"', source)
@@ -1680,7 +1681,8 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         (configure,) = search.configure.call_args_list
         self.assertIs(configure.args[0], configured)
         self.assertIsNone(configure.kwargs["reader_factory"]())
-        gateway.search_subcall_reader.assert_called_once_with()
+        # HAMCP-643: the delegated page reader is never requested.
+        gateway.search_subcall_reader.assert_not_called()
 
     def test_native_search_without_a_lease_is_refused_before_the_tool(self):
         tool = SimpleNamespace(run=AsyncMock())
