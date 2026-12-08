@@ -103,9 +103,15 @@ Note: `home_id` is a host-identifying value. It stays in the **live** result
   `active_coordinator`. So neighbour and route data cost **no extra call**.
 - If ZHA has no gateway object, `get_zha_gateway_proxy` raises
   `ValueError("No gateway object exists")` (`components/zha/helpers.py:1558-1559`,
-  **verified**); the `zha/devices` handler does not catch it, so the failure
-  must be classified (`gateway_unavailable`, §4.3), not surfaced as an
-  unhandled error.
+  **verified**); the `zha/devices` handler does not catch it. Core then sends
+  the client an error result with code `unknown_error` and message
+  `Unknown error` (`websocket_api/decorators.py:27-28` passes the exception to
+  `async_handle_exception`, `connection.py:366-396` maps an uncaught
+  exception that is not `Unauthorized`, a schema error, `TimeoutError` or
+  `HomeAssistantError` to that result). The client **never receives** the
+  text `No gateway object exists`. The missing-gateway failure and any other
+  uncaught exception on `zha/devices` are therefore **one** client-visible
+  outcome, classified `gateway_unavailable` for a loaded entry (§4.3).
 - Neighbour and route data are built inside **every** `zha/devices` reply, so
   `detail=summary` only shrinks Engineering's response, not the Core read.
 - Zigbee today in this household is a **vendor hub, not Home Assistant ZHA**
@@ -148,11 +154,24 @@ claim is **withdrawn**, since this tree holds no such measurement.)
   `entry_id`, optional continuation cursor, optional `detail`
   (`summary` | `nodes`; default `summary`, the baseline fields, §5).
 - **Entry selection.** The entry list comes from `config_entries/get` (domain
-  `zwave_js` or `zha`) before any radio command. With **more than one** entry
-  of a domain and no `entry_id`, the tool refuses with `ambiguous_entry`,
-  returns the entry ids and states, and dispatches **no** radio command until
-  one `entry_id` is chosen. An `entry_id` that is not in the list is
-  `entry_not_found`. Zero entries is `no_integration`.
+  `zwave_js` or `zha`) before any radio command. The rules are evaluated
+  **per requested radio**, on that radio's own list, in this order (the list
+  includes ignored and disabled entries, because `config_entries/get` returns
+  them):
+  1. no entries: `no_integration`, **including when `entry_id` is set**;
+  2. `entry_id` appears in this radio's list: that entry is selected;
+  3. `entry_id` omitted, or it appears only on the other radio's list, and
+     exactly one entry exists: that entry is selected;
+  4. otherwise, with more than one entry: `ambiguous_entry` for **this radio
+     only**, with this radio's entry ids and states, and **no** command
+     dispatched for this radio;
+  5. `entry_id` set but in **neither** requested radio's list: `entry_not_found`
+     for each requested radio that has entries.
+
+  One radio's `ambiguous_entry`, `no_integration` or `entry_not_found` never
+  skips the other radio, whose command still runs when its own rules select an
+  entry. So `radio=both` with a Z-Wave `entry_id` still reads the single ZHA
+  entry, and returns Zigbee `no_integration` when there is none.
 - Registration of the new WS commands in `search/core_contracts` /
   `clients/websocket.py` is a **protected** change (runtime registration and
   routing). The build needs Josh's named OK before touching them. **[JOSH]**.
@@ -190,16 +209,16 @@ One **closed set**, one code per outcome:
 | Code | Meaning |
 | --- | --- |
 | `ok` | read completed (`complete` says whether all pages were read) |
-| `no_integration` | `config_entries/get` shows **no** entry for the domain (`zwave_js` or `zha`) |
-| `ambiguous_entry` | more than one entry and no `entry_id` (§4); no radio command dispatched |
-| `entry_not_found` | the given `entry_id` is not in the list (Core `not_found`) |
+| `no_integration` | `config_entries/get` shows **no** entry for the domain (`zwave_js` or `zha`), whether or not `entry_id` is set |
+| `ambiguous_entry` | this radio has more than one entry and no `entry_id` selects one of them (§4); no command dispatched for this radio, the other radio is still evaluated |
+| `entry_not_found` | the given `entry_id` is in neither requested radio's list, and this radio has entries (§4), or Core answers `not_found` |
 | `not_loaded` | the entry exists but its state is not `loaded` (setup retry, failed, disabled) |
 | `controller_offline` | Z-Wave only: the entry is loaded but the driver is not ready, or `client.state` is `disconnected` |
-| `gateway_unavailable` | ZHA only: the entry is loaded but there is no gateway object or the coordinator is not ready |
+| `gateway_unavailable` | ZHA only: the entry is loaded and `zha/devices` returns error `unknown_error` / `Unknown error`; Core collapses the missing-gateway `ValueError` and any other uncaught exception on that command into this one result (§3.2) |
 | `partial_node_read` | some nodes are missing fields |
 | `command_unavailable` | the WS command is not registered on this Core |
 | `permission_denied` | the connection is not admin |
-| `read_error` | the command failed with an error result not otherwise classified (for example an exception inside the handler) |
+| `read_error` | the command failed with an error result not otherwise classified (for example a Z-Wave `network_status` handler exception, which is also `unknown_error` on that command) |
 | `not_supported` | the radio path has no native read (Zigbee2MQTT, §7) |
 | `cursor_mismatch` | a continuation cursor does not match the request (§4.2) |
 
@@ -219,7 +238,7 @@ message parsing.
   `not_loaded` error with a **loaded** entry is `controller_offline`;
 - an exception inside the handler (for example from
   `controller.async_get_state()`) is not wrapped in `async_handle_failed_command`
-  and arrives as an error result -> `read_error`;
+  and arrives as an error result (`unknown_error`) -> `read_error`;
 - a **success** payload whose `client.state` is `disconnected` ->
   `controller_offline`.
 
@@ -288,12 +307,21 @@ device. The household has no Zigbee2MQTT today, so this is not a loss against
    a loaded entry, an exception from the status call, and a success payload
    with `client.state` `disconnected`. Each is a classified non-success and
    none is `complete: true` with an empty node list.
+3b. A loaded ZHA entry with a synthetic `zha/devices` error `unknown_error` /
+   `Unknown error` is `gateway_unavailable`; a synthetic `zwave_js/network_status`
+   handler exception is `read_error`. Neither fixture expects the text
+   `No gateway object exists`, and neither is `complete: true` with an empty
+   list.
 4. No ZHA config entry returns `no_integration` for the Zigbee radio, never
-   healthy; a Z-Wave failure fixture still returns the Zigbee result beside
-   it.
+   healthy, **also when `entry_id` is set** (`radio=both`, a Z-Wave `entry_id`,
+   no ZHA entry: Zigbee `no_integration`, Z-Wave still read); a Z-Wave failure
+   fixture still returns the Zigbee result beside it.
 4a. Two `zwave_js` (or two `zha`) entries and no `entry_id` return
-   `ambiguous_entry` with the entry ids and states and dispatch **no** radio
-   command; a mutant that picks the first entry must fail.
+   `ambiguous_entry` for **that radio only**, with its entry ids and states, and
+   dispatch **no** command for it; a mutant that picks the first entry must
+   fail. With `radio=both`, two Z-Wave entries, one ZHA entry and no `entry_id`,
+   Z-Wave is `ambiguous_entry` and `zha/devices` is still called. With that
+   Z-Wave `entry_id` set, the single ZHA entry is still read.
 4b. A cursor issued for another radio, entry, `detail` or snapshot is refused
    with `cursor_mismatch`.
 5. Unknown node status is `unknown`, not defaulted; a mutant defaulting to
