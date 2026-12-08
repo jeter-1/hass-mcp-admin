@@ -45,6 +45,34 @@ failure after that boundary that is not a Core response is
 `operation_rejected`. A client that proves the frame was never written is a
 `permission_failure` with nothing dispatched.
 
+### Home Assistant restart verification (HAMCP-644, D24)
+
+Core 2026.12.0 never answers the restart call (its stop handler runs inside
+the call), so a Core response is neither expected nor required. A native
+restart is `verified` only when all of these hold:
+
+1. the send is confirmed: the durable one-dispatch intent exists (a Core
+   response, when one does arrive, also confirms it);
+2. an outage was observed after the dispatch and inside the plan's restart
+   deadline, then Core reconnected;
+3. Core's own logbook holds one `homeassistant` entry with message `started`
+   and no `entity_id`, dated after the send and no later than the deadline;
+4. the Core identity read is unchanged and the configuration validates.
+
+The start entry comes from one bounded, read-only, unfiltered GET of the
+registered `/logbook` route per verification poll. It is never retried and
+never falls back. The window opens at the durable intent time, which is
+earlier than the exact send (the exact send time is held in memory only), so
+an entry written between the intent and the send would count; that gap is
+disclosed. Two to five start entries in the window count as found using the
+earliest. More than five start entries, more than 2000 logbook entries, a
+non-list reply, a non-object entry, a matching entry whose `when` does not
+parse as an aware timestamp, a missing window, or a transport failure is
+`unverified`: the plan stays `pending` with `restart_evidence` mismatched,
+never a false pass. A busy logbook window therefore delays verification
+rather than weakening it. This was proven on one restart of a default
+install (Core 2026.12.0, `scripts/core_operational_local.py`).
+
 The add-on restart (`restart_addon`) is unchanged: it stays on ha-mcp until the
 2.17 add-on build, and that provider is disclosed in plan and audit evidence.
 The lifecycle provider's only remaining operation is `restart_addon`.
@@ -408,7 +436,9 @@ evidence sources. Later successful Core identity readback adds
 plus identity, validation, runtime, storage, upstream, dependency, and
 fallback evidence without replacing the outage.
 Dispatch confirmation plus outage plus reconnection are all required; a
-provider response or current availability alone remains pending. No optional
+provider response or current availability alone remains pending. Since
+HAMCP-644 a native restart additionally requires Core's own `started` logbook
+entry (see Home Assistant restart verification, D24). No optional
 entity such as `sensor.uptime` is part of this contract.
 
 Recovery may complete after the observation deadline or normal plan expiry
