@@ -233,7 +233,9 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
                 eligible, _reason, _fields, _fresh = preflight({**RUNTIME, **drift})
                 self.assertFalse(eligible)
 
-    def test_verification_ignores_upstream_state_and_the_provider_probe(self):
+    @staticmethod
+    def verify_restart(runtime):
+        """Verify a native restart whose start entry is found, with ``runtime`` as the live snapshot."""
         started = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
         deadline = started + timedelta(seconds=240)
         entry = {"domain": "homeassistant", "message": "started",
@@ -245,37 +247,54 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
                     return json.dumps([entry])
                 return dict(HOME)
 
+        provider = CatalogDriftedProvider()
+        lifecycle = OperationalLifecycleGateway(
+            provider,
+            Rest(),
+            None,
+            configuration_validator=valid_configuration,
+            runtime_snapshot=lambda: runtime,
+            process_instance_id="process-one",
+            native=NativeOperationalProvider(FakeWebSocket()),
+        )
+
+        async def valid():
+            return {"status": "valid"}
+
+        lifecycle.configuration_validation = valid
+        result = run(
+            lifecycle.verify_home_assistant_restart(
+                baseline={"home_assistant": dict(HOME),
+                          "runtime": deepcopy(RUNTIME)},
+                restart_dispatch_confirmed=True,
+                authoritative_outage_observed=True,
+                outage_observation_window_open=False,
+                outage_observation_deadline=deadline.isoformat(),
+                restart_window_start=started.isoformat(),
+            )
+        )
+        return result, provider
+
+    def test_verification_ignores_upstream_state_and_the_provider_probe(self):
         for drift in UPSTREAM_DRIFT:
             with self.subTest(drift=drift):
-                provider = CatalogDriftedProvider()
-                lifecycle = OperationalLifecycleGateway(
-                    provider,
-                    Rest(),
-                    None,
-                    configuration_validator=valid_configuration,
-                    runtime_snapshot=lambda drift=drift: {**RUNTIME, **drift},
-                    process_instance_id="process-one",
-                    native=NativeOperationalProvider(FakeWebSocket()),
-                )
-
-                async def valid():
-                    return {"status": "valid"}
-
-                lifecycle.configuration_validation = valid
-                result = run(
-                    lifecycle.verify_home_assistant_restart(
-                        baseline={"home_assistant": dict(HOME),
-                                  "runtime": deepcopy(RUNTIME)},
-                        restart_dispatch_confirmed=True,
-                        authoritative_outage_observed=True,
-                        outage_observation_window_open=False,
-                        outage_observation_deadline=deadline.isoformat(),
-                        restart_window_start=started.isoformat(),
-                    )
-                )
+                result, provider = self.verify_restart({**RUNTIME, **drift})
                 self.assertEqual(result["status"], "verified", result)
                 self.assertEqual(result["mismatch_fields"], [])
                 self.assertEqual(provider.calls, [])
+
+    def test_verification_still_refuses_a_changed_engineering_identity(self):
+        # R3: the narrowed compare keeps every Engineering-owned field.  The start
+        # entry is found in each case, so only the runtime compare can refuse.
+        for drift in (
+            {"server_version": "9.9.9"},
+            {"build_sha": "b" * 40},
+            {"engineering_tool_count": 49},
+        ):
+            with self.subTest(drift=drift):
+                result, _provider = self.verify_restart({**RUNTIME, **drift})
+                self.assertNotEqual(result["status"], "verified", result)
+                self.assertIn("engineering_runtime", result["mismatch_fields"])
 
 
 if __name__ == "__main__":
