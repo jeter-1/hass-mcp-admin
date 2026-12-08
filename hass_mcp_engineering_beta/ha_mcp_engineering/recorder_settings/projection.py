@@ -332,7 +332,8 @@ class Projector:
             if type(mapping) is not dict and mapping is not None and not _is_include(mapping):
                 reason = "recorder_value_not_a_mapping"
             if reason is None:
-                result[key] = {"value": default, "origin": "core_default", "pin": f.CORE_PIN}
+                result[key] = {"value": default, "origin": "core_default", "pin": f.CORE_PIN,
+                              "inferred_from_reference": True}
             else:
                 result[key] = {"value": None, "origin": "unknown", "reason": reason}
         for key, validator in c.DEPRECATED_SETTINGS.items():
