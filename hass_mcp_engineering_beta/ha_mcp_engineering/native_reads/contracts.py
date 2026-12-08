@@ -146,11 +146,16 @@ HELPER_TYPE = re.compile("(?:" + "|".join(HELPER_TYPES) + r")\Z")
 
 @dataclass(frozen=True, slots=True)
 class Filter:
-    """One optional or required string argument with a closed pattern."""
+    """One optional or required argument with a closed pattern.
+
+    ``boolean`` (HAMCP-645): the argument must be a JSON boolean, kept in
+    the request as ``"true"`` or ``"false"``; ``pattern`` is not used.
+    """
 
     name: str
     pattern: re.Pattern
     required: bool
+    boolean: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +317,109 @@ TODO_LISTS = ListContract(
         "todo_items_truncated",      # a list had more than TODO_ITEMS_KEPT items
     },
 )
+# HAMCP-645. Core 2026.12.0 ``ConfigEntryState`` values, and an integration
+# domain (``loader.py`` ``DOMAIN_REGEX`` is lower case letters, digits and
+# underscores; a longer or stranger stored domain is still listed, only not
+# selectable by filter).
+CONFIG_ENTRY_STATES = frozenset({
+    "loaded", "setup_error", "migration_error", "setup_retry", "not_loaded", "failed_unload",
+    "setup_in_progress",
+})
+INTEGRATION_DOMAIN = re.compile(r"[a-z0-9_]{1,64}\Z")
+CONFIG_ENTRY_STATE = re.compile("(?:" + "|".join(sorted(CONFIG_ENTRY_STATES)) + r")\Z")
+# Python ``logging`` levels Core reports as integers (``logger/log_info``).
+LOG_LEVEL_NAMES = {0: "notset", 10: "debug", 20: "info", 30: "warning", 40: "error", 50: "critical"}
+BOOLEAN = re.compile(r"(?:true|false)\Z")
+# The two kinds ``list_dead_entities`` returns: a restored state Core marked
+# unavailable, and a registered entity with no state that is not disabled.
+DEAD_ENTITY_KINDS = ("stale_restored", "orphan")
+
+CONFIG_ENTRIES = ListContract(
+    name="list_config_entries",
+    schema="config-entry-list-v1",
+    profile="config-entry-list-read-v1",
+    reads=("config_entries", "log_levels"),
+    requirements=core.requirements_for(("config_entries", "log_levels")),
+    row_key="config_entries",
+    identity="entry_id",
+    partial_reasons=_ROW_REASONS | {
+        "log_levels_unavailable",  # logger/log_info was unreadable: log_level is null on every row
+    },
+    filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False)),
+)
+REPAIRS = ListContract(
+    name="list_repairs",
+    schema="repair-list-v1",
+    profile="repair-list-read-v1",
+    reads=("repair_issues",),
+    requirements=core.requirements_for(("repair_issues",)),
+    row_key="repairs",
+    identity="repair_id",
+    partial_reasons=_ROW_REASONS,
+    filters=(Filter("include_dismissed", BOOLEAN, False, boolean=True),),
+)
+DEAD_ENTITIES = ListContract(
+    name="list_dead_entities",
+    schema="dead-entity-list-v1",
+    profile="dead-entity-list-read-v1",
+    reads=("state_rows", "entity_registry_rows"),
+    requirements=core.requirements_for(("state_rows", "entity_registry_rows")),
+    row_key="dead_entities",
+    identity="entity_id",
+    partial_reasons=_ROW_REASONS | {
+        "entity_registry_unavailable",  # orphans and platforms could not be resolved
+    },
+)
+CONFIG_FLOWS = ListContract(
+    name="list_config_flows",
+    schema="config-flow-list-v1",
+    profile="config-flow-list-read-v1",
+    reads=("config_flows",),
+    requirements=core.requirements_for(("config_flows",)),
+    row_key="config_flows",
+    identity="flow_id",
+    partial_reasons=_ROW_REASONS,
+)
+PERSONS = ListContract(
+    name="list_persons",
+    schema="person-list-v1",
+    profile="person-list-read-v1",
+    reads=("persons",),
+    requirements=core.requirements_for(("persons",)),
+    row_key="persons",
+    identity="person_id",
+    partial_reasons=_ROW_REASONS | {
+        "member_list_truncated",  # a person had more than MAX_MEMBERS device trackers
+    },
+)
+# A ``todo.*`` entity id (the strict entity id grammar, lower case).
+TODO_ENTITY_ID = re.compile(r"todo\.[a-z0-9_]{1,250}\Z")
+TODO_STATUS = re.compile("(?:" + "|".join(core.TODO_STATUSES) + r")\Z")
+TODO_ITEMS = ListContract(
+    name="get_todo_items",
+    schema="todo-item-list-v1",
+    profile="todo-item-list-read-v1",
+    reads=("todo_item_rows",),
+    requirements=core.requirements_for(("todo_item_rows",)),
+    row_key="items",
+    identity="item_id",
+    partial_reasons=_ROW_REASONS | {
+        "unrecognized_item_status",  # an item's status is not one Core defines
+    },
+    filters=(Filter("entity_id", TODO_ENTITY_ID, True), Filter("status", TODO_STATUS, False)),
+)
+CALENDAR_EVENTS = ListContract(
+    name="get_calendar_events",
+    schema="calendar-event-list-v1",
+    profile="calendar-event-list-read-v1",
+    reads=("calendar_events",),
+    requirements=core.requirements_for(("calendar_events",)),
+    row_key="events",
+    identity="event_id",
+    partial_reasons=_ROW_REASONS,
+    filters=(Filter("entity_id", core.CALENDAR_ENTITY_ID, True),
+             Filter("start", core.CALENDAR_BOUND, True), Filter("end", core.CALENDAR_BOUND, True)),
+)
 SYSTEM_HEALTH = ListContract(
     name="get_system_health",
     schema="system-health-v1",
@@ -330,6 +438,23 @@ SYSTEM_HEALTH = ListContract(
         "redacted_by_policy",
         "truncated_text",
     }),
+    paged=False,
+)
+SCENE_CONFIG = ListContract(
+    name="get_scene_config",
+    schema="scene-config-v1",
+    profile="scene-config-read-v1",
+    reads=("scene_config",),
+    requirements=core.requirements_for(("scene_config",)),
+    row_key="",
+    identity="",
+    partial_reasons=frozenset({
+        "malformed_rows",       # an entity key that is not an entity id was dropped
+        "field_drift",          # a value or a key had an unexpected kind
+        "redacted_by_policy",
+        "truncated_text",
+    }),
+    filters=(Filter("config_id", core.SCENE_CONFIG_ID, True),),
     paged=False,
 )
 _OVERVIEW_READS = ("states", "core_config", "area_registry", "entity_registry", "device_registry",
@@ -360,7 +485,8 @@ OVERVIEW = ListContract(
 )
 CONTRACTS = {contract.name: contract for contract in (
     LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ASSISTANT_EXPOSURE_LIST, ZONES, TODO_LISTS,
-    SYSTEM_HEALTH, OVERVIEW)}
+    SYSTEM_HEALTH, OVERVIEW, CONFIG_ENTRIES, REPAIRS, DEAD_ENTITIES, CONFIG_FLOWS, PERSONS, TODO_ITEMS, SCENE_CONFIG,
+    CALENDAR_EVENTS)}
 # Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
 RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})
@@ -430,7 +556,11 @@ def validate_list_arguments(arguments: Any, contract: ListContract) -> ListReque
         value = arguments.get(rule.name)
         if value is None and not rule.required:
             continue
-        if type(value) is not str or rule.pattern.fullmatch(value) is None:
+        if rule.boolean:
+            if type(value) is not bool:
+                raise refusal("invalid_arguments")
+            value = "true" if value else "false"
+        elif type(value) is not str or rule.pattern.fullmatch(value) is None:
             raise refusal("invalid_arguments")
         filters.append((rule.name, value))
     return ListRequest(limit, cursor, tuple(filters))
