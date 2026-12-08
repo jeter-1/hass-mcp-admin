@@ -3,9 +3,9 @@
 ## 2.4.2-beta.19 - 2.15.0 build, all items landed (HAMCP-608)
 
 Builds on 2.4.2-beta.18 (2.14.0 build, HAMCP-590, #627). Every item pull
-request into `release/2.15.0` has merged; nothing is published or
-deployed. The final release pull request binds the Evidence tier log of the
-final release head.
+request into `release/2.15.0` has merged. Published as GitHub pre-release
+`v2.4.2-beta.19` on 2026-12-06 (23:57 UTC). The final release pull request
+bound the Evidence tier log of the final release head.
 
 - Version materialized on `release/2.15.0`, created from `main` at 9ef2a6b5,
   so item pull requests carry no version change. The release transition is
@@ -54,9 +54,9 @@ final release head.
 ## 2.4.2-beta.18 - 2.14.0 build, all items landed (HAMCP-590)
 
 Builds on 2.4.2-beta.17 (2.13.0 build, HAMCP-573, #598). Every item pull
-request into `release/2.14.0` has merged; nothing is published or
-deployed. The final release pull request binds the Evidence tier log of the
-final release head.
+request into `release/2.14.0` has merged. Published as GitHub pre-release
+`v2.4.2-beta.18` on 2026-12-04 (02:30 UTC). The final release pull request
+bound the Evidence tier log of the final release head.
 
 - Version materialized on `release/2.14.0`, created from `main` at a1d317cb,
   so item pull requests carry no version change. The release transition is
