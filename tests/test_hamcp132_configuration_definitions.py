@@ -849,7 +849,7 @@ def sweep_inputs():
 class PlantedSecretSweepTests(Base):
     """A planted secret is removed from EVERY output field by the one exit sanitizer."""
 
-    FIELDS = ("schema", "observed_at", "core_pin", "scope", "entities", "definitions", "ui_entries",
+    FIELDS = ("schema", "observed_at", "core_pin", "core_version", "scope", "entities", "definitions", "ui_entries",
               "capability", "packages", "coverage", "sources", "omissions", "complete", "completeness")
 
     async def sweep(self, known_secrets):
