@@ -41,6 +41,7 @@ from ha_mcp_engineering.reliability.models import (  # noqa: E402
     ReliabilitySourceCoverage,
 )
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
+from tests.support.trace_registry_lease import trace_request  # noqa: E402
 from ha_mcp_engineering.trace_normalization import normalize_trace_list  # noqa: E402
 
 
@@ -146,7 +147,7 @@ def assert_trace_reads(test, command, item_id):
 class TraceListShape(unittest.IsolatedAsyncioTestCase):
     async def call(self, rows):
         command = trace_core(rows)
-        with patch.object(compatibility, "ws_command", new=command):
+        with trace_request(), patch.object(compatibility, "ws_command", new=command):
             payload = json.loads(await compatibility.list_automation_traces(automation_id="a1"))
         assert_trace_reads(self, command, "a1")
         # SI-5 changes only ``data``: it was the bare header list.

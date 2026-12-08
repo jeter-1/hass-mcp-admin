@@ -30,6 +30,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta"))
 
+from tests.support.trace_registry_lease import RegistryLease, trace_request  # noqa: E402
 from tests.test_hamcp508_incomplete_results import _trace_rows  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from ha_mcp_engineering.trace_snapshots import runtime as runtime_module  # noqa: E402
@@ -72,13 +73,13 @@ class FakeCore:
 class Reads(unittest.IsolatedAsyncioTestCase):
     async def listed(self, argument, registry=REGISTRY):
         core = FakeCore(registry)
-        with patch.object(compatibility, "ws_command", new=core), \
+        with trace_request(), patch.object(compatibility, "ws_command", new=core), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
             return json.loads(await compatibility.list_automation_traces(automation_id=argument))["data"]
 
     async def traced(self, argument, registry=REGISTRY):
         core = FakeCore(registry)
-        with patch.object(compatibility, "ws_command", new=core), \
+        with trace_request(), patch.object(compatibility, "ws_command", new=core), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
             return json.loads(await compatibility.get_automation_trace(
                 automation_id=argument, run_id="run1"))["metadata"]
@@ -126,7 +127,7 @@ class GetAutomationTrace(Reads):
 class GetAutomationTraceFullView(Reads):
     async def full(self, argument, registry=REGISTRY):
         core = FakeCore(registry)
-        with patch.object(compatibility, "ws_command", new=core), \
+        with trace_request(), patch.object(compatibility, "ws_command", new=core), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
             reply = json.loads(await compatibility.get_automation_trace(
                 automation_id=argument, run_id="run1", view="full"))
@@ -200,7 +201,7 @@ class RegistryGuards(Reads):
                 self.assertEqual(listed["automation_id_unresolved_reason"], "entity_registry_unavailable")
                 self.assertEqual(traced["automation_id_unresolved_reason"], "entity_registry_unavailable")
         core = Broken()
-        with patch.object(compatibility, "ws_command", new=core), \
+        with trace_request(), patch.object(compatibility, "ws_command", new=core), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
             data = json.loads(await compatibility.list_automation_traces(automation_id=CONFIG_ID))["data"]
         self.assertEqual(data["returned"], 2)
@@ -210,7 +211,7 @@ class RegistryGuards(Reads):
         for call in ("list", "get"):
             with self.subTest(call=call):
                 core = FakeCore()
-                with patch.object(compatibility, "ws_command", new=core), \
+                with trace_request(), patch.object(compatibility, "ws_command", new=core), \
                         patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
                     if call == "list":
                         await compatibility.list_automation_traces(automation_id=CONFIG_ID)
@@ -222,7 +223,7 @@ class RegistryGuards(Reads):
 
     async def test_an_entity_id_argument_reads_the_entries_not_the_registry_list(self):
         core = FakeCore()
-        with patch.object(compatibility, "ws_command", new=core), \
+        with trace_request(), patch.object(compatibility, "ws_command", new=core), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
             await compatibility.list_automation_traces(automation_id=ENTITY_ID)
         self.assertNotIn("config/entity_registry/list", [message["type"] for message in core.commands])
@@ -233,6 +234,81 @@ class RegistryGuards(Reads):
             reply = json.loads(await compatibility.list_automation_traces(automation_id="script.synthetic"))
         self.assertFalse(reply["success"])
         self.assertEqual(core.commands, [])
+
+
+class RegistryLeaseGuards(Reads):
+    """The one registry list goes out only under its own Core lease (Cursor r1 R1-H1)."""
+
+    async def run_list(self, lease=None, request=True):
+        core = FakeCore()
+        from contextlib import nullcontext
+        context = trace_request(lease) if request else nullcontext()
+        with context, patch.object(compatibility, "ws_command", new=core), \
+                patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
+            if not request:
+                patcher = patch.object(compatibility, "CORE_READMISSION", new=lease)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+            data = json.loads(await compatibility.list_automation_traces(automation_id=CONFIG_ID))["data"]
+        return data, [message["type"] for message in core.commands]
+
+    async def test_the_list_is_admitted_under_the_registry_capability_only(self):
+        lease = RegistryLease()
+        data, kinds = await self.run_list(lease)
+        self.assertEqual(kinds, ["config/entity_registry/list", "trace/list"])
+        self.assertEqual(data["automation_id"], ENTITY_ID)
+        self.assertEqual(lease.calls[0], ("acquire", ("core.non_device_registry_read",)))
+        self.assertEqual(lease.steps(), ["acquire", "consume", "finish"])
+
+    async def refused_without_a_list(self, lease, request=True):
+        data, kinds = await self.run_list(lease, request)
+        self.assertEqual(kinds, ["trace/list"])
+        self.assertEqual(data["returned"], 2)
+        self.assertIsNone(data["automation_id"])
+        self.assertEqual(data["automation_id_unresolved_reason"], "entity_registry_unavailable")
+
+    async def test_a_refused_acquire_sends_no_list_and_the_trace_read_still_runs(self):
+        lease = RegistryLease(admit=False)
+        await self.refused_without_a_list(lease)
+        self.assertEqual(lease.steps(), ["acquire"])
+
+    async def test_a_refused_consume_sends_no_list_and_the_trace_read_still_runs(self):
+        lease = RegistryLease(consume=False)
+        await self.refused_without_a_list(lease)
+        self.assertEqual(lease.steps(), ["acquire", "consume", "release"])
+
+    async def test_a_failed_revalidation_sends_no_list_and_the_trace_read_still_runs(self):
+        lease = RegistryLease(revalidate=[False])
+        await self.refused_without_a_list(lease)
+        self.assertEqual(lease.steps(), ["acquire", "consume", "finish"])
+
+    async def test_a_lease_lost_during_the_list_discards_its_reply(self):
+        # Sent while admitted, then the lease no longer holds: the reply is not
+        # used, so the automation is not named from it.
+        lease = RegistryLease(revalidate=[True, False])
+        data, kinds = await self.run_list(lease)
+        self.assertEqual(kinds, ["config/entity_registry/list", "trace/list"])
+        self.assertEqual(data["returned"], 2)
+        self.assertIsNone(data["automation_id"])
+        self.assertEqual(data["automation_id_unresolved_reason"], "entity_registry_unavailable")
+
+    async def test_a_call_without_request_telemetry_sends_no_list(self):
+        lease = RegistryLease()
+        await self.refused_without_a_list(lease, request=False)
+        self.assertEqual(lease.steps(), [])
+
+    async def test_get_automation_trace_takes_the_same_lease(self):
+        for lease, expected in ((RegistryLease(), ENTITY_ID), (RegistryLease(admit=False), None)):
+            with self.subTest(admit=lease.admit):
+                core = FakeCore()
+                with trace_request(lease), patch.object(compatibility, "ws_command", new=core), \
+                        patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
+                    metadata = json.loads(await compatibility.get_automation_trace(
+                        automation_id=CONFIG_ID, run_id="run1"))["metadata"]
+                self.assertEqual(metadata.get("automation_id"), expected)
+                self.assertEqual("config/entity_registry/list" in [m["type"] for m in core.commands], expected is not None)
+                self.assertEqual(core.commands[-1]["type"], "trace/get")
+                self.assertEqual(lease.calls[0], ("acquire", ("core.non_device_registry_read",)))
 
 
 if __name__ == "__main__":

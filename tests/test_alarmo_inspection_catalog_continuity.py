@@ -119,7 +119,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "get_calendar_events", "get_scene_config",  # + HAMCP-645
                                                           "get_todo_items", "list_persons"})  # + HAMCP-645
         self.assertEqual(set(expected) - set(actual), set())
-        # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
+        # HAMCP-632 is undone first: it is the newest change to the two trace tools.
+        from hamcp632_descriptor_changes import without_hamcp632_descriptor_changes  # + HAMCP-632
+        actual = without_hamcp632_descriptor_changes(self, actual)
+        # HAMCP-594 is undone next: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         actual = without_hamcp594_descriptor_changes(self, actual)
         # HAMCP-582 is undone next: it is newer than every other change to its two tools.

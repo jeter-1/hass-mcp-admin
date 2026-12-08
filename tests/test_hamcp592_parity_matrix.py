@@ -59,6 +59,7 @@ import test_hamcp319_parity_entities as ent  # noqa: E402
 import test_hamcp371_blueprint_9_2 as bp  # noqa: E402
 import test_hamcp547_statistics_read as s547  # noqa: E402
 from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
+from tests.support.trace_registry_lease import admitting_lease  # noqa: E402
 
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
@@ -532,7 +533,7 @@ async def native(call, *, rest_map=None, ws_map=None, reader=None):
         AssertionError("unexpected statistics read"))
     try:
         with patch.object(compatibility, "rest", new=rest), \
-                patch.object(compatibility, "ws_command", new=ws), make_reader:
+                patch.object(compatibility, "ws_command", new=ws), admitting_lease(), make_reader:
             reply = json.loads(await call())
     finally:
         end_request(token)

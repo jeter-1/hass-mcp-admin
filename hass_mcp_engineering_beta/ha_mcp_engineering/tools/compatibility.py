@@ -1408,10 +1408,26 @@ async def _trace_item_id(automation_id: Any) -> tuple[Any, str | None, str | Non
 
 
 async def _trace_config_id_entity(config_id: str) -> tuple[str | None, str | None]:
-    """The automation entity_id for a config id, or the reason it is not named."""
+    """The automation entity_id for a config id, or the reason it is not named.
+
+    The registry list is sent only under its own Core lease
+    (``core.non_device_registry_read``), never under the trace tool's trace-read
+    capability alone (Cursor r1 R1-H1). When the lease is not admitted no frame
+    is sent and the reason is ``entity_registry_unavailable``; the trace read
+    itself never depends on it.
+    """
+    listed: list[Any] = []
+
+    async def read(frame) -> None:
+        reply = await frame({"type": "config/entity_registry/list"})
+        if reply is not _NOT_ADMITTED:
+            listed.append(reply)
+
     try:
-        rows = _registry_rows(
-            await ws_command({"type": "config/entity_registry/list"}), "entity_id", "entity_registry")
+        admitted = await _under_enrichment_lease(read, _TRACE_NAMING_CAPABILITIES)
+        if not admitted or not listed:
+            return None, "entity_registry_unavailable"
+        rows = _registry_rows(listed[0], "entity_id", "entity_registry")
     except Exception:
         return None, "entity_registry_unavailable"
     matches = {row["entity_id"] for row in rows
@@ -1450,8 +1466,11 @@ async def list_automation_traces(
     Pages: limit (1-100, default 100), offset (default 0) and order ('newest',
     the default, or 'oldest'); has_more says whether runs remain past this
     page.
-    Returns an object: automation_id (the entity_id passed, when the
-    registry knows it, else null), traces, returned, total_available,
+    Returns an object: automation_id (the automation's entity_id: the one
+    passed, or for an internal id the one the entity registry maps it to,
+    else null with automation_id_unresolved_reason: not_in_entity_registry,
+    ambiguous_in_entity_registry or entity_registry_unavailable), traces,
+    returned, total_available,
     offset, order, has_more, source_truncated and retention. Core keeps only
     each automation's newest traces (default 5), so older runs are not
     listed."""
@@ -1653,8 +1672,12 @@ async def get_automation_trace(
     execution stopped. The single best debugging tool here: it returns each
     step's path and result, and with view="full" its variables.
     automation_id is the internal id or the entity_id
-    (automation.<object_id>, resolved through the entity registry and echoed
-    as metadata.automation_id).
+    (automation.<object_id>, resolved through the entity registry).
+    metadata.automation_id is the automation's entity_id: the one passed, or
+    for an internal id the one the entity registry maps it to; else it is
+    omitted and metadata.automation_id_unresolved_reason says why
+    (not_in_entity_registry, ambiguous_in_entity_registry or
+    entity_registry_unavailable).
     view="summary" (the default) returns the trigger, the branches taken and
     one bounded row per step, without variable values, service data or
     config; a long summary pages, so pass integrity.next_cursor until it is
@@ -1757,7 +1780,8 @@ async def _automation_trace_full(
 ) -> str:
     # HAMCP-446 (C1): the 2.11.0 body, byte for byte, for a storage id with
     # no sections or deduplicate (tests/fixtures/hamcp446/full_view_goldens.json
-    # pins it). HAMCP-592 B5: the selection is cut before the trace exit, so
+    # pins it), plus automation_id_unresolved_reason when HAMCP-632 cannot name
+    # the automation. HAMCP-592 B5: the selection is cut before the trace exit, so
     # a value outside it never reaches the sanitizer or the reply.
     item_id, entity_id, unresolved = await _trace_item_id(automation_id)
     result = await ws_command(
@@ -1866,6 +1890,8 @@ _AUTOMATION_ENTITY_ID = re.compile(r"automation\.[a-z0-9_]{1,245}\Z", re.ASCII)
 # nothing read under it is served, and the configuration is still returned
 # with enrichment_not_admitted.
 _ENRICHMENT_CAPABILITIES = ("core.basic_websocket_read", "core.non_device_registry_read")
+# HAMCP-632: naming an automation from a config id sends one registry list.
+_TRACE_NAMING_CAPABILITIES = ("core.non_device_registry_read",)
 MAX_AUTOMATION_REFERENCES = 50
 # Serialized size the enrichment may take in the reply, so it never crowds
 # out the configuration: over it, related, then references, then the entity
@@ -1971,8 +1997,8 @@ def _entity_projection(entry: Mapping) -> dict:
     }
 
 
-async def _under_enrichment_lease(read) -> bool:
-    """Run ``read(frame)`` under the enrichment lease; False when it is not admitted.
+async def _under_enrichment_lease(read, capabilities: tuple[str, ...] = _ENRICHMENT_CAPABILITIES) -> bool:
+    """Run ``read(frame)`` under a lease for ``capabilities`` (default the enrichment's); False when it is not admitted.
 
     ``frame`` sends one WebSocket command only while the gateway's authorizer
     and this lease both admit it, and refuses its reply when the lease no
@@ -1985,7 +2011,7 @@ async def _under_enrichment_lease(read) -> bool:
     if telemetry is None:
         return False
     core = CORE_READMISSION
-    authority = core.acquire(_ENRICHMENT_CAPABILITIES)
+    authority = core.acquire(capabilities)
     if authority is None:
         return False
     commits = core.consume(authority)

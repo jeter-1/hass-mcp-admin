@@ -48,6 +48,7 @@ for entry in (str(ROOT), str(ROOT / "hass_mcp_engineering_beta")):
         sys.path.insert(0, entry)
 
 import tests.hamcp162_synthetic as h  # noqa: E402
+from tests.support.trace_registry_lease import admitting_lease  # noqa: E402
 
 
 GOLDENS = ROOT / "tests" / "fixtures" / "hamcp446" / "full_view_goldens.json"
@@ -280,6 +281,8 @@ def _request(stack: ExitStack):
     telemetry.caller_id = CALLER
     telemetry.core_dispatch_authorizer = lambda: True
     stack.callback(end_request, token)
+    # HAMCP-632: a config id's registry list is sent under its own lease.
+    stack.enter_context(admitting_lease())
     return telemetry
 
 

@@ -24,6 +24,7 @@ from tests.test_hamcp508_incomplete_results import _trace_rows, assert_trace_rea
 from tests.test_hamcp225_trace_snapshots import KNOWN  # noqa: E402
 from tests.test_hamcp546_trace_watch_survival import WatchCase  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
+from tests.support.trace_registry_lease import trace_request  # noqa: E402
 from ha_mcp_engineering.trace_snapshots import runtime as runtime_module  # noqa: E402
 from ha_mcp_engineering.trace_snapshots import service as service_module  # noqa: E402
 
@@ -45,7 +46,7 @@ class TraceReply(unittest.IsolatedAsyncioTestCase):
         command = trace_core(rows)
         runtime = (runtime_module.TraceSnapshotRuntime() if state == "unconfigured"
                    else StubRuntime(state))
-        with patch.object(compatibility, "ws_command", new=command), \
+        with trace_request(), patch.object(compatibility, "ws_command", new=command), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime):
             payload = json.loads(await compatibility.list_automation_traces(
                 automation_id=automation_id))["data"]
@@ -100,7 +101,7 @@ class UnwatchedFullRing(TraceReply):
         stub = StubRuntime({"watched": False})
         stub.watch = AsyncMock()
         stub.require = MagicMock()
-        with patch.object(compatibility, "ws_command", new=AsyncMock(return_value=_trace_rows(5))), \
+        with trace_request(), patch.object(compatibility, "ws_command", new=AsyncMock(return_value=_trace_rows(5))), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=stub):
             await compatibility.list_automation_traces(automation_id="a1")
         stub.watch.assert_not_awaited()
