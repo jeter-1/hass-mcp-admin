@@ -1,9 +1,10 @@
 """HAMCP-528: the PC-1 cursor of the ``list_dashboards`` tool.
 
 The tool pages the dashboard inventory in ``url_path`` order through
-``UpstreamDashboardProvider.list_dashboards_page``. The provider's
-``list_dashboards``, which the governed dashboard preread and the dependency
-reader call, is unchanged: its source is pinned below. Every fixture is
+``CoreDashboardProvider.list_dashboards_page`` (HAMCP-640: one Core
+``lovelace/dashboards/list`` read per page). The delegated provider's
+``list_dashboards``, which the governed dashboard preread still calls until
+HAMCP-641, is unchanged: its source is pinned below. Every fixture is
 synthetic.
 """
 
@@ -28,19 +29,18 @@ sys.path.insert(0, str(ROOT / "tests"))
 from ha_mcp_engineering import paging  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CURSOR_TTL_SECONDS, CursorCodec  # noqa: E402
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
-from ha_mcp_engineering.providers import upstream_dashboard  # noqa: E402
+from ha_mcp_engineering.providers import core_dashboard  # noqa: E402
 from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
+    DASHBOARD_LIST_CURSORS,
     RESPONSE_ENVELOPE_RESERVE,
     UPSTREAM_DASHBOARD,
 )
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
-from test_rc3a_dashboard_provider import (  # noqa: E402
-    ACCESS_SECRET,
-    FakeTransport,
-    settings,
-)
+from hamcp640_support import SECRET as ACCESS_SECRET  # noqa: E402
+from hamcp640_support import Socket, begin_core_request, native_dashboard  # noqa: E402
+from test_rc3a_dashboard_provider import FakeTransport, settings  # noqa: E402
 
 
 # A walk that has not ended by now never will (a mutant guard).
@@ -52,7 +52,7 @@ MAX_WALK_PAGES = 1000
 LIST_DASHBOARDS_SOURCE_SHA256 = (
     "fa719fc97515532cdaad789397401125764ac9d373b8d27232eb7342bcfc8e04"
 )
-LIST_ARGUMENTS = {"list_only": True, "include_screenshot": False}
+LIST_COMMAND = {"type": "lovelace/dashboards/list"}
 
 # The page warnings, one per reason the page was cut (review
 # R1-DASHBOARD-LIMIT-WARNING). The limit sentence is the legacy reply's, byte
@@ -98,19 +98,25 @@ class DashboardHarness(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         METRICS.reset()
 
-    async def asyncTearDown(self):
-        UPSTREAM_DASHBOARD.configure(settings(""))
-
     async def page(self, rows, *, size_limit=None, transport=None, **arguments):
-        transport = transport or FakeTransport(payload=payload(rows))
-        UPSTREAM_DASHBOARD.configure(settings(), transport=transport)
+        if transport is None:
+            transport = Socket()
+            transport.listing = list(rows)
         tool_settings = dashboard_tools.SETTINGS
         if size_limit is not None:
             tool_settings = replace(tool_settings, response_size_limit=size_limit)
-        with patch.object(dashboard_tools, "SETTINGS", tool_settings):
-            text = await dashboard_tools.list_dashboards(**arguments)
+        _telemetry, token = begin_core_request()
+        try:
+            with native_dashboard(transport), patch.object(dashboard_tools, "SETTINGS", tool_settings):
+                text = await dashboard_tools.list_dashboards(**arguments)
+        finally:
+            end_request(token)
         self.assertLessEqual(len(text), tool_settings.response_size_limit)
         return json.loads(text), transport
+
+    @staticmethod
+    def reads(transport):
+        return [call for call in transport.calls if call[0] == "command"]
 
     async def walk(self, rows, *, limit=100, size_limit=None):
         pages, cursor = [], ""
@@ -118,8 +124,7 @@ class DashboardHarness(unittest.IsolatedAsyncioTestCase):
             envelope, transport = await self.page(rows, size_limit=size_limit, limit=limit, cursor=cursor)
             self.assertTrue(envelope["success"], envelope)
             # One read per page, with the reviewed arguments only.
-            self.assertEqual(transport.tool_dispatch_count, 1)
-            self.assertEqual(transport.arguments, [LIST_ARGUMENTS])
+            self.assertEqual([call[1] for call in self.reads(transport)], [LIST_COMMAND])
             pages.append(envelope)
             self.assertLess(len(pages), MAX_WALK_PAGES, "the walk did not end")
             if not envelope["data"]["has_more"]:
@@ -133,8 +138,9 @@ class DashboardHarness(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(envelope["error_code"], code)
         self.assertEqual(envelope["details"]["feature"], "list_dashboards")
         self.assertEqual(envelope["details"]["reason"], reason)
-        self.assertIs(envelope["metadata"]["upstream_dispatch_occurred"], dispatched)
-        self.assertEqual(transport.tool_dispatch_count, 1 if dispatched else 0)
+        # HAMCP-640: no delegated dispatch ever; the Core read is the dispatch.
+        self.assertIs(envelope["metadata"]["upstream_dispatch_occurred"], False)
+        self.assertEqual(len(self.reads(transport)), 1 if dispatched else 0)
         cursor = arguments.get("cursor")
         if isinstance(cursor, str) and cursor:
             self.assertNotIn(cursor, compact(envelope))
@@ -223,19 +229,11 @@ class DashboardWalkTests(DashboardHarness):
         self.assertEqual(
             list(data), ["count", "dashboards", "returned", "total", "truncated", "has_more",
                          "next_cursor", "page_limit_reason"])
-        UPSTREAM_DASHBOARD.configure(settings(), transport=FakeTransport(payload=payload(rows)))
-        legacy = await UPSTREAM_DASHBOARD.list_dashboards(limit=2, response_limit=60_000)
-        self.assertEqual(
-            {key: data[key] for key in legacy.data}, legacy.data)
-        self.assertEqual(envelope["warnings"], legacy.warnings)
         # The limit-shaped page keeps the legacy sentence byte for byte.
         self.assertEqual(cut_warnings(envelope["warnings"]), [LIMIT_WARNING])
-        # The unpaged preread method, pinned above, gives the same sentence.
-        self.assertIn(LIMIT_WARNING, legacy.warnings)
-        self.assertEqual(envelope["metadata"]["completeness"], legacy.completeness)
-        for key, value in legacy.metadata.items():
-            if key != "source_timestamp":  # the time of each read
-                self.assertEqual(envelope["metadata"][key], value, key)
+        self.assertEqual(envelope["metadata"]["completeness"], "partial")
+        self.assertEqual(envelope["metadata"]["data_providers"], ["direct_ha_api"])
+        self.assertIs(envelope["metadata"]["upstream_dispatch_occurred"], False)
 
     async def test_a_title_change_alone_continues_the_walk(self):
         rows = [dashboard(index) for index in range(5)]
@@ -280,18 +278,18 @@ class DashboardCursorRefusalTests(DashboardHarness):
     async def test_an_expired_cursor_is_stale_before_the_read(self):
         rows = [dashboard(index) for index in range(5)]
         cursor = await self.first_cursor(rows)
-        codec = upstream_dashboard.DASHBOARD_LIST_CURSORS
+        codec = DASHBOARD_LIST_CURSORS
         later = codec._clock() + CURSOR_TTL_SECONDS + 5
         with patch.object(codec, "_clock", lambda: later):
             envelope, transport = await self.page(rows, limit=2, cursor=cursor)
         self.assertEqual(envelope["error_code"], "stale_cursor")
         self.assertIs(envelope["metadata"]["upstream_dispatch_occurred"], False)
-        self.assertEqual(transport.tool_dispatch_count, 0)
+        self.assertEqual(self.reads(transport), [])
 
     async def test_a_restart_key_refuses_the_cursor(self):
         rows = [dashboard(index) for index in range(5)]
         cursor = await self.first_cursor(rows)
-        with patch.object(upstream_dashboard, "DASHBOARD_LIST_CURSORS", CursorCodec("list_dashboards")):
+        with patch.object(core_dashboard, "DASHBOARD_LIST_CURSORS", CursorCodec("list_dashboards")):
             await self.refused(
                 rows, "invalid_cursor", "integrity_or_format_invalid",
                 dispatched=False, limit=2, cursor=cursor)
@@ -308,11 +306,11 @@ class DashboardCursorRefusalTests(DashboardHarness):
                 envelope = await self.refused(
                     changed, "stale_cursor", "list_continuity_broken",
                     dispatched=True, limit=2, cursor=cursor)
-                self.assertTrue(envelope["metadata"]["source_coverage"][0]["upstream_attempted"])
+                self.assertIs(envelope["details"]["core_dispatch_occurred"], True)
 
     async def test_a_signed_offset_past_the_end_refuses_after_the_read(self):
         rows = [dashboard(index) for index in range(3)]
-        codec = upstream_dashboard.DASHBOARD_LIST_CURSORS
+        codec = DASHBOARD_LIST_CURSORS
         digest = paging.set_digest(codec, sorted(row["url_path"] for row in rows))
         cursor = codec.encode(
             {"v": paging.CURSOR_VERSION, "q": codec.fingerprint({}), "o": 3, "s": digest})
@@ -351,24 +349,6 @@ class DashboardPageEvidenceTests(DashboardHarness):
         redacted = ["redaction" in page["metadata"] for page in pages]
         self.assertEqual(redacted, [False] * (len(pages) - 1) + [True])
 
-    async def test_upstream_warning_redactions_mark_every_page(self):
-        rows = [dashboard(index) for index in range(3)]
-        source = dict(payload(rows), warnings=[f"Synthetic note {ACCESS_SECRET}"])
-        pages, cursor = [], ""
-        while True:
-            envelope, _ = await self.page(
-                rows, transport=FakeTransport(payload=source), limit=2, cursor=cursor)
-            pages.append(envelope)
-            self.assertLess(len(pages), MAX_WALK_PAGES, "the walk did not end")
-            if not envelope["data"]["has_more"]:
-                break
-            cursor = envelope["data"]["next_cursor"]
-        self.assertEqual(len(pages), 2)
-        for page in pages:
-            self.assertIn("redaction", page["metadata"])
-            self.assertEqual(page["metadata"]["completeness"], "partial")
-            self.assertNotIn(ACCESS_SECRET, compact(page))
-
     async def test_malformed_items_mark_every_page(self):
         rows = [dashboard(index) for index in range(3)] + [{"url_path": "Not Canonical"}, "not a mapping"]
         pages = await self.walk(rows, limit=2)
@@ -378,14 +358,12 @@ class DashboardPageEvidenceTests(DashboardHarness):
             self.assertEqual(page["metadata"]["completeness"], "partial")
             self.assertIn("2 malformed dashboard metadata item(s) were omitted.", page["warnings"])
 
-    async def test_a_collapsed_empty_list_is_partial(self):
+    async def test_an_empty_core_list_is_a_complete_empty_inventory(self):
+        # HAMCP-640: the delegated tool collapsed an empty list into an
+        # unreadable one, so the old page was partial. Core's own empty list
+        # is a real answer: complete, with no absence warning.
         envelope, _ = await self.page([])
         self.assertEqual(envelope["data"]["total"], 0)
-        self.assertEqual(envelope["metadata"]["completeness"], "partial")
-        self.assertTrue(any("dashboard absence is unavailable" in item for item in envelope["warnings"]))
-
-    async def test_the_collapsed_empty_warning_needs_an_empty_read(self):
-        envelope, _ = await self.page([dashboard(0)])
         self.assertEqual(envelope["metadata"]["completeness"], "complete")
         self.assertFalse(any("dashboard absence" in item for item in envelope["warnings"]))
 
@@ -438,18 +416,21 @@ class DashboardEnvelopeReserveTests(unittest.IsolatedAsyncioTestCase):
         METRICS.reset()
         telemetry, self.token = begin_request(self.REQUEST_ID)
         self.assertEqual(telemetry.request_id, self.REQUEST_ID)
+        telemetry.caller_id = "synthetic_authenticated_caller"
+        telemetry.core_dispatch_authorizer = lambda: True
 
     async def asyncTearDown(self):
         end_request(self.token)
-        UPSTREAM_DASHBOARD.configure(settings(""))
 
     async def test_the_tool_envelope_never_trims_a_full_page(self):
         # The dashboard tools build their own envelope (Engineering-native,
         # not wrapped by the canonical dispatcher).
         rows = [dashboard(index, pad=240) for index in range(200)]
-        UPSTREAM_DASHBOARD.configure(settings(), transport=FakeTransport(payload=payload(rows)))
+        socket = Socket()
+        socket.listing = rows
         size_limit = dashboard_tools.SETTINGS.response_size_limit
-        text = await dashboard_tools.list_dashboards(limit=200)
+        with native_dashboard(socket):
+            text = await dashboard_tools.list_dashboards(limit=200)
         self.assertLessEqual(len(text), size_limit)
         envelope = json.loads(text)
         self.assertIs(envelope["success"], True, envelope)
