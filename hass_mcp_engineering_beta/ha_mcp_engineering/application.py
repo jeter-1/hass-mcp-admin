@@ -276,15 +276,16 @@ def create_application(
     # tool's own core.basic_rest_read lease (no delegated route, no fallback).
     HISTORY_SLICES.configure(settings, reader_factory=history_reader_factory(settings))
     # HAMCP-501 W6: no I/O here; each call reads Core through one
-    # CoreReadSession under its own lease, and the sub-call page readers are
-    # captured per call (None before the internal-only route is admitted).
+    # CoreReadSession under its own lease. HAMCP-643: flow helpers are native, so
+    # no sub-call reader exists; ``reader_factory`` stays until ``tools/search.py``
+    # drops the slot.
     SEARCH.configure(
         settings,
         session_factory=lambda reads: CoreReadSession(
             HomeAssistantRestClient(settings), HomeAssistantWebSocketClient(settings),
             CORE_READMISSION, reads,
         ),
-        reader_factory=lambda: UPSTREAM_READ_GATEWAY.search_subcall_reader(audit=audit),
+        reader_factory=lambda: None,
     )
     gateway = AuthenticatedMcpGateway(
         server.streamable_http_app(),

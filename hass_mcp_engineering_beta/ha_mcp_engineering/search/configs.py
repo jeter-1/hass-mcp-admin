@@ -8,21 +8,19 @@ sections 3.8 to 3.10): the universe is the loaded entities of each type (the
 state rows of its domain). An automation's or script's body comes from the
 mounted configuration files as saved (:mod:`.config_files`, read once per
 search by the engine), tied to its entity by id, alias or key; a scene's
-corpus comes from its state attributes. Flow helpers come from the delegated
-helper sub-call (:mod:`.subcalls`). The one injected reader (a
-``CoreReadSession``) serves the reference graph and dashboards. Nothing here
-falls back to the delegated route for a native bucket (D-7).
+corpus comes from its state attributes. Flow helpers come from the config
+entries the engine read (HAMCP-643, :mod:`.flow_helpers`). The one injected
+reader (a ``CoreReadSession``) serves the reference graph and dashboards. No
+request here reaches ha-mcp.
 
 Sources. The entity registry is required for automation, script, scene and
 helper search: an unusable registry fails the search. A helper list that
 cannot be read, its dropped rows and its rows with an invalid field are
-counted as ``read_failed``. The reference graph is read once, for an
+counted as ``read_failed``, and so is an unreadable ``config_entries`` read
+(flow helpers). The reference graph is read once, for an
 ``entity_id``-shaped query with automations, scripts or scenes requested; a
 failed or unreadable graph is counted as ``not_searched``
-``graph_unavailable``. A helper sub-call that is not admitted or did not
-finish is ``source_unavailable``, and an upstream ``partial`` page is
-``not_searched`` ``upstream_partial``; the other buckets are unaffected. The
-dashboard reads are counted by :mod:`.dashboards`.
+``graph_unavailable``. The dashboard reads are counted by :mod:`.dashboards`.
 
 Body matching. A configuration files read that failed as a whole leaves
 every automation and script row name-only, ``not_searched``
@@ -31,13 +29,10 @@ scene that has no single readable body is name-only and counted as
 ``not_searched`` ``body_not_read``; a file item whose id or key was
 withheld is counted, in file items, as ``not_searched`` ``body_id_withheld``
 (HAMCP-596); a file item that maps to no loaded entity
-raises the closed ``config_files_differ`` warning (HAMCP-501 W6 F1 for the
-helper sub-call: a query the A'+ trigger names, :func:`.subcalls.body_match_unsafe`,
-or a scan whose pages are not ``clean``, keeps only the component name tier
-of each helper row, and the bucket is ``not_searched`` with
-``body_numeric_query``, ``body_scrub_degraded`` or ``body_scrub_unverified``).
-Native automation, script and scene bodies are secret-safe by construction,
-so the A'+ trigger does not apply to them (design section 4.6).
+raises the closed ``config_files_differ`` warning. A flow helper matches by name only (its
+options are not read; HAMCP-643) and every flow-helper entry is counted as
+``not_searched`` ``body_not_read``. Native automation, script and scene
+bodies are secret-safe by construction (design section 4.6).
 
 Ported from ha-mcp 9.2.0, commit 51e3aac788482a081807591cd5d58d07dc4e540b:
 
@@ -76,8 +71,8 @@ Changes from the source:
   sent and the graph is unavailable;
 - graph references on surfaces the call excluded, and the group and person
   consumers, are not reported;
-- flow-helper rows come from the delegated sub-call, and dashboards from
-  :mod:`.dashboards`.
+- flow-helper rows come from the config entries (:mod:`.flow_helpers`), and
+  dashboards from :mod:`.dashboards`.
 
 The ported code carries the source's license notice:
 
@@ -118,8 +113,8 @@ from ..entity_ids import STRICT_ENTITY_ID
 from . import config_files
 from . import core_contracts as c
 from . import dashboards
+from . import flow_helpers
 from . import scoring
-from . import subcalls
 from .core_reads import INVALID, ReadResult
 from .entities import StateRows, required_rows, source_result
 from .reply import Reasons, SearchError, Surface
@@ -224,10 +219,11 @@ def reads_for(request: ConfigRequest) -> tuple:
         names.add("search_related")
     if "helper" in types:
         names.update(_HELPER_LISTS)
+        names.add("config_entries")
     if "dashboard" in types:
         names.update(("dashboards", "dashboard_config"))
     order = ("states", "entity_registry", "search_related", *_HELPER_LISTS,
-             "dashboards", "dashboard_config")
+             "config_entries", "dashboards", "dashboard_config")
     return tuple(name for name in order if name in names)
 
 
@@ -605,57 +601,8 @@ def _merge_graph(results: dict, hits: Mapping, request: ConfigRequest, states: S
             records.append((record, False))
 
 
-# The names Row 25 withholds from a reviewed flow-helper row (HAMCP-447
-# admits its ``entry_id``); a collection helper row withholds none.
-_FLOW_HELPER_WITHHELD = frozenset({"options_withheld"})
-
-
-def _name_only(row: dict, request: ConfigRequest) -> dict | None:
-    """A helper sub-call row with the route's body match removed: the name tier's
-    score, or None when the row's entity id and name do not match. The graph
-    merge may add a dropped row back as a reference."""
-
-    # The component name tier over the entity id and name only (HAMCP-520:
-    # the one implementation, beside the entity scorer's).
-    score = scoring.name_tier(request.query_lower, (row.get("entity_id"), row.get("name")),
-                              exact=request.exact_match)
-    if score is None:
-        return None
-    return {**row, "score": score, "match_in_name": True, "match_in_config": False}
-
-
-def _kept_withheld(search_type: str, rows: tuple) -> frozenset:
-    """The withheld names a bucket discloses under a body code: its kept rows'
-    only, so a dropped row leaves no trace (``options_withheld`` is counted
-    for any kept flow-helper row)."""
-
-    if search_type == "helper" and any("entity_id" not in row for row in rows):
-        return _FLOW_HELPER_WITHHELD
-    return frozenset()
-
-
-def _body_code(unsafe_query: bool, scrub: str) -> str | None:
-    if unsafe_query:
-        return "body_numeric_query"
-    if scrub == subcalls.SCRUB_DEGRADED:
-        return "body_scrub_degraded"
-    if scrub != subcalls.SCRUB_CLEAN:
-        return "body_scrub_unverified"
-    return None
-
-
-def _disclose(outcome: subcalls.SubcallOutcome, reasons: Reasons) -> None:
-    search_type = outcome.search_type
-    if outcome.status == subcalls.NOT_ADMITTED:
-        reasons.add("source_unavailable", search_type, "subcall_not_admitted", None)
-    elif outcome.status == subcalls.INCOMPLETE:
-        reasons.add("source_unavailable", search_type, f"{search_type}_subcall_incomplete", None)
-    if outcome.upstream_partial:
-        reasons.add("not_searched", search_type, "upstream_partial", None)
-
-
 async def search_configs(request: ConfigRequest, *, states: StateRows, sources: Mapping,
-                         reader: Any, subcall_readers: Mapping, reasons: Reasons,
+                         reader: Any, reasons: Reasons,
                          files: config_files.ConfigFilesResult | None = None,
                          monotonic: Callable[[], float] = time.monotonic) -> ConfigOutcome:
     """Search the requested configuration types and page them as one surface
@@ -664,7 +611,7 @@ async def search_configs(request: ConfigRequest, *, states: StateRows, sources: 
     from the files (``body_source_failed``)."""
 
     if (type(request) is not ConfigRequest or type(states) is not StateRows
-            or type(reasons) is not Reasons or not isinstance(subcall_readers, Mapping)
+            or type(reasons) is not Reasons
             or not (files is None or type(files) is config_files.ConfigFilesResult)):
         raise ValueError("invalid config search")
     types = request.search_types
@@ -689,34 +636,18 @@ async def search_configs(request: ConfigRequest, *, states: StateRows, sources: 
             differ = differ or (maps[search_type] is not None and maps[search_type].differ)
     if "scene" in types:
         results["scene"] = _scenes(request, states, registry, slug_map, reasons)
-    outcome = None
     if "helper" in types:
         results["helper"] = _storage_helpers(request, sources, reasons)
-        # The helper sub-call scan has its own deadline. Under the A'+
-        # trigger, or a scan whose pages are not ``clean``, its rows keep
-        # only the name tier (HAMCP-501 W6 F1).
-        outcome = await subcalls.scan("helper", subcall_readers.get("helper"),
-                                      query=request.query, exact_match=request.exact_match,
-                                      monotonic=monotonic)
-        _disclose(outcome, reasons)
+        # HAMCP-643: flow helpers, over the config entries the engine read.
+        results["helper"].extend(flow_helpers.search_rows(
+            source_result(sources, "config_entries"), query=request.query,
+            exact_match=request.exact_match, reasons=reasons))
     if "dashboard" in types:
         # HAMCP-447: over the list the engine read (``source_result`` checked
         # it above) and the reader's configuration reads.
         results["dashboard"] = await dashboards.search_dashboards(
             request.query_lower, request.exact_match, sources["dashboards"], reader,
             reasons, monotonic=monotonic)
-    if outcome is not None:
-        rows, withheld = outcome.rows, outcome.withheld_names
-        code = _body_code(subcalls.body_match_unsafe(request.query, request.exact_match),
-                          outcome.scrub)
-        if code is not None and outcome.status != subcalls.NOT_ADMITTED:
-            reasons.add("not_searched", "helper", code, None)
-            rows = tuple(kept for kept in (_name_only(row, request) for row in rows)
-                         if kept is not None)
-            withheld = _kept_withheld("helper", rows)
-        if withheld:
-            bucket_withheld[BUCKET_OF["helper"]] = withheld
-        results["helper"].extend((row, False) for row in rows)
     if hits:
         _merge_graph(results, hits, request, states, slug_map)
     # ``_paginate_and_build_response``: category order, then a stable sort by

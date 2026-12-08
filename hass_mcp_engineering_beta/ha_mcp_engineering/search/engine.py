@@ -7,14 +7,13 @@ need through one read session, runs entity search and then configuration
 search, and assembles the reply (:func:`reply.build_reply`).
 
 The engine reaches Home Assistant only through the injected session factory,
-which a later step wires to ``CoreReadSession``, the delegated helper
-sub-call only through the injected page readers (:mod:`subcalls`), and the
-mounted configuration files only through the injected configuration reader
+which a later step wires to ``CoreReadSession``, and the mounted
+configuration files only through the injected configuration reader
 (HAMCP-537: :func:`config_files.read_bodies`, called once per search that
 requests automations or scripts, in a worker thread, after the Core reads).
 It imports no client, flow or service module. Every refusal and every read failure is a
 closed ``SearchError`` (a ``CoreReadError`` becomes ``source_unavailable``):
-there is no fallback to the delegated route and no empty success.
+no request reaches ha-mcp and there is no empty success.
 
 ``fields_withheld`` counts the names 9.2.0 would have returned that Row 25
 withholds and the ``fields`` projection keeps: ``by_domain`` when
@@ -368,6 +367,9 @@ async def search(arguments: Any, *, session_factory: SessionFactory,
     """One native ``ha_search`` call. Returns the reply or raises a closed
     ``SearchError``.
 
+    ``subcall_readers`` is accepted and ignored (HAMCP-643 retired the page
+    sub-call; ``tools/search.py`` still passes it).
+
     ``config_reader`` reads the mounted configuration files
     (:func:`config_files.read_bodies` with its secrets bound); ``report``,
     when given, receives ``config_bodies`` (True when an automation or script
@@ -405,8 +407,7 @@ async def search(arguments: Any, *, session_factory: SessionFactory,
                 files = await _read_files(config_reader)
             config_outcome = await configs.search_configs(
                 config, states=states, sources=sources, reader=session,
-                subcall_readers=subcall_readers or {}, reasons=reasons, files=files,
-                monotonic=monotonic)
+                reasons=reasons, files=files, monotonic=monotonic)
             if config_outcome.files_differ:
                 warnings.append(WARNING_CONFIG_FILES_DIFFER)
     except c.CoreReadError as exc:
