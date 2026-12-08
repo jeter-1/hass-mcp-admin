@@ -547,12 +547,15 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
     async def test_complete_lock_sets_are_canonical(self):
         expected = {
             CREATE_FULL_BACKUP: {
-                "addon:local_ha_mcp": "shared",
+                # HAMCP-644: backup, reload and Home Assistant restart run on
+                # the code-owned native provider, so the shared provider key
+                # names that provider, not the ha-mcp add-on.
+                "addon:home-assistant-core": "shared",
                 "backup:local_full_backup": "exclusive",
                 "home_assistant:core": "shared",
             },
             CONTROLLED_RELOAD: {
-                "addon:local_ha_mcp": "shared",
+                "addon:home-assistant-core": "shared",
                 "home_assistant:core": "shared",
                 "reload:automation": "exclusive",
             },
@@ -562,7 +565,7 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
                 "home_assistant:core": "shared",
             },
             RESTART_HOME_ASSISTANT: {
-                "addon:local_ha_mcp": "shared",
+                "addon:home-assistant-core": "shared",
                 "home_assistant:core": "exclusive",
             },
             SET_INPUT_BOOLEAN_STATE: {
