@@ -121,8 +121,14 @@ Engineering never writes. It:
 
 1. reads the current file through the byte-hash read (§4.1);
 2. builds the candidate from the caller's change;
-3. produces a **redacted unified diff** and the **candidate text**, with every
-   secret as a `!secret` reference (§7.1);
+3. produces a **redacted unified diff** and, **only when the file holds no
+   literal secret**, the full **candidate text**. When the file holds a
+   pre-existing literal secret, Engineering returns the redacted diff as
+   **bounded hunks** (path, line range, replacement lines) that exclude every
+   secret span, or refuses a full replacement; it never returns the full text,
+   and it never substitutes a `!secret` reference for an existing literal
+   (the referenced key may not exist and `secrets.yaml` is never read or
+   written, §7.1);
 4. states the guarantee honestly: the candidate can be **parsed** and
    **structurally checked** by Engineering (§7.2) but **cannot** be checked
    by Core's own `check_config` before it is on disk (§7.3);
@@ -185,8 +191,18 @@ approval.
   (`literal_secret_in_candidate`), with the key path but not the value.
 - The plan, audit record and approval page carry the **redacted diff** only.
 - A pre-existing literal secret in the file is not echoed: the diff shows it as
-  a redaction marker, and it is **preserved byte-for-byte** if the change does
-  not touch it. Refusal applies to values the change *introduces*.
+  a redaction marker. In **Design B** the candidate is built from the on-disk
+  bytes and written by Engineering without being returned, so every span the
+  change does not touch, secrets included, is **byte-identical** over the
+  full text (checked by comparing the unchanged regions of the pre-image and
+  the read-back, not only the changed lines). In **Design A** nothing is
+  written by Engineering, so the full text is never returned when it would
+  contain a literal secret (§5); the caller applies the bounded hunks. Refusal
+  applies to values the change *introduces*; a change that would overwrite or
+  move an existing literal secret is refused as `secret_span_touched`.
+- No part of the design converts an existing literal into a `!secret`
+  reference; that is a separate, explicit change the caller asks for and
+  creates the secret in `secrets.yaml` themselves.
 
 ### 7.2 Parse and structure check by Engineering
 
@@ -220,15 +236,38 @@ candidate parameter.
 Therefore a candidate **cannot be checked by Core before it is on disk.** The
 guarantee Design B can honestly give is:
 
-> **checked before it can take effect.** The candidate is written, Core's
-> check runs, and on failure the pre-image is restored **before** any reload or
-> restart (the activation step is gated on a passing check).
+> **checked before Engineering reloads or restarts.** The candidate is
+> written, Core's check runs, and on failure Engineering attempts to restore
+> the pre-image (below) **before it initiates any reload or restart**; the
+> activation step is gated on a passing check.
 
-It is **not** "checked before written". The window in which the file on disk is
-the candidate and unchecked is disclosed, and it matters only if Core restarts
-for another reason (a crash, a host reboot) inside that window. The apply
-minimises it (check immediately after write; restore immediately on failure)
-but cannot eliminate it. A **staged copy** of the whole configuration tree
+This is a guarantee about **Engineering-initiated activation only**. It is
+**not** "checked before written" and it is **not** "checked before it can take
+effect". While the candidate is on disk and unchecked, anything else that
+reads the disk configuration can activate it: a Core restart for another
+reason (a crash, a host reboot), and **any other caller's reload**. A
+registered `<domain>.reload` service re-reads the disk configuration
+(`helpers/reload.py:26-44` via `async_hass_config_yaml`, `reload.py:191-203`
+registers the service), and another add-on, an automation or Josh can call
+reloads. Engineering cannot block those. **Restoring the file on disk does not
+reverse anything already loaded** in that window: the result reports
+"disk restored", never "runtime restored" or "activation prevented". The apply
+minimises the window (check immediately after write; restore immediately on
+failure) but cannot eliminate it.
+
+**Restoration is guarded, not unconditional.** Before restoring after a failed
+check, Engineering re-reads the target and restores **only if** the current
+file hash equals the **candidate hash it wrote** (the expected state). If it
+differs, another writer changed the file while the check ran: Engineering
+**does not overwrite it**, preserves the divergent content as it is, and
+returns `recovery_conflict` with the three hashes (pre-image, candidate,
+current) and no secret-bearing text. The restore itself writes a temporary
+file and renames it, so a reader never sees a partial file. As with the write
+(§6.2), there is no cross-process lock, so a **residual window** between the
+re-read and the rename remains and is disclosed. A restore that completed is
+verified by reading the file back and comparing its hash to the pre-image
+hash. The rollback plan of §8 applies the same condition (current hash must
+equal the hash the plan recorded). A **staged copy** of the whole configuration tree
 checked by a Supervisor or Core check is **not known to exist** at these pins
 (**unknown**; none found in the sources read).
 
@@ -303,12 +342,27 @@ and its apply and rollback legs. `get_recorder_settings` and
 Each guard has a mutant that disables it and must fail a test:
 
 1. Secret refusal: drop it; a literal credential in the candidate must fail.
-2. Pre-existing secret preserved byte-for-byte and never echoed.
+2. Pre-existing secret preserved byte-for-byte over the full text and never
+   echoed: an unrelated edit beside a synthetic literal credential leaves the
+   credential span identical, exposes it nowhere (plan, audit, approval page,
+   response), and invents no `!secret` reference. Design A returns bounded
+   hunks that exclude the secret span (or refuses a full replacement), never
+   the full text. A mutant that returns full candidate text for such a file, or
+   substitutes a reference, must fail.
 3. Path allowlist and deny floor: `secrets.yaml`, `.storage`, dot-segments,
    traversal, symlinks, case variants.
 4. Pre-image hash re-read before write; mismatch refuses.
 5. Config check required; skipping it must fail; a failing check must restore
    the pre-image **before** any reload.
+5a. Guarded restore: an external edit inserted between the candidate write
+   and the failed check is **preserved** and reported as `recovery_conflict`;
+   the unchanged-candidate case restores and verifies the pre-image hash; a
+   mutant that restores without the hash condition must fail the first case.
+5b. Activation wording: when an external reload occurs during the check
+   window, the result never states that activation was prevented or that
+   runtime state was restored merely because the disk restore succeeded; the
+   result says "disk restored" only. A mutant that reports "activation
+   prevented" on a disk restore must fail.
 6. Read-back compares bytes; a mutant comparing parsed values must fail a
    comment-only difference.
 7. Approval binds both hashes; changing either invalidates it.
@@ -331,6 +385,12 @@ Fixtures are synthetic. No house identifiers, tokens or real file contents.
 - Behaviour of `secrets.yaml` and `!env_var` resolution inside the check (the
   check runs with real secrets on disk; the result text is returned redacted,
   and redaction of check output was not designed here — **open**).
+- Whether the restore-after-failed-check rename is atomic on the host
+  filesystem the add-on sees (a bind-mounted `/config`); inferred, not
+  verified.
+- Which other callers reload configuration in a real installation; the
+  `helpers/reload.py` service registration was read, its callers were not
+  enumerated.
 - No test was run; this is a design document.
 
 ## 14. Notes for the release docs
@@ -339,3 +399,6 @@ Fixtures are synthetic. No house identifiers, tokens or real file contents.
   record for the 2.17 sheet.
 - The `homeassistant_config` mount stays read-only unless Josh chooses R-a.
 - HA Admin's opinion is recorded as context and is not independent.
+- The check guarantee is "checked before Engineering reloads or restarts";
+  other callers' reloads and restarts are outside Engineering's control, and a
+  restore reports "disk restored", never "runtime restored".
