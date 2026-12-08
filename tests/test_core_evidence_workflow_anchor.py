@@ -6,6 +6,7 @@ entry and the four per-lane source-hash records. Every new or changed guard has 
 2026.11.0's local and renewal paths are shown unchanged.
 """
 from dataclasses import asdict, replace
+import contextlib
 import copy
 import hashlib
 import io
@@ -155,7 +156,7 @@ class Verify(unittest.TestCase):
                 self.refused("main_predecessor_invalid", main_ctx(predecessor=predecessor))
 
     def test_unreviewed_anchor_refuses(self):
-        for anchor in ("2026.11.2", "2026.11.4", "2026.12.0"):
+        for anchor in ("2026.11.2", "2026.11.4", "2026.12.1"):
             with self.subTest(anchor=anchor):
                 self.refused("unreviewed binding anchor", main_ctx(anchor=anchor))
 
@@ -246,8 +247,8 @@ class LaneContext(unittest.TestCase):
     def test_lane_data_without_a_reviewed_binding_refuses(self):
         for module in LANES:
             with self.subTest(module=module.__name__), \
-                    mock.patch.object(module, "REVIEWED_ANCHORS", frozenset({PREDECESSOR, ANCHOR, "2026.12.0"})):
-                self.assertEqual(self.refused(module, main_ctx(anchor="2026.12.0")), "lane_anchor_unreviewed")
+                    mock.patch.object(module, "REVIEWED_ANCHORS", frozenset({PREDECESSOR, ANCHOR, "2026.12.1"})):
+                self.assertEqual(self.refused(module, main_ctx(anchor="2026.12.1")), "lane_anchor_unreviewed")
 
     def test_off_actions_or_another_commit_still_refuses(self):
         for module in LANES:
@@ -558,6 +559,55 @@ class Prepare(unittest.TestCase):
         self.assertFalse((directory / "release.json").exists())
         out = self.outputs(directory)
         self.assertEqual((out["refused"], out["run"], out["release"]), ("true", "false", "2026.11.99"))
+
+    def refused_for(self, *modules):
+        """Run prepare with ``modules`` not listing the anchor; every refusal must be total."""
+        with contextlib.ExitStack() as stack:
+            for module in modules:
+                stack.enter_context(mock.patch.object(module, "REVIEWED_ANCHORS", frozenset({PREDECESSOR})))
+            directory, provenance = self.run_prepare(image=Reached("image_provenance"))
+        provenance.assert_not_called()
+        out = self.outputs(directory)
+        self.assertEqual((out["refused"], out["run"], out["release"], out["matrix"], out["groups"]),
+                         ("true", "false", ANCHOR, '{"include":[]}', '{"include":[]}'))
+        for name in ("release.json", "oci.json", "baseline.json", "state.json", "coverage.json"):
+            self.assertFalse((directory / name).exists(), name)
+        self.assertEqual(e.read_json(directory / "refusal.json"),
+                         {"reason": "reviewed_binding_lane_anchor_missing",
+                          "lanes": sorted(module.__name__ for module in modules)})
+        return directory
+
+    def test_a_binding_every_lane_lists_runs(self):
+        self.assertEqual(w.lanes_missing_anchor(ANCHOR), [])
+        self.assertEqual(self.outputs(self.run_prepare()[0])["run"], "true")
+
+    def test_a_binding_any_one_lane_omits_refuses_before_any_matrix_or_handoff(self):
+        for module in LANES:
+            with self.subTest(module=module.__name__):
+                self.refused_for(module)
+
+    def test_a_binding_several_lanes_omit_names_every_one(self):
+        self.refused_for(*LANES)
+        self.refused_for(helper, created_object)
+
+    def test_the_refusal_job_reports_the_lane_reason_not_an_o3_proof(self):
+        directory = self.refused_for(security)
+        with self.assertRaises(SystemExit) as caught:
+            w.fail_refusal(directory)
+        self.assertEqual(str(caught.exception), "reviewed_binding_lane_anchor_missing: core_security_metadata_local")
+        (directory / "refusal.json").unlink()
+        with self.assertRaises(SystemExit) as caught:
+            w.fail_refusal(directory)
+        self.assertTrue(str(caught.exception).startswith("binding PR required: "))
+
+    def test_the_guarded_lane_list_is_every_harness_with_an_anchor_list(self):
+        import core_evidence_lane_group as group
+        harnesses = {module for pairs in group.HARNESSES.values() for module, _ in pairs}
+        self.assertEqual(set(w.LANE_ANCHOR_MODULES), {m.__name__ for m in harnesses if hasattr(m, "REVIEWED_ANCHORS")})
+        self.assertEqual(set(w.LANE_ANCHOR_MODULES), {m.__name__ for m in LANES})
+        # A2 has no list of its own: its CI context is A1's.
+        self.assertEqual({m.__name__ for m in harnesses} - set(w.LANE_ANCHOR_MODULES),
+                         {"core_thread_matter_topology_a2_local"})
 
 
 def assembly(test, value, state, baseline=PREDECESSOR, base=None, predecessor=SEQUENCE_19):

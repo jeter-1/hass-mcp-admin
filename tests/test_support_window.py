@@ -127,11 +127,14 @@ class CommittedWindowTests(SupportWindowFixture):
     def test_committed_window_is_the_rotated_2026_11_3_and_9_2_0_pair(self):
         # HAMCP-462 (release 2.10.0): the HAMCP-489 Core candidate 2026.11.3 is
         # current and the former current 2026.11.0 is the Core rollback. The
-        # Core candidate and both ha-mcp spare slots are empty (HAMCP-406).
+        # Both ha-mcp spare slots are empty (HAMCP-406). HAMCP-636 registers
+        # Core 2026.12.0 as the candidate; current stays 2026.11.3 until an
+        # owner signs 2026.12.0.
         self.assertEqual(self.window["core"]["current"]["version"], "2026.11.3")
+        self.assertEqual(self.window["core"]["candidate"]["version"], "2026.12.0")
         self.assertEqual(self.window["ha_mcp"]["current"]["version"], "9.2.0")
         self.assertEqual(self.window["core"]["rollback"]["version"], "2026.11.0")
-        for component, slot in (("core", "candidate"), ("ha_mcp", "candidate"), ("ha_mcp", "rollback")):
+        for component, slot in (("ha_mcp", "candidate"), ("ha_mcp", "rollback")):
             with self.subTest(component=component, slot=slot):
                 self.assertIsNone(self.window[component][slot])
         reviewed = {r["upstream_version"]: r for r in registry_matrix()["include"]}["9.2.0"]

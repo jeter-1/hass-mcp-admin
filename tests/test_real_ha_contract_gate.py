@@ -1426,6 +1426,63 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn('docker network rm "$HA_CONTRACT_NETWORK"', cleanup_script)
         self.assertFalse(any(step.get("continue-on-error") for step in job["steps"]))
 
+    def test_kitchen_sink_gate_is_core_2026_9_or_later(self):
+        # HAMCP-654 (D15): the gate compares year.minor numerically, so a new Core release
+        # needs no workflow edit. Run the committed step text, up to its closing fi.
+        import shutil
+        import subprocess
+        import tempfile
+
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is unavailable")
+        job = self.ci["jobs"]["real-ha-contract-tests"]
+        target = next(
+            step
+            for step in job["steps"]
+            if step.get("name") == "Start disposable exact target Home Assistant Core"
+        )
+        lines = str(target["run"]).splitlines()
+        gate = "\n".join(lines[: lines.index("fi") + 1] if "fi" in lines else lines[:4])
+        self.assertIn("kitchen_sink:", gate)
+        self.assertNotIn("docker", gate)
+        cases = {
+            "2026.8.4": False,
+            "2026.8.0": False,
+            "2025.12.1": False,
+            "2026.9.0": True,
+            "2026.9.4": True,
+            "2026.10.0": True,
+            "2026.11.0": True,
+            "2026.11.3": True,
+            "2026.12.0": True,
+            "2026.12.1": True,
+            "2027.1.0": True,
+            "2030.2.3": True,
+            "": False,
+            "latest": False,
+            "2026": False,
+            "2026.9": False,
+            "dev": False,
+        }
+        for version, expected in cases.items():
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "configuration.yaml"
+                config.write_text("", encoding="utf-8")
+                result = subprocess.run(
+                    [bash, "-c", gate],
+                    env={
+                        "PATH": "/usr/bin:/bin",
+                        "HA_CONTRACT_VERSION": version,
+                        "REAL_HA_CONTRACT_DIR": directory,
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("kitchen_sink:" in config.read_text(encoding="utf-8"), expected)
+
     def test_real_ha_device_fixture_is_a_normal_two_entry_switch_platform(self):
         self.assertEqual(
             {
@@ -1727,7 +1784,12 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertEqual(contract._core_binding("2026.11.3"), dataclasses.replace(
             contract._core_binding("2026.11.0"),
             image_index_digest="sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847"))
-        for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3"):
+        # HAMCP-636: 2026.12.0 keeps the 2026.11.x semantics, the 9.2.0 consumer and
+        # the HTTP storage version (reviewed in docs/evidence/hamcp636).
+        self.assertEqual(contract._core_binding("2026.12.0"), dataclasses.replace(
+            contract._core_binding("2026.11.3"),
+            image_index_digest="sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6"))
+        for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3", "2026.12.0"):
             self.assertIs(expected(version), schema.CHILD_DEVICE_NAME_PARTS)
         # HAMCP-437 (I2b): the 2026.9.0-2026.9.3 bindings are retired, and HAMCP-444
         # retires 2026.9.4, so those Cores take the migration route like any
