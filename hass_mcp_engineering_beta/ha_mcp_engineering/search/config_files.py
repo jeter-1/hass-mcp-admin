@@ -2678,3 +2678,102 @@ def native_yaml_config_reader(
     return NativeYamlReader(
         read=read, current=lambda: True, provenance=_PROVENANCE, purpose=purpose,
     )
+
+# ---------------------------------------------------------------------------
+# HAMCP-642: the raw source of one blueprint (the text rule).
+
+
+BLUEPRINT_SOURCE_DOMAINS = ("automation", "script")
+_BLUEPRINT_SOURCE_EXTS = (".yaml", ".yml")
+
+
+@dataclass(frozen=True, slots=True)
+class BlueprintSourceResult:
+    """One blueprint file read as text.
+
+    ``outcome`` is ``read``, ``not_found``, ``refused`` or ``source_failed``.
+    ``text`` is the whole file with the strict sanitizer applied and no cut;
+    the caller bounds its own reply. A reference such as ``!secret`` or
+    ``!input`` is source text here, never resolved: the file is not parsed.
+    """
+
+    outcome: str
+    cause: str | None
+    basis: str | None
+    relative_path: str | None
+    text: str | None
+    sanitization_failed: bool
+
+
+def _blueprint_source_failure(outcome: str, cause: str) -> BlueprintSourceResult:
+    return BlueprintSourceResult(outcome, cause, None, None, None, False)
+
+
+def read_blueprint_source(
+    *,
+    domain: str,
+    path: str,
+    known_secrets: tuple[str, ...] = (),
+    bases: tuple[tuple[str, str], ...] = DEFAULT_BASES,
+    clock: Callable[[], float] = time.monotonic,
+    proc_dir: str = "/proc/self/fd",
+) -> BlueprintSourceResult:
+    """The sanitized text of one blueprint file under ``blueprints/<domain>``.
+
+    The same confined open as every other file of this module: realpath inside
+    the domain directory, no symlink at the last component, a regular file
+    whose descriptor resolves to the checked path, the deny floor and the
+    ``secrets`` names refused before any open, and the file size bounded.
+    Nothing is parsed, included or resolved. The text goes through the strict
+    sanitizer whole; a failed pass returns no text.
+    """
+
+    if (
+        type(domain) is not str
+        or domain not in BLUEPRINT_SOURCE_DOMAINS
+        or type(path) is not str
+        or not path
+        or "\x00" in path
+    ):
+        return _blueprint_source_failure("refused", "argument_validation")
+    ctx = _Context(clock, proc_dir, _loader_class(_DEFAULT_LOADER_BASE))
+    try:
+        _probe_root(ctx, tuple(bases))
+        bound = os.path.realpath(os.path.join(ctx.real_root, "blueprints", domain))
+        if not _inside(bound, ctx.real_root):
+            return _blueprint_source_failure("refused", "outside_root")
+        resolved = _admit(
+            ctx,
+            os.path.join(ctx.base, "blueprints", domain, path),
+            "/".join(("blueprints", domain, path)),
+            (),
+            "blueprint",
+            bound,
+            _BLUEPRINT_SOURCE_EXTS,
+        )
+        raw = _read(ctx, resolved)
+    except _SourceFailed as exc:
+        return _blueprint_source_failure("source_failed", exc.cause)
+    except _Skip as skip:
+        outcome = "not_found" if skip.cause == "missing" else "refused"
+        return _blueprint_source_failure(outcome, skip.cause)
+    except Exception as exc:  # noqa: BLE001 - fail closed; type name only.
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "config_blueprint_source_read_failed",
+            "Blueprint source read failed unexpectedly.",
+            context={"error_type": type(exc).__name__},
+        )
+        return _blueprint_source_failure("source_failed", "internal")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return _blueprint_source_failure("refused", "not_utf8")
+    sanitation = sanitize_untrusted_data(text, known_secrets=tuple(s for s in known_secrets if s))
+    relative = os.path.relpath(resolved, bound).replace(os.sep, "/")
+    if sanitation.failed_closed or not isinstance(sanitation.value, str):
+        return BlueprintSourceResult(
+            "read", None, ctx.basis, relative, None, True
+        )
+    return BlueprintSourceResult("read", None, ctx.basis, relative, sanitation.value, False)
