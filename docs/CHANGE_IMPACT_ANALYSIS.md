@@ -124,7 +124,10 @@ Exactly one assessment is returned:
   blocking condition was confirmed.
 - `review_required`: known impacts or material uncertainty require review.
 - `no_known_impacts_with_complete_coverage`: no finding exists and every required
-  requested source completed.
+  requested source completed. Every analysis carries the required, unsupported
+  source `unindexed_target_kinds` (device, area, label and floor targets are not
+  read), so a real analysis cannot reach this value until HAMCP-619 reads those
+  targets; it stays defined for that change and for unit tests of the rules.
 - `no_known_impacts_with_incomplete_coverage`: no known impact exists, but required
   evidence is partial, unavailable, unsupported, truncated, or unresolved.
 
