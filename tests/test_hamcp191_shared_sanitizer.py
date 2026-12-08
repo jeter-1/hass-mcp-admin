@@ -665,7 +665,7 @@ SANITIZER_SITES = {
     ("providers/upstream_read_gateway.py", "UpstreamReadGateway.execute", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/upstream_read_gateway.py", "UpstreamReadGateway.run_held_read_canary", "sanitize_untrusted_data"): (1, "delegated"),
     ("search/yaml_redaction.py", "_sanitizer_rule", "sanitize_untrusted_data"): (1, "delegated"),
-    ("providers/upstream_yaml_reader.py", "project_success", "sanitize_untrusted_data"): (1, "delegated"),
+    ("search/yaml_redaction.py", "project_value", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/upstream_yaml_reader.py", "seal", "sanitize_untrusted_data"): (1, "delegated"),
     ("recorder_settings/service.py", "RecorderSettingsService._finish", "sanitize_untrusted_data"): (1, "analysis"),
     ("configuration_definitions/service.py", "ConfigurationDefinitionsService._finish", "sanitize_untrusted_data"): (1, "analysis"),

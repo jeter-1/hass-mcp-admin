@@ -1665,7 +1665,10 @@ def pipeline_spy():
         vocabulary.update(y.ENVELOPE_VOCABULARY | vocabulary_)
         return real_seal(value, known_secrets, vocabulary_)
 
-    with patch.object(y, "sanitize_untrusted_data", sanitize), patch.object(y, "seal", seal):
+    # HAMCP-642: the value pipeline lives in yaml_redaction; seal stays here.
+    with patch.object(ry, "sanitize_untrusted_data", sanitize), patch.object(
+        y, "sanitize_untrusted_data", sanitize
+    ), patch.object(y, "seal", seal):
         yield outputs, vocabulary
 
 

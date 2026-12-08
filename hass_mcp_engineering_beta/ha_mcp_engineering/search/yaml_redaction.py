@@ -1015,3 +1015,84 @@ def render_markers(
     if type(value) is list:
         return [render_markers(child, registry, account) for child in value]
     return value
+
+
+# ---------------------------------------------------------------------------
+# The projection of one parsed value (HAMCP-642).
+
+MAX_INCLUDE_LIMITATIONS = 16
+
+
+@dataclass(frozen=True)
+class ProjectedValue:
+    """A parsed YAML value after truncation, the screen and the sanitizer."""
+
+    value: Any
+    redacted_field_count: int
+    redaction_categories: tuple[str, ...]
+    partial: bool
+    limitations: tuple[str, ...]
+    sanitization_failed: bool
+
+
+def project_value(
+    parsed: Any,
+    yaml_path: str,
+    *,
+    known_secrets: tuple[str, ...] = (),
+    max_string: int | None = None,
+) -> ProjectedValue:
+    """The reader's value pipeline, for every reader of a parsed tree.
+
+    Truncation runs first on the parsed tree (H2), so the screen judges
+    exactly the shapes that can be returned and work is bounded by the node
+    cap. The key-path L4 walk follows, then the shared sanitizer with the
+    reference markers preserved, then marker rendering. A reference is
+    returned by name only; a value under a credential key never is.
+    """
+
+    registry = ReferenceMarkerRegistry()
+    limitations: list[str] = []
+    partial = False
+    kept, omitted = truncate_breadth_first(parsed)
+    if omitted:
+        partial = True
+        limitations.append(f"value_truncated:{omitted} nodes omitted")
+    prefix = yaml_path.split(".")
+    walker = _L4(known_secrets, registry)
+    redacted_tree = walker.redact(kept, list(prefix), [segment.lower() for segment in prefix], 1)
+    account = walker.account
+    if account.depth_truncated:
+        partial = True
+        limitations.append(f"value_depth_limited:{MAX_DEPTH}")
+    includes = sorted(set(account.includes))
+    if includes:
+        partial = True
+        limitations.extend(
+            f"include_not_followed:{path}" for path in includes[:MAX_INCLUDE_LIMITATIONS]
+        )
+        if len(includes) > MAX_INCLUDE_LIMITATIONS:
+            limitations.append("include_not_followed_truncated")
+    sanitation = sanitize_untrusted_data(
+        redacted_tree,
+        known_secrets=known_secrets,
+        max_string=max_string,
+        preserve_reference_markers=registry,
+        identity_markers_only=True,
+    )
+    if sanitation.truncated_field_count:
+        partial = True
+        limitations.append(f"strings_truncated:{sanitation.truncated_field_count}")
+    value = render_markers(sanitation.value, registry, account)
+    redacted = account.redacted + sanitation.redacted_field_count - _relabeled_count(
+        redacted_tree, sanitation.value, registry
+    )
+    categories = account.categories | set(sanitation.redaction_categories)
+    return ProjectedValue(
+        value=value,
+        redacted_field_count=redacted,
+        redaction_categories=tuple(sorted(categories)),
+        partial=partial,
+        limitations=tuple(limitations),
+        sanitization_failed=sanitation.failed_closed,
+    )

@@ -63,9 +63,11 @@ from ..search.yaml_redaction import (  # noqa: F401  (HAMCP-642: moved; re-expor
     KNOWN_SECRET_MARKER,
     MAX_DECODE_ROUNDS,
     MAX_DEPTH,
+    MAX_INCLUDE_LIMITATIONS,
     MAX_NODES,
     MAX_PATH_SEGMENTS,
     OUTPUT_POSITIONS,
+    ProjectedValue,
     PATH_MASK,
     REDACTION_CATEGORIES,
     REFERENCE_MALFORMED_MARKER,
@@ -140,6 +142,7 @@ from ..search.yaml_redaction import (  # noqa: F401  (HAMCP-642: moved; re-expor
     mint_reference,
     path_segment_safe,
     project_path,
+    project_value,
     redaction_form,
     reference_like,
     render_markers,
@@ -193,7 +196,6 @@ def sibling_tools(version: Any) -> tuple[str, ...]:
 ALLOWED_FILE = "configuration.yaml"
 CORE_REQUIREMENTS = ("core.basic_rest_read", "core.basic_websocket_read")
 
-MAX_INCLUDE_LIMITATIONS = 16
 MAX_FILE_ARGUMENT_CHARS = 4_096
 YAML_PATH_PATTERN = (
     r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}(\.[A-Za-z0-9_][A-Za-z0-9_-]{0,63}){0,7}$"
@@ -1008,47 +1010,15 @@ def project_success(
     partial = False
     sanitization_failed = False
     if found:
-        # H2: truncation runs first, on the decoded upstream tree. Redaction
-        # then judges exactly the shapes that can be returned, and work is
-        # bounded by the node cap.
-        kept, omitted = truncate_breadth_first(parsed)
-        if omitted:
-            partial = True
-            limitations.append(f"value_truncated:{omitted} nodes omitted")
-        prefix = yaml_path.split(".")
-        walker = _L4(known_secrets, registry)
-        redacted_tree = walker.redact(kept, list(prefix), [segment.lower() for segment in prefix], 1)
-        account = walker.account
-        if account.depth_truncated:
-            partial = True
-            limitations.append(f"value_depth_limited:{MAX_DEPTH}")
-        includes = sorted(set(account.includes))
-        if includes:
-            partial = True
-            limitations.extend(
-                f"include_not_followed:{path}"
-                for path in includes[:MAX_INCLUDE_LIMITATIONS]
-            )
-            if len(includes) > MAX_INCLUDE_LIMITATIONS:
-                limitations.append("include_not_followed_truncated")
-        sanitation = sanitize_untrusted_data(
-            redacted_tree,
-            known_secrets=known_secrets,
-            max_string=max_string,
-            preserve_reference_markers=registry,
-            identity_markers_only=True,
+        projected = project_value(
+            parsed, yaml_path, known_secrets=known_secrets, max_string=max_string
         )
-        sanitization_failed = sanitation.failed_closed
-        if sanitation.truncated_field_count:
-            partial = True
-            limitations.append(
-                f"strings_truncated:{sanitation.truncated_field_count}"
-            )
-        value = render_markers(sanitation.value, registry, account)
-        redacted += account.redacted + sanitation.redacted_field_count - _relabeled_count(
-            redacted_tree, sanitation.value, registry
-        )
-        categories |= account.categories | set(sanitation.redaction_categories)
+        value = projected.value
+        partial = partial or projected.partial
+        limitations.extend(projected.limitations)
+        sanitization_failed = projected.sanitization_failed
+        redacted += projected.redacted_field_count
+        categories |= set(projected.redaction_categories)
     if tag_scan is not None and not found:
         tag_scan = _SCAN_NOT_APPLICABLE
     if tag_scan is not None and tag_scan.completeness == TAG_LOSSY:
