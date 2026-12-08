@@ -7,6 +7,14 @@ Decision record: Josh answered the 2.16.0 build sheet (rev 8, sha `de6d331662ce`
 S5 scope (ship only `SKILL.md` and `references/dashboard-guide.md`; no new skill tool) is the architect's ruling relayed by the
 orchestrator, not Josh's own words; it is disclosed here and in the PR body.
 
+## Parity rule (architect ruling, relayed by the orchestrator 2026-12-08; not Josh's words)
+
+Parity for a retirement is judged on DATA: fields, caps, filters, timestamps and completeness. ha-mcp's response envelope
+shape and its prose hints (`guidance_text`) are "ha-mcp presentation, not carried" and do not block a retirement. A hint that
+carries real information (for example "results truncated, use offset") must survive as a native field, and each such hint is
+named below. This replaces the 2.14 open question on envelope and `guidance_text`; no `[JOSH]` marker remains for it. A twin may
+retire on data parity alone. The release notes disclose this rule.
+
 ## How to read this table
 
 - **Delegated tool** is the key in `ha_core_readmission/routes.py` `DELEGATED_CORE_REQUIREMENTS` (30 keys; `ha_search` is
@@ -17,7 +25,7 @@ orchestrator, not Josh's own words; it is disclosed here and in the PR body.
   (`~/handoffs/hass-mcp-admin-2.14.0-twin-parity-a6ad.md`) and the HAMCP-601 register row. They were NOT re-measured at
   `acb43b4f` for this draft; each retirement PR re-measures its own row and replaces "known" with "closed" or "accepted, disclosed".
 - **Disposition** is a proposal until the row's PR is reviewed. `[JOSH]` marks a decision only Josh can make.
-  Envelope and `guidance_text` gaps were left to Josh in 2.14 (`V2_4_2_BETA18_RELEASE_NOTES.md`); no 2.16 sheet item answers them.
+  The 2.14 envelope and `guidance_text` gaps (`V2_4_2_BETA18_RELEASE_NOTES.md`) are settled by the parity rule above.
 
 ## Name reconciliation (checked in source and policy JSON)
 
@@ -47,12 +55,12 @@ orchestrator, not Josh's own words; it is disclosed here and in the PR body.
 | 10 | `ha_config_list_helpers` | `list_helpers` | no type `all`; no helper flows; no person rows; page 200 vs 500; cursor; hidden ids listed | flows and persons via 645 (`list_config_flows`, `list_persons`); rest per gap | 601 PR after 645 |
 | 11 | `ha_eval_template` | `render_template` (646) | secret screening, listeners, classified refusal | 646 (Codex); listeners via `read_template_render` (S4 = A) | 601 PR after 646 |
 | 12 | `ha_get_app` | none; kept | inventory and add-on paths are not retired in 2.16 (D4) | kept until 2.17 | not in 2.16 |
-| 13 | `ha_get_automation_traces` | `list_automation_traces`, `get_automation_trace` | `script_ids` refused; timestamp text differs; no detailed logbook entries; dedupe default True vs False; guidance_text; envelope | close or disclose per gap | 601 PR |
-| 14 | `ha_get_blueprint` / `ha_manage_blueprints` | `get_blueprint`, `list_blueprints` | `used_by` (RCG-095); raw YAML source; 6 more matrix gaps (file_stem_name, list_count, request_echoes, get_metadata, parsed_config, envelope) | close `used_by`; raw YAML [JOSH] | 601 PR |
+| 13 | `ha_get_automation_traces` | `list_automation_traces`, `get_automation_trace` | `script_ids` refused; timestamp text differs; no detailed logbook entries; dedupe default True vs False; list hint (see hints below) | close or disclose per gap | 601 PR |
+| 14 | `ha_get_blueprint` / `ha_manage_blueprints` | `get_blueprint`, `list_blueprints` | `used_by` (RCG-095); raw YAML source; 5 more matrix data gaps (file_stem_name, list_count, request_echoes, get_metadata, parsed_config) | close `used_by`; raw YAML [JOSH] | 601 PR |
 | 15 | `ha_get_device` | `list_devices` | integration diagnostics (register row) | close in 601, then retire | 601 PR |
-| 16 | `ha_get_entity` | `list_entity_registry` | envelope; native takes 1-50 ids, twin limit unstated | disclose; confirm cap | 601 PR |
+| 16 | `ha_get_entity` | `list_entity_registry` | native takes 1-50 ids, twin limit unstated | disclose; confirm cap | 601 PR |
 | 17 | `ha_get_entity_exposure` | `get_assistant_exposure`, `list_assistant_exposure` | full exposure list was moved to 2.15 (HAMCP-600); not re-measured | re-measure | 601 PR |
-| 18 | `ha_get_history` | `get_history` | guidance_text; envelope; 1-8 ids; 168 h window vs twin's 30-day statistics default; 10,000-row plan cap; no relative start_time | close or disclose per gap | 601 PR |
+| 18 | `ha_get_history` | `get_history` | history note and timestamp-format rows (see hints below); 1-8 ids; 168 h window vs twin's 30-day statistics default; 10,000-row plan cap; no relative start_time | close or disclose per gap | 601 PR |
 | 19 | `ha_get_integration` | `get_integration_inspection` + `list_config_entries` (new, 645) | config-entry status for all entries is the missing piece | build in 645 | 601 PR after 645 |
 | 20 | `ha_get_operation_status` | none | `held_for_canary`; never listed live; no add-on use | retired, nothing lost to callers (never exposed) | 652 |
 | 21 | `ha_get_overview` | `get_overview` | personal-data fields moved to 2.15 (HAMCP-599); `OVERVIEW_WITHHELD` names unserved fields | re-measure | 601 PR |
@@ -61,17 +69,31 @@ orchestrator, not Josh's own words; it is disclosed here and in the PR body.
 | 24 | `ha_get_system_health` | `get_system_health` | keeps typed values; pending-vs-complete fix is the orchestrator's | orchestrator | 601 PR |
 | 25 | `ha_get_todo` | `list_todo_lists` + `get_todo_items` (new, 645) | personal-data fields moved to 2.15 | build in 645 | 601 PR after 645 |
 | 26 | `ha_get_zone` | `list_zones` | personal-data fields moved to 2.15 | re-measure | 601 PR |
-| 27 | `ha_list_floors_areas` | `list_areas` | guidance_text; envelope only | disclose | 601 PR |
+| 27 | `ha_list_floors_areas` | `list_areas` | none beyond presentation; areas message (see hints below) | presentation not carried | 601 PR |
 | 28 | `ha_list_services` | `list_services`, `search_services` | translations | close in 601 | after Builder D |
 | 29 | `ha_search` (internal) | native `ha_search` | flow-helper rows come from the delegated route today | 643 | 643 PR (before 652) |
 | - | themes (621) | `list_themes` (new) | no delegated twin in `routes.py` | build | 601/621 |
 
 ## Gaps this table cannot yet close
 
-- Rows 13, 16, 18, 21, 26, 27: whether envelope and `guidance_text` count against parity is `[JOSH]` from 2.14 and unanswered.
 - Row 14: raw YAML source is a named gap since 2.14.
 - Row 22: the loss of 13 reference files is a disclosed loss; D2 says nothing lost, so Josh should see it named in the release notes.
 - Every "known difference" must be re-measured on the retirement head; this draft does not claim parity for any row.
+
+## ha-mcp presentation not carried, and the hints to name
+
+Envelope shape (`data.success` and the wrapper keys) is not carried for any row. The `guidance_text` rows the 592 parity matrix
+(`tests/test_hamcp592_parity_matrix.py`) lists are the hints that need an information check. For each, the retirement PR reads
+the hint text from the pinned ha-mcp 9.2.0 source (not read for this draft) and either names the native field that carries the
+information or records the loss:
+
+| Row | Matrix paths | Information to confirm survives as a native field |
+|---|---|---|
+| 18 `ha_get_history` | `metadata.note`, `metadata.timestamp_format` (states and statistics) | timestamp format and timezone: native serves local plus UTC times and `home_assistant_timezone` (matrix PARITY rows); the note text is unread |
+| 13 `ha_get_automation_traces` | list `hint` | what the hint points the caller to; unread |
+| 27 `ha_list_floors_areas` | `message` | what the message says; unread |
+
+Any other hint found while re-measuring a row is added here by that row's PR.
 
 ## What the 652 negative tests will prove
 
@@ -82,6 +104,8 @@ orchestrator, not Josh's own words; it is disclosed here and in the PR body.
 ## Notes for the release docs
 
 - `ha_get_operation_status` and the skill-guide reference files go away; the first was never exposed live.
+- Parity is judged on data (fields, caps, filters, timestamps, completeness). ha-mcp's envelope and prose hints are
+  "presentation, not carried"; hints that carried real information are named in this table and kept as native fields.
 - Counts in docs must use this table, not remembered values.
 
 ## Not checked
