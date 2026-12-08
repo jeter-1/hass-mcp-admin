@@ -1110,6 +1110,60 @@ class CoreReadSession:
         partial = {"item_failures"} if failed else set()
         return self._record(_finished(name, MappingProxyType(scores), partial, items=items))
 
+    async def dashboard_rows(self) -> ReadResult:
+        """HAMCP-640: Core's whole dashboard list, each row as Core sent it.
+
+        ``value`` is the tuple of the mapping rows in Core's order. The
+        default dashboard Core always holds is not listed. A row that is not
+        a mapping is dropped and makes the result partial (``malformed_rows``);
+        the provider decides which fields of a row it reports.
+        """
+
+        name = "dashboards"
+        read = self._declared(name, "rows")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        if reason:
+            return self._record(_unavailable(name, reason))
+        if type(raw) is not list:
+            return self._record(_unavailable(name, "invalid_response"))
+        if len(raw) > c.MAX_ITEMS:
+            # The body is withheld; only its length is reported.
+            return self._record(ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded",
+                                           observed=len(raw)))
+        rows = tuple(row for row in raw if type(row) is dict)
+        partial = {"malformed_rows"} if len(rows) != len(raw) else set()
+        return self._record(_finished(name, rows, partial, len(raw) - len(rows)))
+
+    async def dashboard_body(self, target) -> ReadResult:
+        """HAMCP-640: one ``lovelace/config`` body (``None`` is the default
+        dashboard), kept whole.
+
+        ``items[target]`` is ``read`` with the mapping in ``value``, or
+        ``not_found`` (Core's ``config_not_found``: an unknown dashboard or
+        one with no saved configuration) with no value. Any other outcome is
+        unavailable. No ``force`` is sent.
+        """
+
+        name = "dashboard_config"
+        self._declared(name, "config")
+        payload = c.config_payload(target)
+        raw, reason = await self._dispatch(lambda: self.client.command_batch([payload]))
+        if reason is None and (type(raw) is not list or len(raw) != 1):
+            reason = "invalid_response"
+        if reason:
+            return self._record(_unavailable(name, reason))
+        outcome = raw[0]
+        if type(outcome) is not tuple or len(outcome) != 2:
+            return self._record(_unavailable(name, "invalid_response"))
+        ok, value = outcome
+        if ok is True:
+            if type(value) is not dict:
+                return self._record(_unavailable(name, "invalid_response"))
+            return self._record(_finished(name, value, set(), items={target: "read"}))
+        if ok is False and value == "config_not_found":
+            return self._record(_finished(name, None, set(), items={target: "not_found"}))
+        return self._record(_unavailable(name, "command_failed"))
+
 
 def _config_outcome(outcome: Any, measure: Callable[[dict], int]) -> tuple[str, int | None]:
     """One ``lovelace/config`` batch outcome and its score; the body is not
