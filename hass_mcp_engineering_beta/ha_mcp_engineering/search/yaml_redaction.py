@@ -1096,3 +1096,136 @@ def project_value(
         limitations=tuple(limitations),
         sanitization_failed=sanitation.failed_closed,
     )
+
+
+class SealFailed(Exception):
+    """The final pass could not account for a body; the caller fails closed."""
+
+
+BASE_SEAL_VOCABULARY = REDACTION_CATEGORIES | frozenset(FIELD_POSITIONS)
+
+
+def seal(
+    value: dict[str, Any],
+    known_secrets: tuple[str, ...],
+    vocabulary: frozenset[str] = frozenset(),
+) -> tuple[Any, int, set[str]]:
+    """H1/H4: the final pass over a body of client-visible fields.
+
+    ``value`` is a mapping of top-level fields named in
+    :data:`FIELD_POSITIONS`; an unknown field fails the read. Every key and
+    string in it passes :func:`screen` in its field's position, with its key
+    path as context; only an exact source-defined constant of ``vocabulary``
+    (``BASE_SEAL_VOCABULARY`` plus the caller's own constants) is kept without
+    the rules. Its text is the same for every configuration and upstream,
+    so it cannot carry upstream, caller or configured text. The shared
+    sanitizer also runs on the whole body and the walk is parallel to its
+    output: a shape change fails the read, and a string it changed that the
+    screen kept takes its value (defense in depth). A number or flag under
+    a credential or connection key becomes a marker. Returns the sealed
+    value and the count and categories of the changes.
+    """
+
+    if type(value) is not dict:
+        raise SealFailed()
+    vocabulary = BASE_SEAL_VOCABULARY | vocabulary
+    # H3: no input text counts as already redacted; marker-shaped text is
+    # replaced whole.
+    result = sanitize_untrusted_data(
+        value, known_secrets=known_secrets, identity_markers_only=True
+    )
+    if result.failed_closed:
+        raise SealFailed()
+    walk = _Seal(
+        known_secrets,
+        vocabulary,
+        min(result.redaction_categories, default="sanitization_failure"),
+    )
+    sealed = walk.node(value, result.value, None, ())
+    return sealed, walk.account.redacted, set(walk.account.categories)
+
+
+class _Seal:
+    def __init__(
+        self, known_secrets: tuple[str, ...], vocabulary: frozenset[str], l5_category: str
+    ) -> None:
+        self.known_secrets = known_secrets
+        self.vocabulary = vocabulary
+        self.l5_category = l5_category
+        self.account = _Accounting()
+
+    def node(
+        self, original: Any, cleaned: Any, position: str | None, path: tuple[str, ...]
+    ) -> Any:
+        if type(original) is str:
+            if type(cleaned) is not str or position is None:
+                raise SealFailed()
+            screened = screen(
+                original,
+                self.known_secrets,
+                position=position,
+                path=path,
+                vocabulary=self.vocabulary,
+            )
+            if not screened.kept:
+                # Byte-identical replacement text is not a visible change.
+                if screened.text != original:
+                    self.account.record(screened.category)
+                return screened.text
+            if original not in self.vocabulary and cleaned != original:
+                self.account.record(self.l5_category)
+                return cleaned
+            return original
+        if type(original) is dict:
+            if type(cleaned) is not dict or len(cleaned) != len(original):
+                raise SealFailed()
+            sealed: dict[str, Any] = {}
+            for (key, child), (cleaned_key, cleaned_child) in zip(
+                original.items(), cleaned.items()
+            ):
+                if type(key) is not str or type(cleaned_key) is not str:
+                    raise SealFailed()
+                child_position = position
+                if position is None:
+                    child_position = FIELD_POSITIONS.get(key)
+                    if child_position is None:
+                        raise SealFailed()
+                shown = self.key(key, cleaned_key, path)
+                if shown in sealed:
+                    raise SealFailed()
+                sealed[shown] = self.node(
+                    child, cleaned_child, child_position, path + (context_key(key),)
+                )
+            return sealed
+        if type(original) is list:
+            if type(cleaned) is not list or len(cleaned) != len(original) or position is None:
+                raise SealFailed()
+            return [
+                self.node(child, cleaned_child, position, path)
+                for child, cleaned_child in zip(original, cleaned)
+            ]
+        if (original is None or type(original) in (bool, int, float)) and position is not None:
+            if any(is_credential_key(key) or is_connection_key(key) for key in path):
+                self.account.record("credential_key")
+                return CREDENTIAL_MARKER
+            if type(cleaned) is not type(original) or cleaned != original:
+                self.account.record(self.l5_category)
+                return cleaned
+            return original
+        raise SealFailed()
+
+    def key(self, key: str, cleaned_key: str, path: tuple[str, ...]) -> str:
+        screened = screen(
+            key, self.known_secrets, position="key", path=path, vocabulary=self.vocabulary
+        )
+        if screened.kept:
+            if key not in self.vocabulary and cleaned_key != key:
+                self.account.record(self.l5_category)
+                return cleaned_key
+            return key
+        if screened.text != key:
+            self.account.record(screened.category)
+        if screened.projectable and cleaned_key != key:
+            # H1: L5 replaced each known-secret occurrence in the key.
+            return cleaned_key
+        return screened.text
