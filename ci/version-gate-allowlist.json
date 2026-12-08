@@ -110,6 +110,17 @@
       "basis": "pin: copied-source version from the Core 2026.11.3 package_constraints.txt; a provenance pin, never compared with a runtime version"
     },
     {
+      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dashboard_analysis/rules.py",
+      "symbol": "FRONTEND_BY_CORE",
+      "literals": {
+        "2026.11.0": 1
+      },
+      "finding": "pin",
+      "reason": "Exact Core to reviewed-frontend map (HAMCP-444): 2026.11.0 stays listed after the 2026.12.0 rotation (HAMCP-656) because it is the reviewed profile pin, not a support-window claim",
+      "expiry": "Next dashboard-analysis frontend review that re-reviews or retires the 2026.11.0 frontend (a 2026.12 frontend row is not part of HAMCP-656)",
+      "basis": "pin: frontend_profile_basis uses an exact listed Core's own frontend, a newer Core the newest listed release at or below it with the basis reported as newest-at-or-below, and an older or unparseable Core keeps the profile commit with the default rules off; this row selects no other frontend"
+    },
+    {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dependency/semantic_registry.py",
       "symbol": "SUPPORTED_HOME_ASSISTANT_TEMPLATE_SOURCES",
       "literals": {
@@ -123,6 +134,17 @@
       "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
       "expiry": "Phase 6 (ha-mcp removal)",
       "basis": "pin: integrity check that the shipped template semantic registry sources equal the compiled tag, commit and image digest list (semantic_registry.py); it is not an admission selector for the observed Core"
+    },
+    {
+      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/device_configuration/contracts.py",
+      "symbol": "CORE_VERSION",
+      "literals": {
+        "2026.11.0": 1
+      },
+      "finding": "pin",
+      "reason": "Exact Core recorded on the compiled device-configuration readmission profile (ha_core_readmission/profiles.py core_version); unchanged by the 2026.12.0 rotation (HAMCP-656)",
+      "expiry": "Next device-configuration profile review for a later Core (not part of HAMCP-656)",
+      "basis": "pin: the signed Core registry and the readmission profile gate which Core runs this adapter; this constant only records the Core the profile was reviewed against and selects nothing by itself"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/atomicity.py",
@@ -157,6 +179,7 @@
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/f3_dashboard/atomicity.py",
       "symbol": "assess_atomicity",
       "literals": {
+        "2026.11.0": 1,
         "2026.9.2": 1,
         "2026.9.4": 1,
         "8.5.0": 1,

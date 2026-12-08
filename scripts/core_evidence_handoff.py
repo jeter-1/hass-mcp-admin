@@ -1,15 +1,14 @@
-"""Fixed-target candidate branch + dispatch. Never signs or writes registry."""
+"""Fixed-target candidate branch record (HAMCP-656). Never signs, dispatches or writes registry."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from core_release_evidence import canonical, digest, handoff_request, read_json
+from core_release_evidence import digest, handoff_request
 from core_evidence_sources import REPOSITORY, github
 from core_evidence_workflow import branch_file
 
-WORKFLOW = "core-release-registry-publish.yml"
 REMOTE = "https://github.com/jeter-1/hass-mcp-admin.git"
 FILES = ("core-candidate.json", "core-review-evidence.json")
 
@@ -44,7 +43,7 @@ def handoff(directory):
         raise ValueError("fixture or mismatched evidence cannot be handed off")
     previous = branch_file("registry", "upstream-trust/ha-core-release-registry.json")
     if previous is None or digest(previous) != value["previous_journal_sha256"]:
-        raise ValueError("registry predecessor changed; no push or dispatch")
+        raise ValueError("registry predecessor changed; no push")
     branch = request["ref"]
     # A fresh isolated repository prevents unrelated checkout content entering the branch.
     with tempfile.TemporaryDirectory(prefix="core-candidate-") as temp:
@@ -67,10 +66,7 @@ def handoff(directory):
                  "-m", "HAMCP-279: unsigned Core " + version + " candidate"], temp)
             # Normal non-force push; a racing differing branch refuses. Never retry blindly.
             run(["git", "-c", "credential.helper=!gh auth git-credential", "push", REMOTE, "HEAD:refs/heads/" + branch], temp)
-    # Exact workflow and main are constants, not values from a downloaded artifact.
-    subprocess.run(["gh", "workflow", "run", WORKFLOW, "--repo", REPOSITORY, "--ref", "main", "--json"],
-                   input=canonical(request["inputs"]), check=True, timeout=90)
-    return "dispatched-for-owner-approval"
+    return "recorded-candidate-branch"
 
 
 if __name__ == "__main__":

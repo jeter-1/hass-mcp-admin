@@ -141,7 +141,9 @@ C2 found no contract-affecting hunk and this review agrees. Two differences in c
   from the contract-read manifests; a manifest widening is a protected-data change for another row.
 - The Real HA 2026.12.0 candidate lane failed on PR #654 (`child_device_registry`, run
   47905147217). Diagnosed (HAMCP-654, S0-F2) as workflow only: `.github/workflows/ci.yml:521`
-  loads `kitchen_sink:` only for Core 2026.9 to 2026.11, so on 2026.12.0 no child device exists.
+  loaded `kitchen_sink:` only for Core 2026.9 to 2026.11, so on 2026.12.0 no child device existed.
+  Fixed in #654 (D15, HAMCP-654): the step now loads it for Core 2026.9 or later (`ci.yml`
+  version test `>= 2026.9`), which includes 2026.12.0 (HAMCP653-R1-01, corrected in HAMCP-656).
   A local disposable 2026.12.0 with `kitchen_sink:` has four child devices, each owning a
   `switch.*` entity; the child-device registry code and the `config/device_registry/list`
   handler are unchanged from 2026.11.3. Not a Core contract effect; outside this review.
