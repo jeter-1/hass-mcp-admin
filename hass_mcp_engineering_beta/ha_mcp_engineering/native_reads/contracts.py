@@ -370,6 +370,44 @@ DEAD_ENTITIES = ListContract(
         "entity_registry_unavailable",  # orphans and platforms could not be resolved
     },
 )
+CONFIG_FLOWS = ListContract(
+    name="list_config_flows",
+    schema="config-flow-list-v1",
+    profile="config-flow-list-read-v1",
+    reads=("config_flows",),
+    requirements=core.requirements_for(("config_flows",)),
+    row_key="config_flows",
+    identity="flow_id",
+    partial_reasons=_ROW_REASONS,
+)
+PERSONS = ListContract(
+    name="list_persons",
+    schema="person-list-v1",
+    profile="person-list-read-v1",
+    reads=("persons",),
+    requirements=core.requirements_for(("persons",)),
+    row_key="persons",
+    identity="person_id",
+    partial_reasons=_ROW_REASONS | {
+        "member_list_truncated",  # a person had more than MAX_MEMBERS device trackers
+    },
+)
+# A ``todo.*`` entity id (the strict entity id grammar, lower case).
+TODO_ENTITY_ID = re.compile(r"todo\.[a-z0-9_]{1,250}\Z")
+TODO_STATUS = re.compile("(?:" + "|".join(core.TODO_STATUSES) + r")\Z")
+TODO_ITEMS = ListContract(
+    name="get_todo_items",
+    schema="todo-item-list-v1",
+    profile="todo-item-list-read-v1",
+    reads=("todo_item_rows",),
+    requirements=core.requirements_for(("todo_item_rows",)),
+    row_key="items",
+    identity="item_id",
+    partial_reasons=_ROW_REASONS | {
+        "unrecognized_item_status",  # an item's status is not one Core defines
+    },
+    filters=(Filter("entity_id", TODO_ENTITY_ID, True), Filter("status", TODO_STATUS, False)),
+)
 SYSTEM_HEALTH = ListContract(
     name="get_system_health",
     schema="system-health-v1",
@@ -388,6 +426,23 @@ SYSTEM_HEALTH = ListContract(
         "redacted_by_policy",
         "truncated_text",
     }),
+    paged=False,
+)
+SCENE_CONFIG = ListContract(
+    name="get_scene_config",
+    schema="scene-config-v1",
+    profile="scene-config-read-v1",
+    reads=("scene_config",),
+    requirements=core.requirements_for(("scene_config",)),
+    row_key="",
+    identity="",
+    partial_reasons=frozenset({
+        "malformed_rows",       # an entity key that is not an entity id was dropped
+        "field_drift",          # a value or a key had an unexpected kind
+        "redacted_by_policy",
+        "truncated_text",
+    }),
+    filters=(Filter("config_id", core.SCENE_CONFIG_ID, True),),
     paged=False,
 )
 _OVERVIEW_READS = ("states", "core_config", "area_registry", "entity_registry", "device_registry",
@@ -418,7 +473,7 @@ OVERVIEW = ListContract(
 )
 CONTRACTS = {contract.name: contract for contract in (
     LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ASSISTANT_EXPOSURE_LIST, ZONES, TODO_LISTS,
-    SYSTEM_HEALTH, OVERVIEW, CONFIG_ENTRIES, REPAIRS, DEAD_ENTITIES)}
+    SYSTEM_HEALTH, OVERVIEW, CONFIG_ENTRIES, REPAIRS, DEAD_ENTITIES, CONFIG_FLOWS, PERSONS, TODO_ITEMS, SCENE_CONFIG)}
 # Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
 RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})

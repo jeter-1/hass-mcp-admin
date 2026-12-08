@@ -184,6 +184,10 @@ from ..errors import ErrorCode, GovernanceError
 # A registry or collection row identity: non-empty, bounded, no control
 # character (``ha_core_readmission/device_registry.py`` ``_identifier``).
 ROW_ID = re.compile(r"[^\x00-\x1f\x7f]{1,255}\Z")
+# The grammar of a stored scene configuration id (``governance/scene_configuration``).
+SCENE_CONFIG_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+# The most entities one scene configuration read returns.
+MAX_SCENE_ENTITIES = 1_000
 # A dashboard ``url_path`` native search sends to ``lovelace/config``
 # (``governance/dashboard_metadata.py`` ``URL_PATH_PATTERN``; a test binds
 # the two). A listed row outside it is not read.
@@ -326,6 +330,17 @@ READS = MappingProxyType({
         _rows("config_entries", "config_entries/get", BASIC_WEBSOCKET, False, "entry_id"),
         _rows("log_levels", "logger/log_info", BASIC_WEBSOCKET, False, "domain"),
         _rows("entity_registry_rows", "config/entity_registry/list", NON_DEVICE_REGISTRY, True, "entity_id"),
+        # Admin only in Core 2026.12.0 (``require_admin``): a non-admin token is refused.
+        _rows("config_flows", "config_entries/flow/progress", BASIC_WEBSOCKET, False, "flow_id"),
+        CoreRead("persons", "websocket", "person/list", BASIC_WEBSOCKET, False, "persons", "id"),
+        # The whole item list of one to-do list (``get_todo_items``), not the counts.
+        CoreRead("todo_item_rows", "websocket", "todo/item/list", BASIC_WEBSOCKET, False,
+                 "todo_item_rows", argument=STRICT_ENTITY_ID),
+        # One scene's stored configuration. Admin only in Core 2026.12.0
+        # (``require_admin``, no WebSocket command). Read only: the route's POST
+        # and DELETE stay with their governed gateways.
+        CoreRead("scene_config", "rest", "GET /config/scene/config/{id}", BASIC_REST, False,
+                 "scene_config", argument=SCENE_CONFIG_ID),
     )
 })
 
@@ -413,6 +428,7 @@ ROW_FIELDS = MappingProxyType({
     "config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
     "log_levels": MappingProxyType({"level": OPTIONAL_INT}),
     "entity_registry_rows": MappingProxyType({"platform": STR}),
+    "config_flows": MappingProxyType({"handler": STR, "context": MAPPING}),
     # ha-mcp 9.2.0 ``_REPAIR_PROJECTION_FIELDS``; the identity pair is checked
     # by ``project_repair_issues``.
     "repair_issues": MappingProxyType({
@@ -438,7 +454,7 @@ WHOLE_ROWS = frozenset({
     "label_rows", "state_rows", "category_rows",
     *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),
     # HAMCP-645.
-    "config_entries", "log_levels", "entity_registry_rows",
+    "config_entries", "log_levels", "entity_registry_rows", "config_flows",
 })
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).
@@ -550,3 +566,24 @@ def todo_items_payload(entity_id) -> dict:
             or read.argument.fullmatch(entity_id) is None):
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "entity_id": entity_id}
+
+
+def todo_item_rows_payload(entity_id) -> dict:
+    """HAMCP-645: one ``todo/item/list`` read for one ``todo.*`` entity,
+    whose whole item list ``get_todo_items`` pages; refuses any other
+    entity id."""
+
+    read = READS["todo_item_rows"]
+    if (type(entity_id) is not str or not entity_id.startswith("todo.")
+            or read.argument.fullmatch(entity_id) is None):
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entity_id": entity_id}
+
+
+def scene_config_argument(config_id) -> str:
+    """HAMCP-645: the scene configuration id, or a refusal."""
+
+    read = READS["scene_config"]
+    if type(config_id) is not str or read.argument.fullmatch(config_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return config_id

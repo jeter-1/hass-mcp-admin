@@ -39,6 +39,9 @@ TODO_CURSORS = CursorCodec(contracts.TODO_LISTS.name)
 CONFIG_ENTRY_CURSORS = CursorCodec(contracts.CONFIG_ENTRIES.name)
 REPAIR_CURSORS = CursorCodec(contracts.REPAIRS.name)
 DEAD_ENTITY_CURSORS = CursorCodec(contracts.DEAD_ENTITIES.name)
+CONFIG_FLOW_CURSORS = CursorCodec(contracts.CONFIG_FLOWS.name)
+PERSON_CURSORS = CursorCodec(contracts.PERSONS.name)
+TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -72,6 +75,14 @@ _CONFIG_ENTRIES_PARTIAL = ("The config entry list is partial: see partial_reason
 _REPAIRS_PARTIAL = "The repair list is partial: see partial_reasons and each issue's invalid_fields."
 _DEAD_PARTIAL = ("The dead entity list is partial: see partial_reasons and each entity's "
                  "invalid_fields and since_basis.")
+_FLOWS_PARTIAL = ("The config flow list is partial: see partial_reasons and each flow's "
+                  "invalid_fields.")
+_PERSONS_PARTIAL = ("The person list is partial: see partial_reasons and each person's "
+                    "invalid_fields and device_trackers.")
+_TODO_ITEMS_PARTIAL = ("The to-do item list is partial: see partial_reasons and each item's "
+                       "invalid_fields.")
+_SCENE_CONFIG_PARTIAL = ("The scene configuration is partial: see partial_reasons and "
+                         "invalid_fields.")
 _HEALTH_PARTIAL = ("The system health answer is partial: see partial_reasons, stream, domain_status "
                    "and invalid_fields.")
 _OVERVIEW_PARTIAL = ("The overview is partial: see partial_reasons, the null parts and "
@@ -432,6 +443,92 @@ async def list_dead_entities(
                           request, codec=DEAD_ENTITY_CURSORS, **kwargs))
 
 
+async def list_config_flows(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant config flows in progress. Read-only.
+
+    The set-ups and discoveries waiting for a user step. Each flow's flow_id,
+    handler (the integration domain), source (for example user, discovery or
+    reauth) and step_id. A flow's context, title placeholders, unique id and
+    discovery details are not returned. Home Assistant allows this read to an
+    administrator only: with any other token the result is a
+    sources_unavailable refusal. Pages in flow_id order: pass next_cursor back
+    as cursor while has_more is true; a changed flow set refuses the cursor.
+    Never starts, continues or aborts a flow.
+    """
+
+    return await _run(contracts.CONFIG_FLOWS, "Returned config flows.", _FLOWS_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_config_flows(
+                          request, codec=CONFIG_FLOW_CURSORS, **kwargs))
+
+
+async def list_persons(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant people (the person helpers). Read-only.
+
+    Each person's person_id, name, source (storage: created in the UI; config:
+    from YAML), has_user (a login user is linked), has_picture and
+    device_trackers (the tracker entity ids, first 200, with the
+    member_list_truncated reason). The linked user id and the picture path are
+    not returned. Pages in person_id order: pass next_cursor back as cursor
+    while has_more is true; a changed person set refuses the cursor. Never
+    creates, changes or deletes a person.
+    """
+
+    return await _run(contracts.PERSONS, "Returned persons.", _PERSONS_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_persons(
+                          request, codec=PERSON_CURSORS, **kwargs))
+
+
+async def get_todo_items(
+    entity_id: Annotated[str, Field(strict=True, max_length=255, pattern=r"^todo\.[a-z0-9_]{1,250}$")],
+    status: Annotated[str | None, Field(strict=True, max_length=16, pattern=r"^[a-z_]+$")] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List the items of one Home Assistant to-do list. Read-only.
+
+    entity_id is the to-do list (see list_todo_lists); status keeps only
+    needs_action or completed items. Each item's item_id, summary, status,
+    due and description, in Home Assistant's order. item_id is the item's
+    position and a short hash, not Home Assistant's own uid, which is never
+    returned. A status Home Assistant does not define is withheld and named in
+    partial_reasons. Pages: pass next_cursor back as cursor while has_more is
+    true; a changed item set refuses the cursor. Never adds, changes or
+    removes an item.
+    """
+
+    return await _run(contracts.TODO_ITEMS, "Returned to-do items.", _TODO_ITEMS_PARTIAL,
+                      {"limit": limit, "cursor": cursor, **_present(entity_id=entity_id, status=status)},
+                      lambda request, **kwargs: service.get_todo_items(
+                          request, codec=TODO_ITEM_CURSORS, **kwargs))
+
+
+async def get_scene_config(
+    config_id: Annotated[str, Field(strict=True, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+) -> str:
+    """Read the stored configuration of one Home Assistant UI scene. Read-only.
+
+    config_id is the scene's stored id (list_scenes returns it as scene_id).
+    Returns name, icon, entities (each member entity's stored target state and
+    attributes), entity_count and metadata. Home Assistant allows this read to
+    an administrator only, and only for a scene stored in the UI: with any
+    other token, a YAML scene or an unknown id the result is a
+    sources_unavailable refusal. Credential-like text is withheld and long
+    strings are shortened, as redaction reports. Never activates, saves or
+    deletes a scene.
+    """
+
+    return await _run(contracts.SCENE_CONFIG, "Returned the scene configuration.", _SCENE_CONFIG_PARTIAL,
+                      {"config_id": config_id}, service.get_scene_config)
+
+
 async def get_system_health() -> str:
     """Read Home Assistant's system health summary. Read-only.
 
@@ -546,6 +643,22 @@ def registered_repairs_tool() -> Tool:
 
 def registered_dead_entities_tool() -> Tool:
     return _registered(list_dead_entities)
+
+
+def registered_config_flows_tool() -> Tool:
+    return _registered(list_config_flows)
+
+
+def registered_persons_tool() -> Tool:
+    return _registered(list_persons)
+
+
+def registered_todo_items_tool() -> Tool:
+    return _registered(get_todo_items)
+
+
+def registered_scene_config_tool() -> Tool:
+    return _registered(get_scene_config)
 
 
 def registered_system_health_tool() -> Tool:

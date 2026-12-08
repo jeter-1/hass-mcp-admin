@@ -362,6 +362,11 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "list_config_entries": ("core.basic_websocket_read",),
     "list_repairs": ("core.basic_websocket_read",),
     "list_dead_entities": ("core.basic_rest_read", "core.non_device_registry_read"),
+    # HAMCP-645: CONFIG_FLOWS, PERSONS, TODO_ITEMS and SCENE_CONFIG requirements.
+    "list_config_flows": ("core.basic_websocket_read",),
+    "list_persons": ("core.basic_websocket_read",),
+    "get_todo_items": ("core.basic_websocket_read",),
+    "get_scene_config": ("core.basic_rest_read",),
     # HAMCP-591 B4: the one bounded system_health/info subscription
     # (native_reads.contracts.SYSTEM_HEALTH.requirements).
     "get_system_health": ("core.basic_websocket_read",),

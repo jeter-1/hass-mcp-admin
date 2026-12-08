@@ -9,6 +9,7 @@ attribute is ``None`` and is not drift.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import re
 from typing import Any
 
@@ -450,3 +451,88 @@ def project_dead_entity(entity_id: str, kind: str, state: dict | None,
     fields = {"kind": kind, "name": name, "platform": platform, "config_entry_id": config_entry_id,
               "since": since, "since_basis": basis}
     return fields, sorted(set(invalid))
+
+
+def project_config_flow(row: dict) -> tuple[dict[str, Any], list[str]]:
+    """HAMCP-645: an in-progress config flow's ``handler`` (the integration
+    domain), ``source`` (``context.source``) and ``step_id``. The rest of
+    its context (title placeholders, unique id, discovery details) is not
+    returned."""
+
+    invalid: list[str] = []
+    handler = row.get("handler")
+    if handler is INVALID or type(handler) is not str:
+        invalid.append("handler")
+        handler = None
+    context = row.get("context")
+    source = None
+    if context is INVALID or type(context) is not dict:
+        invalid.append("source")
+    else:
+        source = _optional_str(context, "source", "source", invalid)
+    step_id = _optional_str(row, "step_id", "step_id", invalid)
+    return {"handler": handler, "source": source, "step_id": step_id}, sorted(set(invalid))
+
+
+def project_person(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
+    """HAMCP-645: a person's ``name``, ``source`` (``storage`` or ``config``),
+    ``has_user``, ``has_picture`` and up to ``MAX_MEMBERS`` tracker entity ids.
+    The linked ``user_id`` and the picture path are never returned."""
+
+    invalid: list[str] = []
+    own: set[str] = set()
+    fields: dict[str, Any] = {"name": row.get("name"), "source": row.get("source")}
+    if fields["name"] is INVALID:
+        invalid.append("name")
+        fields["name"] = None
+    for key in ("has_user", "has_picture"):
+        value = row.get(key)
+        if value is INVALID:
+            invalid.append(key)
+            value = None
+        fields[key] = value
+    trackers = row.get("device_trackers")
+    if trackers is INVALID:
+        invalid.append("device_trackers")
+        trackers = None
+    else:
+        trackers = list(trackers)
+        if len(trackers) > c.MAX_MEMBERS:
+            trackers = trackers[:c.MAX_MEMBERS]
+            own.add("member_list_truncated")
+    fields["device_trackers"] = trackers
+    return fields, sorted(invalid), own
+
+
+def todo_item_identity(position: int, item: Any) -> str:
+    """HAMCP-645: an item's page identity: its zero-padded Core position,
+    then the first 8 hex characters of a SHA-256 of its ``uid`` (its
+    summary when it has none), so Core's order is kept and an item added,
+    removed or replaced changes the set the cursor binds. The ``uid`` is
+    never returned."""
+
+    basis = ""
+    if item is not INVALID:
+        uid = item.get("uid")
+        summary = item.get("summary")
+        basis = uid if type(uid) is str else (summary if type(summary) is str else "")
+    return f"{position:05d}-{hashlib.sha256(basis.encode('utf-8', 'replace')).hexdigest()[:8]}"
+
+
+def project_todo_item(item: Any) -> tuple[dict[str, Any], list[str], set[str]]:
+    """HAMCP-645: one item's ``summary``, ``status``, ``due`` and
+    ``description``; a field of the wrong kind is withheld and named, and a
+    status Core does not define is withheld with ``unrecognized_item_status``."""
+
+    if item is INVALID:
+        return {"summary": None, "status": None, "due": None, "description": None}, ["item"], set()
+    invalid: list[str] = []
+    own: set[str] = set()
+    fields = {key: _optional_str(item, key, key, invalid) for key in ("summary", "due", "description")}
+    status = item.get("status")
+    if status is not None and not (type(status) is str and status in c.core.TODO_STATUSES):
+        own.add("unrecognized_item_status")
+        status = None
+    fields["status"] = status
+    return {"summary": fields["summary"], "status": fields["status"], "due": fields["due"],
+            "description": fields["description"]}, sorted(invalid), own

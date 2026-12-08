@@ -27,6 +27,7 @@ from tests.test_hamcp591_native_lists import (  # noqa: E402
     BUDGET, ID_SECRET, SECRET, Base, registry_row, state,
 )
 from ha_mcp_engineering import capabilities  # noqa: E402
+from ha_mcp_engineering.errors import AuthorizationError, GovernanceError, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
@@ -41,13 +42,15 @@ PROPOSED = {
                      "repairs/list_issues"),
     "list_dead_entities": ("DEAD_ENTITIES", "dead-entity-list-v1", ("state_rows", "entity_registry_rows"),
                            "dead_entities", "entity_id", "GET /states + config/entity_registry/list"),
-    "get_calendar_events": ("CALENDAR_EVENTS", "calendar-events-v1", ("calendar_events",), "events",
-                            "uid", "GET /calendars/<entity_id>"),
-    "get_scene_config": ("SCENE_CONFIG", "scene-config-v1", ("scene_config",), "", "", "scene config"),
-    "get_todo_items": ("TODO_ITEMS", "todo-items-v1", ("todo_items",), "items", "uid", "todo/item/list"),
-    "list_config_flows": ("CONFIG_FLOWS", "config-flow-list-v1", ("config_flows",), "flows", "flow_id",
-                          "config_entries/flow/progress"),
-    "list_persons": ("PERSONS", "person-list-v1", ("person_list",), "persons", "id", "person/list"),
+    # get_calendar_events waits for the ``/calendars/{}`` route template in
+    # clients/paths.py (not on this row's P1 list: [JOSH]).
+    "get_scene_config": ("SCENE_CONFIG", "scene-config-v1", ("scene_config",), "", "",
+                         "GET /config/scene/config/<id>"),
+    "get_todo_items": ("TODO_ITEMS", "todo-item-list-v1", ("todo_item_rows",), "items", "item_id",
+                       "todo/item/list"),
+    "list_config_flows": ("CONFIG_FLOWS", "config-flow-list-v1", ("config_flows",), "config_flows",
+                          "flow_id", "config_entries/flow/progress"),
+    "list_persons": ("PERSONS", "person-list-v1", ("persons",), "persons", "person_id", "person/list"),
 }
 # Row fields per tool; "withheld" names must never appear in any reply.
 FIXTURES = {
@@ -75,6 +78,10 @@ FIXTURES = {
 ENTRY_DATA_NEEDLE = "synthetic-645-entry-data-needle"
 ENTRY_OPTIONS_NEEDLE = "synthetic-645-entry-options-needle"
 ENTRY_UNIQUE_NEEDLE = "synthetic-645-unique-id-needle"
+USER_ID_NEEDLE = "synthetic-645-user-id-needle"
+PICTURE_NEEDLE = "/synthetic-645-picture-needle.png"
+UID_NEEDLE = "synthetic-645-item-uid-needle"
+FLOW_CONTEXT_NEEDLE = "synthetic-645-flow-context-needle"
 
 
 class Registration(unittest.TestCase):
@@ -209,6 +216,240 @@ class DeadEntities(Base):
     async def test_a_disabled_entity_is_not_dead(self):
         reply = await self.run_list()
         self.assertNotIn("sensor.synthetic_disabled", {row["entity_id"] for row in reply["dead_entities"]})
+
+
+class ConfigFlows(Base):
+    """In-progress flows: handler, source and step only (admin only in Core)."""
+
+    def setUp(self):
+        super().setUp()
+        self.values["config_entries/flow/progress"] = [
+            {"flow_id": "flow-a", "handler": "synthetic_integration", "step_id": "user",
+             "context": {"source": "discovery", "unique_id": FLOW_CONTEXT_NEEDLE,
+                         "title_placeholders": {"name": FLOW_CONTEXT_NEEDLE}}},
+            {"flow_id": "flow-b", "handler": "synthetic_other", "step_id": "confirm",
+             "context": {"source": "user"}},
+        ]
+
+    async def run_list(self, **arguments):
+        request = contracts.validate_list_arguments(arguments, contracts.CONFIG_FLOWS)
+        return await service.list_config_flows(request, session_factory=self.factory,
+                                               known_secrets=(SECRET, ID_SECRET), codec=self.codec,
+                                               budget=BUDGET)
+
+    async def test_every_flow_is_listed_with_handler_source_and_step(self):
+        reply = await self.run_list()
+        rows = {row["flow_id"]: row for row in reply["config_flows"]}
+        self.assertEqual((reply["total"], reply["completeness"]), (2, "complete"))
+        self.assertEqual((rows["flow-a"]["handler"], rows["flow-a"]["source"], rows["flow-a"]["step_id"]),
+                         ("synthetic_integration", "discovery", "user"))
+        self.assertEqual(self.dispatched(), ["config_entries/flow/progress"])
+
+    async def test_flow_context_details_never_reach_the_reply(self):
+        self.assertNotIn(FLOW_CONTEXT_NEEDLE, repr(await self.run_list()))
+
+    async def test_a_non_admin_refusal_is_a_closed_refusal_not_an_empty_list(self):
+        self.values["config_entries/flow/progress"] = AuthorizationError("forbidden")
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_list()
+        self.assertRefused("sources_unavailable", error)
+
+    async def test_a_malformed_flow_is_dropped_and_named(self):
+        self.values["config_entries/flow/progress"].append({"handler": "synthetic_integration"})
+        reply = await self.run_list()
+        self.assertEqual(reply["total"], 2)
+        self.assertEqual(reply["completeness"], "partial")
+        self.assertIn("malformed_rows", reply["partial_reasons"])
+
+
+class Persons(Base):
+    """People from both lists, tagged by source; user id and picture withheld."""
+
+    def setUp(self):
+        super().setUp()
+        self.values["person/list"] = {
+            "storage": [{"id": "person_a", "name": "Synthetic A", "user_id": USER_ID_NEEDLE,
+                         "picture": PICTURE_NEEDLE, "device_trackers": ["device_tracker.synthetic_a"]}],
+            "config": [{"id": "person_b", "name": "Synthetic B", "device_trackers": []}],
+        }
+
+    async def run_list(self, **arguments):
+        request = contracts.validate_list_arguments(arguments, contracts.PERSONS)
+        return await service.list_persons(request, session_factory=self.factory,
+                                          known_secrets=(SECRET, ID_SECRET), codec=self.codec,
+                                          budget=BUDGET)
+
+    async def test_both_lists_are_merged_and_tagged_with_their_source(self):
+        reply = await self.run_list()
+        rows = {row["person_id"]: row for row in reply["persons"]}
+        self.assertEqual((reply["total"], reply["completeness"]), (2, "complete"))
+        self.assertEqual((rows["person_a"]["source"], rows["person_b"]["source"]), ("storage", "config"))
+        self.assertEqual((rows["person_a"]["has_user"], rows["person_a"]["has_picture"]), (True, True))
+        self.assertEqual((rows["person_b"]["has_user"], rows["person_b"]["has_picture"]), (False, False))
+        self.assertEqual(rows["person_a"]["device_trackers"], ["device_tracker.synthetic_a"])
+
+    async def test_user_id_and_picture_path_never_reach_the_reply(self):
+        text = repr(await self.run_list())
+        self.assertNotIn(USER_ID_NEEDLE, text)
+        self.assertNotIn(PICTURE_NEEDLE, text)
+
+    async def test_an_id_claimed_twice_is_dropped_and_named(self):
+        self.values["person/list"]["config"].append({"id": "person_a", "name": "Synthetic dup"})
+        reply = await self.run_list()
+        self.assertEqual([row["person_id"] for row in reply["persons"]], ["person_b"])
+        self.assertIn("duplicate_rows", reply["partial_reasons"])
+
+    async def test_a_reply_without_both_lists_is_refused(self):
+        self.values["person/list"] = {"storage": []}
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_list()
+        self.assertRefused("sources_unavailable", error)
+
+
+class TodoItems(Base):
+    """One list's whole item list; the item uid never reaches the reply."""
+
+    def setUp(self):
+        super().setUp()
+        self.values["todo/item/list"] = {"items": [
+            {"uid": UID_NEEDLE + "-1", "summary": "Synthetic one", "status": "needs_action",
+             "due": "2026-12-09", "description": "synthetic note"},
+            {"uid": UID_NEEDLE + "-2", "summary": "Synthetic two", "status": "completed"},
+            {"uid": UID_NEEDLE + "-3", "summary": "Synthetic three", "status": "needs_action"},
+        ]}
+
+    async def run_list(self, **arguments):
+        arguments.setdefault("entity_id", "todo.synthetic")
+        request = contracts.validate_list_arguments(arguments, contracts.TODO_ITEMS)
+        return await service.get_todo_items(request, session_factory=self.factory,
+                                            known_secrets=(SECRET, ID_SECRET), codec=self.codec,
+                                            budget=BUDGET)
+
+    async def test_every_item_is_returned_in_core_order_with_its_fields(self):
+        reply = await self.run_list()
+        self.assertEqual((reply["total"], reply["completeness"]), (3, "complete"))
+        self.assertEqual([row["summary"] for row in reply["items"]],
+                         ["Synthetic one", "Synthetic two", "Synthetic three"])
+        self.assertEqual((reply["items"][0]["due"], reply["items"][0]["description"]),
+                         ("2026-12-09", "synthetic note"))
+        self.assertEqual(self.calls, [("command", {"type": "todo/item/list", "entity_id": "todo.synthetic"})])
+
+    async def test_the_item_uid_never_reaches_the_reply(self):
+        self.assertNotIn(UID_NEEDLE, repr(await self.run_list()))
+
+    async def test_a_status_filter_narrows_the_items(self):
+        reply = await self.run_list(status="completed")
+        self.assertEqual([row["summary"] for row in reply["items"]], ["Synthetic two"])
+
+    async def test_a_status_core_does_not_define_is_withheld_and_named(self):
+        self.values["todo/item/list"]["items"][0]["status"] = "synthetic_unknown"
+        reply = await self.run_list()
+        self.assertIsNone(reply["items"][0]["status"])
+        self.assertIn("unrecognized_item_status", reply["partial_reasons"])
+
+    async def test_a_non_todo_entity_is_refused_before_any_dispatch(self):
+        with self.assertRaises(GovernanceError):
+            await self.run_list(entity_id="light.synthetic")
+        self.assertEqual(self.calls, [])
+
+    async def test_paging_walks_every_item_without_a_gap(self):
+        seen, cursor = [], None
+        for _ in range(5):
+            reply = await self.run_list(limit=2, **({"cursor": cursor} if cursor else {}))
+            seen += [row["summary"] for row in reply["items"]]
+            cursor = reply.get("next_cursor")
+            if not cursor:
+                break
+        self.assertEqual(seen, ["Synthetic one", "Synthetic two", "Synthetic three"])
+
+
+class SceneConfig(Base):
+    """One stored scene configuration by one GET; admin only in Core."""
+
+    ROUTE = "/config/scene/config/synthetic_scene"
+
+    def setUp(self):
+        super().setUp()
+        self.values[self.ROUTE] = {
+            "id": "synthetic_scene", "name": "Synthetic scene", "icon": "mdi:sofa",
+            "entities": {"light.synthetic_b": {"state": "on", "brightness": 120},
+                         "light.synthetic_a": {"state": "off"}},
+            "metadata": {"light.synthetic_a": {"entity_only": True}},
+        }
+
+    async def run_read(self, config_id="synthetic_scene", budget=BUDGET):
+        request = contracts.validate_list_arguments({"config_id": config_id}, contracts.SCENE_CONFIG)
+        return await service.get_scene_config(request, session_factory=self.factory,
+                                              known_secrets=(SECRET, ID_SECRET), budget=budget)
+
+    async def test_the_stored_configuration_is_returned_with_its_entities_sorted(self):
+        reply = await self.run_read()
+        self.assertEqual((reply["schema"], reply["completeness"]), ("scene-config-v1", "complete"))
+        self.assertEqual((reply["config_id"], reply["name"], reply["icon"]),
+                         ("synthetic_scene", "Synthetic scene", "mdi:sofa"))
+        self.assertEqual(list(reply["entities"]), ["light.synthetic_a", "light.synthetic_b"])
+        self.assertEqual(reply["entities"]["light.synthetic_b"]["brightness"], 120)
+        self.assertEqual((reply["entity_count"], reply["invalid_fields"]), (2, []))
+        self.assertEqual(reply["metadata"], {"light.synthetic_a": {"entity_only": True}})
+
+    async def test_exactly_one_get_is_dispatched_and_never_a_write(self):
+        await self.run_read()
+        self.assertEqual(self.calls, [("rest", "GET", self.ROUTE)])
+
+    async def test_a_non_admin_refusal_is_a_closed_refusal(self):
+        self.values[self.ROUTE] = AuthorizationError("forbidden")
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_read()
+        self.assertRefused("sources_unavailable", error)
+
+    async def test_an_unknown_scene_is_a_closed_refusal(self):
+        self.values[self.ROUTE] = HomeAssistantApiError("not found")
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_read()
+        self.assertRefused("sources_unavailable", error)
+
+    async def test_a_reply_for_another_id_is_refused(self):
+        self.values[self.ROUTE]["id"] = "other_scene"
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_read()
+        self.assertRefused("sources_unavailable", error)
+
+    async def test_an_id_outside_the_grammar_is_refused_before_any_dispatch(self):
+        for bad in ("../states", "a/b", "x" * 65, ""):
+            with self.subTest(config_id=bad), self.assertRaises(GovernanceError):
+                await self.run_read(bad)
+        self.assertEqual(self.calls, [])
+
+    async def test_more_than_the_entity_bound_is_refused_not_cut(self):
+        self.values[self.ROUTE]["entities"] = {f"light.synthetic_{i}": {} for i in range(core.MAX_SCENE_ENTITIES + 1)}
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_read()
+        self.assertRefused("sources_unavailable", error)
+
+    async def test_a_value_of_an_unexpected_kind_is_omitted_and_named(self):
+        self.values[self.ROUTE]["icon"] = 5
+        self.values[self.ROUTE]["unexpected"] = True
+        reply = await self.run_read()
+        self.assertEqual((reply["completeness"], reply["invalid_fields"]), ("partial", ["icon"]))
+        self.assertIn("field_drift", reply["partial_reasons"])
+        self.assertIsNone(reply["icon"])
+
+    async def test_a_malformed_entity_key_is_dropped_and_named(self):
+        self.values[self.ROUTE]["entities"]["not an entity"] = {}
+        reply = await self.run_read()
+        self.assertEqual(reply["entity_count"], 2)
+        self.assertIn("malformed_rows", reply["partial_reasons"])
+
+    async def test_a_secret_in_the_configuration_is_redacted(self):
+        self.values[self.ROUTE]["entities"]["light.synthetic_a"] = {"state": "on", "note": SECRET}
+        reply = await self.run_read()
+        self.assertNotIn(SECRET, repr(reply))
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+    async def test_a_reply_over_budget_is_refused(self):
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_read(budget=200)
+        self.assertRefused("sources_unavailable", error)
 
 
 if __name__ == "__main__":

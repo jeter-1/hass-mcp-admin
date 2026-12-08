@@ -167,6 +167,10 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_config_entries": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_repairs": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_dead_entities": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_config_flows": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_persons": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_todo_items": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_scene_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_system_health": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_overview": ProviderCapability.CONFIGURATION_DEFINITIONS,
     # HAMCP-592 PR-5: a script's stored or loaded configuration is a
@@ -449,6 +453,26 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "list_dead_entities": {
         "policy_id": "dead_entity_list_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/states and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; stale-restored states and orphaned registry rows with a since time, state values and attributes never read out, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_config_flows": {
+        "policy_id": "config_flow_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config_entries/flow/progress in search.core_contracts.READS only (admin only in Core: a non-admin token is refused), under the request's Core lease; each in-progress flow's id, integration, source and step, no context, title placeholders or discovery details, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_persons": {
+        "policy_id": "person_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "person/list in search.core_contracts.READS only, under the request's Core lease; each person's name, source, device tracker ids and whether a user and a picture are set, the linked user id and the picture path never read out, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_todo_items": {
+        "policy_id": "todo_item_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "todo/item/list for one todo.* entity id in search.core_contracts.READS only, under the request's Core lease; each item's summary, status, due date and description, the item uid never read out, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_scene_config": {
+        "policy_id": "scene_config_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one GET of /api/config/scene/config/<id> in search.core_contracts.READS only (admin only in Core: a non-admin token is refused), under the request's Core lease; the stored name, icon, member entity states and metadata for one id matching the scene id grammar, shared sanitizer; the route's POST and DELETE stay with their governed gateways and are not reachable from this read",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_system_health": {
@@ -762,7 +786,8 @@ def helper_settings_policy_allows_read() -> bool:
 NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
                                "list_dashboard_resources", "get_assistant_exposure", "list_assistant_exposure",
                                "list_zones", "list_todo_lists", "get_system_health", "get_overview",
-                               "list_config_entries", "list_repairs", "list_dead_entities"})
+                               "list_config_entries", "list_repairs", "list_dead_entities",
+                               "list_config_flows", "list_persons", "get_todo_items", "get_scene_config"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:
