@@ -631,6 +631,44 @@ class ProviderSendTimeSourceTests(unittest.TestCase):
             SENT.isoformat(),
         )
 
+    def test_the_projection_read_carries_the_send_time(self):
+        reader = self.reader(memory={self.CHILD: SENT.isoformat()})
+        record = SimpleNamespace(
+            dispatch_intent={
+                "committed_at": INTENT.isoformat(),
+                "evidence_deadline": DEADLINE.isoformat(),
+            },
+            dispatch_count=1,
+            provider_response_received=False,
+            observation_attempts=0,
+            verification_attempts=0,
+            evidence={},
+        )
+        reader.runtime.children = SimpleNamespace(
+            get=lambda _child: record,
+            runtime=lambda _child: {
+                "selective_hold_tokens": [],
+                "operation_evidence": {
+                    "provider_operation_id": None,
+                    "provider_backup_id": None,
+                    "outage_observed": True,
+                    "reconnect_observed": True,
+                    "provider_readmission_observed": False,
+                },
+                "backoff_seconds": 0,
+                "next_eligible_at": None,
+            },
+        )
+        projection_ = reader.read(
+            SimpleNamespace(
+                child_execution_id=self.CHILD,
+                public_task_id="task-1",
+                plan_id="plan-1",
+            )
+        )
+        self.assertEqual(projection_.provider_send_at, SENT.isoformat())
+        self.assertEqual(projection_.intent_committed_at, INTENT.isoformat())
+
     def test_no_recorded_send_is_none(self):
         # A crash after the intent commit, or a connection that failed before
         # the send, leaves nothing recorded: the intent time is not a stand-in.
