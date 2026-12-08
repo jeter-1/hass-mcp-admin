@@ -72,7 +72,7 @@ _ZONES_PARTIAL = ("The zone list is partial: see partial_reasons and each zone's
 _TODO_PARTIAL = ("The to-do list list is partial: see partial_reasons and each list's invalid_fields "
                  "and item_counts.")
 _CONFIG_ENTRIES_PARTIAL = ("The config entry list is partial: see partial_reasons and each entry's "
-                           "invalid_fields and log_level.")
+                           "invalid_fields, log_level and subentries.")
 _REPAIRS_PARTIAL = "The repair list is partial: see partial_reasons and each issue's invalid_fields."
 _DEAD_PARTIAL = ("The dead entity list is partial: see partial_reasons and each entity's "
                  "invalid_fields and since_basis.")
@@ -370,6 +370,8 @@ async def list_todo_lists(
 async def list_config_entries(
     domain: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[a-z0-9_]+$")] = None,
     state: Annotated[str | None, Field(strict=True, max_length=32, pattern=r"^[a-z_]+$")] = None,
+    entry_id: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[0-9A-Za-z]+$")] = None,
+    include_subentries: Annotated[bool | None, Field(strict=True)] = None,
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
@@ -384,15 +386,23 @@ async def list_config_entries(
     domain's effective log level name with log_level_value, the number;
     null for a domain Core does not list). Pass domain or state to return
     only those entries. An entry's data, options and unique_id are never
-    returned. Pages in entry_id order: pass next_cursor back as cursor
+    returned. Pass entry_id to return that one entry. include_subentries
+    (requires entry_id) adds subentry_count and up to 100 subentries
+    (subentry_id, subentry_type, title; subentries_truncated is true when
+    more exist; a subentry's unique_id and data are never returned). It
+    needs an admin token: for a non-admin token the entry is returned with
+    subentries null and the result is partial (subentries_unavailable).
+    Pages in entry_id order: pass next_cursor back as cursor
     while has_more is true; a changed entry set refuses the cursor. An
-    unreadable log level read or an unexpected field makes the result
-    partial with reasons. Never creates, changes, reloads or deletes an
-    entry.
+    unreadable log level or subentries read or an unexpected field makes
+    the result partial with reasons. Never creates, changes, reloads or
+    deletes an entry.
     """
 
     return await _run(contracts.CONFIG_ENTRIES, "Returned config entries.", _CONFIG_ENTRIES_PARTIAL,
-                      {"limit": limit, "cursor": cursor, **_present(domain=domain, state=state)},
+                      {"limit": limit, "cursor": cursor,
+                       **_present(domain=domain, state=state, entry_id=entry_id,
+                                  include_subentries=include_subentries)},
                       lambda request, **kwargs: service.list_config_entries(
                           request, codec=CONFIG_ENTRY_CURSORS, **kwargs))
 

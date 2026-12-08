@@ -4326,7 +4326,7 @@
      "purpose_binding": "config_entry_list_read_v1",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain and state. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data, options and unique_id are never returned. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels are unreadable (log_level null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
+     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain, state and entry_id. include_subentries (requires entry_id; HAMCP-601, admin token) adds that entry's subentry_count and up to 100 subentries (subentry_id, subentry_type, title) from one config_entries/subentries/list read with only the entry_id; a subentry's data and unique_id are never returned, and a non-admin token leaves subentries null with the reason subentries_unavailable. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data, options and unique_id are never returned. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels or subentries are unreadable (log_level or subentries null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7808,7 +7808,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "096deb54ca33f9ed8444b8aa5f8d9d4163df569c468907c5a45fa2352cf0e80f",
+   "fingerprint": "5a832bbbbbdd6517ca8e2ad90777115582ea20950d3d40288ff2b5f7ea4078b1",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7843,7 +7843,7 @@
     "analytical_policy:incident_correlation": "294ec14845704317",
     "analytical_policy:list_assistant_exposure": "3fb1f4445092554a",
     "analytical_policy:list_categories": "94cd5f76040b22f8",
-    "analytical_policy:list_config_entries": "fe0897da993c618e",
+    "analytical_policy:list_config_entries": "076efa500d67b800",
     "analytical_policy:list_config_flows": "d70ced64b56d1b1e",
     "analytical_policy:list_dashboard_resources": "f88de5293f29ee44",
     "analytical_policy:list_dead_entities": "b39aeff6782ae7b0",
@@ -7917,7 +7917,7 @@
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
     "provider_matrix:list_assistant_exposure": "81c07c8b4750f9a0",
     "provider_matrix:list_categories": "4abe2b2488b9baba",
-    "provider_matrix:list_config_entries": "2bcc46c162041e59",
+    "provider_matrix:list_config_entries": "0b10147689e8b3b2",
     "provider_matrix:list_config_flows": "4039954557c2b360",
     "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
     "provider_matrix:list_dashboards": "d14feb2fbc9d8c95",

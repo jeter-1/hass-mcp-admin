@@ -36,7 +36,7 @@ from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
 
 # tool name -> (contract constant, schema, reads, row list key, identity, Core command or path)
 PROPOSED = {
-    "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v1", ("config_entries", "log_levels"),
+    "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v1", ("config_entries", "log_levels", "config_entry_subentries"),
                             "config_entries", "entry_id", "config_entries/get"),
     "list_repairs": ("REPAIRS", "repair-list-v1", ("repair_issues",), "repairs", "repair_id",
                      "repairs/list_issues"),

@@ -326,6 +326,13 @@ CONFIG_ENTRY_STATES = frozenset({
     "setup_in_progress",
 })
 INTEGRATION_DOMAIN = re.compile(r"[a-z0-9_]{1,64}\Z")
+# HAMCP-601: a config entry id, and the most subentries and the longest subentry
+# text one ``list_config_entries`` row carries (100 rows of the longest text
+# fit one reply whole, so a row is never dropped for its subentries).
+CONFIG_ENTRY_ID = core.CONFIG_ENTRY_ID
+MAX_SUBENTRIES = 100
+MAX_SUBENTRY_ID = 64
+MAX_SUBENTRY_TEXT = 256
 CONFIG_ENTRY_STATE = re.compile("(?:" + "|".join(sorted(CONFIG_ENTRY_STATES)) + r")\Z")
 # Python ``logging`` levels Core reports as integers (``logger/log_info``).
 LOG_LEVEL_NAMES = {0: "notset", 10: "debug", 20: "info", 30: "warning", 40: "error", 50: "critical"}
@@ -338,14 +345,17 @@ CONFIG_ENTRIES = ListContract(
     name="list_config_entries",
     schema="config-entry-list-v1",
     profile="config-entry-list-read-v1",
-    reads=("config_entries", "log_levels"),
-    requirements=core.requirements_for(("config_entries", "log_levels")),
+    reads=("config_entries", "log_levels", "config_entry_subentries"),
+    requirements=core.requirements_for(("config_entries", "log_levels", "config_entry_subentries")),
     row_key="config_entries",
     identity="entry_id",
     partial_reasons=_ROW_REASONS | {
         "log_levels_unavailable",  # logger/log_info was unreadable: log_level is null on every row
+        "subentries_unavailable",  # config_entries/subentries/list failed (admin only): subentries is null
+        "member_list_truncated",   # an entry had more than MAX_SUBENTRIES subentries
     },
-    filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False)),
+    filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False),
+             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True)),
 )
 REPAIRS = ListContract(
     name="list_repairs",
