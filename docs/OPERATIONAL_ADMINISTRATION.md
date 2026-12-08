@@ -303,7 +303,7 @@ exact service, and a readable domain state inventory. An empty domain is valid
 when the inventory itself is readable.
 
 `create_config_entry_reload_plan` (HAMCP-644, D22) takes one exact config entry
-id (lowercase alphanumeric, 20 to 40 characters: `^[a-z0-9]{20,40}$`) and, after
+id (alphanumeric, 20 to 40 characters; Core mints upper-case ULIDs, older entries lowercase uuid hex: `^[A-Za-z0-9]{20,40}$`) and, after
 approval, sends exactly one `homeassistant.reload_config_entry` call with that
 `entry_id` and no other service data. Planning reads the entry
 (`config_entries/get_single`) and refuses an unknown entry, a disabled entry,

@@ -62,7 +62,7 @@ NATIVE_RELOAD_DOMAINS = {
 # every reload domain name (all shorter than 20), so one target string
 # names exactly one kind of reload.
 CONFIG_ENTRY_RELOAD_SERVICE = "reload_config_entry"
-_CONFIG_ENTRY_ID = re.compile(r"^[a-z0-9]{20,40}$")
+_CONFIG_ENTRY_ID = re.compile(r"^[A-Za-z0-9]{20,40}$")
 
 # The two Core backup agents the supervised and Supervisor-less installs use
 # (``backup_inventory/report.py``).  Nothing else is a backup destination.

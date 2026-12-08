@@ -715,7 +715,7 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.lifecycle.dispatch_count, 0)
 
     async def test_config_entry_reload_plan_refuses_malformed_entry_ids(self):
-        for value in ("automation", "short", "A" * 26, "x" * 41, ""):
+        for value in ("automation", "short", "a" * 19, "A" * 25 + "_", "x" * 41, ""):
             with self.subTest(value=value):
                 with self.assertRaises(GovernanceError) as raised:
                     await self.service.create_config_entry_reload_plan(
@@ -734,6 +734,27 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 entry_id="01jabcdefghjkmnpqrstvwxyz0"
             )
         self.assertEqual(self.lifecycle.dispatch_count, 0)
+
+    async def test_planning_refusals_name_their_reason_and_stage(self):
+        # E022: a planning refusal used to carry details {} and no reason.
+        cases = (
+            ("unavailable", "provider_unavailable"),
+            ("permission_failure", "permission_failure"),
+            ("service_unavailable", "service_unavailable"),
+        )
+        for mode, category in cases:
+            with self.subTest(mode=mode):
+                self.lifecycle.mode = mode
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service.create_reload_plan(
+                        reload_target="automation"
+                    )
+                details = raised.exception.details
+                self.assertEqual(details["failure_category"], category)
+                self.assertEqual(details["failure_stage"], "planning")
+                self.assertIs(details["provider_dispatch_occurred"], False)
+                self.assertIs(details["fallback_occurred"], False)
+                self.assertEqual(self.lifecycle.dispatch_count, 0)
 
     async def test_unapproved_restarts_never_attempt_apply_or_dispatch(self):
         for operation, target in (

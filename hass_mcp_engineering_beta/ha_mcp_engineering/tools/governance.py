@@ -300,7 +300,7 @@ async def create_reload_plan(
 async def create_config_entry_reload_plan(
     entry_id: Annotated[
         str,
-        Field(min_length=20, max_length=40, pattern=r"^[a-z0-9]{20,40}$"),
+        Field(min_length=20, max_length=40, pattern=r"^[A-Za-z0-9]{20,40}$"),
     ],
     expiration_minutes: Annotated[int, Field(ge=5, le=1440)] = 120,
 ) -> str:

@@ -29,7 +29,10 @@ from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
 )
 from ha_mcp_engineering.request_context import observe_provider_send  # noqa: E402
 
-ENTRY_ID = "01jabcdefghjkmnpqrstvwxyz0"
+# Core mints entry ids with ulid_transform: 26 upper-case Crockford characters
+# (measured on a real Core 2026.12.0 in scripts/core_operational_local.py).
+ENTRY_ID = "01KC4Z07BY79KA1307SR9X4MV3"
+LEGACY_ID = "0123456789abcdef0123456789abcdef"  # 32-character uuid hex
 SERVICES = {
     "homeassistant": {"reload_config_entry": {}, "restart": {}},
     "automation": {"reload": {}},
@@ -107,6 +110,15 @@ class ConfigEntryPayloadTests(unittest.TestCase):
             },
         )
 
+    def test_real_core_id_shapes_are_accepted(self):
+        for value in (ENTRY_ID, ENTRY_ID.lower(), LEGACY_ID):
+            with self.subTest(value=value):
+                self.assertTrue(native.is_config_entry_id(value))
+                self.assertEqual(
+                    native.reload_payload(value)["service_data"],
+                    {"entry_id": value},
+                )
+
     def test_a_reviewed_domain_is_never_an_entry_id(self):
         for domain in native.NATIVE_RELOAD_DOMAINS:
             with self.subTest(domain=domain):
@@ -116,8 +128,9 @@ class ConfigEntryPayloadTests(unittest.TestCase):
         for value in (
             "",
             "short",
-            "A" * 26,
-            ENTRY_ID.upper(),
+            ENTRY_ID[:19],
+            ENTRY_ID + "0" * 15,
+            ENTRY_ID[:-1] + "_",
             ENTRY_ID + " ",
             ENTRY_ID[:-1] + "/",
             "a" * 41,

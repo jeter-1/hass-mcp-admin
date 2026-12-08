@@ -5709,8 +5709,16 @@ class ChangeGovernanceService:
             )
             if code == ErrorCode.ADDON_NOT_FOUND:
                 METRICS.record_classified_outcome(category)
+            # A planning refusal names its classified reason and stage; an
+            # empty details object told the caller nothing (E022).
             raise GovernanceError(
-                code
+                code,
+                details={
+                    **_operational_failure_details(
+                        str(category), dispatched=False
+                    ),
+                    "failure_stage": "planning",
+                },
             ) from None
         provider_evidence = evidence.get("provider")
         baseline = evidence.get("baseline")
