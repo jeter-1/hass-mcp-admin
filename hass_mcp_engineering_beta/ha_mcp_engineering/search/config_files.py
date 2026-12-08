@@ -2611,6 +2611,39 @@ def _failed(code: str, category: str) -> dict[str, Any]:
     return {"success": False, "error_code": code, "details": {"failure_category": category}}
 
 
+async def read_native_yaml_path(
+    yaml_path: str,
+    known_secrets: tuple[str, ...],
+    bases: tuple[tuple[str, str], ...],
+    clock: Callable[[], float],
+) -> tuple[dict[str, Any], str, int]:
+    """One native read as the reply dict, its audit status and files read.
+
+    The one body of every native YAML read: the reply is ``success`` with the
+    sealed envelope as ``data``, or a closed failure code and category. No
+    argument check happens here; each caller fixes its own path rule first.
+    """
+
+    result = await asyncio.to_thread(
+        read_yaml_path, yaml_path=yaml_path, known_secrets=known_secrets,
+        bases=bases, clock=clock,
+    )
+    files = len(result.files_read)
+    if result.outcome != "read":
+        code = _FAILURE_BY_CAUSE.get(result.cause or "", "yaml_read_failed")
+        return _failed(code, "source_failed"), "failed_or_cancelled", files
+    try:
+        data = native_yaml_envelope(result, yaml_path, known_secrets)
+    except NativeEnvelopeFailed:
+        return _failed("yaml_read_failed", "sanitization_failed"), "failed_or_cancelled", files
+    outcome = {
+        "success": True,
+        "metadata": {"provider": NATIVE_YAML_PROVIDER, "fallback_occurred": False},
+        "data": data,
+    }
+    return outcome, "success", files
+
+
 def native_yaml_config_reader(
     *,
     audit: Any = None,
@@ -2641,26 +2674,9 @@ def native_yaml_config_reader(
             if type(yaml_path) is not str or yaml_path not in allowed_paths:
                 outcome = _failed("yaml_read_failed", "argument_validation")
                 return outcome
-            result = await asyncio.to_thread(
-                read_yaml_path, yaml_path=yaml_path, known_secrets=secrets,
-                bases=bases, clock=clock,
+            outcome, status, files = await read_native_yaml_path(
+                yaml_path, secrets, bases, clock
             )
-            files = len(result.files_read)
-            if result.outcome != "read":
-                code = _FAILURE_BY_CAUSE.get(result.cause or "", "yaml_read_failed")
-                outcome = _failed(code, "source_failed")
-                return outcome
-            try:
-                data = native_yaml_envelope(result, yaml_path, secrets)
-            except NativeEnvelopeFailed:
-                outcome = _failed("yaml_read_failed", "sanitization_failed")
-                return outcome
-            outcome = {
-                "success": True,
-                "metadata": {"provider": NATIVE_YAML_PROVIDER, "fallback_occurred": False},
-                "data": data,
-            }
-            status = "success"
             return outcome
         finally:
             if audit is not None:

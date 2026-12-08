@@ -49,9 +49,9 @@ These apply to every row and are not repeated:
   non-terminal and keep its locks (HAMCP-271). Its correction is in a
   separate pull request (#340), not in current `main`.
 - `ha-mcp` 8.6.0 is on HOLD (HAMCP-156). The YAML reader (`ha_config_get_yaml`)
-  is admitted on 8.4.3 and 8.5.0 only (RCG-017), and reads `configuration.yaml`
-  only: package files and `!include` targets are refused (RCG-016). The
-  lifecycle and backup providers are admitted on 7.14.1 to 8.1.1; on 9.2.0
+  is native since HAMCP-642 and needs no upstream admission: it reads
+  `configuration.yaml` and follows `!include` targets and packages inside the
+  configuration mount. The lifecycle and backup providers are admitted on 7.14.1 to 8.1.1; on 9.2.0
   lifecycle is admitted and backup stays held (HAMCP-401; RCG-082, RCG-085,
   RCG-091).
 
@@ -174,8 +174,8 @@ These apply to every row and are not repeated:
   RCG-016). Two parts differ:
   - **`configuration.yaml` extraction** (RCG-013): template and script keys
     in `configuration.yaml` can reuse the existing YAML adapter
-    (`ha_config_get_yaml`, admitted on ha-mcp 8.4.3 and 8.5.0, held on 8.6.0,
-    RCG-017) under a new audited purpose. The gateway's purpose reader only
+    (`ha_config_get_yaml`, native since HAMCP-642) under a new audited
+    purpose. The gateway's purpose reader only
     selects fixed dotted paths inside that adapter.
   - **Package and `!include` traversal** (RCG-001, RCG-009, RCG-014,
     RCG-016): the adapter fixes the file to `configuration.yaml`, denies
@@ -331,7 +331,7 @@ These apply to every row and are not repeated:
 ### HAMCP-156: capability-based compatibility policy for routine updates
 
 - **Data it must read:** none new. It changes how upstream tools are
-  admitted. That affects every held path: RCG-017, RCG-052, RCG-082,
+  admitted. That affects every held path: RCG-052, RCG-082,
   RCG-085 and RCG-091.
 - **Write commands:** none new.
 - **Readback:** not applicable.

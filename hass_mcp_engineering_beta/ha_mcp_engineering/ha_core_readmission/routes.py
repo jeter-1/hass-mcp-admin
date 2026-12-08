@@ -550,6 +550,13 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             "own core.basic_rest_read authority, and when that read is "
             "refused or fails no journal is read (time_zone_unavailable).",
         ),
+        "ha_config_get_yaml": CoreIndependence(
+            CORE_INDEPENDENT_MOUNTED_SOURCE,
+            "Reads one path of configuration.yaml, with its includes and "
+            "packages, from the read-only mounted homeassistant_config "
+            "directory through the one confined YAML reader; it makes no Core "
+            "API call and no upstream dispatch (HAMCP-642).",
+        ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,
             "Reads bounded blueprint YAML from the read-only mounted "
