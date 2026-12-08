@@ -236,7 +236,7 @@ from .native_reads import (
     registered_scenes_tool, registered_system_health_tool, registered_todo_lists_tool, registered_zones_tool,
     registered_config_entries_tool, registered_dead_entities_tool, registered_repairs_tool,
     registered_config_flows_tool, registered_persons_tool, registered_scene_config_tool,
-    registered_todo_items_tool,
+    registered_todo_items_tool, registered_calendar_events_tool,
 )
 from .statistics_read import registered_tool as statistics_tool
 from .state_runs import registered_tool as state_runs_tool
@@ -273,6 +273,7 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_integration_inspection": integ
                     "list_config_flows": registered_config_flows_tool(),
                     "list_persons": registered_persons_tool(),
                     "get_todo_items": registered_todo_items_tool(),
+                    "get_calendar_events": registered_calendar_events_tool(),
                     "get_scene_config": registered_scene_config_tool(),
                     "get_system_health": registered_system_health_tool(),
                     "get_overview": registered_overview_tool(),

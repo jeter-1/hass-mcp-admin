@@ -29,6 +29,7 @@ from ..search.core_reads import INVALID
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
 from .projections import (
+    calendar_event_identity, project_calendar_event,
     project_category, project_config_entry, project_config_flow, project_dead_entity, project_group,
     project_helper, project_label, project_person, project_repair, project_resource, project_scene,
     project_todo_item, project_todo_list, project_zone, todo_item_identity,
@@ -1059,6 +1060,36 @@ async def get_todo_items(request: c.ListRequest, *, session_factory: Callable[[t
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget)
 
+
+
+async def get_calendar_events(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of one calendar's events in one window, or a closed
+    ``contracts.refusal`` (HAMCP-645).
+
+    One read of Core's calendar events route in Core's order: each event's
+    summary, start, end, all-day flag, description, location and whether it
+    recurs; the uid is never returned. A window whose end is not after its
+    start, a bound without an offset or an entity that is not a calendar is
+    ``invalid_arguments`` before any read.
+    """
+
+    contract = c.CALENDAR_EVENTS
+    entity_id, start, end = (request.get(key) for key in ("entity_id", "start", "end"))
+    try:
+        core.calendar_events_arguments(entity_id, start, end)
+    except core.CoreReadError:
+        raise c.refusal("invalid_arguments") from None
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, listed = await _read(contract, session_factory,
+                                  lambda session: session.calendar_events(entity_id, start, end))
+    rows = [(calendar_event_identity(index, event), event) for index, event in enumerate(listed.value)]
+
+    return _list(contract, request, rows, lambda _id, event: project_calendar_event(event),
+                 _source_reasons(listed), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
 
 
 def _area_counts(state_ids, entities, devices, areas, invalid: set[str]) -> tuple[dict, int]:

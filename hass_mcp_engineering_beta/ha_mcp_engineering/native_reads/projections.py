@@ -536,3 +536,52 @@ def project_todo_item(item: Any) -> tuple[dict[str, Any], list[str], set[str]]:
     fields["status"] = status
     return {"summary": fields["summary"], "status": fields["status"], "due": fields["due"],
             "description": fields["description"]}, sorted(invalid), own
+
+
+def calendar_event_identity(position: int, event: Any) -> str:
+    """HAMCP-645: an event's page identity: its zero-padded Core position,
+    then the first 8 hex characters of a SHA-256 of its ``uid`` (its summary
+    and start when it has none), so Core's order is kept and an event added,
+    removed or replaced changes the set the cursor binds. The ``uid`` is
+    never returned."""
+
+    basis = ""
+    if event is not INVALID:
+        uid = event.get("uid")
+        if type(uid) is str:
+            basis = uid
+        else:
+            basis = f"{event.get('summary')!s}|{event.get('start')!s}"
+    return f"{position:05d}-{hashlib.sha256(basis.encode('utf-8', 'replace')).hexdigest()[:8]}"
+
+
+def _calendar_time(event: dict, key: str, invalid: list[str]) -> tuple[str | None, bool | None]:
+    """One event bound (Core's ``{"dateTime": ...}`` or ``{"date": ...}``) as
+    its text and whether it is a date (all day)."""
+
+    value = event.get(key)
+    if type(value) is dict and len(value) == 1:
+        (kind, text), = value.items()
+        if kind in ("dateTime", "date") and type(text) is str:
+            return text, kind == "date"
+    invalid.append(key)
+    return None, None
+
+
+def project_calendar_event(event: Any) -> tuple[dict[str, Any], list[str], set[str]]:
+    """HAMCP-645: one event's ``summary``, ``start``, ``end``, ``all_day``,
+    ``description``, ``location`` and whether it ``recurring`` (a recurrence
+    rule or a recurrence id is set). The ``uid``, ``recurrence_id`` and rule
+    text are not returned. A field of the wrong kind is withheld and named."""
+
+    if event is INVALID:
+        return {"summary": None, "start": None, "end": None, "all_day": None, "description": None,
+                "location": None, "recurring": None}, ["event"], set()
+    invalid: list[str] = []
+    start, all_day = _calendar_time(event, "start", invalid)
+    end, _ = _calendar_time(event, "end", invalid)
+    fields = {key: _optional_str(event, key, key, invalid) for key in ("summary", "description", "location")}
+    recurring = bool(event.get("rrule")) or bool(event.get("recurrence_id"))
+    return {"summary": fields["summary"], "start": start, "end": end, "all_day": all_day,
+            "description": fields["description"], "location": fields["location"],
+            "recurring": recurring}, sorted(set(invalid)), set()

@@ -182,7 +182,7 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "change_impact_analysis", "compare_automation_baselines",
             "configuration_integrity_analysis", "dashboard_integrity_analysis",
             "entity_dependency_analysis", "get_audit_log", "get_automation_trace",
-            "get_backup_inventory", "get_change_plan", "get_helper_settings",
+            "get_backup_inventory", "get_calendar_events", "get_change_plan", "get_helper_settings",
             "get_history_slices", "get_incident_logs", "get_integration_inspection",
             "get_script_trace", "get_statistics", "get_todo_items", "get_trace_snapshot",
             "get_unregistered_entities", "handoff_generation",
@@ -210,7 +210,7 @@ CONTINUATION_CURSOR_MAX_CHARS = {
         name: 2048
         for name in (
             "dashboard_integrity_analysis", "get_automation_trace", "get_backup_inventory",
-            "get_change_plan", "get_helper_settings", "get_integration_inspection",
+            "get_calendar_events", "get_change_plan", "get_helper_settings", "get_integration_inspection",
             "get_script_trace", "get_statistics", "get_todo_items",
             "get_unregistered_entities", "list_assistant_exposure", "list_automations",
             "list_categories",

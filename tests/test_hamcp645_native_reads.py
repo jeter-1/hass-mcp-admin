@@ -42,8 +42,8 @@ PROPOSED = {
                      "repairs/list_issues"),
     "list_dead_entities": ("DEAD_ENTITIES", "dead-entity-list-v1", ("state_rows", "entity_registry_rows"),
                            "dead_entities", "entity_id", "GET /states + config/entity_registry/list"),
-    # get_calendar_events waits for the ``/calendars/{}`` route template in
-    # clients/paths.py (not on this row's P1 list: [JOSH]).
+    "get_calendar_events": ("CALENDAR_EVENTS", "calendar-event-list-v1", ("calendar_events",), "events",
+                            "event_id", "GET /calendars/<id>?start&end"),
     "get_scene_config": ("SCENE_CONFIG", "scene-config-v1", ("scene_config",), "", "",
                          "GET /config/scene/config/<id>"),
     "get_todo_items": ("TODO_ITEMS", "todo-item-list-v1", ("todo_item_rows",), "items", "item_id",
@@ -82,6 +82,7 @@ USER_ID_NEEDLE = "synthetic-645-user-id-needle"
 PICTURE_NEEDLE = "/synthetic-645-picture-needle.png"
 UID_NEEDLE = "synthetic-645-item-uid-needle"
 FLOW_CONTEXT_NEEDLE = "synthetic-645-flow-context-needle"
+EVENT_UID_NEEDLE = "synthetic-645-event-uid-needle"
 
 
 class Registration(unittest.TestCase):
@@ -450,6 +451,75 @@ class SceneConfig(Base):
         with self.assertRaises(GovernanceError) as error:
             await self.run_read(budget=200)
         self.assertRefused("sources_unavailable", error)
+
+
+class CalendarEvents(Base):
+    """One calendar's events in one window by one GET; the uid is withheld."""
+
+    ROUTE = ("/calendars/calendar.synthetic?start=2026-12-09T00%3A00%3A00Z"
+             "&end=2026-12-10T00%3A00%3A00Z")
+    START, END = "2026-12-09T00:00:00Z", "2026-12-10T00:00:00Z"
+
+    def setUp(self):
+        super().setUp()
+        self.values[self.ROUTE] = [
+            {"start": {"dateTime": "2026-12-09T09:00:00-06:00"}, "end": {"dateTime": "2026-12-09T10:00:00-06:00"},
+             "summary": "Synthetic meeting", "description": "synthetic note", "location": "Synthetic room",
+             "uid": EVENT_UID_NEEDLE + "-1", "recurrence_id": None, "rrule": "FREQ=WEEKLY"},
+            {"start": {"date": "2026-12-09"}, "end": {"date": "2026-12-10"}, "summary": "Synthetic all day",
+             "description": None, "location": None, "uid": EVENT_UID_NEEDLE + "-2",
+             "recurrence_id": None, "rrule": None},
+        ]
+
+    async def run_list(self, **arguments):
+        arguments.setdefault("entity_id", "calendar.synthetic")
+        arguments.setdefault("start", self.START)
+        arguments.setdefault("end", self.END)
+        request = contracts.validate_list_arguments(arguments, contracts.CALENDAR_EVENTS)
+        return await service.get_calendar_events(request, session_factory=self.factory,
+                                                 known_secrets=(SECRET, ID_SECRET), codec=self.codec,
+                                                 budget=BUDGET)
+
+    async def test_every_event_is_listed_with_its_fields_and_one_get(self):
+        reply = await self.run_list()
+        self.assertEqual((reply["total"], reply["completeness"]), (2, "complete"))
+        first, second = reply["events"]
+        self.assertEqual((first["summary"], first["start"], first["all_day"], first["recurring"]),
+                         ("Synthetic meeting", "2026-12-09T09:00:00-06:00", False, True))
+        self.assertEqual((first["description"], first["location"]), ("synthetic note", "Synthetic room"))
+        self.assertEqual((second["start"], second["end"], second["all_day"], second["recurring"]),
+                         ("2026-12-09", "2026-12-10", True, False))
+        self.assertEqual(self.calls, [("rest", "GET", self.ROUTE)])
+
+    async def test_the_event_uid_never_reaches_the_reply(self):
+        self.assertNotIn(EVENT_UID_NEEDLE, repr(await self.run_list()))
+
+    async def test_a_window_that_is_not_ordered_or_not_a_timestamp_is_refused_before_any_dispatch(self):
+        for bad in ({"start": self.END, "end": self.START}, {"end": self.START},
+                    {"start": "2026-12-09"}, {"start": "2026-13-09T00:00:00Z"},
+                    {"entity_id": "todo.synthetic"}, {"entity_id": "calendar.A/b"}):
+            with self.subTest(bad=bad), self.assertRaises(GovernanceError):
+                await self.run_list(**bad)
+        self.assertEqual(self.calls, [])
+
+    async def test_a_core_refusal_is_a_closed_refusal(self):
+        self.values[self.ROUTE] = HomeAssistantApiError("bad request")
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_list()
+        self.assertRefused("sources_unavailable", error)
+
+    async def test_a_reply_that_is_not_a_list_is_refused(self):
+        self.values[self.ROUTE] = {"events": []}
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_list()
+        self.assertRefused("sources_unavailable", error)
+
+    async def test_a_malformed_start_is_withheld_and_named(self):
+        self.values[self.ROUTE][0]["start"] = "2026-12-09"
+        reply = await self.run_list()
+        self.assertIsNone(reply["events"][0]["start"])
+        self.assertEqual(reply["completeness"], "partial")
+        self.assertIn("field_drift", reply["partial_reasons"])
 
 
 if __name__ == "__main__":

@@ -46,6 +46,9 @@ from . import core_contracts as c
 
 
 _PERSON_SOURCES = ("storage", "config")
+# The fields of Core's calendar event (``CalendarEvent``).
+_CALENDAR_EVENT_KEYS = frozenset({
+    "start", "end", "summary", "description", "location", "uid", "recurrence_id", "rrule"})
 # The closed keys of a stored scene configuration (Core's scene platform schema).
 _SCENE_CONFIG_KEYS = frozenset({"id", "name", "icon", "entities", "metadata"})
 
@@ -103,6 +106,11 @@ def rest_route(name: str, *values: str):
     if name == "state_rows" and not values:
         # HAMCP-591: the same route, kept whole for the native group list.
         return rest_path("/states")
+    if name == "calendar_events" and len(values) == 3:
+        # HAMCP-645: one calendar's events in one window, read only (GET).
+        entity_id, start, end = c.calendar_events_arguments(*values)
+        return rest_path("/calendars/{}", entity_id, kinds=("entity_id",),
+                         query=(("start", start), ("end", end)))
     if name == "scene_config" and len(values) == 1:
         # HAMCP-645: one scene's stored configuration, read only (GET).
         return rest_path("/config/scene/config/{}", c.scene_config_argument(values[0]))
@@ -612,6 +620,30 @@ def project_scene_config(raw: Any, config_id: str) -> ReadResult:
     return _finished(name, value, partial, dropped)
 
 
+def project_calendar_events(raw: Any) -> ReadResult:
+    """HAMCP-645: one ``/calendars/<entity>`` reply as a tuple of events in
+    Core's order. An event that is not a mapping is kept as ``INVALID`` (a
+    withheld, positioned row) and is drift; a key outside Core's event
+    fields is drift. The projection layer checks each field it returns."""
+
+    name = "calendar_events"
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    partial: set[str] = set()
+    kept = []
+    for event in raw:
+        if type(event) is not dict:
+            kept.append(INVALID)
+            partial.add("field_drift")
+            continue
+        if not set(event) <= _CALENDAR_EVENT_KEYS:
+            partial.add("field_drift")
+        kept.append(MappingProxyType(dict(event)))
+    return _finished(name, tuple(kept), partial)
+
+
 def project_todo_item_rows(raw: Any) -> ReadResult:
     """HAMCP-645: one list's whole ``todo/item/list`` reply as a tuple of its
     items in Core's order, for ``get_todo_items``. A reply key other than
@@ -977,6 +1009,16 @@ class CoreReadSession:
         payload = c.todo_item_rows_payload(entity_id)
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason else project_todo_item_rows(raw))
+
+    async def calendar_events(self, entity_id, start, end) -> ReadResult:
+        """HAMCP-645: one calendar's events in one window, one GET of the
+        calendar events route."""
+
+        name = "calendar_events"
+        self._declared(name, "calendar_events")
+        route = rest_route(name, entity_id, start, end)
+        raw, reason = await self._dispatch(lambda: self.rest_client.request("GET", route))
+        return self._record(_unavailable(name, reason) if reason else project_calendar_events(raw))
 
     async def scene_config(self, config_id) -> ReadResult:
         """HAMCP-645: one scene's stored configuration, one GET of the

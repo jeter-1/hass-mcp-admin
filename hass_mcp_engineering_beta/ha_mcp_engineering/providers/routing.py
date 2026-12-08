@@ -170,6 +170,7 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_config_flows": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_persons": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_todo_items": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "get_calendar_events": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_scene_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_system_health": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_overview": ProviderCapability.CONFIGURATION_DEFINITIONS,
@@ -468,6 +469,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_todo_items": {
         "policy_id": "todo_item_list_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "todo/item/list for one todo.* entity id in search.core_contracts.READS only, under the request's Core lease; each item's summary, status, due date and description, the item uid never read out, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "get_calendar_events": {
+        "policy_id": "calendar_event_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one GET of /api/calendars/<calendar entity id> with start and end query values in search.core_contracts.READS only, under the request's Core lease; each event's summary, start, end, all-day flag, description, location and recurring flag, the event uid never read out, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_scene_config": {
@@ -787,7 +793,8 @@ NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", 
                                "list_dashboard_resources", "get_assistant_exposure", "list_assistant_exposure",
                                "list_zones", "list_todo_lists", "get_system_health", "get_overview",
                                "list_config_entries", "list_repairs", "list_dead_entities",
-                               "list_config_flows", "list_persons", "get_todo_items", "get_scene_config"})
+                               "list_config_flows", "list_persons", "get_todo_items", "get_scene_config",
+                               "get_calendar_events"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:

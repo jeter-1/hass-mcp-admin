@@ -175,6 +175,7 @@ serves today. Core 2026.12.0 (the source read for this change):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import re
 from types import MappingProxyType
 
@@ -186,6 +187,11 @@ from ..errors import ErrorCode, GovernanceError
 ROW_ID = re.compile(r"[^\x00-\x1f\x7f]{1,255}\Z")
 # The grammar of a stored scene configuration id (``governance/scene_configuration``).
 SCENE_CONFIG_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+# A ``calendar.*`` entity id and the ISO 8601 bounds of a calendar event window
+# (a date-time with an offset: Core refuses a bare date).
+CALENDAR_ENTITY_ID = re.compile(r"calendar\.[a-z0-9_]{1,250}\Z")
+CALENDAR_BOUND = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z")
 # The most entities one scene configuration read returns.
 MAX_SCENE_ENTITIES = 1_000
 # A dashboard ``url_path`` native search sends to ``lovelace/config``
@@ -336,6 +342,10 @@ READS = MappingProxyType({
         # The whole item list of one to-do list (``get_todo_items``), not the counts.
         CoreRead("todo_item_rows", "websocket", "todo/item/list", BASIC_WEBSOCKET, False,
                  "todo_item_rows", argument=STRICT_ENTITY_ID),
+        # One calendar's events in one window (``get_calendar_events``): Core's
+        # calendar events view needs ``start`` and ``end`` query values.
+        CoreRead("calendar_events", "rest", "GET /calendars/{entity_id}?start&end", BASIC_REST, False,
+                 "calendar_events", argument=CALENDAR_ENTITY_ID),
         # One scene's stored configuration. Admin only in Core 2026.12.0
         # (``require_admin``, no WebSocket command). Read only: the route's POST
         # and DELETE stay with their governed gateways.
@@ -587,3 +597,30 @@ def scene_config_argument(config_id) -> str:
     if type(config_id) is not str or read.argument.fullmatch(config_id) is None:
         raise CoreReadError("invalid_arguments")
     return config_id
+
+
+def calendar_events_arguments(entity_id, start, end) -> tuple[str, str, str]:
+    """HAMCP-645: the calendar entity id and the window bounds of one
+    ``calendar_events`` read, or a refusal (not a ``calendar.*`` id, a bound
+    that is not a date-time with an offset, or an end that is not after the
+    start)."""
+
+    read = READS["calendar_events"]
+    if (type(entity_id) is not str or read.argument.fullmatch(entity_id) is None
+            or type(start) is not str or CALENDAR_BOUND.fullmatch(start) is None
+            or type(end) is not str or CALENDAR_BOUND.fullmatch(end) is None):
+        raise CoreReadError("invalid_arguments")
+    if calendar_bound_time(start) is None or calendar_bound_time(end) is None \
+            or not calendar_bound_time(start) < calendar_bound_time(end):
+        raise CoreReadError("invalid_arguments")
+    return entity_id, start, end
+
+
+def calendar_bound_time(value: str):
+    """A window bound as an aware ``datetime``, or ``None`` when it is not a
+    real instant (month 13, hour 25)."""
+
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None

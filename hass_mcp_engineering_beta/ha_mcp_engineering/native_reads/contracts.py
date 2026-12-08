@@ -408,6 +408,18 @@ TODO_ITEMS = ListContract(
     },
     filters=(Filter("entity_id", TODO_ENTITY_ID, True), Filter("status", TODO_STATUS, False)),
 )
+CALENDAR_EVENTS = ListContract(
+    name="get_calendar_events",
+    schema="calendar-event-list-v1",
+    profile="calendar-event-list-read-v1",
+    reads=("calendar_events",),
+    requirements=core.requirements_for(("calendar_events",)),
+    row_key="events",
+    identity="event_id",
+    partial_reasons=_ROW_REASONS,
+    filters=(Filter("entity_id", core.CALENDAR_ENTITY_ID, True),
+             Filter("start", core.CALENDAR_BOUND, True), Filter("end", core.CALENDAR_BOUND, True)),
+)
 SYSTEM_HEALTH = ListContract(
     name="get_system_health",
     schema="system-health-v1",
@@ -473,7 +485,8 @@ OVERVIEW = ListContract(
 )
 CONTRACTS = {contract.name: contract for contract in (
     LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ASSISTANT_EXPOSURE_LIST, ZONES, TODO_LISTS,
-    SYSTEM_HEALTH, OVERVIEW, CONFIG_ENTRIES, REPAIRS, DEAD_ENTITIES, CONFIG_FLOWS, PERSONS, TODO_ITEMS, SCENE_CONFIG)}
+    SYSTEM_HEALTH, OVERVIEW, CONFIG_ENTRIES, REPAIRS, DEAD_ENTITIES, CONFIG_FLOWS, PERSONS, TODO_ITEMS, SCENE_CONFIG,
+    CALENDAR_EVENTS)}
 # Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
 RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})

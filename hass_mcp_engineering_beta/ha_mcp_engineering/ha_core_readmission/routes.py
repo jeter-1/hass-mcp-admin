@@ -367,6 +367,7 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "list_persons": ("core.basic_websocket_read",),
     "get_todo_items": ("core.basic_websocket_read",),
     "get_scene_config": ("core.basic_rest_read",),
+    "get_calendar_events": ("core.basic_rest_read",),
     # HAMCP-591 B4: the one bounded system_health/info subscription
     # (native_reads.contracts.SYSTEM_HEALTH.requirements).
     "get_system_health": ("core.basic_websocket_read",),

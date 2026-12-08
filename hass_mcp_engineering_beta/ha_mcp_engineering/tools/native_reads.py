@@ -42,6 +42,7 @@ DEAD_ENTITY_CURSORS = CursorCodec(contracts.DEAD_ENTITIES.name)
 CONFIG_FLOW_CURSORS = CursorCodec(contracts.CONFIG_FLOWS.name)
 PERSON_CURSORS = CursorCodec(contracts.PERSONS.name)
 TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
+CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -81,6 +82,8 @@ _PERSONS_PARTIAL = ("The person list is partial: see partial_reasons and each pe
                     "invalid_fields and device_trackers.")
 _TODO_ITEMS_PARTIAL = ("The to-do item list is partial: see partial_reasons and each item's "
                        "invalid_fields.")
+_CALENDAR_EVENTS_PARTIAL = ("The calendar event list is partial: see partial_reasons and each event's "
+                            "invalid_fields.")
 _SCENE_CONFIG_PARTIAL = ("The scene configuration is partial: see partial_reasons and "
                          "invalid_fields.")
 _HEALTH_PARTIAL = ("The system health answer is partial: see partial_reasons, stream, domain_status "
@@ -486,6 +489,36 @@ async def list_persons(
                           request, codec=PERSON_CURSORS, **kwargs))
 
 
+_CALENDAR_BOUND_PATTERN = (r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?"
+                           r"(?:Z|[+-]\d{2}:\d{2})$")
+
+
+async def get_calendar_events(
+    entity_id: Annotated[str, Field(strict=True, max_length=255, pattern=r"^calendar\.[a-z0-9_]{1,250}$")],
+    start: Annotated[str, Field(strict=True, max_length=40, pattern=_CALENDAR_BOUND_PATTERN)],
+    end: Annotated[str, Field(strict=True, max_length=40, pattern=_CALENDAR_BOUND_PATTERN)],
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List one Home Assistant calendar's events in a time window. Read-only.
+
+    entity_id is the calendar (a calendar.* entity); start and end are the
+    window, ISO 8601 date-times with an offset or Z (for example
+    2026-12-09T00:00:00Z), end after start. Each event's event_id, summary,
+    start, end, all_day, description, location and recurring flag, in Home
+    Assistant's order. event_id is the event's position and a short hash, not
+    Home Assistant's own uid, which is never returned. Pages: pass next_cursor
+    back as cursor while has_more is true; a changed event set refuses the
+    cursor. Never creates, changes or removes an event.
+    """
+
+    return await _run(contracts.CALENDAR_EVENTS, "Returned calendar events.", _CALENDAR_EVENTS_PARTIAL,
+                      {"limit": limit, "cursor": cursor,
+                       **_present(entity_id=entity_id, start=start, end=end)},
+                      lambda request, **kwargs: service.get_calendar_events(
+                          request, codec=CALENDAR_EVENT_CURSORS, **kwargs))
+
+
 async def get_todo_items(
     entity_id: Annotated[str, Field(strict=True, max_length=255, pattern=r"^todo\.[a-z0-9_]{1,250}$")],
     status: Annotated[str | None, Field(strict=True, max_length=16, pattern=r"^[a-z_]+$")] = None,
@@ -651,6 +684,10 @@ def registered_config_flows_tool() -> Tool:
 
 def registered_persons_tool() -> Tool:
     return _registered(list_persons)
+
+
+def registered_calendar_events_tool() -> Tool:
+    return _registered(get_calendar_events)
 
 
 def registered_todo_items_tool() -> Tool:

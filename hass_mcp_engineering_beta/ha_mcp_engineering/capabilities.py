@@ -309,6 +309,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "todo_item_list_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "get_calendar_events", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "calendar_event_list_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_scene_config", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1400,6 +1407,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_field_drifts",
         "security_justification": "One fixed non-admin read from search.core_contracts.READS: todo/item/list for one todo.* entity id (HAMCP-645); an item's uid is never read out; shared sanitizer; no item add, change or removal, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "todo-item-list-read-v1",
+    },
+    {
+        "tool": "get_calendar_events", "capability": "configuration_definitions",
+        "required_semantics": "Every event of one calendar in one window, with summary, start, end, all-day flag, description, location and whether it recurs, in Home Assistant's order; PC-1 cursor pages; partial when a field drifts.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons_when_field_drifts",
+        "security_justification": "One fixed GET of the calendar events route from search.core_contracts.READS (HAMCP-645) for one calendar.* entity id and one bounded window; an event's uid is never read out; shared sanitizer; no event creation, change or removal, service call or fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "calendar-event-list-read-v1",
     },
     {
         "tool": "get_scene_config", "capability": "configuration_definitions",
