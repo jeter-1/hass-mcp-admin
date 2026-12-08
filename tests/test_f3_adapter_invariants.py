@@ -108,8 +108,8 @@ class F3AdapterIsolationTests(unittest.TestCase):
         # HAMCP-591: +1 read-only get_overview.
         # HAMCP-592 PR-5: +1 read-only get_script_config.
         # HAMCP-600: +1 read-only list_assistant_exposure.
-        self.assertEqual(len(local_tools) - len(CAPABILITIES), 79)
-        self.assertEqual(len(local_tools), 104)  # HAMCP-600: + list_assistant_exposure
+        self.assertEqual(len(local_tools) - len(CAPABILITIES), 80)  # HAMCP-644: + create_config_entry_reload_plan
+        self.assertEqual(len(local_tools), 105)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-600: + list_assistant_exposure
         self.assertEqual(len(PLANNED_CAPABILITIES), 0)
         self.assertEqual(TASK_SCHEMA_VERSION, 1)
         self.assertEqual(

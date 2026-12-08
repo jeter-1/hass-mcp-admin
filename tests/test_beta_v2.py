@@ -2066,7 +2066,14 @@ class BetaApplicationTests(unittest.TestCase):
             payload["error_code"],
             "self_addon_identity_unavailable",
         )
-        self.assertEqual(payload["details"], {})
+        # HAMCP-644: planning refusals name their classified reason and stage.
+        self.assertEqual(
+            payload["details"]["failure_category"],
+            "self_addon_identity_unavailable",
+        )
+        self.assertEqual(payload["details"]["failure_stage"], "planning")
+        self.assertIs(payload["details"]["provider_dispatch_occurred"], False)
+        self.assertIs(payload["details"]["fallback_occurred"], False)
         self.assertEqual(len(service.repository.list()), plan_count)
         record = self.audit_record("ambiguous-self-proposal-123")
         self.assertEqual(record["access"], "proposal")

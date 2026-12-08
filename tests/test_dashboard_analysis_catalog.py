@@ -159,7 +159,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_system_health",  # + HAMCP-591
                           "get_overview",  # + HAMCP-591
                           "get_script_config",  # + HAMCP-592 PR-5
-                          "list_assistant_exposure"})  # + HAMCP-600
+                          "list_assistant_exposure",  # + HAMCP-600
+                          "create_config_entry_reload_plan"})  # + HAMCP-644
         # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         current = without_hamcp594_descriptor_changes(self, current)
