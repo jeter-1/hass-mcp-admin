@@ -751,7 +751,12 @@ class ReachabilityTests(unittest.TestCase):
         # route matches automation, script and scene bodies and scrubs them;
         # native search reads none, so no native score can carry a resolved
         # secret.
+        # HAMCP-645 adds the dedicated sanitized ``scene_config`` GET
+        # (``/config/scene/config/{id}``, ``list``-style tool ``get_scene_config``);
+        # search never reads it (``reads_for`` below), so it is the one
+        # declared command allowed to carry ``scene/config``.
         body_reads = ("automation/config", "script/config", "scene/config")
+        dedicated = {c.READS["scene_config"].command, "/config/scene/config/{}"}
         trees = {name: self.tree(name) for name in (*W3_MODULES, "core_contracts", "core_reads", "scoring")}
         trees["tools/search"] = ast.parse((PACKAGE / "tools/search.py").read_text(encoding="utf-8"))
         for name, tree in trees.items():
@@ -762,10 +767,21 @@ class ReachabilityTests(unittest.TestCase):
             for node in ast.walk(tree):
                 if isinstance(node, ast.Constant) and type(node.value) is str and id(node) not in docstrings:
                     for read in body_reads:
+                        if node.value in dedicated:
+                            continue
                         self.assertNotIn(read, node.value, (name, node.lineno))
         for read in c.READS.values():
+            if read.command in dedicated:
+                continue
             self.assertFalse([text for text in body_reads if text in read.command], read.name)
-        self.assertFalse(hasattr(CoreReadSession, "scene_config"))
+        # ``CoreReadSession.scene_config`` is HAMCP-645's dedicated read for
+        # ``get_scene_config``; search never calls it (``reads_for`` below).
+        # Search scores no scene, automation or script body: none of those
+        # reads is among what any search type requests.
+        requested = set()
+        for types in (("scene",), ("automation",), ("script",), ("helper",), ("dashboard",)):
+            requested.update(configs.reads_for(configs.ConfigRequest("synthetic", False, types, 10, 0)))
+        self.assertFalse({"scene_config", "automation_config", "script_config"} & requested)
         # The only native configuration scores are the storage helpers', the
         # dashboards' (HAMCP-447) and, under HAMCP-537, the automation, script
         # and scene records' (``_native_record``: a file body read by
