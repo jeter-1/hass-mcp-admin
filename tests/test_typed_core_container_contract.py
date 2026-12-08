@@ -15,29 +15,40 @@ from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.fan.service import FanService
 from ha_mcp_engineering.fan.authority import FanCoreAuthority
-from ha_mcp_engineering.providers.upstream_fan import FanProvider
+from ha_mcp_engineering.providers.upstream_fan import FanProvider  # native Core provider (HAMCP-638)
 from ha_mcp_engineering.power.service import PowerService, PowerCoreAuthority
 from ha_mcp_engineering.providers.upstream_power import PowerProvider
 from ha_mcp_engineering.audit import AuditLogger
 from ha_mcp_engineering.request_context import begin_request, end_request
-from tests.test_typed_fan import Transport
-from tests.test_typed_power import PowerTransport
+from native_control_fixtures import FakeHomeAssistant, default_effect
 
 FAN, SWITCH = "fan.hamcp_contract_fan", "switch.hamcp_contract_switch"
 
 
-class FixtureFan(Transport):
-    def assert_fixed(self, args):
-        assert args["entity_id"] == FAN
-        super().assert_fixed({**args, "entity_id": "fan.synthetic"})
+class FixtureFan(FakeHomeAssistant):
+    """A synthetic Home Assistant holding the one contract fan."""
+
+    def __init__(self):
+        super().__init__()
+        self.add_fan(FAN)
+
+    @property
+    def state(self):
+        return self.states[FAN]
 
 
-class FixturePower(PowerTransport):
-    async def execute_read(self, tool, args, **kwargs):
-        result = await super().execute_read(tool, args, **kwargs)
-        if tool == "ha_call_service":
-            self.states[SWITCH]["attributes"]["synthetic_service_calls"] += 1
-        return result
+def counting_effect(payload, state):
+    """The shared service effect, plus a count of the service calls Core ran."""
+    default_effect(payload, state)
+    state["attributes"]["synthetic_service_calls"] += 1
+
+
+class FixturePower(FakeHomeAssistant):
+    """A synthetic Home Assistant holding the one contract switch."""
+
+    def __init__(self):
+        super().__init__(effect=counting_effect)
+        self.add_helper(SWITCH, "off", synthetic_service_calls=0)
 
 
 class ContainerFaultTests(unittest.IsolatedAsyncioTestCase):
@@ -54,16 +65,11 @@ class ContainerFaultTests(unittest.IsolatedAsyncioTestCase):
             core.configure(object(), release_registry=registry,
                            source=ProjectedCoreSource(registry, "2026.9.3", typed_operations=True))
             await core.reconcile_once("startup")
-            fan_transport, power_transport = FixtureFan(), FixturePower("9.2.0")  # HAMCP-437: was 8.5.0
-            fan_transport.catalog = power_transport.catalog
-            fan_transport.state["entity_id"] = FAN
-            power_transport.states[SWITCH] = {
-                "entity_id": SWITCH, "state": "off", "last_updated": "initial",
-                "attributes": {"synthetic_service_calls": 0},
-            }
+            fan_transport, power_transport = FixtureFan(), FixturePower()
+            power_transport.states[SWITCH]["last_updated"] = "initial"
             audit = AuditLogger(str(root / "audit.jsonl"), "synthetic-offline-contract")
-            fan = FanService(root, FanProvider(fan_transport, lambda *args: fan_transport.authority), FanCoreAuthority(core), audit=audit)
-            power = PowerService(root, PowerProvider(power_transport, lambda *args: power_transport.authority), PowerCoreAuthority(core), audit=audit)
+            fan = FanService(root, fan_transport.provider(FanProvider), FanCoreAuthority(core), audit=audit)
+            power = PowerService(root, power_transport.provider(PowerProvider), PowerCoreAuthority(core), audit=audit)
             class Rest:
                 async def request(self, method, path, body=None):
                     assert path in ("/states/" + FAN, "/states/" + SWITCH)

@@ -33,7 +33,6 @@ import aiohttp
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from mcp.server.fastmcp import FastMCP
 from alarmo_inspection_contract_acceptance import close_disposable_authority
 from prepare_core_release_registry import prepare_candidate, sign_candidate
 from ha_mcp_engineering.clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
@@ -52,10 +51,8 @@ from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.power.contracts import PowerRequest, digest as power_digest
 from ha_mcp_engineering.power.service import PowerCoreAuthority, PowerService
 from ha_mcp_engineering.providers.upstream_power import PowerProvider
-from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
 from ha_mcp_engineering.request_context import begin_request, end_request
 from ha_mcp_engineering.signed_registry import canonical_json
-from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
 
 from core_lane_proof import transition
 from core_registry_contract_lane import signed_reference_lane
@@ -670,13 +667,15 @@ async def run(configured, entry, directory, *, mode, stub_url, stub_hashes, upst
         assert service.adapter.inner.extra_kinds == () and service.safety_trigger is None
         if not power:
             return service, None
-        gateway = UpstreamReadGateway()
-        gateway.configure(safe, release_registry=load_reviewed_upstream_release_registry(),
-                          core_runtime=runtime)
-        await gateway.reconcile_until_initialized(FastMCP("hamcp366-disposable-" + name))
-        # Same root as production: both services share one lock namespace.
-        power_service = PowerService(directory / name, PowerProvider.configured(safe, gateway),
-                                     PowerCoreAuthority(runtime))
+        # Native power control (HAMCP-638): its own Core REST and WebSocket
+        # clients, so the lane's observed ``ws`` still counts only the device
+        # configuration sends.  Same root as production: both services share
+        # one lock namespace.
+        power_service = PowerService(
+            directory / name,
+            PowerProvider.configured(safe, HomeAssistantRestClient(pinned(configured)),
+                                     HomeAssistantWebSocketClient(pinned(configured))),
+            PowerCoreAuthority(runtime))
         services.append(power_service)
         return service, power_service
 

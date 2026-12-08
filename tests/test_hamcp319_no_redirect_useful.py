@@ -6,8 +6,14 @@ Design docs/HAMCP_319_PHASE2_DESIGN.md section 8.1 item 1 named an 8.5.0 and a
 
 * ``test_920_no_redirect_useful_strict_full``: a 9.2.0 peer that answers
   without a redirect, on a ``strict_full`` value, returns useful results on
-  every client: a delegated read, a governed dashboard list and get, and a
-  typed power operation with verified readback.
+  every remaining ha-mcp client: a delegated read and a governed dashboard
+  list and get.
+
+HAMCP-638 moved typed power, fan and helper controls to the native Core
+provider, which has no ha-mcp transport. The typed-power case that used to sit
+here (a 9.2.0 peer serving a verified readback) went with that mechanism; the
+native verified-readback success is covered by test_native_control_provider and
+test_hamcp319_typed_writes.
 
 Every operation runs over the production no-redirect HTTP transport (real
 ``streamable_http`` client, real ``NoRedirectBinding`` hooks, real catalog
@@ -25,10 +31,6 @@ Upstream response shapes come from committed fixtures only:
 * Dashboard list and get: the DB-area envelopes
   (tests/fixtures/ha_mcp_9_1_0/dashboard/envelopes.json), which describe
   9.2.0 by source identity (``test_hamcp319_dashboard`` NINE_TWO note).
-* Typed power: ``test_hamcp319_typed_writes.Peer.respond`` for 9.2.0, which
-  renders the templates in tests/fixtures/ha_mcp_9_2_0/typed/responses.json,
-  transcribed from the pinned 9.2.0 source (see its provenance.json, pinned
-  to 51e3aac7).
 
 Nothing here contacts Home Assistant or a deployed endpoint; all secrets,
 credentials and canaries are synthetic.
@@ -38,9 +40,7 @@ from __future__ import annotations
 
 import json
 import sys
-import tempfile
 import unittest
-import uuid
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
@@ -52,12 +52,9 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
-from ha_mcp_engineering.power.contracts import POWER_RELEASES, digest  # noqa: E402
-from ha_mcp_engineering.power.service import PowerCoreAuthority, PowerService  # noqa: E402
 from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
     UpstreamDashboardProvider,
 )
-from ha_mcp_engineering.providers.upstream_power import PowerProvider  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
@@ -66,8 +63,6 @@ from support.ha_mcp_redirect_peer import ALL_CANARIES, RedirectPeer  # noqa: E40
 import test_hamcp319_dashboard as dashboard_fixtures  # noqa: E402
 import test_hamcp319_no_redirect as part1  # noqa: E402
 import test_hamcp319_no_redirect_matrix as part2  # noqa: E402
-import test_hamcp319_typed_writes as typed_fixtures  # noqa: E402
-from tests.test_typed_fan import Clock, Core  # noqa: E402
 
 CONFIG_91 = json.loads(
     (ROOT / "tests/fixtures/ha_mcp_9_1_0/config/responses.json").read_text()
@@ -253,72 +248,10 @@ class NoRedirectUseful(_UsefulAssertions, unittest.IsolatedAsyncioTestCase):
             peer, bindings, {"list": listing.data, "get": got.data}, label=label
         )
 
-    # -- typed power with verified readback (C-family, S-a transport) --------
-
-    async def typed_power(self, version: str, form: str):
-        label = f"power {version} {form}"
-        family = typed_fixtures.FAMILIES["power"]
-        state = typed_fixtures.Peer("power", version)
-
-        def handler(name, arguments):
-            if name == "ha_call_service":
-                state.apply(arguments)
-            return state.respond(name, arguments)
-
-        peer = RedirectPeer(
-            version=version,
-            form=form,
-            tools=reviewed_catalog(version),
-            page_size=30,
-            call_handler=handler,
-        )
-        scratch = ROOT / ".artifacts" / "tmp"
-        scratch.mkdir(parents=True, exist_ok=True)
-        with observed_bindings() as bindings, peer.serve(), tempfile.TemporaryDirectory(
-            dir=scratch
-        ) as tmp:
-            transport = part1.CLIENTS["power"][0](peer.url)
-            clock, core = Clock(), Core()
-            provider = PowerProvider(transport, lambda *_args: "synthetic-current")
-            service = PowerService(
-                tmp, provider, PowerCoreAuthority(core), now=clock, sleep=clock.sleep
-            )
-            telemetry, token = begin_request("synthetic-hamcp319-useful-power")
-            try:
-                request = family.request(
-                    entity_id=family.entity,
-                    action=family.action,
-                    operation_id=f"{int(clock().timestamp())}-{uuid.uuid4().hex}",
-                )
-                setattr(telemetry, family.binding, digest(request.model_dump()))
-                result = await service.control(request)
-            finally:
-                end_request(token)
-                await service.close()
-        self.assertEqual(result["state"], "succeeded_verified", result)
-        self.assertEqual(result["provider"], family.provider_name, result)
-        self.assertEqual(result["provider_contract"], POWER_RELEASES[version][2], result)
-        self.assertEqual(result["provider_attempt_count"], 1, result)
-        self.assertTrue(result["provider_response_received"], result)
-        self.assertEqual(state.writes, 1, label)
-        self.assertEqual(state.state, "off", label)
-        names = [name for name, _ in peer.calls]
-        self.assertEqual(names.count("ha_call_service"), 1, label)
-        # Verified readback: a state read follows the single write.
-        self.assertEqual(names[-1], "ha_get_state", label)
-        self.assertLess(names.index("ha_call_service"), len(names) - 1, label)
-        self.assertEqual(
-            dict(peer.calls)["ha_call_service"],
-            request.arguments(),
-            label,
-        )
-        self.assert_no_redirect_cost(peer, bindings, result, label=label)
-
     async def _useful(self, version: str, form: str):
         for name, case in (
             ("delegated_read", self.delegated_read),
             ("dashboard_list_and_get", self.dashboard_list_and_get),
-            ("typed_power", self.typed_power),
         ):
             with self.subTest(version=version, form=form, client=name):
                 await case(version, form)

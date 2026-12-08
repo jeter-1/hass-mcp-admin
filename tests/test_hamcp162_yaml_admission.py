@@ -1205,6 +1205,9 @@ class InvariantTests(Harness):
                         self.assertEqual(len(profiles), 1)
 
     async def test_power_fan_and_dashboard_admission_are_unchanged(self):
+        # HAMCP-638: power and fan no longer admit a ha-mcp catalog or take a
+        # gateway authority token, so only the dashboard attestation can still
+        # move with the YAML reader's state; the removed pieces stay removed.
         for version in VERSIONS:
             catalogs = {
                 "stock": stock_catalog(version),
@@ -1215,23 +1218,15 @@ class InvariantTests(Harness):
             for name, tools in catalogs.items():
                 gateway, _ = await self.gateway(version, tools)
                 health = gateway.health_snapshot()
-                c = replace(gateway._transport.catalog) if hasattr(gateway, "_transport") else None
-                provider_results = []
                 for provider_type in (PowerProvider, FanProvider):
-                    try:
-                        provider_results.append(provider_type(None, lambda *a: "a").validate_catalog(
-                            signed._GatewayTransport(tools, version=version).catalog))
-                    except Exception as error:  # noqa: BLE001 - outcome comparison
-                        provider_results.append(type(error).__name__)
-                outcomes[name] = (
-                    tuple(provider_results),
-                    health["dashboard_attestation_status"],
-                    gateway.power_provider_authority_token(version),
-                )
-                del c
+                    self.assertFalse(hasattr(provider_type, "validate_catalog"))
+                for removed in ("power_provider_authority_token", "fan_provider_authority_token",
+                                "helper_provider_authority_token"):
+                    self.assertFalse(hasattr(gateway, removed), removed)
+                outcomes[name] = health["dashboard_attestation_status"]
             with self.subTest(version=version):
                 self.assertEqual(outcomes["admitted"], outcomes["quarantined"])
-                self.assertEqual(outcomes["admitted"][1:], outcomes["stock"][1:])
+                self.assertEqual(outcomes["admitted"], outcomes["stock"])
 
 
 # ---------------------------------------------------------------------------
