@@ -371,7 +371,7 @@ def create_application(
         ),
     )
     from .dashboard_analysis.runtime import DASHBOARD_ANALYSIS
-    DASHBOARD_ANALYSIS.configure(settings, CORE_READMISSION, UPSTREAM_DASHBOARD)
+    DASHBOARD_ANALYSIS.configure(settings, CORE_READMISSION, CORE_DASHBOARD)
     GOVERNANCE.configure(
         settings,
         audit,

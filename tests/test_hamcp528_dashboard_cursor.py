@@ -390,12 +390,15 @@ class PrereadUnchangedTests(unittest.IsolatedAsyncioTestCase):
             list(inspect.signature(UPSTREAM_DASHBOARD.list_dashboards).parameters),
             ["limit", "response_limit"])
 
-    def test_the_preread_callers_still_call_list_dashboards(self):
-        for relative in ("f3_dashboard/gateway.py", "dashboard_analysis/dependency_reader.py"):
-            with self.subTest(module=relative):
-                text = (BETA / "ha_mcp_engineering" / relative).read_text(encoding="utf-8")
-                self.assertIn(".list_dashboards(", text)
-                self.assertNotIn("list_dashboards_page", text)
+    def test_the_preread_caller_still_calls_list_dashboards(self):
+        # The governed preread still lists through the delegated provider. The dependency
+        # reader moved to Core's own dashboard list (HAMCP-640) and no longer calls it.
+        text = (BETA / "ha_mcp_engineering" / "f3_dashboard/gateway.py").read_text(encoding="utf-8")
+        self.assertIn(".list_dashboards(", text)
+        self.assertNotIn("list_dashboards_page", text)
+        reader = (BETA / "ha_mcp_engineering" / "dashboard_analysis/dependency_reader.py").read_text(
+            encoding="utf-8")
+        self.assertNotIn(".list_dashboards(", reader)
 
     async def test_list_dashboards_keeps_its_unpaged_reply(self):
         rows = [dashboard(index) for index in (3, 1, 2)]

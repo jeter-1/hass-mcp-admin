@@ -36,6 +36,7 @@ from typing import Any, Callable
 from .. import paging
 from ..errors import DashboardProviderError, GovernanceError, InvalidRequestError
 from ..observability import METRICS
+from ..request_context import current_telemetry
 from ..sanitization import RedactionTally, sanitize_untrusted_data
 from ..search import config_files, core_contracts as c
 from .upstream_dashboard import (
@@ -75,10 +76,58 @@ _MAX_FIELD_CHARS = 256
 _MAX_FILENAME_CHARS = 255
 _MAX_WARNINGS = 20
 _MAX_LIMITATIONS = 8
+# The dependency index names the default dashboard "lovelace"; Core's reads
+# name it by omission, which this provider calls "default". No custom
+# dashboard can be called "lovelace": Core requires a hyphen in its path.
+ANALYSIS_DEFAULT_PATH = "lovelace"
+_ANALYSIS_DEPTH = 128
+_ANALYSIS_NODES = 200_000
+# A dashboard read failure's category, as the analysis surface's closed reason.
+_ANALYSIS_REASON = {
+    "authentication_failed": "access_denied",
+    "response_too_large": "response_limit",
+    "timeout": "timeout",
+    "invalid_response": "malformed_response",
+    "connection_failed": "source_unavailable",
+    "upstream_error": "source_rejected",
+    "dashboard_not_found": "source_rejected",
+}
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _analysis_decode(configuration: Any) -> dict[str, Any]:
+    """Bound, shape-check and hash one configuration (runs in an owned worker).
+
+    The limits are the analysis surface's own: 2 MiB serialized, nesting 128
+    and 200,000 nodes. Both hashes are Engineering's, computed from the
+    configuration exactly as the public read computes them.
+    """
+
+    from ..dashboard_analysis import contracts as ac
+
+    try:
+        raw = ac.canonical(configuration)
+    except (TypeError, ValueError, OverflowError, RecursionError, UnicodeError):
+        raise ac.AnalysisError("malformed_response") from None
+    ac.parse(raw, maximum=ac.DASHBOARD_BYTES, depth=_ANALYSIS_DEPTH, nodes=_ANALYSIS_NODES)
+    size = len(raw)
+    del raw
+    if type(configuration) is not dict or not (
+        type(configuration.get("views")) is list or type(configuration.get("strategy")) is dict
+    ):
+        raise ac.AnalysisError("malformed_response")
+    try:
+        return {
+            "configuration": configuration,
+            "config_hash": _upstream_config_hash(configuration),
+            "engineering_config_hash": _engineering_config_hash(configuration),
+            "size": size,
+        }
+    except (TypeError, ValueError, OverflowError, RecursionError, UnicodeError):
+        raise ac.AnalysisError("malformed_response") from None
 
 
 class CoreDashboardProvider:
@@ -446,6 +495,47 @@ class CoreDashboardProvider:
             if len(matches) == 1:
                 return matches[0]
         return None
+
+    # -------------------------------------------------------------- analysis
+
+    async def get_analysis_configuration(
+        self, *, url_path: str, authorize: Callable[[], Any], budget: Any
+    ) -> dict[str, Any]:
+        """One dashboard's exact configuration for integrity analysis.
+
+        Serves ``dashboard_integrity_analysis`` and the dependency index. The
+        read is the public tool's (``_body``), so a YAML-mode dashboard is its
+        file and the default dashboard is Core's. A failure is one of the
+        analysis surface's closed reasons. ``partial`` is true when a file
+        read was incomplete; the caller records the source as incomplete.
+        """
+
+        from ..dashboard_analysis import contracts as ac
+
+        ac.validate_arguments({"url_path": url_path})
+        requested = DEFAULT_DASHBOARD if url_path == ANALYSIS_DEFAULT_PATH else url_path
+        authorize()
+        telemetry = current_telemetry()
+        attempts = telemetry.ha_request_count if telemetry is not None else 0
+        try:
+            async with asyncio.timeout(budget.remaining()):
+                body = await self._body(requested)
+        except TimeoutError:
+            raise ac.AnalysisError("timeout") from None
+        except c.CoreReadError:
+            raise ac.AnalysisError("authority_unavailable") from None
+        except DashboardProviderError as error:
+            category = error.details.get("failure_category")
+            raise ac.AnalysisError(_ANALYSIS_REASON.get(category, "authority_unavailable")) from None
+        finally:
+            if telemetry is not None:
+                budget.requests += max(0, telemetry.ha_request_count - attempts)
+        authorize()
+        data = await ac.worker(_analysis_decode, body["config"])
+        budget.charge(data.pop("size"))
+        authorize()
+        data["partial"] = body["partial"]
+        return data
 
     # --------------------------------------------------------------- helpers
 

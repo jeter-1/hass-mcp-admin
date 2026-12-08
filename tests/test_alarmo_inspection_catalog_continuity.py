@@ -118,9 +118,13 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "list_repairs", "list_dead_entities",  # + HAMCP-645
                                                           "get_calendar_events", "get_scene_config",  # + HAMCP-645
                                                           "get_todo_items", "list_persons",  # + HAMCP-645
-                                                          "ha_config_get_yaml"})  # + HAMCP-642 (native; was delegated)
+                                                          "ha_config_get_yaml",  # + HAMCP-642 (native; was delegated)
+                                                          "ha_get_skill_guide"})  # + HAMCP-640 (D28; native)
         self.assertEqual(set(expected) - set(actual), set())
-        # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
+        # HAMCP-640 is undone first: it is the newest change to its two dashboard tools.
+        from hamcp640_descriptor_changes import without_hamcp640_descriptor_changes  # + HAMCP-640
+        actual = without_hamcp640_descriptor_changes(self, actual)
+        # HAMCP-594 is undone next: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         actual = without_hamcp594_descriptor_changes(self, actual)
         # HAMCP-582 is undone next: it is newer than every other change to its two tools.
