@@ -29,9 +29,10 @@ scene that has no single readable body is name-only and counted as
 ``not_searched`` ``body_not_read``; a file item whose id or key was
 withheld is counted, in file items, as ``not_searched`` ``body_id_withheld``
 (HAMCP-596); a file item that maps to no loaded entity
-raises the closed ``config_files_differ`` warning. A flow helper matches by name only (its
-options are not read; HAMCP-643) and every flow-helper entry is counted as
-``not_searched`` ``body_not_read``. Native automation, script and scene
+raises the closed ``config_files_differ`` warning. A flow helper matches by name, or by its screened stored
+options when an options reader is injected (HAMCP-643, :mod:`.flow_helpers`);
+without one every flow-helper entry is ``not_searched`` ``body_not_read``, a
+failed read is ``body_source_failed``. Native automation, script and scene
 bodies are secret-safe by construction (design section 4.6).
 
 Ported from ha-mcp 9.2.0, commit 51e3aac788482a081807591cd5d58d07dc4e540b:
@@ -602,7 +603,7 @@ def _merge_graph(results: dict, hits: Mapping, request: ConfigRequest, states: S
 
 
 async def search_configs(request: ConfigRequest, *, states: StateRows, sources: Mapping,
-                         reader: Any, reasons: Reasons,
+                         reader: Any, reasons: Reasons, options: Any = None,
                          files: config_files.ConfigFilesResult | None = None,
                          monotonic: Callable[[], float] = time.monotonic) -> ConfigOutcome:
     """Search the requested configuration types and page them as one surface
@@ -640,7 +641,7 @@ async def search_configs(request: ConfigRequest, *, states: StateRows, sources: 
         results["helper"] = _storage_helpers(request, sources, reasons)
         # HAMCP-643: flow helpers, over the config entries the engine read.
         results["helper"].extend(flow_helpers.search_rows(
-            source_result(sources, "config_entries"), query=request.query,
+            source_result(sources, "config_entries"), options, query=request.query,
             exact_match=request.exact_match, reasons=reasons))
     if "dashboard" in types:
         # HAMCP-447: over the list the engine read (``source_result`` checked

@@ -86,6 +86,9 @@ import math
 import time
 from typing import Any, Callable, Mapping
 
+from types import MappingProxyType
+
+from ..native_reads.options_reader import OptionsRead
 from . import config_files, configs, entities
 from . import core_contracts as c
 from .reply import (
@@ -359,16 +362,38 @@ async def _read_files(config_reader: Callable[[], Any] | None) -> Any:
     return result
 
 
+_FAILED_OPTIONS = OptionsRead("failed", "storage_unreadable", None, None, None,
+                              MappingProxyType({}), 0)
+
+
+async def _read_options(options_reader: Callable[[], Any] | None) -> Any:
+    """The stored config-entry options read for a flow-helper search (HAMCP-643,
+    D29), or None when no reader was given (every flow-helper entry is then
+    counted ``body_not_read``). The reader is blocking, so it runs in a worker
+    thread; it never raises, and a result of another type is a failed read."""
+
+    if options_reader is None:
+        return None
+    try:
+        result = await asyncio.to_thread(options_reader)
+    except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
+        return _FAILED_OPTIONS
+    if type(result) is not OptionsRead:
+        return _FAILED_OPTIONS
+    return result
+
+
 async def search(arguments: Any, *, session_factory: SessionFactory,
-                 subcall_readers: Mapping | None = None, known_secrets: tuple = (),
+                 known_secrets: tuple = (),
                  config_reader: Callable[[], Any] | None = None,
+                 options_reader: Callable[[], Any] | None = None,
                  report: dict | None = None,
                  monotonic: Callable[[], float] = time.monotonic) -> dict:
     """One native ``ha_search`` call. Returns the reply or raises a closed
     ``SearchError``.
 
-    ``subcall_readers`` is accepted and ignored (HAMCP-643 retired the page
-    sub-call; ``tools/search.py`` still passes it).
+    ``options_reader`` reads the stored config-entry options for the flow
+    helpers (:func:`options_reader.read_entry_options` with its secrets bound).
 
     ``config_reader`` reads the mounted configuration files
     (:func:`config_files.read_bodies` with its secrets bound); ``report``,
@@ -405,9 +430,12 @@ async def search(arguments: Any, *, session_factory: SessionFactory,
             files = None
             if any(search_type in config.search_types for search_type in configs.FILE_TYPES):
                 files = await _read_files(config_reader)
+            options = None
+            if "helper" in config.search_types:
+                options = await _read_options(options_reader)
             config_outcome = await configs.search_configs(
                 config, states=states, sources=sources, reader=session,
-                reasons=reasons, files=files, monotonic=monotonic)
+                reasons=reasons, options=options, files=files, monotonic=monotonic)
             if config_outcome.files_differ:
                 warnings.append(WARNING_CONFIG_FILES_DIFFER)
     except c.CoreReadError as exc:

@@ -29,6 +29,8 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 from tests.config_files_fixtures import ConfigTree, dump, failed_reader  # noqa: E402
 from tests.test_hamcp481_core_reads import NOW, Base, entity_row  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
+from ha_mcp_engineering.native_reads.options_reader import (  # noqa: E402
+    WITHHELD, OptionsRead, StoredOptions)
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2 as u  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
@@ -214,13 +216,13 @@ class World(Base):
         # HAMCP-537 (D-7): the retired automation, script and scene sub-calls
         # are offered and must never be called; check_calls asserts it.
         self.retired: list = []
-        self.readers = {"automation": self.retired_reader, "script": self.retired_reader,
-                        "scene": self.retired_reader, "helper": self.no_helpers}
         self.secrets: tuple = ()
         self.monotonic = time.monotonic
         self.config_reads = 0
         self.report: dict = {}
         self.files = None
+        # HAMCP-643: the injected stored-options read (None = no reader).
+        self.options_reader = None
 
     async def retired_reader(self, arguments):
         self.retired.append(arguments)
@@ -257,9 +259,9 @@ class World(Base):
 
     def search(self, arguments):
         self.report = {}
-        return engine.search(arguments, session_factory=self.factory, subcall_readers=self.readers,
+        return engine.search(arguments, session_factory=self.factory,
                              known_secrets=self.secrets, config_reader=self.config_reader(),
-                             report=self.report, monotonic=self.monotonic)
+                             options_reader=self.options_reader, report=self.report, monotonic=self.monotonic)
 
     async def go(self, **arguments):
         result = await self.search(arguments)
@@ -702,8 +704,12 @@ class ReachabilityTests(unittest.TestCase):
     the delegated route only through the injected page readers."""
 
     ALLOWED_IMPORTS = {
-        "engine": {".:config_files,configs,entities", ".:core_contracts", ".reply", "__future__", "asyncio",
-                   "dataclasses", "json", "math", "time", "typing"},
+        # HAMCP-643: the engine runs the injected options reader and keeps one
+        # failed-read value, so it imports the reader's result type (not its
+        # reader) and ``MappingProxyType``.
+        "engine": {"..native_reads.options_reader", ".:config_files,configs,entities", ".:core_contracts",
+                   ".reply", "__future__", "asyncio", "dataclasses", "json", "math", "time", "types",
+                   "typing"},
         "entities": {".:core_contracts", ".:scoring", ".core_reads", ".reply", "__future__",
                      "dataclasses", "re", "types", "typing"},
         "configs": {"..entity_ids", ".:config_files", ".:core_contracts", ".:dashboards", ".:scoring",
@@ -1405,21 +1411,59 @@ class ConfigTests(World):
         self.assertEqual((self.pages, self.retired), ([], []))
         self.assertNotIn("synthetic-options-needle", json.dumps(result))
 
+    def stored_options(self, **by_entry):
+        entries = {key: StoredOptions(key, "template", False, False, options, False, False, 0)
+                   for key, options in by_entry.items()}
+        return OptionsRead("read", None, 5, 0.0, "synthetic", MappingProxyType(entries), 0)
+
+    async def test_flow_helper_options_match_through_the_injected_reader(self):
+        # HAMCP-643, D29: a flow helper matches by its screened stored options;
+        # the row carries no option text, a withheld value never matches.
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Alpha", "state": "loaded"},
+            {"entry_id": "t2", "domain": "template", "title": "Beta", "state": "loaded"}]
+        read = self.stored_options(t1={"state": "synthetic-options-needle"}, t2={"api_key": WITHHELD})
+        calls = []
+        self.options_reader = lambda: calls.append(1) or read
+        result = await self.go(query="synthetic-options-needle", search_types=["helper"])
+        self.assertEqual([(r["entry_id"], r["match_in_config"], r["match_in_name"])
+                          for r in result["helpers"]], [("t1", True, False)])
+        self.assertEqual(reasons_of(result), {})
+        self.assertNotIn("synthetic-options-needle", json.dumps(result["helpers"]))
+        self.assertEqual(calls, [1])
+        self.assertEqual(self.pages, [])
+        quiet = await self.go(query="withheld", search_types=["helper"])
+        self.assertEqual(quiet["helpers"], [])
+
+    async def test_the_options_reader_runs_only_for_a_helper_search(self):
+        calls = []
+        self.options_reader = lambda: calls.append(1) or self.stored_options()
+        await self.go(query="guest", search_types=["automation"])
+        self.assertEqual(calls, [])
+
+    async def test_a_failed_or_misbehaving_options_reader_is_body_source_failed(self):
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Guest template", "state": "loaded"}]
+
+        def boom():
+            raise RuntimeError("synthetic-options-reader-failure")
+
+        for reader in (boom, lambda: {"not": "an OptionsRead"},
+                       lambda: OptionsRead("failed", "storage_unreadable", None, None, None,
+                                           MappingProxyType({}), 0)):
+            with self.subTest(reader=reader):
+                self.options_reader = reader
+                result = await self.go(query="guest", search_types=["helper"])
+                self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_source_failed"): None})
+                flow = next(r for r in result["helpers"] if "entity_id" not in r)
+                self.assertEqual((flow["entry_id"], flow["match_in_config"]), ("t1", False))
+                self.assertNotIn("synthetic-options-reader-failure", json.dumps(result))
+
     async def test_a_failed_config_entries_read_is_disclosed(self):
         self.values["config_entries/get"] = HomeAssistantApiError()
         result = await self.go(query="guest", search_types=["helper"])
         self.assertEqual(reasons_of(result), {("not_searched", "helper", "read_failed"): None})
         self.assertEqual([record["entity_id"] for record in result["helpers"]], ["input_boolean.guest_mode"])
-
-    async def test_no_reader_is_called_whatever_is_offered(self):
-        # HAMCP-643: the engine accepts and ignores sub-call readers; none is
-        # reachable from search (negative reachability).
-        for readers in (None, {}, {"helper": self.retired_reader}, {"dashboard": self.retired_reader}):
-            with self.subTest(readers=readers):
-                self.readers = readers
-                result = await self.go(query="guest", search_types=["helper"])
-                self.assertEqual(reasons_of(result), {})
-        self.assertEqual((self.pages, self.retired), ([], []))
 
     async def test_helper_lists_that_cannot_be_read(self):
         self.values["input_number/list"] = HomeAssistantApiError()
@@ -1460,8 +1504,6 @@ class ConfigTests(World):
              "filename": "synthetic.yaml"}]
         self.values["lovelace/config"] = lambda payloads: [
             (True, copy.deepcopy(bodies[payload.get("url_path")])) for payload in payloads]
-        subcall = AsyncMock(side_effect=AssertionError("no dashboard sub-call"))
-        self.readers = {"dashboard": subcall}
         result = await self.go(query="kitchen", search_types=["dashboard"])
         flags = {"score": 100, "match_in_config": True, "match_in_references": False}
         self.assertEqual(result["dashboards"], [
@@ -1472,7 +1514,6 @@ class ConfigTests(World):
         self.assertEqual(self.batches("lovelace/config"), [[
             {"type": "lovelace/config"}, {"type": "lovelace/config", "url_path": "synthetic-board"},
             {"type": "lovelace/config", "url_path": "other-board"}]])
-        subcall.assert_not_awaited()
         self.assertEqual(self.pages, [])
         self.assertNotIn("Garden", json.dumps(result))
         plain = await self.go(query="kitchen", search_types=["automation"])
@@ -1530,16 +1571,6 @@ class NativeBodyTests(World):
         self.assertIs(self.report["config_bodies"], True)
         self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 2})
         self.assertEqual([call[2] for call in self.calls if call[0] == "rest"], ["/states"])
-
-    async def test_no_sub_call_reader_is_needed(self):
-        # D-7: the bodies do not depend on the sub-call route's admission.
-        arguments = {"query": "light.kitchen", "search_types": ["automation", "script", "scene"]}
-        admitted = await self.go(**arguments)
-        for readers in (None, {}, {"helper": self.no_helpers}):
-            with self.subTest(readers=readers):
-                self.readers = readers
-                self.assertEqual(await self.go(**arguments), admitted)
-        self.assertEqual(self.pages, [])
 
     async def test_the_files_match_bodies(self):
         result = await self.go(query="switch.fan", search_types=["script"])

@@ -1680,7 +1680,7 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIs(telemetry.core_dispatch_authorizer(), False)
         (configure,) = search.configure.call_args_list
         self.assertIs(configure.args[0], configured)
-        self.assertIsNone(configure.kwargs["reader_factory"]())
+        self.assertEqual(set(configure.kwargs), {"session_factory"})
         # HAMCP-643: the delegated page reader is never requested.
         gateway.search_subcall_reader.assert_not_called()
 

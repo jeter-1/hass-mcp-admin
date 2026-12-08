@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -42,6 +42,7 @@ from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
+from ha_mcp_engineering.native_reads.options_reader import OptionsRead  # noqa: E402
 from ha_mcp_engineering.mcp_sdk_compatibility import McpSdkToolRegistry  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa: E402
@@ -84,7 +85,7 @@ class NativeBase(w4.Readers):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         runtime = patch.multiple(search_module.SEARCH, session_factory=self.factory,
-                                 reader_factory=self.reader_of, known_secrets=self.secrets)
+                                 known_secrets=self.secrets)
         runtime.start()
         self.addCleanup(runtime.stop)
         # HAMCP-537: the tool reads the synthetic configuration files of
@@ -92,14 +93,19 @@ class NativeBase(w4.Readers):
         files = patch.object(search_module.SEARCH, "config_reader", self.tool_config_reader)
         files.start()
         self.addCleanup(files.stop)
+        # HAMCP-643: the tool reads synthetic stored options, never the host's
+        # ``.storage`` (an empty, successful read: no helper entry has options).
+        options = patch.object(search_module.SEARCH, "options_reader", self.tool_options_reader)
+        options.start()
+        self.addCleanup(options.stop)
         self.metadata = None
+
+    def tool_options_reader(self):
+        return lambda: OptionsRead("read", None, 5, 0.0, "synthetic", MappingProxyType({}), 0)
 
     def tool_config_reader(self):
         tree = w3.config_tree(self.bodies)
         return partial(tree.read, search_module.SEARCH.known_secrets)
-
-    def reader_of(self):
-        return self.gateway.search_subcall_reader(audit=self.audit)
 
     async def call(self, **arguments):
         return json.loads(await search_module.registered_tool().run(arguments))
@@ -182,7 +188,7 @@ class NativeTests(NativeBase):
         self.assertNotIn("warning_codes", result["metadata"])
 
     async def test_an_unconfigured_runtime_refuses_before_any_read(self):
-        with patch.multiple(search_module.SEARCH, session_factory=None, reader_factory=None):
+        with patch.multiple(search_module.SEARCH, session_factory=None):
             result = await self.refused_call(ErrorCode.PROVIDER_UNAVAILABLE, query="kitchen")
         self.assertEqual(result["details"]["source"], "core_authority")
         self.assertEqual((self.calls, self.reads, self.transport.calls), ([], [], 0))

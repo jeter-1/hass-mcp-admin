@@ -4,7 +4,8 @@ Core read, and nothing in native search reaches ha-mcp for them.
 Release 2.16.0 (build-reads block, Builder B). Synthetic values only; nothing
 is contacted. The class tests pin what a row carries, what it cannot carry, and
 every disclosure the search makes about a flow helper's options body, which
-native search does not read (an options flow is a write-class Core call).
+native search reads only from the screened stored options (D29 method A,
+``native_reads.options_reader``) and never through an options flow.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 PACKAGE = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
 
+from ha_mcp_engineering.native_reads.options_reader import (  # noqa: E402
+    WITHHELD, OptionsRead, StoredOptions)
 from ha_mcp_engineering.search import configs, core_contracts as c, flow_helpers  # noqa: E402
 from ha_mcp_engineering.search.core_reads import INVALID, ReadResult  # noqa: E402
 from ha_mcp_engineering.search.reply import Reasons  # noqa: E402
@@ -39,9 +42,19 @@ def result(entries, *, status=c.COMPLETE, dropped=0):
     return ReadResult("config_entries", status, value=MappingProxyType(dict(entries)), dropped=dropped)
 
 
-def rows(entries, query="synthetic", exact=False, **kwargs):
+def stored(entry_id="a", domain="template", options=None, *, omitted=False, truncated=False):
+    return StoredOptions(entry_id, domain, False, False, None if omitted else (options or {}),
+                         omitted, truncated, 0)
+
+
+def options_read(*items, status="read"):
+    return OptionsRead(status, None if status == "read" else "storage_unreadable", 5, 0.0,
+                       "synthetic", MappingProxyType({i.entry_id: i for i in items}), 0)
+
+
+def rows(entries, query="synthetic", exact=False, options=None, **kwargs):
     reasons = Reasons()
-    found = flow_helpers.search_rows(result(entries, **kwargs), query=query,
+    found = flow_helpers.search_rows(result(entries, **kwargs), options, query=query,
                                      exact_match=exact, reasons=reasons)
     return found, reasons.entries()
 
@@ -59,7 +72,7 @@ class ProjectEntry(unittest.TestCase):
         row = flow_helpers.project_entry(
             {"entry_id": "e1", "domain": "template", "title": "Synthetic helper",
              "options": {"state": OPTIONS_NEEDLE}, "data": {"token": ENTRY_SECRET}},
-            query="synthetic")
+            stored("e1", options={"state": OPTIONS_NEEDLE, "note": "synthetic"}), query="synthetic")
         self.assertEqual(set(row), {"entry_id", "helper_type", "name", "score", "match_in_name",
                                     "match_in_config", "match_in_references"})
         self.assertEqual((row["entry_id"], row["helper_type"], row["name"]),
@@ -79,10 +92,38 @@ class ProjectEntry(unittest.TestCase):
         self.assertIsNone(flow_helpers.project_entry(
             {"entry_id": "e1", "domain": "template", "title": "Kitchen"}, query="garage"))
 
-    def test_the_options_body_is_never_matched(self):
+    def test_a_screened_options_value_matches_and_the_row_says_so(self):
+        row = flow_helpers.project_entry(
+            {"entry_id": "e1", "domain": "template", "title": "Kitchen"},
+            stored("e1", options={"state": OPTIONS_NEEDLE}), query=OPTIONS_NEEDLE)
+        self.assertIsNotNone(row)
+        self.assertIs(row["match_in_config"], True)
+        self.assertIs(row["match_in_name"], False)
+        self.assertNotIn(OPTIONS_NEEDLE, repr(row))
+
+    def test_the_options_body_is_never_matched_without_an_options_read(self):
         self.assertIsNone(flow_helpers.project_entry(
             {"entry_id": "e1", "domain": "template", "title": "Kitchen",
              "options": {"state": OPTIONS_NEEDLE}}, query=OPTIONS_NEEDLE))
+
+    def test_a_withheld_value_never_matches_and_its_sentinel_text_is_not_searchable(self):
+        # The screen replaced the secret with ``WITHHELD``; neither the secret
+        # (gone) nor the sentinel's own text may match.
+        options = stored("e1", options={"api_key": WITHHELD, "mode": "synthetic-visible"})
+        for query in ("withheld", "WITHHELD"):
+            self.assertIsNone(flow_helpers.project_entry(
+                {"entry_id": "e1", "domain": "template", "title": "Kitchen"}, options,
+                query=query), query)
+        row = flow_helpers.project_entry(
+            {"entry_id": "e1", "domain": "template", "title": "Kitchen"}, options,
+            query="synthetic-visible")
+        self.assertIs(row["match_in_config"], True)
+
+    def test_omitted_or_other_domain_options_never_match(self):
+        entry_ = {"entry_id": "e1", "domain": "template", "title": "Kitchen"}
+        for options in (stored("e1", options={"s": OPTIONS_NEEDLE}, omitted=True),
+                        stored("e1", "group", {"s": OPTIONS_NEEDLE})):
+            self.assertIsNone(flow_helpers.project_entry(entry_, options, query=OPTIONS_NEEDLE))
 
     def test_exact_match_is_a_substring_and_fuzzy_is_not_required(self):
         item = {"entry_id": "e1", "domain": "template", "title": "Synthetic helper"}
@@ -122,7 +163,7 @@ class ProjectEntry(unittest.TestCase):
 
 
 class SearchRows(unittest.TestCase):
-    def test_rows_come_in_entry_id_order_with_the_body_not_read_count(self):
+    def test_without_an_options_read_every_helper_entry_is_body_not_read(self):
         found, reasons = rows({"b": entry(title="Synthetic b"), "a": entry("group", "Synthetic a"),
                                "z": entry("hue", "Synthetic hue")})
         self.assertEqual([r["entry_id"] for r, _ in found], ["a", "b"])
@@ -138,12 +179,52 @@ class SearchRows(unittest.TestCase):
         found, reasons = rows({"a": entry("hue", "Synthetic")})
         self.assertEqual((found, reasons), ([], []))
 
+    def test_an_options_match_is_a_row_with_the_body_read_and_no_disclosure(self):
+        found, reasons = rows({"a": entry(title="Kitchen")}, query=OPTIONS_NEEDLE,
+                              options=options_read(stored("a", options={"x": OPTIONS_NEEDLE})))
+        self.assertEqual([(r["entry_id"], r["match_in_config"], body) for r, body in found],
+                         [("a", True, True)])
+        self.assertEqual(reasons, [])
+        self.assertNotIn(OPTIONS_NEEDLE, repr(found))
+
+    def test_a_withheld_option_value_is_not_a_match(self):
+        found, reasons = rows({"a": entry(title="Kitchen")}, query="secret-ish",
+                              options=options_read(stored("a", options={"password": WITHHELD})))
+        self.assertEqual(found, [])
+        self.assertEqual(reasons, [])
+
+    def test_an_entry_without_usable_options_is_counted_body_not_read_per_entry(self):
+        found, reasons = rows(
+            {"a": entry(title="Synthetic a"), "b": entry(title="Synthetic b"),
+             "c": entry(title="Synthetic c"), "d": entry("group", "Synthetic d"),
+             "e": entry(title="Synthetic e")},
+            options=options_read(stored("a"), stored("b", omitted=True),
+                                 stored("c", truncated=True), stored("d", "template")))
+        self.assertEqual(len(found), 5)
+        # a is read; b omitted, c truncated, d domain mismatch, e missing.
+        self.assertEqual(codes(reasons), {("not_searched", "helper", "body_not_read"): 4})
+        self.assertEqual({r["entry_id"]: body for r, body in found},
+                         {"a": True, "b": False, "c": False, "d": False, "e": False})
+
+    def test_a_failed_options_read_keeps_name_rows_and_is_body_source_failed(self):
+        found, reasons = rows({"a": entry(title="Synthetic")},
+                              options=options_read(status="failed"))
+        self.assertEqual([(r["entry_id"], body) for r, body in found], [("a", False)])
+        self.assertEqual(codes(reasons), {("not_searched", "helper", "body_source_failed"): None})
+
+    def test_a_failed_options_read_never_matches_on_options(self):
+        # Even a (hypothetical) populated failed read is not consulted.
+        failed = OptionsRead("failed", "storage_unreadable", None, None, None,
+                             MappingProxyType({"a": stored("a", options={"x": OPTIONS_NEEDLE})}), 0)
+        found, _ = rows({"a": entry(title="Kitchen")}, query=OPTIONS_NEEDLE, options=failed)
+        self.assertEqual(found, [])
+
     def test_a_read_that_did_not_finish_is_read_failed_with_a_null_count(self):
         for status in (c.UNAVAILABLE, "failed"):
             reasons = Reasons()
             found = flow_helpers.search_rows(
                 ReadResult("config_entries", status, "inventory_bound_exceeded", value=None),
-                query="synthetic", exact_match=False, reasons=reasons)
+                None, query="synthetic", exact_match=False, reasons=reasons)
             self.assertEqual(found, [], status)
             self.assertEqual(codes(reasons.entries()),
                              {("not_searched", "helper", "read_failed"): None}, status)
@@ -152,7 +233,7 @@ class SearchRows(unittest.TestCase):
         reasons = Reasons()
         found = flow_helpers.search_rows(
             ReadResult("config_entries", c.COMPLETE, value=["x"]),
-            query="synthetic", exact_match=False, reasons=reasons)
+            None, query="synthetic", exact_match=False, reasons=reasons)
         self.assertEqual(found, [])
         self.assertIn(("not_searched", "helper", "read_failed"), codes(reasons.entries()))
 
@@ -207,16 +288,30 @@ class NoDelegatedDispatch(unittest.TestCase):
             self.assertNotIn("SearchSubcallReader", text, name)
             self.assertNotIn("subcalls.scan", text, name)
 
-    def test_the_engine_ignores_any_reader_it_is_given(self):
-        # The reader plumbing (``subcalls.scan`` and the gateway's page reader)
-        # stays as dead code until HAMCP-652 deletes the route; the engine
-        # never calls it, so nothing in native search can use it.
-        text = source("search/engine.py")
-        self.assertNotIn("subcalls", text)
-        self.assertNotIn("subcall_readers[", text)
+    def test_the_engine_and_tool_carry_no_sub_call_reader_slot(self):
+        # D26: the sub-call plumbing is deleted. The gateway's page reader stays
+        # as dead code until HAMCP-652 deletes the route; native search has no
+        # parameter, slot or metadata key through which it could be reached.
+        for name in ("search/engine.py", "tools/search.py", "application.py"):
+            text = source(name)
+            self.assertNotIn("subcall_readers", text, name)
+            self.assertNotIn("subcall_route", text, name)
+        self.assertNotIn("reader_factory", source("tools/search.py"))
+        self.assertNotIn("reader_factory", source("search/engine.py"))
 
-    def test_the_application_wires_no_reader(self):
-        self.assertIn("reader_factory=lambda: None", source("application.py"))
+    def test_the_runtime_binds_its_secrets_into_the_options_reader(self):
+        # D37: ``tools/search.py`` hands the engine ``read_entry_options`` with
+        # the runtime's known secrets bound; nothing else about the read is
+        # configurable from the tool.
+        from unittest.mock import patch
+        from ha_mcp_engineering.tools import search as search_tool
+        runtime = search_tool.SearchRuntime()
+        runtime.known_secrets = ("synthetic-secret",)
+        sentinel = object()
+        with patch.object(search_tool, "read_entry_options", return_value=sentinel) as read:
+            self.assertIs(runtime.options_reader()(), sentinel)
+        read.assert_called_once_with(("synthetic-secret",))
+        self.assertIn("options_reader=runtime.options_reader()", source("tools/search.py"))
 
     def test_the_route_stays_internal_only_and_refuses_without_a_page_capture(self):
         # ``ha_search`` stays admitted until HAMCP-652; removing it from the

@@ -1251,6 +1251,7 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 | Reader | Used by | Note |
 |---|---|---|
 | `gateway_reader:script_dependency_reader` | scripts | Not wired since HAMCP-592 PR-5 (Q-I): the dependency analysis reads stored scripts through get_script_config. Stays with ha_config_get_script until that tool retires (B8). |
+| `gateway_reader:search_subcall_reader` | helpers_options_supported, helpers_options_other | HAMCP-501: fixed ha_search flow-helper sub-call pages on the internal-only 9.2.0 Row 25 route. Not read by native ha_search since HAMCP-643 (flow-helper rows come from the config_entries read and the stored options reader); the gateway method stays defined until HAMCP-652 retires the read gateway. HAMCP-537 removed the automation, script and scene pages (those are native); HAMCP-447 made dashboards native. |
 | `gateway_reader:yaml_config_reader` | packages_and_yaml_files, helpers_options_supported, helpers_options_other, config_entries_and_integrations, recorder_settings, yaml_templates, scripts | Wraps ha_config_get_yaml for one YAML_READER_PURPOSES purpose; admitted on ha-mcp 8.4.3 and 8.5.0, held on 8.6.0. |
 | `yaml_reader:configuration_definitions` | helpers_options_supported, helpers_options_other, config_entries_and_integrations | Allowlisted configuration.yaml paths read for get_configuration_definitions. |
 | `yaml_reader:dependency_index` | yaml_templates, scripts | Fixed configuration.yaml template, script and package paths read for the dependency index (HAMCP-264). |

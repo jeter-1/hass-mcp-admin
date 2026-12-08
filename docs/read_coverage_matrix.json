@@ -7533,6 +7533,13 @@
    ],
    "note": "Not wired since HAMCP-592 PR-5 (Q-I): the dependency analysis reads stored scripts through get_script_config. Stays with ha_config_get_script until that tool retires (B8)."
   },
+  "gateway_reader:search_subcall_reader": {
+   "used_by": [
+    "helpers_options_supported",
+    "helpers_options_other"
+   ],
+   "note": "HAMCP-501: fixed ha_search flow-helper sub-call pages on the internal-only 9.2.0 Row 25 route. Not read by native ha_search since HAMCP-643 (flow-helper rows come from the config_entries read and the stored options reader); the gateway method stays defined until HAMCP-652 retires the read gateway. HAMCP-537 removed the automation, script and scene pages (those are native); HAMCP-447 made dashboards native."
+  },
   "gateway_reader:yaml_config_reader": {
    "used_by": [
     "packages_and_yaml_files",

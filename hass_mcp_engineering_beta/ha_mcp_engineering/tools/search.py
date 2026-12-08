@@ -32,6 +32,7 @@ from ..providers.routing import native_search_policy_allows_read
 from ..providers.upstream_reads_9_2 import PUBLIC_SCHEMAS
 from ..request_context import current_telemetry
 from ..search import config_files, engine
+from ..native_reads.options_reader import read_entry_options
 from ..search.reply import SearchError, warning_codes
 from ..tool_framework import run_structured
 from ..upstream_tool_policy import schema_fingerprint
@@ -95,13 +96,10 @@ class SearchRuntime:
 
     def __init__(self) -> None:
         self.session_factory: Callable[[tuple], Any] | None = None
-        self.reader_factory: Callable[[], Any] | None = None
         self.known_secrets: tuple[str, ...] = ()
 
-    def configure(self, settings, *, session_factory: Callable[[tuple], Any],
-                  reader_factory: Callable[[], Any]) -> None:
+    def configure(self, settings, *, session_factory: Callable[[tuple], Any]) -> None:
         self.session_factory = session_factory
-        self.reader_factory = reader_factory
         # The gateway's redaction set (HAMCP-537, design section 4.2): the
         # access secret, the Core token and the upstream endpoint's secret
         # values. The configuration files read withholds any value equal to
@@ -118,8 +116,13 @@ class SearchRuntime:
 
         return functools.partial(config_files.read_bodies, known_secrets=self.known_secrets)
 
+    def options_reader(self) -> Callable[[], Any]:
+        """The stored config-entry options read, with this runtime's secrets bound."""
+
+        return lambda: read_entry_options(self.known_secrets)
+
     def require(self) -> "SearchRuntime":
-        if self.session_factory is None or self.reader_factory is None:
+        if self.session_factory is None:
             raise SearchError("source_unavailable", source="core_authority")
         return self
 
@@ -147,13 +150,11 @@ async def ha_search(arguments: Any) -> str:
             raise GovernanceError(ErrorCode.PROVIDER_PROHIBITED)
         engine.parse_call(arguments)
         runtime = SEARCH.require()
-        reader = runtime.reader_factory()
-        metadata["subcall_route"] = "admitted" if reader is not None else "not_admitted"
         report: dict = {}
         reply = await engine.search(
             arguments, session_factory=runtime.session_factory,
-            subcall_readers=reader.readers if reader is not None else None,
             known_secrets=runtime.known_secrets, config_reader=runtime.config_reader(),
+            options_reader=runtime.options_reader(),
             report=report,
         )
         if report.get("config_bodies") is True:

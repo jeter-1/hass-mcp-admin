@@ -3804,7 +3804,6 @@ async def _call_native_search(
             core_runtime,
             reads,
         ),
-        reader_factory=lambda: None,
     )
     requirements = tuple(
         sorted(set(static_tool_requirements(native_search.NAME, arguments)))
