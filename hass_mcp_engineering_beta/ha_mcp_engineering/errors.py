@@ -898,6 +898,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "LockWaitCancelled",
     "LockWaitTimeout",
     "McpSdkCompatibilityError",
+    "NativeOperationalError",
     "ObservationRefused",
     "OperationExecutorError",
     "OperationalAdapterError",
