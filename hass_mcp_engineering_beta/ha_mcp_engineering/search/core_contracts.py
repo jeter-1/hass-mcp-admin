@@ -194,6 +194,32 @@ SCENE_CONFIG_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 CALENDAR_ENTITY_ID = re.compile(r"calendar\.[a-z0-9_]{1,250}\Z")
 CALENDAR_BOUND = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z")
+# HAMCP-601 (D30): a ZHA device's ``ieee`` (a zigpy EUI64, eight hex pairs).
+ZHA_IEEE = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){7}\Z")
+# HAMCP-601 (D30): ``frontend/get_translations`` for category ``services``. A
+# language is a BCP 47 tag as Core configures it (``en``, ``pt-BR``, ``zh-Hans``).
+LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}\Z")
+# The flat keys of Core's service translations (``component.<domain>.services.
+# <service>.<leaf>`` and ``...fields.<field>.<leaf>``); a ``sections`` key is
+# valid but not read.
+_SERVICE_PART = r"[a-z0-9_]{1,64}"
+SERVICE_TRANSLATION_KEY = re.compile(
+    rf"component\.{_SERVICE_PART}\.services\.{_SERVICE_PART}"
+    rf"(?:\.(?:name|description)|\.fields\.{_SERVICE_PART}\.(?:name|description|example))\Z")
+SERVICE_SECTION_KEY = re.compile(
+    rf"component\.{_SERVICE_PART}\.services\.{_SERVICE_PART}"
+    rf"\.sections\.{_SERVICE_PART}\.(?:name|description)\Z")
+# The most translation keys and the longest text of one kept key.
+# HAMCP-601 (D32): the shapes ``matter/node_diagnostics`` text may take. An
+# address is screened by shape only (a dotted quad, or colon-hex of at most 45
+# characters holding a colon); a MAC is 6 to 8 colon-separated octets.
+MATTER_ADDRESS = re.compile(
+    r"(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\Z"
+    r"|(?=[0-9A-Fa-f:.]{2,45}\Z)(?=[^:]*:)[0-9A-Fa-f:.]+\Z")
+MATTER_MAC = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5,7}\Z")
+CONTROL_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+MAX_TRANSLATION_KEYS = 100_000
+MAX_TRANSLATION_TEXT = 8_192
 # The most entities one scene configuration read returns.
 MAX_SCENE_ENTITIES = 1_000
 # A dashboard ``url_path`` native search sends to ``lovelace/config``
@@ -353,6 +379,21 @@ READS = MappingProxyType({
         # and DELETE stay with their governed gateways.
         CoreRead("scene_config", "rest", "GET /config/scene/config/{id}", BASIC_REST, False,
                  "scene_config", argument=SCENE_CONFIG_ID),
+        # HAMCP-601 (D30; ``get_device``'s no-loss fields). Admin only in Core
+        # 2026.12.0 (``require_admin``): a non-admin token is refused. No argument.
+        CoreRead("zha_devices", "websocket", "zha/devices", BASIC_WEBSOCKET, False, "zha_devices"),
+        # One Z-Wave JS node's status, by device registry id. Not admin only.
+        CoreRead("zwave_node_status", "websocket", "zwave_js/node_status", BASIC_WEBSOCKET, False,
+                 "zwave_node_status", argument=ROW_ID),
+        # The service name and description texts in one language (``list_services``'
+        # overlay). Not admin only in Core 2026.12.0. Takes a language only.
+        CoreRead("service_translations", "websocket", "frontend/get_translations", BASIC_WEBSOCKET, False,
+                 "service_translations", argument=LANGUAGE_TAG),
+        # HAMCP-601 (D32): one Matter node's diagnostics, opt-in only, one
+        # device per call. Separate from the HAMCP-231 lane, whose never-sent
+        # list stays as it is.
+        CoreRead("matter_node_diagnostics", "websocket", "matter/node_diagnostics", BASIC_WEBSOCKET,
+                 False, "matter_node_diagnostics", argument=ROW_ID),
     )
 })
 
@@ -599,6 +640,37 @@ def scene_config_argument(config_id) -> str:
     if type(config_id) is not str or read.argument.fullmatch(config_id) is None:
         raise CoreReadError("invalid_arguments")
     return config_id
+
+
+def zwave_node_status_payload(device_id) -> dict:
+    """HAMCP-601: one ``zwave_js/node_status`` read for one device registry
+    id; refuses any other value."""
+
+    read = READS["zwave_node_status"]
+    if type(device_id) is not str or read.argument.fullmatch(device_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "device_id": device_id}
+
+
+def matter_node_diagnostics_payload(device_id) -> dict:
+    """HAMCP-601 (D32): one ``matter/node_diagnostics`` read for one device
+    registry id; refuses any other value."""
+
+    read = READS["matter_node_diagnostics"]
+    if type(device_id) is not str or read.argument.fullmatch(device_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "device_id": device_id}
+
+
+def service_translations_payload(language) -> dict:
+    """HAMCP-601: one ``frontend/get_translations`` read of the ``services``
+    category in one language; refuses any other language value. No
+    ``integration`` filter and no ``config_flow``."""
+
+    read = READS["service_translations"]
+    if type(language) is not str or read.argument.fullmatch(language) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "language": language, "category": "services"}
 
 
 def calendar_events_arguments(entity_id, start, end) -> tuple[str, str, str]:
