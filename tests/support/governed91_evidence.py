@@ -107,6 +107,8 @@ def typed_specs(core_version: str = CORE_VERSION,
             "provider_contract": governed.PROVIDER_CONTRACTS[version][tool],
             "provider_attempt_count": 1, "dispatch_intent_recorded": True, "core_binding_version": core_version,
             "upstream_dispatches": 0, "duplicate_dispatches": 0, "duplicate_same": True,
+            # HAMCP-638 R670-02: Core's own call_service bus event, one per public operation.
+            "core_event_subscription": True, "core_call_events": 1, "duplicate_core_call_events": 0,
             "poll_reads_ok": True, "duplicate_read_ok": True,
             "expected_extra": extra, "expected": dict(want), "confirmation_reason": None}}
     return specs

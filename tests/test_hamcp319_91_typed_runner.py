@@ -478,7 +478,7 @@ class ObserverAndControlTests(unittest.TestCase):
         record = self.fan_scenario()
         self.assertEqual((record["executed"], record["verified"]), (True, True))
         self.assertEqual([op["action"] for op in record["operations"]], ["turn_on", "set_percentage", "turn_off"])
-        self.assertTrue(all(op["upstream_dispatches"] == 1 and op["duplicate_dispatches"] == 0
+        self.assertTrue(all(op["core_service_commands"] == 1 and op["duplicate_core_service_commands"] == 0
                             for op in record["operations"]))
 
     def test_fan_control_refuses_duplicate_dispatch_missing_write_drift_and_bad_readback(self):

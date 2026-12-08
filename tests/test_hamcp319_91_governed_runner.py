@@ -983,6 +983,22 @@ class FakeCoreSocket:
         return copy.deepcopy(governed.PATCHED_CONFIG)
 
 
+class FakeCoreEvents(governed.CoreEvents):
+    """Core's call_service bus events without a websocket: the fake session emits real frame shapes."""
+
+    def __init__(self, subscribed=True):
+        super().__init__("ws://synthetic", "synthetic-token")
+        self.subscribed = subscribed
+
+    async def settle(self):
+        return None
+
+    def emit(self, domain, service, entity, *, listed=False):
+        self.ingest({"id": 1, "type": "event", "event": {"event_type": "call_service", "data": {
+            "domain": domain, "service": service,
+            "service_data": {"entity_id": [entity] if listed else entity}}}})
+
+
 class FakeTypedSession:
     """Synthetic Engineering MCP for the public typed flow.
 
@@ -998,6 +1014,19 @@ class FakeTypedSession:
         self.proxy, self.stage, self.core, self.bad, self.envelope = proxy, stage, core_version, bad, envelope
         self.polled = polled or bad == "poll"
         self.calls, self.current, self.counts, self.errors = {}, None, {}, []
+        self.events, self.event_fault = None, None
+
+    def emit_events(self, base, n):
+        """HAMCP-638 R670-02: Core fires one call_service event per Core service call.
+
+        ``event_fault=(domain, mode)`` breaks that domain: ``none`` (no event), ``two`` (a doubled
+        Core call), ``duplicate`` (the replay reaches Core again).
+        """
+        domain, service = base["entity_id"].split(".")[0], base["action"]
+        mode = self.event_fault[1] if self.event_fault and self.event_fault[0] == domain else "one"
+        count = {"none": 0, "one": 1, "two": 2, "duplicate": 1}[mode] if n == 1 else (1 if mode == "duplicate" else 0)
+        for _ in range(count):
+            self.events.emit(domain, service, base["entity_id"])
 
     def receipt(self, name, terminal=True):
         receipt = {"task_id": ev.TASK_ID, "state": "succeeded_verified", "status": "succeeded_verified",
@@ -1024,6 +1053,8 @@ class FakeTypedSession:
         if n == 1:
             # Native control (HAMCP-638): one Core call_service, nothing reaches the peer.
             self.counts[base["entity_id"]] = self.counts.get(base["entity_id"], 0) + 1
+        if self.events is not None:
+            self.emit_events(base, n)
         receipt = self.receipt(name, terminal=not (n == 1 and self.polled))
         if n > 1 and self.bad == "duplicate":
             self.errors.append(name)
@@ -1067,11 +1098,24 @@ class FlowHarness(Harness):
             asyncio.run(governed.guarded(plan, stage.dashboard_case, flow))
         return self.pipeline(evidence, configuration=stage.configuration), evidence, session
 
-    def run_typed(self, stage, bad="none", polled=False, envelope="mcp_error"):
+    @staticmethod
+    def stale_feed():
+        """A feed holding a matching event from BEFORE the operation (an earlier or replayed call)."""
+
+        feed = FakeCoreEvents()
+        fan = governed.TYPED_TABLE["fan_turn_on"][1]
+        feed.emit("fan", fan["action"], fan["entity_id"])
+        return feed
+
+    def run_typed(self, stage, bad="none", polled=False, envelope="mcp_error", event_fault=None, events="live"):
         plan, evidence = self.flow_plan(stage, stage.typed_case)
         proxy = FakeProxy()
         session = FakeTypedSession(proxy, stage, self.core_version, bad, polled, envelope)
-        flow = governed.typed_flow(plan, stage, session, proxy, "http://127.0.0.1:1", "synthetic-token")
+        # "live" is a subscribed Core event feed, "unsubscribed" one that never subscribed, "missing" none at all.
+        feed = {"live": lambda: FakeCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
+                "stale": self.stale_feed, "missing": lambda: None}[events]()
+        session.events, session.event_fault = feed, event_fault
+        flow = governed.typed_flow(plan, stage, session, proxy, "http://127.0.0.1:1", "synthetic-token", feed)
         with unittest.mock.patch.object(governed, "core_state", session.state), \
                 unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
             asyncio.run(governed.guarded(plan, stage.typed_case, flow))
@@ -1502,10 +1546,13 @@ class StageHealthTests(Harness):
         sessions, order = [], list(stages)
         (self.base / "work").mkdir()
 
+        events = FakeCoreEvents()
+
         def client_session(*_args, **_kwargs):
             stage = order.pop(0)
             session = FakeStageSession(proxy, stage, self.core_version, ev.ENGINEERING_VERSION,
                                        health if stage.key == bad_stage else "ok")
+            session.typed.events = events
             sessions.append(session)
             return session
 
@@ -1537,7 +1584,7 @@ class StageHealthTests(Harness):
                                     core_url="http://127.0.0.1:1", token="synthetic-token", rest=None,
                                     socket=FakeCoreSocket(), proxy=proxy, peer_container="governed91-health-peer",
                                     upstream_version=stages[0].upstream_version, ingress=ingress,
-                                    host_probe=host_probe)
+                                    host_probe=host_probe, events=events)
         patch = unittest.mock.patch.object
         with patch(governed, "docker", docker), patch(governed, "peer_posts", lambda *_a: proxy.forwarded), \
                 patch(governed, "_wait_ready", lambda *_a: True), patch(governed, "core_state", core_state), \
@@ -1596,6 +1643,273 @@ class StageHealthTests(Harness):
 
     def test_errored_health_read_on_the_current_9_1_stage_is_not_accepted(self):
         self.assert_health_refused("91_only", "91_only")
+
+
+# --------------------------------------------------------------------------
+# HAMCP-638 R670-02: a fan or helper has no Core-side call counter, so the public lane proves
+# its one Core service call from Core's own call_service bus event, read over an own admin
+# websocket that was subscribed before the first operation.  A peer count of zero proves nothing.
+# --------------------------------------------------------------------------
+
+CORE_EVENT_TOOLS = ("control_fan", "control_helper")
+EVENT_OPS = tuple(op for op, (tool, _a, _e) in governed.TYPED_TABLE.items() if tool in CORE_EVENT_TOOLS)
+# (domain whose events are broken, first operation of that domain)
+EVENT_FAULT_OPS = (("fan", "fan_turn_on"),
+                   ("input_boolean", "helper_input_boolean_turn_on"),
+                   ("input_number", "helper_input_number_set_value"),
+                   ("input_select", "helper_input_select_select_option"))
+MISSING = object()
+
+
+class CoreCallEventRecordTests(Harness):
+    """Record level: the stored facts of a fan or helper must show exactly one Core call_service."""
+
+    def test_the_fan_and_helper_operations_are_the_counted_ones(self):
+        self.assertEqual(len([op for op in EVENT_OPS if op.startswith("fan_")]), 3)
+        self.assertEqual(len([op for op in EVENT_OPS if op.startswith("helper_")]), 4)
+
+    def refused(self, op, field, value, fragment):
+        specs = ev.specs_for(TYPED, self.core_version)
+        if value is MISSING:
+            del specs[op]["facts"][field]
+        else:
+            specs[op]["facts"][field] = value
+        result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
+        self.assert_rejected(result, TYPED, fragment)
+
+    def test_absent_two_or_non_integer_core_call_events_fail_for_fan_and_helper(self):
+        for op in EVENT_OPS:
+            for value in (0, 2, True, None, "1", 1.0, MISSING):
+                with self.subTest(op=op, value=value):
+                    self.setUp()
+                    try:
+                        self.refused(op, "core_call_events", value, "call_service event")
+                    finally:
+                        self.tearDown()
+
+    def test_a_duplicate_that_reaches_core_again_fails_for_fan_and_helper(self):
+        for op in EVENT_OPS:
+            for value in (1, 2, False, None, MISSING):
+                with self.subTest(op=op, value=value):
+                    self.setUp()
+                    try:
+                        self.refused(op, "duplicate_core_call_events", value, "call_service event")
+                    finally:
+                        self.tearDown()
+
+    def test_a_missing_or_inactive_subscription_fails_closed_for_fan_and_helper(self):
+        for op in EVENT_OPS:
+            for value in (False, None, 1, "true", MISSING):
+                with self.subTest(op=op, value=value):
+                    self.setUp()
+                    try:
+                        self.refused(op, "core_event_subscription", value, "subscription")
+                    finally:
+                        self.tearDown()
+
+    def test_peer_contact_is_still_refused_beside_a_correct_core_event(self):
+        for op in EVENT_OPS:
+            with self.subTest(op=op):
+                self.setUp()
+                try:
+                    self.refused(op, "upstream_dispatches", 1, "reached the ha-mcp peer")
+                finally:
+                    self.tearDown()
+
+    def test_the_power_counter_is_still_the_power_proof(self):
+        # R670-02 changes nothing for power: its synthetic_service_calls counter stays required.
+        self.setUp()
+        try:
+            specs = ev.specs_for(TYPED, self.core_version)
+            specs["power_light_turn_on"]["readback"]["synthetic_service_calls"] -= 1
+            result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
+            self.assert_rejected(result, TYPED, "readback mismatch")
+        finally:
+            self.tearDown()
+
+
+class CoreCallEventFlowTests(FlowHarness):
+    """The ACTUAL typed_flow: it reads Core's events around each public operation, then the pipeline."""
+
+    def assert_event_refused(self, result, evidence, op, fragment):
+        self.assert_rejected(result, TYPED, "operation ")
+        observed = result["cases"][TYPED]["observed"]
+        self.assertIn({"failure": f"{op}_not_verified"}, observed["diagnostics"])
+        record = next(r for r in evidence[TYPED]["operations"] if r["id"] == op)
+        self.assertFalse(record["verified"])
+        stored = next(r for r in observed["operations"] if r["id"] == op)
+        problem = governed.operation_problem(stored, governed.case_context(TYPED, observed))
+        self.assertIsNotNone(problem)
+        self.assertIn(fragment, problem)
+        return record
+
+    def test_exactly_one_event_per_operation_and_none_on_replay_is_accepted(self):
+        result, evidence, session = self.run_typed(NINETY_ONE_STAGE)
+        self.assert_accepted(result, TYPED)
+        for record in evidence[TYPED]["operations"]:
+            facts = record["facts"]
+            with self.subTest(op=record["id"]):
+                self.assertIs(facts["core_event_subscription"], True)
+                self.assertEqual((facts["core_call_events"], facts["duplicate_core_call_events"], facts["upstream_dispatches"]),
+                                 (1, 0, 0))
+        self.assertEqual(len(session.events.events), len(governed.TYPED_TABLE))
+
+    def test_no_event_two_events_or_a_replayed_core_call_is_refused_for_fan_and_helper(self):
+        for domain, op in EVENT_FAULT_OPS:
+            for mode, fragment in (("none", "exactly one call_service event"),
+                                   ("two", "exactly one call_service event"),
+                                   ("duplicate", "another Core call_service event")):
+                with self.subTest(domain=domain, mode=mode):
+                    self.setUp()
+                    try:
+                        result, evidence, _session = self.run_typed(NINETY_ONE_STAGE, event_fault=(domain, mode))
+                        record = self.assert_event_refused(result, evidence, op, fragment)
+                        expected = {"none": (0, 0), "two": (2, 0), "duplicate": (1, 1)}[mode]
+                        self.assertEqual((record["facts"]["core_call_events"],
+                                          record["facts"]["duplicate_core_call_events"]), expected)
+                        # Nothing reached the peer: the refusal is Core's, not the peer's.
+                        self.assertEqual(record["facts"]["upstream_dispatches"], 0)
+                    finally:
+                        self.tearDown()
+
+    def test_an_event_from_before_the_operation_is_not_counted(self):
+        result, evidence, session = self.run_typed(NINETY_ONE_STAGE, events="stale")
+        self.assert_accepted(result, TYPED)
+        record = next(r for r in evidence[TYPED]["operations"] if r["id"] == "fan_turn_on")
+        self.assertEqual((record["facts"]["core_call_events"], record["facts"]["duplicate_core_call_events"]), (1, 0))
+        self.assertEqual(len(session.events.events), len(governed.TYPED_TABLE) + 1)
+
+    def test_a_missing_or_unsubscribed_event_feed_fails_closed(self):
+        for events in ("missing", "unsubscribed"):
+            with self.subTest(events=events):
+                self.setUp()
+                try:
+                    result, evidence, _session = self.run_typed(NINETY_ONE_STAGE, events=events)
+                    record = self.assert_event_refused(result, evidence, "fan_turn_on", "subscription")
+                    self.assertIs(record["facts"]["core_event_subscription"], False)
+                finally:
+                    self.tearDown()
+
+    def test_a_dead_event_reader_fails_closed(self):
+        self.setUp()
+        try:
+            # The reader died mid-lane: whatever it counted is not an observation.
+            events = FakeCoreEvents()
+            events.failed = True
+            plan, evidence = self.flow_plan(NINETY_ONE_STAGE, TYPED)
+            proxy = FakeProxy()
+            session = FakeTypedSession(proxy, NINETY_ONE_STAGE, self.core_version)
+            session.events = events
+            flow = governed.typed_flow(plan, NINETY_ONE_STAGE, session, proxy, "http://127.0.0.1:1", "synthetic-token",
+                                       events)
+            with unittest.mock.patch.object(governed, "core_state", session.state), \
+                    unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
+                asyncio.run(governed.guarded(plan, TYPED, flow))
+            result = self.pipeline(evidence, configuration=NINETY_ONE_STAGE.configuration)
+            self.assert_event_refused(result, evidence, "fan_turn_on", "subscription")
+        finally:
+            self.tearDown()
+
+    def test_an_event_for_another_entity_or_service_is_not_the_operations_call(self):
+        self.setUp()
+        try:
+            result, evidence, session = self.run_typed(NINETY_ONE_STAGE)
+            self.assert_accepted(result, TYPED)
+            # Same run, but Core's one fan event names another entity: the operation has none.
+            self.setUp()
+            events = FakeCoreEvents()
+            events.emit("fan", "turn_on", "fan.other")
+            events.emit("light", "turn_on", governed.FAN)
+            events.emit("fan", "set_percentage", governed.FAN)
+            self.assertEqual(events.count(0, "fan", "turn_on", governed.FAN), 0)
+            events.emit("fan", "turn_on", governed.FAN, listed=True)
+            self.assertEqual(events.count(0, "fan", "turn_on", governed.FAN), 1)
+            self.assertEqual(events.count(events.mark(), "fan", "turn_on", governed.FAN), 0)
+        finally:
+            self.tearDown()
+
+
+class FakeEventWebsocket:
+    def __init__(self, incoming):
+        self.incoming, self.sent = list(incoming), []
+
+    async def send_json(self, message):
+        self.sent.append(message)
+
+    async def receive_json(self):
+        if not self.incoming:
+            raise ConnectionResetError("synthetic close")
+        return self.incoming.pop(0)
+
+
+def event_frame(domain, service, entity, ident=1, event_type="call_service"):
+    return {"id": ident, "type": "event", "event": {"event_type": event_type, "data": {
+        "domain": domain, "service": service, "service_data": {"entity_id": entity}}}}
+
+
+HANDSHAKE = ({"type": "auth_required"}, {"type": "auth_ok"})
+
+
+class CoreEventsSubscriptionTests(unittest.TestCase):
+    """The lane's own admin websocket: authenticated, subscribed to call_service, read by its own reader."""
+
+    def attach(self, *frames):
+        events = governed.CoreEvents("ws://synthetic", "synthetic-token")
+        ws = FakeEventWebsocket(frames)
+
+        async def run():
+            try:
+                await events.attach(ws)
+            finally:
+                if events.reader is not None:
+                    await events.reader
+
+        return events, ws, run
+
+    def test_it_authenticates_then_subscribes_to_call_service_only_after_auth_ok(self):
+        events, ws, run = self.attach(*HANDSHAKE, {"id": 1, "type": "result", "success": True, "result": None})
+        asyncio.run(run())
+        self.assertEqual(ws.sent, [{"type": "auth", "access_token": "synthetic-token"},
+                                   {"id": 1, "type": "subscribe_events", "event_type": "call_service"}])
+        self.assertTrue(events.subscribed)
+
+    def test_a_refused_subscription_is_not_active_and_stops_the_lane(self):
+        events, ws, run = self.attach(*HANDSHAKE, {"id": 1, "type": "result", "success": False,
+                                                   "error": {"code": "unauthorized"}})
+        with self.assertRaises(governed.LaneFailure):
+            asyncio.run(run())
+        self.assertFalse(events.active)
+
+    def test_a_failed_authentication_stops_before_any_subscription(self):
+        events, ws, run = self.attach({"type": "auth_required"}, {"type": "auth_invalid"})
+        with self.assertRaises(governed.LaneFailure):
+            asyncio.run(run())
+        self.assertEqual(ws.sent, [{"type": "auth", "access_token": "synthetic-token"}])
+        self.assertFalse(events.active)
+
+    def test_the_reader_records_events_and_a_dead_socket_deactivates_the_feed(self):
+        events, ws, run = self.attach(
+            *HANDSHAKE, {"id": 1, "type": "result", "success": True, "result": None},
+            event_frame("fan", "turn_on", "fan.hamcp_contract_fan"),
+            event_frame("fan", "turn_on", ["fan.hamcp_contract_fan"]),
+            event_frame("fan", "turn_on", "fan.hamcp_contract_fan", ident=7),
+            event_frame("fan", "turn_on", "fan.hamcp_contract_fan", event_type="state_changed"),
+            {"id": 1, "type": "pong"})
+        asyncio.run(run())
+        self.assertEqual(events.count(0, "fan", "turn_on", "fan.hamcp_contract_fan"), 2)
+        self.assertTrue(events.failed)
+        self.assertFalse(events.active)
+
+    def test_malformed_event_frames_are_ignored(self):
+        events = governed.CoreEvents("ws://synthetic", "synthetic-token")
+        for frame in ({}, {"id": 1, "type": "event"}, {"id": 1, "type": "event", "event": []},
+                      {"id": 1, "type": "event", "event": {"event_type": "call_service", "data": None}},
+                      {"id": 1, "type": "event", "event": {"event_type": "call_service",
+                                                           "data": {"domain": "fan", "service": "turn_on",
+                                                                    "service_data": {"entity_id": 5}}}}):
+            events.ingest(frame)
+        self.assertEqual(events.count(0, "fan", "turn_on", "fan.hamcp_contract_fan"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

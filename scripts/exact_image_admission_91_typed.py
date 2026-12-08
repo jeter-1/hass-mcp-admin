@@ -533,7 +533,7 @@ def operation_evidence(entity, action, receipt, first, repeated, readback, ok) -
             "provider": receipt.get("provider"), "provider_contract": receipt.get("provider_contract"),
             "provider_attempt_count": receipt.get("provider_attempt_count"),
             "core_binding_version": core_binding_version(receipt),
-            "upstream_dispatches": first, "duplicate_dispatches": repeated,
+            "core_service_commands": first, "duplicate_core_service_commands": repeated,
             "independent_readback": readback, "verified": ok}
 
 

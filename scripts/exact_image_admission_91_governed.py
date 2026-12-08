@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 import hashlib
 import http.client
@@ -177,6 +178,12 @@ TYPED_TABLE: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
                                                              "action": "select_option", "value": "Away"},
                                           {"state": "Away"}),
 }
+# HAMCP-638 R670-02: a fan or helper has no Core-side call counter (power's synthetic_service_calls
+# is power-only), so its one Core service call is proven by Core's own ``call_service`` bus event,
+# read over an own admin websocket subscribed before the first operation.  A peer count of zero
+# proves only that nothing reached ha-mcp.
+CORE_EVENT_TOOLS = frozenset({"control_fan", "control_helper"})
+EVENT_SETTLE_SECONDS = 0.5
 # Native typed control contract per public tool (HAMCP-638; the *_NATIVE_CONTRACT
 # constants in power/fan/helper_value contracts.py, asserted equal to the source
 # by tests).  The controls reach Core directly, so no ha-mcp contract is valid.
@@ -360,6 +367,15 @@ def _typed_problem(op: str, facts: dict[str, Any], readback: Any, context: dict[
         return "typed receipt is not bound to the disposable Core version"
     if facts.get("upstream_dispatches") != 0:
         return "typed control reached the ha-mcp peer"
+    if tool in CORE_EVENT_TOOLS:
+        # Core's own observation of the one service call (R670-02); a missing feed observes nothing.
+        if facts.get("core_event_subscription") is not True:
+            return "Core call_service subscription was not active for the operation"
+        observed, repeated = facts.get("core_call_events"), facts.get("duplicate_core_call_events")
+        if type(observed) is not int or observed != 1:
+            return "Core did not record exactly one call_service event for the public operation"
+        if type(repeated) is not int or repeated != 0:
+            return "duplicate request produced another Core call_service event"
     if facts.get("duplicate_dispatches") != 0 or facts.get("duplicate_same") is not True:
         return "duplicate request dispatched again or returned a different receipt"
     if facts.get("duplicate_read_ok") is not True:
@@ -1080,6 +1096,93 @@ class CoreSocket:
                 return reply.get("result")
 
 
+class CoreEvents:
+    """Core's ``call_service`` bus events over an own admin websocket (HAMCP-638 R670-02).
+
+    ``CoreSocket.command`` discards every non-result frame, so the observation has its own
+    connection and its own frame reader.  The subscription (an admin user is required for a
+    non-allowlisted event type) is confirmed before ``__aenter__`` returns, ahead of the first
+    operation; a reader that dies makes the feed inactive and the lane fails closed.
+    """
+
+    SUBSCRIPTION_ID = 1
+
+    def __init__(self, url: str, token: str):
+        self.url, self.token = url, token
+        self.events: list[tuple[str, str, tuple[str, ...]]] = []
+        self.subscribed, self.failed, self.reader, self.ws, self.client = False, False, None, None, None
+
+    @property
+    def active(self) -> bool:
+        return self.subscribed and not self.failed
+
+    async def __aenter__(self):
+        import aiohttp
+        self.client = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        try:
+            await self.attach(await self.client.ws_connect(harness_url(self.url)))
+        except BaseException:
+            await self.__aexit__()
+            raise
+        return self
+
+    async def __aexit__(self, *exc):
+        if self.reader is not None:
+            self.reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.reader
+        if self.ws is not None:
+            await self.ws.close()
+        if self.client is not None:
+            await self.client.close()
+
+    async def attach(self, ws) -> None:
+        self.ws = ws
+        require((await ws.receive_json()).get("type") == "auth_required", "core_events_no_auth_required")
+        await ws.send_json({"type": "auth", "access_token": self.token})
+        require((await ws.receive_json()).get("type") == "auth_ok", "core_events_auth_failed")
+        await ws.send_json({"id": self.SUBSCRIPTION_ID, "type": "subscribe_events", "event_type": "call_service"})
+        while True:
+            frame = await ws.receive_json()
+            if frame.get("id") == self.SUBSCRIPTION_ID and frame.get("type") == "result":
+                require(frame.get("success") is True, "core_events_subscribe_refused")
+                break
+            self.ingest(frame)
+        self.subscribed = True
+        self.reader = asyncio.ensure_future(self.read())
+
+    async def read(self) -> None:
+        try:
+            while True:
+                self.ingest(await self.ws.receive_json())
+        except Exception:
+            self.failed = True
+
+    def ingest(self, frame: Any) -> None:
+        if not isinstance(frame, dict) or frame.get("id") != self.SUBSCRIPTION_ID or frame.get("type") != "event":
+            return
+        event = frame.get("event")
+        if not isinstance(event, dict) or event.get("event_type") != "call_service":
+            return
+        data = event.get("data")
+        data = data if isinstance(data, dict) else {}
+        service_data = data.get("service_data")
+        entity = service_data.get("entity_id") if isinstance(service_data, dict) else None
+        entities = (entity,) if isinstance(entity, str) else tuple(entity) if isinstance(entity, list) else ()
+        self.events.append((str(data.get("domain")), str(data.get("service")), tuple(map(str, entities))))
+
+    def mark(self) -> int:
+        return len(self.events)
+
+    async def settle(self) -> None:
+        """Let Core's already-fired events reach the reader before they are counted."""
+
+        await asyncio.sleep(EVENT_SETTLE_SECONDS)
+
+    def count(self, since: int, domain: str, service: str, entity: str) -> int:
+        return sum(1 for d, s, entities in self.events[since:] if (d, s) == (domain, service) and entity in entities)
+
+
 async def core_state(client, core_url: str, token: str, entity: str) -> dict[str, Any]:
     async with client.get(harness_url(core_url, f"/api/states/{entity}"),
                           headers={"Authorization": f"Bearer {token}"}) as r:
@@ -1208,13 +1311,18 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
     record("dashboard_core_readback", core_request, config, config, {"expected": PATCHED_CONFIG})
 
 
-async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, core_url: str, token: str) -> None:
+async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, core_url: str, token: str,
+                     events: CoreEvents | None = None) -> None:
     import aiohttp
     from exact_image_admission_91_typed import operation_id
     section = plan.evidence[stage.typed_case]
     section["binding"]["core_version"] = plan.core["version"]
     context = case_context(stage.typed_case, {"binding": section["binding"], "core_version": plan.core["version"]})
     calls_seen: dict[str, int] = {}
+    # The feed must be live before the first operation; events of the preceding reset are drained here.
+    feed_live = events is not None and events.active
+    if events is not None:
+        await events.settle()
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as client:
         for entity in (LIGHT, SWITCH):
             initial = await core_state(client, core_url, token, entity)
@@ -1222,6 +1330,8 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
             calls_seen[entity] = int((initial.get("attributes") or {}).get("synthetic_service_calls") or 0)
         for op, (tool, base, expected) in TYPED_TABLE.items():
             arguments = dict(base, operation_id=operation_id())
+            domain, entity = base["entity_id"].split(".")[0], base["entity_id"]
+            event_mark = events.mark() if events is not None else 0
             mark = proxy.mark()
             request, response = await mcp_call(session, tool, arguments)
             receipt = data_of(response)
@@ -1247,8 +1357,16 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
                 if data_of(polled):
                     receipt = data_of(polled)
             first = calls(proxy.since(mark), SERVICE_TOOL)
+            first_events = None
+            if events is not None:
+                await events.settle()
+                first_events = events.count(event_mark, domain, base["action"], entity)
             _, duplicate = await mcp_call(session, tool, arguments)
             repeated = calls(proxy.since(mark), SERVICE_TOOL) - first
+            repeated_events = None
+            if events is not None:
+                await events.settle()
+                repeated_events = events.count(event_mark, domain, base["action"], entity) - first_events
             state = await core_state(client, core_url, token, base["entity_id"])
             extra = {}
             if tool == "control_power":
@@ -1263,6 +1381,8 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
                      "dispatch_intent_recorded": receipt.get("dispatch_intent_recorded"),
                      "core_binding_version": (receipt.get("core_binding") or {}).get("version"),
                      "upstream_dispatches": first, "duplicate_dispatches": repeated,
+                     "core_event_subscription": feed_live and events.active,
+                     "core_call_events": first_events, "duplicate_core_call_events": repeated_events,
                      "duplicate_same": durable(data_of(duplicate)) == durable(receipt),
                      "duplicate_read_ok": envelope_ok(duplicate),
                      "expected_extra": extra, "expected": want, "confirmation_reason": confirmation}
@@ -1330,6 +1450,7 @@ class LaneContext:
     upstream_version: str
     ingress: Callable[[str], Awaitable[dict[str, Any]]]
     host_probe: Callable[[str], Awaitable[int]]
+    events: CoreEvents | None = None
 
 
 CORE_RESET = (
@@ -1415,7 +1536,7 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
                               dashboard_flow(plan, stage, session, lane.proxy, lane.socket,
                                              lane.ingress, lane.host_probe))
                 await guarded(plan, stage.typed_case,
-                              typed_flow(plan, stage, session, lane.proxy, lane.core_url, lane.token))
+                              typed_flow(plan, stage, session, lane.proxy, lane.core_url, lane.token, lane.events))
     finally:
         staged["protocols"] = [item["protocol"] for item in lane.proxy.since(mark) if "protocol" in item]
         staged["peer_log"] = {"forwarded": lane.proxy.forwarded - forwarded,
@@ -1478,7 +1599,8 @@ async def run_lane(plan: Plan) -> None:
             await existing._advance_config_flow(client, token, "beta23_device_fixture", [{"slot": "a"}])
             await existing._advance_config_flow(client, token, "power_contract_fixture", [{}])
         await typed.wait_states(rest, FIXTURE_STATES)
-        async with CoreSocket(f"ws://127.0.0.1:{CORE_PORT}/api/websocket", token) as socket:
+        core_ws = f"ws://127.0.0.1:{CORE_PORT}/api/websocket"
+        async with CoreSocket(core_ws, token) as socket, CoreEvents(core_ws, token) as events:
             user = await socket.command({"type": "auth/current_user"})
             require(isinstance(user, dict) and user.get("is_owner") is True
                     and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(user.get("id"))) is not None, "core_owner_unknown")
@@ -1577,7 +1699,7 @@ async def run_lane(plan: Plan) -> None:
 
             lane = LaneContext(work=work, data=data, core_url=core_url, token=token, rest=rest, socket=socket,
                                proxy=proxy, peer_container=peer_container, upstream_version=package,
-                               ingress=ingress, host_probe=host_probe)
+                               ingress=ingress, host_probe=host_probe, events=events)
             await run_stages(plan, lane)
     finally:
         if proxy is not None:
