@@ -200,6 +200,7 @@ async def exercise(receipt, harness):
             item for item in entries
             if item.get("state") == "loaded" and not item.get("disabled_by")
             and item.get("source") != "ignore"
+            and item.get("supports_unload") is True
             and re.fullmatch(r"[A-Za-z0-9]{20,40}", str(item.get("entry_id", "")))
         ]
         return (entries, found) if found else None
@@ -212,7 +213,7 @@ async def exercise(receipt, harness):
             "reload_config_entry", False, reason="no_loaded_entry",
             inventory=[
                 {"domain": i.get("domain"), "state": i.get("state"),
-                 "source": i.get("source"), "id_length": len(str(i.get("entry_id"))),
+                 "source": i.get("source"), "supports_unload": i.get("supports_unload"), "id_length": len(str(i.get("entry_id"))),
                  "id_case": id_case(i.get("entry_id"))}
                 for i in inventory
             ],
@@ -240,6 +241,8 @@ async def exercise(receipt, harness):
                 and verified["status"] == "verified",
                 integration_domain=entry["domain"],
                 id_case=id_case(entry_id),
+                supports_unload=entry.get("supports_unload"),
+                candidates=sorted({c["domain"] for c in candidates}),
                 verify_status=verified["status"],
                 mismatch_fields=verified["mismatch_fields"],
             )
