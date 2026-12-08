@@ -30,8 +30,9 @@ async def get_configuration_definitions(
     loaded, dependency unavailable, transient, undetermined). UI-created
     entries are listed as not readable without a flow. The SQL db_url and any
     credential or !secret value are never returned; !include and packages are
-    disclosed, never followed. Any unreadable source makes the result partial
-    with reasons. Never changes, reloads or creates anything.
+    disclosed, never followed. core_version states the pinned reference Core
+    and the running Core and whether they match. Any unreadable source makes
+    the result partial with reasons. Never changes, reloads or creates anything.
     """
     metadata = {"provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
                 "fallback_occurred": False}

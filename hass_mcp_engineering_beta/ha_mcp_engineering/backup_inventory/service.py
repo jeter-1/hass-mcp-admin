@@ -30,7 +30,8 @@ def utc_now() -> datetime:
 # HAMCP-528: a continuation page keeps only these whole-read facts; the
 # summary, schedule, failures and signals are on the first page.
 LATER_PAGE_KEYS = (
-    "schema", "completeness", "omissions", "omission_reason_count", "redaction",
+    "schema", "completeness", "omissions", "omission_reason_count",
+    "completeness_reasons", "redaction",
     "sources", "observed_at",
 )
 # Room for the omission entry and count digits a page cut can add after the

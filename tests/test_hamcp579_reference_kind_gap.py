@@ -3,11 +3,13 @@
 Entity IDs are checked, service names are checked as ``service_name_check``
 states, and device IDs are not checked (devices: HAMCP-619). A client must not
 read a clean reply as proof that every device reference is valid.
-The reply says so in one ``explicit_limitations`` sentence on every page and detail level.
+The reply says so in one ``explicit_limitations`` sentence on the first page at every detail level;
+a continuation page carries a warning that points to the first page instead (HAMCP-648).
 These tests run the real integrity service over a synthetic home that calls a
 service that does not exist and names a device that does not exist, and prove:
 
-* the gap is stated on every detail level and on a continuation page;
+* the gap is stated on every detail level of the first page, and a continuation page
+  points to the first page instead of repeating it;
 * the gap is stated even when the reply has no finding at all;
 * the reply has no device finding type and never names a device ID, so the
   sentence is not hiding a device check that already ran;
@@ -59,14 +61,20 @@ class ReferenceKindGapTests(Harness):
                 data = (await self.integrity(detail_level=level)).data
                 self.assertEqual(len(stated(data, GAP)), 1)
 
-    async def test_the_gap_is_stated_on_a_continuation_page(self):
+    async def test_a_continuation_page_points_to_the_first_page_for_the_gap(self):
         await self.setup_home(home(scripts=gap_scripts()))
         first = (await self.integrity(limit=1)).data
         cursor = first["pagination"]["next_cursor"]
         self.assertTrue(cursor)
-        second = (await self.integrity(limit=1, cursor=cursor)).data
-        for data in (first, second):
-            self.assertEqual(len(stated(data, GAP)), 1)
+        second_result = await self.integrity(limit=1, cursor=cursor)
+        second = second_result.data
+        self.assertEqual(len(stated(first, GAP)), 1)
+        # HAMCP-648: a continuation page does not repeat the limitations; it
+        # says they are on the first page of the result set.
+        self.assertNotIn("explicit_limitations", second)
+        self.assertEqual(second.get("envelope"), "continuation")
+        self.assertTrue(any("limitations" in w and "first page" in w
+                            for w in second_result.warnings))
 
     async def test_the_gap_is_stated_when_the_reply_has_no_finding(self):
         await self.setup_home(home(scripts=gap_scripts()))
