@@ -179,7 +179,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "get_recorder_settings", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "recorder_settings_read_v1", "direct_write_allowed": False,
     },
     {
@@ -193,7 +193,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "get_configuration_definitions", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "configuration_definitions_read_v1", "direct_write_allowed": False,
     },
     {

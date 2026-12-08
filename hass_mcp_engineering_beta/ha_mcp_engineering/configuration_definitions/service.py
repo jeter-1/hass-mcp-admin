@@ -247,7 +247,6 @@ class ConfigurationDefinitionsService:
 
         # 1. YAML definitions, then packages, through the admitted reader.
         reader = self.yaml_reader_factory() if self.yaml_reader_factory else None
-        yaml_reads = 0
         envelopes: dict[str, dict | None] = {}
         yaml_complete = True
         # Each YAML definition source not read whole (M3): absence is never
@@ -255,7 +254,6 @@ class ConfigurationDefinitionsService:
         yaml_gaps: list[str] = []
         for path in paths_for(entity_ids, integrations):
             envelope, failure = await self._yaml(reader, path, authority)
-            yaml_reads += reader is not None
             envelopes[path] = envelope
             complete = envelope is not None and envelope["completeness"] == "complete"
             yaml_complete &= complete
@@ -266,13 +264,11 @@ class ConfigurationDefinitionsService:
                 yaml_gaps.append(f"source_{'failed' if envelope is None else 'partial'}:"
                                  f"configuration_yaml:{path}")
         packages, packages_failure = await self._yaml(reader, "homeassistant.packages", authority)
-        yaml_reads += reader is not None
         core, core_failure, homeassistant_read = None, None, False
         if packages is not None and not packages["found"]:
             # Only the node type and whether a ``packages`` key exists are
             # used; nothing else from ``homeassistant`` is kept or returned.
             core, core_failure = await self._yaml(reader, "homeassistant", authority)
-            yaml_reads += 1
             homeassistant_read = True
         package_state = packages_status(packages, packages_failure, core, core_failure)
         del core, packages
@@ -461,7 +457,7 @@ class ConfigurationDefinitionsService:
                 "yaml_reader": reader.provenance if reader is not None else None,
             },
             "sources": sources,
-            "upstream_calls": yaml_reads,
+            "upstream_calls": 0,
         }
         result = self._finish(report, omissions, omit)
         if telemetry:
@@ -469,7 +465,7 @@ class ConfigurationDefinitionsService:
             telemetry.result_status = "success" if result["complete"] else "partial"
             telemetry.completeness = result["completeness"]
             telemetry.audit_context.update(
-                provider="engineering", upstream_calls=yaml_reads, fallback="none",
+                provider="engineering", upstream_calls=0, fallback="none",
                 source_outcomes=[{"source": s["source"], "status": s["status"],
                                   "reason": s["reason"]} for s in sources],
                 entity_count=len(entity_ids),

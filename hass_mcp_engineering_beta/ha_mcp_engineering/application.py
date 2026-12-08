@@ -226,6 +226,7 @@ def create_application(
     from .history_slices.native import reader_factory as history_reader_factory
     from .search.core_reads import CoreReadSession
     from .tools.search import SEARCH
+    from .search import config_files
     server = get_registered_server()
     audit = AuditLogger(
         settings.audit_path,
@@ -240,11 +241,12 @@ def create_application(
     )
     INTEGRATION_INSPECTION.configure(HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings)
     BACKUP_INVENTORY.configure(HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings)
-    # HAMCP-132: the YAML reader route is captured per request; before
-    # admission the factory returns None and the source is unavailable.
+    # HAMCP-132/642: the native YAML reader (the configuration mount), one
+    # fixed path set per purpose; no upstream route is involved.
     RECORDER_SETTINGS.configure(
         HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings,
-        yaml_reader_factory=lambda: UPSTREAM_READ_GATEWAY.yaml_config_reader(audit=audit),
+        yaml_reader_factory=lambda: config_files.native_yaml_config_reader(
+            audit=audit, purpose="recorder_settings", known_secrets=SEARCH.known_secrets),
     )
     # HAMCP-232/145 §4b: dormant until a signed registry admits the profile.
     SCRIPT_TRACES.configure(HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings)
@@ -258,8 +260,8 @@ def create_application(
                                     CORE_READMISSION, settings)
     CONFIGURATION_DEFINITIONS.configure(
         HomeAssistantRestClient(settings), HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings,
-        yaml_reader_factory=lambda: UPSTREAM_READ_GATEWAY.yaml_config_reader(
-            audit=audit, purpose="configuration_definitions"),
+        yaml_reader_factory=lambda: config_files.native_yaml_config_reader(
+            audit=audit, purpose="configuration_definitions", known_secrets=SEARCH.known_secrets),
     )
     AUTOMATION_BASELINE_CAPTURE.configure(settings, CORE_READMISSION)
     # HAMCP-225: no I/O here; the trace watch poller starts with the listeners
@@ -438,7 +440,8 @@ def create_application(
     )
     # HAMCP-264: the reviewed YAML reader under its own dependency_index purpose, diagnostic only.
     DEPENDENCY_ANALYSIS.require().index.provider.yaml_reader_factory = (
-        lambda: UPSTREAM_READ_GATEWAY.yaml_config_reader(audit=audit, purpose="dependency_index")
+        lambda: config_files.native_yaml_config_reader(
+            audit=audit, purpose="dependency_index", known_secrets=SEARCH.known_secrets)
     )
     FAN_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
     POWER_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)

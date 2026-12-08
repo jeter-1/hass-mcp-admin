@@ -2527,7 +2527,7 @@ NATIVE_YAML_READER_PURPOSES = {
     "configuration_definitions": (DEFINITION_YAML_PATHS, "configuration_definitions_yaml_read"),
     "dependency_index": (DEPENDENCY_YAML_PATHS, "dependency_index_yaml_read"),
 }
-NATIVE_YAML_PROVIDER = "config_mount"
+NATIVE_YAML_PROVIDER = "mounted_configuration"
 NATIVE_YAML_SOURCE = "mount"
 _PROVENANCE = (
     "configuration mount; includes and packages followed inside the mount; "
