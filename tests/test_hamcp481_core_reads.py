@@ -99,6 +99,17 @@ EXPECTED_TABLE = {
     # HAMCP-591 (Q-A, additive; C8): get_overview's Core version and repair issues.
     "core_config": ("websocket", "get_config", "core.basic_websocket_read", False, "info"),
     "repair_issues": ("websocket", "repairs/list_issues", "core.basic_websocket_read", False, "issues"),
+    # HAMCP-645 (D20 P1 and S1-S11; native reads ha-mcp serves today).
+    "config_entries": ("websocket", "config_entries/get", "core.basic_websocket_read", False, "rows"),
+    "log_levels": ("websocket", "logger/log_info", "core.basic_websocket_read", False, "rows"),
+    "entity_registry_rows": ("websocket", "config/entity_registry/list", "core.non_device_registry_read",
+                             True, "rows"),
+    "config_flows": ("websocket", "config_entries/flow/progress", "core.basic_websocket_read", False, "rows"),
+    "persons": ("websocket", "person/list", "core.basic_websocket_read", False, "persons"),
+    "todo_item_rows": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_item_rows"),
+    "calendar_events": ("rest", "GET /calendars/{entity_id}?start&end", "core.basic_rest_read", False,
+                        "calendar_events"),
+    "scene_config": ("rest", "GET /config/scene/config/{id}", "core.basic_rest_read", False, "scene_config"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -113,9 +124,13 @@ ATTESTING_CHECK = {
     # HAMCP-591: the same commands as ``label_registry`` and ``states``.
     "label_rows": "websocket_label_registry_list",
     "state_rows": "rest_states_list",
+    # HAMCP-645: the same command as ``entity_registry``.
+    "entity_registry_rows": "websocket_entity_registry_list",
 }
-# HAMCP-501 W6 S1 b+: the body reads native search no longer has.
-REMOVED_READS = ("automation_config", "script_config", "scene_config")
+# HAMCP-501 W6 S1 b+: the body reads native search no longer has. HAMCP-645
+# (Josh D20 S-decisions) re-adds one scene's stored configuration as the
+# read-only GET ``scene_config``; the automation and script bodies stay removed.
+REMOVED_READS = ("automation_config", "script_config")
 
 
 def state(entity_id, value="on"):
@@ -180,6 +195,12 @@ def healthy():
              "title": "Synthetic", "icon": None, "require_admin": False, "show_in_sidebar": True}],
         "lovelace/config": lambda payloads: [(True, {"views": [{"title": "Synthetic"}]})
                                              for _ in payloads],
+        # HAMCP-645: synthetic Core 2026.12.0 rows kept whole.
+        "config_entries/get": [{"entry_id": "01JSYNTHETICENTRY1", "domain": "synthetic", "title": "Synthetic",
+                                "state": "loaded"}],
+        "logger/log_info": [{"domain": "homeassistant.components.synthetic", "level": 10}],
+        "config_entries/flow/progress": [{"flow_id": "synthetic_flow", "handler": "synthetic",
+                                          "context": {"source": "user"}, "step_id": "user"}],
     }
 
 
@@ -311,8 +332,12 @@ class ContractTableTests(unittest.TestCase):
             # HAMCP-591 C8: ``get_config`` and ``repairs/list_issues`` only
             # read (Core 2026.11.3 ``websocket_api/commands.py`` and
             # ``components/repairs/websocket_api.py``; no admin check).
+            # HAMCP-645: ``config_entries/get``, ``logger/log_info`` and
+            # ``config_entries/flow/progress`` only read (Core 2026.12.0);
+            # the two REST commands are GET routes with a placeholder tail.
             self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
-                                 "get_config", "list_issues"},
+                                 "get_config", "list_issues", "get", "log_info", "progress",
+                                 "{entity_id}?start&end", "{id}"},
                           read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -357,11 +382,14 @@ class ContractTableTests(unittest.TestCase):
         # no automation, script or scene configuration body is read natively.
         for name in REMOVED_READS:
             self.assertNotIn(name, c.READS)
-        for attribute in ("AUTOMATION_ENTITY", "SCRIPT_ENTITY", "SCENE_CONFIG_ID", "AUTOMATION_CONFIGURATION"):
+        for attribute in ("AUTOMATION_ENTITY", "SCRIPT_ENTITY", "AUTOMATION_CONFIGURATION"):
             self.assertFalse(hasattr(c, attribute), attribute)
-        for attribute in ("project_config", "project_scene_config"):
-            self.assertFalse(hasattr(r, attribute), attribute)
-        self.assertFalse(hasattr(CoreReadSession, "scene_config"))
+        self.assertFalse(hasattr(r, "project_config"))
+        # HAMCP-645 (Josh D20): one scene's stored configuration is a bounded,
+        # read-only GET again; no automation or script body method exists.
+        self.assertTrue(hasattr(CoreReadSession, "scene_config"))
+        for attribute in ("automation_config", "script_config"):
+            self.assertFalse(hasattr(CoreReadSession, attribute), attribute)
         # HAMCP-447: a dashboard configuration is scored and dropped, never kept.
         # HAMCP-591: ``scoped_rows`` is the category registry list by scope;
         # ``listed``, ``info`` and ``exposure_entries`` are the dashboard
@@ -371,9 +399,10 @@ class ContractTableTests(unittest.TestCase):
         # values only); ``issues`` is the repairs list (HAMCP-591 C8).
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
-                          "exposure_entries", "todo_items", "subscription", "issues"})
+                          "exposure_entries", "todo_items", "subscription", "issues", "persons",
+                          "todo_item_rows", "calendar_events", "scene_config"})
         for read in c.READS.values():
-            self.assertNotIn(read.command, {"automation/config", "script/config", "GET /config/scene/config/{}"})
+            self.assertNotIn(read.command, {"automation/config", "script/config"})
 
     def test_rest_routes_are_already_reviewed_get_routes(self):
         # No ``clients/paths.py`` change: the one REST read passes the existing route table.
@@ -383,9 +412,16 @@ class ContractTableTests(unittest.TestCase):
         # HAMCP-591: ``state_rows`` is the same reviewed route.
         self.assertEqual(r.rest_route("state_rows"), r.rest_route("states"))
         self.assertEqual(c.READS["state_rows"].command, c.READS["states"].command)
-        # Only ``states`` and ``state_rows`` have a route; S1 b+ removed the
-        # scene configuration GET.
-        for name, arguments in (("states", ("x",)), ("scene_config", ()), ("scene_config", ("abc_1",)),
+        # HAMCP-645 (D20; ``/calendars/{}`` is the one added template, D23):
+        # one scene's stored configuration and one calendar's events are GET
+        # routes; every other name, and any wrong argument count, is refused.
+        scene = require_route(r.rest_route("scene_config", "abc_1"), "GET")
+        self.assertEqual(scene.template, "/config/scene/config/{}")
+        calendar = require_route(r.rest_route("calendar_events", "calendar.synthetic", "2026-12-09T00:00:00Z",
+                                              "2026-12-10T00:00:00Z"), "GET")
+        self.assertEqual(calendar.template, "/calendars/{}")
+        for name, arguments in (("states", ("x",)), ("scene_config", ()), ("scene_config", ("abc_1", "x")),
+                                ("calendar_events", ()), ("calendar_events", ("calendar.synthetic",)),
                                 ("area_registry", ()), ("search_related", ("light.kitchen",)),
                                 ("state_rows", ("x",)), ("category_rows", ()), ("label_rows", ())):
             with self.subTest(name=name, arguments=arguments), self.assertRaises(c.CoreReadError) as error:
@@ -865,7 +901,8 @@ class EntityEntriesTests(Base):
 class ReachabilityTests(unittest.TestCase):
     def test_core_reads_import_only_reviewed_modules(self):
         for module, allowed in (
-            ("core_contracts", {"__future__", "dataclasses", "re", "types", "entity_ids", "errors"}),
+            # HAMCP-645: ``datetime`` only to order a calendar window (stdlib).
+            ("core_contracts", {"__future__", "dataclasses", "datetime", "re", "types", "entity_ids", "errors"}),
             ("core_reads", {"__future__", "asyncio", "dataclasses", "datetime", "types", "typing",
                             "clients.paths", "entity_ids", "errors", "observability",
                             "request_context", None}),
