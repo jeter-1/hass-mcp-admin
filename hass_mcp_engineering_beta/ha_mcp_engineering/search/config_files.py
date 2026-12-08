@@ -2308,8 +2308,16 @@ class _Plain:
 def _lookup(mapping: dict[Any, Any], segment: str) -> tuple[bool, Any]:
     if segment in mapping:
         return True, mapping[segment]
-    if segment.isdigit() and int(segment) in mapping and type(int(segment)) is int:
-        return True, mapping[int(segment)]
+    # Python treats True == 1 and False == 0, so a membership test would let
+    # the segment "1" reach a YAML 1.1 boolean key (``on:``). Match each key by
+    # its own type instead: an integer key by its canonical decimal spelling,
+    # a boolean key by the spelling the rendered tree shows ("True"/"False").
+    for key, value in mapping.items():
+        if type(key) is bool:
+            if segment == str(key):
+                return True, value
+        elif type(key) is int and segment == str(key):
+            return True, value
     return False, None
 
 

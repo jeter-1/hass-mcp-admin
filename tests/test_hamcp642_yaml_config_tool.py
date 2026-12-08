@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import builtins
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -89,12 +91,27 @@ def call(files, arguments, *, links=None, known=(), patch_known=True):
                 opened.append(rel)
             return real_open(path_, *args, **kwargs)
 
+        real_builtin_open = builtins.open
+
+        def tracking_builtin(path_, *args, **kwargs):
+            # open()/io.open() never reach os.open's patch; record them too.
+            if isinstance(path_, (str, bytes, os.PathLike)):
+                try:
+                    rel = os.path.relpath(os.fsdecode(path_), mount)
+                except (TypeError, ValueError):
+                    rel = ".."
+                if not rel.startswith(".."):
+                    opened.append(rel)
+            return real_builtin_open(path_, *args, **kwargs)
+
         telemetry, token = begin_request()
         try:
             with (
                 mock.patch.object(config_files, "DEFAULT_BASES", ((os.fspath(mount), "mount_config"),)),
                 mock.patch.object(yaml_config.SEARCH, "known_secrets", tuple(known)),
                 mock.patch.object(os, "open", tracking),
+                mock.patch.object(builtins, "open", tracking_builtin),
+                mock.patch.object(io, "open", tracking_builtin),
             ):
                 reply = asyncio.run(yaml_config.ha_config_get_yaml(arguments))
         finally:

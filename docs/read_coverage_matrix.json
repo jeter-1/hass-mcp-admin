@@ -316,7 +316,7 @@
      "id": "RCG-001",
      "missing": "YAML-defined automations (automations.yaml without ids / packages) stored config",
      "requirement_type": "new_reader_contract",
-     "requirement": "The YAML adapter fixes the file to configuration.yaml, its L2 deny floor includes packages, and it returns !include as text without following it; a reader purpose only selects dotted paths inside that adapter, so a purpose alone reaches none of these files. Closure needs an explicitly reviewed extension or a new bounded file-reader contract (fixed allowlist, size bounds, !secret never resolved) with any adapter and admission work, then an audited purpose. No Core profile is implied. HAMCP-264 covers packages; automation YAML without ids is not named in any register row.",
+     "requirement": "The native YAML reader (HAMCP-642) fixes the root to configuration.yaml, follows !include and !include_dir_* and merges packages only inside the configuration mount, and never resolves !secret; a file is read only when an in-mount include or a package merge reaches it from configuration.yaml, and a file nothing there reaches is not read. A reader purpose only selects dotted paths inside that reader, so a purpose alone reaches no other file. Closure of the remaining gap needs an explicitly reviewed extension or a new bounded file-reader contract (fixed allowlist, size bounds, !secret never resolved) with any adapter and admission work, then an audited purpose. No Core profile is implied. HAMCP-264 covers packages; automation YAML without ids is not named in any register row.",
      "register": [
       "HAMCP-264"
      ],
@@ -1031,7 +1031,7 @@
      "id": "RCG-009",
      "missing": "Group YAML in packages/ or !include files",
      "requirement_type": "new_reader_contract",
-     "requirement": "As RCG-016: The YAML adapter fixes the file to configuration.yaml, its L2 deny floor includes packages, and it returns !include as text without following it; a reader purpose only selects dotted paths inside that adapter, so a purpose alone reaches none of these files. Closure needs an explicitly reviewed extension or a new bounded file-reader contract (fixed allowlist, size bounds, !secret never resolved) with any adapter and admission work, then an audited purpose. No Core profile is implied.",
+     "requirement": "As RCG-016: The native YAML reader (HAMCP-642) fixes the root to configuration.yaml, follows !include and !include_dir_* and merges packages only inside the configuration mount, and never resolves !secret; a file is read only when an in-mount include or a package merge reaches it from configuration.yaml, and a file nothing there reaches is not read. A reader purpose only selects dotted paths inside that reader, so a purpose alone reaches no other file. Closure of the remaining gap needs an explicitly reviewed extension or a new bounded file-reader contract (fixed allowlist, size bounds, !secret never resolved) with any adapter and admission work, then an audited purpose. No Core profile is implied.",
      "register": [
       "HAMCP-264"
      ],
@@ -1368,7 +1368,7 @@
      "id": "RCG-014",
      "missing": "template: in packages/ and !include files",
      "requirement_type": "new_reader_contract",
-     "requirement": "As RCG-016: The YAML adapter fixes the file to configuration.yaml, its L2 deny floor includes packages, and it returns !include as text without following it; a reader purpose only selects dotted paths inside that adapter, so a purpose alone reaches none of these files. Closure needs an explicitly reviewed extension or a new bounded file-reader contract (fixed allowlist, size bounds, !secret never resolved) with any adapter and admission work, then an audited purpose. No Core profile is implied.",
+     "requirement": "As RCG-016: The native YAML reader (HAMCP-642) fixes the root to configuration.yaml, follows !include and !include_dir_* and merges packages only inside the configuration mount, and never resolves !secret; a file is read only when an in-mount include or a package merge reaches it from configuration.yaml, and a file nothing there reaches is not read. A reader purpose only selects dotted paths inside that reader, so a purpose alone reaches no other file. Closure of the remaining gap needs an explicitly reviewed extension or a new bounded file-reader contract (fixed allowlist, size bounds, !secret never resolved) with any adapter and admission work, then an audited purpose. No Core profile is implied.",
      "register": [
       "HAMCP-264"
      ],
@@ -1482,7 +1482,7 @@
      "id": "RCG-016",
      "missing": "packages/ directory contents and !include targets",
      "requirement_type": "new_reader_contract",
-     "requirement": "The YAML adapter fixes the file to configuration.yaml, its L2 deny floor includes packages, and it returns !include as text without following it; a reader purpose only selects dotted paths inside that adapter, so a purpose alone reaches none of these files. Closure needs an explicitly reviewed extension or a new bounded file-reader contract (fixed allowlist, size bounds, !secret never resolved) with any adapter and admission work, then an audited purpose. No Core profile is implied.",
+     "requirement": "The native YAML reader (HAMCP-642) fixes the root to configuration.yaml, follows !include and !include_dir_* and merges packages only inside the configuration mount, and never resolves !secret; a file is read only when an in-mount include or a package merge reaches it from configuration.yaml, and a file nothing there reaches is not read. A reader purpose only selects dotted paths inside that reader, so a purpose alone reaches no other file. Closure of the remaining gap needs an explicitly reviewed extension or a new bounded file-reader contract (fixed allowlist, size bounds, !secret never resolved) with any adapter and admission work, then an audited purpose. No Core profile is implied.",
      "register": [
       "HAMCP-264"
      ],

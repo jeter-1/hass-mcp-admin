@@ -24,6 +24,7 @@ unmistakable placeholder. No network, no live Home Assistant.
 from __future__ import annotations
 
 import builtins
+import io
 import os
 from pathlib import Path
 import sys
@@ -68,9 +69,23 @@ def _read(files: dict[str, str], yaml_path: str, *, known_secrets: tuple[str, ..
                 opened.append(rel)
             return real_open(path, *args, **kwargs)
 
+        real_builtin_open = builtins.open
+
+        def tracking_builtin_open(path, *args, **kwargs):
+            # A read through open() or io.open() never reaches os.open's patch;
+            # record it the same way so "never opened" holds for either route.
+            if isinstance(path, (str, bytes, os.PathLike)):
+                try:
+                    rel = os.path.relpath(os.fsdecode(path), mount)
+                except (TypeError, ValueError):
+                    rel = None
+                if rel is not None and not rel.startswith(".."):
+                    opened.append(rel)
+            return real_builtin_open(path, *args, **kwargs)
+
         with mock.patch.object(os, "open", tracking_open), mock.patch.object(
-            builtins, "open", wraps=builtins.open
-        ):
+            builtins, "open", tracking_builtin_open
+        ), mock.patch.object(io, "open", tracking_builtin_open):
             result = config_files.read_yaml_path(  # planned API (642)
                 yaml_path=yaml_path,
                 known_secrets=tuple(known_secrets),
@@ -171,6 +186,61 @@ class YamlOneOneScalars(unittest.TestCase):
         self.assertIs(result.value["flag"], True)
         self.assertEqual(result.value["octal"], 8)
         self.assertEqual(result.value["text"], "no")
+
+
+class BooleanAndIntegerKeys(unittest.TestCase):
+    """YAML 1.1 reads ``on:``/``off:`` as boolean keys; Python has True == 1."""
+
+    FILES = {
+        "configuration.yaml": (
+            "sample:\n  on: first\n  off: second\n  name: third\n"
+            "other:\n  1: one\n  2: two\n"
+        )
+    }
+
+    def test_boolean_keys_are_addressed_by_the_rendered_spelling(self) -> None:
+        result, _ = _read(self.FILES, "sample.True")
+        self.assertIs(result.found, True)
+        self.assertEqual(result.value, "first")
+        result, _ = _read(self.FILES, "sample.False")
+        self.assertIs(result.found, True)
+        self.assertEqual(result.value, "second")
+
+    def test_one_and_zero_do_not_reach_a_boolean_key(self) -> None:
+        for segment in ("1", "0", "01", "00"):
+            result, _ = _read(self.FILES, f"sample.{segment}")
+            self.assertIs(result.found, False, segment)
+            self.assertIsNone(result.value, segment)
+
+    def test_a_real_integer_key_is_still_reached_by_its_number(self) -> None:
+        result, _ = _read(self.FILES, "other.1")
+        self.assertIs(result.found, True)
+        self.assertEqual(result.value, "one")
+        result, _ = _read(self.FILES, "other.01")
+        self.assertIs(result.found, False)
+
+    def test_a_boolean_key_is_not_reached_by_an_integer_keys_spelling(self) -> None:
+        result, _ = _read(self.FILES, "other.True")
+        self.assertIs(result.found, False)
+
+
+class UnreadIncludeUnderConnectionKey(unittest.TestCase):
+    def test_an_unread_include_is_not_labeled_a_connection_string(self) -> None:
+        files = {
+            "configuration.yaml": "recorder:\n  db_url: !include secrets.yaml\n",
+            "secrets.yaml": f"db_url: {SECRET_VALUE}\n",
+        }
+        result, opened = _read(files, "recorder")
+        self.assertNotIn("secrets.yaml", opened)
+        self.assertIn("secrets_yaml_not_opened", result.not_read)
+        self.assertNotIn("connection_string", repr(result.value).lower())
+        self.assertNotIn(SECRET_VALUE, repr(result))
+        self.assertIsNone(result.value["db_url"])
+
+    def test_a_connection_string_value_is_still_withheld(self) -> None:
+        files = {"configuration.yaml": "recorder:\n  db_url: mysql://u:p@h/db\n"}
+        result, _ = _read(files, "recorder")
+        self.assertNotIn("u:p@", repr(result))
 
 
 class AbsentAndRaw(unittest.TestCase):

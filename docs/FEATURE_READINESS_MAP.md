@@ -178,12 +178,15 @@ These apply to every row and are not repeated:
     purpose. The gateway's purpose reader only
     selects fixed dotted paths inside that adapter.
   - **Package and `!include` traversal** (RCG-001, RCG-009, RCG-014,
-    RCG-016): the adapter fixes the file to `configuration.yaml`, denies
-    `packages`, and never follows `!include`. No admitted reader reaches
-    these files. Reading them needs an explicitly reviewed extension or a
-    new bounded file-reader contract, with its adapter and admission work.
-    A purpose alone cannot do it, and selecting ha-mcp 8.5.0 does not
-    satisfy it. No Core profile is implied.
+    RCG-016): the native reader (HAMCP-642) fixes the root to
+    `configuration.yaml`, follows `!include` and `!include_dir_*` and merges
+    packages inside the mount, and never resolves `!secret`. A file is read
+    only when an in-mount include or a package merge reaches it from
+    `configuration.yaml`; a file nothing there reaches is not read. Reading
+    such a file needs an explicitly reviewed extension or a new bounded
+    file-reader contract, with its adapter and admission work. A purpose
+    alone cannot do it, and selecting ha-mcp 8.5.0 does not satisfy it. No
+    Core profile is implied.
 - **Write commands:** none.
 - **Readback:** not applicable. Completeness must be truthful per source.
   UI template helpers stay out of scope, as the register states; this map
