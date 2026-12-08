@@ -36,6 +36,13 @@ RESOURCE_CURSORS = CursorCodec(contracts.DASHBOARD_RESOURCES.name)
 EXPOSURE_LIST_CURSORS = CursorCodec(contracts.ASSISTANT_EXPOSURE_LIST.name)
 ZONE_CURSORS = CursorCodec(contracts.ZONES.name)
 TODO_CURSORS = CursorCodec(contracts.TODO_LISTS.name)
+CONFIG_ENTRY_CURSORS = CursorCodec(contracts.CONFIG_ENTRIES.name)
+REPAIR_CURSORS = CursorCodec(contracts.REPAIRS.name)
+DEAD_ENTITY_CURSORS = CursorCodec(contracts.DEAD_ENTITIES.name)
+CONFIG_FLOW_CURSORS = CursorCodec(contracts.CONFIG_FLOWS.name)
+PERSON_CURSORS = CursorCodec(contracts.PERSONS.name)
+TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
+CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -64,6 +71,21 @@ _ZONES_PARTIAL = ("The zone list is partial: see partial_reasons and each zone's
                   "and source.")
 _TODO_PARTIAL = ("The to-do list list is partial: see partial_reasons and each list's invalid_fields "
                  "and item_counts.")
+_CONFIG_ENTRIES_PARTIAL = ("The config entry list is partial: see partial_reasons and each entry's "
+                           "invalid_fields and log_level.")
+_REPAIRS_PARTIAL = "The repair list is partial: see partial_reasons and each issue's invalid_fields."
+_DEAD_PARTIAL = ("The dead entity list is partial: see partial_reasons and each entity's "
+                 "invalid_fields and since_basis.")
+_FLOWS_PARTIAL = ("The config flow list is partial: see partial_reasons and each flow's "
+                  "invalid_fields.")
+_PERSONS_PARTIAL = ("The person list is partial: see partial_reasons and each person's "
+                    "invalid_fields and device_trackers.")
+_TODO_ITEMS_PARTIAL = ("The to-do item list is partial: see partial_reasons and each item's "
+                       "invalid_fields.")
+_CALENDAR_EVENTS_PARTIAL = ("The calendar event list is partial: see partial_reasons and each event's "
+                            "invalid_fields.")
+_SCENE_CONFIG_PARTIAL = ("The scene configuration is partial: see partial_reasons and "
+                         "invalid_fields.")
 _HEALTH_PARTIAL = ("The system health answer is partial: see partial_reasons, stream, domain_status "
                    "and invalid_fields.")
 _OVERVIEW_PARTIAL = ("The overview is partial: see partial_reasons, the null parts and "
@@ -116,7 +138,7 @@ async def list_scenes(
     Each scene's entity_id, name, icon, scene_id (the stored id of a UI
     scene; null for most integration scenes), platform (from the entity
     registry, with platform_status), member_count and entity_ids (its
-    member entities, first 200, with entity_ids_truncated). A scene's body,
+    member entities, up to 1000, with entity_ids_truncated). A scene's body,
     its state (the time it was last activated) and its context are never
     returned. Pages in entity_id order: pass next_cursor back as cursor
     while has_more is true; a changed scene set refuses the cursor. An
@@ -185,7 +207,7 @@ async def list_groups(
     """List Home Assistant old-style groups (group.* entities). Read-only.
 
     Each group's entity_id, object_id, friendly_name, icon, state,
-    member_count and entity_ids (its members, first 200, with
+    member_count and entity_ids (its members, up to 1000, with
     entity_ids_truncated), order, auto (true for a group a service
     created), last_changed, last_updated, last_reported and context (id,
     parent_id, user_id). Group helpers of other domains (light.*, switch.*
@@ -309,7 +331,7 @@ async def list_zones(
     latitude and longitude (unrounded) and the person and device tracker
     ids in it with their full counts. The location and ids are personal
     data: personal_data names the ones a zone returns. Each id list keeps
-    its first 200 ids (member_list_truncated says more exist). Pages in
+    its first 1000 ids (member_list_truncated says more exist). Pages in
     entity_id order: pass
     next_cursor back as cursor while has_more is true; a changed zone set
     refuses the cursor. An unreadable entity registry or an unexpected
@@ -343,6 +365,201 @@ async def list_todo_lists(
     return await _run(contracts.TODO_LISTS, "Returned to-do lists.", _TODO_PARTIAL,
                       {"limit": limit, "cursor": cursor},
                       lambda request, **kwargs: service.list_todo_lists(request, codec=TODO_CURSORS, **kwargs))
+
+
+async def list_config_entries(
+    domain: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[a-z0-9_]+$")] = None,
+    state: Annotated[str | None, Field(strict=True, max_length=32, pattern=r"^[a-z_]+$")] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant config entries with their status. Read-only.
+
+    Every entry is listed, whatever its state: entry_id, domain, title,
+    state (loaded, setup_error, migration_error, setup_retry, not_loaded,
+    failed_unload or setup_in_progress), reason (why a failed entry
+    failed; null when none), error_reason_translation_key, source,
+    disabled_by, the support and preference flags, num_subentries,
+    created_at and modified_at (Unix times), and log_level (the integration
+    domain's effective log level name with log_level_value, the number;
+    null for a domain Core does not list). Pass domain or state to return
+    only those entries. An entry's data, options and unique_id are never
+    returned. Pages in entry_id order: pass next_cursor back as cursor
+    while has_more is true; a changed entry set refuses the cursor. An
+    unreadable log level read or an unexpected field makes the result
+    partial with reasons. Never creates, changes, reloads or deletes an
+    entry.
+    """
+
+    return await _run(contracts.CONFIG_ENTRIES, "Returned config entries.", _CONFIG_ENTRIES_PARTIAL,
+                      {"limit": limit, "cursor": cursor, **_present(domain=domain, state=state)},
+                      lambda request, **kwargs: service.list_config_entries(
+                          request, codec=CONFIG_ENTRY_CURSORS, **kwargs))
+
+
+async def list_repairs(
+    include_dismissed: Annotated[bool | None, Field(strict=True)] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant repair issues. Read-only.
+
+    Active issues by default; pass include_dismissed true to add the
+    dismissed ones. Each issue's repair_id (domain/issue_id), issue_id,
+    domain, severity (critical, error or warning; null when none),
+    translation_key, ignored (dismissed), dismissed_version, is_fixable,
+    breaks_in_ha_version, created and issue_domain. An issue's translation
+    placeholders and learn-more URL are not returned. Pages in repair_id
+    order: pass next_cursor back as cursor while has_more is true; a
+    changed issue set refuses the cursor. An unexpected field makes the
+    result partial with reasons. Never fixes, dismisses or deletes an
+    issue.
+    """
+
+    return await _run(contracts.REPAIRS, "Returned repairs.", _REPAIRS_PARTIAL,
+                      {"limit": limit, "cursor": cursor, **_present(include_dismissed=include_dismissed)},
+                      lambda request, **kwargs: service.list_repairs(
+                          request, codec=REPAIR_CURSORS, **kwargs))
+
+
+async def list_dead_entities(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant dead entities. Read-only.
+
+    kind stale_restored: a state Core restored and left unavailable (its
+    restored attribute is true). kind orphan: a registered entity that is
+    not disabled and has no state. Each entity's entity_id, kind, name,
+    platform, config_entry_id and since with since_basis (state_last_changed
+    for a stale state; registry_modified_at for an orphan, the registry
+    row's last change). A state's value and attributes are never returned.
+    Pages in entity_id order: pass next_cursor back as cursor while
+    has_more is true; a changed entity set refuses the cursor. An
+    unreadable entity registry lists only stale states and makes the result
+    partial. Never removes or changes an entity.
+    """
+
+    return await _run(contracts.DEAD_ENTITIES, "Returned dead entities.", _DEAD_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_dead_entities(
+                          request, codec=DEAD_ENTITY_CURSORS, **kwargs))
+
+
+async def list_config_flows(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant config flows in progress. Read-only.
+
+    The set-ups and discoveries waiting for a user step. Each flow's flow_id,
+    handler (the integration domain), source (for example user, discovery or
+    reauth) and step_id. A flow's context, title placeholders, unique id and
+    discovery details are not returned. Home Assistant allows this read to an
+    administrator only: with any other token the result is a
+    sources_unavailable refusal. Pages in flow_id order: pass next_cursor back
+    as cursor while has_more is true; a changed flow set refuses the cursor.
+    Never starts, continues or aborts a flow.
+    """
+
+    return await _run(contracts.CONFIG_FLOWS, "Returned config flows.", _FLOWS_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_config_flows(
+                          request, codec=CONFIG_FLOW_CURSORS, **kwargs))
+
+
+async def list_persons(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant people (the person helpers). Read-only.
+
+    Each person's person_id, name, source (storage: created in the UI; config:
+    from YAML), has_user (a login user is linked), has_picture and
+    device_trackers (the tracker entity ids, first 1000; a longer list sets
+    device_trackers_truncated and the member_list_truncated reason). The linked user id and the picture path are
+    not returned. Pages in person_id order: pass next_cursor back as cursor
+    while has_more is true; a changed person set refuses the cursor. Never
+    creates, changes or deletes a person.
+    """
+
+    return await _run(contracts.PERSONS, "Returned persons.", _PERSONS_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_persons(
+                          request, codec=PERSON_CURSORS, **kwargs))
+
+
+_CALENDAR_BOUND_PATTERN = (r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?"
+                           r"(?:Z|[+-]\d{2}:\d{2})$")
+
+
+async def get_calendar_events(
+    entity_id: Annotated[str, Field(strict=True, max_length=255, pattern=r"^calendar\.[a-z0-9_]{1,250}$")],
+    start: Annotated[str, Field(strict=True, max_length=40, pattern=_CALENDAR_BOUND_PATTERN)],
+    end: Annotated[str, Field(strict=True, max_length=40, pattern=_CALENDAR_BOUND_PATTERN)],
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List one Home Assistant calendar's events in a time window. Read-only.
+
+    entity_id is the calendar (a calendar.* entity); start and end are the
+    window, ISO 8601 date-times with an offset or Z (for example
+    2026-12-09T00:00:00Z), end after start. Each event's event_id, summary,
+    start, end, all_day, description, location and recurring flag, in Home
+    Assistant's order. event_id is the event's position and a short hash, not
+    Home Assistant's own uid, which is never returned. Pages: pass next_cursor
+    back as cursor while has_more is true; a changed event set refuses the
+    cursor. Never creates, changes or removes an event.
+    """
+
+    return await _run(contracts.CALENDAR_EVENTS, "Returned calendar events.", _CALENDAR_EVENTS_PARTIAL,
+                      {"limit": limit, "cursor": cursor,
+                       **_present(entity_id=entity_id, start=start, end=end)},
+                      lambda request, **kwargs: service.get_calendar_events(
+                          request, codec=CALENDAR_EVENT_CURSORS, **kwargs))
+
+
+async def get_todo_items(
+    entity_id: Annotated[str, Field(strict=True, max_length=255, pattern=r"^todo\.[a-z0-9_]{1,250}$")],
+    status: Annotated[str | None, Field(strict=True, max_length=16, pattern=r"^[a-z_]+$")] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List the items of one Home Assistant to-do list. Read-only.
+
+    entity_id is the to-do list (see list_todo_lists); status keeps only
+    needs_action or completed items. Each item's item_id, summary, status,
+    due and description, in Home Assistant's order. item_id is the item's
+    position and a short hash, not Home Assistant's own uid, which is never
+    returned. A status Home Assistant does not define is withheld and named in
+    partial_reasons. Pages: pass next_cursor back as cursor while has_more is
+    true; a changed item set refuses the cursor. Never adds, changes or
+    removes an item.
+    """
+
+    return await _run(contracts.TODO_ITEMS, "Returned to-do items.", _TODO_ITEMS_PARTIAL,
+                      {"limit": limit, "cursor": cursor, **_present(entity_id=entity_id, status=status)},
+                      lambda request, **kwargs: service.get_todo_items(
+                          request, codec=TODO_ITEM_CURSORS, **kwargs))
+
+
+async def get_scene_config(
+    config_id: Annotated[str, Field(strict=True, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+) -> str:
+    """Read the stored configuration of one Home Assistant UI scene. Read-only.
+
+    config_id is the scene's stored id (list_scenes returns it as scene_id).
+    Returns name, icon, entities (each member entity's stored target state and
+    attributes), entity_count and metadata. Home Assistant allows this read to
+    an administrator only, and only for a scene stored in the UI: with any
+    other token, a YAML scene or an unknown id the result is a
+    sources_unavailable refusal. Credential-like text is withheld and long
+    strings are shortened, as redaction reports. Never activates, saves or
+    deletes a scene.
+    """
+
+    return await _run(contracts.SCENE_CONFIG, "Returned the scene configuration.", _SCENE_CONFIG_PARTIAL,
+                      {"config_id": config_id}, service.get_scene_config)
 
 
 async def get_system_health() -> str:
@@ -447,6 +664,38 @@ def registered_zones_tool() -> Tool:
 
 def registered_todo_lists_tool() -> Tool:
     return _registered(list_todo_lists)
+
+
+def registered_config_entries_tool() -> Tool:
+    return _registered(list_config_entries)
+
+
+def registered_repairs_tool() -> Tool:
+    return _registered(list_repairs)
+
+
+def registered_dead_entities_tool() -> Tool:
+    return _registered(list_dead_entities)
+
+
+def registered_config_flows_tool() -> Tool:
+    return _registered(list_config_flows)
+
+
+def registered_persons_tool() -> Tool:
+    return _registered(list_persons)
+
+
+def registered_calendar_events_tool() -> Tool:
+    return _registered(get_calendar_events)
+
+
+def registered_todo_items_tool() -> Tool:
+    return _registered(get_todo_items)
+
+
+def registered_scene_config_tool() -> Tool:
+    return _registered(get_scene_config)
 
 
 def registered_system_health_tool() -> Tool:

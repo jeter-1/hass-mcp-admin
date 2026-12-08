@@ -812,7 +812,10 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("homeassistant/expose_entity/list", security_metadata.NEVER_SENT_COMMANDS)
         commands = {read.command for read in core.READS.values()}
         self.assertNotIn("homeassistant/expose_entity/list", commands)
-        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS))
+        # HAMCP-645: ``person/list`` is the dedicated ``persons`` read (a
+        # projection that withholds ``user_id`` and ``picture``); it stays in
+        # the governed-payload never-sent list, which this read does not use.
+        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS) - {"person/list"})
 
 
 class CoreRowTests(unittest.TestCase):

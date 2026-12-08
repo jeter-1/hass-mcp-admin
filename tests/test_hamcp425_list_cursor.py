@@ -35,6 +35,7 @@ from ha_mcp_engineering.providers.dispatch import CanonicalProviderDispatcher  #
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from ha_mcp_engineering.tools import governance as governance_tools  # noqa: E402
+from tests.random_run_support import masked  # noqa: E402
 
 
 def compact(value):
@@ -342,7 +343,9 @@ class BindingTests(ListHarness):
                 self.assertEqual(payload["v"], paging.CURSOR_VERSION)
                 self.assertEqual(payload["o"], 3)
                 self.assertEqual(payload["q"], codec.fingerprint(TOOLS[tool][5](**arguments)))
-                body = base64.urlsafe_b64decode(cursor.split(".")[0] + "==").decode("ascii")
+                # The keyed digests q and s are random hex: a short id such as d0034
+                # can sit inside one by chance (HAMCP-661), so search the rest.
+                body = masked(base64.urlsafe_b64decode(cursor.split(".")[0] + "==").decode("ascii"))
                 self.assertNotIn(arguments["query"], body)
                 for row in source:
                     self.assertNotIn(source_id(tool, row), body)

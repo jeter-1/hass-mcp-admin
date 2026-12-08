@@ -153,6 +153,14 @@ STATIC_CORE_TABLE = {
     "get_assistant_exposure": MAPPED,  # HAMCP-591: native, search.core_contracts entity_exposure_entries
     "list_assistant_exposure": MAPPED,  # HAMCP-600: native, entity_registry + entity_exposure_entries (needs the held routes.py entry)
     "list_zones": MAPPED,  # HAMCP-591: native, search.core_contracts states + entity_registry
+    "list_config_entries": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "list_repairs": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "list_dead_entities": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "list_config_flows": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "list_persons": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "get_todo_items": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "get_calendar_events": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "get_scene_config": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
     "list_todo_lists": MAPPED,  # HAMCP-591: native, search.core_contracts states + todo_items
     "get_system_health": MAPPED,  # HAMCP-591: native, search.core_contracts system_health
     "get_overview": MAPPED,  # HAMCP-591: native, search.core_contracts states, core_config, registries, repair_issues
@@ -283,7 +291,7 @@ class StaticCoreTableTests(unittest.TestCase):
     """The complete reviewed inventory is pinned."""
 
     def test_every_static_tool_is_classified_exactly(self):
-        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 112)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
         self.assertEqual(set(STATIC_CORE_TABLE), set(ENGINEERING_STATIC_TOOL_NAMES))
         for name, expected in sorted(STATIC_CORE_TABLE.items()):
             route = static_tool_core_route(name, {})

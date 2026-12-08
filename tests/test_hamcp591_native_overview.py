@@ -172,7 +172,7 @@ EXPECTED = {
     "repairs": [projected(ISSUE_A), projected(ISSUE_C)],
     "repairs_truncated": False,
     "updates": {"count": 2, "entity_ids": ["update.synthetic_core", "update.synthetic_os"],
-                "entity_ids_truncated": False},
+                "entity_ids_truncated": False, "basis": "state_on_only", "entity_ids_cap": 64},
     "withheld": list(contracts.OVERVIEW_WITHHELD),
     "invalid_fields": [],
 }
@@ -422,7 +422,8 @@ class ReplyTests(OverviewBase):
         self.values["/states"] = [state("update.synthetic_a", "On"), state("update.synthetic_b", "on "),
                                   state("update.synthetic_c", "unavailable"), state("binary_sensor.synthetic_on", "on")]
         reply = await self.read()
-        self.assertEqual(reply["updates"], {"count": 0, "entity_ids": [], "entity_ids_truncated": False})
+        self.assertEqual(reply["updates"], {"count": 0, "entity_ids": [], "entity_ids_truncated": False,
+                                           "basis": "state_on_only", "entity_ids_cap": 64})
 
     async def test_invalid_area_fields_count_as_absent_and_are_named(self):
         registry = overview_registry()
