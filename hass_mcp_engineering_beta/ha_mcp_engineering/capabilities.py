@@ -1347,7 +1347,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_zones", "capability": "configuration_definitions",
-        "required_semantics": "Zone entity ids, names, icons, radius, passive and editable flags, source (storage or not stored), latitude and longitude, and the person and device tracker ids (first 200 each, with their full counts and a truncation flag) with a personal_data marker naming the personal fields returned; PC-1 cursor pages; partial when a field drifts or the entity registry cannot answer.",
+        "required_semantics": "Zone entity ids, names, icons, radius, passive and editable flags, source (storage or not stored), latitude and longitude, and the person and device tracker ids (first 1000 each, with their full counts and a truncation flag) with a personal_data marker naming the personal fields returned; PC-1 cursor pages; partial when a field drifts or the entity registry cannot answer.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",

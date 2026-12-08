@@ -110,8 +110,15 @@ DEFAULT_LIMIT = 100
 MAX_LIMIT = 200
 # Untrusted text longer than this is shortened by the shared sanitizer.
 MAX_TEXT = 1024
-# A member list keeps its first entity ids; the rest are counted.
-MAX_MEMBERS = 200
+# Label and category text (HAMCP-601, goal D2: nothing lost): ha-mcp 9.2.0 does
+# not shorten it. This bounds it by the reply budget instead, and a cut is
+# disclosed (``truncated_text``). Every other list keeps ``MAX_TEXT``.
+MAX_REGISTRY_TEXT = 8192
+# A member list keeps its first entity ids; the rest are counted. ha-mcp 9.2.0
+# keeps every member; a list longer than this is disclosed
+# (``member_list_truncated``) and a row that cannot fit a reply is named in
+# ``omitted_ids``.
+MAX_MEMBERS = 1000
 # ``get_system_health`` keeps the first other-domain names; the rest are
 # counted (``ha_get_system_health``'s ``CAPS["other_domains"]``, test-bound).
 MAX_OTHER_DOMAINS = 64
@@ -170,6 +177,7 @@ class ListContract:
     partial_reasons: frozenset[str]
     filters: tuple[Filter, ...] = ()
     paged: bool = True  # False: no limit or cursor; one reply
+    max_text: int = MAX_TEXT  # the sanitizer's string bound for this list's rows
 
 
 _ROW_REASONS = frozenset({
@@ -208,6 +216,7 @@ LABELS = ListContract(
     identity="label_id",
     partial_reasons=_ROW_REASONS,
     filters=(Filter("label_id", LABEL_ID, False),),
+    max_text=MAX_REGISTRY_TEXT,
 )
 CATEGORIES = ListContract(
     name="list_categories",
@@ -220,6 +229,7 @@ CATEGORIES = ListContract(
     partial_reasons=_ROW_REASONS,
     # The scope pattern is the Core read's own (``core.CATEGORY_SCOPE``).
     filters=(Filter("scope", core.CATEGORY_SCOPE, True), Filter("category_id", CATEGORY_ID, False)),
+    max_text=MAX_REGISTRY_TEXT,
 )
 GROUPS = ListContract(
     name="list_groups",

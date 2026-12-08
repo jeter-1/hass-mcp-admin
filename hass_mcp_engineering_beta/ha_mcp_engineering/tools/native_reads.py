@@ -138,7 +138,7 @@ async def list_scenes(
     Each scene's entity_id, name, icon, scene_id (the stored id of a UI
     scene; null for most integration scenes), platform (from the entity
     registry, with platform_status), member_count and entity_ids (its
-    member entities, first 200, with entity_ids_truncated). A scene's body,
+    member entities, up to 1000, with entity_ids_truncated). A scene's body,
     its state (the time it was last activated) and its context are never
     returned. Pages in entity_id order: pass next_cursor back as cursor
     while has_more is true; a changed scene set refuses the cursor. An
@@ -207,7 +207,7 @@ async def list_groups(
     """List Home Assistant old-style groups (group.* entities). Read-only.
 
     Each group's entity_id, object_id, friendly_name, icon, state,
-    member_count and entity_ids (its members, first 200, with
+    member_count and entity_ids (its members, up to 1000, with
     entity_ids_truncated), order, auto (true for a group a service
     created), last_changed, last_updated, last_reported and context (id,
     parent_id, user_id). Group helpers of other domains (light.*, switch.*
@@ -331,7 +331,7 @@ async def list_zones(
     latitude and longitude (unrounded) and the person and device tracker
     ids in it with their full counts. The location and ids are personal
     data: personal_data names the ones a zone returns. Each id list keeps
-    its first 200 ids (member_list_truncated says more exist). Pages in
+    its first 1000 ids (member_list_truncated says more exist). Pages in
     entity_id order: pass
     next_cursor back as cursor while has_more is true; a changed zone set
     refuses the cursor. An unreadable entity registry or an unexpected
@@ -486,8 +486,8 @@ async def list_persons(
 
     Each person's person_id, name, source (storage: created in the UI; config:
     from YAML), has_user (a login user is linked), has_picture and
-    device_trackers (the tracker entity ids, first 200, with the
-    member_list_truncated reason). The linked user id and the picture path are
+    device_trackers (the tracker entity ids, first 1000; a longer list sets
+    device_trackers_truncated and the member_list_truncated reason). The linked user id and the picture path are
     not returned. Pages in person_id order: pass next_cursor back as cursor
     while has_more is true; a changed person set refuses the cursor. Never
     creates, changes or deletes a person.
