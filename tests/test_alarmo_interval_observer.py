@@ -44,7 +44,7 @@ WINDOW = support_window.load(ROOT)
 ALARMO_SLOTS = support_window.core_slots(WINDOW, support_window.ALARMO_SLOTS)
 SLOT_VERSIONS = {slot: WINDOW["core"][slot]["version"] for slot in ALARMO_SLOTS}
 SLOT_OF = {version: slot for slot, version in SLOT_VERSIONS.items()}
-# Single-slot checks use the current slot (Core 2026.11.3 today).
+# Single-slot checks use the current slot (Core 2026.12.0 today).
 CORE = WINDOW["core"]["current"]["version"]
 # HAMCP-462 fills the Core rollback and empties the candidate. Substitution
 # checks use an exact Core outside the window with a well-formed binding of its

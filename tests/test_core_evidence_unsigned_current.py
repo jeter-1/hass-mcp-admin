@@ -36,6 +36,35 @@ def window(version):
     return {'core': {'current': {'version': version}}}
 
 
+def assemble(prepared, base, case):
+    """Run w.assemble for one prepared acceptance case with every evidence group passing (synthetic receipts)."""
+    ctx_path = prepared / (case + '.json')
+    sha = e.digest(ctx_path.read_bytes())
+    value = e.read_json(ctx_path)
+    receipts = base / ('receipts-' + case); receipts.mkdir()
+    w.write(receipts / 'cleanup.json', {'clean': True, 'run': RUN, 'context_sha256': sha})
+    for name, ids in e.groups().items():
+        receipt = {'model': 'core-evidence-group-v1', 'group': name, 'passed': True, 'run': RUN,
+                   'release': value['provenance']['version'], 'context_sha256': sha, 'profiles': ids}
+        if name in e.LANE_GROUPS:
+            folder = receipts / w.producer_name(case, name); folder.mkdir()
+            w.write(folder / (name + '.json'), receipt)
+            w.write(folder / ('cleanup-' + name + '.json'),
+                    {'clean': True, 'run': RUN, 'context_sha256': sha, 'group': name,
+                     'owned': {'containers': ['hamcp-lane-' + name + '-core'], 'networks': ['hamcp-lane-' + name]}})
+        else:
+            w.write(receipts / (name + '.json'), receipt)
+    env = {**RUN, e.CONTEXT_ENV: str(ctx_path), 'CORE_EVIDENCE_CONTEXT_SHA256': sha,
+           'GITHUB_OUTPUT': str(base / ('out-' + case))}
+    with patch.dict(os.environ, env, clear=True):
+        w.assemble(prepared, receipts, case)
+    return e.read_json(receipts / 'candidate/core-candidate.json')
+
+
+def entry_ids(candidate):
+    return {x['version']: x['entry_id'] for x in candidate['envelope']['entries']}
+
+
 class Revocation:
     """A stand-in for a signed ReleaseRevocation; same release_identity / to_mapping surface."""
 
@@ -248,6 +277,37 @@ class AcceptancePrepare(unittest.TestCase):
         self.assertEqual((coverage['provenance']['version'], coverage['predecessor'], coverage['mode']),
                          ('2026.11.3', '2026.11.3', 'main'))
         self.assertEqual({r['ha_version'] for r in json.loads(values['matrix'])['include']}, {'2026.11.3'})
+
+    def assembled(self, version, case):
+        prepared, _ = self.prepare(version)
+        base = prepared.parent
+        signed, _ = w.journal((prepared / 'predecessor.json').read_bytes())
+        before = {x.version: x.entry_id for x in signed.accepted.entries}
+        return before, assemble(prepared, base, case)
+
+    def test_new_anchor_coverage_assembles_a_distinct_reviewed_entry(self):
+        # HAMCP656-R1-01: the unsigned current is a new anchor, not a renewal of its signed predecessor's entry.
+        before, candidate = self.assembled('2026.12.0', 'coverage')
+        ids = entry_ids(candidate)
+        self.assertEqual(candidate['operation'], 'add')
+        self.assertEqual(ids['2026.12.0'], 'ha-core-2026.12.0-reviewed-v1')
+        self.assertEqual(ids['2026.11.3'], before['2026.11.3'])
+        self.assertEqual(sorted(ids.values()), sorted(set(ids.values())))
+        self.assertEqual({v: i for v, i in ids.items() if v != '2026.12.0'}, before)
+
+    def test_derived_fixture_row_still_renews_the_signed_baseline_entry(self):
+        before, candidate = self.assembled('2026.12.0', 'fixture')
+        ids = entry_ids(candidate)
+        self.assertNotIn('2026.12.0', ids)
+        self.assertEqual(ids, before)
+
+    def test_signed_current_rows_still_renew_the_signed_entry(self):
+        for case in ('coverage', 'fixture'):
+            with self.subTest(case=case):
+                before, candidate = self.assembled('2026.11.3', case)
+                ids = entry_ids(candidate)
+                self.assertNotIn('2026.12.0', ids)
+                self.assertEqual(ids, before)
 
     def test_unreviewed_current_is_refused_without_any_source_read(self):
         calls = []

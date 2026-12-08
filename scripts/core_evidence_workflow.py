@@ -617,12 +617,14 @@ def assemble(directory, receipts, case):
         raise ValueError("no passing profiles; no candidate")
     entry = {**baseline, **ctx["provenance"], "capabilities": refs,
              "evidence_sha256": digest(canonical(evidence))}
-    if state["acceptance"]:
-        # Existing add renews the exact .3 entry; its original entry_id is retained.
-        entry["entry_id"] = baseline["entry_id"]
-    elif ctx["mode"] == "main" and ctx["predecessor"] != ctx["provenance"]["version"]:
-        # A new reviewed anchor (HAMCP-489): a reviewed name, never the fixture's disposable entry_id.
+    if ctx["mode"] == "main" and ctx["predecessor"] != ctx["provenance"]["version"]:
+        # A new reviewed anchor (HAMCP-489), in main mode or in acceptance of an unsigned current (HAMCP-656):
+        # a reviewed name, never the predecessor's entry_id and never the fixture's disposable one.
         entry["entry_id"] = "ha-core-" + ctx["provenance"]["version"] + "-reviewed-v1"
+    elif state["acceptance"]:
+        # A renewal (signed current, or the fixture row): existing add renews the exact signed entry,
+        # whose original entry_id is retained.
+        entry["entry_id"] = baseline["entry_id"]
     out = receipts / "candidate"; out.mkdir()
     write(out / "entry.json", entry); write(out / "core-review-evidence.json", evidence)
     subprocess.run([sys.executable, str(ROOT / "scripts/prepare_core_release_registry.py"), "add",

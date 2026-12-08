@@ -791,6 +791,23 @@ class UnsignedAssembly(unittest.TestCase):
                     folder=receipts/w.producer_name(case,name)
                     self.assertEqual(evidence['receipt_sha256'][name],e.digest((folder/(name+'.json')).read_bytes()))
 
+    def test_main_mode_without_a_new_anchor_gets_no_reviewed_name(self):
+        # Only a release above its predecessor is a new reviewed anchor; predecessor == release keeps the provenance's entry_id (HAMCP-656).
+        import core_evidence_workflow as w
+        value = ctx('main'); value['predecessor'] = value['provenance']['version']
+        with tempfile.TemporaryDirectory() as tmp:
+            state = {'acceptance': False, 'registry_exists': True, 'withhold': []}
+            prepared, receipts, env, _ = assembly_inputs(Path(tmp), value, 'coverage', state=state)
+            seen = []
+            def add(command, check):
+                entry = e.read_json(Path(command[command.index('--entry') + 1]))
+                seen.append(entry['entry_id'])
+                Path(command[command.index('--output') + 1]).write_bytes(b'{}')
+            with patch.dict(os.environ, env, clear=True), patch.object(w.subprocess, 'run', add):
+                w.assemble(prepared, receipts, 'coverage')
+            self.assertEqual(seen, [value['provenance']['entry_id']])
+            self.assertNotEqual(seen, ['ha-core-2026.10.3-reviewed-v1'])
+
 
 class AssemblyProducerMap(unittest.TestCase):
     """HAMCP-443 D8: the fixed group-to-producer map and per-group cleanup, both exact."""
