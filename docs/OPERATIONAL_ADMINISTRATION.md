@@ -72,7 +72,8 @@ readback-only and cannot dispatch or redispatch a restart.
 
 The accepted 2.1A lifecycle retains four public proposal tools:
 `create_backup_plan`, `create_reload_plan`, `create_addon_restart_plan`, and
-`create_home_assistant_restart_plan`. All four reuse
+`create_home_assistant_restart_plan`. HAMCP-644 adds a fifth,
+`create_config_entry_reload_plan` (see below). All five reuse
 `get_change_plan`, `list_change_plans`, `approve_change_plan`, and
 `apply_change_plan`. Planning, approval, dispatch, and verification remain
 separate lifecycle steps.
@@ -290,8 +291,8 @@ tool, such as the `ha_config_set_helper` rewrite by the `ha_mcp_tools`
 component on 9.2.0, is recorded in provider health (`catalog_admission`) and
 is not a rejection (HAMCP-436). Start, stop, install, uninstall, update,
 configuration mutation, proxy calls, arbitrary provider arguments,
-`reload_all`, config-entry reload, and generic service calls remain
-unreachable. There is no fallback.
+`reload_all`, and generic service calls remain unreachable. Config-entry
+reload is reachable only through `create_config_entry_reload_plan`. There is no fallback.
 
 `create_reload_plan` accepts only `automation`, `script`, `input_boolean`, or
 `input_number`. Planning checks the exact service, reads the selected domain,
@@ -300,6 +301,21 @@ Apply repeats validation and service discovery immediately before dispatch.
 Verification requires Home Assistant connectivity, valid configuration, the
 exact service, and a readable domain state inventory. An empty domain is valid
 when the inventory itself is readable.
+
+`create_config_entry_reload_plan` (HAMCP-644, D22) takes one exact config entry
+id (lowercase alphanumeric, 20 to 40 characters: `^[a-z0-9]{20,40}$`) and, after
+approval, sends exactly one `homeassistant.reload_config_entry` call with that
+`entry_id` and no other service data. Planning reads the entry
+(`config_entries/get_single`) and refuses an unknown entry, a disabled entry,
+and an ignored entry. The plan binds the entry id, its integration domain, its
+source and the exact service; the entry's state and title are shown as
+informational baseline only and are not part of the bound identity. Verification
+reads the entry back: `loaded` is verified, `setup_in_progress` and
+`setup_retry` stay pending, every other state fails, and a removed entry fails.
+The call is never repeated after dispatch. Without the native operational
+provider the tool refuses with `provider_unavailable`. Core behavior facts come
+from the 2026.11.3 source; 2026.12.0 source was not available when this was
+written.
 
 `create_addon_restart_plan` binds approval to one installed add-on slug, name,
 version, state, and exact provider contract. Apply rejects changed identity.

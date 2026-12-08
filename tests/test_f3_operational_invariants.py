@@ -77,6 +77,7 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
             {
                 "create_backup_plan",
                 "create_reload_plan",
+                "create_config_entry_reload_plan",
                 "create_addon_restart_plan",
                 "create_home_assistant_restart_plan",
                 "create_helper_state_plan",
@@ -93,7 +94,7 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
         # HAMCP-155: +1 inactive create_configuration_delete_plan (after HAMCP-165).
         # HAMCP-232/145: +4 inactive (create_helper_options_plan,
         # create_input_select_option_plan, list_script_traces, get_script_trace).
-        self.assertEqual(len(registered_tools(get_registered_server())), 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(len(registered_tools(get_registered_server())), 105)  # HAMCP-644 D22: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
         self.assertEqual(TASK_SCHEMA_VERSION, 1)
         service_tree = ast.parse(
             (BETA / "ha_mcp_engineering/governance/service.py").read_text(

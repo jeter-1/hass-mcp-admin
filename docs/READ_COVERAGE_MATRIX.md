@@ -185,7 +185,7 @@ Do not edit the generated block by hand.
 | Supervisor and system | [Security posture metadata](#security-metadata) | partial | 1 | 0 | RCG-094 |
 | Supervisor and system | [Repairs](#repairs) | partial | 1 | 0 | RCG-088 |
 | Supervisor and system | [Updates](#updates) | partial | 1 | 0 | RCG-089, RCG-090 |
-| Supervisor and system | [Home Assistant restart and reload](#home-assistant-restart-reload) | partial | 1 | 2 | RCG-091, RCG-092 |
+| Supervisor and system | [Home Assistant restart and reload](#home-assistant-restart-reload) | partial | 1 | 3 | RCG-091, RCG-092 |
 
 ### Matrix-wide notes
 
@@ -1155,6 +1155,7 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 |---|---|---|---|---|---|
 | `create_home_assistant_restart_plan` | restart | governed plan, exact-hash approval | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.restart | Requires check_config pass; one closed payload, no service data. The add-on restart (restart_addon) stays on ha-mcp until the 2.17 add-on build. | `governance.py` `create_home_assistant_restart_plan":`<br>`native_operational.py` `def restart_payload(` |
 | `create_reload_plan` | reload | governed plan; NATIVE_RELOAD_DOMAINS automation, script, input_boolean, input_number | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service <domain>.reload | Four domains only; one fixed reload service each, no service data. | `governance.py` `create_reload_plan":`<br>`native_operational.py` `NATIVE_RELOAD_DOMAINS = {` |
+| `create_config_entry_reload_plan` | reload | governed plan; exact config entry id; unknown, disabled and ignored entries refused | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry | One entry id per plan; one closed payload with only entry_id. Planning reads the entry with config_entries/get_single. Core facts are from the 2026.11.3 source. | `governance.py` `create_config_entry_reload_plan":`<br>`native_operational.py` `CONFIG_ENTRY_RELOAD_SERVICE =` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
@@ -1251,9 +1252,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 207 | `d66cf3e744091dac` |
+| tool_catalog | 208 | `10a9ae70f1149a06` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 273 | `5e8ebe9d83a1349e` |
+| provider_registry | 274 | `6e503fabbd903e4c` |
 
 <!-- END GENERATED -->

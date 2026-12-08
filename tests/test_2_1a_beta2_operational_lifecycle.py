@@ -66,6 +66,7 @@ from ha_mcp_engineering.governance.task_models import (  # noqa: E402
 )
 from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
     NativeOperationalProvider,
+    is_config_entry_id,
     native_provider_evidence,
 )
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
@@ -291,6 +292,16 @@ class FakeLifecycleGateway:
                     "matching_entity_count": 1,
                 },
             }
+            if is_config_entry_id(target):
+                baseline["service"] = "homeassistant.reload_config_entry"
+                baseline["domain_evidence"] = {
+                    "kind": "config_entry",
+                    "entry_id": target,
+                    "integration_domain": "hue",
+                    "source": "user",
+                    "state_inventory_readable": True,
+                }
+                baseline["entry_state"] = "loaded"
         elif operation == "restart_addon":
             if target == "missing_addon":
                 raise LifecycleGatewayError("addon_not_found")
@@ -676,6 +687,53 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     self.service.plan_hash(persisted),
                     plan["plan_hash"],
                 )
+
+    async def test_config_entry_reload_plan_is_proposal_only_and_hash_bound(
+        self,
+    ):
+        entry_id = "01jabcdefghjkmnpqrstvwxyz0"
+        created = await self.service.create_config_entry_reload_plan(
+            entry_id=entry_id
+        )
+        plan = created["plan"]
+        self.assertTrue(created["proposal_only"])
+        self.assertFalse(created["provider_dispatch_occurred"])
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+        self.assertEqual(plan["approval_lifecycle"], "approval_not_requested")
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertEqual(
+            self.service.plan_hash(persisted), plan["plan_hash"]
+        )
+        self.assertIn(entry_id, json.dumps(plan))
+        self.assertIn("reload_config_entry", json.dumps(plan))
+        self.assertNotIn("Living room", json.dumps(plan))
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(
+            raised.exception.code, ErrorCode.EXTERNAL_APPROVAL_REQUIRED
+        )
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+
+    async def test_config_entry_reload_plan_refuses_malformed_entry_ids(self):
+        for value in ("automation", "short", "A" * 26, "x" * 41, ""):
+            with self.subTest(value=value):
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service.create_config_entry_reload_plan(
+                        entry_id=value
+                    )
+                self.assertEqual(
+                    raised.exception.code, ErrorCode.INVALID_REQUEST
+                )
+        self.assertEqual(self.lifecycle.planning_count, 0)
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+
+    async def test_config_entry_reload_plan_surfaces_gateway_refusal(self):
+        self.lifecycle.mode = "unavailable"
+        with self.assertRaises(GovernanceError):
+            await self.service.create_config_entry_reload_plan(
+                entry_id="01jabcdefghjkmnpqrstvwxyz0"
+            )
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
 
     async def test_unapproved_restarts_never_attempt_apply_or_dispatch(self):
         for operation, target in (
@@ -5014,7 +5072,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
 
     def test_public_tool_schemas_are_bounded_and_catalog_is_51(self):
         tools = registered_tools(get_registered_server())
-        self.assertEqual(len(tools), 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(len(tools), 105)  # HAMCP-644 D22: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
         reload_schema = tools["create_reload_plan"].parameters
         self.assertEqual(
             reload_schema["properties"]["reload_target"]["enum"],

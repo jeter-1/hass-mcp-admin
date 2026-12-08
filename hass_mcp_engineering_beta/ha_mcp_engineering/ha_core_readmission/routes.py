@@ -468,6 +468,12 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
         "core.configuration_validation",
         "core.state_service_discovery",
     ),
+    # HAMCP-644 / D22: the planning reads are the reload plan's two profiles
+    # plus one ``config_entries/get_single`` on the exact entry.
+    "create_config_entry_reload_plan": (
+        "core.configuration_validation",
+        "core.state_service_discovery",
+    ),
     "create_addon_restart_plan": ("core.basic_websocket_read",),
     "create_home_assistant_restart_plan": (
         "core.basic_rest_read",

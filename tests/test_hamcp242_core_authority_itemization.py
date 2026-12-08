@@ -321,6 +321,7 @@ EXPECTED_AFFECTED_TOOLS = {
     "core.configuration_delete_operation": ["create_configuration_delete_plan"],
     "core.configuration_validation": [
         "check_config",
+        "create_config_entry_reload_plan",  # HAMCP-644 D22
         "create_home_assistant_restart_plan",
         "create_reload_plan",
     ],
@@ -391,6 +392,7 @@ EXPECTED_AFFECTED_TOOLS = {
     "core.script_trace_read": ["get_script_trace", "list_script_traces"],
     "core.security_metadata_read": ["get_security_metadata"],  # HAMCP-134
     "core.state_service_discovery": [
+        "create_config_entry_reload_plan",  # HAMCP-644 D22
         "create_reload_plan",
         "list_services",
         "search_services",
@@ -877,7 +879,12 @@ class DispositionTests(unittest.TestCase):
                 "capability_id": target,
                 "disposition": "held",
                 "reason_code": "verified_compatible_release",
-                "affected_tools": ["create_reload_plan", "list_services", "search_services"],
+                "affected_tools": [
+                    "create_config_entry_reload_plan",
+                    "create_reload_plan",
+                    "list_services",
+                    "search_services",
+                ],
             }],
         )
         self.assert_counts_agree(projection)

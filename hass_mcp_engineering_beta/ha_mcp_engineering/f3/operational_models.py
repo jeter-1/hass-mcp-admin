@@ -26,6 +26,7 @@ from ..governance.helper_state import (
 )
 from ..f3_configuration.locks import resource_lock_key
 from ..providers.native_operational import (
+    is_config_entry_id,
     NATIVE_OPERATIONS,
     NATIVE_PROVIDER,
     NATIVE_PROVIDER_CONTRACT,
@@ -569,6 +570,8 @@ def provider_arguments(
     if operation == CREATE_FULL_BACKUP:
         return {"scope": "snapshot", "action": "create", "name": requested_name}
     if operation == CONTROLLED_RELOAD:
+        if is_config_entry_id(target_id):
+            return {"entry_id": target_id}
         try:
             target = RELOAD_PROVIDER_TARGETS[target_id]
         except KeyError as exc:
@@ -613,7 +616,10 @@ def operational_escalation_policy(
             raise ValueError("backup target is invalid")
         keys = ("backup:local_full_backup",)
     elif operation == CONTROLLED_RELOAD:
-        if target_id not in RELOAD_PROVIDER_TARGETS:
+        if (
+            target_id not in RELOAD_PROVIDER_TARGETS
+            and not is_config_entry_id(target_id)
+        ):
             raise ValueError("reload target is invalid")
         keys = (f"reload:{target_id}",)
     elif operation == RESTART_ADDON:

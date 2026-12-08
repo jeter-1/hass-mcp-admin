@@ -33,6 +33,7 @@ _PROPOSAL_ANNOTATIONS = ToolAnnotations(
 _PROPOSAL_TOOLS = {
     "create_backup_plan",
     "create_reload_plan",
+    "create_config_entry_reload_plan",
     "create_helper_state_plan",
     "create_entity_metadata_plan",
     "create_entity_availability_exposure_plan",

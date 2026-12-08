@@ -587,6 +587,48 @@ class OperationalLockAndPreflightTests(unittest.IsolatedAsyncioTestCase):
                     {item.key: item.mode.value for item in requests}, keys
                 )
 
+    async def test_native_plans_hold_the_shared_core_provider_lock(self):
+        """HAMCP-644 disclosure: the shared provider lock names the core.
+
+        The lock calculator adds ``addon:<authoritative_provider_slug>`` to
+        every non-helper plan.  Native reload, restart and backup plans have
+        no add-on, so the key is the harmless ``addon:home-assistant-core``:
+        shared, provider scope, never exclusive.
+        """
+
+        entry_id = "01jabcdefghjkmnpqrstvwxyz0"
+        cases = (
+            (CREATE_FULL_BACKUP, None),
+            (CONTROLLED_RELOAD, None),
+            (CONTROLLED_RELOAD, entry_id),
+            (RESTART_HOME_ASSISTANT, None),
+        )
+        for operation, target_id in cases:
+            with self.subTest(operation=operation, target_id=target_id):
+                context = make_context(
+                    self.root / f"{operation}-{target_id}",
+                    operation,
+                    target_id=target_id,
+                )
+                prepared = await prepare_context(context)
+                requests = {
+                    item.key: item
+                    for item in context.adapter.lock_requests(prepared)
+                }
+                shared = requests["addon:home-assistant-core"]
+                self.assertEqual(shared.mode.value, "shared")
+                self.assertEqual(
+                    [scope.value for scope in shared.scopes], ["provider"]
+                )
+                self.assertEqual(
+                    shared.reason_codes, ("upstream_provider_dependency",)
+                )
+                if target_id is not None:
+                    self.assertEqual(
+                        requests[f"reload:{target_id}"].mode.value,
+                        "exclusive",
+                    )
+
     async def test_beta40_helper_binding_is_readable_but_has_no_lock_authority(
         self,
     ):

@@ -17,9 +17,11 @@ from ..errors import (
     HomeAssistantUnavailableError,
 )
 from ..providers.native_operational import (
+    CONFIG_ENTRY_RELOAD_SERVICE,
     NativeOperationalError,
     NativeOperationalProvider,
     NativeProviderEvidence,
+    is_config_entry_id,
 )
 from ..providers.operational_lifecycle import (
     OperationalDispatchResult,
@@ -62,6 +64,9 @@ RELOAD_SERVICES = {
     "input_number": ("input_number", "reload"),
 }
 MAX_STATES = 20_000
+# Config-entry states after a reload (HA ``ConfigEntryState``): ``loaded`` is
+# the verified outcome, these two are transitional, everything else failed.
+_ENTRY_PENDING_STATES = frozenset({"setup_in_progress", "setup_retry"})
 RESTART_DISRUPTION_PROBE_ATTEMPTS = 15
 RESTART_DISRUPTION_PROBE_INTERVAL_SECONDS = 1.0
 RESTART_OUTAGE_ELIGIBILITY_WINDOW_SECONDS = 180.0
@@ -141,7 +146,26 @@ class OperationalLifecycleGateway:
         try:
             provider = await self._provider_for(operation).probe(operation)
             provider_evidence = provider.as_dict()
-            if operation == "controlled_reload":
+            if operation == "controlled_reload" and is_config_entry_id(target):
+                if self.native is None:
+                    raise LifecycleGatewayError("provider_unavailable")
+                validation = await self.configuration_validation()
+                services = await self.read_services()
+                if not _service_available(
+                    services, "homeassistant", CONFIG_ENTRY_RELOAD_SERVICE
+                ):
+                    raise LifecycleGatewayError("service_unavailable")
+                entry = await self.read_config_entry(target)
+                baseline = {
+                    "configuration_validation": validation,
+                    "service_available": True,
+                    "service": f"homeassistant.{CONFIG_ENTRY_RELOAD_SERVICE}",
+                    "domain_evidence": _entry_identity(entry),
+                    # Informational only: the preflight compares the stable
+                    # identity above, never the entry's current state.
+                    "entry_state": entry["state"],
+                }
+            elif operation == "controlled_reload":
                 validation = await self.configuration_validation()
                 services = await self.read_services()
                 domain, service = RELOAD_SERVICES[target]
@@ -363,7 +387,58 @@ class OperationalLifecycleGateway:
                 exc.category, dispatched=exc.dispatched
             ) from None
 
+    async def verify_config_entry_reload(self, target: str) -> dict[str, Any]:
+        validation = await self.configuration_validation()
+        if validation.get("status") != "valid":
+            return {
+                "status": (
+                    "pending"
+                    if validation.get("status") == "unavailable"
+                    else "failed"
+                ),
+                "mismatch_fields": ["configuration_validation"],
+                "evidence": {
+                    "configuration_validation": validation,
+                    "redispatch_performed": False,
+                },
+            }
+        try:
+            entry = await self.read_config_entry(target)
+        except LifecycleGatewayError as exc:
+            if exc.category in {"resource_not_found", "invalid_response"}:
+                return {
+                    "status": "failed",
+                    "mismatch_fields": ["config_entry"],
+                    "evidence": {
+                        "failure_category": exc.category,
+                        "redispatch_performed": False,
+                    },
+                }
+            raise
+        state = entry["state"]
+        if state == "loaded":
+            status, mismatch = "verified", []
+        elif state in _ENTRY_PENDING_STATES:
+            status, mismatch = "pending", ["config_entry_state"]
+        else:
+            status, mismatch = "failed", ["config_entry_state"]
+        return {
+            "status": status,
+            "mismatch_fields": mismatch,
+            "evidence": {
+                "configuration_validation": validation,
+                "service": f"homeassistant.{CONFIG_ENTRY_RELOAD_SERVICE}",
+                "service_available": True,
+                "domain_evidence": _entry_identity(entry),
+                "entry_state": state,
+                "home_assistant_connected": True,
+                "redispatch_performed": False,
+            },
+        }
+
     async def verify_reload(self, target: str) -> dict[str, Any]:
+        if is_config_entry_id(target):
+            return await self.verify_config_entry_reload(target)
         validation = await self.configuration_validation()
         if validation.get("status") != "valid":
             return {
@@ -891,6 +966,52 @@ class OperationalLifecycleGateway:
             raise LifecycleGatewayError("invalid_response")
         return raw
 
+    async def read_config_entry(self, entry_id: str) -> dict[str, Any]:
+        """Read one exact config entry; refuse unknown, disabled, ignored.
+
+        The result carries the stable identity plus the current state; a
+        disabled or ignored entry is refused here so no reload is planned or
+        dispatched for it.
+        """
+
+        try:
+            raw = await self.websocket.command(
+                {"type": "config_entries/get_single", "entry_id": entry_id}
+            )
+        except AuthorizationError:
+            raise LifecycleGatewayError("permission_failure") from None
+        except HomeAssistantTimeoutError:
+            raise LifecycleGatewayError("provider_timeout") from None
+        except HomeAssistantUnavailableError:
+            raise LifecycleGatewayError("provider_unavailable") from None
+        except HomeAssistantApiError as exc:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            if details.get("status") == 404 or details.get("code") == "not_found":
+                raise LifecycleGatewayError("resource_not_found") from None
+            raise LifecycleGatewayError("provider_error") from None
+        entry = raw.get("config_entry") if isinstance(raw, dict) else None
+        if (
+            not isinstance(entry, dict)
+            or entry.get("entry_id") != entry_id
+            or not isinstance(entry.get("domain"), str)
+            or not _SAFE_IDENTITY.fullmatch(entry["domain"])
+            or not isinstance(entry.get("state"), str)
+            or not _SAFE_IDENTITY.fullmatch(entry["state"])
+            or not isinstance(entry.get("source"), str)
+            or not _SAFE_IDENTITY.fullmatch(entry["source"])
+        ):
+            raise LifecycleGatewayError("invalid_response")
+        if entry.get("disabled_by") is not None:
+            raise LifecycleGatewayError("invalid_request")
+        if entry["source"] == "ignore":
+            raise LifecycleGatewayError("invalid_request")
+        return {
+            "entry_id": entry_id,
+            "domain": entry["domain"],
+            "source": entry["source"],
+            "state": entry["state"],
+        }
+
     async def read_domain(self, target: str) -> dict[str, Any]:
         try:
             raw = await self.websocket.command({"type": "get_states"})
@@ -1049,6 +1170,18 @@ def _service_available(
         return False
     service_value = domain_value.get(service)
     return isinstance(service_value, dict)
+
+
+def _entry_identity(entry: dict[str, Any]) -> dict[str, Any]:
+    """Stable identity of a config entry: no state and no title."""
+
+    return {
+        "kind": "config_entry",
+        "entry_id": entry["entry_id"],
+        "integration_domain": entry["domain"],
+        "source": entry["source"],
+        "state_inventory_readable": True,
+    }
 
 
 def _safe_identity(value: Any) -> str | None:

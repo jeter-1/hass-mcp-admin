@@ -231,6 +231,7 @@ from .operational import (
 from ..providers.native_operational import (
     NATIVE_OPERATIONS,
     NATIVE_PROVIDER,
+    is_config_entry_id,
     native_provider_evidence,
 )
 from .operational_lifecycle import (
@@ -5591,6 +5592,39 @@ class ChangeGovernanceService:
             caller_context=caller_context,
         )
 
+    async def create_config_entry_reload_plan(
+        self,
+        *,
+        entry_id: str,
+        expiration_minutes: int = 120,
+        caller_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Propose one exact config-entry reload without dispatching it.
+
+        The plan binds ``homeassistant.reload_config_entry`` with the exact
+        ``entry_id`` only.  Planning reads the entry and refuses an unknown,
+        disabled or ignored one; the post-dispatch readback reads it again.
+        """
+
+        if not is_config_entry_id(entry_id):
+            raise GovernanceError(
+                ErrorCode.INVALID_REQUEST,
+                details={"reason": "invalid_config_entry_id"},
+            )
+        return await self._create_lifecycle_plan(
+            operation=ChangeOperation.CONTROLLED_RELOAD,
+            target_type="reload_domain",
+            target_id=entry_id,
+            title=f"Reload Home Assistant config entry {entry_id}"[:160],
+            description=(
+                "Reload one exact Home Assistant config entry after "
+                "configuration validation and external administrator "
+                "approval."
+            ),
+            expiration_minutes=expiration_minutes,
+            caller_context=caller_context,
+        )
+
     async def create_addon_restart_plan(
         self,
         *,
@@ -5757,7 +5791,9 @@ class ChangeGovernanceService:
             verification_contract={
                 "version": 1,
                 "operation": operation.value,
-                "required": _lifecycle_verification_requirements(operation),
+                "required": _lifecycle_verification_requirements(
+                    operation, target_id
+                ),
                 "no_blind_redispatch": True,
                 "bounded_initial_response": True,
                 "startup_reconciliation": True,
@@ -10960,6 +10996,12 @@ class ChangeGovernanceService:
                     }
                     if plan.operation
                     == ChangeOperation.CREATE_FULL_BACKUP
+                    else {
+                        "entry_id": plan.target_id
+                    }
+                    if plan.operation
+                    == ChangeOperation.CONTROLLED_RELOAD
+                    and is_config_entry_id(plan.target_id)
                     else {
                         "target": plan.target_id
                     }
@@ -16717,7 +16759,13 @@ class ChangeGovernanceService:
                             plan.operation
                             == ChangeOperation.CONTROLLED_RELOAD
                             and (
-                                plan.target_id not in RELOAD_SERVICES
+                                (
+                                    plan.target_id not in RELOAD_SERVICES
+                                    and not (
+                                        is_native
+                                        and is_config_entry_id(plan.target_id)
+                                    )
+                                )
                                 or (
                                     not is_native
                                     and (
@@ -20597,6 +20645,14 @@ def _configuration_validation_changed(
 def _lifecycle_expected_effects(
     operation: ChangeOperation, target_id: str
 ) -> list[str]:
+    if operation == ChangeOperation.CONTROLLED_RELOAD and is_config_entry_id(
+        target_id
+    ):
+        return [
+            "Invoke exactly homeassistant.reload_config_entry with "
+            f"entry_id {target_id} and no other service data.",
+            "Keep Home Assistant available while the one config entry reloads.",
+        ]
     if operation == ChangeOperation.CONTROLLED_RELOAD:
         return [
             f"Invoke exactly {target_id}.reload with no service data.",
@@ -20615,7 +20671,18 @@ def _lifecycle_expected_effects(
 
 def _lifecycle_verification_requirements(
     operation: ChangeOperation,
+    target_id: str = "",
 ) -> list[str]:
+    if operation == ChangeOperation.CONTROLLED_RELOAD and is_config_entry_id(
+        target_id
+    ):
+        return [
+            "provider_completion",
+            "home_assistant_connected",
+            "post_reload_configuration_valid",
+            "config_entry_present_and_not_disabled",
+            "config_entry_state_loaded",
+        ]
     if operation == ChangeOperation.CONTROLLED_RELOAD:
         return [
             "provider_completion",

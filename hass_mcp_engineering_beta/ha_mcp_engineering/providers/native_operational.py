@@ -57,6 +57,13 @@ NATIVE_RELOAD_DOMAINS = {
     "input_number": "input_number",
 }
 
+# HAMCP-644 / D22: one exact config entry.  Core's own ids are lower-case
+# ULIDs (26) or UUID hex (32); the bound is wider but still disjoint from
+# every reload domain name (all shorter than 20), so one target string
+# names exactly one kind of reload.
+CONFIG_ENTRY_RELOAD_SERVICE = "reload_config_entry"
+_CONFIG_ENTRY_ID = re.compile(r"^[a-z0-9]{20,40}$")
+
 # The two Core backup agents the supervised and Supervisor-less installs use
 # (``backup_inventory/report.py``).  Nothing else is a backup destination.
 BACKUP_AGENT_SUPERVISED = "hassio.local"
@@ -116,7 +123,14 @@ def _constraints(operation: str) -> dict[str, Any]:
             "service": "reload",
             "target": "none",
             "service_data_allowed": False,
-            "entry_id_allowed": False,
+            "entry_id_allowed": True,
+            "config_entry_reload": {
+                "domain": "homeassistant",
+                "service": CONFIG_ENTRY_RELOAD_SERVICE,
+                "service_data": "entry_id_only",
+                "entry_id_pattern": _CONFIG_ENTRY_ID.pattern,
+                "refused_entry_states": ["disabled", "ignored", "unknown"],
+            },
             "reload_all_allowed": False,
             "arbitrary_service_allowed": False,
         }
@@ -156,9 +170,25 @@ def native_provider_evidence(operation: str) -> dict[str, Any]:
     }
 
 
-def reload_payload(target: str) -> dict[str, Any]:
-    """The one closed ``call_service`` payload of a reviewed reload domain."""
+def is_config_entry_id(target: object) -> bool:
+    return isinstance(target, str) and _CONFIG_ENTRY_ID.fullmatch(target) is not None
 
+
+def reload_payload(target: str) -> dict[str, Any]:
+    """The one closed ``call_service`` payload of a reload target.
+
+    A reviewed domain reload carries no service data.  An exact config entry
+    carries ``entry_id`` only: no entity, device or area target (Core
+    deprecates target-based entry reload) and never several entries.
+    """
+
+    if is_config_entry_id(target):
+        return {
+            "type": "call_service",
+            "domain": "homeassistant",
+            "service": CONFIG_ENTRY_RELOAD_SERVICE,
+            "service_data": {"entry_id": target},
+        }
     domain = NATIVE_RELOAD_DOMAINS.get(target) if isinstance(target, str) else None
     if domain is None:
         raise NativeOperationalError("invalid_request")
@@ -234,7 +264,7 @@ class NativeOperationalProvider:
             response={
                 "success": True,
                 "target": target,
-                "service": f"{payload['domain']}.reload",
+                "service": f"{payload['domain']}.{payload['service']}",
             },
         )
 
@@ -341,6 +371,7 @@ __all__ = [
     "NATIVE_PROVIDER_OPERATIONS",
     "NATIVE_PROVIDER_SLUG",
     "NATIVE_RELOAD_DOMAINS",
+    "CONFIG_ENTRY_RELOAD_SERVICE",
     "NativeBackupResult",
     "NativeDispatchResult",
     "NativeOperationalError",
@@ -349,6 +380,7 @@ __all__ = [
     "RELOAD",
     "RESTART",
     "backup_payload",
+    "is_config_entry_id",
     "native_provider_evidence",
     "reload_payload",
     "restart_payload",

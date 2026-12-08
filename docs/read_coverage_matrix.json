@@ -6200,6 +6200,25 @@
        "anchor": "NATIVE_RELOAD_DOMAINS = {"
       }
      ]
+    },
+    {
+     "tool": "create_config_entry_reload_plan",
+     "operations": [
+      "reload"
+     ],
+     "policy": "governed plan; exact config entry id; unknown, disabled and ignored entries refused",
+     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry",
+     "detail": "One entry id per plan; one closed payload with only entry_id. Planning reads the entry with config_entries/get_single. Core facts are from the 2026.11.3 source.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
+       "anchor": "create_config_entry_reload_plan\":"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/native_operational.py",
+       "anchor": "CONFIG_ENTRY_RELOAD_SERVICE ="
+      }
+     ]
     }
    ],
    "gaps": [
@@ -7357,7 +7376,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "d66cf3e744091dac4befe33d6d27ae6d300f36249bfb2d4044659bd0d7b562a1",
+   "fingerprint": "10a9ae70f1149a06e7212e09e4884d3142e6d3c5c9a1e5c73f02f8750a68dbb7",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7481,6 +7500,7 @@
     "native:create_addon_restart_plan": "a0c7e581232344c7",
     "native:create_backup_plan": "236de2b4ce1c211e",
     "native:create_change_plan": "895c397d9123f486",
+    "native:create_config_entry_reload_plan": "97da9639a3a0a746",
     "native:create_configuration_delete_plan": "1aa89c354aab1dda",
     "native:create_configuration_plan": "c861b4c347d3d4fb",
     "native:create_dashboard_metadata_plan": "40154aac4cb3818e",
@@ -7624,7 +7644,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "5e8ebe9d83a1349e784e821c66582873b2a37e235e31b7a958d2d5e0a8e01096",
+   "fingerprint": "6e503fabbd903e4c92e49e18975594ae9e34e1bba90bdcc1ce5e5f923bcedf8d",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7814,6 +7834,7 @@
     "tool_capability:create_addon_restart_plan": "4ef7856c2345f203",
     "tool_capability:create_backup_plan": "4ef7856c2345f203",
     "tool_capability:create_change_plan": "25f21f99cd523e5b",
+    "tool_capability:create_config_entry_reload_plan": "4ef7856c2345f203",
     "tool_capability:create_configuration_delete_plan": "4ef7856c2345f203",
     "tool_capability:create_configuration_plan": "25f21f99cd523e5b",
     "tool_capability:create_dashboard_metadata_plan": "4ef7856c2345f203",
