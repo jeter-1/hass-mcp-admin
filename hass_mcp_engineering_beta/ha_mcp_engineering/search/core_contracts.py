@@ -163,8 +163,10 @@ serves today. Core 2026.12.0 (the source read for this change):
   preference flags. The wire dict has no ``data``, ``options`` or
   ``unique_id``; the whole-row projection still withholds them.
 - ``logger/log_info`` (``components/logger/websocket_api.py``, no admin
-  check) replies ``[{"domain", "level"}]``, ``level`` the integer effective
-  level of ``homeassistant.components.<domain>`` for each loaded
+  check) replies ``[{"domain", "level"}]``, ``domain`` the bare integration
+  name (Core 2026.12.0 ``handle_integration_log_info``) and ``level`` the
+  integer effective level of the logger ``homeassistant.components.<domain>``
+  (the prefix names that logger, never the row's ``domain``) for each loaded
   integration, each discovery flow's handler and each integration with a
   custom setting.
 - ``entity_registry_rows`` repeats ``config/entity_registry/list`` kept whole

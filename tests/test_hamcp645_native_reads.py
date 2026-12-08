@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from tests.test_hamcp591_native_lists import (  # noqa: E402
-    BUDGET, ID_SECRET, SECRET, Base, registry_row, state,
+    ATTRIBUTE_NEEDLE, BUDGET, CONTEXT_NEEDLE, ID_SECRET, SECRET, Base, registry_row, state,
 )
 from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.errors import AuthorizationError, GovernanceError, HomeAssistantApiError  # noqa: E402
@@ -185,6 +185,15 @@ class ConfigEntries(Base):
         self.assertIn("log_levels_unavailable", reply["partial_reasons"])
         self.assertTrue(all(row["log_level"] is None for row in reply["config_entries"]))
 
+    async def test_core_names_a_logger_row_by_the_bare_integration_domain(self):
+        # Core 2026.12.0 ``logger/log_info`` replies ``{"domain": <integration>,
+        # "level": ...}``; the ``homeassistant.components.`` prefix is only the
+        # logger the level was read from, never the row's ``domain``.
+        self.values["logger/log_info"] = [{"domain": "homeassistant.components.synthetic_integration",
+                                           "level": 10}]
+        reply = await self.run_list()
+        self.assertEqual({row["log_level"] for row in reply["config_entries"]}, {None})
+
     async def test_a_listed_domain_carries_its_log_level(self):
         reply = await self.run_list()
         self.assertEqual({row["log_level"] for row in reply["config_entries"]}, {"debug"})
@@ -266,6 +275,25 @@ class DeadEntities(Base):
         self.assertEqual(rows["sensor.synthetic_orphan"]["kind"], "orphan")
         for row in rows.values():
             self.assertIn("since", row)
+
+    async def test_a_row_carries_only_the_allowlisted_fields(self):
+        # HAMCP645-2: the state value, a non-name attribute, the state context
+        # user id and the registry unique id never reach a row.
+        self.values["/states"] = [
+            state("sensor.synthetic_restored", "unavailable", restored=True, supported_features=0,
+                  friendly_name="Synthetic restored", secret_attribute=ATTRIBUTE_NEEDLE),
+            state("sensor.synthetic_live", "1", friendly_name="Synthetic live")]
+        reply = await self.run_list()
+        rows = reply["dead_entities"]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertEqual(set(row) - {"invalid_fields"},
+                             {"entity_id", "kind", "name", "platform", "config_entry_id",
+                              "since", "since_basis"})
+        text = repr(reply)
+        for needle in (ATTRIBUTE_NEEDLE, CONTEXT_NEEDLE, "synthetic-sensor.synthetic_restored",
+                       "synthetic-sensor.synthetic_orphan"):
+            self.assertNotIn(needle, text)
 
     async def test_a_disabled_entity_is_not_dead(self):
         reply = await self.run_list()
