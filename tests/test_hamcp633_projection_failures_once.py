@@ -89,6 +89,16 @@ class ProjectionFailuresOnceTests(base.PlanListHarness):
             self.assertEqual(page["projection_failure_count"], 0)
             self.assertFalse(page["partial"])
 
+    def test_the_contract_text_states_the_list_cap(self):
+        # Cursor r1 HAMCP633-R1-DOC-01: the written bound is the code's bound.
+        from pathlib import Path
+        text = (Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta"
+                / "OBSERVABILITY.md").read_text(encoding="utf-8")
+        start = text.index("`list_change_plans` lists projection failures once (HAMCP-633)")
+        section = text[start:text.index("\n## ", start + 1)]
+        self.assertIn(f"more than {MAX_PLAN_PROJECTION_FAILURES} plans fail", section)
+        self.assertNotIn("more than eight plans fail", section)
+
 
 if __name__ == "__main__":
     unittest.main()
