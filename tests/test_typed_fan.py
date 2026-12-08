@@ -296,13 +296,20 @@ class CoreAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.fixture.addCleanup = self.addCleanup
         await self.fixture.asyncSetUp()
     async def test_signed_core_plus_separate_compiled_fan_contract(self):
-        runtime,_=await self.fixture.runtime()
+        runtime,_=await self.fixture.typed_runtime()
         guard=FanCoreAuthority(runtime)
         token=await guard.acquire(SimpleNamespace(target=SimpleNamespace(target_type="fan",target_id="fan.synthetic")));self.assertIsNotNone(token)
         commits=guard.consume(token);self.assertIsNotNone(commits)
         self.assertTrue(guard.revalidate(token,commits));guard.finish(commits)
         health=runtime.health_snapshot()
         self.assertEqual(health['issued_lease_count'],0);self.assertEqual(health['active_commit_count'],0)
+        self.assertEqual(health['fallback_count'],0)
+    async def test_unsigned_core_9_2_never_grants_a_new_fan_request(self):
+        # S2 A: a runtime without the signed typed-operation reference admits
+        # the 17 base profiles but a new request never takes the 2026.9.2 branch.
+        runtime,_=await self.fixture.runtime()
+        self.assertIsNone(await FanCoreAuthority(runtime).acquire(SimpleNamespace(target=SimpleNamespace(target_type="fan",target_id="fan.synthetic"))))
+        self.assertEqual(runtime.health_snapshot()['issued_lease_count'],0)
         self.fixture.assert_admitted(runtime,17)
     async def test_old_compiled_core_keeps_reads_but_no_fan(self):
         runtime,_=await self.fixture.runtime('2026.9.1')
@@ -310,12 +317,14 @@ class CoreAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.fixture.assert_admitted(runtime,17)
     async def test_retained_revocation_retires_fan_without_fallback(self):
         from core_registry_fixtures import core_revocation
-        runtime,_=await self.fixture.runtime();guard=FanCoreAuthority(runtime)
-        token=await guard.acquire(SimpleNamespace(target=SimpleNamespace(target_type="fan",target_id="fan.synthetic")));commits=guard.consume(token)
-        self.fixture.raw=self.fixture.next_journal(entries=[],revocations=[core_revocation()])
+        runtime,_=await self.fixture.typed_runtime();guard=FanCoreAuthority(runtime)
+        target=SimpleNamespace(target=SimpleNamespace(target_type="fan",target_id="fan.synthetic"))
+        token=await guard.acquire(target);self.assertIsNotNone(token)
+        commits=guard.consume(token);self.assertIsNotNone(commits)
+        self.fixture.raw=self.fixture.next_journal(entries=[],revocations=[core_revocation('2026.9.3')])
         self.assertTrue(await self.fixture.registry.refresh())
         self.assertFalse(guard.revalidate(token,commits));guard.finish(commits)
-        self.assertIsNone(await guard.acquire())
+        self.assertIsNone(await guard.acquire(target))
     async def test_missing_signed_positive_authority_cannot_be_manufactured(self):
         self.fixture.raw=self.fixture.signer.journal_raw(entries=[])
         runtime,_=await self.fixture.runtime()

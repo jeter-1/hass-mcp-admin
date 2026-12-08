@@ -390,48 +390,37 @@ class CoreImageAndGateTests(RunnerHarness):
 
 
 class ObserverAndControlTests(unittest.TestCase):
-    def test_observer_counts_only_completed_dispatch_and_records_protocol(self):
-        class Result:
-            protocol_version, server_name, server_version = PROTOCOL, "ha-mcp", "9.2.0"
-
-        class Transport:
-            async def execute_read(self, tool, args, *, timeout_seconds, catalog_validator, before_dispatch):
-                if args.get("refuse"):
-                    raise RuntimeError("refused before send")
-                await before_dispatch()
-                return Result()
-
-        class Provider:
-            transport = Transport()
+    def test_observer_counts_only_issued_call_service_commands_per_family(self):
+        class Client:
+            async def command(self, payload):
+                if payload.get("refuse"):
+                    raise RuntimeError("refused")
+                return {"ok": True}
 
         evidence = {"controls": {}, "protocols": []}
         observer = typed.Observer(evidence)
-        provider = Provider()
-        observer.wrap(provider, "fan")
-
-        async def before():
-            return None
+        client = Client()
+        observer.wrap_command(client, "fan")
 
         async def scenario():
-            await provider.transport.execute_read("ha_get_state", {}, timeout_seconds=1,
-                                                  catalog_validator=None, before_dispatch=before)
-            await provider.transport.execute_read("ha_call_service", {}, timeout_seconds=1,
-                                                  catalog_validator=None, before_dispatch=before)
+            await client.command({"type": "get_services"})
+            await client.command({"type": "call_service"})
             with self.assertRaises(RuntimeError):
-                await provider.transport.execute_read("ha_call_service", {"refuse": True}, timeout_seconds=1,
-                                                      catalog_validator=None, before_dispatch=before)
+                await client.command({"type": "call_service", "refuse": True})
 
         asyncio.run(scenario())
-        self.assertEqual(observer.writes("fan"), 1)
+        # The service-table read is not a write; the failed command still counts
+        # as issued and is recorded incomplete.
+        self.assertEqual(observer.writes("fan"), 2)
         self.assertEqual(observer.writes("power"), 0)
-        self.assertEqual(evidence["protocols"], [PROTOCOL, PROTOCOL])
-        self.assertEqual(evidence["upstream_server"], {"name": "ha-mcp", "version": "9.2.0"})
-        self.assertFalse(observer.exchanges[-1]["complete"])
+        self.assertEqual([item["tool"] for item in observer.exchanges],
+                         ["get_services", "call_service", "call_service"])
+        self.assertEqual([item["complete"] for item in observer.exchanges], [True, True, False])
 
     def fan_scenario(self, *, writes_per_call=1, duplicate_writes=0, readback_state="on", state="succeeded_verified",
                      contract=None):
-        from ha_mcp_engineering.fan.contracts import FAN_SEMANTIC_CONTRACTS
-        contract = contract or FAN_SEMANTIC_CONTRACTS["9.2.0"]
+        from ha_mcp_engineering.fan.contracts import FAN_NATIVE_CONTRACT
+        contract = contract or FAN_NATIVE_CONTRACT
         evidence = {"controls": {}, "protocols": []}
         observer = typed.Observer(evidence)
         plan = typed.Plan("amd64", {}, {"version": "2026.10.1"}, "", 18423, 18486, Path("."), "typed91-x",
@@ -452,7 +441,7 @@ class ObserverAndControlTests(unittest.TestCase):
                 key = request.operation_id
                 first = key not in seen
                 for _ in range(writes_per_call if first else duplicate_writes):
-                    observer.exchanges.append({"provider": "fan", "tool": "ha_call_service", "sent": True,
+                    observer.exchanges.append({"provider": "fan", "tool": "call_service", "sent": True,
                                                "complete": True})
                 seen.setdefault(key, {"state": state, "terminal": True, "provider_attempt_count": 1,
                                       "dispatch_intent_recorded": True, "provider": "upstream_typed_fan",
@@ -493,10 +482,13 @@ class ObserverAndControlTests(unittest.TestCase):
                             for op in record["operations"]))
 
     def test_fan_control_refuses_duplicate_dispatch_missing_write_drift_and_bad_readback(self):
+        from ha_mcp_engineering.fan.contracts import FAN_SEMANTIC_CONTRACTS
+        FAN_RETIRED_CONTRACT = FAN_SEMANTIC_CONTRACTS["9.2.0"]
         for label, kwargs in (("duplicate", {"duplicate_writes": 1}), ("no_write", {"writes_per_call": 0}),
                               ("double_write", {"writes_per_call": 2}), ("readback", {"readback_state": "off"}),
                               ("unverified", {"state": "changed_unverified"}),
-                              ("contract_drift", {"contract": "ha-mcp-8.5.0-single-fan-v1"})):
+                              ("contract_drift", {"contract": "ha-mcp-8.5.0-single-fan-v1"}),
+                              ("retired_contract", {"contract": FAN_RETIRED_CONTRACT})):
             with self.subTest(label=label):
                 record = self.fan_scenario(**kwargs)
                 self.assertTrue(record["executed"])

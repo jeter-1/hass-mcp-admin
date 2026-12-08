@@ -59,6 +59,21 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         await runtime.reconcile_once("startup")
         return runtime, source
 
+    async def typed_runtime(self, version="2026.9.3"):
+        """A signed runtime whose entry carries the typed-operation capabilities.
+
+        The plain ``runtime()`` admits the 17 base profiles only; a new fan or
+        power request needs the signed ``core.typed_*_operation`` reference
+        (HAMCP-638, S2 A) and never takes the unsigned 2026.9.2 branch.
+        """
+        self.raw = self.signer.journal_raw(
+            entries=[core_entry(version, typed_operations=True)])
+        source = ProjectedCoreSource(self.registry, version, typed_operations=True)
+        runtime = CoreRuntime()
+        runtime.configure(object(), source=source, release_registry=self.registry)
+        await runtime.reconcile_once("startup")
+        return runtime, source
+
     def assert_admitted(self, runtime, count=17):
         health = runtime.health_snapshot()
         self.assertEqual(sum(p["disposition"].startswith("admitted_")

@@ -406,7 +406,7 @@ class PowerSignedAuthorityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_signed_core_authority_for_each_closed_domain(self):
         from ha_mcp_engineering.f3.contracts import OperationTarget
-        runtime, _ = await self.fixture.runtime()
+        runtime, _ = await self.fixture.typed_runtime()
         guard = PowerCoreAuthority(runtime)
         for domain in ['light','switch']:
             token = await guard.acquire(SimpleNamespace(target=OperationTarget(domain,domain+'.synthetic')))
@@ -415,15 +415,24 @@ class PowerSignedAuthorityTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(guard.revalidate(token,commits)); guard.finish(commits)
         self.assertEqual(runtime.health_snapshot()['issued_lease_count'],0)
         self.assertEqual(runtime.health_snapshot()['active_commit_count'],0)
+        self.assertEqual(runtime.health_snapshot()['fallback_count'],0)
+
+    async def test_unsigned_core_9_2_never_grants_a_new_power_request(self):
+        # S2 A: the 17-profile runtime has no signed typed-operation reference.
+        runtime, _ = await self.fixture.runtime()
+        guard = PowerCoreAuthority(runtime)
+        for domain in ['light','switch']:
+            self.assertIsNone(await guard.acquire(SimpleNamespace(target=SimpleNamespace(target_type=domain,target_id=domain+'.synthetic'))))
+        self.assertEqual(runtime.health_snapshot()['issued_lease_count'],0)
         self.fixture.assert_admitted(runtime,17)
 
     async def test_real_retained_revocation_retires_power_authority(self):
         from core_registry_fixtures import core_revocation
-        runtime, _ = await self.fixture.runtime(); guard = PowerCoreAuthority(runtime)
+        runtime, _ = await self.fixture.typed_runtime(); guard = PowerCoreAuthority(runtime)
         target = SimpleNamespace(target=SimpleNamespace(target_type="light",target_id="light.synthetic"))
         token = await guard.acquire(target); self.assertIsNotNone(token)
-        commits = guard.consume(token)
-        self.fixture.raw = self.fixture.next_journal(entries=[],revocations=[core_revocation()])
+        commits = guard.consume(token); self.assertIsNotNone(commits)
+        self.fixture.raw = self.fixture.next_journal(entries=[],revocations=[core_revocation('2026.9.3')])
         self.assertTrue(await self.fixture.registry.refresh())
         self.assertFalse(guard.revalidate(token,commits)); guard.finish(commits)
         self.assertIsNone(await guard.acquire(target))
