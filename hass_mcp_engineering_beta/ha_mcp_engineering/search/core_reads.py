@@ -45,6 +45,14 @@ from ..request_context import current_caller_id, current_telemetry
 from . import core_contracts as c
 
 
+_PERSON_SOURCES = ("storage", "config")
+# The fields of Core's calendar event (``CalendarEvent``).
+_CALENDAR_EVENT_KEYS = frozenset({
+    "start", "end", "summary", "description", "location", "uid", "recurrence_id", "rrule"})
+# The closed keys of a stored scene configuration (Core's scene platform schema).
+_SCENE_CONFIG_KEYS = frozenset({"id", "name", "icon", "entities", "metadata"})
+
+
 class _Invalid:
     """A present field whose value does not match the fixed shape."""
 
@@ -98,6 +106,14 @@ def rest_route(name: str, *values: str):
     if name == "state_rows" and not values:
         # HAMCP-591: the same route, kept whole for the native group list.
         return rest_path("/states")
+    if name == "calendar_events" and len(values) == 3:
+        # HAMCP-645: one calendar's events in one window, read only (GET).
+        entity_id, start, end = c.calendar_events_arguments(*values)
+        return rest_path("/calendars/{}", entity_id, kinds=("entity_id",),
+                         query=(("start", start), ("end", end)))
+    if name == "scene_config" and len(values) == 1:
+        # HAMCP-645: one scene's stored configuration, read only (GET).
+        return rest_path("/config/scene/config/{}", c.scene_config_argument(values[0]))
     raise c.CoreReadError("invalid_arguments")
 
 
@@ -505,6 +521,155 @@ def project_repair_issues(raw: Any) -> ReadResult:
     return _finished(name, tuple(kept), partial, dropped)
 
 
+def project_persons(raw: Any) -> ReadResult:
+    """HAMCP-645: the ``person/list`` reply, its ``storage`` and ``config``
+    people merged by ``id`` and tagged with their ``source``.
+
+    Only ``name``, whether a login user is linked (``has_user``), the
+    tracker entity ids and whether a picture is set (``has_picture``) are
+    kept; the linked ``user_id`` and the picture path are never kept. A
+    person without a usable ``id`` is dropped (``malformed_rows``); an id
+    claimed twice, in one list or both, drops every claimant
+    (``duplicate_rows``); a reply key other than the two lists is drift.
+    """
+
+    name = "persons"
+    if type(raw) is not dict or any(type(raw.get(part)) is not list for part in _PERSON_SOURCES):
+        return _unavailable(name, "invalid_response")
+    total = sum(len(raw[part]) for part in _PERSON_SOURCES)
+    if total > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=total)
+    partial: set[str] = set()
+    if set(raw) != set(_PERSON_SOURCES):
+        partial.add("field_drift")
+    claims: dict[str, list[tuple[str, dict]]] = {}
+    dropped = 0
+    for source in _PERSON_SOURCES:
+        for person in raw[source]:
+            identity = person.get("id") if type(person) is dict else None
+            if type(identity) is not str or c.ROW_ID.fullmatch(identity) is None:
+                partial.add("malformed_rows")
+                dropped += 1
+                continue
+            claims.setdefault(identity, []).append((source, person))
+    rows: dict[str, Any] = {}
+    for identity, claimed in claims.items():
+        if len(claimed) > 1:
+            partial.add("duplicate_rows")
+            dropped += len(claimed)
+            continue
+        source, person = claimed[0]
+        user_id, picture = person.get("user_id"), person.get("picture")
+        trackers = person.get("device_trackers")
+        row = {
+            "name": person["name"] if type(person.get("name")) is str else INVALID,
+            "source": source,
+            "has_user": (user_id is not None) if user_id is None or type(user_id) is str else INVALID,
+            "has_picture": (picture is not None) if picture is None or type(picture) is str else INVALID,
+            "device_trackers": (tuple(trackers) if type(trackers) is list
+                                and all(type(item) is str for item in trackers) else INVALID),
+        }
+        if INVALID in row.values():
+            partial.add("field_drift")
+        rows[identity] = MappingProxyType(row)
+    if total and not rows:
+        return _unavailable(name, "invalid_response")
+    return _finished(name, MappingProxyType(rows), partial, dropped)
+
+
+def project_scene_config(raw: Any, config_id: str) -> ReadResult:
+    """HAMCP-645: one scene's stored configuration (``name``, ``icon``,
+    ``entities`` and ``metadata``).
+
+    The reply must carry the requested ``id``; another or no ``id`` is an
+    ``invalid_response``. An entity key that is not an entity id is dropped
+    (``malformed_rows``); a value of an unexpected kind or a key outside the
+    scene schema is drift. The values are returned whole for the service's
+    sanitizer. More than ``MAX_SCENE_ENTITIES`` entities is
+    ``inventory_bound_exceeded``, never a silent cut.
+    """
+
+    name = "scene_config"
+    if type(raw) is not dict or raw.get("id") != config_id:
+        return _unavailable(name, "invalid_response")
+    entities = raw.get("entities")
+    if type(entities) is not dict:
+        return _unavailable(name, "invalid_response")
+    if len(entities) > c.MAX_SCENE_ENTITIES:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(entities))
+    partial: set[str] = set()
+    if not set(raw) <= _SCENE_CONFIG_KEYS:
+        partial.add("field_drift")
+    kept: dict[str, Any] = {}
+    dropped = 0
+    for entity_id, value in entities.items():
+        if type(entity_id) is not str or STRICT_ENTITY_ID.fullmatch(entity_id) is None:
+            partial.add("malformed_rows")
+            dropped += 1
+            continue
+        kept[entity_id] = value
+    config_name, icon, metadata = raw.get("name"), raw.get("icon"), raw.get("metadata")
+    value = {
+        "name": config_name if type(config_name) is str else INVALID,
+        "icon": icon if icon is None or type(icon) is str else INVALID,
+        "entities": kept,
+        "metadata": metadata if metadata is None or type(metadata) is dict else INVALID,
+    }
+    if INVALID in (value["name"], value["icon"], value["metadata"]):
+        partial.add("field_drift")
+    return _finished(name, value, partial, dropped)
+
+
+def project_calendar_events(raw: Any) -> ReadResult:
+    """HAMCP-645: one ``/calendars/<entity>`` reply as a tuple of events in
+    Core's order. An event that is not a mapping is kept as ``INVALID`` (a
+    withheld, positioned row) and is drift; a key outside Core's event
+    fields is drift. The projection layer checks each field it returns."""
+
+    name = "calendar_events"
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    partial: set[str] = set()
+    kept = []
+    for event in raw:
+        if type(event) is not dict:
+            kept.append(INVALID)
+            partial.add("field_drift")
+            continue
+        if not set(event) <= _CALENDAR_EVENT_KEYS:
+            partial.add("field_drift")
+        kept.append(MappingProxyType(dict(event)))
+    return _finished(name, tuple(kept), partial)
+
+
+def project_todo_item_rows(raw: Any) -> ReadResult:
+    """HAMCP-645: one list's whole ``todo/item/list`` reply as a tuple of its
+    items in Core's order, for ``get_todo_items``. A reply key other than
+    ``items`` is drift; an item that is not a mapping is kept as ``INVALID``
+    (a withheld, positioned row) and is drift. The projection layer checks
+    each field it returns."""
+
+    name = "todo_item_rows"
+    items = raw.get("items") if type(raw) is dict else None
+    if type(items) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(items) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(items))
+    partial: set[str] = set()
+    if set(raw) != {"items"}:
+        partial.add("field_drift")
+    kept = []
+    for item in items:
+        if type(item) is dict:
+            kept.append(MappingProxyType(dict(item)))
+        else:
+            kept.append(INVALID)
+            partial.add("field_drift")
+    return _finished(name, tuple(kept), partial)
+
+
 _HEALTH_STATUSES = frozenset({"pending", "failed"})
 _HEALTH_RAW = frozenset({"initial", "updates", "finished"})
 _HEALTH_BLOCK = frozenset({"info", "manage_url"})
@@ -835,12 +1000,50 @@ class CoreReadSession:
             partial.add("field_drift")
         return self._record(_finished(name, None, partial, items=outcomes))
 
+    async def todo_item_rows(self, entity_id) -> ReadResult:
+        """HAMCP-645: one ``todo.*`` list's whole item list, one
+        ``todo/item/list`` read."""
+
+        name = "todo_item_rows"
+        self._declared(name, "todo_item_rows")
+        payload = c.todo_item_rows_payload(entity_id)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason else project_todo_item_rows(raw))
+
+    async def calendar_events(self, entity_id, start, end) -> ReadResult:
+        """HAMCP-645: one calendar's events in one window, one GET of the
+        calendar events route."""
+
+        name = "calendar_events"
+        self._declared(name, "calendar_events")
+        route = rest_route(name, entity_id, start, end)
+        raw, reason = await self._dispatch(lambda: self.rest_client.request("GET", route))
+        return self._record(_unavailable(name, reason) if reason else project_calendar_events(raw))
+
+    async def scene_config(self, config_id) -> ReadResult:
+        """HAMCP-645: one scene's stored configuration, one GET of the
+        scene configuration route (admin only in Core; a refusal is
+        ``permission_failure``)."""
+
+        name = "scene_config"
+        self._declared(name, "scene_config")
+        route = rest_route(name, config_id)
+        raw, reason = await self._dispatch(lambda: self.rest_client.request("GET", route))
+        return self._record(_unavailable(name, reason) if reason else project_scene_config(raw, config_id))
+
     async def repair_issues(self) -> ReadResult:
         """HAMCP-591: the active, not hidden repair issues."""
 
         read = self._declared("repair_issues", "issues")
         raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
         return self._record(_unavailable(read.name, reason) if reason else project_repair_issues(raw))
+
+    async def person_rows(self) -> ReadResult:
+        """HAMCP-645: every person, from ``person/list``."""
+
+        read = self._declared("persons", "persons")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(read.name, reason) if reason else project_persons(raw))
 
     async def system_health(self) -> ReadResult:
         """HAMCP-591 B4: the one bounded ``system_health/info``

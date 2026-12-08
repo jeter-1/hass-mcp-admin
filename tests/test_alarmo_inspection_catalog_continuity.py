@@ -114,6 +114,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "get_overview",  # + HAMCP-591
                                                           "get_script_config",  # + HAMCP-592 PR-5
                                                           "list_assistant_exposure",  # + HAMCP-600
+                                                          "list_config_entries", "list_config_flows",  # + HAMCP-645
+                                                          "list_repairs", "list_dead_entities",  # + HAMCP-645
+                                                          "get_calendar_events", "get_scene_config",  # + HAMCP-645
+                                                          "get_todo_items", "list_persons",  # + HAMCP-645
                                                           "ha_config_get_yaml"})  # + HAMCP-642 (native; was delegated)
         self.assertEqual(set(expected) - set(actual), set())
         # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
@@ -167,7 +171,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         actual = without_hamcp346_descriptor_changes(self, actual)
         for name, digest in expected.items():
             self.assertEqual(hashlib.sha256(c.canonical(actual[name])).hexdigest(), digest, name)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 105)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652)
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 113)  # HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
         tool = actual["get_integration_inspection"]
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         self.assertEqual(set(tool["inputSchema"]["properties"]), {"alarm_entity_id", "integration", "limit", "cursor"})
