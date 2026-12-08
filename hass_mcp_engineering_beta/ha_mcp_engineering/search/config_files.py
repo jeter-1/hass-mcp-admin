@@ -14,7 +14,7 @@ are never resolved (the process environment is never read), and every value
 reaches the corpus only through :meth:`_RuleK.withheld`, which applies the
 configuration read's path rules (credential keys by canonical path, the
 reference-marker collision, connection keys, the depth bound) and its uniform
-:func:`~..providers.upstream_yaml_reader.screen`. A withheld value becomes
+:func:`~.yaml_redaction.screen`. A withheld value becomes
 ``None`` in the corpus. A reference whose name passes the screen enters the
 corpus as its name alone.
 
@@ -191,7 +191,7 @@ from yaml.events import (
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 from ..logging_config import log_event
-from ..providers.upstream_yaml_reader import (
+from .yaml_redaction import (
     MAX_DEPTH,
     _COLLISION_KEY_SETS,
     _ENV_REF,

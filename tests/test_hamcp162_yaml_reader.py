@@ -44,6 +44,7 @@ from ha_mcp_engineering.capabilities import (  # noqa: E402
 )
 from ha_mcp_engineering.clients import upstream_read  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader as y  # noqa: E402
+from ha_mcp_engineering.search import yaml_redaction as ry  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
@@ -204,24 +205,24 @@ def mutated(owner, name, old, new):
 # Mutations of rule A used by the probe port (rule model names).
 def rule_a_mutation(name):
     if name == "once":
-        return patch.object(y, "MAX_DECODE_ROUNDS", 1)
+        return patch.object(ry, "MAX_DECODE_ROUNDS", 1)
     if name == "bound3":
-        return patch.object(y, "MAX_DECODE_ROUNDS", 3)
+        return patch.object(ry, "MAX_DECODE_ROUNDS", 3)
     if name == "bound5":
-        return patch.object(y, "MAX_DECODE_ROUNDS", 5)
+        return patch.object(ry, "MAX_DECODE_ROUNDS", 5)
     if name == "unbounded":
-        return patch.object(y, "MAX_DECODE_ROUNDS", 40)
+        return patch.object(ry, "MAX_DECODE_ROUNDS", 40)
     if name == "no_stability":
-        return mutated(y, "canonical_forms", "    if _ESCAPE.search(text):\n", "    if False:\n")
+        return mutated(ry, "canonical_forms", "    if _ESCAPE.search(text):\n", "    if False:\n")
     if name == "lenient":
-        return mutated(y, "canonical_forms", "if _STRAY_PERCENT.search(value):", "if False:")
+        return mutated(ry, "canonical_forms", "if _STRAY_PERCENT.search(value):", "if False:")
     if name == "plus":
         return mutated(
-            y, "canonical_forms", "        value = decoded\n",
+            ry, "canonical_forms", "        value = decoded\n",
             "        value = decoded.replace('+', ' ')\n",
         )
     if name == "raw":
-        return mutated(y, "_credential_text_finding", "not predicate(scan.canonical_text)",
+        return mutated(ry, "_credential_text_finding", "not predicate(scan.canonical_text)",
                        "not predicate(scan.text)")
     if name == "emit_canonical":
         return mutated(

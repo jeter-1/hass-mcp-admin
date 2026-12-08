@@ -169,7 +169,7 @@ import unicodedata
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
-from ..providers.upstream_yaml_reader import MAX_DECODE_ROUNDS, _userinfo, canonical, canonical_forms
+from ..search.yaml_redaction import MAX_DECODE_ROUNDS, _userinfo, canonical, canonical_forms
 from ..sanitization import sanitize_untrusted_data
 from . import contracts as c
 

@@ -1672,8 +1672,8 @@ class NoWritePathTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(imports, {
             ".", "..clients.paths", "..configuration_definitions.contracts", "..configuration_definitions.service",
             "..entity_ids", "..entity_reconciliation.contracts", "..entity_reconciliation.service", "..errors",
-            "..observability", "..providers.upstream_yaml_reader", "..recorder_settings.contracts",
-            "..recorder_settings.projection", "..request_context", "..sanitization", "..tool_framework",
+            "..observability", "..recorder_settings.contracts",
+            "..recorder_settings.projection", "..request_context", "..sanitization", "..search.yaml_redaction", "..tool_framework",
             ".compatibility", ".credentials", ".matching", ".naming", ".projection", ".schemas", "__future__", "asyncio",
             "datetime", "itertools", "json", "mcp.server.fastmcp.tools.base", "mcp.types", "pydantic", "re", "types",
             "typing", "unicodedata", "urllib.parse"})
