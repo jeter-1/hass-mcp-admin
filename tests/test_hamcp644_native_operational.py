@@ -49,6 +49,16 @@ class NativeOperationalClassSweep(unittest.TestCase):
             "reached only for restart_addon",
         )
 
+    def test_backup_provider_does_not_use_the_release_catalog_gate(self):
+        # After 644 the reviewed release-catalog gate serves only restart_addon.
+        source = _source("providers/operational_backup.py")
+        for name in ("validate_reviewed_release_catalog",
+                     "admit_reviewed_catalog_for_dispatch",
+                     "load_reviewed_upstream_release_registry",
+                     "upstream_tool_policy"):
+            with self.subTest(name=name):
+                self.assertNotIn(name, source)
+
 
 class AddonRestartStaysOnHaMcpUntil217(unittest.TestCase):
     """Guard (green today): restart_addon is out of 644's native scope (D4).
