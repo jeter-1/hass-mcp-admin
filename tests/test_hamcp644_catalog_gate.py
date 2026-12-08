@@ -21,8 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 
 from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
+    ENGINEERING_ADDON_SLUG,
     LifecycleGatewayError,
     OperationalLifecycleGateway,
+    _engineering_runtime_ready,
+    _runtime_identity_available,
 )
 from ha_mcp_engineering.f3.operational_observability import (  # noqa: E402
     OperationalMetrics,
@@ -175,15 +178,17 @@ UPSTREAM_DRIFT = (
 
 
 class FreshEvidenceGateway:
-    def __init__(self, runtime):
+    def __init__(self, runtime, home=None, configuration="valid"):
         self.runtime = runtime
+        self.home = dict(HOME if home is None else home)
+        self.configuration = configuration
 
     async def planning_evidence(self, operation, target):
         return {
             "provider": native_provider_evidence(operation),
             "baseline": {
-                "configuration_validation": {"status": "valid"},
-                "home_assistant": dict(HOME),
+                "configuration_validation": {"status": self.configuration},
+                "home_assistant": dict(self.home),
                 "runtime": self.runtime,
             },
         }
@@ -198,9 +203,10 @@ def prepared_restart():
     )
 
 
-def preflight(runtime):
+def preflight(runtime, home=None, configuration="valid"):
     strategy = HomeAssistantRestartOperationStrategy(
-        FreshEvidenceGateway(runtime), metrics=OperationalMetrics()
+        FreshEvidenceGateway(runtime, home, configuration),
+        metrics=OperationalMetrics(),
     )
     return run(strategy.preflight_evidence(prepared_restart()))
 
@@ -234,7 +240,7 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
                 self.assertFalse(eligible)
 
     @staticmethod
-    def verify_restart(runtime):
+    def verify_restart(runtime, live_home=None, configuration="valid"):
         """Verify a native restart whose start entry is found, with ``runtime`` as the live snapshot."""
         started = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
         deadline = started + timedelta(seconds=240)
@@ -245,7 +251,7 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
             async def request(self, method, path, *args, **kwargs):
                 if str(path).startswith("/logbook/"):
                     return json.dumps([entry])
-                return dict(HOME)
+                return dict(HOME if live_home is None else live_home)
 
         provider = CatalogDriftedProvider()
         lifecycle = OperationalLifecycleGateway(
@@ -258,10 +264,10 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
             native=NativeOperationalProvider(FakeWebSocket()),
         )
 
-        async def valid():
-            return {"status": "valid"}
+        async def validation():
+            return {"status": configuration}
 
-        lifecycle.configuration_validation = valid
+        lifecycle.configuration_validation = validation
         result = run(
             lifecycle.verify_home_assistant_restart(
                 baseline={"home_assistant": dict(HOME),
@@ -295,6 +301,153 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
                 result, _provider = self.verify_restart({**RUNTIME, **drift})
                 self.assertNotEqual(result["status"], "verified", result)
                 self.assertIn("engineering_runtime", result["mismatch_fields"])
+
+
+class NativeRestartKeepsItsOwnGuardsTests(unittest.TestCase):
+    """HAMCP-644 D41: each guard the narrowed compare kept is pinned on its own.
+
+    Every case changes exactly one input and leaves the rest equal to the
+    baseline, so only that guard can refuse.  The unchanged control first
+    proves the same inputs are accepted.
+    """
+
+    DRIFTED_HOME = (
+        {"location_name": "Other Home"},
+        {"version": "2026.12.1"},
+    )
+
+    def test_preflight_refuses_each_changed_identity_field(self):
+        eligible, reason, _fields, _fresh = preflight(deepcopy(RUNTIME), dict(HOME))
+        self.assertTrue(eligible, reason)
+        for drift in self.DRIFTED_HOME:
+            with self.subTest(drift=drift):
+                eligible, reason, fields, _fresh = preflight(
+                    deepcopy(RUNTIME), {**HOME, **drift}
+                )
+                self.assertFalse(eligible)
+                self.assertEqual(reason, "stale_baseline")
+                self.assertEqual(fields, ("runtime_identity",))
+
+    def test_preflight_refuses_an_invalid_configuration(self):
+        eligible, reason, fields, _fresh = preflight(
+            deepcopy(RUNTIME), configuration="invalid"
+        )
+        self.assertFalse(eligible)
+        self.assertEqual(reason, "configuration_invalid")
+        self.assertEqual(fields, ("configuration_validation",))
+
+    def test_preflight_refuses_unhealthy_storage_with_its_own_reason(self):
+        for drift in (
+            {"governance_storage_status": "degraded"},
+            {"audit_storage_status": "degraded"},
+        ):
+            with self.subTest(drift=drift):
+                eligible, reason, fields, _fresh = preflight({**RUNTIME, **drift})
+                self.assertFalse(eligible)
+                self.assertEqual(reason, "storage_unhealthy")
+                self.assertEqual(fields, ("runtime_storage",))
+
+    def verify(self, **arguments):
+        return NativeRestartIgnoresUpstreamStateTests.verify_restart(
+            deepcopy(RUNTIME), **arguments
+        )
+
+    def test_verification_control_is_verified(self):
+        result, _provider = self.verify()
+        self.assertEqual(result["status"], "verified", result)
+
+    def test_verification_refuses_each_changed_identity_field(self):
+        for drift in self.DRIFTED_HOME:
+            with self.subTest(drift=drift):
+                result, _provider = self.verify(live_home={**HOME, **drift})
+                self.assertNotEqual(result["status"], "verified", result)
+                self.assertEqual(result["mismatch_fields"], ["home_assistant_identity"])
+
+    def test_verification_refuses_an_invalid_configuration(self):
+        result, _provider = self.verify(configuration="invalid")
+        self.assertNotEqual(result["status"], "verified", result)
+        self.assertEqual(result["mismatch_fields"], ["configuration_validation"])
+
+    def test_verification_refuses_degraded_storage(self):
+        for field, mismatch in (
+            ("governance_storage_status", "governance_storage"),
+            ("audit_storage_status", "audit_storage"),
+        ):
+            with self.subTest(field=field):
+                result, _provider = NativeRestartIgnoresUpstreamStateTests.verify_restart(
+                    {**RUNTIME, field: "degraded"}
+                )
+                self.assertNotEqual(result["status"], "verified", result)
+                self.assertEqual(result["mismatch_fields"], [mismatch])
+
+
+class AddonRestartKeepsTheExactCountGateTests(unittest.TestCase):
+    """HAMCP-644 D41: ``restart_addon`` still compares both upstream-derived counts.
+
+    The native restart ignores them (R3); the Engineering add-on restart keeps
+    its exact gate, and these cases fail if either count leaves it.
+    """
+
+    COUNTS = ("registered_tool_count", "delegated_tool_count")
+
+    def test_identity_needs_both_counts_as_integers(self):
+        self.assertTrue(_runtime_identity_available(deepcopy(RUNTIME)))
+        for field in self.COUNTS:
+            for broken in ("missing", None, "74", 74.0):
+                with self.subTest(field=field, broken=broken):
+                    runtime = deepcopy(RUNTIME)
+                    if broken == "missing":
+                        del runtime[field]
+                    else:
+                        runtime[field] = broken
+                    self.assertFalse(_runtime_identity_available(runtime))
+
+    def test_readiness_refuses_a_changed_count_when_every_other_field_matches(self):
+        self.assertTrue(_engineering_runtime_ready(deepcopy(RUNTIME), deepcopy(RUNTIME)))
+        for field in self.COUNTS:
+            for delta in (-1, 1):
+                with self.subTest(field=field, delta=delta):
+                    current = deepcopy(RUNTIME)
+                    current[field] += delta
+                    self.assertFalse(_engineering_runtime_ready(deepcopy(RUNTIME), current))
+
+    def verify_addon(self, runtime):
+        class AddonProvider:
+            async def get_addon(self, slug):
+                return {"slug": slug, "name": "Engineering",
+                        "version": RUNTIME["server_version"], "state": "started"}
+
+        lifecycle = OperationalLifecycleGateway(
+            AddonProvider(),
+            None,
+            None,
+            configuration_validator=valid_configuration,
+            runtime_snapshot=lambda: deepcopy(runtime),
+            process_instance_id="restarted-process",
+        )
+        return run(
+            lifecycle.verify_addon_restart(
+                ENGINEERING_ADDON_SLUG,
+                baseline={
+                    "addon": {"slug": ENGINEERING_ADDON_SLUG, "name": "Engineering",
+                              "version": RUNTIME["server_version"], "state": "started"},
+                    "target_class": "engineering_addon",
+                    "process_instance_id": "original-process",
+                    "runtime": deepcopy(RUNTIME),
+                },
+                provider_response_received=False,
+                provider_evidence={},
+            )
+        )
+
+    def test_a_restarted_addon_with_a_changed_count_is_not_verified(self):
+        result = self.verify_addon(RUNTIME)
+        self.assertEqual(result["status"], "verified", result)
+        for field in self.COUNTS:
+            with self.subTest(field=field):
+                result = self.verify_addon({**RUNTIME, field: RUNTIME[field] - 1})
+                self.assertEqual(result["status"], "pending", result)
+                self.assertEqual(result["mismatch_fields"], ["engineering_runtime"])
 
 
 if __name__ == "__main__":
