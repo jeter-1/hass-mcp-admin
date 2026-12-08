@@ -155,6 +155,40 @@ class ConfigEntries(Base):
         self.assertEqual(reply["total"], 7)
         self.assertEqual(self.dispatched().count("config_entries/get"), 1)
 
+    async def test_the_domain_and_state_filters_narrow_the_list(self):
+        self.values["config_entries/get"][3]["domain"] = "synthetic_other"
+        reply = await self.run_list(domain="synthetic_other")
+        self.assertEqual([row["entry_id"] for row in reply["config_entries"]], ["synthetic-entry-3"])
+        reply = await self.run_list(state="setup_error")
+        self.assertEqual({row["state"] for row in reply["config_entries"]}, {"setup_error"})
+        self.assertEqual(reply["total"], 4)
+        reply = await self.run_list(domain="synthetic_integration", state="loaded")
+        self.assertEqual(reply["total"], 2)
+
+    async def test_a_filter_value_outside_its_grammar_is_refused_before_any_dispatch(self):
+        for bad in ({"domain": "Not A Domain"}, {"domain": "x" * 65}, {"state": "synthetic_unknown"}):
+            with self.subTest(bad=bad), self.assertRaises(GovernanceError):
+                await self.run_list(**bad)
+        self.assertEqual(self.calls, [])
+
+    async def test_a_state_core_does_not_define_is_withheld_and_named(self):
+        self.values["config_entries/get"][0]["state"] = "synthetic_unknown_state"
+        reply = await self.run_list()
+        rows = {row["entry_id"]: row for row in reply["config_entries"]}
+        self.assertIsNone(rows["synthetic-entry-0"]["state"])
+        self.assertEqual(reply["completeness"], "partial")
+
+    async def test_an_unreadable_log_level_read_is_partial_and_names_the_reason(self):
+        self.values["logger/log_info"] = HomeAssistantApiError("unavailable")
+        reply = await self.run_list()
+        self.assertEqual((reply["total"], reply["completeness"]), (7, "partial"))
+        self.assertIn("log_levels_unavailable", reply["partial_reasons"])
+        self.assertTrue(all(row["log_level"] is None for row in reply["config_entries"]))
+
+    async def test_a_listed_domain_carries_its_log_level(self):
+        reply = await self.run_list()
+        self.assertEqual({row["log_level"] for row in reply["config_entries"]}, {"debug"})
+
 
 class Repairs(Base):
     """Active issues by default; dismissed ones only on request."""
@@ -179,6 +213,25 @@ class Repairs(Base):
         reply = await self.run_list(include_dismissed=True)
         self.assertEqual(sorted(row["issue_id"] for row in reply["repairs"]),
                          ["synthetic_dismissed", "synthetic_issue"])
+
+    async def test_an_issue_whose_dismissed_flag_is_unreadable_is_kept_not_hidden(self):
+        self.values["repairs/list_issues"]["issues"][1]["ignored"] = "synthetic_not_a_boolean"
+        reply = await self.run_list()
+        self.assertEqual(sorted(row["issue_id"] for row in reply["repairs"]),
+                         ["synthetic_dismissed", "synthetic_issue"])
+
+    async def test_one_issue_id_in_two_domains_stays_two_distinct_issues(self):
+        other = dict(FIXTURES["list_repairs"]["row"], domain="synthetic_other")
+        self.values["repairs/list_issues"]["issues"].append(other)
+        reply = await self.run_list()
+        self.assertEqual(sorted(row["repair_id"] for row in reply["repairs"]),
+                         ["synthetic_integration/synthetic_issue", "synthetic_other/synthetic_issue"])
+
+    async def test_include_dismissed_accepts_only_true_or_false(self):
+        for bad in ("yes", "1", "TRUE", ""):
+            with self.subTest(bad=bad), self.assertRaises(GovernanceError):
+                await self.run_list(include_dismissed=bad)
+        self.assertEqual(self.calls, [])
 
 
 class DeadEntities(Base):
@@ -217,6 +270,35 @@ class DeadEntities(Base):
     async def test_a_disabled_entity_is_not_dead(self):
         reply = await self.run_list()
         self.assertNotIn("sensor.synthetic_disabled", {row["entity_id"] for row in reply["dead_entities"]})
+
+    async def test_an_unavailable_state_that_was_not_restored_is_not_dead(self):
+        self.values["/states"] = [
+            state("sensor.synthetic_down", "unavailable", friendly_name="Synthetic down"),
+            state("sensor.synthetic_not_restored", "unavailable", restored=False),
+        ]
+        self.values["config/entity_registry/list"] = [
+            registry_row("sensor.synthetic_down", "synthetic_platform"),
+            registry_row("sensor.synthetic_not_restored", "synthetic_platform"),
+        ]
+        reply = await self.run_list()
+        self.assertEqual((reply["total"], reply["dead_entities"]), (0, []))
+
+    async def test_a_restored_flag_on_a_live_state_is_not_dead(self):
+        self.values["/states"] = [state("sensor.synthetic_live", "5", restored=True)]
+        self.values["config/entity_registry/list"] = [registry_row("sensor.synthetic_live", "synthetic_platform")]
+        reply = await self.run_list()
+        self.assertEqual((reply["total"], reply["dead_entities"]), (0, []))
+
+    async def test_a_registered_entity_with_a_state_is_not_an_orphan(self):
+        reply = await self.run_list()
+        self.assertNotIn("sensor.synthetic_live", {row["entity_id"] for row in reply["dead_entities"]})
+
+    async def test_an_unreadable_registry_lists_the_stale_states_only_and_is_partial(self):
+        self.values["config/entity_registry/list"] = HomeAssistantApiError("unavailable")
+        reply = await self.run_list()
+        self.assertEqual([row["entity_id"] for row in reply["dead_entities"]], ["sensor.synthetic_restored"])
+        self.assertEqual(reply["completeness"], "partial")
+        self.assertIn("entity_registry_unavailable", reply["partial_reasons"])
 
 
 class ConfigFlows(Base):
@@ -306,6 +388,15 @@ class Persons(Base):
             await self.run_list()
         self.assertRefused("sources_unavailable", error)
 
+    async def test_more_trackers_than_the_bound_are_cut_and_named(self):
+        trackers = [f"device_tracker.synthetic_{index}" for index in range(contracts.MAX_MEMBERS + 1)]
+        self.values["person/list"]["storage"][0]["device_trackers"] = trackers
+        reply = await self.run_list()
+        row = {row["person_id"]: row for row in reply["persons"]}["person_a"]
+        self.assertEqual(len(row["device_trackers"]), contracts.MAX_MEMBERS)
+        self.assertEqual(reply["completeness"], "partial")
+        self.assertIn("member_list_truncated", reply["partial_reasons"])
+
 
 class TodoItems(Base):
     """One list's whole item list; the item uid never reaches the reply."""
@@ -362,6 +453,14 @@ class TodoItems(Base):
             if not cursor:
                 break
         self.assertEqual(seen, ["Synthetic one", "Synthetic two", "Synthetic three"])
+
+    async def test_the_entity_is_required_and_must_be_a_todo_entity(self):
+        for bad in ({"entity_id": "calendar.synthetic"}, {"entity_id": "todo."}, {"entity_id": "todo.A/b"}):
+            with self.subTest(bad=bad), self.assertRaises(GovernanceError):
+                await self.run_list(**bad)
+        with self.assertRaises(GovernanceError):
+            contracts.validate_list_arguments({}, contracts.TODO_ITEMS)
+        self.assertEqual(self.calls, [])
 
 
 class SceneConfig(Base):
@@ -520,6 +619,23 @@ class CalendarEvents(Base):
         self.assertIsNone(reply["events"][0]["start"])
         self.assertEqual(reply["completeness"], "partial")
         self.assertIn("field_drift", reply["partial_reasons"])
+
+    async def test_a_recurrence_id_marks_the_event_recurring(self):
+        self.values[self.ROUTE][1]["recurrence_id"] = "2026-12-09"
+        reply = await self.run_list()
+        self.assertEqual([row["recurring"] for row in reply["events"]], [True, True])
+
+    async def test_the_service_rechecks_the_window_before_any_read(self):
+        # A request that bypassed the contract (end before start) is still refused.
+        request = contracts.ListRequest(
+            limit=10, cursor="",
+            filters=(("entity_id", "calendar.synthetic"), ("start", self.END), ("end", self.START)))
+        with self.assertRaises(GovernanceError) as error:
+            await service.get_calendar_events(request, session_factory=self.factory,
+                                              known_secrets=(SECRET, ID_SECRET), codec=self.codec,
+                                              budget=BUDGET)
+        self.assertRefused("invalid_arguments", error)
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == "__main__":
