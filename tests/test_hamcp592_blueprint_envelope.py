@@ -44,6 +44,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "
 
 from ha_mcp_engineering import sanitization  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
+from random_run_support import masked  # noqa: E402
 
 KNOWN_SECRET = "hamcp592-synthetic-known-secret-7f3a91c2"
 CREDENTIAL_URL = "https://synthetic-user:synthetic-pass@example.invalid/hook"
@@ -296,7 +297,9 @@ class SecretTests(BlueprintCase):
                 rendered = await self.read(text, secret=secret)
                 payload = json.loads(rendered)
                 self.assertTrue(payload["success"], payload)
-                self.assertNotIn(secret, rendered)
+                # The reply carries a random id: a short numeric secret can sit
+                # inside it by chance (HAMCP-661), so search the rest.
+                self.assertNotIn(secret, masked(rendered))
                 meta = payload["metadata"]
                 for value in (meta["blueprint_metadata"]["description"],
                               meta["config"]["blueprint"]["description"],
@@ -317,7 +320,7 @@ class SecretTests(BlueprintCase):
         secret = "482910376655"
         text = f'blueprint:\n  name: Q\n  description: "{secret}"\n'
         rendered = await self.read(text, secret=secret)
-        self.assertNotIn(secret, rendered)
+        self.assertNotIn(secret, masked(rendered))
         self.assertEqual(json.loads(rendered)["metadata"]["blueprint_metadata"]["description"],
                          "[REDACTED:token]")
 

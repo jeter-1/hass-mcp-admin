@@ -629,7 +629,7 @@
      "purpose_binding": "scene_list_read_v1",
      "admission": "native; core.basic_rest_read + core.non_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-445 (HAMCP-591 PR 1): Engineering-native list of the loaded scene.* entities from GET /api/states, with each scene's platform from config/entity_registry/list, under the request's Core lease. Returns entity_id, name, icon, scene_id (the id attribute, null for an integration scene), member_count, entity_ids (at most 200, with entity_ids_truncated), platform with platform_status and invalid_fields; the state (last activation time), context and other attributes are not returned, and no scene body is read. Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when the registry is unavailable, a field drifts or a member list is capped.",
+     "detail": "HAMCP-445 (HAMCP-591 PR 1): Engineering-native list of the loaded scene.* entities from GET /api/states, with each scene's platform from config/entity_registry/list, under the request's Core lease. Returns entity_id, name, icon, scene_id (the id attribute, null for an integration scene), member_count, entity_ids (at most 1,000, with entity_ids_truncated; a row too large for one reply is cut to the longest id prefix that fits and says so), platform with platform_status and invalid_fields; the state (last activation time), context and other attributes are not returned, and no scene body is read. Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when the registry is unavailable, a field drifts or a member list is capped.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -872,7 +872,7 @@
      "purpose_binding": "group_list_read_v1",
      "admission": "native; core.basic_rest_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 1: Engineering-native list of the loaded group.* entities from GET /api/states (search.core_contracts state_rows) under the request's Core lease. Returns entity_id, object_id, friendly_name, icon, state, member_count, entity_ids (at most 200, with entity_ids_truncated), order, auto, last_changed, last_updated, last_reported, context (id, parent_id, user_id) and invalid_fields. Runtime state only: no YAML group: definition or group helper config entry is read. Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or a member list is capped.",
+     "detail": "HAMCP-591 PR 1: Engineering-native list of the loaded group.* entities from GET /api/states (search.core_contracts state_rows) under the request's Core lease. Returns entity_id, object_id, friendly_name, icon, state, member_count, entity_ids (at most 1,000, with entity_ids_truncated; a row too large for one reply is cut to the longest id prefix that fits and says so), order, auto, last_changed, last_updated, last_reported, context (id, parent_id, user_id) and invalid_fields. Runtime state only: no YAML group: definition or group helper config entry is read. Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or a member list is capped.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4619,7 +4619,7 @@
      "purpose_binding": "person_list_read_v1",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-645: Engineering-native list of the person records from person/list (storage and config) under the request's Core lease. Returns person_id, name, source, has_user, has_picture, device_trackers (at most the shared member cap, partial reason member_list_truncated) and invalid_fields; the linked user id and the picture path are never returned. Pages of at most 200 by person id with a set-bound cursor. No person can be created or changed.",
+     "detail": "HAMCP-645: Engineering-native list of the person records from person/list (storage and config) under the request's Core lease. Returns person_id, name, source, has_user, has_picture, device_trackers (at most the shared member cap, with device_trackers_truncated and partial reason member_list_truncated) and invalid_fields; the linked user id and the picture path are never returned. Pages of at most 200 by person id with a set-bound cursor. No person can be created or changed.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4812,7 +4812,7 @@
    "name": "Zones, to-do lists, calendar events",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 200), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and the first 15 items, fewer when their text is large (summary, status, due, description; no uid). The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes. HAMCP-645: get_todo_items and get_calendar_events read one list's items and one calendar's events natively (item and event uids withheld); ha_get_todo and ha_config_get_calendar_events stay until HAMCP-601 retires them.",
+   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 1000), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and the first 15 items, fewer when their text is large (summary, status, due, description; no uid). The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes. HAMCP-645: get_todo_items and get_calendar_events read one list's items and one calendar's events natively (item and event uids withheld); ha_get_todo and ha_config_get_calendar_events stay until HAMCP-601 retires them.",
    "read_paths": [
     {
      "tool": "ha_get_zone",
@@ -4842,7 +4842,7 @@
      "purpose_binding": "zone_list_read_v1",
      "admission": "native; core.basic_rest_read + core.non_device_registry_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 4: Engineering-native list of every zone (storage, YAML and zone.home) from the zone.* rows of GET /api/states and config/entity_registry/list (search.core_contracts states and entity_registry) under the request's Core lease. Returns entity_id, zone_id, source (storage, not_stored or null), name, icon, radius, passive, editable, latitude, longitude, person_count, person_ids, device_tracker_count, device_tracker_ids, the two truncation flags, personal_data and invalid_fields. HAMCP-599 (Josh, sheet D-series: your data to your own AI clients) returns the coordinates unrounded and the occupant ids with a group member list's cap of 200 (partial reason member_list_truncated); personal_data names the personal fields a row returns; zone.home's name is returned like every other zone's (Q-F). Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. No create, update or delete is reachable. The delegated ha_get_zone stays until 2.15 (decision B1).",
+     "detail": "HAMCP-591 PR 4: Engineering-native list of every zone (storage, YAML and zone.home) from the zone.* rows of GET /api/states and config/entity_registry/list (search.core_contracts states and entity_registry) under the request's Core lease. Returns entity_id, zone_id, source (storage, not_stored or null), name, icon, radius, passive, editable, latitude, longitude, person_count, person_ids, device_tracker_count, device_tracker_ids, the two truncation flags, personal_data and invalid_fields. HAMCP-599 (Josh, sheet D-series: your data to your own AI clients) returns the coordinates unrounded and the occupant ids with a group member list's cap of 1,000 (partial reason member_list_truncated); personal_data names the personal fields a row returns; zone.home's name is returned like every other zone's (Q-F). Pages of at most 200 by entity_id with a set-bound cursor; partial with reasons when rows are dropped, a field drifts or the entity registry is unreadable. No create, update or delete is reachable. The delegated ha_get_zone stays until 2.15 (decision B1).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7834,7 +7834,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "3dddd7b16353fe0c1233ea36d3da4cab97b5de603e859d59fb01495c8998dfbc",
+   "fingerprint": "5c24e7dfbe7ebd2df01d181cdc324f221765213fe902244439e0afa847cfd37a",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7882,7 +7882,7 @@
     "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
     "analytical_policy:list_todo_lists": "a0bc20f01d1d22c9",
-    "analytical_policy:list_zones": "4380c29d4ef4044d",
+    "analytical_policy:list_zones": "b922cfe46c82b2ed",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
     "direct_read_policy:get_automation_config": "5e16eaf0928110b0",
@@ -7958,7 +7958,7 @@
     "provider_matrix:list_services": "ccad9f364543778c",
     "provider_matrix:list_todo_lists": "2f273d39346dfcd3",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
-    "provider_matrix:list_zones": "40fd88010bd189b4",
+    "provider_matrix:list_zones": "fb74c67e3c291118",
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
     "provider_matrix:search_entities": "3182271b806aa7b6",
     "provider_matrix:search_services": "486f6d5fa8212689",

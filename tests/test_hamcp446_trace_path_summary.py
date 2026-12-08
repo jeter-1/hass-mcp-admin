@@ -107,6 +107,8 @@ class FullViewIdentityTests(unittest.TestCase):
             "automation_id", "total_available", "offset", "order", "has_more")}
         self.assertEqual(paging, {"automation_id": None, "total_available": len(data["data"]["traces"]),
                                   "offset": 0, "order": "newest", "has_more": False})
+        # HAMCP-647b adds one label to the retention block; nothing else moves.
+        self.assertEqual(data["data"]["retention"].pop("ring_size_basis"), "assumed_default")
         stripped = json.dumps(data, indent=2, default=str)
         self.assertEqual(hashlib.sha256(stripped.encode()).hexdigest(),
                          GOLDENS["renders"]["list_automation_traces"]["sha256"])

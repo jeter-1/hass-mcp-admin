@@ -435,7 +435,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "list_zones": {
         "policy_id": "zone_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "GET /api/states (zone rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; latitude, longitude and person and device tracker ids returned (first 200 each, HAMCP-599, marked personal_data), zone state never read, shared sanitizer, PC-1 cursor paging",
+        "scope": "GET /api/states (zone rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; latitude, longitude and person and device tracker ids returned (first 1000 each, HAMCP-599, marked personal_data), zone state never read, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_todo_lists": {
