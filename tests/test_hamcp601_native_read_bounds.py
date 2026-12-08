@@ -19,12 +19,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+import json
+
+from tests import test_hamcp591_native_lists as scene_tests  # noqa: E402
+from tests import test_hamcp591_native_zones_todo as zone_tests  # noqa: E402
 from tests.test_hamcp591_native_registry_lists import (  # noqa: E402
     CATEGORIES, CATEGORY_1, CATEGORY_READ, GROUPS, LABEL_READ, LABELS, RegistryBase, category, group, label,
 )
-from ha_mcp_engineering.native_reads import contracts  # noqa: E402
+from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 
 # Counts that hold whatever the constants say: above the old 200 and 1,024.
+BUDGET = 60_000 - 4096
 OLD_MEMBER_CAP = 200
 OLD_TEXT_CAP = 1024
 
@@ -111,6 +116,162 @@ class LabelAndCategoryText(RegistryBase):
             if not cursor:
                 break
         self.assertEqual(seen, [f"synthetic_{index:02d}" for index in range(12)])
+
+
+def long_ids(count, length):
+    """``count`` distinct entity ids, each ``length`` characters long."""
+
+    prefix = "light."
+    return [(prefix + f"{index:04d}").ljust(length, "x") for index in range(count)]
+
+
+def compact_size(reply):
+    return len(json.dumps(reply, separators=(",", ":")))
+
+
+class OversizedGroupRows(RegistryBase):
+    """A row that cannot fit a page alone is cut to a disclosed prefix, not dropped."""
+
+    async def one_group(self, members):
+        self.set_states([group("synthetic_big", entity_id=members)])
+        reply = await self.run_list(GROUPS)
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        [row] = reply["groups"]
+        return reply, row
+
+    async def assert_cut(self, count, length):
+        members = long_ids(count, length)
+        reply, row = await self.one_group(members)
+        self.assertEqual(row["member_count"], count)
+        self.assertTrue(row["entity_ids_truncated"])
+        self.assertTrue(0 < len(row["entity_ids"]) < count)
+        self.assertEqual(row["entity_ids"], members[:len(row["entity_ids"])])
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["member_list_truncated"]))
+        self.assertLessEqual(compact_size(reply), 60_000)
+
+    async def test_1000_short_ids_are_cut_to_a_prefix_and_say_so(self):
+        await self.assert_cut(1000, 53)
+
+    async def test_1000_longest_ids_are_cut_to_a_prefix_and_say_so(self):
+        await self.assert_cut(1000, 255)
+
+    async def test_200_longest_ids_fit_whole(self):
+        members = long_ids(200, 255)
+        reply, row = await self.one_group(members)
+        self.assertEqual((row["entity_ids"], row["entity_ids_truncated"]), (members, False))
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
+
+    async def test_the_cut_leaves_the_page_nearly_full(self):
+        members = long_ids(1000, 255)
+        reply, _ = await self.one_group(members)
+        # The cut keeps the longest prefix the page can hold, not a token one:
+        # what is left over is the reserved head, cursor room and one id.
+        self.assertGreater(compact_size(reply), BUDGET - 2000)
+
+    async def test_a_cut_row_does_not_hide_its_neighbours(self):
+        self.set_states([group("synthetic_a", entity_id=["light.synthetic_one"]),
+                         group("synthetic_big", entity_id=long_ids(1000, 255)),
+                         group("synthetic_z", entity_id=["light.synthetic_two"])])
+        seen, cursor = [], None
+        for _ in range(6):
+            reply = await self.run_list(GROUPS, **({"cursor": cursor} if cursor else {}))
+            self.assertEqual(reply.get("omitted_ids", []), [])
+            seen += [row["entity_id"] for row in reply["groups"]]
+            cursor = reply.get("next_cursor")
+            if not cursor:
+                break
+        self.assertEqual(seen, ["group.synthetic_a", "group.synthetic_big", "group.synthetic_z"])
+
+
+class OversizedSceneRows(scene_tests.Base):
+    async def test_a_scene_with_1000_longest_ids_is_cut_not_dropped(self):
+        self.set_states([self.scene("synthetic_big", entity_id=long_ids(1000, 255))])
+        reply = await self.report()
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        [row] = reply["scenes"]
+        self.assertEqual((row["member_count"], row["entity_ids_truncated"]), (1000, True))
+        self.assertTrue(0 < len(row["entity_ids"]) < 1000)
+        self.assertEqual(reply["partial_reasons"], ["member_list_truncated"])
+
+    async def test_a_scene_with_1000_short_ids_is_cut_not_dropped(self):
+        self.set_states([self.scene("synthetic_big", entity_id=long_ids(1000, 53))])
+        reply = await self.report()
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        [row] = reply["scenes"]
+        self.assertTrue(row["entity_ids_truncated"])
+
+
+class OversizedZoneRows(zone_tests.ZoneBase):
+    async def test_a_zone_with_two_full_lists_keeps_its_location_and_cuts_both_lists(self):
+        persons = [f"person.{index:04d}".ljust(26, "x") for index in range(1000)]
+        trackers = [f"device_tracker.{index:04d}".ljust(26, "x") for index in range(1000)]
+        self.values[zone_tests.STATES] = [zone_tests.zone("synthetic_big", persons=persons, device_trackers=trackers)]
+        reply = await self.run_list()
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        [row] = reply["zones"]
+        self.assertEqual((row["latitude"], row["longitude"]), (zone_tests.LATITUDE_NEEDLE, zone_tests.LONGITUDE_NEEDLE))
+        self.assertEqual((row["person_count"], row["device_tracker_count"]), (1000, 1000))
+        self.assertTrue(row["person_ids_truncated"] and row["device_tracker_ids_truncated"])
+        self.assertEqual(reply["partial_reasons"], ["member_list_truncated"])
+        self.assertLessEqual(compact_size(reply), 60_000)
+
+
+class OversizedTextRows(RegistryBase):
+    async def test_a_label_with_an_8192_emoji_description_is_cut_not_dropped(self):
+        self.values[LABEL_READ] = [label("synthetic_emoji", description="\U0001F600" * contracts.MAX_REGISTRY_TEXT)]
+        reply = await self.run_list(LABELS)
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        [row] = reply["labels"]
+        self.assertTrue(0 < len(row["description"]) < contracts.MAX_REGISTRY_TEXT)
+        self.assertTrue(row["description"].endswith("...<truncated>"))
+        self.assertEqual((reply["partial_reasons"], reply["redaction"]["truncated_field_count"]),
+                         (["truncated_text"], 1))
+        self.assertLessEqual(compact_size(reply), 60_000)
+
+    async def test_two_8192_cjk_fields_are_both_cut_to_one_common_length(self):
+        text = "\u6f22" * contracts.MAX_REGISTRY_TEXT
+        self.values[LABEL_READ] = [label("synthetic_cjk", name=text, description=text)]
+        reply = await self.run_list(LABELS)
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        [row] = reply["labels"]
+        self.assertTrue(row["name"].endswith("...<truncated>") and row["description"].endswith("...<truncated>"))
+        self.assertEqual(len(row["name"]), len(row["description"]))
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 2)
+        self.assertLessEqual(compact_size(reply), 60_000)
+
+    async def test_a_cut_row_keeps_its_identity_and_a_secret_past_the_old_cap_never_returns(self):
+        secret = scene_tests.SECRET
+        description = "\u6f22" * 9000 + secret
+        self.values[LABEL_READ] = [label("synthetic_secret", name="n" * 4000, description=description)]
+        reply = await self.run_list(LABELS)
+        [row] = reply["labels"]
+        self.assertEqual(row["label_id"], "synthetic_secret")
+        self.assertNotIn(secret, json.dumps(reply))
+
+    async def test_a_row_that_fits_is_left_exactly_as_it_was(self):
+        text = "t" * 20_000
+        self.values[LABEL_READ] = [label("synthetic_fits", name=text[:8192], description=text[:8192])]
+        reply = await self.run_list(LABELS)
+        [row] = reply["labels"]
+        self.assertEqual((len(row["name"]), len(row["description"])), (8192, 8192))
+        self.assertEqual(reply["partial_reasons"], [])
+
+
+class FitRow(unittest.TestCase):
+    def test_a_cut_never_touches_the_identity_or_a_flag(self):
+        row = {"label_id": "i" * 100, "name": "n" * 100, "description": "d" * 100, "invalid_fields": ["x"]}
+        tally, reasons = service._Tally(), set()
+        fitted = service._fit_row(contracts.LABELS, row, lambda r: False,
+                                  lambda r: len(r["name"]) <= 24, tally, reasons)
+        self.assertEqual((fitted["label_id"], fitted["invalid_fields"]), ("i" * 100, ["x"]))
+        self.assertTrue(fitted["name"].endswith("...<truncated>"))
+        self.assertEqual(tally.truncated, 2)
+
+    def test_a_row_nothing_can_fit_is_returned_unchanged(self):
+        row = {"label_id": "x", "name": "n" * 100}
+        fitted = service._fit_row(contracts.LABELS, row, lambda r: False, lambda r: False,
+                                  service._Tally(), set())
+        self.assertEqual(fitted, row)
 
 
 class Constants(unittest.TestCase):

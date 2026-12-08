@@ -61,7 +61,9 @@ shared sanitizer and is capped at 1024 characters (as `helper_settings/contracts
   scene has no `id` or `entity_id`).
 
 Member lists are capped (1000 per row, raised from 200 by HAMCP-601: ha-mcp keeps every member); a capped list sets `entity_ids_truncated: true` and the read is
-`partial` with `member_list_truncated`.
+`partial` with `member_list_truncated`. A row that cannot fit one reply even so (text or members) is
+cut to a disclosed prefix by `service._fit_row` (the longest common member count, then the longest common text
+length, never the identity) instead of being named in `omitted_ids`; text cuts count as `truncated_text`.
 
 ## 4. Inputs, bounds and paging
 
@@ -319,7 +321,7 @@ and `hamcp501` pins pass).
 `storage` (with `zone_id`, the registry `unique_id`) for a `zone`-platform entry, `not_stored` for an entity
 that is unregistered or another platform's, and null when the registry cannot say (partial
 `entity_registry_unavailable`). (2.14 design; HAMCP-599 in 2.15 returns latitude, longitude and the person and
-tracker ids with `personal_data` and a 200-id cap, see `docs/SECURITY.md`.) The state is never
+tracker ids with `personal_data` and a member cap (200 then, 1,000 since HAMCP-601), see `docs/SECURITY.md`.) The state is never
 read; `zone.home`'s name is returned like every other zone's (Q-F). Admission: `core.basic_rest_read` and
 `core.non_device_registry_read`.
 

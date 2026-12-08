@@ -22,8 +22,9 @@ import json
 from typing import Any, Callable, Iterable
 
 from .. import paging
+from ..errors import GovernanceError
 from ..incident_logs.cursor import CursorCodec
-from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
+from ..sanitization import MAX_REDACTION_CATEGORIES, TRUNCATION_SUFFIX, ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts as core
 from ..search.core_reads import INVALID
 from ..search.entities import effective_device_area_id, effective_entity_area_id
@@ -33,6 +34,8 @@ from .projections import (
     project_todo_list, project_zone,
 )
 
+
+_FIT_MARGIN = 64  # a longer window's count digits and comma, beyond the probe's
 
 def _compact(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), default=str)
@@ -177,6 +180,75 @@ def _listing(rows: Iterable[tuple[str, Any]], reasons: set[str], position, *,
     return clean, entries, digest, offset
 
 
+def _head_size(contract: c.ListContract, session, *, worst: bool) -> int:
+    """A page head's length in characters: the shortest, or the longest it can be."""
+
+    count, categories, reasons = (10**9, ["x" * 40] * MAX_REDACTION_CATEGORIES,
+                                  sorted(contract.partial_reasons)) if worst else (0, [], [])
+    return len(_compact({
+        "schema": contract.schema, "completeness": "partial" if worst else "complete",
+        "partial_reasons": reasons,
+        "redaction": {"redacted_field_count": count, "categories": categories, "truncated_field_count": count},
+        "sources": [dict(source) for source in session.sources],
+    }))
+
+
+def _fit_row(contract: c.ListContract, row: dict, gate: Callable[[dict], bool],
+             fits: Callable[[dict], bool], tally: _Tally, reasons: set[str]) -> dict:
+    """``row``, or its longest disclosed prefix when it cannot fit a page alone.
+
+    A member list is cut to the longest common count that fits and says so
+    (``<list>_truncated`` and ``member_list_truncated``); then a text field
+    is cut to the longest common length that fits and is counted as
+    truncated. A row nothing can make fit is returned unchanged, and the
+    pager names it in ``omitted_ids``. ``gate`` is the pager's own best case
+    (the shortest head): a row that passes it is left to the pager, as
+    before. ``fits`` leaves room for the longest head.
+    """
+
+    if gate(row):
+        return row
+    row = dict(row)
+    lists = [key for key, value in row.items()
+             if type(value) is list and type(row.get(f"{key}_truncated")) is bool
+             and all(type(item) is str for item in value)]
+    if lists:
+        source = {key: row[key] for key in lists}
+
+        def with_count(count: int) -> dict:
+            return {**row, **{key: items[:count] for key, items in source.items()}}
+
+        low, high = 0, max(len(items) for items in source.values())  # high does not fit
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if fits(with_count(middle)) else (low, middle)
+        row = with_count(low)
+        for key, items in source.items():
+            if len(items) > low:
+                row[f"{key}_truncated"] = True
+                reasons.add("member_list_truncated")
+        if fits(row):
+            return row
+    texts = [key for key, value in row.items() if type(value) is str and key != contract.identity]
+    if not texts:
+        return row
+    source = {key: row[key] for key in texts}
+
+    def with_length(length: int) -> dict:
+        return {**row, **{key: text if len(text) <= length else text[:length] + TRUNCATION_SUFFIX
+                          for key, text in source.items()}}
+
+    low, high = 0, max(len(text) for text in source.values())
+    if not fits(with_length(low)):
+        return row
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if fits(with_length(middle)) else (low, middle)
+    row = with_length(low)
+    tally.truncated += sum(1 for text in source.values() if len(text) > low)
+    return row
+
+
 def _list(
     contract: c.ListContract,
     request: c.ListRequest,
@@ -203,14 +275,34 @@ def _list(
     clean, entries, digest, offset = listing or _listing(rows, reasons, position, known_secrets=known_secrets,
                                                          codec=codec, max_text=contract.max_text)
 
+    # A row the pager would drop for its size alone is cut to a disclosed
+    # prefix instead. The gate is the pager's best case; the cut aims at its
+    # worst case (the longest head, a cursor, and a longer count's digits).
+    def probe(room: int) -> Callable[[dict, int], bool]:
+        def fits(row: dict, at: int) -> bool:
+            try:
+                page = paging.fill_page(
+                    [row], codec=codec, query=fingerprint, digest=digest, offset=at,
+                    total=len(entries), row_key=contract.row_key, identity=contract.identity,
+                    budget=room)
+            except GovernanceError:
+                return True  # not a row's size: the pager's own refusal follows
+            return not page.get("omitted_ids") and bool(page[contract.row_key])
+        return fits
+
+    gate = probe(budget - _head_size(contract, session, worst=False))
+    aimed = probe(budget - _head_size(contract, session, worst=True) - _FIT_MARGIN)
+
     window, tallies, row_reasons = [], {}, {}
-    for key, raw_id, row, id_tally in entries[offset: offset + request.limit]:
+    for at, (key, raw_id, row, id_tally) in enumerate(entries[offset: offset + request.limit], offset):
         fields, invalid, own = project(raw_id, row)
         row_reasons[key] = ({"field_drift"} if invalid else set()) | own
         field_tally = _Tally()
         fields = clean(fields, dict, field_tally)
         tallies[key] = (id_tally, field_tally)
-        window.append({contract.identity: key, **fields, "invalid_fields": invalid})
+        shown = {contract.identity: key, **fields, "invalid_fields": invalid}
+        window.append(_fit_row(contract, shown, lambda r, at=at: gate(r, at), lambda r, at=at: aimed(r, at),
+                               field_tally, row_reasons[key]))
     return _page(contract, window, tallies, row_reasons, reasons, session, codec=codec,
                  fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget)
 

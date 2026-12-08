@@ -1638,8 +1638,9 @@ native search replies, reads and Core calls by digest).
   arguments are refused the same way.
 - **Allowlist projection.** Each row returns only the fields named in
   `TOOL_AUDIT.md`; every other Core key is dropped. A group keeps its
-  state's `context` with `user_id` (sheet B2); members are capped at 200
-  with the full count and a truncation flag. A field of the wrong kind is
+  state's `context` with `user_id` (sheet B2); members are capped at 1,000
+  with the full count and a truncation flag (a row too large for one reply
+  is cut to the longest id prefix that fits, and is never dropped). A field of the wrong kind is
   withheld (`null`) and named in `invalid_fields` (`field_drift`).
 - **Sanitization and paging.** As `list_scenes` below: every id and value
   passes the shared sanitizer with the caller's known secrets, ids the
