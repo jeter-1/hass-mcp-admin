@@ -400,6 +400,12 @@ class ReachabilityTests(unittest.TestCase):
         # Nothing else outside search imports the package.
         subcalls = "ha_mcp_engineering.search.subcalls"
         self.assertEqual(sorted(importers), [
+            # HAMCP-642: the application composes the native YAML reader
+            # (config_files.native_yaml_config_reader) over the config mount;
+            # the dependency index and the recorder projection name its
+            # provider id. No upstream dispatch.
+            ("ha_mcp_engineering/application.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files")),
             ("ha_mcp_engineering/application.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.CoreReadSession")),
@@ -410,6 +416,8 @@ class ReachabilityTests(unittest.TestCase):
             # (pure functions, no I/O).
             ("ha_mcp_engineering/configuration_definitions/credentials.py", (yr,)),
             ("ha_mcp_engineering/configuration_definitions/projection.py", (yr,)),
+            ("ha_mcp_engineering/dependency/yaml_sources.py", (
+                "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             ("ha_mcp_engineering/ha_core_readmission/routes.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts",
                 "ha_mcp_engineering.search.engine")),
@@ -447,6 +455,8 @@ class ReachabilityTests(unittest.TestCase):
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
                 f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
             ("ha_mcp_engineering/providers/upstream_yaml_reader.py", (yr,)),
+            ("ha_mcp_engineering/recorder_settings/projection.py", (
+                "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             # HAMCP-582: get_automation_config keeps only search/related's
             # modelled item types and row ids (RELATED_TYPES, ROW_ID; no I/O).
             ("ha_mcp_engineering/tools/compatibility.py", (
