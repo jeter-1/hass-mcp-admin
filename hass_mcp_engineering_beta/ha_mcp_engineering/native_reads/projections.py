@@ -476,7 +476,8 @@ def project_config_flow(row: dict) -> tuple[dict[str, Any], list[str]]:
 
 def project_person(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
     """HAMCP-645: a person's ``name``, ``source`` (``storage`` or ``config``),
-    ``has_user``, ``has_picture`` and up to ``MAX_MEMBERS`` tracker entity ids.
+    ``has_user``, ``has_picture`` and up to ``MAX_MEMBERS`` tracker entity ids
+    (``device_trackers_truncated`` says whether the list was capped).
     The linked ``user_id`` and the picture path are never returned."""
 
     invalid: list[str] = []
@@ -492,6 +493,7 @@ def project_person(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
             value = None
         fields[key] = value
     trackers = row.get("device_trackers")
+    capped = False
     if trackers is INVALID:
         invalid.append("device_trackers")
         trackers = None
@@ -499,8 +501,10 @@ def project_person(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
         trackers = list(trackers)
         if len(trackers) > c.MAX_MEMBERS:
             trackers = trackers[:c.MAX_MEMBERS]
+            capped = True
             own.add("member_list_truncated")
     fields["device_trackers"] = trackers
+    fields["device_trackers_truncated"] = capped
     return fields, sorted(invalid), own
 
 

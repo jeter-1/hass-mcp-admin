@@ -476,8 +476,8 @@ async def list_persons(
 
     Each person's person_id, name, source (storage: created in the UI; config:
     from YAML), has_user (a login user is linked), has_picture and
-    device_trackers (the tracker entity ids, first 200, with the
-    member_list_truncated reason). The linked user id and the picture path are
+    device_trackers (the tracker entity ids, first 1000; a longer list sets
+    device_trackers_truncated and the member_list_truncated reason). The linked user id and the picture path are
     not returned. Pages in person_id order: pass next_cursor back as cursor
     while has_more is true; a changed person set refuses the cursor. Never
     creates, changes or deletes a person.

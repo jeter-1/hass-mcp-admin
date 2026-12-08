@@ -1578,7 +1578,7 @@ reads are existing rows in native search's closed fixed table
   error, the tool refuses as `authority_unavailable`, and unreadable states
   refuse as `sources_unavailable`, never as an empty `complete` list.
 - **Allowlist projection.** Each scene returns only its entity id, name,
-  icon, scene id, member count, member ids (capped at 200), platform and
+  icon, scene id, member count, member ids (capped at 1000), platform and
   `platform_status`. Its state (the last activation time), context and any
   other attribute are dropped; a field of the wrong kind is withheld
   (`null`) and named in `invalid_fields` (`field_drift`). No scene body is

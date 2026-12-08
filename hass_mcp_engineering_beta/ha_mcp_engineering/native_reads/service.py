@@ -95,6 +95,42 @@ def _identities(clean: _Cleaner, rows: Iterable[tuple[str, Any]], reasons: set[s
     return entries
 
 
+def _head(contract: c.ListContract, session, reasons: set[str], tallies: dict[str, tuple[_Tally, ...]],
+          row_reasons: dict[str, set[str]], kept, omitted=()) -> dict:
+    """A page head counting the ``kept`` rows' tallies and reasons.
+
+    A kept row counts its id and fields; an oversized row omitted from the
+    page shows only its sanitized id in ``omitted_ids``. Both keep their own
+    reasons: an omitted row never reaches a later page.
+    """
+
+    counted = _Tally()
+    page_reasons = set(reasons)
+    for key in kept:
+        for tally in tallies[key]:
+            counted.add(tally)
+        page_reasons |= row_reasons[key]
+    for key in omitted:
+        counted.add(tallies[key][0])
+        page_reasons |= row_reasons[key]
+    if counted.redacted:
+        page_reasons.add("redacted_by_policy")
+    if counted.truncated:
+        page_reasons.add("truncated_text")
+    page_reasons &= contract.partial_reasons
+    return {
+        "schema": contract.schema,
+        "completeness": "partial" if page_reasons else "complete",
+        "partial_reasons": sorted(page_reasons),
+        "redaction": {
+            "redacted_field_count": counted.redacted,
+            "categories": sorted(counted.categories),
+            "truncated_field_count": counted.truncated,
+        },
+        "sources": [dict(source) for source in session.sources],
+    }
+
+
 def _page(
     contract: c.ListContract,
     window: list[dict],
@@ -112,45 +148,15 @@ def _page(
 ) -> dict:
     """One page of ``window``, its head counting only the rows it shows."""
 
-    def head_for(kept, omitted=()) -> dict:
-        # A kept row counts its id and fields; an oversized row omitted from
-        # the page shows only its sanitized id in ``omitted_ids``. Both keep
-        # their own reasons: an omitted row never reaches a later page.
-        counted = _Tally()
-        page_reasons = set(reasons)
-        for key in kept:
-            for tally in tallies[key]:
-                counted.add(tally)
-            page_reasons |= row_reasons[key]
-        for key in omitted:
-            counted.add(tallies[key][0])
-            page_reasons |= row_reasons[key]
-        if counted.redacted:
-            page_reasons.add("redacted_by_policy")
-        if counted.truncated:
-            page_reasons.add("truncated_text")
-        page_reasons &= contract.partial_reasons
-        return {
-            "schema": contract.schema,
-            "completeness": "partial" if page_reasons else "complete",
-            "partial_reasons": sorted(page_reasons),
-            "redaction": {
-                "redacted_field_count": counted.redacted,
-                "categories": sorted(counted.categories),
-                "truncated_field_count": counted.truncated,
-            },
-            "sources": [dict(source) for source in session.sources],
-        }
-
     # The page is sized against the whole window's head; the returned head
     # counts only what the page shows, so it is never longer.
     page = paging.fill_page(
         window, codec=codec, query=fingerprint, digest=digest, offset=offset, total=total,
         row_key=contract.row_key, identity=contract.identity,
-        budget=budget - len(_compact(head_for(tallies))),
+        budget=budget - len(_compact(_head(contract, session, reasons, tallies, row_reasons, tallies))),
     )
     kept = [row[contract.identity] for row in page[contract.row_key]]
-    reply = {**head_for(kept, page.get("omitted_ids", ())), **page}
+    reply = {**_head(contract, session, reasons, tallies, row_reasons, kept, page.get("omitted_ids", ())), **page}
     if len(_compact(reply)) > budget:
         raise paging.page_exceeds_limit(codec.feature)
     return reply
@@ -182,19 +188,6 @@ def _listing(rows: Iterable[tuple[str, Any]], reasons: set[str], position, *,
     return clean, entries, digest, offset
 
 
-def _head_size(contract: c.ListContract, session, *, worst: bool) -> int:
-    """A page head's length in characters: the shortest, or the longest it can be."""
-
-    count, categories, reasons = (10**9, ["x" * 40] * MAX_REDACTION_CATEGORIES,
-                                  sorted(contract.partial_reasons)) if worst else (0, [], [])
-    return len(_compact({
-        "schema": contract.schema, "completeness": "partial" if worst else "complete",
-        "partial_reasons": reasons,
-        "redaction": {"redacted_field_count": count, "categories": categories, "truncated_field_count": count},
-        "sources": [dict(source) for source in session.sources],
-    }))
-
-
 def _fit_row(contract: c.ListContract, row: dict, gate: Callable[[dict], bool],
              fits: Callable[[dict], bool], tally: _Tally, reasons: set[str]) -> dict:
     """``row``, or its longest disclosed prefix when it cannot fit a page alone.
@@ -203,9 +196,9 @@ def _fit_row(contract: c.ListContract, row: dict, gate: Callable[[dict], bool],
     (``<list>_truncated`` and ``member_list_truncated``); then a text field
     is cut to the longest common length that fits and is counted as
     truncated. A row nothing can make fit is returned unchanged, and the
-    pager names it in ``omitted_ids``. ``gate`` is the pager's own best case
-    (the shortest head): a row that passes it is left to the pager, as
-    before. ``fits`` leaves room for the longest head.
+    pager names it in ``omitted_ids``. ``gate`` says the row already fits the
+    page as it will be built, and is then returned unchanged; ``fits`` leaves
+    room for the head the cut itself lengthens.
     """
 
     if gate(row):
@@ -278,8 +271,10 @@ def _list(
                                                          codec=codec, max_text=contract.max_text)
 
     # A row the pager would drop for its size alone is cut to a disclosed
-    # prefix instead. The gate is the pager's best case; the cut aims at its
-    # worst case (the longest head, a cursor, and a longer count's digits).
+    # prefix instead. The pager sizes the page against the head of the whole
+    # window (every row's redaction and truncation tallies), so a row is judged
+    # against that head, not an empty one. A cut adds a truncation to the head,
+    # so the head is sized as if every row that needs a cut had been cut.
     def probe(room: int) -> Callable[[dict, int], bool]:
         def fits(row: dict, at: int) -> bool:
             try:
@@ -292,19 +287,40 @@ def _list(
             return not page.get("omitted_ids") and bool(page[contract.row_key])
         return fits
 
-    gate = probe(budget - _head_size(contract, session, worst=False))
-    aimed = probe(budget - _head_size(contract, session, worst=True) - _FIT_MARGIN)
-
-    window, tallies, row_reasons = [], {}, {}
+    projected, tallies, row_reasons = [], {}, {}
     for at, (key, raw_id, row, id_tally) in enumerate(entries[offset: offset + request.limit], offset):
         fields, invalid, own = project(raw_id, row)
         row_reasons[key] = ({"field_drift"} if invalid else set()) | own
         field_tally = _Tally()
         fields = clean(fields, dict, field_tally)
         tallies[key] = (id_tally, field_tally)
-        shown = {contract.identity: key, **fields, "invalid_fields": invalid}
-        window.append(_fit_row(contract, shown, lambda r, at=at: gate(r, at), lambda r, at=at: aimed(r, at),
-                               field_tally, row_reasons[key]))
+        projected.append((at, key, {contract.identity: key, **fields, "invalid_fields": invalid}, field_tally))
+
+    def head_room(cut: set[str]) -> int:
+        counted, cut_reasons = dict(tallies), dict(row_reasons)
+        for key in cut:
+            own_tally = _Tally()
+            own_tally.add(tallies[key][1])
+            own_tally.truncated += 1
+            counted[key] = (tallies[key][0], own_tally)
+            cut_reasons[key] = row_reasons[key] | {"truncated_text", "member_list_truncated"}
+        return budget - len(_compact(_head(contract, session, reasons, counted, cut_reasons, counted)))
+
+    cut: set[str] = set()
+    while True:
+        gate = probe(head_room(cut))
+        more = {key for at, key, shown, _ in projected if key not in cut and not gate(shown, at)}
+        if not more:
+            break
+        cut |= more
+    aimed = probe(head_room(cut) - _FIT_MARGIN)
+
+    window = []
+    for at, key, shown, field_tally in projected:
+        if key in cut:
+            shown = _fit_row(contract, shown, lambda r: False, lambda r, at=at: aimed(r, at),
+                             field_tally, row_reasons[key])
+        window.append(shown)
     return _page(contract, window, tallies, row_reasons, reasons, session, codec=codec,
                  fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget)
 

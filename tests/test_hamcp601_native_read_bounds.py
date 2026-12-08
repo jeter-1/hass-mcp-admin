@@ -257,6 +257,113 @@ class OversizedTextRows(RegistryBase):
         self.assertEqual(reply["partial_reasons"], [])
 
 
+class RowInsideTheEmptyHead(RegistryBase):
+    """HAMCP601-R3 (Cursor r2): a row sized against an empty page head was
+    dropped when its own redaction lengthened the real head. The fit is judged
+    against the head the pager subtracts, so the row is cut, never dropped,
+    and the redaction it carries is counted."""
+
+    async def assert_kept_with_redaction(self, reply, identity_key, identity):
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        [row] = reply[identity_key]
+        self.assertEqual(row[{"groups": "entity_id", "labels": "label_id"}[identity_key]], identity)
+        self.assertGreaterEqual(reply["redaction"]["redacted_field_count"], 1)
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+        self.assertNotIn(scene_tests.SECRET, json.dumps(reply))
+        self.assertLessEqual(compact_size(reply), 60_000)
+        return row
+
+    async def test_a_group_inside_the_empty_head_whose_name_is_redacted_is_cut_not_dropped(self):
+        name = f"Kitchen {scene_tests.SECRET}"
+        self.set_states([group("synthetic_big", entity_id=long_ids(1000, 52), friendly_name=name)])
+        reply = await self.run_list(GROUPS)
+        row = await self.assert_kept_with_redaction(reply, "groups", "group.synthetic_big")
+        self.assertEqual(row["member_count"], 1000)
+        self.assertTrue(row["entity_ids_truncated"] and 0 < len(row["entity_ids"]) < 1000)
+        self.assertIn("member_list_truncated", reply["partial_reasons"])
+
+    async def test_a_label_inside_the_empty_head_whose_name_is_redacted_is_cut_not_dropped(self):
+        emoji = "\U0001F600"
+        self.values[LABEL_READ] = [label("synthetic_emoji", name=f"Kitchen {scene_tests.SECRET}",
+                                         description=emoji * 4609)]
+        reply = await self.run_list(LABELS)
+        row = await self.assert_kept_with_redaction(reply, "labels", "synthetic_emoji")
+        self.assertTrue(0 < len(row["description"]) < 4609 + 20)
+        self.assertGreaterEqual(reply["redaction"]["truncated_field_count"], 1)
+
+    async def test_no_group_size_around_the_page_edge_is_dropped(self):
+        name = f"Kitchen {scene_tests.SECRET}"
+        for length in range(49, 56):
+            with self.subTest(length=length):
+                self.set_states([group("synthetic_big", entity_id=long_ids(1000, length), friendly_name=name)])
+                reply = await self.run_list(GROUPS)
+                self.assertEqual(reply.get("omitted_ids", []), [])
+                [row] = reply["groups"]
+                self.assertGreaterEqual(reply["redaction"]["redacted_field_count"], 1)
+                self.assertNotIn(scene_tests.SECRET, json.dumps(reply))
+                self.assertLessEqual(compact_size(reply), 60_000)
+                self.assertGreater(len(row["entity_ids"]), 900)
+
+    async def test_no_label_size_around_the_page_edge_is_dropped(self):
+        for count in range(4560, 4640, 7):
+            with self.subTest(count=count):
+                self.values[LABEL_READ] = [label("synthetic_emoji", name=f"Kitchen {scene_tests.SECRET}",
+                                                 description="\U0001F600" * count)]
+                reply = await self.run_list(LABELS)
+                self.assertEqual(reply.get("omitted_ids", []), [])
+                self.assertGreaterEqual(reply["redaction"]["redacted_field_count"], 1)
+                self.assertNotIn(scene_tests.SECRET, json.dumps(reply))
+                self.assertLessEqual(compact_size(reply), 60_000)
+
+    async def test_a_row_that_fits_the_real_head_is_not_cut_for_a_head_it_does_not_have(self):
+        self.set_states([group("synthetic_big", entity_id=long_ids(1000, 51))])
+        reply = await self.run_list(GROUPS)
+        [row] = reply["groups"]
+        self.assertEqual((len(row["entity_ids"]), row["entity_ids_truncated"]), (1000, False))
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
+
+    async def test_a_row_that_fits_beside_a_redacted_neighbour_is_kept_and_counted(self):
+        self.set_states([group("synthetic_a", entity_id=["light.synthetic_one"], friendly_name=f"Kitchen {scene_tests.SECRET}"),
+                         group("synthetic_b", entity_id=long_ids(1000, 51))])
+        reply = await self.run_list(GROUPS)
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        self.assertEqual(reply["redaction"]["redacted_field_count"], 1)
+        self.assertNotIn(scene_tests.SECRET, json.dumps(reply))
+        self.assertLessEqual(compact_size(reply), 60_000)
+
+
+class SecretPastTheOldScanWindow(RegistryBase):
+    """HAMCP601-R4 (Cursor r2): text now runs to 8,192 characters, so a known
+    secret can sit well past character 1,024 and must still be removed."""
+
+    async def test_a_secret_at_2000_is_removed_and_the_text_after_it_kept(self):
+        secret = scene_tests.SECRET
+        description = "Synthetic note. " * 125 + secret + " PAST_SECRET_MARKER " + "tail text. " * 20
+        self.assertTrue(1024 < description.index(secret) < contracts.MAX_REGISTRY_TEXT)
+        self.values[LABEL_READ] = [label("synthetic_deep", description=description)]
+        reply = await self.run_list(LABELS)
+        [row] = reply["labels"]
+        self.assertNotIn(secret, json.dumps(reply))
+        self.assertIn("PAST_SECRET_MARKER", row["description"])
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+        self.assertEqual(reply["redaction"]["redacted_field_count"], 1)
+
+
+class PersonTrackers(unittest.TestCase):
+    def test_the_projection_names_a_cut_tracker_list(self):
+        from ha_mcp_engineering.native_reads import projections
+        trackers = [f"device_tracker.synthetic_{index}" for index in range(contracts.MAX_MEMBERS + 1)]
+        fields, invalid, own = projections.project_person({"name": "Synthetic", "source": "storage",
+                                                           "has_user": False, "has_picture": False,
+                                                           "device_trackers": trackers})
+        self.assertEqual((len(fields["device_trackers"]), fields["device_trackers_truncated"], invalid, own),
+                         (contracts.MAX_MEMBERS, True, [], {"member_list_truncated"}))
+        fields, _invalid, own = projections.project_person({"name": "Synthetic", "source": "storage",
+                                                            "has_user": False, "has_picture": False,
+                                                            "device_trackers": trackers[:3]})
+        self.assertEqual((fields["device_trackers_truncated"], own), (False, set()))
+
+
 class FitRow(unittest.TestCase):
     def test_a_cut_never_touches_the_identity_or_a_flag(self):
         row = {"label_id": "i" * 100, "name": "n" * 100, "description": "d" * 100, "invalid_fields": ["x"]}

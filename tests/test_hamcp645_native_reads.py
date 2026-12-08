@@ -398,6 +398,8 @@ class Persons(Base):
         self.assertEqual((rows["person_a"]["has_user"], rows["person_a"]["has_picture"]), (True, True))
         self.assertEqual((rows["person_b"]["has_user"], rows["person_b"]["has_picture"]), (False, False))
         self.assertEqual(rows["person_a"]["device_trackers"], ["device_tracker.synthetic_a"])
+        self.assertEqual((rows["person_a"]["device_trackers_truncated"], rows["person_b"]["device_trackers_truncated"]),
+                         (False, False))
 
     async def test_user_id_and_picture_path_never_reach_the_reply(self):
         text = repr(await self.run_list())
@@ -422,6 +424,7 @@ class Persons(Base):
         reply = await self.run_list()
         row = {row["person_id"]: row for row in reply["persons"]}["person_a"]
         self.assertEqual(len(row["device_trackers"]), contracts.MAX_MEMBERS)
+        self.assertTrue(row["device_trackers_truncated"])
         self.assertEqual(reply["completeness"], "partial")
         self.assertIn("member_list_truncated", reply["partial_reasons"])
 
