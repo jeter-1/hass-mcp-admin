@@ -332,6 +332,34 @@ class RowInsideTheEmptyHead(RegistryBase):
         self.assertLessEqual(compact_size(reply), 60_000)
 
 
+class HeadGrowthFromANeighbourCut(RegistryBase):
+    """A row that must be cut adds a truncation to the page head, which can push
+    a neighbouring row that fitted the head without it past the page edge. The
+    cut set is found to a fixed point, so that neighbour is cut, not dropped."""
+
+    def edge_ids(self, longer):
+        # 1000 ids of 51 characters, the first ``longer`` of them one character
+        # longer: the row's size moves one character at a time across the edge.
+        return [(f"light.{index:04d}").ljust(52 if index < longer else 51, "x") for index in range(1000)]
+
+    async def test_a_neighbour_beside_a_cut_row_at_the_page_edge_is_never_dropped(self):
+        cut_row = group("synthetic_zz_big", entity_id=long_ids(1000, 255))
+        cut_at = []
+        for longer in range(0, 1001, 20):
+            with self.subTest(longer=longer):
+                self.set_states([group("synthetic_aa_edge", entity_id=self.edge_ids(longer)), cut_row])
+                reply = await self.run_list(GROUPS)
+                self.assertEqual(reply.get("omitted_ids", []), [])
+                [row] = reply["groups"]
+                self.assertEqual(row["entity_id"], "group.synthetic_aa_edge")
+                self.assertLessEqual(compact_size(reply), 60_000)
+                if row["entity_ids_truncated"]:
+                    cut_at.append(longer)
+        # The sweep reaches the band where the head's growth alone forces the cut.
+        self.assertTrue(cut_at, "no size in the sweep needed the neighbour's cut")
+        self.assertLess(cut_at[0], 1000)
+
+
 class SecretPastTheOldScanWindow(RegistryBase):
     """HAMCP601-R4 (Cursor r2): text now runs to 8,192 characters, so a known
     secret can sit well past character 1,024 and must still be removed."""
