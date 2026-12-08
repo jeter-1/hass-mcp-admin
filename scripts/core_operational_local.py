@@ -16,9 +16,11 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import sys
 import time
+import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -172,16 +174,32 @@ async def exercise(receipt, harness):
             )
 
     # Config-entry reload: any loaded, enabled, non-ignored entry Core created.
-    entries = await websocket.command({"type": "config_entries/get"})
-    candidates = [
-        item for item in entries
-        if item.get("state") == "loaded" and not item.get("disabled_by")
-        and item.get("source") != "ignore"
-        and re.fullmatch(r"[a-z0-9]{20,40}", str(item.get("entry_id", "")))
-    ]
-    if not candidates:
-        receipt.record("reload_config_entry", False, reason="no_loaded_entry")
+    async def loaded_entries():
+        entries = await websocket.command({"type": "config_entries/get"})
+        found = [
+            item for item in entries
+            if item.get("state") == "loaded" and not item.get("disabled_by")
+            and item.get("source") != "ignore"
+            and re.fullmatch(r"[a-z0-9]{20,40}", str(item.get("entry_id", "")))
+        ]
+        return (entries, found) if found else None
+
+    # Core sets its default entries up after onboarding; wait, then diagnose.
+    settled = await wait_until(loaded_entries, 90, interval=3.0)
+    if settled is None:
+        inventory = await websocket.command({"type": "config_entries/get"})
+        receipt.record(
+            "reload_config_entry", False, reason="no_loaded_entry",
+            inventory=[
+                {"domain": i.get("domain"), "state": i.get("state"),
+                 "source": i.get("source"), "id_length": len(str(i.get("entry_id")))}
+                for i in inventory
+            ],
+        )
+        candidates = []
     else:
+        candidates = settled[1]
+    if candidates:
         entry = sorted(candidates, key=lambda i: i["domain"])[0]
         entry_id = entry["entry_id"]
         try:
@@ -209,6 +227,23 @@ async def exercise(receipt, harness):
                 dispatched=exc.dispatched,
             )
 
+    # A fresh Core has no default backup password; the frontend's onboarding
+    # sets one for a real household. The lane stands in for that with a
+    # synthetic in-memory value; Engineering still neither accepts nor invents one.
+    before = await websocket.command({"type": "backup/config/info"})
+    configured_before = bool(
+        (((before or {}).get("config") or {}).get("create_backup") or {}).get(
+            "password"
+        )
+    )
+    await websocket.command(
+        {"type": "backup/config/update",
+         "create_backup": {"password": secrets.token_urlsafe(24)}}
+    )
+    receipt.record(
+        "backup_password_fixture", True,
+        default_password_set_by_fresh_core=configured_before,
+    )
     await exercise_backup(receipt, backups)
     await exercise_restart(receipt, lifecycle, LifecycleGatewayError)
 
@@ -330,8 +365,14 @@ def main(argv=None):
         start_core(run_dir, run_id, args.memory)
         import real_ha_contract_tests as harness
         asyncio.run(exercise(receipt, harness))
-    except Exception as exc:  # noqa: BLE001 - the receipt names the class only
-        receipt.record("lane_error", False, error_class=type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 - the receipt names class and frames only
+        frames = [
+            f"{Path(f.filename).name}:{f.lineno}:{f.name}"
+            for f in traceback.extract_tb(exc.__traceback__)
+        ]
+        receipt.record(
+            "lane_error", False, error_class=type(exc).__name__, frames=frames[-8:]
+        )
     finally:
         remove_core()
     result = {

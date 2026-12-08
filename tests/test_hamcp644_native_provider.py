@@ -248,6 +248,27 @@ class FailureClassificationTests(unittest.IsolatedAsyncioTestCase):
                 error = await self.dispatch(failure)
                 self.assertEqual(error.category, "indeterminate_dispatch")
 
+    async def test_a_closed_socket_after_the_send_is_indeterminate(self):
+        # aiohttp raises TypeError (WSMessageTypeError) for a non-text frame;
+        # the real lane showed the client lets it out unclassified.
+        for failure in (TypeError("closed"), ValueError("bad frame")):
+            with self.subTest(failure=type(failure).__name__):
+                error = await self.dispatch(failure)
+                self.assertEqual(error.category, "indeterminate_dispatch")
+
+    async def test_a_closed_socket_on_a_read_sends_nothing(self):
+        ws = FakeWebSocket(
+            responses=backup_responses(),
+            fail_on={"backup/agents/info": TypeError("closed")},
+        )
+        with self.assertRaises(NativeOperationalError) as raised:
+            await NativeOperationalProvider(ws).create_full_backup(
+                "lane-backup", before_dispatch=lambda: None
+            )
+        self.assertEqual(raised.exception.category, "provider_unavailable")
+        self.assertFalse(raised.exception.dispatched)
+        self.assertEqual(ws.writes(), [])
+
     async def test_a_proven_unwritten_frame_is_not_dispatched(self):
         ws = FakeWebSocket(
             fail_on={"call_service": AuthorizationError("a", call_not_sent=True)}

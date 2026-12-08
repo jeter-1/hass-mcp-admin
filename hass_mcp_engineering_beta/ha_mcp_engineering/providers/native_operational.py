@@ -337,6 +337,10 @@ class NativeOperationalProvider:
             raise NativeOperationalError("provider_unavailable") from None
         except HomeAssistantApiError:
             raise NativeOperationalError("provider_error") from None
+        except (TypeError, ValueError):
+            # The client lets a closed or non-text frame surface unclassified
+            # (aiohttp raises TypeError); a read has not sent anything.
+            raise NativeOperationalError("provider_unavailable") from None
 
     async def _send(
         self, payload: dict[str, Any], before_dispatch: BeforeDispatch
@@ -358,6 +362,13 @@ class NativeOperationalProvider:
                 dispatched=True,
             ) from None
         except (HomeAssistantTimeoutError, HomeAssistantUnavailableError):
+            raise NativeOperationalError(
+                "indeterminate_dispatch", dispatched=True
+            ) from None
+        except (TypeError, ValueError):
+            # A restart can close the socket before Core answers; aiohttp then
+            # raises TypeError out of the client.  The frame may have been
+            # written, so the outcome is indeterminate, never a second send.
             raise NativeOperationalError(
                 "indeterminate_dispatch", dispatched=True
             ) from None
