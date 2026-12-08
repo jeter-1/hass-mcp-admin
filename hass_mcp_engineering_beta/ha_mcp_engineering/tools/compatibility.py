@@ -2224,6 +2224,9 @@ async def _bound_config(reply: str, body: Any, operation: str, summary: str, met
             if not set(bounded) - {"response_completeness"}:
                 # Nothing of the configuration is left to have a source.
                 envelope["metadata"].pop("config_source", None)
+                # HAMCP-648: say the omission outright, with a closed reason.
+                envelope["metadata"]["configuration_omitted"] = True
+                envelope["metadata"]["configuration_omitted_reason"] = "bound"
             rendered = dump(envelope, limit=limit)
             if "response_completeness" not in json.loads(rendered):
                 return rendered

@@ -411,8 +411,9 @@ class WebhookReachabilityTests(unittest.TestCase):
                 self.assertNotIn("webhook", template)
                 self.assertIn(
                     template.split("/")[1],
-                    # HAMCP-131 adds the fixed Supervisor /core/logs route.
-                    {"addons", "config", "core", "events", "history", "logbook",
+                    # HAMCP-131 adds the fixed Supervisor /core/logs route;
+                    # HAMCP-645 adds the Core REST /calendars/{} events read.
+                    {"addons", "calendars", "config", "core", "events", "history", "logbook",
                      "services", "states", "template"},
                 )
 

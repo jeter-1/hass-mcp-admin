@@ -29,8 +29,10 @@ from ..search.core_reads import INVALID
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
 from .projections import (
-    project_category, project_group, project_helper, project_label, project_resource, project_scene,
-    project_todo_list, project_zone,
+    calendar_event_identity, project_calendar_event,
+    project_category, project_config_entry, project_config_flow, project_dead_entity, project_group,
+    project_helper, project_label, project_person, project_repair, project_resource, project_scene,
+    project_todo_item, project_todo_list, project_zone, todo_item_identity,
 )
 
 
@@ -704,6 +706,53 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
     return reply
 
 
+async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                           known_secrets: tuple, budget: int) -> dict:
+    """One scene's stored configuration, or a closed ``contracts.refusal``.
+
+    Core allows this read to an administrator only. A scene that is not
+    stored (a YAML scene, or an unknown id) or a refused token is
+    ``sources_unavailable``. A value of an unexpected kind is omitted and
+    named in ``invalid_fields``.
+    """
+
+    contract = c.SCENE_CONFIG
+    config_id = request.get("config_id")
+    session, found = await _read(contract, session_factory, lambda session: session.scene_config(config_id))
+    value = found.value
+    reasons = set(found.partial)
+    invalid = sorted(key for key in ("name", "icon", "metadata") if value[key] is INVALID)
+    if invalid:
+        reasons.add("field_drift")
+    tally = _Tally()
+    config = _Cleaner(known_secrets)({
+        "name": None if value["name"] is INVALID else value["name"],
+        "icon": None if value["icon"] is INVALID else value["icon"],
+        "entities": dict(sorted(value["entities"].items())),
+        "metadata": None if value["metadata"] is INVALID else value["metadata"],
+    }, dict, tally)
+    if tally.redacted:
+        reasons.add("redacted_by_policy")
+    if tally.truncated:
+        reasons.add("truncated_text")
+    reasons &= contract.partial_reasons
+    reply = {
+        "schema": contract.schema,
+        "completeness": "partial" if reasons else "complete",
+        "partial_reasons": sorted(reasons),
+        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                      "truncated_field_count": tally.truncated},
+        "sources": [dict(source) for source in session.sources],
+        "config_id": config_id,
+        **config,
+        "entity_count": len(config["entities"]),
+        "invalid_fields": invalid,
+    }
+    if len(_compact(reply)) > budget:
+        raise c.refusal("sources_unavailable")
+    return reply
+
+
 async def list_zones(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                      known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
     """One page of zones, or a closed ``contracts.refusal``.
@@ -807,6 +856,240 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget, listing=listing)
+
+
+async def list_config_entries(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of config entries with their state, reason and log level,
+    or a closed ``contracts.refusal`` (HAMCP-645).
+
+    Every entry is listed, whatever its state. ``domain`` and ``state``
+    narrow the listing after one ``config_entries/get`` read; an entry's
+    data, options and unique id are never returned. ``log_level`` is the
+    integration domain's effective level from ``logger/log_info``: null
+    for a domain Core does not list, and null on every row (with
+    ``log_levels_unavailable``) when that read fails.
+    """
+
+    contract = c.CONFIG_ENTRIES
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, entries = await _read(contract, session_factory,
+                                   lambda session: session.inventory("config_entries"))
+    reasons = _source_reasons(entries)
+    try:
+        levels = await session.inventory("log_levels")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    if levels.status == core.UNAVAILABLE:
+        reasons.add("log_levels_unavailable")
+        level_rows = None
+    else:
+        reasons |= _source_reasons(levels)
+        level_rows = levels.value
+    domain, wanted_state = request.get("domain"), request.get("state")
+    rows = ((entry_id, row) for entry_id, row in entries.value.items()
+            if (domain is None or row.get("domain") == domain)
+            and (wanted_state is None or row.get("state") == wanted_state))
+
+    def project(_entry_id, row):
+        fields, invalid = project_config_entry(row, level_rows)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_repairs(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of repair issues, or a closed ``contracts.refusal``
+    (HAMCP-645).
+
+    Active issues by default; ``include_dismissed`` adds the dismissed
+    (``ignored``) ones. An issue is identified by ``repair_id``
+    (``domain/issue_id``): two domains may use one ``issue_id``. Only
+    ha-mcp 9.2.0's projection fields are returned, so an issue's
+    translation placeholders and learn-more URL never are.
+    """
+
+    contract = c.REPAIRS
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, issues = await _read(contract, session_factory, lambda session: session.repair_issues())
+    include_dismissed = request.get("include_dismissed") == "true"
+    rows = []
+    for issue in issues.value:
+        # An issue whose ``ignored`` is unreadable is kept: never hide one.
+        if issue["ignored"] is True and not include_dismissed:
+            continue
+        rows.append((f"{issue['domain']}/{issue['issue_id']}", issue))
+
+    def project(_repair_id, issue):
+        fields, invalid = project_repair(issue)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, _source_reasons(issues), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_dead_entities(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                             known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of dead entities, or a closed ``contracts.refusal``
+    (HAMCP-645).
+
+    ``stale_restored``: a state Core restored and left ``unavailable``
+    (``attributes.restored`` is true). ``orphan``: a registered entity that
+    is not disabled and has no state. An unreadable registry lists the
+    stale states only and is partial (``entity_registry_unavailable``).
+    """
+
+    contract = c.DEAD_ENTITIES
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, states = await _read(contract, session_factory,
+                                  lambda session: session.inventory("state_rows"))
+    try:
+        registry = await session.inventory("entity_registry_rows")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    reasons = _source_reasons(states)
+    registered = None
+    if registry.status == core.UNAVAILABLE:
+        reasons.add("entity_registry_unavailable")
+    else:
+        reasons |= _source_reasons(registry)
+        registered = registry.value
+    rows = []
+    for entity_id, state in states.value.items():
+        attributes = state.get("attributes")
+        if (state.get("state") == "unavailable" and type(attributes) is dict
+                and attributes.get("restored") is True):
+            rows.append((entity_id, ("stale_restored", state)))
+    if registered is not None:
+        for entity_id, entry in registered.items():
+            if entity_id not in states.value and entry.get("disabled_by") is None:
+                rows.append((entity_id, ("orphan", None)))
+
+    def project(entity_id, row):
+        kind, state = row
+        entry = None if registered is None else registered.get(entity_id)
+        fields, invalid = project_dead_entity(entity_id, kind, state, entry)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_config_flows(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                            known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of in-progress config flows, or a closed
+    ``contracts.refusal`` (HAMCP-645).
+
+    One ``config_entries/flow/progress`` read, which Core allows an
+    administrator only: a non-administrator token is refused with
+    ``sources_unavailable``. Only each flow's integration, source and step
+    are returned.
+    """
+
+    contract = c.CONFIG_FLOWS
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, flows = await _read(contract, session_factory, lambda session: session.inventory("config_flows"))
+
+    def project(_flow_id, row):
+        fields, invalid = project_config_flow(row)
+        return fields, invalid, set()
+
+    return _list(contract, request, list(flows.value.items()), project, _source_reasons(flows), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_persons(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of people, or a closed ``contracts.refusal`` (HAMCP-645).
+
+    One ``person/list`` read: the storage and YAML people merged and
+    tagged with their ``source``. A person's linked user id and picture
+    path are never returned.
+    """
+
+    contract = c.PERSONS
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, people = await _read(contract, session_factory, lambda session: session.person_rows())
+
+    return _list(contract, request, list(people.value.items()), lambda _id, row: project_person(row),
+                 _source_reasons(people), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def get_todo_items(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                         known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of one to-do list's items, or a closed
+    ``contracts.refusal`` (HAMCP-645).
+
+    One ``todo/item/list`` read of ``entity_id`` (a ``todo.*`` entity; Core
+    refuses another or an unknown one, so the read refuses with
+    ``sources_unavailable``). ``status`` keeps the items with that status
+    after the read. Items stay in Core's order: ``item_id`` is the zero-padded
+    position and a short hash of the item's ``uid``, which is never
+    returned.
+    """
+
+    contract = c.TODO_ITEMS
+    entity_id = request.get("entity_id")
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, listed = await _read(contract, session_factory,
+                                  lambda session: session.todo_item_rows(entity_id))
+    wanted = request.get("status")
+    rows = []
+    for index, item in enumerate(listed.value):
+        status = item.get("status") if item is not INVALID else None
+        if wanted is not None and status != wanted:
+            continue
+        rows.append((todo_item_identity(index, item), item))
+
+    return _list(contract, request, rows, lambda _id, item: project_todo_item(item),
+                 _source_reasons(listed), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+
+async def get_calendar_events(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of one calendar's events in one window, or a closed
+    ``contracts.refusal`` (HAMCP-645).
+
+    One read of Core's calendar events route in Core's order: each event's
+    summary, start, end, all-day flag, description, location and whether it
+    recurs; the uid is never returned. A window whose end is not after its
+    start, a bound without an offset or an entity that is not a calendar is
+    ``invalid_arguments`` before any read.
+    """
+
+    contract = c.CALENDAR_EVENTS
+    entity_id, start, end = (request.get(key) for key in ("entity_id", "start", "end"))
+    try:
+        core.calendar_events_arguments(entity_id, start, end)
+    except core.CoreReadError:
+        raise c.refusal("invalid_arguments") from None
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, listed = await _read(contract, session_factory,
+                                  lambda session: session.calendar_events(entity_id, start, end))
+    rows = [(calendar_event_identity(index, event), event) for index, event in enumerate(listed.value)]
+
+    return _list(contract, request, rows, lambda _id, event: project_calendar_event(event),
+                 _source_reasons(listed), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
 
 
 def _area_counts(state_ids, entities, devices, areas, invalid: set[str]) -> tuple[dict, int]:

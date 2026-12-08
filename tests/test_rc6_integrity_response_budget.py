@@ -66,7 +66,16 @@ class IntegrityResponseBudgetTests(unittest.IsolatedAsyncioTestCase):
                 limit = max(1, limit // 2)
                 continue
             data = response["data"]
-            index = data["index_and_cache_provenance"]
+            # HAMCP-648: a page read with a cursor carries the short envelope, so
+            # the index provenance is on the first page only; every page still
+            # carries the one analysis timestamp the cursor is bound to.
+            index = data.get("index_and_cache_provenance")
+            if cursor:
+                self.assertIsNone(index)
+                self.assertEqual(data.get("envelope"), "continuation")
+                index = first_index
+            else:
+                first_index = index
             identities.add((data["analysis_timestamp"], index["index_generation"], index["index_fingerprint"]))
             self.assertEqual(data["finding_count"], count)
             self.assertEqual(data["pagination"]["total"], count)
