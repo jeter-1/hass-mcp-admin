@@ -68,6 +68,36 @@ class DependencyCountNotes(CountNoteChecks, unittest.IsolatedAsyncioTestCase):
         self.assertIn("direct_reference_count", notes.get("unique_source_count", ""))
 
 
+    async def test_the_source_count_note_does_not_claim_it_is_below_the_direct_count(self):
+        # Two direct findings from one source, a direct group membership, and one
+        # indirect finding from a further source: the distinct sources equal the
+        # direct count, so a "fewer than direct_reference_count" rule would be false.
+        findings = [
+            dependency.finding(),
+            dependency.finding(path="$.condition[0].entity_id", relation="condition"),
+            dependency.finding(source_type="group", source_id="g",
+                               source_entity_id="group.example",
+                               relation="group_member", path="$.entities"),
+            dependency.finding(target="group.example", source_id="uses-group",
+                               relation="condition", path="$.condition.entity_id"),
+        ]
+        provider = dependency.FakeProvider(
+            dependency.scan(findings, coverage_items=dependency.coverage(other="complete")))
+        service = dependency.EntityDependencyAnalysisService(
+            dependency.DependencyIndex(provider, ttl_seconds=300))
+        result = await service.analyze(
+            entity_id=dependency.TARGET, include_indirect=True, max_depth=2,
+            source_types=["automation", "group"])
+        overview = result.data["overview"]
+        self.assertEqual(overview["direct_reference_count"], 3)
+        self.assertEqual(overview["indirect_reference_count"], 1)
+        self.assertEqual(overview["unique_source_count"], 3)
+        note = result.data["count_notes"]["unique_source_count"]
+        self.assertNotIn("fewer", note)
+        self.assertNotIn("less than", note)
+        self.assertIn("indirect_reference_count", note)
+
+
 class ImpactCountNotes(CountNoteChecks, unittest.IsolatedAsyncioTestCase):
     async def analyze(self):
         current, _provider = impact.service(impact.bundle())
@@ -90,6 +120,25 @@ class ImpactCountNotes(CountNoteChecks, unittest.IsolatedAsyncioTestCase):
     async def test_the_unique_object_note_names_the_finding_count(self):
         notes = (await self.analyze()).data.get("count_notes") or {}
         self.assertIn("finding_count", notes.get("unique_affected_object_count", ""))
+
+    async def test_one_object_with_two_consequences_is_two_groups(self):
+        # R2: groups are per affected object and consequence, so one object can
+        # contribute several; the note must not say objects share a root cause.
+        value = impact.bundle(
+            direct=[impact.dependency("r1", relation="trigger"),
+                    impact.dependency("r2", relation="action_target")],
+            references={"r1": impact.evidence("r1"), "r2": impact.evidence("r2")})
+        current, _provider = impact.service(value)
+        data = (await current.analyze(
+            entity_id=impact.TARGET, operation="remove_entity",
+            source_types=["automation", "blueprint"])).data
+        self.assertEqual(data["unique_affected_object_count"], 1)
+        self.assertEqual(data["unique_root_cause_count"], 2)
+        note = data["count_notes"]["unique_root_cause_count"]
+        self.assertNotIn("share", note)
+        self.assertIn("consequence", note)
+        self.assertIn("unique_affected_object_count", note)
+        self.assertLessEqual(len(note), MAX_NOTE_CHARS)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,15 @@ class RecorderCoreVersionTests(unittest.IsolatedAsyncioTestCase):
                           "reference_matches_running": False})
         self.assertEqual(report["core_pin"], REFERENCE)  # unchanged
 
+    async def test_an_unknown_running_core_is_null_not_a_match(self):
+        # R4: a missing running version must not read as a match.
+        for running in (None, ""):
+            with self.subTest(running=running):
+                report = await self.report(running)
+                self.assertEqual(report.get("core_version"),
+                                 {"reference": REFERENCE, "running": None,
+                                  "reference_matches_running": None})
+
     async def test_the_same_running_core_matches(self):
         report = await self.report(REFERENCE)
         self.assertEqual(report.get("core_version"),
@@ -82,6 +91,22 @@ class DefinitionsCoreVersionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report.get("core_version"),
                          {"reference": definitions.s.CORE_PIN.split("@")[0], "running": "2026.12.0",
                           "reference_matches_running": False})
+
+    async def test_an_unknown_running_core_is_null_not_a_match(self):
+        reference = definitions.s.CORE_PIN.split("@")[0]
+        for running in (None, ""):
+            with self.subTest(running=running):
+                report = await self.report(running)
+                self.assertEqual(report.get("core_version"),
+                                 {"reference": reference, "running": None,
+                                  "reference_matches_running": None})
+
+    async def test_the_same_running_core_matches(self):
+        reference = definitions.s.CORE_PIN.split("@")[0]
+        report = await self.report(reference)
+        self.assertEqual(report.get("core_version"),
+                         {"reference": reference, "running": reference,
+                          "reference_matches_running": True})
 
     async def test_the_pin_is_unchanged(self):
         report = await self.report("2026.12.0")

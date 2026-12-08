@@ -50,7 +50,7 @@ COUNT_NOTES = {
     "direct_finding_count": "Findings with a confirmed direct designation; direct_finding_count plus indirect_finding_count equals finding_count.",
     "indirect_finding_count": "Findings without a confirmed direct designation; it is finding_count minus direct_finding_count.",
     "unique_affected_object_count": "Distinct affected objects (type and id pairs); it counts objects, where finding_count counts findings.",
-    "unique_root_cause_count": "Affected-object groups, one per root cause; several affected objects can share one root cause.",
+    "unique_root_cause_count": "Groups of one affected object and one consequence; one object can have several, so it can exceed unique_affected_object_count.",
     "direct_impact_count": "Compatibility alias of direct_finding_count.",
     "indirect_impact_count": "Compatibility alias of indirect_finding_count.",
     "affected_object_count": "Compatibility alias of unique_affected_object_count.",

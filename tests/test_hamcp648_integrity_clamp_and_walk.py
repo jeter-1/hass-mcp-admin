@@ -45,9 +45,35 @@ class WalkGuidanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pagination["has_more"])
         guidance = pagination.get("how_to_walk")
         self.assertIsInstance(guidance, dict)
-        self.assertEqual(guidance.get("detail_level"), "compact")
-        self.assertEqual(guidance.get("limit"), MAX_PAGE_LIMIT)
+        # The cursor is bound to the query's detail level, so the hint keeps it.
+        self.assertEqual(guidance.get("detail_level"), "standard")
+        self.assertEqual(guidance.get("limit"),
+                         integrity_service.DETAIL_RESULT_CAPS["standard"])
         self.assertEqual(guidance.get("follow"), "next_cursor")
+
+    async def test_following_the_hint_with_the_cursor_continues_the_walk(self):
+        # R1: the triple on a page must work with that page's own cursor, for
+        # every detail level, and advance the offset without a stale cursor.
+        for level in ("summary", "standard", "evidence", "compact"):
+            with self.subTest(level=level):
+                service, _provider = make_service()
+                _raw, first = await read(service, detail_level=level, limit=5)
+                page = first["data"]["pagination"]
+                self.assertTrue(page["has_more"])
+                hint = page["how_to_walk"]
+                self.assertEqual(hint["detail_level"], level)
+                _raw, second = await read(
+                    service, cursor=page["next_cursor"],
+                    detail_level=hint["detail_level"], limit=hint["limit"])
+                self.assertTrue(second["success"], second)
+                self.assertNotEqual(second.get("error_code"), "stale_cursor")
+                # The hint's limit is the level's full page; a response budget
+                # may shorten a page, never lengthen it.
+                self.assertLessEqual(second["data"]["pagination"]["effective_limit"],
+                                     hint["limit"])
+                self.assertTrue(second["data"]["findings"])
+                self.assertFalse(
+                    first["data"]["findings"][-1] in second["data"]["findings"])
 
     async def test_a_final_page_carries_no_walk_guidance(self):
         service, _provider = make_service()

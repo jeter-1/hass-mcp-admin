@@ -279,8 +279,8 @@ class EntityDependencyAnalysisService:
                     "Findings reached through another object; direct_reference_count "
                     "counts the ones that name the target."),
                 "unique_source_count": (
-                    "Distinct automations, scripts and other sources behind the findings; "
-                    "fewer than direct_reference_count when one source references the target more than once."),
+                    "Distinct automations, scripts and other sources behind the findings, "
+                    "counting direct_reference_count and indirect_reference_count together."),
                 "unresolved_dynamic_reference_count": (
                     "References whose target is built at run time and could not be resolved; "
                     "not part of direct_reference_count."),

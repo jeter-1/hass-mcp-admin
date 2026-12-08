@@ -100,13 +100,17 @@ PAGINATION_SNAPSHOT_TTL_SECONDS = 300.0
 MAX_PAGINATION_SNAPSHOTS = 16
 
 
-def _walk_guidance(has_more: bool) -> dict[str, Any] | None:
-    """HAMCP-648: how to read the rest at the fewest calls, or None when done."""
+def _walk_guidance(has_more: bool, detail_level: str) -> dict[str, Any] | None:
+    """HAMCP-648: how to read the rest at the fewest calls, or None when done.
+
+    The cursor is bound to this query's detail level, so the hint keeps it and
+    names the full page that level allows.
+    """
     if not has_more:
         return None
     return {
-        "detail_level": COMPACT_DETAIL_LEVEL,
-        "limit": MAX_PAGE_LIMIT,
+        "detail_level": detail_level,
+        "limit": DETAIL_RESULT_CAPS[detail_level],
         "follow": "next_cursor",
     }
 
@@ -490,7 +494,9 @@ class ConfigurationIntegrityAnalysisService:
                 "total": len(findings),
                 "has_more": has_more,
                 "next_cursor": None,
-                "how_to_walk": _walk_guidance(has_more),
+                "how_to_walk": _walk_guidance(
+                    has_more, validated["detail_level"]
+                ),
             },
             "index_and_cache_provenance": {
                 "index_fingerprint": str(bundle.index.get("fingerprint") or ""),
@@ -797,7 +803,9 @@ class ConfigurationIntegrityAnalysisService:
                         "total": len(snapshot.findings),
                         "has_more": has_more,
                         "next_cursor": next_cursor,
-                        "how_to_walk": _walk_guidance(has_more),
+                        "how_to_walk": _walk_guidance(
+                            has_more, snapshot.detail_level
+                        ),
                         "source": "bounded_sanitized_pagination_snapshot",
                     },
                 }
