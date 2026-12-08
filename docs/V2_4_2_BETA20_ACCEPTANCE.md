@@ -11,9 +11,9 @@ See also the release notes:
 
 **Release target.** `2.4.2-beta.20`, following 2.4.2-beta.19. The approved
 2.16.0 plan names this version. The change to `config.yaml` and `version.py`
-is a protected-file edit and needs the owner's named OK; this pull request
-records it only once the owner has given it. "2.16.0" names the build, not
-the version string.
+is a protected-file edit. The owner named it: decision D21 (Josh, 2026-12-08,
+"QJ - yes"), recorded in `release-2160-named-oks.md`. "2.16.0" names the
+build, not the version string.
 
 **Why the version is materialized now.** `main` carries 2.4.2-beta.19 (#652),
 and CI validates every pull request against `origin/main` with a
