@@ -270,7 +270,7 @@ async def exercise(receipt, harness):
         default_password_set_by_fresh_core=configured_before,
     )
     await exercise_backup(receipt, backups)
-    await exercise_restart(receipt, lifecycle, LifecycleGatewayError, rest)
+    await exercise_restart(receipt, lifecycle, LifecycleGatewayError)
 
 
 async def exercise_backup(receipt, backups):
@@ -312,7 +312,7 @@ async def exercise_backup(receipt, backups):
     )
 
 
-async def exercise_restart(receipt, lifecycle, gateway_error, rest):
+async def exercise_restart(receipt, lifecycle, gateway_error):
     try:
         planned = await lifecycle.planning_evidence(
             "restart_home_assistant", "home_assistant"
@@ -325,22 +325,25 @@ async def exercise_restart(receipt, lifecycle, gateway_error, rest):
         seconds=RESTART_DEADLINE_SECONDS
     )
     dispatch_category = None
-    sent_at = datetime.now(timezone.utc)
+    # Stands in for the durable dispatch intent: the proof window opens here,
+    # before the send, exactly as the F3 intent time precedes the send.
+    intent_at = datetime.now(timezone.utc)
     try:
         await lifecycle.dispatch_home_assistant_restart(
             before_dispatch=noop_before_dispatch
         )
-        confirmed = True
+        answered = True
     except gateway_error as exc:
-        # A restart may drop the socket before Core answers; the plan then
-        # relies on observed disruption, never on a second send.
+        # Core 2026.12 never answers a restart call; the plan then relies on
+        # the durable intent, the observed outage and Core's own start entry,
+        # never on a second send.
         dispatch_category = exc.category
-        confirmed = False
+        answered = False
         if not exc.dispatched:
             receipt.record("restart_dispatch", False, failure_category=exc.category)
             return
     receipt.record(
-        "restart_dispatch", True, response_received=confirmed,
+        "restart_dispatch", True, response_received=answered,
         dispatch_category=dispatch_category,
     )
     outage_seen = False
@@ -349,10 +352,11 @@ async def exercise_restart(receipt, lifecycle, gateway_error, rest):
     while time.monotonic() < stop:
         verified = await lifecycle.verify_home_assistant_restart(
             baseline=baseline,
-            restart_dispatch_confirmed=confirmed,
+            restart_dispatch_confirmed=True,
             authoritative_outage_observed=outage_seen,
             outage_observation_window_open=datetime.now(timezone.utc) < deadline,
             outage_observation_deadline=deadline.isoformat(),
+            restart_window_start=intent_at.isoformat(),
         )
         evidence = verified.get("evidence") or {}
         outage_seen = outage_seen or evidence.get("outage_observed") is True
@@ -365,47 +369,9 @@ async def exercise_restart(receipt, lifecycle, gateway_error, rest):
         status=None if verified is None else verified["status"],
         outage_observed=outage_seen,
         mismatch_fields=None if verified is None else verified["mismatch_fields"],
-    )
-    await measure_start_evidence(receipt, rest, sent_at)
-
-
-async def measure_start_evidence(receipt, rest, sent_at):
-    """Feasibility measurement (not a product check): can a read after the
-    reconnect show a Home Assistant start time later than the send time?"""
-    from ha_mcp_engineering.clients.paths import rest_path
-
-    observed = {"sent_at": sent_at.isoformat()}
-    try:
-        start = (sent_at - timedelta(seconds=10)).isoformat()
-        end = (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()
-        entries = await rest.request(
-            "GET",
-            rest_path("/logbook/{}", start, kinds=("timestamp",),
-                      query=[("end_time", end)]),
-        )
-        ha_entries = [
-            {"when": e.get("when"), "domain": e.get("domain"),
-             "message": e.get("message"), "name": e.get("name"),
-             "has_entity_id": bool(e.get("entity_id"))}
-            for e in (entries if isinstance(entries, list) else [])
-            if e.get("domain") == "homeassistant"
-        ]
-        observed["logbook_homeassistant_entries"] = ha_entries
-    except Exception as exc:  # measurement only; record the class
-        observed["logbook_error"] = type(exc).__name__
-    try:
-        zone = await rest.request("GET", rest_path("/states/{}", "zone.home", kinds=("entity_id",)))
-        observed["zone_home_last_changed"] = zone.get("last_changed")
-        observed["zone_home_last_updated"] = zone.get("last_updated")
-    except Exception as exc:
-        observed["zone_error"] = type(exc).__name__
-    started_after = [
-        e for e in observed.get("logbook_homeassistant_entries", [])
-        if "start" in str(e.get("message", "")).lower()
-        and str(e.get("when", "")) > sent_at.isoformat()
-    ]
-    receipt.record(
-        "restart_start_evidence_measurement", bool(started_after), **observed
+        start_evidence=None if verified is None else (
+            verified.get("evidence") or {}
+        ).get("restart_start_evidence"),
     )
 
 
