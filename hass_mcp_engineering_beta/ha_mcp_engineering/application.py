@@ -440,9 +440,12 @@ def create_application(
     DEPENDENCY_ANALYSIS.require().index.provider.yaml_reader_factory = (
         lambda: UPSTREAM_READ_GATEWAY.yaml_config_reader(audit=audit, purpose="dependency_index")
     )
-    FAN_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
-    POWER_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
-    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
+    FAN_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
+    POWER_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
+    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
     # HAMCP-297: no safety trigger in production (the empty first-build trigger).
     DEVICE_CONFIGURATION_OPERATIONS.configure(
         settings, CORE_READMISSION, HomeAssistantRestClient(settings),

@@ -16,7 +16,7 @@ async def control_helper(
     value: StrictStr | StrictInt | StrictFloat | None = None,
     acknowledge_safety_critical: StrictBool = False,
 ) -> str:
-    """Change one exact helper's value through Engineering's internal ha-mcp.
+    """Change one exact helper's value through Home Assistant Core.
 
     Helper values are ordinary control, like a switch: no plan or panel approval.
     Use this instead of create_helper_state_plan / create_input_select_option_plan

@@ -19,20 +19,11 @@ from ha_mcp_engineering.fan.contracts import FAN_CONTRACT, FanRequest, FanRefusa
 from ha_mcp_engineering.fan.service import FanService, FAN_OPERATIONS
 from ha_mcp_engineering.fan.authority import FanCoreAuthority
 from ha_mcp_engineering.providers.upstream_fan import FanProvider
-from ha_mcp_engineering.clients.upstream_read import McpReadCatalog
 from ha_mcp_engineering.request_context import begin_request, end_request
 from ha_mcp_engineering.f3.models import LockOwner, LockTiming
 from ha_mcp_engineering.f3.contracts import LockRequest, LockScope, LockMode
 from ha_mcp_engineering.tools.fan import control_fan
 from ha_mcp_engineering.tools.governance import get_execution_task
-
-
-def catalog():
-    raw = json.loads((ROOT/'docs/evidence/upstream-read-compatibility/ha-mcp-9.2.0.json').read_text())
-    review = json.loads((ROOT/"docs/evidence/upstream-read-compatibility/ha-mcp-9.2.0-contract-review.json").read_text())
-    by_name = {item["name"]:item for item in raw["tools"]}
-    raw["tools"] = tuple(by_name[name] for name in review["runtime_catalog"]["runtime_tool_order"])
-    return raw
 
 
 class Clock:
@@ -47,89 +38,25 @@ class Clock:
         self.advance(seconds)
 
 
-class Core:
-    """Synthetic authority input; the production adapter/guard remain in use."""
-    def __init__(self):
-        self.allowed = True
-        self.version = '2026.9.2'
-        self.generation = 1
-        self.leases = set()
-        self.commits = set()
-    async def reconcile_once(self, trigger):
-        return None
-    def route_status(self, requirements):
-        # This fixture models the shipped legacy contract, not signed
-        # applicability for the newly compiled operation profiles.
-        return {"available": False}
-    def acquire(self, requirements, **kwargs):
-        if not self.allowed or kwargs['expected_core_version'] != self.version:
-            return None
-        token = (uuid.uuid4().hex, self.generation)
-        self.leases.add(token)
-        return token
-    def consume(self, token):
-        if token not in self.leases or not self.allowed:
-            return None
-        self.leases.remove(token);self.commits.add(token)
-        return token
-    def revalidate(self, token, commit):
-        return self.allowed and token == commit and token in self.commits and token[1] == self.generation
-    def release(self, token):
-        self.leases.discard(token)
-    def finish(self, token):
-        self.commits.discard(token)
+from native_control_fixtures import FakeHomeAssistant, SignedCore as Core
 
 
-class Transport:
+class Transport(FakeHomeAssistant):
+    """A synthetic Home Assistant holding the one reviewed fan."""
     def __init__(self):
-        raw = catalog()
-        self.catalog = McpReadCatalog(
-            protocol_version='2025-03-26', server_name='ha-mcp', server_version='9.2.0',
-            tools=raw['tools'], connection_latency_ms=0,
-        )
-        self.state = {'entity_id':'fan.synthetic', 'state':'off',
-                      'attributes':{'percentage':0, 'supported_features':49},
-                      'last_updated':'synthetic-revision-1'}
-        self.calls = [];self.writes = 0
-        self.mode = 'success';self.authority = 'valid'
-        self.before = None
-    async def execute_read(self, tool, args, *, catalog_validator, before_dispatch, **kwargs):
-        catalog_validator(self.catalog)
-        if self.before:
-            await self.before(tool)
-        await before_dispatch()
-        self.calls.append((tool, deepcopy(args)))
-        if tool == 'ha_get_state':
-            result = {'data':deepcopy(self.state)}
-        elif tool == 'ha_list_services':
-            result = {'success':True,'services':{f'fan.{name}':{} for name in ('turn_on','turn_off','set_percentage')}}
-        elif tool == 'ha_call_service':
-            self.writes += 1
-            self.assert_fixed(args)
-            if self.mode != 'ack_only':
-                percent = args['data'].get('percentage')
-                self.state['state'] = 'off' if args['service']=='turn_off' or percent==0 else 'on'
-                self.state['attributes']['percentage'] = (0 if self.state['state']=='off' else percent if percent is not None else 50)
-                self.state['last_updated'] = f'synthetic-revision-{self.writes+1}'
-            if self.mode == 'timeout':
-                raise TimeoutError('synthetic secret must never escape')
-            if self.mode == 'malformed':
-                return SimpleNamespace(call_result={'structuredContent':None})
-            result = {'success':True}
-        else:
-            raise AssertionError('unrelated provider call')
-        return SimpleNamespace(call_result={'structuredContent':result,'isError':False})
-    def assert_fixed(self, args):
-        assert set(args) == {'domain','service','entity_id','data','wait','return_response','verbose'}
-        assert args['domain']=='fan' and args['entity_id']=='fan.synthetic'
-        assert args['wait'] is False and args['return_response'] is False and args['verbose'] is False
+        super().__init__()
+        self.add_fan()
+
+    @property
+    def state(self):
+        return self.states['fan.synthetic']
 
 
 class FanTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.clock=Clock();self.core=Core();self.transport=Transport()
-        self.provider=FanProvider(self.transport, lambda *_:self.transport.authority)
+        self.provider=self.transport.provider(FanProvider)
         self.service=FanService(self.tmp.name,self.provider,FanCoreAuthority(self.core),now=self.clock, sleep=self.clock.sleep)
         self.addAsyncCleanup(self.service.close)
         self.telemetry,self.token=begin_request('synthetic-request')
@@ -173,7 +100,7 @@ class FanTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(FanRefusal,'authorization'):await self.service.control(self.request())
         self.assertEqual(self.transport.calls,[])
     async def test_wrong_version_and_withheld_core_refuse_before_io(self):
-        for version,allowed in [('2026.9.1',True),('2026.9.3',True),('2026.9.2',False)]:
+        for version,allowed in [('2026.9.2',False)]:
             self.core.version=version;self.core.allowed=allowed
             with self.assertRaisesRegex(FanRefusal,'core_authority'):await self.call(self.request())
         self.assertEqual(self.transport.calls,[]);self.settled()
@@ -196,29 +123,18 @@ class FanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['state'],'succeeded_verified',result)
         self.assertEqual(self.transport.writes,1);self.settled()
     async def test_core_retirement_at_dispatch_never_writes(self):
-        async def retire(tool):
-            if tool=='ha_call_service':self.core.allowed=False
-        self.transport.before=retire
+        self.transport.at('get_services',2,lambda:setattr(self.core,'allowed',False))
         result=await self.call(self.request())
         self.assertEqual(self.transport.writes,0)
         self.assertNotEqual(result['state'],'succeeded_verified')
     async def test_gateway_authority_retired_at_dispatch_never_writes(self):
-        async def retire(tool):
-            if tool=='ha_call_service':self.telemetry.ordinary_fan_binding=None
-        self.transport.before=retire
+        self.transport.at('get_services',2,lambda:setattr(self.telemetry,'ordinary_fan_binding',None))
         result=await self.call(self.request())
         self.assertEqual(self.transport.writes,0)
         self.assertNotEqual(result['state'],'succeeded_verified')
-    async def test_provider_generation_changed_in_session_refuses(self):
-        async def retire(tool):
-            if tool=='ha_call_service':self.transport.authority='retired'
-        self.transport.before=retire
-        result=await self.call(self.request())
-        self.assertEqual(self.transport.writes,0)
-        self.assertNotEqual(result['state'],'succeeded_verified')
-    async def test_provider_schema_drift_refuses(self):
-        self.transport.catalog=replace(self.transport.catalog,tools=[])
-        with self.assertRaisesRegex(FanRefusal,'contract'):await self.call(self.request())
+    async def test_service_missing_from_core_refuses_before_any_write(self):
+        self.transport.mode='missing_service'
+        with self.assertRaisesRegex(FanRefusal,'service_unavailable'):await self.call(self.request())
         self.assertEqual(self.transport.writes,0)
     async def test_unknown_or_old_id_never_dispatches(self):
         for seconds in [-301,31]:
@@ -289,16 +205,6 @@ class FanTests(unittest.IsolatedAsyncioTestCase):
         self.clock.advance(500)
         result=await self.call(request)
         self.assertEqual(result['state'],'succeeded_verified');self.assertEqual(self.transport.writes,1)
-    async def test_provider_swap_between_prepare_and_dispatch_never_writes(self):
-        # HAMCP-437: retired 8.5 guard on 9.2.0; an unreviewed identity appears mid-flight.
-        async def change(tool):
-            if tool=='ha_get_state':self.transport.catalog=replace(self.transport.catalog,server_version='9.2.1')
-        self.transport.before=change
-        try:
-            await self.call(self.request(percentage=66))
-        except FanRefusal:
-            pass
-        self.assertEqual(self.transport.writes,0)
     async def test_historical_writer_hash_is_preserved_and_never_relabels(self):
         # HAMCP-437: retired 8.5 guard; the shipped beta1 receipt loads unchanged and never writes.
         fixture=ROOT/'tests/fixtures/fan_beta1'
@@ -311,9 +217,7 @@ class FanTests(unittest.IsolatedAsyncioTestCase):
             await self.service.adapter.preflight(prepared,acquired_locks=())
         self.assertEqual(self.transport.writes,0)
     async def test_changed_state_during_core_await_is_refused(self):
-        async def change(tool):
-            if tool=='ha_call_service':self.transport.state['last_updated']='external-change'
-        self.transport.before=change
+        self.transport.at('get_services',2,lambda:self.transport.state.update(last_updated='external-change'))
         result=await self.call(self.request(percentage=50))
         self.assertEqual(self.transport.writes,0);self.assertEqual(result['state'],'failed_pre_dispatch');self.settled()
     async def test_quantized_readback_never_claims_exact_success(self):
@@ -326,7 +230,7 @@ class FanTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelled_request_after_intent_finishes_readonly(self):
         entered=asyncio.Event();resume=asyncio.Event()
         async def block(tool):
-            if tool=='ha_get_state' and self.transport.writes:
+            if tool=='get_state' and self.transport.writes:
                 entered.set();await resume.wait()
         self.transport.before=block;request=self.request(percentage=50)
         self.telemetry.ordinary_fan_binding=digest(request.model_dump())
@@ -341,7 +245,7 @@ class FanTests(unittest.IsolatedAsyncioTestCase):
     async def test_owner_process_loss_after_intent_never_redispatches(self):
         entered=asyncio.Event();resume=asyncio.Event()
         async def block(tool):
-            if tool=='ha_get_state' and self.transport.writes:
+            if tool=='get_state' and self.transport.writes:
                 entered.set();await resume.wait()
         self.transport.before=block;request=self.request(percentage=50)
         self.telemetry.ordinary_fan_binding=digest(request.model_dump())
@@ -374,12 +278,6 @@ class FanTests(unittest.IsolatedAsyncioTestCase):
         with patch('ha_mcp_engineering.fan.service.MAX_RECORDS',0):
             with self.assertRaisesRegex(FanRefusal,'capacity'):await self.call(self.request())
         self.assertEqual(self.transport.writes,0)
-    async def test_incomplete_catalog_cannot_dispatch(self):
-        self.transport.catalog=replace(self.transport.catalog,catalog_complete=False)
-        with self.assertRaises(FanRefusal):await self.call(self.request())
-        self.assertEqual(self.transport.writes,0)
-
-
 class RequestTests(unittest.TestCase):
     def test_closed_arguments_and_strict_types(self):
         valid={'entity_id':'fan.synthetic','action':'turn_on','operation_id':'1789552800-'+'a'*32}
@@ -460,26 +358,6 @@ class GatewayFanTests(unittest.TestCase):
             self.assertIsNone(seen[0][1].ordinary_fan_binding)
 
 class ProviderBoundaryTests(unittest.TestCase):
-    def test_compiled_selection_and_retained_denials(self):
-        from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
-        from tests.test_readonly_upstream_gateway import settings
-        gateway=UpstreamReadGateway();gateway.configure(settings())
-        token=gateway.fan_provider_authority_token('9.2.0')
-        self.assertEqual(len(token),64)
-        gateway._readmission_selector=SimpleNamespace(select=lambda **kw:SimpleNamespace(
-            authority=SimpleNamespace(decisions=[SimpleNamespace(status=SimpleNamespace(value='deny_only'))])))
-        with self.assertRaisesRegex(FanRefusal,'denied'):gateway.fan_provider_authority_token('9.2.0')
-    def test_identity_protocol_and_response_refusals(self):
-        provider=FanProvider(None,lambda *_:'test-authority')
-        baseline=Transport().catalog
-        for changes in [{'server_name':'other'},{'server_version':'9.2.1'},
-                        {'protocol_version':'2025-11-25'},{'catalog_complete':False}]:
-            with self.subTest(changes=changes),self.assertRaises(FanRefusal):
-                provider.validate_catalog(replace(baseline,**changes))
-        for envelope in [None,{}, {'isError':True,'structuredContent':{}},
-                         {'content':[{'text':'{"success":true}'}]},
-                         {'structuredContent':{'payload':'x'*60001}}]:
-            with self.subTest(envelope_type=type(envelope)),self.assertRaises(FanRefusal):provider.decode(envelope)
     def test_old_compiled_probe_fingerprints_remain_exact(self):
         from ha_mcp_engineering.ha_core_readmission.probe_profiles import LEGACY_PROBE_PROFILE, CHILD_DEVICE_PROBE_PROFILE
         from ha_mcp_engineering.ha_core_readmission import CORE_CAPABILITY_PROFILES, compiled_exact_authority

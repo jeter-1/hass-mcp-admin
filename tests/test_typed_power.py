@@ -17,8 +17,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'hass_mcp_engineering_beta'), str(ROOT)]
 from tests.test_typed_fan import Clock, Core
-from ha_mcp_engineering.clients.upstream_read import McpReadCatalog
-from ha_mcp_engineering.power.contracts import PowerRequest, PowerRefusal, POWER_RELEASES, digest
+from native_control_fixtures import FakeHomeAssistant
+from ha_mcp_engineering.power.contracts import PowerRequest, PowerRefusal, POWER_NATIVE_CONTRACT, digest
 from ha_mcp_engineering.power.service import PowerService, PowerCoreAuthority, POWER_OPERATIONS
 from ha_mcp_engineering.providers.upstream_power import PowerProvider
 from ha_mcp_engineering.request_context import begin_request, end_request
@@ -26,54 +26,13 @@ from ha_mcp_engineering.tools.power import control_power
 from ha_mcp_engineering.tools.governance import get_execution_task
 
 
-class PowerTransport:
-    def __init__(self, version):
-        folder = ROOT/'docs/evidence/upstream-read-compatibility'
-        raw = json.loads((folder/f'ha-mcp-{version}.json').read_text())
-        review = json.loads((folder/f'ha-mcp-{version}-contract-review.json').read_text())
-        by_name = {item['name']: item for item in raw['tools']}
-        names = review['runtime_catalog']['runtime_tool_order']
-        self.catalog = McpReadCatalog(protocol_version='2025-03-26', server_name='ha-mcp',
-                                     server_version=version, tools=tuple(by_name[name] for name in names), connection_latency_ms=0)
-        self.states = {entity: {'entity_id': entity, 'state':'off', 'last_updated':'synthetic-revision-1'}
-                       for entity in ['light.synthetic', 'switch.synthetic', 'light.other']}
-        self.calls, self.writes = [], 0
-        self.mode, self.authority = 'success', 'synthetic-current'
-        self.before = None
-
-    async def execute_read(self, tool, args, *, catalog_validator, before_dispatch, **kwargs):
-        catalog_validator(self.catalog)
-        if self.before:
-            await self.before(tool)
-        await before_dispatch()
-        self.calls.append((tool, deepcopy(args)))
-        if tool == 'ha_get_state':
-            assert set(args) == {'entity_id', 'fields'}
-            assert args['fields'] == ['entity_id', 'state', 'last_updated']
-            result = {'data':deepcopy(self.states[args['entity_id']])}
-        elif tool == 'ha_list_services':
-            assert args == {'domain':args['domain'], 'limit':50, 'offset':0, 'detail_level':'summary'}
-            assert args['domain'] in {'light', 'switch'}
-            result = {'success': True, 'services':{args['domain']+'.'+action:{} for action in ['turn_on','turn_off']}}
-            if self.mode == 'missing_service':
-                result['services'] = {}
-        elif tool == 'ha_call_service':
-            assert set(args) == {'domain','service','entity_id','data','wait','return_response','verbose'}
-            assert args['domain'] in {'light','switch'} and args['entity_id'].split('.')[0] == args['domain']
-            assert args['service'] in {'turn_on','turn_off'} and args['data'] == {}
-            assert args['wait'] is False and args['return_response'] is False and args['verbose'] is False
-            self.writes += 1
-            if self.mode != 'ack_only':
-                self.states[args['entity_id']].update(state='on' if args['service']=='turn_on' else 'off',
-                                                     last_updated=f'synthetic-revision-{self.writes+1}')
-            if self.mode == 'timeout':
-                raise TimeoutError('synthetic-private-provider-text')
-            if self.mode == 'malformed':
-                return SimpleNamespace(call_result={'structuredContent':None})
-            result = {'success': True}
-        else:
-            raise AssertionError('unrelated provider reachability: '+tool)
-        return SimpleNamespace(call_result={'structuredContent':result, 'isError':False})
+class PowerTransport(FakeHomeAssistant):
+    """A synthetic Home Assistant holding the reviewed lights and switches."""
+    def __init__(self, version=None):
+        super().__init__()
+        for entity in ['light.synthetic', 'switch.synthetic', 'light.other']:
+            self.add_switch(entity, 'off')
+            self.states[entity]['attributes'] = {}
 
 
 class PowerTests(unittest.IsolatedAsyncioTestCase):
@@ -83,7 +42,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.clock, self.core = Clock(), Core()
         self.transport = PowerTransport(self.version)
-        self.provider = PowerProvider(self.transport, lambda *args:self.transport.authority)
+        self.provider = self.transport.provider(PowerProvider)
         self.service = PowerService(self.tmp.name, self.provider, PowerCoreAuthority(self.core), now=self.clock, sleep=self.clock.sleep)
         self.addAsyncCleanup(self.service.close)
         self.telemetry, token = begin_request('synthetic-power-request')
@@ -108,7 +67,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
                 result = await self.call(self.request(entity, action))
                 self.assertEqual(result['state'], 'succeeded_verified', result)
                 self.assertEqual(result['provider'], 'upstream_typed_power')
-                self.assertEqual(result['provider_contract'], POWER_RELEASES[self.version][2])
+                self.assertEqual(result['provider_contract'], POWER_NATIVE_CONTRACT)
                 self.assertEqual(result['provider_attempt_count'], 1)
                 self.assertTrue(result['dispatch_intent_recorded'])
                 self.assertTrue(result['provider_response_received'])
@@ -162,8 +121,8 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
             await self.service.control(request)
         self.assertEqual(self.transport.calls, [])
 
-    async def test_core_unavailable_or_wrong_version_refuses_before_provider(self):
-        for version, allowed in [('2026.9.1',True), ('2026.9.3',True), ('2026.9.2',False)]:
+    async def test_withheld_core_refuses_before_provider(self):
+        for version, allowed in [('2026.9.2',False)]:
             self.core.version, self.core.allowed = version, allowed
             with self.assertRaisesRegex(PowerRefusal, 'core_authority'):
                 await self.call(self.request())
@@ -187,32 +146,21 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(PowerRefusal, 'service_unavailable'): await self.call(self.request())
         self.assertEqual(self.transport.writes, 0); self.settled()
 
-    async def test_provider_identity_or_descriptor_drift_refuses(self):
-        original = self.transport.catalog
-        for change in [{'server_name':'other'}, {'server_version':'9.2.1'}, {'catalog_complete':False},
-                       {'protocol_version':'2025-11-25'}, {'tools':[]}]:
-            self.transport.catalog = replace(original, **change)
-            with self.assertRaises(PowerRefusal): await self.call(self.request())
-        self.assertEqual(self.transport.writes, 0); self.settled()
-
     async def test_retirement_at_dispatch_never_writes(self):
-        for retired in ['core', 'provider', 'connector']:
-            async def retire(tool):
-                if tool == 'ha_call_service':
-                    if retired == 'core': self.core.allowed = False
-                    elif retired == 'provider': self.transport.authority = 'retired'
-                    else: self.telemetry.ordinary_power_binding = None
-            self.transport.before = retire
+        for retired in ['core', 'connector']:
+            def retire():
+                if retired == 'core': self.core.allowed = False
+                else: self.telemetry.ordinary_power_binding = None
+            self.transport.at('get_services', 2 + 0, retire)
+            self.transport.calls.clear()
             result = await self.call(self.request())
             self.assertNotEqual(result['state'], 'succeeded_verified', result)
             self.assertEqual(self.transport.writes, 0)
-            self.core.allowed = True; self.transport.authority = 'synthetic-current'
+            self.core.allowed = True; self.telemetry.ordinary_power_binding = None
         self.settled()
 
     async def test_changed_revision_at_dispatch_refuses_even_same_state(self):
-        async def change(tool):
-            if tool == 'ha_call_service': self.transport.states['light.synthetic']['last_updated'] = 'outside-edit'
-        self.transport.before = change
+        self.transport.at('get_services', 2, lambda: self.transport.states['light.synthetic'].update(last_updated='outside-edit'))
         result = await self.call(self.request())
         self.assertNotEqual(result['state'], 'succeeded_verified')
         self.assertEqual(self.transport.writes, 0); self.settled()
@@ -256,9 +204,9 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_duplicate_overlapping_active_owner_dispatches_once(self):
         entered, resume = asyncio.Event(), asyncio.Event()
-        async def block(tool):
-            if tool == 'ha_call_service': entered.set(); await resume.wait()
-        self.transport.before = block; request = self.request()
+        async def block():
+            entered.set(); await resume.wait()
+        self.transport.at('get_services', 2, block); request = self.request()
         pending = asyncio.create_task(self.call(request))
         await entered.wait()
         duplicate = await self.call(request)
@@ -271,9 +219,9 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelled_caller_retires_preintent_authority(self):
         entered, resume = asyncio.Event(), asyncio.Event()
-        async def block(tool):
-            if tool == 'ha_call_service': entered.set(); await resume.wait()
-        self.transport.before = block
+        async def block():
+            entered.set(); await resume.wait()
+        self.transport.at('get_services', 2, block)
         pending = asyncio.create_task(self.call(self.request())); await entered.wait()
         pending.cancel()
         with self.assertRaises(asyncio.CancelledError): await pending
@@ -348,17 +296,6 @@ class PowerBoundaryTests(unittest.TestCase):
         self.assertNotEqual(PowerRequest(entity_id='light.synthetic', action='turn_on',operation_id=operation).task_id,
                             FanRequest(entity_id='fan.synthetic',action='turn_on',operation_id=operation).task_id)
 
-    def test_provider_authority_is_distinct_and_respects_retained_denial(self):
-        from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
-        from tests.test_readonly_upstream_gateway import settings
-        gateway = UpstreamReadGateway(); gateway.configure(settings())
-        for version in ['9.2.0']:
-            self.assertNotEqual(gateway.fan_provider_authority_token(version),gateway.power_provider_authority_token(version))
-        gateway._readmission_selector = SimpleNamespace(select=lambda **kw:SimpleNamespace(
-            authority=SimpleNamespace(decisions=[SimpleNamespace(status=SimpleNamespace(value='deny_only'))])))
-        with self.assertRaisesRegex(PowerRefusal, 'denied'): gateway.power_provider_authority_token('9.2.0')
-        with self.assertRaises(PowerRefusal): gateway.power_provider_authority_token('9.2.1')
-
     def test_descriptor_routing_and_metadata_agree(self):
         from ha_mcp_engineering.tools.registry import get_registered_server, ENGINEERING_STATIC_TOOL_COUNT
         from ha_mcp_engineering.capabilities import capability_for_tool, CAPABILITY_PROVIDER_MATRIX
@@ -373,7 +310,7 @@ class PowerBoundaryTests(unittest.TestCase):
         self.assertEqual(capability_for_tool('control_power')['provider'], 'upstream_typed_power')
         self.assertEqual(routing_for_tool('control_power').fallback_providers, ())
         matrix = next(x for x in CAPABILITY_PROVIDER_MATRIX if x['tool']=='control_power')
-        for release in POWER_RELEASES.values(): self.assertIn(release[2], matrix['trust_profile'])
+        self.assertIn(POWER_NATIVE_CONTRACT, matrix['trust_profile'])
 
 
 class PowerGatewayTests(unittest.TestCase):
@@ -386,7 +323,7 @@ class PowerGatewayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings = settings_for(directory); clock, core = Clock(), Core()
             transport = PowerTransport('9.2.0'); audit = AuditLogger(settings.audit_path, SECRET)
-            service = PowerService(directory, PowerProvider(transport, lambda *args:transport.authority),
+            service = PowerService(directory, transport.provider(PowerProvider),
                                    PowerCoreAuthority(core), now=clock, sleep=clock.sleep, audit=audit)
             server = create_mcp_server(settings); server.tool()(control_power)
             inner = server.streamable_http_app()

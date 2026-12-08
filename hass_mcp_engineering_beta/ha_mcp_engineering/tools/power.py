@@ -13,7 +13,7 @@ async def control_power(
     action: Literal["turn_on", "turn_off"],
     operation_id: Annotated[str, Field(pattern=r"^[0-9]{10}-[a-f0-9]{32}$")],
 ) -> str:
-    """Turn one exact light or switch ON/OFF through Engineering's internal ha-mcp.
+    """Turn one exact light or switch ON/OFF through Home Assistant Core.
 
     Use the user's ordinary connector authorization for this exact action; no
     plan or panel approval is needed. Resolve ambiguous targets before calling.
