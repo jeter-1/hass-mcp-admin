@@ -2225,8 +2225,9 @@ class SlotBindingTests(unittest.TestCase):
         # candidate has no binding and no Alarmo job).
         self.assertEqual(ALARMO_SLOTS, support_window.core_slots(WINDOW, support_window.SLOTS))
         # HAMCP-462 rotates Core 2026.11.3 to current and 2026.11.0 to rollback;
-        # HAMCP-636 registers Core 2026.12.0 as the candidate.
-        self.assertEqual(ALARMO_SLOTS, ("current", "candidate", "rollback"))
+        # HAMCP-636 registers Core 2026.12.0 as the candidate; HAMCP-656 rotates it
+        # to current (2026.11.3 rollback) and leaves the candidate empty.
+        self.assertEqual(ALARMO_SLOTS, ("current", "rollback"))
         self.assertIn(CORE, SLOT_VERSIONS.values())
         for slot, version in SLOT_VERSIONS.items():
             provenance = json.loads(provenance_path(ROOT, version).read_text(encoding="utf-8"))
