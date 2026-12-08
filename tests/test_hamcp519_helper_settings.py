@@ -722,7 +722,11 @@ class HelperDomainTableTests(unittest.TestCase):
         # (schedule_list, zone_list and tag_list: list_helpers only, Q-A).
         self.assertEqual(core.WHOLE_ROWS, frozenset({*(f"{domain}_list" for domain in ALL_DOMAINS),
                                                      "label_rows", "state_rows", "category_rows",
-                                                     "schedule_list", "zone_list", "tag_list"}))
+                                                     "schedule_list", "zone_list", "tag_list",
+                                                     # HAMCP-645: the config-entry, log-level,
+                                                     # flow-progress and registry-row reads.
+                                                     "config_entries", "log_levels", "config_flows",
+                                                     "entity_registry_rows"}))
         for domain in ALL_DOMAINS:
             name = contracts.LIST_READS[domain]
             with self.subTest(domain=domain):

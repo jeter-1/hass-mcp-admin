@@ -708,8 +708,12 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("ha_config_list_helpers", TWIN_ROWS)
 
     def test_person_list_is_never_reachable(self):
+        # list_helpers never declares ``person`` (HAMCP-645 adds the dedicated
+        # ``persons`` read of ``person/list``; no helper-list read is named
+        # ``person_list`` and the only ``person/list`` read is ``persons``).
         self.assertNotIn("person_list", core.READS)
-        self.assertNotIn("person/list", {read.command for read in core.READS.values()})
+        self.assertEqual({read.name for read in core.READS.values() if read.command == "person/list"},
+                         {"persons"})
 
 
 _ENVELOPE = ("excluded", "the Engineering envelope reports success and errors")

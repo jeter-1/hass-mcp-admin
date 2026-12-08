@@ -53,6 +53,7 @@ SEGMENT_KINDS = frozenset({"identifier", "entity_id", "timestamp"})
 ROUTE_TEMPLATES = frozenset({
     "/addons/self/info",
     "/addons/self/logs",
+    "/calendars/{}",
     "/config",
     "/config/automation/config/{}",
     "/config/config_entries/options/flow",
