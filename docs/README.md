@@ -148,6 +148,7 @@ the time; current behavior is in source and the reference documents above.
 - [HAMCP-346: governed configuration edits for more storage-collection helpers — design](HAMCP_346_HELPER_EDITS_DESIGN.md)
 - [HAMCP-537: a native secret-safe automation, script and scene body source for `ha_search` — design](HAMCP_537_SECRET_SAFE_BODIES_DESIGN.md)
 - [HAMCP-575: caller_id behind the Nabu Casa path — design note](HAMCP_575_CALLER_ID_DESIGN_NOTE.md)
+- [HAMCP-650 (E054) governed YAML configuration write — design](HAMCP_650_YAML_WRITE_DESIGN.md)
 
 ## Evidence
 
