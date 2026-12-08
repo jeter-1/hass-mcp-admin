@@ -557,6 +557,12 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             "directory through the one confined YAML reader; it makes no Core "
             "API call and no upstream dispatch (HAMCP-642).",
         ),
+        "ha_get_skill_guide": CoreIndependence(
+            CORE_INDEPENDENT_LOCAL_STATE,
+            "Returns text from the digest-pinned skill library shipped inside "
+            "Engineering; it makes no Core API call, reads no other path and "
+            "makes no upstream dispatch (HAMCP-640, D28).",
+        ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,
             "Reads bounded blueprint YAML from the read-only mounted "

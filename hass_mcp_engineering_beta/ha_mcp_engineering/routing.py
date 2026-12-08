@@ -1997,6 +1997,12 @@ class AuthenticatedMcpGateway:
                     from .tools.yaml_config import audit_parameters as native_yaml_audit
                     audit_parameters = native_yaml_audit(parameters, self._known_secrets)
                     resource_ids = {}
+                elif tool_name == "ha_get_skill_guide":
+                    # HAMCP-640 (D28): shipped skill and file names only; a
+                    # name outside the shipped set is never copied.
+                    from .tools.skill_guide import audit_parameters as native_skill_audit
+                    audit_parameters = native_skill_audit(parameters)
+                    resource_ids = {}
                 elif tool_name == "run_held_read_canary":
                     # Canary arguments and upstream result content are
                     # untrusted and may contain sensitive Home Assistant data.

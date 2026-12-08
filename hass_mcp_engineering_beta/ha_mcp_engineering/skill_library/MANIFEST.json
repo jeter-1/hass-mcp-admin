@@ -1,0 +1,101 @@
+{
+  "license": {
+    "bytes": 1109,
+    "file": "LICENSE",
+    "git_blob": "01b21bcd57fe32777ab31e3c2bc57e80ef72260e",
+    "sha256": "68eaf9eb28babab65015e2194e32f43ad96ca1a9539c8b6613e9822cfbd61205"
+  },
+  "schema": "hamcp-skill-library-manifest-v1",
+  "skills": {
+    "home-assistant-best-practices": {
+      "files": {
+        "SKILL.md": {
+          "bytes": 22936,
+          "git_blob": "cc99e42595a1a82019f925efec0ec6a086f8a324",
+          "sha256": "6bd2d18d5edf237f5ff0d19ec28decc92af1fdabdc416919a9b547f29b39b186"
+        },
+        "references/appdaemon.md": {
+          "bytes": 18382,
+          "git_blob": "8876aa6814727646fef108d0b24371fab2a06784",
+          "sha256": "cafd134ff6c90f7aa9bc2f56e7f02836466d33405091ac33b02ebd80c42b1eb4"
+        },
+        "references/automation-actions.md": {
+          "bytes": 23093,
+          "git_blob": "2f0915b2d965c8c0aa2c01d52639ec75a74677e9",
+          "sha256": "82cfb07622e28f46ba1df361c6283e393c21f27be6ef51a32e6abf257065e1fd"
+        },
+        "references/backups.md": {
+          "bytes": 13002,
+          "git_blob": "877774760dd580c5740f71f03a122019f70f6194",
+          "sha256": "fd130e2e239e20578596ebfbf12f85a487e8466432920a4a70e05de3d82a6afe"
+        },
+        "references/blueprint-guide.md": {
+          "bytes": 14656,
+          "git_blob": "7e54642c3703efec745686150d0841f1aab5d856",
+          "sha256": "72904598254cc2ae776ea5c48dbd74124e3180175403bdab855da69416990411"
+        },
+        "references/dashboard-cards.md": {
+          "bytes": 4574,
+          "git_blob": "fdd08ce19591a74b87ab8eb20cdf9c06d2196b89",
+          "sha256": "ac5e0f8d009f378dc514502e7bcacb478084f3e47ebf0e9828a50eef52ac34d2"
+        },
+        "references/dashboard-guide.md": {
+          "bytes": 31666,
+          "git_blob": "bafb545627ca4aac44eb439400f30d77f24eacf8",
+          "sha256": "b4d42e9383fe929ecc87fb52150ceb3222173b528b1cf9f8663218c65544d293"
+        },
+        "references/device-control.md": {
+          "bytes": 16732,
+          "git_blob": "368ff27ee9c9a91afa84332594d143559c54f724",
+          "sha256": "bb3f5e0f86448789e95d71f09fb1efc635c4f40112ef7812d238829097e58ae3"
+        },
+        "references/domain-docs.md": {
+          "bytes": 1621,
+          "git_blob": "7c918653d7654832a07c9979189accf1a9b064e8",
+          "sha256": "8207a5b50aaeae4d510614e9cbdad6c10ef7b0028a4dc50c716a096c2c5f5d31"
+        },
+        "references/examples.yaml": {
+          "bytes": 11626,
+          "git_blob": "9856eb6785c99a3e95403db7830592c2442784b7",
+          "sha256": "06dff5e876681f0ef3214cf0f8d26e9253f4eac4fbb02852b8a8aa4207481da2"
+        },
+        "references/helper-selection.md": {
+          "bytes": 51467,
+          "git_blob": "49238f7637506e14804fd068cec9cf3a06e4027c",
+          "sha256": "ed3e9a21b3bb6558d897575da80124cadf004b022aeb75fa0584930196d1a45e"
+        },
+        "references/safe-refactoring.md": {
+          "bytes": 18413,
+          "git_blob": "0e6d1993e048824d196360da875b173099a5926d",
+          "sha256": "fcb1f1e1eb0ba626f225bcd9cbd60263115099e929e1b1b2520abf2615bf6a07"
+        },
+        "references/scenes.md": {
+          "bytes": 3640,
+          "git_blob": "f4b860d0816810e4c8457d661bccec83b1837bcc",
+          "sha256": "829d7e02f69ac7cbba8d05df19d4ae2de9dfe5c1ce085cc130d72ba0a074ab70"
+        },
+        "references/template-guidelines.md": {
+          "bytes": 30139,
+          "git_blob": "dd15cb428780f631d40b9ed1e1fdb141c5a273e2",
+          "sha256": "9336c7ac247a1ecd23a3575b005f01b793e613b00de3d1c446f6744a15ec1f5a"
+        },
+        "references/triggers-and-conditions.md": {
+          "bytes": 32222,
+          "git_blob": "05cc8e3d4f3c58a58b23a96e2f5a0be6c5c5fbba",
+          "sha256": "c9375a88e9367aca87626dd4f473b471d92db487417069640cc455153f9991f3"
+        },
+        "references/yaml-only-integrations.md": {
+          "bytes": 4071,
+          "git_blob": "0998584f7a8f50c140707735cc834ac6768530f9",
+          "sha256": "3b740e27c0810c0ad5a5546ed3abe2e3d60103cfed441aeb1a0d739f0e3dfcca"
+        }
+      }
+    }
+  },
+  "source": {
+    "commit": "166defa51c606b3c77d45a9b29a459d1f993f357",
+    "license": "MIT",
+    "pinned_by": "ha-mcp v9.2.0 submodule src/ha_mcp/resources/skills-vendor",
+    "repository": "https://github.com/homeassistant-ai/skills"
+  }
+}
