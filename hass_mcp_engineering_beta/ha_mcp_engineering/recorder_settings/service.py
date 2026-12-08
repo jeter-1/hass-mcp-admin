@@ -178,6 +178,7 @@ class RecorderSettingsService:
             "schema": c.SCHEMA,
             "observed_at": iso(started),
             "core_pin": CORE_PIN,
+            "core_version": c.core_version(CORE_PIN, authority[1]),
             "settings": settings,
             "filters": filters,
             "runtime": runtime,
