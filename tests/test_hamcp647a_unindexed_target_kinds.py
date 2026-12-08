@@ -10,6 +10,7 @@ incomplete.
 """
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 import sys
 import unittest
@@ -100,8 +101,14 @@ class UnindexedTargetKindTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(others)
         self.assertTrue(all(entry.assessment_complete for entry in others),
                         [(e.source_type, e.completeness) for e in others])
+        # The harness world also yields area, device and System Log context
+        # findings; keep only the coverage evidence so that no dependency or
+        # context finding is left to decide the assessment.
+        bare = replace(bundle, system_log_entries=[], evidence={
+            key: value for key, value in bundle.evidence.items()
+            if value.evidence_kind == "source_coverage_incomplete"})
         self.assertEqual(
-            final_assessment(evaluate_impact_rules(bundle), bundle),
+            final_assessment(evaluate_impact_rules(bare), bare),
             "no_known_impacts_with_incomplete_coverage",
         )
 

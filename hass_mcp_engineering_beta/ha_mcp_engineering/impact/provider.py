@@ -44,6 +44,31 @@ TRACE_LOOKBACK_HOURS = 168
 MAX_DYNAMIC_REFERENCES = 100
 
 
+UNINDEXED_TARGET_KINDS = "unindexed_target_kinds"
+
+
+def UNINDEXED_TARGET_KINDS_COVERAGE() -> ImpactSourceCoverage:
+    """A required source that is not supported, until HAMCP-619 reads these targets.
+
+    The dependency index records entity references only, so a device, area,
+    label or floor target reaches the entity with no finding. While that holds,
+    no real analysis may be complete (HAMCP-647).
+    """
+    return ImpactSourceCoverage(
+        UNINDEXED_TARGET_KINDS,
+        "none",
+        UNINDEXED_TARGET_KINDS,
+        "not_supported",
+        requested=True,
+        required_for_assessment=True,
+        warnings=[
+            "Device, area, label and floor targets are not read: an automation, "
+            "script or scene that acts through one can reach this entity with no "
+            "finding (expansion planned, HAMCP-619)."
+        ],
+    )
+
+
 class DirectHaImpactProvider(EngineeringEvidenceProvider):
     """Orchestrate approved direct reads around the shared dependency index."""
 
@@ -477,6 +502,7 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
             dynamic_truncated_counts=dynamic_truncated_counts,
         )
         coverage.extend(static_coverage)
+        coverage.append(UNINDEXED_TARGET_KINDS_COVERAGE())
 
         traces, trace_coverage = await self._recent_traces(
             dependencies, analysis_instant
