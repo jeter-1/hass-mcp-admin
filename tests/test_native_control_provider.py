@@ -137,7 +137,10 @@ class DispatchTests(EachFamily):
     async def test_every_post_send_failure_is_classified_and_never_retried(self):
         expected = {"timeout": "provider_dispatch_uncertain", "lost": "provider_dispatch_uncertain",
                     "transport": "provider_dispatch_uncertain", "malformed": "provider_dispatch_uncertain",
-                    "rejected": "provider_rejected"}
+                    "rejected": "provider_rejected",
+                    # An error with no proof that Core answered is never a rejection.
+                    "api_unanswered": "provider_dispatch_uncertain",
+                    "denied_unanswered": "provider_dispatch_uncertain"}
         for name, cls, refusal, make, entity, home, provider in self.each():
             for mode, suffix in expected.items():
                 with self.subTest(family=name, mode=mode):
@@ -183,6 +186,20 @@ class DispatchTests(EachFamily):
         forged = fan_request().model_copy(update={"action": "set_percentage", "percentage": None})
         with self.assertRaises(FanRefusal):
             await provider.dispatch(forged, lambda: None)
+
+
+    async def test_a_forged_request_the_schema_refuses_never_reaches_core(self):
+        # model_copy skips validation; only the provider's own revalidation stops it.
+        for name, cls, refusal, make, entity, home, provider in self.each():
+            forged = make().model_copy(update={"entity_id": "sensor.forged"})
+            for label, call in (("dispatch", lambda: provider.dispatch(forged, lambda: None)),
+                                ("services", lambda: provider.services(forged, lambda: None))):
+                with self.subTest(family=name, call=label):
+                    home.calls.clear()
+                    with self.assertRaises(ValueError):
+                        await call()
+                    self.assertEqual(home.calls, [])
+                    self.assertEqual(home.writes, 0)
 
 
 class ReadTests(EachFamily):
@@ -259,6 +276,18 @@ class ReadTests(EachFamily):
         home.states["fan.synthetic"]["attributes"]["secret_note"] = SECRET
         state = await home.provider(FanProvider).state("fan.synthetic", lambda: None)
         self.assertNotIn(SECRET, repr(state))
+
+
+    async def test_the_provider_itself_projects_only_the_named_attributes(self):
+        # Observe the projection before the family's own checked_state filters it.
+        for name, cls, refusal, make, entity, home, provider in self.each():
+            home.states[entity].setdefault("attributes", {})["secret_note"] = SECRET
+            with self.subTest(family=name), patch.object(
+                    cls, "checked_state", staticmethod(lambda raw, entity_id: raw)):
+                projected = await provider.state(entity, lambda: None)
+                self.assertNotIn(SECRET, repr(projected))
+                self.assertLessEqual(set(projected.get("attributes") or {}),
+                                     set(cls.state_keys(entity)))
 
 
 class ServiceTableTests(EachFamily):

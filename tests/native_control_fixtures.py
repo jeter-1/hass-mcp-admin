@@ -18,6 +18,8 @@ readback path runs against it.  ``mode`` selects how the single write ends:
 ``rejected``       Core answers with an error; nothing changes
 ``missing_service``  get_services lacks the service (the write is never reached)
 ``not_sent``       the client proves the frame was never written
+``api_unanswered`` an API error after the write with no proof Core answered
+``denied_unanswered``  an authorization error after the write, frame state unproven
 ``transport``      (alias ``malformed``) an unclassified TypeError leaves the client after the write
 
 ``before`` is an async hook called with the operation name (``get_state``,
@@ -137,6 +139,10 @@ class FakeWebSocket:
         if mode == "rejected":
             raise HomeAssistantApiError(details={"endpoint_category": "call_service",
                                                  "provider_response_received": True})
+        if mode == "api_unanswered":
+            raise HomeAssistantApiError(details={"endpoint_category": "call_service"})
+        if mode == "denied_unanswered":
+            raise AuthorizationError(details={"endpoint_category": "call_service"})
         target = home.states[payload["target"]["entity_id"]]
         if mode != "ack_only":
             home.effect(payload, target)
