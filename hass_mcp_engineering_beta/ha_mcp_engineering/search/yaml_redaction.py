@@ -1143,13 +1143,13 @@ def seal(
     )
     if result.failed_closed:
         raise SealFailed()
-    walk = _Seal(
+    sealer = _Seal(
         known_secrets,
         vocabulary,
         min(result.redaction_categories, default="sanitization_failure"),
     )
-    sealed = walk.node(value, result.value, None, ())
-    return sealed, walk.account.redacted, set(walk.account.categories)
+    sealed = sealer.node(value, result.value, None, ())
+    return sealed, sealer.account.redacted, set(sealer.account.categories)
 
 
 class _Seal:

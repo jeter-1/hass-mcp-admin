@@ -112,6 +112,8 @@ class IdentityUnchangedTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.harness = Harness()
+        self.harness.setUp()
+        self.addCleanup(self.harness.doCleanups)
         await self.harness.asyncSetUp()
         self.addAsyncCleanup(self.harness.asyncTearDown)
 
@@ -121,6 +123,21 @@ class IdentityUnchangedTests(unittest.IsolatedAsyncioTestCase):
         now = await capture(self.harness)
         expected = dict(golden["values"])
         default, default_now = expected.pop("default_query"), now.pop("default_query")
+        # HAMCP-642: the dependency sources' provider id is part of the global
+        # source fingerprint, and it moved from upstream_read_gateway to
+        # mounted_configuration when the YAML reads went native, so the
+        # three fingerprints folded from it differ from the tip's by design.
+        # They bind a prepared page cursor (a stale one is refused), not a
+        # stored approval; the approval-bound values below stay equal.
+        folded = ("diagnostic_fingerprint", "evidence_fingerprint", "query_fingerprint")
+        tip_types = expected["tip_types_query"]
+        tip_types_now = now["tip_types_query"]
+        for name in folded:
+            self.assertRegex(tip_types_now.pop(name), r"^[0-9a-f]{64}$")
+            tip_types.pop(name)
+        for name in folded[:2]:
+            self.assertRegex(default_now.pop(name), r"^[0-9a-f]{64}$")
+            default.pop(name)
         self.assertEqual(expected, now)
         # The default query names every finding type, and a new type changes
         # that list, so only its query fingerprint may differ from the tip's;

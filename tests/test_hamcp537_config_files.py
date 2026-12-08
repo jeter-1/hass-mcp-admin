@@ -2505,7 +2505,15 @@ class SourceGuardTests(unittest.TestCase):
                 imports.add(node.module.split(".")[0])
         self.assertFalse({"environ", "getenv", "putenv", "environb", "system", "popen"} & attrs)
         self.assertFalse({"open", "eval", "exec", "compile", "__import__"} & names)
-        self.assertLessEqual(imports, {"__future__", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
+        # HAMCP-642: asyncio only for the adapter's asyncio.to_thread hop
+        # (pinned below); no other asyncio name may appear.
+        self.assertLessEqual(imports, {"__future__", "asyncio", "dataclasses", "fnmatch", "logging", "os", "re", "stat", "time", "typing", "yaml"})
+        asyncio_attrs = {
+            node.attr for node in ast.walk(tree_)
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and node.value.id == "asyncio"
+        }
+        self.assertEqual(asyncio_attrs, {"to_thread"})
 
     def test_module_is_wired_only_into_search(self):
         # PR 2 (HAMCP-537) wires the read into ha_search: the tool binds
@@ -2529,7 +2537,14 @@ class SourceGuardTests(unittest.TestCase):
                         getattr(node, "attr", None) == "read_bodies"
                         or getattr(node, "id", None) == "read_bodies"):
                     callers.add(relative)
-        self.assertEqual(importers, {"search/configs.py", "search/engine.py", "tools/search.py"})
+        # HAMCP-642: the native YAML reader adapter is also built by the
+        # application root and consumed by the two reader-input modules
+        # that name its provider id (reader factories only; read_bodies
+        # stays search-only).
+        self.assertEqual(importers, {
+            "application.py", "dependency/yaml_sources.py",
+            "recorder_settings/projection.py",
+            "search/configs.py", "search/engine.py", "tools/search.py"})
         self.assertEqual(callers, {"tools/search.py"})
 
     def test_closed_causes(self):
