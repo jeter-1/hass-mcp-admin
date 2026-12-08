@@ -4,7 +4,8 @@ ha-mcp's own reads are not.
 
 ha-mcp 9.2.0 returns every member of a group and the whole of a category or
 label's text. The native reads kept the first 200 members and 1,024 characters
-of text. They now keep up to ``MAX_MEMBERS`` and ``MAX_TEXT``, both still
+of text. They now keep up to ``MAX_MEMBERS`` and ``MAX_REGISTRY_TEXT`` (label and
+category text only), both still
 bounded by the reply budget, and still disclose a cut (``member_list_truncated``
 and ``truncated_text``). Synthetic values only; nothing is contacted.
 """
