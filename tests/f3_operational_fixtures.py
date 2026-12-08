@@ -926,6 +926,7 @@ class FakeLifecycleGateway:
         authoritative_outage_observed,
         outage_observation_window_open,
         outage_observation_deadline,
+        restart_window_start=None,
     ):
         self.observations += 1
         if self.behavior == "identity_drift":

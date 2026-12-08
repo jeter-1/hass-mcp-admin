@@ -4554,9 +4554,21 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 self.available = True
                 self.successful_reads = []
 
-            async def request(self, _method, _path):
+            async def request(self, _method, path):
                 if not self.available:
                     raise HomeAssistantUnavailableError()
+                if str(path).startswith("/logbook/"):
+                    # HAMCP-644 / D24: Core's own start entry, after the send.
+                    return [
+                        {
+                            "domain": "homeassistant",
+                            "message": "started",
+                            "name": "Home Assistant",
+                            "when": (
+                                started_at + timedelta(seconds=75)
+                            ).isoformat(),
+                        }
+                    ]
                 self.successful_reads.append(
                     DeterministicDateTime.now(timezone.utc)
                 )
@@ -4681,8 +4693,13 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 authoritative_outage_observed=True,
                 outage_observation_window_open=False,
                 outage_observation_deadline=deadline.isoformat(),
+                restart_window_start=started_at.isoformat(),
             )
             self.assertEqual(recovered["status"], "verified")
+            self.assertEqual(
+                recovered["evidence"]["restart_start_evidence"]["status"],
+                "found",
+            )
             self.assertEqual(
                 recovered["evidence"]["reconnected_at"],
                 DeterministicDateTime.value.isoformat(),
@@ -4763,8 +4780,27 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 self.operation = operation
                 return ProviderEvidence()
 
+        sent_at = datetime.now(timezone.utc) - timedelta(seconds=120)
+        window = {
+            "restart_window_start": sent_at.isoformat(),
+            "outage_observation_deadline": (
+                sent_at + timedelta(seconds=240)
+            ).isoformat(),
+        }
+
         class Rest:
-            async def request(self, _method, _path):
+            started = [
+                {
+                    "domain": "homeassistant",
+                    "message": "started",
+                    "name": "Home Assistant",
+                    "when": (sent_at + timedelta(seconds=60)).isoformat(),
+                }
+            ]
+
+            async def request(self, _method, path):
+                if str(path).startswith("/logbook/"):
+                    return list(self.started)
                 return {
                     "location_name": "Test Home",
                     "version": "2026.7.4",
@@ -4812,9 +4848,16 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             restart_dispatch_confirmed=True,
             authoritative_outage_observed=True,
             outage_observation_window_open=False,
-            outage_observation_deadline=None,
+            **window,
         )
         self.assertEqual(verified["status"], "verified")
+        self.assertEqual(
+            verified["evidence"]["restart_start_evidence"]["status"], "found"
+        )
+        self.assertIn(
+            "home_assistant_start_logbook_entry",
+            verified["evidence"]["restart_evidence_sources"],
+        )
 
         runtime["dependency_prewarm_state"] = "building"
         pending = await gateway.verify_home_assistant_restart(
@@ -4822,7 +4865,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             restart_dispatch_confirmed=True,
             authoritative_outage_observed=True,
             outage_observation_window_open=False,
-            outage_observation_deadline=None,
+            **window,
         )
         self.assertEqual(pending["status"], "pending")
         self.assertIn(
@@ -4836,7 +4879,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             restart_dispatch_confirmed=True,
             authoritative_outage_observed=True,
             outage_observation_window_open=False,
-            outage_observation_deadline=None,
+            **window,
         )
         self.assertEqual(pending["status"], "pending")
         self.assertIn("engineering_runtime", pending["mismatch_fields"])

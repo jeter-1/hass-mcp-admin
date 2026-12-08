@@ -728,13 +728,22 @@ class HomeAssistantRestartOperationStrategy(OperationalStrategy):
         del recovering
         outage = evidence.outage_observed
         self.metrics.increment(self.operation, "expensive_probes")
+        # HAMCP-644 / D24: Core 2026.12 never answers a restart call (its
+        # stop handler runs inside the call), so a response is not required.
+        # The send is confirmed by the durable one-dispatch intent; the
+        # restart itself is proven by the observed outage plus Core's own
+        # "started" logbook entry later than that intent.
+        send_confirmed = provider_response_received or (
+            evidence.dispatch_intent_recorded and evidence.dispatch_count == 1
+        )
         try:
             result = await self.gateway.verify_home_assistant_restart(
                 baseline=prepared.baseline,
-                restart_dispatch_confirmed=provider_response_received,
+                restart_dispatch_confirmed=send_confirmed,
                 authoritative_outage_observed=outage,
                 outage_observation_window_open=not outage,
                 outage_observation_deadline=evidence.evidence_deadline,
+                restart_window_start=evidence.intent_committed_at,
             )
         except LifecycleGatewayError as exc:
             return StrategyObservation(

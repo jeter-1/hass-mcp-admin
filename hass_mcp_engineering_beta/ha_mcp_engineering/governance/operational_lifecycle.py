@@ -69,6 +69,9 @@ MAX_STATES = 20_000
 _ENTRY_PENDING_STATES = frozenset({"setup_in_progress", "setup_retry"})
 RESTART_DISRUPTION_PROBE_ATTEMPTS = 15
 RESTART_DISRUPTION_PROBE_INTERVAL_SECONDS = 1.0
+# HAMCP-644 / D24: the bounded read of Core's own "started" logbook entry.
+START_EVIDENCE_MAX_ENTRIES = 2_000
+START_EVIDENCE_MAX_MATCHES = 5
 RESTART_OUTAGE_ELIGIBILITY_WINDOW_SECONDS = 180.0
 _SAFE_IDENTITY = re.compile(r"^[^\x00-\x1f\x7f]{1,160}$")
 _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES = frozenset(
@@ -96,6 +99,23 @@ def _parse_aware_timestamp(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         return None
     return parsed
+
+
+def _start_evidence(
+    status: str,
+    reason: str,
+    entries_read: int | None = None,
+    match_count: int | None = None,
+    started_at: str | None = None,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {"status": status, "reason": reason}
+    if entries_read is not None:
+        result["entries_read"] = entries_read
+    if match_count is not None:
+        result["match_count"] = match_count
+    if started_at is not None:
+        result["started_at"] = started_at
+    return result
 
 
 class LifecycleGatewayError(RuntimeError):
@@ -695,6 +715,7 @@ class OperationalLifecycleGateway:
         authoritative_outage_observed: bool,
         outage_observation_window_open: bool,
         outage_observation_deadline: str | None,
+        restart_window_start: str | None = None,
     ) -> dict[str, Any]:
         if (
             not authoritative_outage_observed
@@ -810,10 +831,15 @@ class OperationalLifecycleGateway:
         configuration_valid = validation.get("status") == "valid"
         if not configuration_valid:
             mismatch.append("configuration_validation")
-        if not (
-            restart_dispatch_confirmed
-            and authoritative_outage_observed
-        ):
+        start_evidence: dict[str, Any] = {
+            "status": "unverified",
+            "reason": "not_requested",
+        }
+        if restart_dispatch_confirmed and authoritative_outage_observed:
+            start_evidence = await self._restart_start_evidence(
+                restart_window_start, outage_observation_deadline
+            )
+        if start_evidence["status"] != "found":
             mismatch.append("restart_evidence")
         expected_runtime = baseline.get("runtime")
         if not isinstance(expected_runtime, dict) or any(
@@ -912,8 +938,16 @@ class OperationalLifecycleGateway:
                 ),
                 "home_assistant_identity_unchanged": identity_unchanged,
                 "post_restart_configuration_valid": configuration_valid,
+                "restart_start_evidence": start_evidence,
                 "restart_evidence_sources": (
-                    ["home_assistant_core_reconnected"]
+                    [
+                        "home_assistant_core_reconnected",
+                        *(
+                            ["home_assistant_start_logbook_entry"]
+                            if start_evidence["status"] == "found"
+                            else []
+                        ),
+                    ]
                     if authoritative_outage_observed
                     else []
                 ),
@@ -1065,6 +1099,91 @@ class OperationalLifecycleGateway:
             "version": version,
             "connected": True,
         }
+
+    async def read_home_assistant_start_evidence(
+        self, since: datetime, until: datetime
+    ) -> dict[str, Any]:
+        """One bounded read-only look for Core's own "started" entry.
+
+        Core writes ``domain: homeassistant, message: started`` (no
+        ``entity_id``) to its logbook on every start.  Only that exact shape,
+        later than ``since``, counts.  The read is one unfiltered request on
+        the registered ``/logbook`` route: it is never retried, never falls
+        back, and an oversize, malformed or ambiguous window is
+        ``unverified`` rather than a pass.  Transport failures raise
+        ``LifecycleGatewayError`` like every other read here.
+        """
+
+        since_utc = since.astimezone(timezone.utc)
+        until_utc = until.astimezone(timezone.utc)
+        try:
+            raw = await self.rest.request(
+                "GET",
+                rest_path(
+                    "/logbook/{}",
+                    since_utc.isoformat(),
+                    kinds=("timestamp",),
+                    query=[("end_time", until_utc.isoformat())],
+                ),
+            )
+        except AuthorizationError:
+            raise LifecycleGatewayError("permission_failure") from None
+        except HomeAssistantTimeoutError:
+            raise LifecycleGatewayError("provider_timeout") from None
+        except HomeAssistantUnavailableError:
+            raise LifecycleGatewayError("provider_unavailable") from None
+        except HomeAssistantApiError as exc:
+            if exc.details.get("status") in {502, 503, 504}:
+                raise LifecycleGatewayError(
+                    "provider_unavailable"
+                ) from None
+            raise LifecycleGatewayError("provider_error") from None
+        if not isinstance(raw, list):
+            return _start_evidence("unverified", "malformed")
+        if len(raw) > START_EVIDENCE_MAX_ENTRIES:
+            return _start_evidence("unverified", "oversize", len(raw))
+        started: list[datetime] = []
+        for item in raw:
+            if not isinstance(item, dict):
+                return _start_evidence("unverified", "malformed", len(raw))
+            if (
+                item.get("domain") != "homeassistant"
+                or item.get("message") != "started"
+                or item.get("entity_id")
+            ):
+                continue
+            when = _parse_aware_timestamp(item.get("when"))
+            if when is None:
+                return _start_evidence("unverified", "malformed", len(raw))
+            if when > since_utc:
+                started.append(when)
+        if len(started) > START_EVIDENCE_MAX_MATCHES:
+            return _start_evidence(
+                "unverified", "too_many_matches", len(raw), len(started)
+            )
+        if not started:
+            return _start_evidence("absent", "no_start_entry", len(raw), 0)
+        return _start_evidence(
+            "found",
+            "start_entry_after_send",
+            len(raw),
+            len(started),
+            min(started).astimezone(timezone.utc).isoformat(),
+        )
+
+    async def _restart_start_evidence(
+        self, window_start: str | None, deadline: str | None
+    ) -> dict[str, Any]:
+        since = _parse_aware_timestamp(window_start)
+        until = _parse_aware_timestamp(deadline)
+        if since is None or until is None or until <= since:
+            return _start_evidence("unverified", "window_unavailable")
+        try:
+            return await self.read_home_assistant_start_evidence(
+                since, until
+            )
+        except LifecycleGatewayError as exc:
+            return _start_evidence("unverified", exc.category)
 
     def health_snapshot(self) -> dict[str, Any]:
         if self.provider is None:
