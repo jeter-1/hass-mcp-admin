@@ -157,6 +157,10 @@ async def ha_search(arguments: Any) -> str:
             options_reader=runtime.options_reader(),
             report=report,
         )
+        # Native search has no sub-call route (D26, HAMCP-643). The key stays
+        # as a constant so the public reply is byte-identical to the value it
+        # carried with no sub-call reader; dropping it is a 2.17 cleanup.
+        metadata["subcall_route"] = "not_admitted"
         if report.get("config_bodies") is True:
             metadata["config_bodies"] = CONFIG_BODIES
         metadata["completeness"] = "partial" if reply["partial"] else "complete"

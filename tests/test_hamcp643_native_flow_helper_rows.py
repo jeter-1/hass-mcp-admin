@@ -291,13 +291,23 @@ class NoDelegatedDispatch(unittest.TestCase):
     def test_the_engine_and_tool_carry_no_sub_call_reader_slot(self):
         # D26: the sub-call plumbing is deleted. The gateway's page reader stays
         # as dead code until HAMCP-652 deletes the route; native search has no
-        # parameter, slot or metadata key through which it could be reached.
+        # parameter or slot through which it could be reached. The reply's
+        # ``subcall_route`` key remains only as a constant (next test).
         for name in ("search/engine.py", "tools/search.py", "application.py"):
             text = source(name)
             self.assertNotIn("subcall_readers", text, name)
-            self.assertNotIn("subcall_route", text, name)
         self.assertNotIn("reader_factory", source("tools/search.py"))
         self.assertNotIn("reader_factory", source("search/engine.py"))
+        self.assertNotIn("subcall_route", source("search/engine.py"))
+        self.assertNotIn("subcall_route", source("application.py"))
+
+    def test_the_subcall_route_key_is_a_constant_not_admitted(self):
+        # The orchestrator/architect ruling: keep the public reply byte-identical
+        # to today's no-sub-call value. Exactly one assignment, a literal.
+        text = source("tools/search.py")
+        self.assertEqual(text.count("subcall_route"), 1)
+        self.assertEqual(text.count('metadata["subcall_route"] = "not_admitted"'), 1)
+        self.assertNotIn('"admitted"', text.replace('"not_admitted"', ""))
 
     def test_the_runtime_binds_its_secrets_into_the_options_reader(self):
         # D37: ``tools/search.py`` hands the engine ``read_entry_options`` with
