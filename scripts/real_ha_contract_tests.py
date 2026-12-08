@@ -3792,9 +3792,8 @@ async def _call_native_search(
     Composed as ``application.py`` composes it. The call holds its own
     Core lease for the static route's exact requirements, committed on
     the first dispatch and revalidated before each later one, as the
-    authenticated gateway does (D5). The delegated ``ha_search`` route is
-    internal-only: native search reaches it only through the gateway's
-    page readers.
+    authenticated gateway does (D5). Flow-helper rows are native (HAMCP-643):
+    no page reader is wired and no request reaches the delegated route.
     """
 
     native_search.SEARCH.configure(
@@ -3805,7 +3804,7 @@ async def _call_native_search(
             core_runtime,
             reads,
         ),
-        reader_factory=lambda: read_gateway.search_subcall_reader(),
+        reader_factory=lambda: None,
     )
     requirements = tuple(
         sorted(set(static_tool_requirements(native_search.NAME, arguments)))
@@ -4150,7 +4149,7 @@ async def _run_core_2026_9_child_contract(
                 and (
                     metadata.get("provider") == "engineering"
                     and metadata.get("fallback_occurred") is False
-                    and metadata.get("subcall_route") == "admitted"
+                    and metadata.get("subcall_route") != "admitted"
                     # HAMCP-537 D-5: a domain-filtered search reads no
                     # configuration body, so it discloses none.
                     and "config_bodies" not in metadata

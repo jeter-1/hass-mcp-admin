@@ -165,6 +165,8 @@ def world():
         "config/device_registry/list": [device("dev1", "kitchen", labels=["night"]),
                                         device("dev2", None, "dev1"), device("dev3", None, "dev4"),
                                         device("dev4", "garden"), device("dev5", None, "dev2")],
+        # HAMCP-643: flow helpers are the config entries of the helper integrations.
+        "config_entries/get": [],
         "input_boolean/list": [{"id": "guest_mode", "name": "Guest mode", "icon": "mdi:account"}],
         **{f"{domain}/list": [] for domain in OTHER_INPUTS},
         "config/entity_registry/get_entries": entries_reply,
@@ -705,7 +707,7 @@ class ReachabilityTests(unittest.TestCase):
         "entities": {".:core_contracts", ".:scoring", ".core_reads", ".reply", "__future__",
                      "dataclasses", "re", "types", "typing"},
         "configs": {"..entity_ids", ".:config_files", ".:core_contracts", ".:dashboards", ".:scoring",
-                    ".:subcalls", ".core_reads",
+                    ".:flow_helpers", ".core_reads",
                     ".entities", ".reply", "__future__", "asyncio", "dataclasses", "math", "re", "time",
                     "types", "typing"},
         # HAMCP-537: the entity-id probe left with the automation, script and
@@ -880,13 +882,13 @@ class GoldenTests(World):
             "states", "area_registry", "floor_registry", "label_registry", "entity_registry",
             "device_registry", "search_related", "input_boolean_list", "input_number_list",
             "input_select_list", "input_text_list", "input_datetime_list", "input_button_list",
-            "entity_registry_entries")])
+            "entity_registry_entries", "config_entries")])
         self.assertEqual(self.batches("search/related"),
                          [[{"type": "search/related", "item_type": "entity", "item_id": "light.kitchen"}]])
         self.assertEqual([call[2] for call in self.calls if call[0] == "rest"], ["/states"])
-        # HAMCP-537: only the helper scan is a sub-call; the automation,
-        # script and scene sub-calls and their entity-id probe are gone.
-        self.assertEqual(self.pages, [subcalls.page_arguments("helper", "light.kitchen", True, 0, FIRST)])
+        # HAMCP-643: no sub-call is left; the flow helpers come from the
+        # config entries read above.
+        self.assertEqual(self.pages, [])
         self.assertEqual(self.config_reads, 1)
 
     async def test_search_entities_oracle_match_sets(self):
@@ -1359,7 +1361,7 @@ class ConfigTests(World):
         self.assertEqual(result["entity_total_matches"], 0)
         self.assertNotIn("search_type", result)
         self.assertNotIn("entity_has_more", result)
-        self.assertEqual(self.pages, [subcalls.page_arguments("helper", "guest", True, 0, FIRST)])
+        self.assertEqual(self.pages, [])
 
     async def test_include_config_withholds_bodies(self):
         result = await self.go(query="guest", search_types=["helper"], include_config=True)
@@ -1368,6 +1370,40 @@ class ConfigTests(World):
         self.assertNotIn("config", result["helpers"][0])
         quiet = await self.go(query="guest", search_types=["helper"])
         self.assertEqual((quiet["partial_reasons"], quiet["fields_withheld"]), ([], 0))
+
+    async def test_flow_helper_rows_come_from_the_config_entries(self):
+        # HAMCP-643: a flow helper is a config entry of a helper integration;
+        # no ha-mcp page is read, and the options body is not (a disclosed gap).
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Guest template", "state": "loaded",
+             "options": {"state": "synthetic-options-needle"}},
+            {"entry_id": "h1", "domain": "hue", "title": "Guest bridge", "state": "loaded"}]
+        result = await self.go(query="guest", search_types=["helper"])
+        self.assertEqual(sorted(record.get("entity_id", record["name"]) for record in result["helpers"]),
+                         ["Guest template", "input_boolean.guest_mode"])
+        flow = next(record for record in result["helpers"] if "entity_id" not in record)
+        self.assertEqual(flow, {"entry_id": "t1", "helper_type": "template", "name": "Guest template",
+                                "score": flow["score"], "match_in_name": True, "match_in_config": False,
+                                "match_in_references": False})
+        self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_not_read"): 1})
+        self.assertEqual((self.pages, self.retired), ([], []))
+        self.assertNotIn("synthetic-options-needle", json.dumps(result))
+
+    async def test_a_failed_config_entries_read_is_disclosed(self):
+        self.values["config_entries/get"] = HomeAssistantApiError()
+        result = await self.go(query="guest", search_types=["helper"])
+        self.assertEqual(reasons_of(result), {("not_searched", "helper", "read_failed"): None})
+        self.assertEqual([record["entity_id"] for record in result["helpers"]], ["input_boolean.guest_mode"])
+
+    async def test_no_reader_is_called_whatever_is_offered(self):
+        # HAMCP-643: the engine accepts and ignores sub-call readers; none is
+        # reachable from search (negative reachability).
+        for readers in (None, {}, {"helper": self.retired_reader}, {"dashboard": self.retired_reader}):
+            with self.subTest(readers=readers):
+                self.readers = readers
+                result = await self.go(query="guest", search_types=["helper"])
+                self.assertEqual(reasons_of(result), {})
+        self.assertEqual((self.pages, self.retired), ([], []))
 
     async def test_helper_lists_that_cannot_be_read(self):
         self.values["input_number/list"] = HomeAssistantApiError()
@@ -1389,124 +1425,8 @@ class ConfigTests(World):
         self.assertEqual(reasons_of(result), {("not_searched", "helper", "read_failed"): 1})
         self.assertEqual([helper["entity_id"] for helper in result["helpers"]], ["input_boolean.guest_mode"])
 
-    async def test_the_helper_sub_call(self):
-        flow = {"entity_id": "sensor.guest_template", "helper_type": "template", "name": "Guest template",
-                "score": 90, "match_in_name": True, "match_in_config": False, "match_in_references": False}
-        storage = {"entity_id": "input_boolean.guest_mode", "helper_type": "input_boolean",
-                   "name": "Guest mode", "score": 100, "match_in_name": True, "match_in_config": False,
-                   "match_in_references": False}
 
-        async def reader(arguments):
-            self.pages.append(arguments)
-            return page([storage, flow], total=2, withheld={"entry_id"})
 
-        self.readers = {"helper": reader}
-        result = await self.go(query="guest", search_types=["helper"])
-        names = [record["entity_id"] for record in result["helpers"]]
-        # Native storage helpers win; the sub-call's storage rows are dropped.
-        self.assertEqual(sorted(names), ["input_boolean.guest_mode", "sensor.guest_template"])
-        self.assertEqual(result["config_total_matches"], 2)
-        self.assertEqual(result["fields_withheld"], 1)  # entry_id
-        self.assertEqual(self.pages, [subcalls.page_arguments("helper", "guest", True, 0, FIRST)])
-        self.assertEqual(self.pages[0]["limit"], FIRST)
-
-    async def test_sub_call_failures_are_partial(self):
-        async def raising(arguments):
-            raise RuntimeError(MARKER)
-
-        async def partial(arguments):
-            return page(partial=True)
-
-        async def oversized(arguments):
-            # HAMCP-501 W6 S1: a failure named for the size bound is not the
-            # step-down signal (``PageTooLarge``): the page fails.
-            if arguments["offset"]:
-                raise RuntimeError("response_too_large")
-            flow = {"helper_type": "template", "name": "Guest flow", "score": 90}
-            others = [{**flow, "name": f"Other {index}", "score": 1} for index in range(FIRST - 1)]
-            return page([flow, *others], has_more=True, total=400)
-
-        for readers, expected in (
-            ({}, {("source_unavailable", "helper", "subcall_not_admitted"): None}),
-            ({"helper": raising}, {("source_unavailable", "helper", "helper_subcall_incomplete"): None}),
-            ({"helper": partial}, {("not_searched", "helper", "upstream_partial"): None}),
-            # The first page's rows and the native guest_mode helper, less the
-            # default limit of 10.
-            ({"helper": oversized}, {("source_unavailable", "helper", "helper_subcall_incomplete"): None,
-                                     ("paged", "config", "more_matches"): FIRST + 1 - 10}),
-        ):
-            with self.subTest(readers=readers):
-                self.readers = readers
-                result = await self.go(query="guest", search_types=["helper"])
-                self.assertEqual(reasons_of(result), expected)
-                self.assertNotIn(MARKER, json.dumps(result))
-                self.assertIn("input_boolean.guest_mode", [r.get("entity_id") for r in result["helpers"]])
-        self.assertIn("Guest flow", [r["name"] for r in result["helpers"]])
-        # HAMCP-537: the helper is the only sub-call left, so a missing
-        # sub-call reader is disclosed for it alone; the automation, script
-        # and scene bodies still come from the configuration files.
-        self.readers = {}
-        result = await self.go(query="light.kitchen")
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "subcall_not_admitted"): None})
-        self.assertEqual([record["entity_id"] for record in result["automations"]], ["automation.morning"])
-
-    async def test_invalid_pages_and_scan_bounds_are_incomplete(self):
-        good = {"helper_type": "template", "name": "Guest flow", "score": 90}
-        bad_pages = (
-            # HAMCP-447: a flow helper's entry_id is admitted, as a string.
-            page([{**good, "entry_id": 7}], total=1),
-            page([{**good, "score": 9.5}], total=1),
-            page([{"name": "no type", "score": 1}], total=1),
-            page([{**good, "name": 7}], total=1),
-            page([good], total=-1),
-            page([good], total=1, withheld={7}),
-            page([], has_more=True, total=1),
-            # HAMCP-501 W6 S1: a page that claims more rows is full.
-            page([good], has_more=True, total=2),
-            page([good] * (FIRST - 1), has_more=True, total=FIRST + 1),
-            page([good] * (FIRST + 1), total=1),
-            # HAMCP-501 W6 S1: a helper row with another type's key.
-            page([{**good, "friendly_name": "Guest"}], total=1),
-            SimpleNamespace(rows=(good,), partial=False, has_more=False, config_total_matches=1,
-                            withheld_names=frozenset()),
-        )
-        for bad in bad_pages:
-            with self.subTest(bad=repr(bad)[:60]):
-                # A good page would follow; the scan stops at the bad one.
-                reader = AsyncMock(side_effect=[bad, page([good], total=1)])
-                self.readers = {"helper": reader}
-                result = await self.go(query="guest", search_types=["helper"])
-                self.assertEqual(reasons_of(result),
-                                 {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-                self.assertEqual(reader.await_count, 1)
-        first = [{**good, "name": f"Guest flow {index}"} for index in range(FIRST)]
-        # Scored above the first page's rows: kept, they would lead the bucket.
-        later = [{**good, "name": f"Guest later {index}", "score": 99} for index in range(FIRST)]
-        moving = iter([page(first, has_more=True, total=FIRST + 3),
-                       page(later, has_more=True, total=FIRST + 4)])
-        self.readers = {"helper": AsyncMock(side_effect=lambda arguments: next(moving))}
-        result = await self.go(query="guest", search_types=["helper"])
-        # The first page's rows are kept, with the native guest_mode helper;
-        # the moved page's are not.
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "helper_subcall_incomplete"): None,
-                                              ("paged", "config", "more_matches"): FIRST + 1 - 10})
-        names = [r.get("name") or "" for r in result["helpers"]]
-        self.assertTrue(any(name.startswith("Guest flow ") for name in names))
-        self.assertFalse(any(name.startswith("Guest later ") for name in names))
-        endless = AsyncMock(return_value=page([good] * FIRST, has_more=True, total=4 * FIRST))
-        self.readers = {"helper": endless}
-        self.monotonic = itertools.chain([0.0, 0.0, 0.0], itertools.repeat(61.0)).__next__
-        result = await self.go(query="guest", search_types=["helper"])
-        # A spent deadline sends no page: the reader is not even called.
-        self.assertEqual((endless.call_count, endless.await_count), (2, 2))
-        # Two full pages are kept, with the native guest_mode helper.
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "helper_subcall_incomplete"): None,
-                                              ("paged", "config", "more_matches"): 2 * FIRST + 1 - 10})
-        self.monotonic = time.monotonic
-        endless.reset_mock()
-        with patch.object(subcalls, "MAX_SCAN_ROWS", 2 * FIRST + 1):
-            await self.go(query="guest", search_types=["helper"])
-        self.assertEqual(endless.await_count, 3)
 
     async def test_dashboards_are_searched_natively(self):
         # HAMCP-447: the engine reads the dashboard list, then each storage
@@ -1550,12 +1470,13 @@ class ConfigTests(World):
         self.assertEqual((result["config_has_more"], result["config_next_offset"]), (True, 2))
         self.assertEqual((result["has_more"], result["next_offset"]), (True, 2))
         self.assertEqual(reasons_of(result), {("paged", "config", "more_matches"): 1})
-        rows = [{"entity_id": f"sensor.{name}", "helper_type": "template", "name": f"Zzz {name}",
-                 "score": score} for name, score in (("low", 50), ("high", 90))]
-        self.readers = {"helper": AsyncMock(return_value=page(rows, total=2))}
-        result = await self.go(query="zzz", search_types=["helper"])
-        # Highest score first, whatever order the page held.
-        self.assertEqual([r["entity_id"] for r in result["helpers"]], ["sensor.high", "sensor.low"])
+        # HAMCP-643: flow-helper rows come from the config entries, in entry
+        # id order; the highest score still comes first.
+        self.values["config_entries/get"] = [
+            {"entry_id": "a", "domain": "template", "title": "Kitchen", "state": "loaded"},
+            {"entry_id": "b", "domain": "template", "title": "Kitchen light", "state": "loaded"}]
+        result = await self.go(query="kitchen light", search_types=["helper"])
+        self.assertEqual([r["name"] for r in result["helpers"]], ["Kitchen light", "Kitchen"])
 
 
 class NativeBodyTests(World):
