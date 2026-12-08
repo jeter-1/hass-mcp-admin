@@ -87,6 +87,26 @@ def remove_core():
     docker("rm", "--force", "--volumes", NAME, check=False)
 
 
+def id_case(value):
+    text = str(value)
+    if text == text.lower():
+        return "lower"
+    return "upper" if text == text.upper() else "mixed"
+
+
+# Engineering's own runtime is not running in this lane; the restart check
+# compares Core's identity and the lane's stand-in snapshot against itself.
+HEALTHY_RUNTIME = {
+    "server_version": "lane", "build_sha": "lane", "registered_tool_count": 0,
+    "engineering_tool_count": 0, "delegated_tool_count": 0,
+    "governance_storage_status": "healthy", "governance_plan_count": 0,
+    "audit_storage_status": "healthy", "audit_write_failures": 0,
+    "dependency_index_state": "valid", "dependency_prewarm_state": "complete",
+    "upstream_admission_status": "admitted_exact",
+    "upstream_catalog_fingerprint": "lane", "fallback_count": 0,
+}
+
+
 class Receipt:
     def __init__(self):
         self.checks = []
@@ -146,7 +166,7 @@ async def exercise(receipt, harness):
         configuration_validator=GovernanceRuntime._configuration_validator(
             rest, websocket
         ),
-        runtime_snapshot=lambda: {},
+        runtime_snapshot=lambda: dict(HEALTHY_RUNTIME),
         process_instance_id="operational-lane",
         native=native,
     )
@@ -180,7 +200,7 @@ async def exercise(receipt, harness):
             item for item in entries
             if item.get("state") == "loaded" and not item.get("disabled_by")
             and item.get("source") != "ignore"
-            and re.fullmatch(r"[a-z0-9]{20,40}", str(item.get("entry_id", "")))
+            and re.fullmatch(r"[A-Za-z0-9]{20,40}", str(item.get("entry_id", "")))
         ]
         return (entries, found) if found else None
 
@@ -192,7 +212,8 @@ async def exercise(receipt, harness):
             "reload_config_entry", False, reason="no_loaded_entry",
             inventory=[
                 {"domain": i.get("domain"), "state": i.get("state"),
-                 "source": i.get("source"), "id_length": len(str(i.get("entry_id")))}
+                 "source": i.get("source"), "id_length": len(str(i.get("entry_id"))),
+                 "id_case": id_case(i.get("entry_id"))}
                 for i in inventory
             ],
         )
@@ -218,6 +239,7 @@ async def exercise(receipt, harness):
                 sent.provider_response_received
                 and verified["status"] == "verified",
                 integration_domain=entry["domain"],
+                id_case=id_case(entry_id),
                 verify_status=verified["status"],
                 mismatch_fields=verified["mismatch_fields"],
             )
