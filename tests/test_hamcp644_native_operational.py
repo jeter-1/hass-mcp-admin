@@ -50,5 +50,24 @@ class NativeOperationalClassSweep(unittest.TestCase):
         )
 
 
+class AddonRestartStaysOnHaMcpUntil217(unittest.TestCase):
+    """Guard (green today): restart_addon is out of 644's native scope (D4).
+
+    It keeps dispatching through ha-mcp, with the add-on identity read and the
+    whole-catalog gate, until the 2.17 add-on build.  A native rewrite of the
+    other three operations must not silently drop or widen this path.
+    """
+
+    def test_addon_restart_tool_and_identity_read_remain(self):
+        source = _source("providers/operational_lifecycle.py")
+        self.assertRegex(source, r'APP_ACTION_TOOL\s*=\s*"ha_manage_app"')
+        self.assertRegex(source, r'APP_READ_TOOL\s*=\s*"ha_get_app"')
+
+    def test_catalog_gate_for_the_addon_path_remains(self):
+        source = _source("providers/operational_lifecycle.py")
+        self.assertIn("def _stock_catalog_tools(", source)
+        self.assertIn("validate_reviewed_release_catalog(", source)
+
+
 if __name__ == "__main__":
     unittest.main()
