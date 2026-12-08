@@ -1,7 +1,8 @@
 """HAMCP-646 (folds HAMCP-538): render_template screens secrets (RED until implemented).
 
 Architect ruling (peer, 2026-12-08): refuse a template that carries one of the
-secret classes (access secret, HA token) on input, naming the class and never
+secret classes (access secret, HA token, and the upstream ha-mcp URL's secret
+path segment, until 652 removes the upstream) on input, naming the class and never
 the value, with no Core request made; redact the same classes from the rendered
 output. A benign template keeps the 2.13 envelope. The values below are
 synthetic and unmistakable. Nothing is contacted.
@@ -9,6 +10,7 @@ synthetic and unmistakable. Nothing is contacted.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 import sys
@@ -23,6 +25,11 @@ from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
 PLANTED_ACCESS = "synthetic-646-access-secret-value"
 PLANTED_TOKEN = "synthetic-646-ha-token-value"
+PLANTED_ENDPOINT = "synthetic646endpointsecretsegment"
+ENDPOINT_URL = f"https://synthetic-ha.invalid/{PLANTED_ENDPOINT}/mcp"
+# One table: class name -> planted value. The class names are proposals.
+CLASSES = (("access_secret", PLANTED_ACCESS), ("ha_token", PLANTED_TOKEN),
+           ("endpoint_secret", PLANTED_ENDPOINT))
 
 
 class Screening(unittest.IsolatedAsyncioTestCase):
@@ -34,7 +41,9 @@ class Screening(unittest.IsolatedAsyncioTestCase):
         try:
             with patch.object(compatibility, "rest", new=rest), \
                     patch.object(compatibility, "ACCESS_SECRET", PLANTED_ACCESS), \
-                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN):
+                    patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN), \
+                    patch.object(compatibility, "SETTINGS", dataclasses.replace(
+                        compatibility.SETTINGS, upstream_dashboard_mcp_url=ENDPOINT_URL)):
                 text = await compatibility.render_template(template)
         finally:
             end_request(token)
@@ -46,7 +55,7 @@ class Screening(unittest.IsolatedAsyncioTestCase):
         rest.assert_awaited_once()
 
     async def test_an_input_carrying_a_secret_is_refused_by_class_before_any_request(self):
-        for cls, value in (("access_secret", PLANTED_ACCESS), ("ha_token", PLANTED_TOKEN)):
+        for cls, value in CLASSES:
             with self.subTest(cls=cls):
                 reply, text, rest = await self.render(f"{{{{ '{value}' }}}}")
                 rest.assert_not_awaited()
@@ -55,7 +64,7 @@ class Screening(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(value, text)
 
     async def test_an_output_carrying_a_secret_is_redacted(self):
-        for value in (PLANTED_ACCESS, PLANTED_TOKEN):
+        for _cls, value in CLASSES:
             with self.subTest(value=value):
                 reply, text, rest = await self.render("{{ states('sensor.synthetic') }}",
                                                       core_text=f"prefix {value} suffix")
