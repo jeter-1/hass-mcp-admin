@@ -205,6 +205,7 @@ from .yaml_redaction import (
     context_key,
     is_connection_key,
     is_credential_key,
+    project_value,
     reference_like,
     screen,
 )
@@ -388,6 +389,9 @@ class _Context:
         self.base = ""
         self.real_root = ""
         self.basis: str | None = None
+        self.read_paths: list[str] = []
+        self.followed = False
+        self.skip_causes: set[str] = set()
 
     def deadline(self) -> None:
         if self.clock() - self.start > DEADLINE_SECONDS:
@@ -406,6 +410,7 @@ class _Context:
 
     def skip(self, cause: str) -> None:
         self.skipped[cause] += 1
+        self.skip_causes.add(cause)
         _LOGGER.debug("Configuration file skipped: %s", cause)
 
 
@@ -793,6 +798,9 @@ def _load_file(
         raise _SourceFailed("search_files")
     if ctx.bytes > MAX_SEARCH_BYTES:
         raise _SourceFailed("search_bytes")
+    ctx.read_paths.append(os.path.relpath(resolved, ctx.real_root))
+    if chain:
+        ctx.followed = True
     origin = _Origin(os.path.dirname(written_full), chain + (resolved,), role, bound)
     return _parse(ctx, data, origin)
 
@@ -2187,3 +2195,307 @@ def read_bodies(
         not_read=sum(1 for body in bodies if body.not_read is not None),
     )
     return ConfigFilesResult(outcome, cause, ctx.basis, automations, scripts, audit)
+
+
+# ---------------------------------------------------------------------------
+# HAMCP-642: the one native reader of a path in the mounted configuration.
+#
+# It follows includes and packages as Core does, never resolves a secret or an
+# environment variable (a reference is returned by name only), never opens
+# secrets.yaml, and never leaves the mount. Every consumer of a configuration
+# value (the public YAML tool, search, the dependency index, the recorder
+# settings and the configuration definitions) reads through it.
+
+NOT_READ_NAMES = (
+    "secrets_yaml_not_opened",
+    "env_var_not_resolved",
+    "outside_mount",
+    "unreadable",
+)
+_NOT_READ_BY_CAUSE = {
+    "secrets_name": "secrets_yaml_not_opened",
+    "outside_root": "outside_mount",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class YamlPathResult:
+    outcome: str
+    cause: str | None
+    basis: str | None
+    found: bool
+    value: Any
+    partial: bool
+    limitations: tuple[str, ...]
+    redacted_field_count: int
+    redaction_categories: tuple[str, ...]
+    sanitization_failed: bool
+    files_read: tuple[str, ...]
+    includes_followed: bool
+    packages_merged: tuple[str, ...]
+    not_read: tuple[str, ...]
+    audit: ConfigFilesAudit
+
+
+class _Plain:
+    """A resolved tree rewritten as plain data, references as their text."""
+
+    def __init__(self, ctx: _Context) -> None:
+        self.ctx = ctx
+        self.secrets = False
+        self.env_vars = False
+        self.unread = 0
+
+    def _leaf(self, node: Any) -> Any:
+        kind = type(node)
+        if kind is SecretRef:
+            self.secrets = True
+            return f"!secret {node.name}"
+        if kind is EnvRef:
+            self.env_vars = True
+            return f"!env_var {node.name}"
+        if kind is InputRef:
+            return f"!input {node.name}"
+        if kind is SkippedRef or kind is IncludeRef:
+            self.unread += 1
+            return None
+        return node
+
+    def _key(self, key: Any) -> Any:
+        if type(key) in (SecretRef, EnvRef, InputRef):
+            return self._leaf(key)
+        if key is None or type(key) in (str, int, float, bool):
+            return key
+        return str(key)
+
+    def build(self, root: Any) -> Any:
+        ctx = self.ctx
+
+        def shell(node: Any) -> Any:
+            ctx.compose()
+            kind = type(node)
+            if kind is dict:
+                return {}
+            if kind is list:
+                return []
+            return self._leaf(node)
+
+        out = shell(root)
+        stack: list[tuple[Any, Any]] = [(root, out)]
+        while stack:
+            source, target = stack.pop()
+            if type(source) is dict:
+                for key, child in source.items():
+                    built = shell(child)
+                    target[self._key(key)] = built
+                    if type(child) in (dict, list):
+                        stack.append((child, built))
+            elif type(source) is list:
+                for child in source:
+                    built = shell(child)
+                    target.append(built)
+                    if type(child) in (dict, list):
+                        stack.append((child, built))
+        return out
+
+
+def _lookup(mapping: dict[Any, Any], segment: str) -> tuple[bool, Any]:
+    if segment in mapping:
+        return True, mapping[segment]
+    if segment.isdigit() and int(segment) in mapping and type(int(segment)) is int:
+        return True, mapping[int(segment)]
+    return False, None
+
+
+def _merge_shapes(ctx: _Context, base: Any, package: Any) -> tuple[Any, str | None]:
+    """Core's package merge for one domain, on plain trees.
+
+    Lists concatenate (falsy entries removed); mappings merge recursively and
+    a duplicate scalar key keeps the first value. The second part names what
+    could not merge, or is None.
+    """
+
+    if type(base) is list or type(package) is list:
+        return _remove_falsy(_ensure_list(base) + _ensure_list(package)), None
+    package = {} if package is None else package
+    base = {} if base is None else base
+    if type(package) is not dict or type(base) is not dict:
+        return base, "not_mergeable"
+    try:
+        duplicate = _recursive_merge(ctx, base, package)
+    except (AttributeError, TypeError, RecursionError):
+        raise _SourceFailed("package_merge") from None
+    return base, ("duplicate_key" if duplicate is not None else None)
+
+
+def _read_path(ctx: _Context, segments: list[str], bases: tuple[tuple[str, str], ...]) -> tuple[bool, Any, list[str], list[str], _Plain]:
+    _probe_root(ctx, bases)
+    try:
+        config = _load_file(
+            ctx, os.path.join(ctx.base, ROOT_FILE), ROOT_FILE, (), "config",
+            ctx.real_root, _WALK_EXTS,
+        )
+    except _Skip as skip:
+        raise _SourceFailed(skip.cause) from None
+    config = _shallow(ctx, config)
+    if type(config) is SkippedRef:
+        raise _SourceFailed(config.cause)
+    if config is None:
+        config = {}
+    if type(config) is not dict:
+        raise _SourceFailed("root_not_mapping")
+    plain = _Plain(ctx)
+    limitations: list[str] = []
+    merged: list[str] = []
+    domain = segments[0]
+    present, value = _lookup(config, domain)
+
+    contributions: list[tuple[str, Any]] = []
+    core = _shallow(ctx, config.get("homeassistant"))
+    packages = _shallow(ctx, core.get("packages"), "package") if type(core) is dict else None
+    if type(packages) is dict and domain != "homeassistant":
+        for name in list(packages):
+            ctx.tick()
+            if name is None or type(name) in (SecretRef, EnvRef, IncludeRef, SkippedRef):
+                continue
+            if not _SLUG.fullmatch(str(name)):
+                continue
+            package = _shallow(ctx, packages[name], "package")
+            if type(package) is not dict:
+                continue
+            has, part = _lookup(package, domain)
+            if has and part is not None:
+                contributions.append((str(name), part))
+
+    if contributions:
+        base = plain.build(_resolve_deep(ctx, value, None)) if present else None
+        for name, part in contributions:
+            tree = plain.build(_resolve_deep(ctx, part, None))
+            base, problem = _merge_shapes(ctx, base, tree)
+            merged.append(name)
+            if problem is not None:
+                limitations.append(f"package_merge_{problem}:{name}")
+        limitations.append("package_merge_shape_inferred")
+        present, value = True, base
+        for segment in segments[1:]:
+            if type(value) is list:
+                limitations.append("path_through_list_unsupported")
+                return False, None, limitations, merged, plain
+            if type(value) is not dict:
+                return False, None, limitations, merged, plain
+            present, value = _lookup(value, segment)
+            if not present:
+                return False, None, limitations, merged, plain
+        return True, value, limitations, merged, plain
+
+    if not present:
+        return False, None, limitations, merged, plain
+    for segment in segments[1:]:
+        value = _shallow(ctx, value)
+        if type(value) is SkippedRef:
+            limitations.append("include_not_read_on_path")
+            return False, None, limitations, merged, plain
+        if type(value) is list:
+            limitations.append("path_through_list_unsupported")
+            return False, None, limitations, merged, plain
+        if type(value) is not dict:
+            return False, None, limitations, merged, plain
+        present, value = _lookup(value, segment)
+        if not present:
+            return False, None, limitations, merged, plain
+    return True, plain.build(_resolve_deep(ctx, value, None)), limitations, merged, plain
+
+
+def read_yaml_path(
+    *,
+    yaml_path: str,
+    known_secrets: tuple[str, ...] = (),
+    bases: tuple[tuple[str, str], ...] = DEFAULT_BASES,
+    max_string: int | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    proc_dir: str = "/proc/self/fd",
+    loader_base: type | None = None,
+) -> YamlPathResult:
+    """Read one dotted path of the mounted configuration (HAMCP-642).
+
+    The value is the one Home Assistant would load for the path: includes
+    followed inside the mount, packages merged into the domain. It is
+    projected through the shared redaction pipeline, so a reference is named
+    and never resolved, and a credential value never leaves the reader.
+    """
+
+    segments = yaml_path.split(".")
+    if not yaml_path or any(not segment for segment in segments):
+        raise ValueError("yaml_path_invalid")
+    ctx = _Context(clock, proc_dir, _loader_class(loader_base or _DEFAULT_LOADER_BASE))
+    found, value, limitations, merged = False, None, [], []
+    plain: _Plain | None = None
+    outcome, cause = "read", None
+    try:
+        found, value, limitations, merged, plain = _read_path(ctx, segments, tuple(bases))
+    except _SourceFailed as exc:
+        outcome, cause = "source_failed", exc.cause
+    except Exception as exc:  # noqa: BLE001 - fail closed; type name only.
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "config_yaml_path_read_failed",
+            "Configuration YAML path read failed unexpectedly.",
+            context={"error_type": type(exc).__name__},
+        )
+        outcome, cause = "source_failed", "internal"
+    redacted, categories, failed, partial = 0, (), False, False
+    if outcome == "source_failed":
+        found, value, limitations, merged = False, None, [], []
+        files_read: tuple[str, ...] = ()
+    else:
+        files_read = tuple(ctx.read_paths)
+        if found:
+            projected = project_value(
+                value, yaml_path, known_secrets=known_secrets, max_string=max_string
+            )
+            value = projected.value
+            redacted = projected.redacted_field_count
+            categories = projected.redaction_categories
+            failed = projected.sanitization_failed
+            partial = projected.partial
+            limitations = limitations + list(projected.limitations)
+    names: set[str] = {
+        _NOT_READ_BY_CAUSE.get(skip, "unreadable") for skip in ctx.skip_causes
+    }
+    if plain is not None:
+        if plain.secrets:
+            names.add("secrets_yaml_not_opened")
+        if plain.env_vars:
+            names.add("env_var_not_resolved")
+        if plain.unread:
+            names.add("unreadable")
+            limitations.append(f"include_not_read:{plain.unread}")
+    if names & {"outside_mount", "unreadable"} or limitations or redacted:
+        partial = True
+    audit = ConfigFilesAudit(
+        basis=ctx.basis,
+        files_read=ctx.files,
+        bytes_read=ctx.bytes,
+        skipped=tuple((name, ctx.skipped[name]) for name in FILE_CAUSES),
+        duration_ms=max(0, int((clock() - ctx.start) * 1000)),
+        kept=1 if found else 0,
+        not_read=sum(ctx.skipped.values()),
+    )
+    return YamlPathResult(
+        outcome=outcome,
+        cause=cause,
+        basis=ctx.basis,
+        found=found,
+        value=value,
+        partial=partial,
+        limitations=tuple(limitations),
+        redacted_field_count=redacted,
+        redaction_categories=tuple(categories),
+        sanitization_failed=failed,
+        files_read=files_read,
+        includes_followed=ctx.followed,
+        packages_merged=tuple(merged),
+        not_read=tuple(name for name in NOT_READ_NAMES if name in names),
+        audit=audit,
+    )
