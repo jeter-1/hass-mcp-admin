@@ -1,7 +1,8 @@
 name: Automated Core release evidence
 run-name: Core evidence ${{ inputs.core_version || github.event_name }}
 
-# HAMCP-279: CI evidence only; the existing owner-gated workflow owns signing.
+# HAMCP-279, HAMCP-656: CI evidence only. Per-Core owner signing is retired for CI; the handoff job
+# only records the candidate branch. The owner-gated registry workflow still owns add, revoke and extend.
 on:
   schedule:
     - cron: '41 9 * * *'
@@ -530,7 +531,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
       CORE_VERSION: ${{ needs.prepare.outputs.release }}
@@ -545,5 +545,5 @@ jobs:
         with:
           name: core-evidence-release
           path: ${{ runner.temp }}/handoff
-      - name: Push fixed candidate branch and dispatch the existing owner gate
+      - name: Push fixed candidate branch (record only; no signing dispatch)
         run: python3 scripts/core_evidence_handoff.py "$RUNNER_TEMP/handoff/candidate"

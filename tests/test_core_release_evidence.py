@@ -1413,7 +1413,12 @@ class ManifestAndWorkflow(unittest.TestCase):
         self.assertNotIn('github.token',json.dumps({k:v for k,v in w['jobs']['lane-groups'].items() if k!='steps'}))
         self.assertEqual(w['jobs']['lane-groups']['steps'][[s.get('name') for s in w['jobs']['lane-groups']['steps']].index(token[0])]['env'],
                          {'GH_TOKEN':'${{ github.token }}'})
-        self.assertEqual(w['jobs']['handoff']['permissions'],{'contents':'write','actions':'write'})
+        # HAMCP-656 (D17/D18): the handoff only pushes the record branch and dispatches nothing, so it
+        # holds contents: write and no actions permission.
+        self.assertEqual(w['jobs']['handoff']['permissions'],{'contents':'write'})
+        self.assertNotIn('actions',w['jobs']['handoff']['permissions'])
+        self.assertEqual([s.get('name') for s in w['jobs']['handoff']['steps']][-1],
+                         'Push fixed candidate branch (record only; no signing dispatch)')
         for name,job in w['jobs'].items():
             self.assertNotIn('environment',job);self.assertEqual(job['runs-on'],'ubuntu-24.04')
             # HAMCP-443 part C (#478 r1 F1): this workflow feeds signing, so a failed need must skip every job that needs it; an exception needs review.
