@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta"))
 
-from tests.test_hamcp508_incomplete_results import _trace_rows  # noqa: E402
+from tests.test_hamcp508_incomplete_results import _trace_rows, assert_trace_reads, trace_core  # noqa: E402
 from tests.test_hamcp225_trace_snapshots import KNOWN  # noqa: E402
 from tests.test_hamcp546_trace_watch_survival import WatchCase  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
@@ -42,17 +42,17 @@ class StubRuntime:
 
 class TraceReply(unittest.IsolatedAsyncioTestCase):
     async def call(self, rows, state="unconfigured", automation_id="a1"):
-        command = AsyncMock(return_value=rows)
+        command = trace_core(rows)
         runtime = (runtime_module.TraceSnapshotRuntime() if state == "unconfigured"
                    else StubRuntime(state))
         with patch.object(compatibility, "ws_command", new=command), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime):
             payload = json.loads(await compatibility.list_automation_traces(
                 automation_id=automation_id))["data"]
-        # The one trace/list read, whatever the watch says: no config read,
-        # no trace/get, and nothing dispatched to the watch tool.
-        command.assert_awaited_once_with(
-            {"type": "trace/list", "domain": "automation", "item_id": automation_id})
+        # The one trace/list read (after HAMCP-632's registry list), whatever
+        # the watch says: no config read, no trace/get, and nothing dispatched
+        # to the watch tool.
+        assert_trace_reads(self, command, automation_id)
         self.payload = payload
         return payload["retention"], runtime
 

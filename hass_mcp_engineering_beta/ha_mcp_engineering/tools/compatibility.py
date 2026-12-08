@@ -1377,18 +1377,25 @@ _TRACE_STEP_GROUPS = {"trigger": "trigger", "condition": "conditions", "action":
                       "sequence": "actions"}
 
 
-async def _trace_item_id(automation_id: Any) -> tuple[Any, str | None]:
-    """The trace store's item id for an argument, and the entity_id it names.
+async def _trace_item_id(automation_id: Any) -> tuple[Any, str | None, str | None]:
+    """The trace store's item id for an argument, the entity_id it names, and why not.
 
-    A storage id (no dot) passes unchanged, with no read. An automation
-    entity_id is resolved through the entity registry, as ha-mcp 9.2.0 does:
-    Core keeps traces under the automation's unique_id. A registered entity
-    without a usable unique_id falls back to its object id; an unregistered
-    one too, and then nothing is echoed. Any other dotted id (a script) is
-    refused before any read.
+    A storage id (no dot) passes unchanged as the item id; HAMCP-632 names its
+    automation entity through one entity registry list (the entity whose
+    unique_id is the config id, platform automation), and says why when it
+    cannot (``automation_id_unresolved_reason``). A failed or malformed
+    registry read never fails the trace read. An automation entity_id is
+    resolved through the entity registry, as ha-mcp 9.2.0 does: Core keeps
+    traces under the automation's unique_id. A registered entity without a
+    usable unique_id falls back to its object id; an unregistered one too,
+    and then nothing is echoed. Any other dotted id (a script) is refused
+    before any read.
     """
-    if type(automation_id) is not str or "." not in automation_id:
-        return automation_id, None
+    if type(automation_id) is not str:
+        return automation_id, None, None
+    if "." not in automation_id:
+        entity_id, reason = await _trace_config_id_entity(automation_id)
+        return automation_id, entity_id, reason
     if not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
         raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
     entry = (await _entity_entries([automation_id]))[automation_id]
@@ -1397,7 +1404,24 @@ async def _trace_item_id(automation_id: Any) -> tuple[Any, str | None]:
         item_id = unique_id
     else:
         item_id = automation_id.split(".", 1)[1]
-    return item_id, (automation_id if entry is not None else None)
+    return item_id, (automation_id if entry is not None else None), None
+
+
+async def _trace_config_id_entity(config_id: str) -> tuple[str | None, str | None]:
+    """The automation entity_id for a config id, or the reason it is not named."""
+    try:
+        rows = _registry_rows(
+            await ws_command({"type": "config/entity_registry/list"}), "entity_id", "entity_registry")
+    except Exception:
+        return None, "entity_registry_unavailable"
+    matches = {row["entity_id"] for row in rows
+               if row.get("platform") == "automation" and row.get("unique_id") == config_id
+               and _AUTOMATION_ENTITY_ID.fullmatch(row["entity_id"])}
+    if not matches:
+        return None, "not_in_entity_registry"
+    if len(matches) > 1:
+        return None, "ambiguous_in_entity_registry"
+    return matches.pop(), None
 
 
 def _trace_watch_notice():
@@ -1440,7 +1464,7 @@ async def list_automation_traces(
     order = "newest" if order is None else order
     if order not in TRACE_LIST_ORDERS:
         raise _refuse("order", "not_an_order")
-    item_id, entity_id = await _trace_item_id(automation_id)
+    item_id, entity_id, unresolved = await _trace_item_id(automation_id)
     normalized = await fetch_normalized_trace_list(
         ws_command,
         item_id,
@@ -1484,6 +1508,8 @@ async def list_automation_traces(
         "source_truncated": normalized.source_truncated,
         "retention": retention,
     }
+    if unresolved is not None:
+        reply["automation_id_unresolved_reason"] = unresolved
     if watch_notice is not None:
         reply["watch_notice"] = watch_notice
     return dump(reply)
@@ -1676,7 +1702,7 @@ async def get_automation_trace(
         run_id=run_id,
     )
     position = trace_path_summary.open_summary_cursor(GET_AUTOMATION_TRACE_CURSORS, cursor, query)
-    item_id, entity_id = await _trace_item_id(automation_id)
+    item_id, entity_id, unresolved = await _trace_item_id(automation_id)
     result = await ws_command(
         {
             "type": "trace/get",
@@ -1705,6 +1731,8 @@ async def get_automation_trace(
     }
     if entity_id is not None:
         metadata["automation_id"] = entity_id
+    if unresolved is not None:
+        metadata["automation_id_unresolved_reason"] = unresolved
     watch_notice = _trace_watch_notice()
     if watch_notice is not None:
         metadata["watch_notice"] = watch_notice
@@ -1731,7 +1759,7 @@ async def _automation_trace_full(
     # no sections or deduplicate (tests/fixtures/hamcp446/full_view_goldens.json
     # pins it). HAMCP-592 B5: the selection is cut before the trace exit, so
     # a value outside it never reaches the sanitizer or the reply.
-    item_id, entity_id = await _trace_item_id(automation_id)
+    item_id, entity_id, unresolved = await _trace_item_id(automation_id)
     result = await ws_command(
         {
             "type": "trace/get",
@@ -1750,6 +1778,8 @@ async def _automation_trace_full(
     }
     if entity_id is not None:
         metadata["automation_id"] = entity_id
+    if unresolved is not None:
+        metadata["automation_id_unresolved_reason"] = unresolved
     watch_notice = _trace_watch_notice()
     if watch_notice is not None:
         metadata["watch_notice"] = watch_notice

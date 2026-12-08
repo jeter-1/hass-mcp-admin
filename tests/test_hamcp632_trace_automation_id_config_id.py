@@ -10,7 +10,11 @@ drafted here, for ``list_automation_traces`` (``data.automation_id``) and
 * a config id the entity registry maps to an automation entity (its
   ``unique_id``) reports that entity_id;
 * a config id the registry does not know reports null and says why in
-  ``automation_id_unresolved_reason`` ("not_in_entity_registry").
+  ``automation_id_unresolved_reason`` ("not_in_entity_registry");
+* the registry read only names the entity: the trace store is still read
+  under the config id as passed, and a registry read that fails, is malformed
+  or is ambiguous never fails the trace read, it says so in the reason
+  ("entity_registry_unavailable", "ambiguous_in_entity_registry").
 
 Synthetic ids and a fake Core only.
 """
@@ -117,6 +121,118 @@ class GetAutomationTrace(Reads):
         metadata = await self.traced(ENTITY_ID)
         self.assertEqual(metadata["automation_id"], ENTITY_ID)
         self.assertNotIn("automation_id_unresolved_reason", metadata)
+
+
+class GetAutomationTraceFullView(Reads):
+    async def full(self, argument, registry=REGISTRY):
+        core = FakeCore(registry)
+        with patch.object(compatibility, "ws_command", new=core), \
+                patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
+            reply = json.loads(await compatibility.get_automation_trace(
+                automation_id=argument, run_id="run1", view="full"))
+        return reply["metadata"], core
+
+    async def test_the_full_view_names_the_automation_for_a_config_id(self):
+        metadata, core = await self.full(CONFIG_ID)
+        self.assertEqual(metadata["automation_id"], ENTITY_ID)
+        self.assertNotIn("automation_id_unresolved_reason", metadata)
+        self.assertEqual([m["type"] for m in core.commands], ["config/entity_registry/list", "trace/get"])
+        self.assertEqual(core.commands[1]["item_id"], CONFIG_ID)
+
+    async def test_the_full_view_says_why_when_it_cannot(self):
+        metadata, _ = await self.full(CONFIG_ID, registry=[])
+        self.assertNotIn("automation_id", metadata)
+        self.assertEqual(metadata["automation_id_unresolved_reason"], "not_in_entity_registry")
+
+    async def test_the_full_view_echoes_an_entity_id_as_before(self):
+        metadata, _ = await self.full(ENTITY_ID)
+        self.assertEqual(metadata["automation_id"], ENTITY_ID)
+        self.assertNotIn("automation_id_unresolved_reason", metadata)
+
+
+class RegistryGuards(Reads):
+    """Each guard of the lookup, one test: a mutant that drops it must fail."""
+
+    async def both(self, registry):
+        listed = await self.listed(CONFIG_ID, registry)
+        traced = await self.traced(CONFIG_ID, registry)
+        return listed, traced
+
+    async def test_only_a_platform_automation_row_resolves(self):
+        for row in ({"entity_id": ENTITY_ID, "unique_id": CONFIG_ID, "platform": "hue"},
+                    {"entity_id": ENTITY_ID, "unique_id": CONFIG_ID},
+                    {"entity_id": "light.synthetic_hall", "unique_id": CONFIG_ID, "platform": "automation"},
+                    {"entity_id": "automation.Bad", "unique_id": CONFIG_ID, "platform": "automation"}):
+            with self.subTest(row=row):
+                listed, traced = await self.both([row])
+                self.assertIsNone(listed["automation_id"])
+                self.assertNotIn("automation_id", traced)
+                self.assertEqual(listed["automation_id_unresolved_reason"], "not_in_entity_registry")
+                self.assertEqual(traced["automation_id_unresolved_reason"], "not_in_entity_registry")
+
+    async def test_only_the_exact_unique_id_resolves(self):
+        registry = [{"entity_id": ENTITY_ID, "unique_id": CONFIG_ID + "0", "platform": "automation"},
+                    {"entity_id": "automation.synthetic_x", "unique_id": CONFIG_ID[:-1], "platform": "automation"}]
+        listed, _ = await self.both(registry)
+        self.assertIsNone(listed["automation_id"])
+
+    async def test_two_automation_entities_for_one_config_id_are_not_guessed(self):
+        registry = [{"entity_id": ENTITY_ID, "unique_id": CONFIG_ID, "platform": "automation"},
+                    {"entity_id": "automation.synthetic_copy", "unique_id": CONFIG_ID, "platform": "automation"}]
+        listed, traced = await self.both(registry)
+        for reply in (listed, traced):
+            self.assertEqual(reply.get("automation_id"), None)
+            self.assertEqual(reply["automation_id_unresolved_reason"], "ambiguous_in_entity_registry")
+
+    async def test_a_registry_that_fails_or_is_malformed_never_fails_the_trace_read(self):
+        class Broken(FakeCore):
+            async def __call__(self, message):
+                if message["type"] == "config/entity_registry/list":
+                    self.commands.append(message)
+                    raise RuntimeError("synthetic registry failure")
+                return await super().__call__(message)
+
+        for registry in ({}, "synthetic", [1], [{"entity_id": 7}]):
+            with self.subTest(registry=registry):
+                listed, traced = await self.both(registry)
+                self.assertEqual(listed["returned"], 2)
+                self.assertIsNone(listed["automation_id"])
+                self.assertEqual(listed["automation_id_unresolved_reason"], "entity_registry_unavailable")
+                self.assertEqual(traced["automation_id_unresolved_reason"], "entity_registry_unavailable")
+        core = Broken()
+        with patch.object(compatibility, "ws_command", new=core), \
+                patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
+            data = json.loads(await compatibility.list_automation_traces(automation_id=CONFIG_ID))["data"]
+        self.assertEqual(data["returned"], 2)
+        self.assertEqual(data["automation_id_unresolved_reason"], "entity_registry_unavailable")
+
+    async def test_the_trace_store_is_read_under_the_config_id_and_the_registry_first_and_once(self):
+        for call in ("list", "get"):
+            with self.subTest(call=call):
+                core = FakeCore()
+                with patch.object(compatibility, "ws_command", new=core), \
+                        patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
+                    if call == "list":
+                        await compatibility.list_automation_traces(automation_id=CONFIG_ID)
+                    else:
+                        await compatibility.get_automation_trace(automation_id=CONFIG_ID, run_id="run1")
+                kinds = [message["type"] for message in core.commands]
+                self.assertEqual(kinds, ["config/entity_registry/list", "trace/list" if call == "list" else "trace/get"])
+                self.assertEqual(core.commands[1]["item_id"], CONFIG_ID)
+
+    async def test_an_entity_id_argument_reads_the_entries_not_the_registry_list(self):
+        core = FakeCore()
+        with patch.object(compatibility, "ws_command", new=core), \
+                patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
+            await compatibility.list_automation_traces(automation_id=ENTITY_ID)
+        self.assertNotIn("config/entity_registry/list", [message["type"] for message in core.commands])
+
+    async def test_a_script_id_is_still_refused_before_any_read(self):
+        core = FakeCore()
+        with patch.object(compatibility, "ws_command", new=core):
+            reply = json.loads(await compatibility.list_automation_traces(automation_id="script.synthetic"))
+        self.assertFalse(reply["success"])
+        self.assertEqual(core.commands, [])
 
 
 if __name__ == "__main__":

@@ -245,6 +245,17 @@ def normalize(text: str) -> str:
     return _MEASURED.sub(r"\g<1>0", text)
 
 
+# HAMCP-632: a storage id now names its automation entity from one entity
+# registry list. These renders answer it with an empty registry, so the only
+# difference from the 2.11.0 bytes is the one additive reason key, dropped here.
+_UNRESOLVED = re.compile(r',\s*"automation_id_unresolved_reason": "not_in_entity_registry"')
+
+
+def without_unresolved_reason(text: str) -> str:
+    # Tolerant of zero: the generator also runs against the 2.11.0 source.
+    return _UNRESOLVED.sub("", text)
+
+
 def _record(text: str) -> dict[str, Any]:
     return {"sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "chars": len(text),
             "text": text if len(text) <= 12_000 else None}
@@ -278,6 +289,8 @@ async def render_native(detail: dict[str, Any], view: dict[str, Any]) -> str:
     from ha_mcp_engineering.tools import compatibility
 
     async def command(payload):
+        if payload == {"type": "config/entity_registry/list"}:
+            return []
         assert payload == {"type": "trace/get", "domain": "automation", "item_id": AUTOMATION,
                            "run_id": detail["run_id"]}, payload
         return json.loads(json.dumps(detail))
@@ -287,7 +300,8 @@ async def render_native(detail: dict[str, Any], view: dict[str, Any]) -> str:
         stack.enter_context(patch.object(compatibility, "ws_command", command))
         stack.enter_context(patch.object(compatibility, "ACCESS_SECRET", ACCESS_SECRET))
         stack.enter_context(patch.object(compatibility, "HA_TOKEN", HA_TOKEN))
-        return await compatibility.get_automation_trace(AUTOMATION, detail["run_id"], **view)
+        return without_unresolved_reason(
+            await compatibility.get_automation_trace(AUTOMATION, detail["run_id"], **view))
 
 
 async def render_native_list(details: list[dict[str, Any]]) -> str:
@@ -296,6 +310,8 @@ async def render_native_list(details: list[dict[str, Any]]) -> str:
     from ha_mcp_engineering.tools import compatibility
 
     async def command(payload):
+        if payload == {"type": "config/entity_registry/list"}:
+            return []
         assert payload == {"type": "trace/list", "domain": "automation", "item_id": AUTOMATION}, payload
         return [_header(detail) for detail in details]
 
@@ -304,7 +320,7 @@ async def render_native_list(details: list[dict[str, Any]]) -> str:
         stack.enter_context(patch.object(compatibility, "ws_command", command))
         stack.enter_context(patch.object(compatibility, "ACCESS_SECRET", ACCESS_SECRET))
         stack.enter_context(patch.object(compatibility, "HA_TOKEN", HA_TOKEN))
-        return await compatibility.list_automation_traces(AUTOMATION)
+        return without_unresolved_reason(await compatibility.list_automation_traces(AUTOMATION))
 
 
 async def render_snapshots(cases: dict[str, dict[str, Any]], view: dict[str, Any]) -> dict[str, Any]:
