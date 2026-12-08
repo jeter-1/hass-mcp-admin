@@ -10,8 +10,10 @@ native search reads only from the screened stored options (D29 method A,
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 import sys
+import threading
 from types import MappingProxyType
 import unittest
 
@@ -22,7 +24,7 @@ PACKAGE = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
 
 from ha_mcp_engineering.native_reads.options_reader import (  # noqa: E402
     WITHHELD, OptionsRead, StoredOptions)
-from ha_mcp_engineering.search import configs, core_contracts as c, flow_helpers  # noqa: E402
+from ha_mcp_engineering.search import configs, core_contracts as c, engine, flow_helpers  # noqa: E402
 from ha_mcp_engineering.search.core_reads import INVALID, ReadResult  # noqa: E402
 from ha_mcp_engineering.search.reply import Reasons  # noqa: E402
 
@@ -124,6 +126,28 @@ class ProjectEntry(unittest.TestCase):
         for options in (stored("e1", options={"s": OPTIONS_NEEDLE}, omitted=True),
                         stored("e1", "group", {"s": OPTIONS_NEEDLE})):
             self.assertIsNone(flow_helpers.project_entry(entry_, options, query=OPTIONS_NEEDLE))
+
+    def test_a_withheld_node_inside_a_list_never_matches(self):
+        options = stored("e1", options={"keys": [WITHHELD, "synthetic-visible"]})
+        item = {"entry_id": "e1", "domain": "template", "title": "Kitchen"}
+        self.assertIsNone(flow_helpers.project_entry(item, options, query="withheld"))
+        self.assertIs(flow_helpers.project_entry(
+            item, options, query="synthetic-visible")["match_in_config"], True)
+
+    def test_an_omitted_entry_never_matches_even_if_it_carries_a_tree(self):
+        # Defence in depth: ``omitted`` alone refuses the options, whatever the tree holds.
+        options = StoredOptions("e1", "template", False, False, {"s": OPTIONS_NEEDLE}, True, False, 0)
+        self.assertIsNone(flow_helpers.project_entry(
+            {"entry_id": "e1", "domain": "template", "title": "Kitchen"}, options,
+            query=OPTIONS_NEEDLE))
+
+    def test_exact_mode_does_not_fuzzy_match_the_options(self):
+        item = {"entry_id": "e1", "domain": "template", "title": "Kitchen"}
+        options = stored("e1", options={"mode": "abcdefgh"})
+        self.assertIs(flow_helpers.project_entry(
+            item, options, query="abcdefgx")["match_in_config"], True)
+        self.assertIsNone(flow_helpers.project_entry(
+            item, options, query="abcdefgx", exact_match=True))
 
     def test_exact_match_is_a_substring_and_fuzzy_is_not_required(self):
         item = {"entry_id": "e1", "domain": "template", "title": "Synthetic helper"}
@@ -229,6 +253,15 @@ class SearchRows(unittest.TestCase):
             self.assertEqual(codes(reasons.entries()),
                              {("not_searched", "helper", "read_failed"): None}, status)
 
+    def test_an_unfinished_read_is_read_failed_even_when_it_carries_a_mapping(self):
+        reasons = Reasons()
+        found = flow_helpers.search_rows(
+            ReadResult("config_entries", c.UNAVAILABLE, "inventory_bound_exceeded",
+                       value=MappingProxyType({"a": entry(title="Synthetic")})),
+            None, query="synthetic", exact_match=False, reasons=reasons)
+        self.assertEqual(found, [])
+        self.assertEqual(codes(reasons.entries()), {("not_searched", "helper", "read_failed"): None})
+
     def test_a_non_mapping_value_is_read_failed(self):
         reasons = Reasons()
         found = flow_helpers.search_rows(
@@ -260,6 +293,24 @@ class SearchRows(unittest.TestCase):
                                     data={"t": ENTRY_SECRET})})
         self.assertNotIn(OPTIONS_NEEDLE, repr(found))
         self.assertNotIn(ENTRY_SECRET, repr(found))
+
+
+class ReadOptions(unittest.TestCase):
+    def test_the_blocking_reader_runs_off_the_event_loop_thread(self):
+        seen = []
+
+        def reader():
+            seen.append(threading.get_ident())
+            return options_read()
+
+        async def call():
+            loop_thread = threading.get_ident()
+            return loop_thread, await engine._read_options(reader)
+
+        loop_thread, read = asyncio.run(call())
+        self.assertEqual(read.status, "read")
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0], loop_thread)
 
 
 class Wiring(unittest.TestCase):
