@@ -165,6 +165,12 @@ UPSTREAM_DRIFT = (
     {"upstream_admission_status": "refused"},
     {"upstream_admission_status": None, "upstream_version": None,
      "upstream_catalog_fingerprint": None, "upstream_protocol": None},
+    # R3: the registered and delegated counts derive from the upstream catalog.
+    # One tool removed, one quarantined into the catalog's count, and every
+    # delegated tool lost, with Engineering identity unchanged.
+    {"registered_tool_count": 73, "delegated_tool_count": 25},
+    {"registered_tool_count": 75, "delegated_tool_count": 27},
+    {"registered_tool_count": 48, "delegated_tool_count": 0},
 )
 
 
@@ -217,7 +223,7 @@ class NativeRestartIgnoresUpstreamStateTests(unittest.TestCase):
         for drift in (
             {"build_sha": "b" * 40},
             {"server_version": "9.9.9"},
-            {"registered_tool_count": 75},
+            {"engineering_tool_count": 49},
             {"governance_storage_status": "degraded"},
             {"audit_storage_status": "degraded"},
             {"audit_write_failures": 1},

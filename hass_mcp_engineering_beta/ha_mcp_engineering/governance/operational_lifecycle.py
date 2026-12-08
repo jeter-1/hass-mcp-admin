@@ -844,14 +844,15 @@ class OperationalLifecycleGateway:
         if start_evidence["status"] != "found":
             mismatch.append("restart_evidence")
         expected_runtime = baseline.get("runtime")
+        # The registered and delegated counts derive from the upstream
+        # catalog; a native restart compares only Engineering-owned identity
+        # (R3).  ``restart_addon`` keeps its exact gate elsewhere.
         if not isinstance(expected_runtime, dict) or any(
             runtime.get(field) != expected_runtime.get(field)
             for field in (
                 "server_version",
                 "build_sha",
-                "registered_tool_count",
                 "engineering_tool_count",
-                "delegated_tool_count",
             )
         ):
             mismatch.append("engineering_runtime")

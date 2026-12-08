@@ -66,12 +66,17 @@ The start entry comes from one bounded, read-only, unfiltered GET of the
 registered `/logbook` route per verification poll. It is never retried and
 never falls back. The window opens at the recorded send time (kept in memory
 and persisted with the task), not at the earlier intent, so an entry written
-between the intent and the send cannot count. The recorded time is taken just
-before the connection call, so a start entry written in the short gap before
-the frame actually leaves is a disclosed residual; closing it needs a
-frame-written signal from the Core connection. A native restart does not
-compare the upstream version or catalog at any point; only `restart_addon`
-keeps that gate. Two to five start entries in the window count as found using the
+between the intent and the send cannot count. The recorded time is taken from
+the frame-written signal: the Core WebSocket client marks it directly after the
+command frame is written, so a connection that fails before the frame leaves
+records no send time and the restart stays unverified. The signal does not
+prove that Core received the frame. A native restart does not compare the
+upstream version, the upstream catalog or the registered and delegated tool
+counts (both derive from the catalog) at any point, so removing, quarantining
+or losing every delegated tool neither blocks its preflight nor holds its
+verification pending; it still compares Engineering's own version, build and
+Engineering tool count, Core identity, configuration validity and storage
+health. Only `restart_addon` keeps the exact catalog gate. Two to five start entries in the window count as found using the
 earliest. More than five start entries, more than 2000 logbook entries, a
 non-list reply, a non-object entry, a matching entry whose `when` does not
 parse as an aware timestamp, a missing window, or a transport failure is

@@ -678,14 +678,14 @@ class HomeAssistantRestartOperationStrategy(OperationalStrategy):
             for field in (
                 "server_version",
                 "build_sha",
-                "registered_tool_count",
                 "engineering_tool_count",
-                "delegated_tool_count",
             )
         ):
             # A native restart is a Core call.  No ha-mcp version, protocol,
-            # catalog or admission state is read or compared here (R3);
-            # only ``restart_addon`` keeps that exact gate.
+            # catalog or admission state is read or compared here, and the
+            # registered and delegated tool counts derive from the upstream
+            # catalog, so they are not compared either (R3); only
+            # ``restart_addon`` keeps that exact gate.
             return False, "stale_baseline", ("runtime_identity",), fresh
         if (
             runtime.get("governance_storage_status") != "healthy"
