@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.4.2-beta.20 - 2.16.0 build, in progress (HAMCP-637)
+
+Builds on 2.4.2-beta.19 (2.15.0 build, HAMCP-608, #652). In progress: items
+land through reviewed pull requests into `release/2.16.0`, and the final
+release pull request completes this entry.
+
+- Version materialized on `release/2.16.0`, created from `main` at d2f636bc,
+  so item pull requests carry no version change. The release transition is
+  from 2.4.2-beta.19 to 2.4.2-beta.20 (HAMCP-659).
+- Already on `release/2.16.0` when this declaration was made: Core 2026.12.0 bound in CI
+  (#654, HAMCP-636), its evidence-group anchors (#655, HAMCP-653), and the
+  retirement of per-Core owner signing for CI (#656, HAMCP-656); the support
+  window's current Core is 2026.12.0.
+- Planned and not yet landed (2.16.0 plan, build sheet D20): native paths for
+  what ha-mcp provides except add-on inventory and management, result
+  completeness and gap labels, and designs for add-on management, E054 and
+  radio health.
+- New in-progress `V2_4_2_BETA20` release notes and acceptance contract.
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.19 - 2.15.0 build, all items landed (HAMCP-608)
 
 Builds on 2.4.2-beta.18 (2.14.0 build, HAMCP-590, #627). Every item pull
