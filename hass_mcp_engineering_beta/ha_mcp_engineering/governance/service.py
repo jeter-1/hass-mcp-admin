@@ -10383,6 +10383,10 @@ class ChangeGovernanceService:
         indexed_failures = dict(self._projection_failure_index)
         for plan, error in failures:
             indexed_failures[plan.plan_id] = error
+        # HAMCP-633: the failures belong to the result set, not to a page, so
+        # only the first page (no cursor) lists the rows; later pages keep the
+        # result-set count and partial flag and say the rows are not repeated.
+        list_failures = not cursor
         projected_failures = [
             {
                 # HAMCP-253 R2-M1 (Josh, 2026-11-03): the health rows' screen.
@@ -10399,6 +10403,10 @@ class ChangeGovernanceService:
                 :MAX_PLAN_PROJECTION_FAILURES
             ]
         ]
+        failures_truncated = len(indexed_failures) > len(projected_failures)
+        if not list_failures:
+            projected_failures = []
+            failures_truncated = False
         self._record_hot_path_metrics(
             "list_change_plans",
             started=started,
@@ -10418,10 +10426,9 @@ class ChangeGovernanceService:
             legacy_truncated=False,
             extra={
                 "projection_failures": projected_failures,
+                "projection_failures_listed_on_this_page": list_failures,
                 "projection_failure_count": len(indexed_failures),
-                "projection_failures_truncated": (
-                    len(indexed_failures) > len(projected_failures)
-                ),
+                "projection_failures_truncated": failures_truncated,
                 "partial": bool(indexed_failures),
             },
             positions=positions,
