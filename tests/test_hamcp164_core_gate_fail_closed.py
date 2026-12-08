@@ -128,6 +128,7 @@ STATIC_CORE_TABLE = {
     "get_incident_logs": DOWNSTREAM,
     "get_blueprint": MOUNTED,
     "ha_config_get_yaml": MOUNTED,  # HAMCP-642: the native mount reader
+    "ha_get_skill_guide": LOCAL,  # HAMCP-640 (D28): the digest-pinned skill library shipped inside Engineering
     "get_change_plan": LOCAL,
     "get_core_log_history": SUPERVISOR,
     "get_dashboard_config": MAPPED,
@@ -317,7 +318,7 @@ class StaticCoreTableTests(unittest.TestCase):
 
     def test_allowlist_is_the_reviewed_closed_set(self):
         self.assertEqual(set(CORE_INDEPENDENT_STATIC_TOOLS), ALLOWLISTED)
-        self.assertEqual(len(ALLOWLISTED), 25)  # + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
+        self.assertEqual(len(ALLOWLISTED), 26)  # + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
         self.assertIsInstance(CORE_INDEPENDENT_STATIC_TOOLS, MappingProxyType)
         with self.assertRaises(TypeError):
             CORE_INDEPENDENT_STATIC_TOOLS["synthetic"] = CORE_INDEPENDENT_STATIC_TOOLS[
@@ -406,8 +407,9 @@ class StaticCoreTableTests(unittest.TestCase):
         overlap = set(DELEGATED_CORE_REQUIREMENTS) & set(ENGINEERING_STATIC_TOOL_NAMES)
         # HAMCP-642: ha_config_get_yaml is now a Core-independent native static
         # tool (the mount reader); its delegated optional route keeps its own
-        # requirement set until HAMCP-652 retires it.
-        native_and_delegated = {"ha_config_get_yaml"}
+        # requirement set until HAMCP-652 retires it. HAMCP-640 (D28): the same
+        # holds for ha_get_skill_guide, the native skill-library tool.
+        native_and_delegated = {"ha_config_get_yaml", "ha_get_skill_guide"}
         self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS) | native_and_delegated)
         for name in native_and_delegated:
             self.assertIn(name, CORE_INDEPENDENT_STATIC_TOOLS)

@@ -62,8 +62,8 @@ HAMCP640_DESCRIPTIONS = {
         "    the dashboard's mode) from Home Assistant Core and performs no dashboard\n"
         '    mutation, service call, physical action, approval, apply, or rollback.\n'
         '    Use url_path "default" for the default dashboard. A YAML-mode dashboard is\n'
-        '    read as its file on the configuration mount, with !secret and !env_var\n'
-        "    left unresolved. force_reload has no effect: Core's stored configuration\n"
+        '    read as its file on the configuration mount, with its value references\n'
+        "    (such as !env_var) left unresolved. force_reload has no effect: Core's stored configuration\n"
         '    is returned as Core holds it.\n'
         '    config_hash is the verified optimistic-lock value;\n'
         '    engineering_config_hash is a full Engineering evidence fingerprint.\n'
