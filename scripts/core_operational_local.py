@@ -391,7 +391,7 @@ async def measure_start_evidence(receipt, rest, sent_at):
     except Exception as exc:  # measurement only; record the class
         observed["logbook_error"] = type(exc).__name__
     try:
-        zone = await rest.request("GET", rest_path("/states/{}", "zone.home"))
+        zone = await rest.request("GET", rest_path("/states/{}", "zone.home", kinds=("entity_id",)))
         observed["zone_home_last_changed"] = zone.get("last_changed")
         observed["zone_home_last_updated"] = zone.get("last_updated")
     except Exception as exc:
