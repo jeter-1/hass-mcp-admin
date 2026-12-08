@@ -348,7 +348,7 @@ class YamlModeTests(Base):
 
 
 class ProviderAccountingTests(Base):
-    """Native reads keep the delegated reader's provider accounting."""
+    """Native reads are counted per Core request, as every native reader is."""
 
     def setUp(self):
         super().setUp()
@@ -364,13 +364,15 @@ class ProviderAccountingTests(Base):
 
     async def test_successful_reads_count_as_successes(self):
         await self.listed()
+        self.assertEqual(self.counts(), (1, 1, 0))
         await self.fetched()
-        self.assertEqual(self.counts(), (2, 2, 0))
+        # One list request to resolve the dashboard and one configuration read.
+        self.assertEqual(self.counts(), (3, 3, 0))
 
     async def test_a_core_failure_counts_as_a_failure(self):
         self.socket.body_error = HomeAssistantTimeoutError("synthetic")
         await self.failure(self.fetched())
-        self.assertEqual(self.counts(), (1, 0, 1))
+        self.assertEqual(self.counts(), (2, 1, 1))
 
     async def test_a_missing_dashboard_is_an_expected_outcome(self):
         await self.failure(self.fetched("synthetic-missing"))

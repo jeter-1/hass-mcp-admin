@@ -8,6 +8,7 @@ no live Home Assistant and no network.
 from __future__ import annotations
 
 import copy
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -34,6 +35,18 @@ def config(**values):
     return base
 
 
+def _attempt():
+    """Count one Home Assistant attempt, as the real client does."""
+
+    from ha_mcp_engineering.request_context import current_telemetry
+
+    telemetry = current_telemetry()
+    if telemetry is not None:
+        started = time.perf_counter()
+        telemetry.begin_ha_attempt(started)
+        telemetry.finish_ha_attempt(started)
+
+
 class Socket:
     def __init__(self):
         self.calls: list = []
@@ -44,12 +57,14 @@ class Socket:
         self.outcomes: dict = {}
 
     async def command(self, payload):
+        _attempt()
         self.calls.append(("command", copy.deepcopy(payload)))
         if self.list_error is not None:
             raise self.list_error
         return copy.deepcopy(self.listing)
 
     async def command_batch(self, payloads):
+        _attempt()
         self.calls.append(("batch", copy.deepcopy(payloads)))
         if self.body_error is not None:
             raise self.body_error

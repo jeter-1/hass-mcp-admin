@@ -493,27 +493,20 @@ class CoreDashboardProvider:
         }
 
     async def _accounted(self, read: Any) -> DashboardProviderResult:
-        """Record the provider result of a read that reached Core.
+        """Record the one outcome the Core read session does not.
 
-        Matches the delegated reader's accounting: a result counts with its
-        own completeness, a missing dashboard is an expected outcome and
-        counts as complete, and any other failure after dispatch is failed.
-        A refusal before Core was asked (arguments, cursor, configuration)
-        records nothing.
+        Provider requests, successes and failures are counted by the
+        :class:`~..search.core_reads.CoreReadSession` for each Core request it
+        dispatches, as for every native reader. A dashboard that does not
+        exist is an expected outcome, as it was for the delegated reader.
         """
 
         try:
-            result = await read
+            return await read
         except (DashboardProviderError, GovernanceError, InvalidRequestError) as exc:
-            if exc.details.get("core_dispatch_occurred") is True:
-                if exc.details.get("failure_category") == "dashboard_not_found":
-                    METRICS.record_classified_outcome("dashboard_not_found")
-                    METRICS.record_provider_result(PROVIDER_ID, "complete", dispatched=True)
-                else:
-                    METRICS.record_provider_result(PROVIDER_ID, "failed", dispatched=True)
+            if exc.details.get("failure_category") == "dashboard_not_found":
+                METRICS.record_classified_outcome("dashboard_not_found")
             raise
-        METRICS.record_provider_result(PROVIDER_ID, result.completeness, dispatched=True)
-        return result
 
     def _read_failed(self, reason: str | None) -> None:
         category = _REASON_CATEGORY.get(reason or "", "upstream_error")
