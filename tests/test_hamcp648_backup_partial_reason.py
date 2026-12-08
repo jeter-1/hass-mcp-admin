@@ -23,6 +23,7 @@ import hamcp162_synthetic as syn  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
 
 from test_hamcp130_backup_inventory import Base, backup, healthy  # noqa: E402
+from test_hamcp528_backup_inventory_cursor import Harness  # noqa: E402
 
 
 class BackupPartialReasonTests(Base):
@@ -62,3 +63,19 @@ class BackupPartialReasonTests(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackupContinuationReasonTests(Harness):
+    async def test_a_continuation_page_keeps_the_reasons(self):
+        values = healthy()
+        values["backup/info"]["backups"] = [
+            backup(f"b{i}", i + 1, name=("Nightly " + syn.bearer(syn.needle("pagereason")))
+                   if i == 0 else f"Backup {i}") for i in range(5)]
+        first = await self.inventory(values)
+        self.assertEqual(first["completeness_reasons"], ["redaction_applied"])
+        later = await self.inventory(values, cursor=first["next_cursor"])
+        self.assertEqual(later["completeness"], "partial")
+        self.assertEqual(later.get("completeness_reasons"), ["redaction_applied"])
+        # It sits where the first page puts it, not at the end of the page.
+        keys = list(later)
+        self.assertEqual(keys.index("completeness_reasons"), keys.index("omission_reason_count") + 1)

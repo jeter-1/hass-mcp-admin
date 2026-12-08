@@ -217,7 +217,9 @@ class Base(unittest.IsolatedAsyncioTestCase):
         return report
 
     def assert_default(self, entry, value):
-        self.assertEqual(entry, {"value": value, "origin": "core_default", "pin": f.CORE_PIN})
+        # HAMCP-648: a pin-inferred default says so (additive key).
+        self.assertEqual(entry, {"value": value, "origin": "core_default", "pin": f.CORE_PIN,
+                                 "inferred_from_reference": True})
 
     def assert_unknown(self, report, reason, keys=tuple(c.SCALAR_SETTINGS)):
         for key in keys:

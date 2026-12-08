@@ -64,9 +64,15 @@ class ReferenceKindGapTests(Harness):
         first = (await self.integrity(limit=1)).data
         cursor = first["pagination"]["next_cursor"]
         self.assertTrue(cursor)
-        second = (await self.integrity(limit=1, cursor=cursor)).data
-        for data in (first, second):
-            self.assertEqual(len(stated(data, GAP)), 1)
+        second_result = await self.integrity(limit=1, cursor=cursor)
+        second = second_result.data
+        self.assertEqual(len(stated(first, GAP)), 1)
+        # HAMCP-648: a continuation page does not repeat the limitations; it
+        # says they are on the first page of the result set.
+        self.assertNotIn("explicit_limitations", second)
+        self.assertEqual(second.get("envelope"), "continuation")
+        self.assertTrue(any("limitations" in w and "first page" in w
+                            for w in second_result.warnings))
 
     async def test_the_gap_is_stated_when_the_reply_has_no_finding(self):
         await self.setup_home(home(scripts=gap_scripts()))

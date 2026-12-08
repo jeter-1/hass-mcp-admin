@@ -80,8 +80,35 @@ COMPACT_FINDING_KEYS = (
     "remediation_required",
 )
 COMPACT_CONFIGURATION_PATHS = 3
+# HAMCP-648: a page read with a cursor drops the analysis metadata the first
+# page already carried; the reader is told where it went (``envelope``).
+CONTINUATION_OMITTED_KEYS = (
+    "source_coverage_matrix",
+    "explicit_limitations",
+    "counter_semantics",
+    "index_and_cache_provenance",
+    "dynamic_reference_summary",
+    "findings_by_type",
+    "timing_details",
+)
+CONTINUATION_WARNING = (
+    "Continuation page: the coverage matrix, limitations, counter semantics, "
+    "index provenance, dynamic-reference summary, findings_by_type and timing "
+    "details are on the first page of this result set and are not repeated."
+)
 PAGINATION_SNAPSHOT_TTL_SECONDS = 300.0
 MAX_PAGINATION_SNAPSHOTS = 16
+
+
+def _walk_guidance(has_more: bool) -> dict[str, Any] | None:
+    """HAMCP-648: how to read the rest at the fewest calls, or None when done."""
+    if not has_more:
+        return None
+    return {
+        "detail_level": COMPACT_DETAIL_LEVEL,
+        "limit": MAX_PAGE_LIMIT,
+        "follow": "next_cursor",
+    }
 
 
 @dataclass
@@ -463,6 +490,7 @@ class ConfigurationIntegrityAnalysisService:
                 "total": len(findings),
                 "has_more": has_more,
                 "next_cursor": None,
+                "how_to_walk": _walk_guidance(has_more),
             },
             "index_and_cache_provenance": {
                 "index_fingerprint": str(bundle.index.get("fingerprint") or ""),
@@ -686,6 +714,7 @@ class ConfigurationIntegrityAnalysisService:
             limit=limit,
             started=started,
             page_fits=page_fits,
+            continuation=True,
         )
 
     def _snapshot_page(
@@ -698,6 +727,7 @@ class ConfigurationIntegrityAnalysisService:
         started: float,
         page_fits: Callable[[IntegrityAnalysisOutput], bool] | None,
         timing_details: dict[str, Any] | None = None,
+        continuation: bool = False,
     ) -> IntegrityAnalysisOutput:
         """Advance only by findings delivered in a complete bounded envelope.
 
@@ -767,17 +797,30 @@ class ConfigurationIntegrityAnalysisService:
                         "total": len(snapshot.findings),
                         "has_more": has_more,
                         "next_cursor": next_cursor,
+                        "how_to_walk": _walk_guidance(has_more),
                         "source": "bounded_sanitized_pagination_snapshot",
                     },
-                    "timing_details": timing_details or _timing_details(
-                        started, bundle=None
-                    ),
                 }
             )
+            if continuation:
+                # HAMCP-648: totals, cursor and walk guidance stay; the
+                # repeated analysis metadata does not.
+                for key in CONTINUATION_OMITTED_KEYS:
+                    data.pop(key, None)
+                data["envelope"] = "continuation"
+                warnings.append(CONTINUATION_WARNING)
+                page_metadata = {
+                    "routing": copy.deepcopy(snapshot.metadata.get("routing", {}))
+                }
+            else:
+                data["timing_details"] = timing_details or _timing_details(
+                    started, bundle=None
+                )
+                page_metadata = copy.deepcopy(snapshot.metadata)
             output = IntegrityAnalysisOutput(
                 data=data,
                 warnings=warnings,
-                metadata=copy.deepcopy(snapshot.metadata),
+                metadata=page_metadata,
                 partial=partial,
             )
 

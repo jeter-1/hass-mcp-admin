@@ -117,7 +117,9 @@ class ContinuationEnvelopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pagination["how_to_walk"]["follow"], "next_cursor")
         # The reader is told where the analysis metadata went.
         self.assertEqual(data.get("envelope"), "continuation")
-        self.assertTrue(second["warnings"])
+        # The has_more warning alone would satisfy a bare truthiness check.
+        self.assertIn(integrity_service.CONTINUATION_WARNING, second["warnings"])
+        self.assertNotIn(integrity_service.CONTINUATION_WARNING, first["warnings"])
 
     async def test_a_compact_continuation_page_holds_at_least_75_findings(self):
         # Predicted 81 on this fixture by stripping the repeated keys from a

@@ -1,6 +1,7 @@
 {
  "schema": "backup-inventory-v1",
  "completeness": "complete",
+ "completeness_reasons": [],
  "omissions": [],
  "omission_reason_count": 0,
  "redaction": null,
