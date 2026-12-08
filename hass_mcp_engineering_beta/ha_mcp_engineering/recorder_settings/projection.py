@@ -14,6 +14,7 @@ import math
 import re
 from typing import Any
 
+from ..search.config_files import NATIVE_YAML_PROVIDER
 from . import contracts as c
 from . import entity_filter as f
 
@@ -160,7 +161,7 @@ def gateway_envelope(result: Any, yaml_path: str) -> tuple[dict | None, str | No
         return None, code if code in c.YAML_FAILURE_CODES else "yaml_read_failed"
     metadata = result.get("metadata")
     data = result.get("data")
-    if (type(metadata) is not dict or metadata.get("provider") != "upstream_read_gateway"
+    if (type(metadata) is not dict or metadata.get("provider") != NATIVE_YAML_PROVIDER
             or metadata.get("fallback_occurred") is not False
             or type(data) is not dict or data.get("yaml_path") != yaml_path
             or data.get("file") != "configuration.yaml"
@@ -169,6 +170,17 @@ def gateway_envelope(result: Any, yaml_path: str) -> tuple[dict | None, str | No
             or type(data.get("limitations")) is not list):
         return None, "yaml_read_response_identity_invalid"
     return data, None
+
+
+def _include_unread(envelope: dict) -> bool:
+    """HAMCP-642: an include the native reader could not read (outside the
+    mount, missing, denied or over a budget) leaves the value opaque, as an
+    include the old reader did not follow did."""
+
+    return any(
+        isinstance(item, str) and item.startswith("include_not_read")
+        for item in envelope["limitations"]
+    )
 
 
 def _truncated(envelope: dict) -> bool:
@@ -236,7 +248,8 @@ class Projector:
         """
 
         value = recorder["value"] if recorder["found"] else None
-        if _is_include(value) or "recorder" in _include_paths(recorder):
+        if (_is_include(value) or "recorder" in _include_paths(recorder)
+                or _include_unread(recorder)):
             return True
         return type(value) is dict and any(
             _is_include(item) or f"recorder.{key}" in _include_paths(recorder)

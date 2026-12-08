@@ -347,6 +347,13 @@ FIELD_POSITIONS: dict[str, str] = {
     "tag_completeness": "envelope",
     "tag_lossy": "envelope",
     "lossy_tags": "envelope",
+    # HAMCP-642: the native reader's disclosure of what it read and what it
+    # did not (names of files under the mount, merged package slugs, and the
+    # closed not-read causes).
+    "includes_followed": "envelope",
+    "files_read": "envelope",
+    "packages_merged": "envelope",
+    "not_read": "envelope",
 }
 assert set(FIELD_POSITIONS.values()) <= OUTPUT_POSITIONS
 

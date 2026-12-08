@@ -169,6 +169,7 @@ the source's license notice:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import fnmatch
 import logging
@@ -202,12 +203,16 @@ from .yaml_redaction import (
     _L2_BASENAMES,
     _L2_SEGMENTS,
     _SECRET_REF,
+    BASE_SEAL_VOCABULARY,
+    SealFailed,
     context_key,
     is_connection_key,
     is_credential_key,
+    project_path,
     project_value,
     reference_like,
     screen,
+    seal,
 )
 from ..sanitization import (
     ENV_VAR_REFERENCE_NAME,
@@ -216,6 +221,7 @@ from ..sanitization import (
     normalize_key,
     sanitize_untrusted_data,
 )
+from ..request_context import current_telemetry
 from . import core_contracts as c
 
 _LOGGER = logging.getLogger(__name__)
@@ -2498,4 +2504,177 @@ def read_yaml_path(
         packages_merged=tuple(merged),
         not_read=tuple(name for name in NOT_READ_NAMES if name in names),
         audit=audit,
+    )
+
+
+# ---------------------------------------------------------------------------
+# HAMCP-642: the native reader as the internal consumers see it.
+#
+# The recorder settings, the configuration definitions and the dependency
+# index each read one fixed path at a time. Each purpose fixes its own paths
+# and audit event; a path outside the purpose is refused before any read.
+
+YAML_CONFIG_PATHS = frozenset({"recorder", "homeassistant.packages", "homeassistant"})
+DEFINITION_YAML_PATHS = frozenset({
+    "template", "sql", "group", "utility_meter", "sensor", "binary_sensor",
+    "homeassistant.packages", "homeassistant",
+})
+DEPENDENCY_YAML_PATHS = frozenset({
+    "template", "script", "homeassistant.packages", "homeassistant",
+})
+NATIVE_YAML_READER_PURPOSES = {
+    "recorder_settings": (YAML_CONFIG_PATHS, "recorder_settings_yaml_read"),
+    "configuration_definitions": (DEFINITION_YAML_PATHS, "configuration_definitions_yaml_read"),
+    "dependency_index": (DEPENDENCY_YAML_PATHS, "dependency_index_yaml_read"),
+}
+NATIVE_YAML_PROVIDER = "config_mount"
+NATIVE_YAML_SOURCE = "mount"
+_PROVENANCE = (
+    "configuration mount; includes and packages followed inside the mount; "
+    "!secret and !env_var never resolved; no fallback"
+)
+_NATIVE_SEAL_VOCABULARY = BASE_SEAL_VOCABULARY | frozenset({
+    "file", "yaml_path", "source", "found", "value", "completeness", "limitations",
+    "redaction", "redacted_field_count", "categories", "includes_followed",
+    "files_read", "packages_merged", "not_read",
+    ROOT_FILE, NATIVE_YAML_SOURCE, "complete", "partial",
+    "package_merge_shape_inferred", "path_through_list_unsupported",
+    "include_not_read_on_path", "include_not_followed_truncated",
+    *NOT_READ_NAMES,
+})
+_FAILURE_BY_CAUSE = {
+    "missing": "yaml_file_not_found",
+    "mount_unavailable": "yaml_file_not_found",
+    "parse_error": "yaml_parse_error",
+    "alias_cycle": "yaml_parse_error",
+}
+
+
+class NativeEnvelopeFailed(Exception):
+    """The sealed envelope could not be built; the read fails closed."""
+
+
+def native_yaml_envelope(
+    result: YamlPathResult, yaml_path: str, known_secrets: tuple[str, ...]
+) -> dict[str, Any]:
+    """The client-visible body of one native read, every field sealed (H1/H4).
+
+    Raises ``NativeEnvelopeFailed`` when the read failed or its value could
+    not be accounted for, so no caller returns an unsealed or half-redacted
+    body.
+    """
+
+    if result.outcome != "read" or result.sanitization_failed:
+        raise NativeEnvelopeFailed()
+    body: dict[str, Any] = {
+        "file": ROOT_FILE,
+        "yaml_path": project_path(yaml_path.split("."), known_secrets),
+        "source": NATIVE_YAML_SOURCE,
+        "found": result.found,
+        "value": None,
+        "completeness": "partial" if result.partial else "complete",
+        "includes_followed": result.includes_followed,
+        "files_read": list(result.files_read),
+        "packages_merged": list(result.packages_merged),
+        "not_read": list(result.not_read),
+        "limitations": list(result.limitations),
+    }
+    try:
+        fields, sealed, sealed_categories = seal(body, known_secrets, _NATIVE_SEAL_VOCABULARY)
+        redacted = result.redacted_field_count + sealed
+        categories = set(result.redaction_categories) | sealed_categories
+        if redacted:
+            fields["completeness"] = "partial"
+        summary, _count, _categories = seal(
+            {"redaction": {"redacted_field_count": redacted, "categories": sorted(categories)}},
+            known_secrets,
+        )
+    except SealFailed:
+        raise NativeEnvelopeFailed() from None
+    envelope = dict(fields)
+    envelope["value"] = result.value
+    envelope["redaction"] = summary["redaction"]
+    return envelope
+
+
+@dataclass(frozen=True)
+class NativeYamlReader:
+    """One fixed native YAML reader for one purpose's closed path set."""
+
+    read: Callable[[str], Any]
+    current: Callable[[], bool]
+    provenance: str
+    purpose: str | None = None
+
+
+def _failed(code: str, category: str) -> dict[str, Any]:
+    return {"success": False, "error_code": code, "details": {"failure_category": category}}
+
+
+def native_yaml_config_reader(
+    *,
+    audit: Any = None,
+    purpose: str = "recorder_settings",
+    known_secrets: tuple[str, ...] = (),
+    bases: tuple[tuple[str, str], ...] = DEFAULT_BASES,
+    clock: Callable[[], float] = time.monotonic,
+) -> NativeYamlReader | None:
+    """The reader for one purpose, or None for an unknown purpose.
+
+    Replaces the gateway's ``yaml_config_reader`` route: same fixed paths and
+    audit events, same reply envelope, no upstream dispatch. Includes and
+    packages are followed inside the mount; a secret or environment variable
+    is named, never resolved; ``secrets.yaml`` is never opened.
+    """
+
+    if type(purpose) is not str or purpose not in NATIVE_YAML_READER_PURPOSES:
+        return None
+    allowed_paths, event = NATIVE_YAML_READER_PURPOSES[purpose]
+    secrets = tuple(secret for secret in known_secrets if secret)
+
+    async def read(yaml_path: str) -> dict[str, Any]:
+        outcome: dict[str, Any] = {}
+        telemetry = current_telemetry()
+        status = "failed_or_cancelled"
+        files = 0
+        try:
+            if type(yaml_path) is not str or yaml_path not in allowed_paths:
+                outcome = _failed("yaml_read_failed", "argument_validation")
+                return outcome
+            result = await asyncio.to_thread(
+                read_yaml_path, yaml_path=yaml_path, known_secrets=secrets,
+                bases=bases, clock=clock,
+            )
+            files = len(result.files_read)
+            if result.outcome != "read":
+                code = _FAILURE_BY_CAUSE.get(result.cause or "", "yaml_read_failed")
+                outcome = _failed(code, "source_failed")
+                return outcome
+            try:
+                data = native_yaml_envelope(result, yaml_path, secrets)
+            except NativeEnvelopeFailed:
+                outcome = _failed("yaml_read_failed", "sanitization_failed")
+                return outcome
+            outcome = {
+                "success": True,
+                "metadata": {"provider": NATIVE_YAML_PROVIDER, "fallback_occurred": False},
+                "data": data,
+            }
+            status = "success"
+            return outcome
+        finally:
+            if audit is not None:
+                audit.write({
+                    "event": event,
+                    "request_id": telemetry.request_id if telemetry else None,
+                    "provider": NATIVE_YAML_PROVIDER,
+                    "yaml_path": yaml_path if yaml_path in allowed_paths else None,
+                    "result_status": status,
+                    "files_read": files,
+                    "provider_dispatch_count": 0,
+                    "fallback_occurred": False,
+                })
+
+    return NativeYamlReader(
+        read=read, current=lambda: True, provenance=_PROVENANCE, purpose=purpose,
     )
