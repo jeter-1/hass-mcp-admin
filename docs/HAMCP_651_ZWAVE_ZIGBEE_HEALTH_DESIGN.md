@@ -17,7 +17,8 @@ Labels: **verified** (read in the named source), **inferred**, **unknown**.
 
 1. Whether the build adds anything beyond the no-loss baseline (§3):
    per-node Z-Wave statistics and Zigbee neighbour data (§5).
-2. The tool name and shape (§4).
+2. The tool name and shape (§4), including whether the public schema
+   `system-health-v1` gets a pointer field.
 3. Whether Zigbee2MQTT stays a labelled gap or gets a later read (§7).
 4. The live Z-Wave proof run (§9): who runs it and when.
 
@@ -84,7 +85,7 @@ Note: `home_id` is a host-identifying value. It stays in the **live** result
   read here** (the library is not in Core). The design **returns the numeric
   value and a name only when it is in the known set, and `unknown` otherwise**;
   it never defaults a value. **Inferred** until the library is read.
-- `zwave_js/node_status` (`api.py:610-625`, per node, needs `device_id`) and
+- `zwave_js/node_status` (`api.py:613-628`, per node, needs `device_id`) and
   `zwave_js/subscribe_node_statistics` (`api.py:2966-3016`, `require_admin`,
   per `device_id`, emits current statistics first) exist for per-node detail.
   They are per-node, so they break "one call each" (§5).
@@ -100,12 +101,17 @@ Note: `home_id` is a host-identifying value. It stays in the **live** result
   `rx_on_when_idle`, `relationship`, `extended_pan_id`, `ieee`, `nwk`,
   `permit_joining`, `depth`, `lqi`), `routes`, `entities` and
   `active_coordinator`. So neighbour and route data cost **no extra call**.
-- If ZHA is not loaded, `get_zha_gateway_proxy` raises
-  `ValueError("No gateway object exists")` (**verified** in that module), so the
-  failure must be classified, not surfaced as an unhandled error.
+- If ZHA has no gateway object, `get_zha_gateway_proxy` raises
+  `ValueError("No gateway object exists")` (`components/zha/helpers.py:1558-1559`,
+  **verified**); the `zha/devices` handler does not catch it, so the failure
+  must be classified (`gateway_unavailable`, §4.3), not surfaced as an
+  unhandled error.
+- Neighbour and route data are built inside **every** `zha/devices` reply, so
+  `detail=summary` only shrinks Engineering's response, not the Core read.
 - Zigbee today in this household is a **vendor hub, not Home Assistant ZHA**
-  (D8). The tool must return a classified `no_zigbee_integration` result for it,
-  never "healthy" and never an empty list that reads as healthy.
+  (D8). With no ZHA config entry the tool returns the classified
+  `no_integration` result (§4.3) for the Zigbee radio, never "healthy" and
+  never an empty list that reads as healthy.
 
 ### 3.3 Not covered: Zigbee2MQTT
 
@@ -115,25 +121,48 @@ That is a **stated gap**, not covered today by `ha-mcp` either (§7).
 
 ## 4. Tool shape
 
-A **separate read tool** `get_radio_health` (name proposed; **[JOSH]**), linked
-from `get_system_health`. Reasons: the system-health read is already large
-(HA Admin flagged a 61 KB response, E064), `get_system_health` is Builder B's
-(HAMCP-645) and not changed by this design except to add a pointer
-(`radio_health: "see get_radio_health"`), and radio health has its own
-integration states and paging.
+A **separate read tool** `get_radio_health` (name proposed; **[JOSH]**).
+
+Two health reads exist today and this design keeps them apart:
+
+- `get_system_health` is the **native HAMCP-591 summary**: schema
+  `system-health-v1` (`native_reads/contracts.py:315-316`), platform values for
+  `homeassistant`, `hassio` and `cloud` (`tools/native_reads.py:348-356`). It
+  carries **no** Z-Wave or ZHA section.
+- `ha_get_system_health` is the **delegated ha-mcp** read whose projection
+  holds the `zha_network` and `zwave_network` sections (§2). That is the
+  baseline this design replaces.
+
+Reasons for a separate tool: radio health has its own integration states and
+paging, and the capped delegated sections must not simply grow inside a
+summary read. A pointer field on `get_system_health` (for example
+`radio_health: "see get_radio_health"`) would **change the public schema
+`system-health-v1`**; it is an authorized schema addition only if Josh names it
+(**[JOSH]**), and the design does not depend on it. The delegated
+`ha_get_system_health` radio sections **remain** until `get_radio_health` is an
+admitted replacement; nothing is removed by this design alone. (An earlier
+draft cited a 61 KB system-health response and an evidence id for it; that
+claim is **withdrawn**, since this tree holds no such measurement.)
 
 - Arguments: `radio` (`zwave`, `zigbee`, or both by default), optional
   `entry_id`, optional continuation cursor, optional `detail`
-  (`summary` | `nodes`).
+  (`summary` | `nodes`; default `summary`, the baseline fields, §5).
+- **Entry selection.** The entry list comes from `config_entries/get` (domain
+  `zwave_js` or `zha`) before any radio command. With **more than one** entry
+  of a domain and no `entry_id`, the tool refuses with `ambiguous_entry`,
+  returns the entry ids and states, and dispatches **no** radio command until
+  one `entry_id` is chosen. An `entry_id` that is not in the list is
+  `entry_not_found`. Zero entries is `no_integration`.
 - Registration of the new WS commands in `search/core_contracts` /
   `clients/websocket.py` is a **protected** change (runtime registration and
   routing). The build needs Josh's named OK before touching them. **[JOSH]**.
 
 ### 4.1 Result
 
-Per radio: `integration_state` (`not_configured` | `not_loaded` |
-`loaded`), `source` (the command used), `read_at`, `complete` (boolean) and
-`completeness` text.
+Per radio: `outcome` (exactly one code from the closed set in §4.3),
+`source` (the command used), `read_at`, `complete` (boolean) and
+`completeness` text. Each radio is reported beside the other: one radio's
+classified non-success never hides the other radio's result.
 
 - **Z-Wave**: `controller` with the baseline fields (same names) and the
   additions in §5; `nodes[]` with the baseline fields; `total_count` is the true
@@ -149,15 +178,53 @@ household-scale network without paging; the budget exists only to bound output
 (AGENTS.md "bounded output"). A mutant that drops `next_cursor` or reports
 `complete: true` on a partial page must fail.
 
+A cursor is **bound** to the radio, the `entry_id`, the `detail` value and the
+snapshot it was issued from (the read time or a hash of the page-ordering
+data). A later page whose request differs in any of those is refused
+(`cursor_mismatch`), never answered from a different snapshot.
+
 ### 4.3 Classified results
 
-`not_configured` (no config entry for the domain), `not_loaded` (entry exists
-but is not loaded: setup retry, failed, disabled), `controller_offline`
-(Z-Wave JS server unreachable: `client.state` not connected),
-`gateway_unavailable` (ZHA not loaded or coordinator not ready),
-`partial_node_read` (some nodes missing fields), `command_unavailable` (the WS
-command is not registered on this Core), `permission_denied`. None is returned
-as an empty success. Unknown or malformed fields become `null` with a warning,
+One **closed set**, one code per outcome:
+
+| Code | Meaning |
+| --- | --- |
+| `ok` | read completed (`complete` says whether all pages were read) |
+| `no_integration` | `config_entries/get` shows **no** entry for the domain (`zwave_js` or `zha`) |
+| `ambiguous_entry` | more than one entry and no `entry_id` (§4); no radio command dispatched |
+| `entry_not_found` | the given `entry_id` is not in the list (Core `not_found`) |
+| `not_loaded` | the entry exists but its state is not `loaded` (setup retry, failed, disabled) |
+| `controller_offline` | Z-Wave only: the entry is loaded but the driver is not ready, or `client.state` is `disconnected` |
+| `gateway_unavailable` | ZHA only: the entry is loaded but there is no gateway object or the coordinator is not ready |
+| `partial_node_read` | some nodes are missing fields |
+| `command_unavailable` | the WS command is not registered on this Core |
+| `permission_denied` | the connection is not admin |
+| `read_error` | the command failed with an error result not otherwise classified (for example an exception inside the handler) |
+| `not_supported` | the radio path has no native read (Zigbee2MQTT, §7) |
+| `cursor_mismatch` | a continuation cursor does not match the request (§4.2) |
+
+The entry state is read from `config_entries/get` **before** the radio command
+and decides `no_integration` and `not_loaded`; the radio error then never needs
+message parsing.
+
+**Z-Wave not-ready paths (Core 2026.12.0, `zwave_js/api.py:272-291`).**
+`zwave_js/network_status` sends **no** `client.state` on these paths:
+
+- unknown entry: error `not_found` -> `entry_not_found`;
+- entry not `LOADED`: error `not_loaded` ("not loaded") -> `not_loaded`;
+- entry `LOADED` but `client.driver is None`: error `not_loaded` ("driver not
+  ready", `helpers.py:896-900` says the driver can be missing while the entry
+  is loaded) -> `controller_offline`. Because both messages share the error
+  code, the entry state read first (not the message text) separates them: a
+  `not_loaded` error with a **loaded** entry is `controller_offline`;
+- an exception inside the handler (for example from
+  `controller.async_get_state()`) is not wrapped in `async_handle_failed_command`
+  and arrives as an error result -> `read_error`;
+- a **success** payload whose `client.state` is `disconnected` ->
+  `controller_offline`.
+
+None is returned as an empty success, and none is `complete: true` with an
+empty node list. Unknown or malformed fields become `null` with a warning,
 never a default.
 
 ## 5. Baseline versus additions (**[JOSH]**)
@@ -168,7 +235,7 @@ never a default.
 | ZHA device baseline fields, uncapped | yes | one call | |
 | `ready`, `highest_security_class`, `has_firmware_update_cc` per node | no | free (same reply) | additive; extra fields only |
 | ZHA `neighbors`, `routes`, `active_coordinator` | no | free (same reply) | additive; larger response, so behind `detail=nodes` |
-| Z-Wave per-node statistics (`subscribe_node_statistics`) | no | one subscription per node | breaks "one call each"; needs a bounded fan-out like `read_system_health`'s subscription pattern |
+| Z-Wave per-node statistics (`subscribe_node_statistics`) | no | one subscription per node | breaks "one call each"; needs the bounded subscribe-read-unsubscribe fan-out below |
 | `network_neighbors` | no | RF off, can wedge older controllers | **excluded** |
 
 **Features-first**: the baseline plus the free additions, and per-node
@@ -177,6 +244,18 @@ exactly the baseline fields, uncapped. The free additions cost nothing but
 response size; the statistics fan-out is the only real design cost
 (per-node `device_id` lookup in the device registry and a bounded set of
 subscriptions). Josh decides whether any addition ships.
+
+**Statistics fan-out contract (only if Josh chooses it).** The pattern in
+`clients/websocket.py` `read_system_health` is **not** reusable per node: it is
+one command on one connection with no unsubscribe, and it closes the
+connection on every exit (`websocket.py:291-296`), which would close the shared
+Core connection. `zwave_js/subscribe_node_statistics` (`api.py:2966-3019`)
+answers with an empty command result and then the current statistics as an
+event. The fan-out therefore: resolves each node's `device_id`; subscribes;
+takes the **first** statistics event; **unsubscribes**; runs at most a stated
+number of nodes concurrently; and unsubscribes on success, on timeout and on
+error. The shared connection is never closed by a node read. The default
+`detail=summary` does not subscribe at all.
 
 ## 6. Privilege and exposure
 
@@ -192,8 +271,8 @@ be a loss, so it stays in the live result, **[JOSH]** if that should change).
 
 ## 7. Zigbee2MQTT gap
 
-Stated, not designed. Options: leave it a labelled gap (`zigbee2mqtt:
-not_supported`), or a **later** read built on MQTT entities of the bridge
+Stated, not designed. Options: leave it a labelled gap (the Zigbee radio
+reports `not_supported`, §4.3), or a **later** read built on MQTT entities of the bridge
 device. The household has no Zigbee2MQTT today, so this is not a loss against
 `ha-mcp`. **[JOSH]** if wanted.
 
@@ -202,9 +281,21 @@ device. The household has no Zigbee2MQTT today, so this is not a loss against
 1. More than 50 nodes and more than 50 ZHA devices are all returned (or
    paged with `complete: false`); a mutant restoring the cap must fail.
 2. `total_count` equals the true count on every page.
-3. Each classified state (§4.3) returns its own result; a mutant mapping
-   `not_configured` or `not_loaded` to an empty success must fail.
-4. No ZHA config entry returns `no_zigbee_integration`, never healthy.
+3. One fixture per code in §4.3, each with **one** expected code; a mutant
+   mapping `no_integration` or `not_loaded` to an empty success must fail.
+3a. Z-Wave not-ready paths with synthetic websocket errors: `not_found`,
+   `not_loaded` with an unloaded entry, `not_loaded` ("driver not ready") with
+   a loaded entry, an exception from the status call, and a success payload
+   with `client.state` `disconnected`. Each is a classified non-success and
+   none is `complete: true` with an empty node list.
+4. No ZHA config entry returns `no_integration` for the Zigbee radio, never
+   healthy; a Z-Wave failure fixture still returns the Zigbee result beside
+   it.
+4a. Two `zwave_js` (or two `zha`) entries and no `entry_id` return
+   `ambiguous_entry` with the entry ids and states and dispatch **no** radio
+   command; a mutant that picks the first entry must fail.
+4b. A cursor issued for another radio, entry, `detail` or snapshot is refused
+   with `cursor_mismatch`.
 5. Unknown node status is `unknown`, not defaulted; a mutant defaulting to
    `alive` must fail.
 6. `ws_server_url` is never returned; a mutant including it must fail.
@@ -214,7 +305,9 @@ device. The household has no Zigbee2MQTT today, so this is not a loss against
    reachability).
 9. The new WS commands are the only ones added to the allowlist; a mutant
    adding a write command must fail.
-10. The fan-out (if shipped) is bounded and cancels on timeout.
+10. The fan-out (if shipped) is bounded, takes the first event, and
+    unsubscribes on the success path, on timeout and on error; it never
+    closes the shared connection.
 
 ## 9. Proof and fixtures
 
@@ -234,10 +327,15 @@ device. The household has no Zigbee2MQTT today, so this is not a loss against
 
 - No live Home Assistant. The production Core version is unknown. Core
   `2026.12.0` is the only release read.
-- The zwave-js-server node status enum (library, not read).
+- The zwave-js-server node status enum (`zwave-js-server-python==0.75.0`, the
+  Core manifest pin; not present in the scratch tree, library not read).
+- Whether `client.version` is empty when the client is disconnected
+  (`api.py:529` asserts it before `client.state` is sent).
+- Whether the "driver not ready" and "not loaded" paths are distinguishable by
+  anything but the entry state (they share the error code).
 - Whether `zwave_js/network_status` needs the Z-Wave JS add-on running or only
-  the integration (a stopped add-on is expected to yield `controller_offline`;
-  **inferred**).
+  the integration (a stopped add-on is expected to yield `controller_offline`
+  or `not_loaded` depending on entry state; **inferred**).
 - Whether Engineering's WS user is admin in production (inferred from
   existing admin reads).
 - The per-node statistics fan-out cost on a large network.
@@ -245,8 +343,9 @@ device. The household has no Zigbee2MQTT today, so this is not a loss against
 
 ## 11. Notes for the release docs
 
-- Radio health moves from a section of the system-health read to its own tool;
-  the 50-item caps are removed.
+- Radio health gets its own tool; the 50-item caps are removed. The delegated
+  `ha_get_system_health` radio sections stay until the new tool is admitted as
+  their replacement.
 - Zigbee2MQTT is not covered, as before. A household without ZHA gets a
-  classified "no Zigbee integration" result.
+  classified `no_integration` result for the Zigbee radio.
 - Live Z-Wave proof is pending the network's existence.
