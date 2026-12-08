@@ -863,10 +863,14 @@ class _L4:
             ]
         if type(value) is str:
             return self._string(value, display, cpath, position)
+        if value is None:
+            # An include that was not read arrives as None; it is not a
+            # connection string and carries nothing to withhold.
+            return value
         if connection:
             self.account.record("connection_string")
             return self._mark(CONNECTION_STRING_MARKER)
-        if value is None or type(value) in (bool, int, float):
+        if type(value) in (bool, int, float):
             return value
         self.account.record("encoding")
         return self._mark(ENCODING_MARKER)
