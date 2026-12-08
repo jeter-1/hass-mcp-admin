@@ -21,24 +21,23 @@ sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 sys.path.insert(0, str(Path(__file__).parent))
 
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
-from ha_mcp_engineering.providers import upstream_dashboard  # noqa: E402
+from ha_mcp_engineering.providers import core_dashboard  # noqa: E402
+from ha_mcp_engineering.providers.core_dashboard import CORE_DASHBOARD  # noqa: E402
 from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UPSTREAM_DASHBOARD,
     _engineering_config_hash,
     _upstream_config_hash,
 )
+from ha_mcp_engineering.request_context import end_request  # noqa: E402
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
+from hamcp640_support import Socket, begin_core_request, native_dashboard, row  # noqa: E402
 from test_hamcp306_dashboard_read_size import (  # noqa: E402
-    DASHBOARD_VERSION,
     FIXED_TIMESTAMP,
     compact_size,
     fixed_timing,
     nested_dashboard,
-    payload_for,
 )
-from test_hamcp319_dashboard import catalog  # noqa: E402
-from test_rc3a_dashboard_provider import FakeTransport, handshake, settings  # noqa: E402
+from test_rc3a_dashboard_provider import settings  # noqa: E402
 
 
 URL_PATH = "home-admin-dashboard"
@@ -51,17 +50,18 @@ OLD_DATA_KEYS = {
     "engineering_config_hash",
     "estimated_serialized_size",
     "configuration_returned",
-    # HAMCP-371 N30 (ha-mcp 9.2.0 counts).
-    "fields_withheld",
-    "fields_dropped_by_policy",
-    "upstream_warnings_replaced",
 }
-UPSTREAM_ARGUMENTS = {
-    "url_path": URL_PATH,
-    "list_only": False,
-    "force_reload": True,
-    "include_screenshot": False,
-}
+# HAMCP-640 (architect ruling Q2): the native read has no delegated
+# envelope, so the three ha-mcp 9.2.0 counters are omitted. A disclosed
+# presentation difference; the values were always zero or not a Core fact.
+OMITTED_NATIVE_KEYS = {"fields_withheld", "fields_dropped_by_policy", "upstream_warnings_replaced"}
+# HAMCP-640: the native read sends one lovelace/config command for the
+# named dashboard, with no force and no delegated arguments.
+CORE_COMMANDS = [{"type": "lovelace/config", "url_path": URL_PATH}]
+
+
+def batches(socket):
+    return [call[1] for call in socket.calls if call[0] == "batch"]
 
 
 def deep_card(levels):
@@ -157,32 +157,27 @@ class DashboardSliceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         METRICS.reset()
         timestamp = patch.object(
-            upstream_dashboard, "_utc_now", return_value=FIXED_TIMESTAMP
+            core_dashboard, "_utc_now", return_value=FIXED_TIMESTAMP
         )
         timestamp.start()
         self.addCleanup(timestamp.stop)
 
-    async def asyncTearDown(self):
-        UPSTREAM_DASHBOARD.configure(settings(""))
-
     async def read(self, config=CONFIG, *, limit=LIMIT, dispatches=1, **selection):
         """Read through the public tool; return (rendered, result, transport)."""
 
-        transport = FakeTransport(
-            handshake_value=handshake(
-                tools=catalog(DASHBOARD_VERSION), version=DASHBOARD_VERSION
-            ),
-            payload=payload_for(config),
-        )
-        UPSTREAM_DASHBOARD.configure(
-            settings(response_size_limit=limit), transport=transport
-        )
-        with patch.object(
-            dashboard_tools, "SETTINGS", settings(response_size_limit=limit)
-        ), patch.object(dashboard_tools, "timing_since", fixed_timing(1.5)):
-            rendered = await dashboard_tools.get_dashboard_config(URL_PATH, **selection)
-        self.assertEqual(transport.tool_dispatch_count, dispatches)
-        return rendered, json.loads(rendered), transport
+        socket = Socket()
+        socket.listing = [row(URL_PATH)]
+        socket.bodies = {URL_PATH: config}
+        _telemetry, token = begin_core_request()
+        try:
+            with native_dashboard(socket), patch.object(
+                dashboard_tools, "SETTINGS", settings(response_size_limit=limit)
+            ), patch.object(dashboard_tools, "timing_since", fixed_timing(1.5)):
+                rendered = await dashboard_tools.get_dashboard_config(URL_PATH, **selection)
+        finally:
+            end_request(token)
+        self.assertEqual(len(batches(socket)), dispatches)
+        return rendered, json.loads(rendered), socket
 
     async def whole(self, config=CONFIG):
         _rendered, result, _transport = await self.read(config, limit=1_000_000)
@@ -192,7 +187,7 @@ class DashboardSliceTests(unittest.IsolatedAsyncioTestCase):
     async def sliced(self, config=CONFIG, **selection):
         _rendered, result, transport = await self.read(config, limit=1_000_000, **selection)
         self.assertTrue(result["success"], result)
-        self.assertEqual(transport.arguments, [UPSTREAM_ARGUMENTS])
+        self.assertEqual(batches(transport), [CORE_COMMANDS])
         return result
 
     async def refused(self, config=CONFIG, *, reason, **selection):
@@ -202,8 +197,9 @@ class DashboardSliceTests(unittest.IsolatedAsyncioTestCase):
         details = result["details"]
         self.assertEqual(details["selection_failure"], reason)
         self.assertEqual(details["failure_category"], "invalid_selection")
-        self.assertIs(details["upstream_dispatch_occurred"], True)
-        self.assertIs(result["metadata"]["upstream_dispatch_occurred"], True)
+        self.assertIs(details["core_dispatch_occurred"], True)
+        self.assertIs(details["upstream_dispatch_occurred"], False)
+        self.assertIs(result["metadata"]["upstream_dispatch_occurred"], False)
         self.assertNotIn("data", result)
         # No configuration text reaches a refusal.
         self.assertNotIn("synthetic_", rendered)
@@ -220,22 +216,24 @@ class DashboardSliceTests(unittest.IsolatedAsyncioTestCase):
             plain.replace(result["request_id"], "ID"),
             explicit.replace(_result["request_id"], "ID"),
         )
-        self.assertEqual(transport.arguments, [UPSTREAM_ARGUMENTS])
+        self.assertEqual(batches(transport), [CORE_COMMANDS])
         self.assertEqual(set(result["data"]), OLD_DATA_KEYS)
+        self.assertFalse(OMITTED_NATIVE_KEYS & set(result["data"]))
         self.assertEqual(result["data"]["configuration"]["views"][0], CONFIG["views"][0])
 
     async def test_gateway_callers_keep_the_three_argument_provider_call(self):
         # f3_dashboard/gateway.py calls the provider without a selection.
-        transport = FakeTransport(
-            handshake_value=handshake(
-                tools=catalog(DASHBOARD_VERSION), version=DASHBOARD_VERSION
-            ),
-            payload=payload_for(CONFIG),
-        )
-        UPSTREAM_DASHBOARD.configure(settings(response_size_limit=LIMIT), transport=transport)
-        result = await UPSTREAM_DASHBOARD.get_dashboard_config(
-            url_path=URL_PATH, force_reload=True, response_limit=LIMIT
-        )
+        socket = Socket()
+        socket.listing = [row(URL_PATH)]
+        socket.bodies = {URL_PATH: CONFIG}
+        _telemetry, token = begin_core_request()
+        try:
+            with native_dashboard(socket):
+                result = await CORE_DASHBOARD.get_dashboard_config(
+                    url_path=URL_PATH, force_reload=True, response_limit=LIMIT
+                )
+        finally:
+            end_request(token)
         self.assertEqual(set(result.data), OLD_DATA_KEYS)
         self.assertEqual(result.data["configuration"]["title"], "Synthetic panel")
 
@@ -397,14 +395,13 @@ class DashboardSliceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(details["unresolved_part"], depth)
 
     async def test_a_selection_refusal_is_not_a_provider_failure(self):
-        # The upstream read succeeded; only the caller's selection named
-        # nothing. Provider health must not record a failure or lose reach.
-        await self.refused(reason="view_not_found", view=7)
-        state = UPSTREAM_DASHBOARD._state
-        self.assertEqual(sum(state.failure_counts.values()), 0)
-        self.assertIsNone(state.last_failure_category)
-        self.assertIs(state.reachable, True)
-        self.assertNotEqual(state.session_state, "failed")
+        # The Core read succeeded; only the caller's selection named nothing.
+        # The refusal carries no read failure category and a later read of
+        # the same dashboard still succeeds.
+        details = await self.refused(reason="view_not_found", view=7)
+        self.assertNotIn("core_read_reason", details)
+        _rendered, result, _socket = await self.read(view=0)
+        self.assertTrue(result["success"], result)
 
     # --- refusals before any dispatch -----------------------------------
 
@@ -432,10 +429,10 @@ class DashboardSliceTests(unittest.IsolatedAsyncioTestCase):
         ]
         for selection in cases:
             with self.subTest(selection=selection):
-                _rendered, result, transport = await self.read(dispatches=0, **selection)
+                _rendered, result, socket = await self.read(dispatches=0, **selection)
                 self.assertFalse(result["success"])
                 self.assertEqual(result["error_code"], "invalid_request")
-                self.assertEqual(transport.arguments, [])
+                self.assertEqual(socket.calls, [])
 
 
 if __name__ == "__main__":
