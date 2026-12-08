@@ -259,12 +259,38 @@ class OpensOnlyTheOneFile(MountCase):
         try:
             with patch.object(reader, "MAX_FILE_BYTES", 100):
                 os.write(write_end, b"x" * 150)
-                with self.assertRaises(reader._Refused) as raised:
+                with self.assertRaises(ValueError) as raised:
                     reader._read_capped(read_end)
         finally:
             os.close(read_end)
             os.close(write_end)
-        self.assertEqual(raised.exception.cause, "storage_too_large")
+        self.assertEqual(raised.exception.args, ("storage_too_large",))
+
+    def test_a_stray_value_error_is_unreadable_and_its_text_is_not_returned(self):
+        # A refusal is a ValueError with one closed cause; any other
+        # ValueError (a defect) is an unexpected failure, closed as unreadable.
+        self.put(envelope([entry()]))
+        for args in (("synthetic secret text",), ("storage_unavailable", "extra"), ()):
+            with self.subTest(args=args):
+                with patch.object(reader, "_read_file", side_effect=ValueError(*args)):
+                    with self.assertLogs(reader._LOGGER, level=logging.WARNING) as logs:
+                        result = reader.read_entry_options()
+                self.assertFailed(result, "storage_unreadable")
+                self.assertNotIn("synthetic secret text", "\n".join(logs.output))
+
+    def test_a_closed_cause_value_error_keeps_its_cause(self):
+        with patch.object(reader, "_read_file", side_effect=reader._refusal("storage_too_large")):
+            self.assertFailed(reader.read_entry_options(), "storage_too_large")
+
+    def test_the_module_defines_no_exception_class(self):
+        # The package's exception-name registry is closed (HAMCP-570).
+        tree = ast.parse(Path(reader.__file__).read_text())
+        self.assertEqual(
+            [node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
+             and any(isinstance(base, ast.Name) and base.id.endswith(("Exception", "Error"))
+                     for base in node.bases)],
+            [],
+        )
 
     def test_a_read_error_is_unreadable(self):
         self.put(envelope([entry()]))

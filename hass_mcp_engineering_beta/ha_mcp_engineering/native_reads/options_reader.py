@@ -138,10 +138,12 @@ class _Withheld:
 WITHHELD = _Withheld()
 
 
-class _Refused(Exception):
-    def __init__(self, cause: str) -> None:
-        super().__init__(cause)
-        self.cause = cause
+def _refusal(cause: str) -> ValueError:
+    """A refusal is a plain ``ValueError`` whose one argument is a closed
+    cause. The module defines no exception class of its own: the package's
+    exception-name registry is closed (HAMCP-570)."""
+
+    return ValueError(cause)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,18 +190,25 @@ def read_entry_options(known_secrets: tuple[str, ...] = ()) -> OptionsRead:
     try:
         raw, mtime, basis = _read_file()
         return _parse(raw, mtime, basis, tuple(known_secrets))
-    except _Refused as exc:
-        _LOGGER.warning("Config entry options not read: %s", exc.cause)
-        return _failed(exc.cause)
+    except ValueError as exc:
+        cause = exc.args[0] if len(exc.args) == 1 else None
+        if cause in CAUSES:
+            _LOGGER.warning("Config entry options not read: %s", cause)
+            return _failed(cause)
+        return _unexpected(exc)
     except Exception as exc:  # noqa: BLE001 - fail closed; type name only.
-        log_event(
-            _LOGGER,
-            logging.WARNING,
-            "config_entry_options_read_failed",
-            "Config entry options read failed unexpectedly.",
-            context={"error_type": type(exc).__name__},
-        )
-        return _failed("storage_unreadable")
+        return _unexpected(exc)
+
+
+def _unexpected(exc: Exception) -> OptionsRead:
+    log_event(
+        _LOGGER,
+        logging.WARNING,
+        "config_entry_options_read_failed",
+        "Config entry options read failed unexpectedly.",
+        context={"error_type": type(exc).__name__},
+    )
+    return _failed("storage_unreadable")
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +229,7 @@ def _read_file() -> tuple[bytes, float, str]:
             return _read_capped(fd), status.st_mtime, basis
         finally:
             os.close(fd)
-    raise _Refused("storage_unavailable")
+    raise _refusal("storage_unavailable")
 
 
 def _open_storage_file(real: str) -> int:
@@ -248,8 +257,8 @@ def _open(name: str, flags: int, dir_fd: int | None) -> int:
         raise
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EISDIR, errno.ENXIO):
-            raise _Refused("storage_not_regular") from None
-        raise _Refused("storage_unreadable") from None
+            raise _refusal("storage_not_regular") from None
+        raise _refusal("storage_unreadable") from None
 
 
 def _check_open(fd: int, expected: str) -> os.stat_result:
@@ -257,11 +266,11 @@ def _check_open(fd: int, expected: str) -> os.stat_result:
         status = os.fstat(fd)
         link = os.readlink(f"{_PROC_DIR}/{fd}")
     except OSError:
-        raise _Refused("storage_unreadable") from None
+        raise _refusal("storage_unreadable") from None
     if not stat.S_ISREG(status.st_mode) or link != expected:
-        raise _Refused("storage_not_regular")
+        raise _refusal("storage_not_regular")
     if status.st_size > MAX_FILE_BYTES:
-        raise _Refused("storage_too_large")
+        raise _refusal("storage_too_large")
     return status
 
 
@@ -272,13 +281,13 @@ def _read_capped(fd: int) -> bytes:
         try:
             chunk = os.read(fd, min(_READ_CHUNK, MAX_FILE_BYTES + 1 - total))
         except OSError:
-            raise _Refused("storage_unreadable") from None
+            raise _refusal("storage_unreadable") from None
         if not chunk:
             break
         chunks.append(chunk)
         total += len(chunk)
     if total > MAX_FILE_BYTES:
-        raise _Refused("storage_too_large")
+        raise _refusal("storage_too_large")
     return b"".join(chunks)
 
 
@@ -298,18 +307,18 @@ def _parse(raw: bytes, mtime: float, basis: str, known_secrets: tuple[str, ...])
     try:
         document = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
     except (ValueError, RecursionError):
-        raise _Refused("storage_unparseable") from None
+        raise _refusal("storage_unparseable") from None
     if type(document) is not dict or document.get("key") != STORAGE_KEY:
-        raise _Refused("storage_shape_invalid")
+        raise _refusal("storage_shape_invalid")
     version, minor = document.get("version"), document.get("minor_version")
     if not _is_int(version) or not _is_int(minor):
-        raise _Refused("storage_shape_invalid")
+        raise _refusal("storage_shape_invalid")
     if version != STORAGE_VERSION or minor < MIN_STORAGE_MINOR:
-        raise _Refused("storage_version_unsupported")
+        raise _refusal("storage_version_unsupported")
     data = document.get("data")
     entries = data.get("entries") if type(data) is dict else None
     if type(entries) is not list:
-        raise _Refused("storage_shape_invalid")
+        raise _refusal("storage_shape_invalid")
     rule = _RuleK(known_secrets)
     kept: dict[str, StoredOptions] = {}
     skipped = 0
@@ -317,7 +326,7 @@ def _parse(raw: bytes, mtime: float, basis: str, known_secrets: tuple[str, ...])
         entry = _entry(rule, raw_entry)
         if entry is None or entry.entry_id in kept:
             if minor > KNOWN_STORAGE_MINOR:
-                raise _Refused("storage_shape_invalid")
+                raise _refusal("storage_shape_invalid")
             skipped += 1
             continue
         kept[entry.entry_id] = entry
