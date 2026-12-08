@@ -42,7 +42,7 @@ docs/HAMCP_481_NATIVE_SEARCH_DESIGN.md section 10.4).
 ## 3. Projections (closed)
 
 Every output key is named below. Every other Core key is dropped, never passed through. Text goes through the
-shared sanitizer and is capped at 1024 characters (as `helper_settings/contracts.py` `MAX_TEXT`).
+shared sanitizer and is capped at 1024 characters (as `helper_settings/contracts.py` `MAX_TEXT`); label and category text is capped at 8192 (`MAX_REGISTRY_TEXT`, HAMCP-601: ha-mcp does not shorten it; a cut is `truncated_text`).
 
 - Label row: `label_id`, `name`, `color`, `icon`, `description`, `created_at`, `modified_at`,
   `invalid_fields`.
@@ -60,7 +60,7 @@ shared sanitizer and is capped at 1024 characters (as `helper_settings/contracts
   `context` and every other attribute. An absent optional attribute is null, not drift (an integration
   scene has no `id` or `entity_id`).
 
-Member lists are capped (proposed 200 per row); a capped list sets `entity_ids_truncated: true` and the read is
+Member lists are capped (1000 per row, raised from 200 by HAMCP-601: ha-mcp keeps every member); a capped list sets `entity_ids_truncated: true` and the read is
 `partial` with `member_list_truncated`.
 
 ## 4. Inputs, bounds and paging

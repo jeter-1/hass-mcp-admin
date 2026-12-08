@@ -53,13 +53,14 @@ class _Tally:
 
 
 class _Cleaner:
-    def __init__(self, known_secrets: tuple) -> None:
+    def __init__(self, known_secrets: tuple, max_text: int = c.MAX_TEXT) -> None:
         self.known_secrets = tuple(known_secrets)
+        self.max_text = max_text
         self.registry = ReferenceMarkerRegistry()
 
     def __call__(self, value: Any, kind: type, tally: _Tally) -> Any:
         result = sanitize_untrusted_data(value, known_secrets=self.known_secrets,
-                                         max_string=c.MAX_TEXT, registry=self.registry)
+                                         max_string=self.max_text, registry=self.registry)
         if result.failed_closed or type(result.value) is not kind:
             raise c.refusal("sanitization_failed")
         tally.redacted += result.redacted_field_count
@@ -165,11 +166,11 @@ def _platform(entity_id: str, registry, invalid: list[str]) -> tuple[str | None,
 
 
 def _listing(rows: Iterable[tuple[str, Any]], reasons: set[str], position, *,
-             known_secrets: tuple, codec: CursorCodec) -> tuple:
+             known_secrets: tuple, codec: CursorCodec, max_text: int = c.MAX_TEXT) -> tuple:
     """``(clean, entries, digest, offset)``: the sanitized identities and the
     cursor's checked position in them."""
 
-    clean = _Cleaner(known_secrets)
+    clean = _Cleaner(known_secrets, max_text)
     entries = _identities(clean, rows, reasons)
     digest = paging.set_digest(codec, [entry[0] for entry in entries])
     offset = position.require_set(codec, digest, len(entries))
@@ -199,8 +200,8 @@ def _list(
     result when the caller needed the window before projecting.
     """
 
-    clean, entries, digest, offset = listing or _listing(rows, reasons, position,
-                                                         known_secrets=known_secrets, codec=codec)
+    clean, entries, digest, offset = listing or _listing(rows, reasons, position, known_secrets=known_secrets,
+                                                         codec=codec, max_text=contract.max_text)
 
     window, tallies, row_reasons = [], {}, {}
     for key, raw_id, row, id_tally in entries[offset: offset + request.limit]:

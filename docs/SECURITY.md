@@ -1844,7 +1844,7 @@ changes what `list_zones` returns; it adds no tool, permission, route,
 read or write path. A zone now returns its latitude and longitude
 unrounded and the ids of its persons and device trackers, read from the
 same `zone.*` state attributes as before. The ids use a group's member
-projection and cap (200, with `*_ids_truncated` and the partial reason
+projection and cap (1000, with `*_ids_truncated` and the partial reason
 `member_list_truncated`); a wrong-kind or out-of-range coordinate is
 withheld and named in `invalid_fields`; `personal_data` marks the personal
 fields a row carries. The state is still not read. The output passes the
