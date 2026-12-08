@@ -757,6 +757,22 @@ A Core slot also needs its lane-provenance fixture and contract-script support;
 the derivation refuses otherwise rather than skipping a lane. The window never changes
 admission policy, the signed registries or any upstream HOLD.
 
+Per-Core owner signing is retired for CI (HAMCP-656, Josh D17 Q-H). A rotation to a
+new current Core needs the reviewed binding, its lane fixture and passing Core
+evidence groups from `main`; the Core need not be signed in the registry first.
+Core evidence acceptance (`core_evidence_workflow.py` `acceptance_target`) follows
+the current slot, signed or not: an unsigned current takes the new reviewed anchor
+path over the newest signed entry below it. Holds and revocation stay: CI refuses a
+current or release Core the signed journal revokes or denies (`core_release_revoked`);
+CI blocks only on signed revocations, and runtime still enforces `surface_denied`.
+The handoff job only pushes `registry-candidates/<version>` as a record and
+dispatches no signing. The `LANE_CORES` and `PREDECESSORS` tables in the
+`scripts/core_*_local.py` lanes do not name a Core until it is signed, so local mode
+does not cover a rotated-but-unsigned current such as 2026.12.0.
+
+Window as of HAMCP-656 (release 2.16.0): Core current 2026.12.0, rollback 2026.11.3,
+no Core candidate.
+
 Alarmo acceptance, and the automation-baseline proof bound to it, runs in every
 real-HA lane whose Core slot is non-empty (HAMCP-159). Pull requests cover
 current and candidate; the full tier adds rollback. Each slot binds its exact

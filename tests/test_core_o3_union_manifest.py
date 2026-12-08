@@ -82,9 +82,10 @@ class UnionComparison(unittest.TestCase):
 
     def test_derived_acceptance_preparation_uses_real_release_hashes(self):
         import core_evidence_workflow as workflow
-        # HAMCP-505: acceptance follows the support window's current Core (2026.11.3 over the
-        # signed 2026.11.0); the fixture proof still covers every manifest path.
-        old, new = source("2026.11.0"), source("2026.11.3")
+        # HAMCP-656: acceptance follows the support window's current Core (the reviewed,
+        # unsigned 2026.12.0 over the newest signed 2026.11.3); the fixture proof still
+        # covers every manifest path.
+        old, new = source("2026.11.3"), source("2026.12.0")
         (ROOT / ".artifacts").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / ".artifacts") as tmp:
             root = Path(tmp)

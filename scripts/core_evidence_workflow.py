@@ -2,6 +2,7 @@
 import argparse
 import base64
 import copy
+from collections import namedtuple
 from dataclasses import asdict
 from datetime import datetime
 import json
@@ -155,6 +156,21 @@ def lanes_missing_anchor(version):
     return sorted(name for name in LANE_ANCHOR_MODULES if version not in importlib.import_module(name).REVIEWED_ANCHORS)
 
 
+# HAMCP-656 (Q-H, D17): CI follows the support window's current Core, signed or not, so a signature is no
+# longer what keeps a revoked Core out. The signed journal's revocations are, in acceptance and in main mode.
+REVOKED_REFUSAL = "core_release_revoked"
+
+
+def denied_core_versions(signed):
+    """Core versions the signed journal revokes or denies, keyed by release identity (server, version).
+
+    The runtime's registry-wide surface_denied (cache or witness write failure) is process state with no
+    journal field, so a revocation is the only denial CI can observe.
+    """
+    from prepare_core_release_registry import CORE_IDENTITY, retained_denials
+    return {version for identity, version in retained_denials(signed) if identity == CORE_IDENTITY}
+
+
 def refusal_message(proof):
     if proof["inherited"] is not False or not proof["differing_files"]:
         raise ValueError("not an O3 refusal")
@@ -166,7 +182,7 @@ def refusal_message(proof):
 def fail_refusal(directory):
     if (directory / "refusal.json").exists():
         reason = read_json(directory / "refusal.json")
-        message = reason["reason"] + ": " + ", ".join(reason["lanes"])
+        message = reason["reason"] + ": " + ", ".join(reason.get("lanes") or reason.get("versions", []))
     else:
         message = refusal_message(read_json(directory / "comparison.json"))
     summary(message)
@@ -260,12 +276,23 @@ def admit_withhold(withhold, acceptance, requested):
     return sorted(withhold)
 
 
-def acceptance_target(entries, window=None):
-    """HAMCP-505: pull_request acceptance follows the support window's current Core.
+# current: the support window's Core. signed_current: it is itself a signed entry. anchor_predecessor: the
+# signed entry the real negative compares against (the newest signed entry below the current Core).
+# fixture_target / fixture_predecessor: the signed pair the derived-path fixture row runs over;
+# synthetic: a version strictly between them that no signed entry uses.
+Acceptance = namedtuple("Acceptance", "current signed_current anchor_predecessor fixture_target "
+                                      "fixture_predecessor synthetic")
 
-    The target must be a signed entry with a signed predecessor (the newest signed entry
-    below it). The synthetic fixture predecessor is a version strictly between the two,
-    so no signed entry uses it: the target's previous patch, else the predecessor's next.
+
+def acceptance_target(entries, window=None, denied=frozenset()):
+    """HAMCP-505, HAMCP-656: pull_request acceptance follows the support window's current Core.
+
+    A signed current runs as a renewal (HAMCP-505). An unsigned current needs a reviewed binding and its
+    committed fixture (never a signature) and runs the HAMCP-489 new-reviewed-anchor path over the newest
+    signed entry below it; the derived-path fixture row then runs over that signed entry and its signed
+    predecessor. Either way a signed predecessor must exist, and a Core the signed journal revokes or
+    denies is refused. The synthetic fixture predecessor is a version strictly between the pair, so no
+    signed entry uses it: the target's previous patch, else the predecessor's next.
     """
     if window is None:
         from support_window import load
@@ -275,20 +302,30 @@ def acceptance_target(entries, window=None):
     version = current.get("version") if isinstance(current, dict) else None
     if not stable_version(version):
         raise ValueError("acceptance requires the support window's current Core")
+    if version in denied:
+        raise ValueError(REVOKED_REFUSAL + ": " + version)
     signed = {e["version"]: e for e in entries}
-    if version not in signed:
-        raise ValueError("acceptance requires a signed current Core: " + version)
-    older = [v for v in signed if version_key(v) < version_key(version)]
-    if not older:
-        raise ValueError("acceptance requires a signed predecessor below " + version)
-    predecessor = max(older, key=version_key)
-    low, high = version_key(predecessor), version_key(version)
+
+    def below(top):
+        older = [v for v in signed if version_key(v) < version_key(top)]
+        if not older:
+            raise ValueError("acceptance requires a signed predecessor below " + top)
+        return signed[max(older, key=version_key)]
+    if version in signed:
+        target = signed[version]; anchor = predecessor = below(version)
+    else:
+        from core_lane_bindings import REVIEWED_CORE_BINDINGS
+        if version not in REVIEWED_CORE_BINDINGS:
+            raise ValueError("acceptance requires a signed current Core or a reviewed binding: " + version)
+        anchor = below(version); target = anchor; predecessor = below(anchor["version"])
+    low, high = version_key(predecessor["version"]), version_key(target["version"])
     candidates = ([".".join(map(str, (*high[:2], high[2] - 1)))] if high[2] else []) \
         + [".".join(map(str, (*low[:2], low[2] + 1)))]
     synthetic = next((v for v in candidates if low < version_key(v) < high), None)
     if synthetic is None:
-        raise ValueError("acceptance has no free synthetic version between " + predecessor + " and " + version)
-    return signed[version], signed[predecessor], synthetic
+        raise ValueError("acceptance has no free synthetic version between "
+                         + predecessor["version"] + " and " + target["version"])
+    return Acceptance(version, version in signed, anchor, target, predecessor, synthetic)
 
 
 def prepare(directory, acceptance, requested, withhold=()):
@@ -303,31 +340,52 @@ def prepare(directory, acceptance, requested, withhold=()):
     signed, _ = journal(raw)
     entries = [e.to_mapping() for e in signed.accepted.entries]
     (directory / "predecessor.json").write_bytes(raw)
+    denied = denied_core_versions(signed)
     if acceptance:
-        target, predecessor, synthetic_version = acceptance_target(entries)
-        anchor, binding = bound_entry(target)
-        older = source(predecessor["version"], directory); newer = source(target["version"], directory)
-        if older["commit"] != predecessor["source_commit"]:
+        plan = acceptance_target(entries, denied=denied)
+        older_entry = plan.anchor_predecessor
+        older = source(older_entry["version"], directory)
+        if older["commit"] != older_entry["source_commit"]:
             raise ValueError("signed predecessor tag SHA mismatch")
+        newer = source(plan.current, directory)
+        if plan.signed_current:
+            anchor, binding = bound_entry(plan.fixture_target)
+            coverage_predecessor = plan.current
+            fixture_source = newer
+        else:
+            # HAMCP-656: no signature. The reviewed binding's committed fixture must equal the live source.
+            from core_lane_bindings import REVIEWED_CORE_BINDINGS, provenance_name
+            fixture = read_json(ROOT / "tests/fixtures" / provenance_name(plan.current))
+            if (fixture["version"], fixture["source_commit"], fixture["source_tree"],
+                    fixture["source_archive_sha256"]) != (plan.current, newer["commit"], newer["tree"],
+                                                          newer["archive_sha256"]):
+                raise ValueError("reviewed_binding_mismatch")
+            anchor = plan.current
+            binding = {"binding": asdict(REVIEWED_CORE_BINDINGS[plan.current]), "provenance": fixture}
+            coverage_predecessor = older_entry["version"]
+            fixture_source = older
         proof = compare_sources(older, newer)
         if proof["inherited"]:
             raise ValueError("real negative unexpectedly inherited")
         write(directory / "negative.json", proof)
         summary("Real negative: binding PR required — " + ", ".join(proof["differing_files"]))
-        ctx = new_context(anchor, binding, target["version"], "main")
+        if not plan.signed_current and (missing := lanes_missing_anchor(plan.current)):
+            raise ValueError(LANE_ANCHOR_REFUSAL + ": " + ", ".join(missing))
+        ctx = new_context(anchor, binding, coverage_predecessor, "main")
         write(directory / "coverage.json", ctx)
         # Synthetic predecessor source ONLY. The actual target, digest and version
-        # remain the target's; no fictitious image or fabricated real-tag identity is claimed.
-        identical = {**newer, "version": synthetic_version}
-        fixture_proof = compare_sources(identical, newer)
-        synthetic = copy.deepcopy(binding); synthetic["provenance"]["version"] = synthetic_version
-        derived = derive_binding(synthetic, binding["provenance"], fixture_proof)
-        fixture_ctx = new_context(anchor, derived, synthetic_version, "derived", fixture_proof, fixture=True)
+        # remain the signed target's; no fictitious image or fabricated real-tag identity is claimed.
+        fixture_anchor, fixture_binding = (anchor, binding) if plan.signed_current else bound_entry(plan.fixture_target)
+        identical = {**fixture_source, "version": plan.synthetic}
+        fixture_proof = compare_sources(identical, fixture_source)
+        synthetic = copy.deepcopy(fixture_binding); synthetic["provenance"]["version"] = plan.synthetic
+        derived = derive_binding(synthetic, fixture_binding["provenance"], fixture_proof)
+        fixture_ctx = new_context(fixture_anchor, derived, plan.synthetic, "derived", fixture_proof, fixture=True)
         write(directory / "fixture.json", fixture_ctx)
-        write(directory / "baseline.json", target)
+        write(directory / "baseline.json", plan.fixture_target)
         write(directory / "state.json", {"registry_exists": False, "acceptance": True, "withhold": []})
         rows = [matrix_row(ctx, "coverage"), matrix_row(fixture_ctx, "fixture")]
-        output(refused=False, run=True, release=target["version"], matrix=json.dumps({"include": rows}),
+        output(refused=False, run=True, release=plan.current, matrix=json.dumps({"include": rows}),
                groups=group_matrix(rows, []), registry_exists=False)
         return
     releases = discover_releases(entries, requested)
@@ -372,6 +430,13 @@ def prepare(directory, acceptance, requested, withhold=()):
     if version is None:
         summary("No eligible stable release (already published, pending, succeeded or terminally refused).")
         output(refused=False, run=False, release="none", matrix='{"include":[]} ', groups='{"include":[]}', registry_exists=exists)
+        return
+    if version in denied:
+        # HAMCP-656 C1: a release the signed journal revokes or denies is never assembled. Terminal, like O3.
+        write(directory / "refusal.json", {"reason": REVOKED_REFUSAL, "versions": [version]})
+        summary("Refused " + version + ": " + REVOKED_REFUSAL)
+        output(refused=True, run=False, release=version, matrix='{"include":[]}', groups='{"include":[]}',
+               registry_exists=exists)
         return
     candidates = [e for e in entries if version_key(e["version"]) < version_key(version)]
     if not candidates:
@@ -552,12 +617,14 @@ def assemble(directory, receipts, case):
         raise ValueError("no passing profiles; no candidate")
     entry = {**baseline, **ctx["provenance"], "capabilities": refs,
              "evidence_sha256": digest(canonical(evidence))}
-    if state["acceptance"]:
-        # Existing add renews the exact .3 entry; its original entry_id is retained.
-        entry["entry_id"] = baseline["entry_id"]
-    elif ctx["mode"] == "main" and ctx["predecessor"] != ctx["provenance"]["version"]:
-        # A new reviewed anchor (HAMCP-489): a reviewed name, never the fixture's disposable entry_id.
+    if ctx["mode"] == "main" and ctx["predecessor"] != ctx["provenance"]["version"]:
+        # A new reviewed anchor (HAMCP-489), in main mode or in acceptance of an unsigned current (HAMCP-656):
+        # a reviewed name, never the predecessor's entry_id and never the fixture's disposable one.
         entry["entry_id"] = "ha-core-" + ctx["provenance"]["version"] + "-reviewed-v1"
+    elif state["acceptance"]:
+        # A renewal (signed current, or the fixture row): existing add renews the exact signed entry,
+        # whose original entry_id is retained.
+        entry["entry_id"] = baseline["entry_id"]
     out = receipts / "candidate"; out.mkdir()
     write(out / "entry.json", entry); write(out / "core-review-evidence.json", evidence)
     subprocess.run([sys.executable, str(ROOT / "scripts/prepare_core_release_registry.py"), "add",

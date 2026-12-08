@@ -660,8 +660,8 @@ class Withholding(unittest.TestCase):
 class Handoff(unittest.TestCase):
     def test_fixed_targets_computed_hashes(self):
         r=e.handoff_request('2026.10.4',b'candidate',b'evidence',registry_exists=True,dry_run=False)
-        self.assertEqual(r['ref'],'registry-candidates/2026.10.4');self.assertEqual(r['workflow'],'core-release-registry-publish.yml');self.assertEqual(r['workflow_ref'],'main')
-        self.assertEqual(r['inputs'],{'core_version':'2026.10.4','candidate_ref':r['ref'],'candidate_sha256':e.digest(b'candidate'),'evidence_sha256':e.digest(b'evidence'),'dry_run':'false'})
+        # HAMCP-656 (D17): record only. The request names the candidate branch and nothing that dispatches signing.
+        self.assertEqual(r,{'ref':'registry-candidates/2026.10.4'})
     def test_pre_cutover_and_dry_run_never_handoff(self):
         for exists,dry in [(False,False),(False,True),(True,True)]:
             self.assertIsNone(e.handoff_request('2026.10.4',b'c',b'e',registry_exists=exists,dry_run=dry))
@@ -677,7 +677,7 @@ class Handoff(unittest.TestCase):
     def test_actual_push_and_dispatch_targets_static(self):
         tree=ast.parse((ROOT/'scripts/core_evidence_handoff.py').read_text())
         strings={x.value for x in ast.walk(tree) if isinstance(x,ast.Constant) and isinstance(x.value,str)}
-        self.assertIn('HEAD:refs/heads/',strings);self.assertIn('core-release-registry-publish.yml',strings)
+        self.assertIn('HEAD:refs/heads/',strings);self.assertNotIn('core-release-registry-publish.yml',strings)
         self.assertNotIn('--force',strings);self.assertNotIn('HEAD:refs/heads/registry',strings)
         self.assertIn('registry-candidates/',(ROOT/'scripts/core_release_evidence.py').read_text())
 
@@ -708,16 +708,12 @@ class HandoffExecution(unittest.TestCase):
                     if dry:
                         dispatch.assert_not_called();self.assertEqual(calls,[])
                     else:
-                        self.assertEqual(outcome,'dispatched-for-owner-approval')
-                        argv=dispatch.call_args.args[0]
-                        self.assertEqual(argv,['gh','workflow','run','core-release-registry-publish.yml','--repo',h.REPOSITORY,'--ref','main','--json'])
-                        inputs=json.loads(dispatch.call_args.kwargs['input'])
-                        self.assertEqual(inputs['candidate_sha256'],e.digest(candidate));self.assertEqual(inputs['evidence_sha256'],e.digest(evidence))
+                        self.assertEqual(outcome,'recorded-candidate-branch');dispatch.assert_not_called()
         pushes=[a for a in calls if 'push' in a]
         if existing or changed or dry:self.assertEqual(pushes,[])
         else:
             self.assertEqual(len(pushes),1);self.assertEqual(pushes[0][-1],'HEAD:refs/heads/registry-candidates/2026.10.4');self.assertNotIn('--force',pushes[0])
-    def test_new_branch_exact_push_and_dispatch(self):self.invoke()
+    def test_new_branch_exact_push_and_no_dispatch(self):self.invoke()
     def test_existing_identical_no_push(self):self.invoke(existing=True)
     def test_existing_different_no_push_or_dispatch(self):self.invoke(existing=True,changed=True)
     def test_dry_run_no_push_or_dispatch(self):self.invoke(dry=True)
@@ -794,6 +790,23 @@ class UnsignedAssembly(unittest.TestCase):
                 for name in e.LANE_GROUPS:
                     folder=receipts/w.producer_name(case,name)
                     self.assertEqual(evidence['receipt_sha256'][name],e.digest((folder/(name+'.json')).read_bytes()))
+
+    def test_main_mode_without_a_new_anchor_gets_no_reviewed_name(self):
+        # Only a release above its predecessor is a new reviewed anchor; predecessor == release keeps the provenance's entry_id (HAMCP-656).
+        import core_evidence_workflow as w
+        value = ctx('main'); value['predecessor'] = value['provenance']['version']
+        with tempfile.TemporaryDirectory() as tmp:
+            state = {'acceptance': False, 'registry_exists': True, 'withhold': []}
+            prepared, receipts, env, _ = assembly_inputs(Path(tmp), value, 'coverage', state=state)
+            seen = []
+            def add(command, check):
+                entry = e.read_json(Path(command[command.index('--entry') + 1]))
+                seen.append(entry['entry_id'])
+                Path(command[command.index('--output') + 1]).write_bytes(b'{}')
+            with patch.dict(os.environ, env, clear=True), patch.object(w.subprocess, 'run', add):
+                w.assemble(prepared, receipts, 'coverage')
+            self.assertEqual(seen, [value['provenance']['entry_id']])
+            self.assertNotEqual(seen, ['ha-core-2026.10.3-reviewed-v1'])
 
 
 class AssemblyProducerMap(unittest.TestCase):
@@ -1290,8 +1303,31 @@ class AcceptanceTarget(unittest.TestCase):
         values = dict(line.split('=', 1) for line in (root / 'out').read_text().splitlines())
         return root / 'prepared', values
 
-    def test_committed_window_selects_current_core_over_its_signed_predecessor(self):
+    def signed_current(self):
+        import copy, support_window
+        window = copy.deepcopy(support_window.load())
+        window['core']['current'] = {'version': '2026.11.3', 'image_index_digest':
+            'sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847'}
+        return patch.object(support_window, 'load', return_value=window)
+
+    def test_committed_window_takes_the_reviewed_anchor_over_its_newest_signed_core(self):
+        # HAMCP-656: the committed current 2026.12.0 is unsigned; its reviewed binding
+        # makes it a new reviewed anchor over the newest signed entry 2026.11.3.
         prepared, values = self.prepare()
+        self.assertEqual(values['release'], '2026.12.0')
+        negative = e.read_json(prepared / 'negative.json')
+        self.assertEqual((negative['predecessor'], negative['release'], negative['inherited']), ('2026.11.3', '2026.12.0', False))
+        self.assertEqual(len(negative['differing_files']), 160)
+        coverage, fixture = e.read_json(prepared / 'coverage.json'), e.read_json(prepared / 'fixture.json')
+        self.assertEqual((coverage['provenance']['version'], coverage['predecessor'], coverage['mode']), ('2026.12.0', '2026.11.3', 'main'))
+        self.assertEqual((fixture['predecessor'], fixture['mode'], fixture['fixture']), ('2026.11.2', 'derived', True))
+        self.assertEqual(fixture['provenance']['version'], '2026.11.3')
+        self.assertEqual(e.read_json(prepared / 'baseline.json')['version'], '2026.11.3')
+        self.assertEqual({r['ha_version'] for r in json.loads(values['matrix'])['include']}, {'2026.11.3', '2026.12.0'})
+
+    def test_signed_current_keeps_the_real_run_over_its_signed_predecessor(self):
+        with self.signed_current():
+            prepared, values = self.prepare()
         self.assertEqual(values['release'], '2026.11.3')
         negative = e.read_json(prepared / 'negative.json')
         self.assertEqual((negative['predecessor'], negative['release'], negative['inherited']), ('2026.11.0', '2026.11.3', False))
@@ -1312,8 +1348,11 @@ class AcceptanceTarget(unittest.TestCase):
                 ('2026.11.2', ('2026.11.0', '2026.11.2'), ('2026.11.0', '2026.11.1')),
                 ('2026.12.0', ('2026.11.3', '2026.12.0'), ('2026.11.3', '2026.11.4'))]:
             with self.subTest(current=current, signed=signed):
-                target, predecessor, synthetic = w.acceptance_target(self.entries(*signed), self.window(current))
-                self.assertEqual((target['version'], predecessor['version'], synthetic), (current, *expected))
+                plan = w.acceptance_target(self.entries(*signed), self.window(current))
+                self.assertTrue(plan.signed_current)
+                self.assertEqual((plan.fixture_target['version'], plan.fixture_predecessor['version'], plan.synthetic),
+                                 (current, *expected))
+                synthetic = plan.synthetic
                 self.assertNotIn(synthetic, signed)
 
     def test_refuses_missing_malformed_unsigned_or_unbracketed_current(self):
@@ -1325,7 +1364,7 @@ class AcceptanceTarget(unittest.TestCase):
                 ({'core': {'current': None}}, signed, W), ({'core': {'current': {}}}, signed, W),
                 (self.window('2026.11'), signed, W), (self.window('2026.11.3b0'), signed, W),
                 (self.window(20261103), signed, W),
-                (self.window('2026.12.0'), signed, 'signed current Core'),
+                (self.window('2026.12.1'), signed, 'reviewed binding'),
                 (self.window('2026.10.3'), signed, 'signed predecessor'),
                 (self.window('2026.11.3'), self.entries('2026.11.2', '2026.11.3'), 'no free synthetic'),
                 (self.window('2026.11.1'), self.entries('2026.11.0', '2026.11.1'), 'no free synthetic')]:
@@ -1339,10 +1378,11 @@ class AcceptanceTarget(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'support window malformed'):
                 self.prepare()
 
-    def test_window_naming_an_unsigned_current_refuses_prepare(self):
+    def test_window_naming_an_unreviewed_unsigned_current_refuses_prepare(self):
+        # HAMCP-656: unsigned is accepted only with a reviewed binding (tests/test_core_evidence_unsigned_current.py).
         import support_window
-        with patch.object(support_window, 'load', return_value=self.window('2026.12.0')):
-            with self.assertRaisesRegex(ValueError, 'signed current Core: 2026.12.0'):
+        with patch.object(support_window, 'load', return_value=self.window('2026.12.1')):
+            with self.assertRaisesRegex(ValueError, 'reviewed binding: 2026.12.1'):
                 self.prepare()
 
     def test_inherited_negative_refuses(self):
@@ -1350,14 +1390,14 @@ class AcceptanceTarget(unittest.TestCase):
         def source(version, *args):
             real = e.read_json(ROOT / 'docs/evidence/hamcp315/core-sources' / (version + '.json'))
             return {**same, **{k: real[k] for k in ('version', 'commit', 'tag_commit')}}
-        with self.assertRaisesRegex(ValueError, 'real negative unexpectedly inherited'):
+        with self.signed_current(), self.assertRaisesRegex(ValueError, 'real negative unexpectedly inherited'):
             self.prepare(source)
 
     def test_predecessor_tag_sha_mismatch_refuses(self):
         def source(version, *args):
             value = e.read_json(ROOT / 'docs/evidence/hamcp315/core-sources' / (version + '.json'))
             return {**value, 'commit': 'd' * 40} if version == '2026.11.0' else value
-        with self.assertRaisesRegex(ValueError, 'signed predecessor tag SHA mismatch'):
+        with self.signed_current(), self.assertRaisesRegex(ValueError, 'signed predecessor tag SHA mismatch'):
             self.prepare(source)
 
 class ManifestAndWorkflow(unittest.TestCase):
@@ -1390,7 +1430,12 @@ class ManifestAndWorkflow(unittest.TestCase):
         self.assertNotIn('github.token',json.dumps({k:v for k,v in w['jobs']['lane-groups'].items() if k!='steps'}))
         self.assertEqual(w['jobs']['lane-groups']['steps'][[s.get('name') for s in w['jobs']['lane-groups']['steps']].index(token[0])]['env'],
                          {'GH_TOKEN':'${{ github.token }}'})
-        self.assertEqual(w['jobs']['handoff']['permissions'],{'contents':'write','actions':'write'})
+        # HAMCP-656 (D17/D18): the handoff only pushes the record branch and dispatches nothing, so it
+        # holds contents: write and no actions permission.
+        self.assertEqual(w['jobs']['handoff']['permissions'],{'contents':'write'})
+        self.assertNotIn('actions',w['jobs']['handoff']['permissions'])
+        self.assertEqual([s.get('name') for s in w['jobs']['handoff']['steps']][-1],
+                         'Push fixed candidate branch (record only; no signing dispatch)')
         for name,job in w['jobs'].items():
             self.assertNotIn('environment',job);self.assertEqual(job['runs-on'],'ubuntu-24.04')
             # HAMCP-443 part C (#478 r1 F1): this workflow feeds signing, so a failed need must skip every job that needs it; an exception needs review.

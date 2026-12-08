@@ -284,11 +284,9 @@ def slot(value):
 
 
 def handoff_request(version, candidate, evidence, *, registry_exists, dry_run):
+    """HAMCP-656 (D17): the handoff only records the candidate branch; it never dispatches signing."""
     if not stable_version(version):
         raise ValueError("handoff requires an exact stable version")
     if dry_run or not registry_exists:
         return None
-    return {"ref": "registry-candidates/" + version, "workflow": "core-release-registry-publish.yml",
-            "workflow_ref": "main", "inputs": {"core_version": version,
-            "candidate_ref": "registry-candidates/" + version, "candidate_sha256": digest(candidate),
-            "evidence_sha256": digest(evidence), "dry_run": "false"}}
+    return {"ref": "registry-candidates/" + version}

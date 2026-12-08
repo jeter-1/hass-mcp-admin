@@ -762,21 +762,45 @@ for this already-listed release). Synthetic CI keys inside existing lanes test
 signature verification; no production key, signing environment or publication is
 used by acceptance.
 
-After cutover, a separate job with only `contents: write` and `actions: write`
-creates `registry-candidates/<version>` by a normal non-force push, containing
-only `core-candidate.json` and `core-review-evidence.json`. An existing branch
-with different content refuses. It dispatches only
-`core-release-registry-publish.yml` on `main`, with this run's computed candidate
-and evidence hashes and `dry_run=false`. That existing workflow still requires
-Josh's protected-environment approval before signing. HAMCP-279 does not change
-it. Before `registry` exists, or for manual dry-run/PR acceptance, artifacts are
-the only output: no candidate branch and no dispatch. The signed entry's evidence
-hash binds the O3 proof and withholding summary Josh reviews.
+After cutover, a separate job creates `registry-candidates/<version>` by a normal
+non-force push, containing only `core-candidate.json` and
+`core-review-evidence.json`. An existing branch with different content refuses.
+HAMCP-656 (Josh D17, Q-H): per-Core owner signing is retired for CI. The job is a
+record only: it dispatches nothing, and `core-release-registry-publish.yml` is no
+longer started by Core evidence preparation. The owner-gated registry workflow
+still exists for the registry operations that remain (add, revoke, extend) and
+still requires Josh's protected-environment approval before it signs anything. The
+candidate branch is a provenance record and the marker that the version was already
+assembled. Before `registry` exists, or for manual dry-run/PR acceptance, artifacts
+are the only output: no candidate branch. A signed entry's evidence hash still binds
+the O3 proof and withholding summary Josh reviews when he does sign.
+
+Signing retired for CI, holds and revocation kept (HAMCP-656). Rotating
+`ci/support-window.yaml` to a new current Core needs its reviewed binding in
+`scripts/core_lane_bindings.py`, its lane fixture and passing Core evidence groups
+from `main` (the evidence run), never a signature. PR acceptance follows the
+current slot whether or not the registry signs it: with a signed current it is the
+.3-style real run as before; with an unsigned current it takes the new reviewed
+anchor path over the newest signed entry below it (the predecessor and baseline,
+which the baseline proof still binds to a signed journal entry) and compares the
+committed lane fixture with the live source, refusing `reviewed_binding_mismatch`
+on any difference. It refuses with no reviewed binding, no signed predecessor or no
+free synthetic version. It calls no image provenance in acceptance (no `ghcr`
+access): the committed fixture is compared with the live source, the lanes pull by
+digest, and main mode still compares the live image. A current or release Core
+that the signed journal revokes or denies is refused with
+`core_release_revoked`, in acceptance and in main mode (keyed by Core identity and
+version from the retained denials). CI blocks only on signed revocations; runtime
+still enforces `surface_denied`, which is runtime-only process state with no
+journal field, so CI cannot see it. The signed registry still gates runtime
+admission. Local mode limit: `LANE_CORES` and `PREDECESSORS` in the
+`scripts/core_*_local.py` lanes do not name a Core until the registry signs it, so
+a rotated-but-unsigned current such as 2026.12.0 is not a local-mode Core there.
 
 Disable **Automated Core release evidence** in Actions to stop detection. Manual
-binding PRs and the existing signing runbook remain available. Disabling this
-workflow does not cancel an already-dispatched signing request; inspect and
-cancel that separate run before any owner approval if necessary. Never delete
+binding PRs and the existing signing runbook remain available. Preparation no
+longer dispatches signing (HAMCP-656); cancel any signing run dispatched before
+that change before any owner approval if necessary. Never delete
 `registry-candidates/*` branches, including in cleanup sweeps; compare retained
 bytes and the original run for recovery. No deployment or Core upgrade is authorized by candidate preparation.
 

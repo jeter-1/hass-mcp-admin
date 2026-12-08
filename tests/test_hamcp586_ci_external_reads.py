@@ -200,7 +200,8 @@ class CodeloadReadClassTests(unittest.TestCase):
         self.assertEqual({name: job.get("permissions") for name, job in evidence["jobs"].items()}, {
             "prepare": {"contents": "read", "actions": "read"}, "attempt": {},
             "refusal": {"contents": "read"}, "lane-groups": {"contents": "read"},
-            "lanes": {"contents": "read"}, "handoff": {"contents": "write", "actions": "write"}})
+            # HAMCP-656 (D18): the handoff dispatches nothing, so it drops actions: write.
+            "lanes": {"contents": "read"}, "handoff": {"contents": "write"}})
 
     def test_every_action_reference_in_both_workflows_is_a_full_commit(self):
         for name in WORKFLOWS:
