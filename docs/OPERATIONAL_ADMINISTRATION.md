@@ -17,6 +17,43 @@ existing proposal-only persistence boundary; invalid catalog, response, or
 identity evidence stops before persistence, and planning dispatches nothing.
 Beta 13's secure dependency pins and strict audit remain unchanged.
 
+## Native reload, restart and backup (HAMCP-644, release 2.16.0)
+
+Reload of one reviewed domain, Home Assistant restart and full-backup create
+no longer use ha-mcp. The sections below that name `ha_reload_core`,
+`ha_restart` and `ha_manage_backup` describe the earlier providers; they still
+document the persisted plan shapes the upgrade must recognise, but nothing in
+this build dispatches them. Their provider identity is the code-owned
+`direct_home_assistant_operational` provider (contract
+`direct-ha-operational-v1`, slug `home-assistant-core`), constructed like the
+direct helper-state provider: there is no release registry, catalog, add-on
+inventory or `ha_get_app` read behind it.
+
+Core's own WebSocket API receives one closed payload per operation:
+
+| Operation | Payload |
+| --- | --- |
+| reload | `call_service` `<domain>.reload` for `automation`, `script`, `input_boolean` or `input_number`; no service data, no target, no `entry_id` |
+| Home Assistant restart | `call_service` `homeassistant.restart`; no service data |
+| full backup | `backup/generate` to one local agent (`hassio.local` when present, else `backup.local`), Home Assistant only, no database; the password is Core's own default backup password (HAMCP-644 does not accept or invent one) |
+
+Dispatch order is the same at every send: all reads and payload decisions
+first; `before_dispatch`, whose failure propagates and proves nothing was sent;
+`mark_provider_send()` at the send boundary; then one send, never retried. A
+failure after that boundary that is not a Core response is
+`indeterminate_dispatch`; a Core response that refuses is
+`operation_rejected`. A client that proves the frame was never written is a
+`permission_failure` with nothing dispatched.
+
+The add-on restart (`restart_addon`) is unchanged: it stays on ha-mcp until the
+2.17 add-on build, and that provider is disclosed in plan and audit evidence.
+The lifecycle provider's only remaining operation is `restart_addon`.
+
+Upgrade note: a plan written before this build that was never dispatched for
+reload, restart or backup carries ha-mcp provider evidence. It fails closed at
+preflight (it cannot match native evidence) and must be re-planned. Plans that
+already dispatched keep their recorded evidence and recover normally.
+
 ## Beta 11 bounded restart reconciliation
 
 Restart recovery uses the durable task's persisted

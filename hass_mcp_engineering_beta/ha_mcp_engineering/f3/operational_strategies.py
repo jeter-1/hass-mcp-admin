@@ -32,6 +32,7 @@ from ..f3_configuration.adapter import (
     PREDISPATCH_READ_WINDOW,
     PredispatchAuthorityRefused,
 )
+from ..providers.native_operational import NATIVE_PROVIDER
 from .operational_models import (
     CAPABILITY_IDENTITIES,
     CONTROLLED_RELOAD,
@@ -116,6 +117,25 @@ def _provider_matches(
     planned: dict[str, Any], fresh: dict[str, Any], fields: tuple[str, ...]
 ) -> bool:
     return all(planned.get(field) == fresh.get(field) for field in fields)
+
+
+def _operational_provider_matches(
+    prepared: Any, fresh: dict[str, Any], legacy_fields: tuple[str, ...]
+) -> bool:
+    """Compare the planned provider with the fresh one under its own fields.
+
+    A plan bound to the code-owned native provider compares the complete
+    native evidence.  A plan persisted by an earlier build carries the ha-mcp
+    evidence; the fresh evidence is native, so it cannot match and that plan
+    fails closed (re-plan) instead of dispatching under another identity.
+    """
+
+    fields = (
+        HELPER_STATE_PROVIDER_FIELDS
+        if prepared.provider_id == NATIVE_PROVIDER
+        else legacy_fields
+    )
+    return _provider_matches(prepared.provider_evidence, fresh, fields)
 
 
 def _bounded_result(result: Any) -> tuple[str, tuple[str, ...], str]:
@@ -239,8 +259,8 @@ class FullBackupOperationStrategy(OperationalStrategy):
             return False, exc.category, ("provider_admission",), None
         provider = fresh.get("provider")
         baseline = fresh.get("baseline")
-        if not isinstance(provider, dict) or not _provider_matches(
-            prepared.provider_evidence, provider, BACKUP_PROVIDER_FIELDS
+        if not isinstance(provider, dict) or not _operational_provider_matches(
+            prepared, provider, BACKUP_PROVIDER_FIELDS
         ):
             return False, "exact_contract_mismatch", ("provider_contract",), fresh
         if not isinstance(baseline, dict):
@@ -381,8 +401,8 @@ class ControlledReloadOperationStrategy(OperationalStrategy):
             return False, exc.category, ("provider_or_home_assistant",), None
         provider = fresh.get("provider")
         baseline = fresh.get("baseline")
-        if not isinstance(provider, dict) or not _provider_matches(
-            prepared.provider_evidence, provider, LIFECYCLE_PROVIDER_FIELDS
+        if not isinstance(provider, dict) or not _operational_provider_matches(
+            prepared, provider, LIFECYCLE_PROVIDER_FIELDS
         ):
             return False, "exact_contract_mismatch", ("provider_contract",), fresh
         if not isinstance(baseline, dict):
@@ -632,8 +652,8 @@ class HomeAssistantRestartOperationStrategy(OperationalStrategy):
             return False, exc.category, ("home_assistant_identity",), None
         provider = fresh.get("provider")
         baseline = fresh.get("baseline")
-        if not isinstance(provider, dict) or not _provider_matches(
-            prepared.provider_evidence, provider, LIFECYCLE_PROVIDER_FIELDS
+        if not isinstance(provider, dict) or not _operational_provider_matches(
+            prepared, provider, LIFECYCLE_PROVIDER_FIELDS
         ):
             return False, "exact_contract_mismatch", ("provider_contract",), fresh
         if not isinstance(baseline, dict):

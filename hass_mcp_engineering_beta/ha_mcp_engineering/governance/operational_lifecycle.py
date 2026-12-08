@@ -16,6 +16,11 @@ from ..errors import (
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
+from ..providers.native_operational import (
+    NativeOperationalError,
+    NativeOperationalProvider,
+    NativeProviderEvidence,
+)
 from ..providers.operational_lifecycle import (
     OperationalDispatchResult,
     OperationalLifecycleProviderError,
@@ -102,7 +107,7 @@ class OperationalLifecycleGateway:
 
     def __init__(
         self,
-        provider: ReviewedOperationalLifecycleProvider,
+        provider: ReviewedOperationalLifecycleProvider | None,
         rest: HomeAssistantRestClient,
         websocket: HomeAssistantWebSocketClient,
         *,
@@ -113,7 +118,12 @@ class OperationalLifecycleGateway:
             Callable[[], Awaitable[SupervisorSelfAddonIdentity]] | None
         ) = None,
         sensitive_values: tuple[str, ...] = (),
+        native: NativeOperationalProvider | None = None,
     ) -> None:
+        # HAMCP-644: reload and Home Assistant restart use ``native`` when it
+        # is configured; the add-on restart and its reads stay on ``provider``
+        # (the reviewed ha-mcp provider) until the 2.17 add-on build.
+        self.native = native
         self.provider = provider
         self.rest = rest
         self.websocket = websocket
@@ -129,7 +139,7 @@ class OperationalLifecycleGateway:
         self, operation: str, target: str
     ) -> dict[str, Any]:
         try:
-            provider = await self.provider.probe(operation)
+            provider = await self._provider_for(operation).probe(operation)
             provider_evidence = provider.as_dict()
             if operation == "controlled_reload":
                 validation = await self.configuration_validation()
@@ -156,7 +166,7 @@ class OperationalLifecycleGateway:
                     raise LifecycleGatewayError(
                         "self_addon_identity_unavailable"
                     ) from None
-                addon = await self.provider.get_addon(target)
+                addon = await self._legacy().get_addon(target)
                 upstream_identity = addon.get(
                     "upstream_addon_identity"
                 )
@@ -232,11 +242,26 @@ class OperationalLifecycleGateway:
                 }
             else:
                 raise LifecycleGatewayError("invalid_request")
-        except OperationalLifecycleProviderError as exc:
+        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
             raise LifecycleGatewayError(
                 exc.category, dispatched=exc.dispatched
             ) from None
         return {"provider": provider_evidence, "baseline": baseline}
+
+    def _provider_for(self, operation: str) -> Any:
+        if self.native is not None and operation in {
+            "controlled_reload",
+            "restart_home_assistant",
+        }:
+            return self.native
+        return self._legacy()
+
+    def _legacy(self) -> ReviewedOperationalLifecycleProvider:
+        """The ha-mcp provider: add-on restart and its reads only."""
+
+        if self.provider is None:
+            raise LifecycleGatewayError("provider_unavailable")
+        return self.provider
 
     async def configuration_validation(self) -> dict[str, Any]:
         checked_at = datetime.now(timezone.utc).isoformat()
@@ -301,10 +326,10 @@ class OperationalLifecycleGateway:
         before_dispatch: Callable[[], None | Awaitable[None]],
     ) -> OperationalDispatchResult:
         try:
-            return await self.provider.reload(
+            return await self._provider_for("controlled_reload").reload(
                 target, before_dispatch=before_dispatch
             )
-        except OperationalLifecycleProviderError as exc:
+        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
             raise LifecycleGatewayError(
                 exc.category, dispatched=exc.dispatched
             ) from None
@@ -316,7 +341,7 @@ class OperationalLifecycleGateway:
         before_dispatch: Callable[[], None | Awaitable[None]],
     ) -> OperationalDispatchResult:
         try:
-            return await self.provider.restart_addon(
+            return await self._legacy().restart_addon(
                 slug, before_dispatch=before_dispatch
             )
         except OperationalLifecycleProviderError as exc:
@@ -330,10 +355,10 @@ class OperationalLifecycleGateway:
         before_dispatch: Callable[[], None | Awaitable[None]],
     ) -> OperationalDispatchResult:
         try:
-            return await self.provider.restart_home_assistant(
-                before_dispatch=before_dispatch
-            )
-        except OperationalLifecycleProviderError as exc:
+            return await self._provider_for(
+                "restart_home_assistant"
+            ).restart_home_assistant(before_dispatch=before_dispatch)
+        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
             raise LifecycleGatewayError(
                 exc.category, dispatched=exc.dispatched
             ) from None
@@ -387,7 +412,7 @@ class OperationalLifecycleGateway:
         provider_evidence: dict[str, Any],
     ) -> dict[str, Any]:
         try:
-            addon = await self.provider.get_addon(slug)
+            addon = await self._legacy().get_addon(slug)
         except OperationalLifecycleProviderError as exc:
             if exc.category in {
                 "provider_timeout",
@@ -513,7 +538,7 @@ class OperationalLifecycleGateway:
                     ),
                 )
             try:
-                admitted = await self.provider.probe("restart_addon")
+                admitted = await self._legacy().probe("restart_addon")
             except OperationalLifecycleProviderError as exc:
                 if exc.category in _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES:
                     return _upstream_binding_verification_result(
@@ -674,8 +699,10 @@ class OperationalLifecycleGateway:
             else None
         )
         try:
-            provider = await self.provider.probe("restart_home_assistant")
-        except OperationalLifecycleProviderError as exc:
+            provider = await self._provider_for(
+                "restart_home_assistant"
+            ).probe("restart_home_assistant")
+        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
             evidence = {
                 "failure_category": exc.category,
                 "home_assistant_reconnected": (
@@ -725,8 +752,9 @@ class OperationalLifecycleGateway:
             )
         ):
             mismatch.append("engineering_runtime")
-        if provider.server_version != (
-            baseline.get("runtime", {}).get("upstream_version")
+        if not isinstance(provider, NativeProviderEvidence) and (
+            provider.server_version
+            != baseline.get("runtime", {}).get("upstream_version")
         ):
             mismatch.append("upstream_identity")
         runtime_checks = {
@@ -918,13 +946,21 @@ class OperationalLifecycleGateway:
         }
 
     def health_snapshot(self) -> dict[str, Any]:
+        if self.provider is None:
+            return {
+                "provider": "upstream_operational_lifecycle",
+                "configured": False,
+                "operational_status": "unavailable",
+                "fallback_count": 0,
+                "fallback_policy": "none",
+            }
         return self.provider.health_snapshot()
 
     async def authoritative_provider_identity(self) -> dict[str, str]:
         """Expose only the exact bounded provider-lock identity evidence."""
 
         try:
-            return await self.provider.authoritative_provider_identity()
+            return await self._legacy().authoritative_provider_identity()
         except Exception:
             raise LifecycleGatewayError(
                 "upstream_addon_identity_unavailable"

@@ -66,9 +66,6 @@ from ha_mcp_engineering.configuration import (  # noqa: E402
     Settings,
     parse_upstream_dashboard_endpoint,
 )
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    ReviewedOperationalBackupProvider,
-)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     ReviewedOperationalLifecycleProvider,
 )
@@ -233,12 +230,6 @@ CLIENTS = {
     "fan": (_typed_transport(FanProvider), "read", READ_REQUESTS, False),
     "power": (_typed_transport(PowerProvider), "read", READ_REQUESTS, False),
     "helper": (_typed_transport(HelperProvider), "read", READ_REQUESTS, False),
-    "backup": (
-        _operational_transport(ReviewedOperationalBackupProvider),
-        "read",
-        READ_REQUESTS,
-        False,
-    ),
     "lifecycle": (
         _operational_transport(ReviewedOperationalLifecycleProvider),
         "read",

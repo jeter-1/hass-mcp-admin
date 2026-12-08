@@ -76,9 +76,8 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
 from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     ExecutionTaskState,
 )
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    OperationalBackupProviderError,
-    ReviewedOperationalBackupProvider,
+from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeOperationalProvider,
 )
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleProviderError,
@@ -194,9 +193,10 @@ ADMITTED_LIFECYCLE_PROBE_EXPECTATIONS = MappingProxyType(
                 "entry_id": "ha-mcp-v9.2.0-9de5bf6c",
                 "tools": MappingProxyType(
                     {
-                        "controlled_reload": ("ha_reload_core",),
+                        # HAMCP-644: reload, Home Assistant restart and
+                        # backup no longer dispatch through ha-mcp; only the
+                        # add-on restart keeps an upstream tool contract.
                         "restart_addon": ("ha_get_app", "ha_manage_app"),
-                        "restart_home_assistant": ("ha_restart",),
                     }
                 ),
             }
@@ -351,10 +351,7 @@ class _HeldDispositionRecordingTransport(McpReadGatewayTransport):
             self.validator_invoked = True
             try:
                 catalog_validator(catalog)
-            except (
-                OperationalBackupProviderError,
-                OperationalLifecycleProviderError,
-            ) as exc:
+            except OperationalLifecycleProviderError as exc:
                 self.validator_refusal_category = exc.category
                 self.validator_refusal_dispatched = exc.dispatched
                 raise
@@ -373,54 +370,25 @@ async def held_operational_provider_acceptance(
     endpoint: str,
     fixture_stats_url: str,
     settings: Settings,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Exercise each operational provider as its registry row disposes it.
+) -> dict[str, Any]:
+    """Exercise the lifecycle provider as its registry row disposes it.
 
     A held provider must refuse before any tool call. Where the row admits
     lifecycle (HAMCP-401 Phase 1: 9.2.0), the lifecycle probe must instead
     bind the reviewed contracts of the real image, again with no dispatch.
+
+    HAMCP-644: the held-backup lane is removed. Backup create no longer goes
+    through ha-mcp for any release, so there is no ha-mcp backup disposition
+    to hold; ``inspect_operational_backup`` proves the native backup path.
     """
 
-    dispositions = {
-        surface: release.provider_disposition(surface)
-        for surface in ("backup", "lifecycle")
-    }
+    disposition = release.provider_disposition("lifecycle")
     require(
-        dispositions["backup"] == "held"
-        and dispositions["lifecycle"] in {"held", "admitted"},
+        disposition in {"held", "admitted"},
         "unreviewed operational provider authority was not held",
     )
-    lifecycle_held = dispositions["lifecycle"] == "held"
+    lifecycle_held = disposition == "held"
     before = fixture_stats(fixture_stats_url)
-    backup_transport = _HeldDispositionRecordingTransport(
-        endpoint,
-        timeout_seconds=30.0,
-        client_version=SERVER_VERSION,
-    )
-    backup = ReviewedOperationalBackupProvider()
-    backup.configure(
-        settings,
-        transport=backup_transport,
-    )
-    backup_dispatch_prepared = False
-
-    async def prepare_backup_dispatch() -> None:
-        nonlocal backup_dispatch_prepared
-        backup_dispatch_prepared = True
-
-    try:
-        await backup.create_full_backup(
-            "Exact held 8.4.1 backup",
-            before_dispatch=prepare_backup_dispatch,
-        )
-    except OperationalBackupProviderError as exc:
-        require(
-            exc.dispatched is False,
-            "held backup provider did not fail before dispatch",
-        )
-    else:
-        raise AcceptanceFailure("held backup provider became actionable")
-
     if lifecycle_held:
         lifecycle_transport = _HeldDispositionRecordingTransport(
             endpoint,
@@ -450,29 +418,6 @@ async def held_operational_provider_acceptance(
             )
         else:
             raise AcceptanceFailure("held lifecycle provider became actionable")
-    else:
-        lifecycle_result = await admitted_lifecycle_probe_acceptance(
-            release,
-            endpoint=endpoint,
-            settings=settings,
-        )
-
-    backup_health = backup.health_snapshot()
-    require(
-        backup_transport.validator_invoked
-        and backup_transport.validator_refusal_category
-        == "provider_held"
-        and backup_transport.validator_refusal_dispatched is False,
-        "backup provider did not enforce the held release disposition",
-    )
-    require(
-        backup_health.get("request_count") == 1
-        and backup_health.get("dispatch_count") == 0
-        and backup_health.get("fallback_count") == 0
-        and backup_dispatch_prepared is False,
-        "held backup provider accounting changed",
-    )
-    if lifecycle_held:
         lifecycle_health = lifecycle.health_snapshot()
         require(
             lifecycle_transport.validator_invoked
@@ -496,13 +441,19 @@ async def held_operational_provider_acceptance(
         )
         lifecycle_result = {
             "status": "quarantined",
-            "provider_disposition": dispositions["lifecycle"],
+            "provider_disposition": disposition,
             "provider_attempt_count": 1,
             "provider_dispatch_count": sum(
                 (lifecycle_health.get("dispatch_counts") or {}).values()
             ),
             "fallback_count": lifecycle_health.get("fallback_count"),
         }
+    else:
+        lifecycle_result = await admitted_lifecycle_probe_acceptance(
+            release,
+            endpoint=endpoint,
+            settings=settings,
+        )
     after = fixture_stats(fixture_stats_url)
     require(
         before.get("rest_reads") == after.get("rest_reads")
@@ -514,18 +465,7 @@ async def held_operational_provider_acceptance(
         == after.get("websocket_mutations"),
         "held operational provider reached Home Assistant",
     )
-    return (
-        {
-            "status": "quarantined",
-            "provider_disposition": dispositions["backup"],
-            "provider_attempt_count": 1,
-            "provider_dispatch_count": backup_health.get(
-                "dispatch_count"
-            ),
-            "fallback_count": backup_health.get("fallback_count"),
-        },
-        lifecycle_result,
-    )
+    return lifecycle_result
 
 
 async def admitted_lifecycle_probe_acceptance(
@@ -2676,20 +2616,19 @@ async def inspect_operational_backup(
         destructive_services=frozenset(),
         upstream_dashboard_mcp_url=upstream_endpoint,
     )
-    provider = ReviewedOperationalBackupProvider()
-    provider.configure(settings)
-    gateway = BackupAdministrationGateway(
-        provider,
-        HomeAssistantWebSocketClient(settings),
-    )
+    # HAMCP-644: backup create is native; it does not select an upstream
+    # release, so there is no ha-mcp version or entry to bind here.
+    websocket = HomeAssistantWebSocketClient(settings)
+    provider = NativeOperationalProvider(websocket)
+    gateway = BackupAdministrationGateway(provider, websocket)
     planning = await gateway.planning_evidence()
     provider_evidence = planning.get("provider") or {}
     require(
-        provider_evidence.get("server_version")
-        == expected_upstream_version
-        and provider_evidence.get("compatibility_entry_id")
-        == release.entry_id,
-        "operational provider selected the wrong reviewed release",
+        provider_evidence.get("provider") == "direct_home_assistant_operational"
+        and provider_evidence.get("provider_operation")
+        == "ha_ws_backup_generate"
+        and provider_evidence.get("fallback_occurred") is False,
+        "operational backup provider evidence was not the native contract",
     )
     dispatch_persisted = False
 
@@ -2741,11 +2680,13 @@ async def inspect_operational_backup(
         },
         "the pinned image received arguments outside the reviewed contract",
     )
+    # The native provider keeps no dispatch counter; the fixture's own
+    # create log above is the one-dispatch proof.
     health = provider.health_snapshot()
     require(
-        health.get("dispatch_count") == 1
-        and health.get("fallback_count") == 0,
-        "operational provider accounting or fallback policy changed",
+        health.get("fallback_count") == 0
+        and health.get("fallback") == "none",
+        "operational provider fallback policy changed",
     )
     require(
         not after.get("http_mutations")
@@ -2755,10 +2696,8 @@ async def inspect_operational_backup(
     return {
         "proposal_only": True,
         "provider": provider_evidence.get("provider"),
-        "compatibility_entry_id": provider_evidence.get(
-            "compatibility_entry_id"
-        ),
-        "dispatch_count": health.get("dispatch_count"),
+        "provider_operation": provider_evidence.get("provider_operation"),
+        "observed_create_count": len(creates) - creates_before,
         "verified_backup_id": verification.get("evidence", {}).get(
             "backup_id"
         ),
@@ -3376,6 +3315,15 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         prohibited_optional=optional_on_wire - optional_exposed,
         stock_wire=not optional_on_wire,
     )
+    operational_backup = await inspect_operational_backup(
+        upstream_endpoint=args.upstream_endpoint,
+        engineering_endpoint=args.engineering_endpoint,
+        fixture_stats_url=args.fixture_stats_url,
+        ha_url=args.ha_url,
+        ha_token=args.ha_token,
+        expected_upstream_version=args.expected_upstream_version,
+        release=release,
+    )
     if args.expected_upstream_version in APP_TOOL_TRANSITION_VERSIONS:
         held_settings = Settings(
             ha_url=args.ha_url,
@@ -3388,25 +3336,13 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             destructive_services=frozenset(),
             upstream_dashboard_mcp_url=args.upstream_endpoint,
         )
-        (
-            operational_backup,
-            operational_lifecycle,
-        ) = await held_operational_provider_acceptance(
+        operational_lifecycle = await held_operational_provider_acceptance(
             release,
             endpoint=args.upstream_endpoint,
             fixture_stats_url=args.fixture_stats_url,
             settings=held_settings,
         )
     else:
-        operational_backup = await inspect_operational_backup(
-            upstream_endpoint=args.upstream_endpoint,
-            engineering_endpoint=args.engineering_endpoint,
-            fixture_stats_url=args.fixture_stats_url,
-            ha_url=args.ha_url,
-            ha_token=args.ha_token,
-            expected_upstream_version=args.expected_upstream_version,
-            release=release,
-        )
         operational_lifecycle = await inspect_operational_lifecycle(
             upstream_endpoint=args.upstream_endpoint,
             configured_upstream_endpoint=(

@@ -1071,7 +1071,7 @@ Completeness: **partial**. Inventory readable; create only on admitted upstream 
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
-| `create_backup_plan` | create | governed plan, exact-hash approval | upstream:ha_manage_backup via upstream_operational_backup; disposition held on 9.2.0; 7.14.1-9.1.2 are retired rows that refuse as unknown versions | Create full backup only; fixed args scope snapshot/action create; restore and delete disallowed. | `governance.py` `create_backup_plan":`<br>`operational_backup.py` `REQUIRED_TOOL =`<br>`operational_backup.py` `restore_allowed` |
+| `create_backup_plan` | create | governed plan, exact-hash approval | native: direct_home_assistant_operational (direct-ha-operational-v1); code-owned evidence, no ha-mcp release, catalog or add-on identity | Create full backup only through Core WebSocket backup/generate to one local agent; restore and delete disallowed. | `governance.py` `create_backup_plan":`<br>`native_operational.py` `def backup_payload(`<br>`native_operational.py` `"arbitrary_selection_allowed": False,` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
@@ -1153,13 +1153,13 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
-| `create_home_assistant_restart_plan` | restart | governed plan, exact-hash approval | upstream:ha_restart via lifecycle; admitted 7.14.1-8.1.1 and 9.2.0, held 8.2.0-9.1.2 | Requires check_config pass; ha_restart physical_or_high_risk_action with no adapter at 8.6.0. | `governance.py` `create_home_assistant_restart_plan":`<br>`operational_lifecycle.py` `HA_RESTART_TOOL =` |
-| `create_reload_plan` | reload | governed plan; RELOAD_TARGETS automation, script, input_boolean, input_number | upstream:ha_reload_core; same disposition as above | Four domains only. | `governance.py` `create_reload_plan":`<br>`operational_lifecycle.py` `RELOAD_TARGETS =` |
+| `create_home_assistant_restart_plan` | restart | governed plan, exact-hash approval | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.restart | Requires check_config pass; one closed payload, no service data. The add-on restart (restart_addon) stays on ha-mcp until the 2.17 add-on build. | `governance.py` `create_home_assistant_restart_plan":`<br>`native_operational.py` `def restart_payload(` |
+| `create_reload_plan` | reload | governed plan; NATIVE_RELOAD_DOMAINS automation, script, input_boolean, input_number | native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service <domain>.reload | Four domains only; one fixed reload service each, no service data. | `governance.py` `create_reload_plan":`<br>`native_operational.py` `NATIVE_RELOAD_DOMAINS = {` |
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
-| RCG-091 | Restart/reload at ha-mcp 8.2.0+ (lifecycle held) | upstream_admission | Review and admit lifecycle disposition for current ha-mcp. | - |
-| RCG-092 | Other reload domains | feature_work | Extend RELOAD_TARGETS with negative tests. | - |
+| RCG-091 | Add-on restart at ha-mcp 8.2.0+ (lifecycle held; Home Assistant restart and reload are native) | upstream_admission | Native add-on restart arrives with the 2.17 add-on build; until then it stays on ha-mcp. | - |
+| RCG-092 | Other reload domains | feature_work | Extend NATIVE_RELOAD_DOMAINS with negative tests. | - |
 
 ### Tools that read no Home Assistant data source directly
 
@@ -1251,7 +1251,7 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 207 | `2ba886e585136666` |
+| tool_catalog | 207 | `d66cf3e744091dac` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
 | provider_registry | 273 | `5e8ebe9d83a1349e` |

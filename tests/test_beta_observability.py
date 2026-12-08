@@ -108,7 +108,6 @@ def preserve_create_application_state(test):
         application.CORE_READMISSION,
         application.UPSTREAM_READ_GATEWAY,
         application.UPSTREAM_DASHBOARD,
-        application.UPSTREAM_OPERATIONAL_BACKUP,
         application.UPSTREAM_OPERATIONAL_LIFECYCLE,
         application.DEPENDENCY_ANALYSIS,
         application.RELIABILITY_ANALYSIS,

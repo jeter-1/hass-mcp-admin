@@ -64,6 +64,10 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
 from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     RESERVED_TASK_STATES,
 )
+from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeOperationalProvider,
+    native_provider_evidence,
+)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     APP_ACTION_TOOL,
     APP_READ_TOOL,
@@ -123,6 +127,10 @@ class LegacyGateway:
 
 
 def provider_evidence(operation: str) -> dict:
+    # HAMCP-644: reload and Home Assistant restart carry the code-owned native
+    # evidence; only the add-on restart still names ha-mcp.
+    if operation in ("controlled_reload", "restart_home_assistant"):
+        return native_provider_evidence(operation)
     constraints = {
         "controlled_reload": {
             "target_allowlist": [
@@ -218,6 +226,9 @@ def lifecycle_settings(endpoint: str) -> Settings:
 
 class FakeLifecycleGateway:
     def __init__(self) -> None:
+        # The code-owned native reload/restart provider (HAMCP-644); health
+        # only, since this fake dispatches without a WebSocket.
+        self.native = NativeOperationalProvider(None)
         self.dispatch_count = 0
         self.planning_count = 0
         self.verification_count = 0
@@ -2803,7 +2814,7 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metrics["verified_successes"], 1)
         self.assertEqual(
             metrics["provider_identity"],
-            "upstream_operational_lifecycle",
+            "direct_home_assistant_operational",
         )
         self.assertEqual(metrics["provider_availability"], "available")
         self.assertEqual(metrics["provider_contract_status"], "exact")
@@ -4816,7 +4827,9 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             ).tzinfo
         )
 
-    async def test_only_constructed_reload_restart_arguments_are_dispatched(self):
+    async def test_only_constructed_addon_restart_arguments_are_dispatched(self):
+        # HAMCP-644: reload and Home Assistant restart are native and have no
+        # ha-mcp method any more; the add-on restart is the only dispatch left.
         provider = ReviewedOperationalLifecycleProvider()
         transport = transport_920()
         provider._transport = transport
@@ -4826,19 +4839,18 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         async def before_dispatch():
             dispatched.append(True)
 
-        await provider.reload(
-            "automation", before_dispatch=before_dispatch
-        )
+        self.assertFalse(hasattr(provider, "reload"))
+        self.assertFalse(hasattr(provider, "restart_home_assistant"))
+        for removed in ("controlled_reload", "restart_home_assistant"):
+            with self.assertRaises(OperationalLifecycleProviderError) as raised:
+                await provider.probe(removed)
+            self.assertEqual(raised.exception.category, "invalid_request")
         await provider.restart_addon(
             "local_test_addon", before_dispatch=before_dispatch
-        )
-        await provider.restart_home_assistant(
-            before_dispatch=before_dispatch
         )
         self.assertEqual(
             transport.calls,
             [
-                ("ha_reload_core", {"target": "automations"}),
                 (
                     APP_ACTION_TOOL,
                     {
@@ -4846,19 +4858,15 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                         "action": "restart",
                     },
                 ),
-                ("ha_restart", {"confirm": True}),
             ],
         )
-        self.assertEqual(len(dispatched), 3)
+        self.assertEqual(len(dispatched), 1)
         self.assertEqual(provider.health_snapshot()["fallback_count"], 0)
 
-    async def test_unknown_targets_and_catalog_drift_fail_before_dispatch(self):
+    async def test_catalog_drift_fails_before_dispatch(self):
         provider = ReviewedOperationalLifecycleProvider()
         transport = transport_920()
         provider._transport = transport
-        with self.assertRaises(OperationalLifecycleProviderError) as raised:
-            await provider.reload("all", before_dispatch=lambda: None)
-        self.assertEqual(raised.exception.category, "invalid_request")
         exact = transport.catalog
         # HAMCP-436: structural catalog drift (an unreviewed tool name) and
         # drift on the dispatched tool both refuse before dispatch.
@@ -4866,7 +4874,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         extra.append({**extra[0], "name": "ha_unreviewed_extra"})
         dispatched_drift = [
             {**item, "description": "drift"}
-            if item.get("name") == "ha_restart"
+            if item.get("name") == APP_ACTION_TOOL
             else item
             for item in exact.tools
         ]
@@ -4882,8 +4890,8 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(
                 OperationalLifecycleProviderError
             ) as raised:
-                await provider.restart_home_assistant(
-                    before_dispatch=lambda: None
+                await provider.restart_addon(
+                    "local_test_addon", before_dispatch=lambda: None
                 )
             self.assertEqual(raised.exception.category, "catalog_mismatch")
             self.assertEqual(transport.calls, [])
@@ -4902,11 +4910,12 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                     "isError": False,
                 }
                 provider._transport = transport
+                await provider.probe("restart_addon")
                 with self.assertRaises(
                     OperationalLifecycleProviderError
                 ) as raised:
-                    await provider.reload(
-                        "automation",
+                    await provider.restart_addon(
+                        "local_test_addon",
                         before_dispatch=lambda: None,
                     )
                 self.assertTrue(raised.exception.dispatched)

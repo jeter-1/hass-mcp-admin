@@ -452,7 +452,7 @@ class RC1PublicContractTests(unittest.TestCase):
                 "additive": True,
                 "operation_class": "proposal",
                 "routing": "engineering_native",
-                "provider": "upstream_operational_backup",
+                "provider": "direct_home_assistant_operational",
                 "policy": "governed_full_backup_create_proposal",
                 "fallback": "none",
                 "external_approval_required": True,

@@ -134,6 +134,11 @@ from ..governance.helper_state import (
     helper_state_provider_evidence,
 )
 from ..governance.normalize import stable_hash
+from ..providers.native_operational import (
+    NATIVE_PROVIDER,
+    NATIVE_PROVIDER_SLUG,
+    native_provider_evidence,
+)
 from ..governance import configuration_rollback_eligibility as inverse_eligibility
 from ..governance.policy import POLICY_VERSION
 from ..governance.entity_metadata import (
@@ -1062,6 +1067,36 @@ def _direct_helper_identity(operation: Any) -> dict[str, str]:
     return {
         "slug": HELPER_STATE_PROVIDER_SLUG,
         "evidence_hash": stable_hash(helper_state_provider_evidence()),
+    }
+
+
+_NATIVE_OPERATIONAL_OPERATIONS = frozenset(
+    {
+        ChangeOperation.CREATE_FULL_BACKUP,
+        ChangeOperation.CONTROLLED_RELOAD,
+        ChangeOperation.RESTART_HOME_ASSISTANT,
+    }
+)
+
+
+def _native_operational_identity(plan: Any) -> dict[str, str] | None:
+    """The code-owned identity of a plan bound to the native provider.
+
+    HAMCP-644: reload, Home Assistant restart and backup create no longer read
+    the ``ha_get_app`` add-on identity.  A plan persisted by an earlier build
+    still names the ha-mcp provider and keeps the add-on identity path.
+    """
+
+    if plan.operation not in _NATIVE_OPERATIONAL_OPERATIONS:
+        return None
+    operational = getattr(plan, "operational", None)
+    if getattr(operational, "provider", None) != NATIVE_PROVIDER:
+        return None
+    return {
+        "slug": NATIVE_PROVIDER_SLUG,
+        "evidence_hash": stable_hash(
+            native_provider_evidence(plan.operation.value)
+        ),
     }
 
 
@@ -3061,6 +3096,8 @@ class F3RuntimeIntegration:
 
         if plan.operation in _DIRECT_HELPER_OPERATIONS:
             identity = _direct_helper_identity(plan.operation)
+        elif _native_operational_identity(plan) is not None:
+            identity = _native_operational_identity(plan)
         elif plan.operation is ChangeOperation.UPDATE_DASHBOARD:
             identity = provider_identity or self._dashboard_provider_identity(
                 plan
@@ -3226,6 +3263,7 @@ class F3RuntimeIntegration:
                         (
                             "home_assistant:core"
                             if plan.operation in _DIRECT_HELPER_OPERATIONS
+                            or _native_operational_identity(plan) is not None
                             else f"addon:{operation.authoritative_provider_slug}"
                         )
                         if plan.contract_version == 3
@@ -3292,6 +3330,8 @@ class F3RuntimeIntegration:
             provider_identity = (
                 _direct_helper_identity(plan.operation)
                 if plan.operation in _DIRECT_HELPER_OPERATIONS
+                else _native_operational_identity(plan)
+                if _native_operational_identity(plan) is not None
                 else self._dashboard_provider_identity(plan)
                 if plan.operation is ChangeOperation.UPDATE_DASHBOARD
                 else {
@@ -3320,6 +3360,7 @@ class F3RuntimeIntegration:
                         ChangeOperation.SET_INPUT_SELECT_OPTION,
                         ChangeOperation.UPDATE_DASHBOARD,
                     }
+                    or _native_operational_identity(plan) is not None
                     else await self._provider_identity()
                 )
                 if current_identity != provider_identity:

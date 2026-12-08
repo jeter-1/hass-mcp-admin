@@ -40,14 +40,17 @@ class NativeOperationalClassSweep(unittest.TestCase):
 
     def test_f3_runtime_identity_is_not_unconditionally_the_addon_read(self):
         # Reload, HA restart and backup plans must not need the ha_get_app
-        # add-on identity; only add-on restart keeps it.
+        # add-on identity; only add-on restart keeps it.  Each of the three
+        # places that read the add-on identity must see the native branch first.
         source = _source("f3_runtime/runtime.py")
-        self.assertRegex(
-            source,
-            r"def _provider_identity\(self,\s*(?:plan|operation)",
-            "_provider_identity must take the operation so the add-on read is "
-            "reached only for restart_addon",
-        )
+        self.assertIn("def _native_operational_identity(plan", source)
+        reads = [m.start() for m in re.finditer(
+            r"await self\._provider_identity\(\)", source)]
+        self.assertTrue(reads)
+        for start in reads:
+            window = source[max(0, start - 900):start]
+            with self.subTest(offset=start):
+                self.assertIn("_native_operational_identity(plan)", window)
 
     def test_backup_provider_does_not_use_the_release_catalog_gate(self):
         # After 644 the reviewed release-catalog gate serves only restart_addon.

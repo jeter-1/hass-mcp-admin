@@ -39,6 +39,11 @@ from ha_mcp_engineering.f3.operational_models import (
     stable_hash,
 )
 from ha_mcp_engineering.f3.persistence import DurableExecutionRepository
+from ha_mcp_engineering.providers.native_operational import (
+    NATIVE_OPERATIONS,
+    NATIVE_PROVIDER_SLUG,
+    native_provider_evidence,
+)
 from ha_mcp_engineering.governance.helper_dependency import (
     INPUT_BOOLEAN_DEPENDENCY_MODEL,
 )
@@ -101,6 +106,9 @@ def provider_evidence(operation: str, *, version: str = "8.0.0") -> dict[str, An
         return helper_state_provider_evidence()
     if operation == SET_INPUT_SELECT_OPTION:
         return input_select_contract.provider_evidence()
+    if operation in NATIVE_OPERATIONS:
+        # HAMCP-644: reload, Home Assistant restart and backup are direct.
+        return native_provider_evidence(operation)
     entry = (
         "ha-mcp-v8.0.0-d65630f6"
         if version == "8.0.0"
@@ -1303,6 +1311,7 @@ def make_context(
 async def prepare_context(context: FixtureContext):
     operation = getattr(context.plan.operation, "value", context.plan.operation)
     direct_helper = operation in HELPER_OPERATIONS
+    native = operation in NATIVE_OPERATIONS
     prepared = await context.adapter.prepare(
         OperationalPreparationRequest(
             plan=context.plan,
@@ -1312,6 +1321,8 @@ async def prepare_context(context: FixtureContext):
             authoritative_provider_slug=(
                 HELPER_STATE_PROVIDER_SLUG
                 if direct_helper
+                else NATIVE_PROVIDER_SLUG
+                if native
                 else PROVIDER_SLUG
             ),
             provider_identity_evidence_hash=(
@@ -1319,6 +1330,8 @@ async def prepare_context(context: FixtureContext):
                 if operation == SET_INPUT_SELECT_OPTION
                 else stable_hash(helper_state_provider_evidence())
                 if direct_helper
+                else stable_hash(native_provider_evidence(operation))
+                if native
                 else PROVIDER_IDENTITY_HASH
             ),
         )
