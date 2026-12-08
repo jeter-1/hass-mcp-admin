@@ -274,7 +274,7 @@ def _dashboard_config_audit_parameters(parameters):
     or an absent one, is recorded as ``None`` and never copied.
     """
 
-    from .providers.upstream_dashboard import (
+    from .providers.core_dashboard import (
         _parse_selection_card_path, _validate_selection_view,
     )
 
@@ -292,7 +292,7 @@ def _dashboard_config_audit_parameters(parameters):
         "force_reload": bool(parameters.get("force_reload", True)),
         "view": view,
         "card_path": card_path,
-        "provider": "upstream_dashboard",
+        "provider": "direct_ha_api",
     }
 
 
@@ -303,7 +303,7 @@ def _dashboard_refusal_url_path(url_path):
     rejected text is never copied.
     """
 
-    from .providers.upstream_dashboard import _validate_dashboard_url_path
+    from .providers.core_dashboard import _validate_dashboard_url_path
 
     try:
         _validate_dashboard_url_path(url_path)
@@ -1812,7 +1812,7 @@ class AuthenticatedMcpGateway:
                     audit_parameters = {
                         "limit": parameters.get("limit", 100),
                         "cursor_present": bool(parameters.get("cursor")),
-                        "provider": "upstream_dashboard",
+                        "provider": "direct_ha_api",
                     }
                 elif tool_name == "get_dashboard_config":
                     audit_parameters = _dashboard_config_audit_parameters(parameters)

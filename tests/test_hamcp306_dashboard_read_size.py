@@ -26,24 +26,22 @@ from ha_mcp_engineering.models.responses import (  # noqa: E402
     dump_json_with_truncation,
 )
 from ha_mcp_engineering.observability import METRICS  # noqa: E402
-from ha_mcp_engineering.providers import upstream_dashboard  # noqa: E402
+from ha_mcp_engineering.providers import core_dashboard  # noqa: E402
 from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
     CONFIGURATION_TOOL_GROWING_TIMING,
     RESPONSE_ENVELOPE_RESERVE,
-    UPSTREAM_DASHBOARD,
     WIDEST_JSON_FLOAT,
     _engineering_config_hash,
     _upstream_config_hash,
 )
 from ha_mcp_engineering.request_context import (  # noqa: E402
-    begin_request,
     end_request,
 )
 from ha_mcp_engineering.tool_framework import timing_since  # noqa: E402
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
-from test_hamcp319_dashboard import ENVELOPES, catalog, fill  # noqa: E402
-from test_rc3a_dashboard_provider import FakeTransport, handshake, settings  # noqa: E402
+from hamcp640_support import SECRET, Socket, begin_core_request, native_dashboard, row  # noqa: E402
+from test_rc3a_dashboard_provider import settings  # noqa: E402
 
 
 LIMIT = 60_000
@@ -147,28 +145,14 @@ def fixed_timing(value):
     return build
 
 
-def payload_for(config, url_path="home-admin-dashboard"):
-    # The 9.2.0 stored-config get envelope (tests/fixtures/ha_mcp_9_1_0/
-    # dashboard/envelopes.json; same source sha256 at v9.2.0, HAMCP-371 SB).
-    return fill(
-        ENVELOPES["get_stored_config"],
-        config=config,
-        config_hash=_upstream_config_hash(config),
-        config_size_bytes=len(json.dumps(config)),
-    ) | {"url_path": url_path}
-
-
 class DashboardReadSizeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         METRICS.reset()
         timestamp = patch.object(
-            upstream_dashboard, "_utc_now", return_value=FIXED_TIMESTAMP
+            core_dashboard, "_utc_now", return_value=FIXED_TIMESTAMP
         )
         timestamp.start()
         self.addCleanup(timestamp.stop)
-
-    async def asyncTearDown(self):
-        UPSTREAM_DASHBOARD.configure(settings(""))
 
     async def read(self, config, *, limit=LIMIT, request_id=None, timing=None):
         """Read through the public tool exactly as a client would.
@@ -178,20 +162,12 @@ class DashboardReadSizeTests(unittest.IsolatedAsyncioTestCase):
         still-growing timing members for a deterministic response size.
         """
 
-        transport = FakeTransport(
-            handshake_value=handshake(
-                tools=catalog(DASHBOARD_VERSION), version=DASHBOARD_VERSION
-            ),
-            payload=payload_for(config),
-        )
-        UPSTREAM_DASHBOARD.configure(
-            settings(response_size_limit=limit), transport=transport
-        )
-        token = None
-        if request_id is not None:
-            _telemetry, token = begin_request(request_id)
+        socket = Socket()
+        socket.listing = [row("home-admin-dashboard")]
+        socket.bodies = {"home-admin-dashboard": config}
+        _telemetry, token = begin_core_request(request_id)
         try:
-            with patch.object(
+            with native_dashboard(socket), patch.object(
                 dashboard_tools, "SETTINGS", settings(response_size_limit=limit)
             ), patch.object(
                 dashboard_tools,
@@ -202,13 +178,11 @@ class DashboardReadSizeTests(unittest.IsolatedAsyncioTestCase):
                     "home-admin-dashboard"
                 )
         finally:
-            if token is not None:
-                end_request(token)
-        self.assertEqual(transport.tool_dispatch_count, 1)
+            end_request(token)
+        self.assertEqual([call[0] for call in socket.calls].count("batch"), 1)
         result = json.loads(rendered)
         if request_id is not None:
             self.assertEqual(result["request_id"], request_id)
-            self.assertGreaterEqual(result["timing"]["upstream_request_count"], 1)
         return rendered, result
 
     async def actual_size(self, config, **options):
@@ -275,7 +249,8 @@ class DashboardReadSizeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             details["engineering_config_hash"], _engineering_config_hash(config)
         )
-        self.assertTrue(result["metadata"]["upstream_dispatch_occurred"])
+        self.assertTrue(details["core_dispatch_occurred"])
+        self.assertFalse(result["metadata"]["upstream_dispatch_occurred"])
         self.assertNotIn('"configuration":', json.dumps(result))
 
     async def test_thirty_kilobyte_nested_dashboard_is_returned(self):
@@ -414,7 +389,7 @@ class DashboardReadSizeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"]["estimated_serialized_size"], LIMIT)
 
     async def test_sanitized_configuration_is_what_is_measured(self):
-        secret = "synthetic-engineering-access-secret-value"
+        secret = SECRET
         config = nested_dashboard(30_000)
         config = dict(config, note=f"leak {secret}")
         rendered, result = await self.read(config)

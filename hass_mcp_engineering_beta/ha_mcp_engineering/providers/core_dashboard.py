@@ -490,4 +490,21 @@ class CoreDashboardProvider:
         raise DashboardProviderError(_ERROR_CODES[category], details=safe)
 
 
+class GovernedDashboardProvider:
+    """The governed dashboard path's provider until HAMCP-641.
+
+    The governed update pre-read, apply and read-back still go to the
+    delegated upstream provider; every attribute not named here is the
+    upstream provider's. ``native`` is the Core reader, which the metadata
+    plan's content fingerprint reads (HAMCP-640). HAMCP-641 moves the rest.
+    """
+
+    def __init__(self, upstream: Any, native: CoreDashboardProvider) -> None:
+        self._upstream = upstream
+        self.native = native
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._upstream, name)
+
+
 CORE_DASHBOARD = CoreDashboardProvider()

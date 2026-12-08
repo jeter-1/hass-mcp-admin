@@ -38,66 +38,9 @@ from ha_mcp_engineering.providers.core_dashboard import (  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
 
-NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
-SECRET = "synthetic-access-secret-640"
-TOKEN = "synthetic-ha-token-640"
-LIMIT = 100_000
-
-
-def row(path, **values):
-    base = {"id": path.replace("-", "_"), "url_path": path, "require_admin": False,
-            "show_in_sidebar": True, "icon": "mdi:view-dashboard", "title": f"Synthetic {path}",
-            "mode": "storage"}
-    base.update(values)
-    return base
-
-
-def config(**values):
-    base = {"title": "Synthetic", "views": [
-        {"title": "Home", "path": "home", "cards": [{"type": "markdown", "content": "one"},
-                                                    {"type": "entities", "entities": ["light.synthetic_lamp"]}]},
-        {"title": "Away", "path": "away", "cards": []}]}
-    base.update(values)
-    return base
-
-
-class Socket:
-    def __init__(self):
-        self.calls: list = []
-        self.listing = [row("synthetic-main"), row("synthetic-wall")]
-        self.bodies: dict = {"synthetic-main": config(), "synthetic-wall": config(title="Wall"), None: config(title="Default")}
-        self.list_error: BaseException | None = None
-        self.body_error: BaseException | None = None
-        self.outcomes: dict = {}
-
-    async def command(self, payload):
-        self.calls.append(("command", copy.deepcopy(payload)))
-        if self.list_error is not None:
-            raise self.list_error
-        return copy.deepcopy(self.listing)
-
-    async def command_batch(self, payloads):
-        self.calls.append(("batch", copy.deepcopy(payloads)))
-        if self.body_error is not None:
-            raise self.body_error
-        out = []
-        for payload in payloads:
-            target = payload.get("url_path")
-            if target in self.outcomes:
-                out.append(self.outcomes[target])
-            elif target in self.bodies:
-                out.append((True, copy.deepcopy(self.bodies[target])))
-            else:
-                out.append((False, "config_not_found"))
-        return out
-
-
-class Core:
-    generation = 7
-    current_observation = SimpleNamespace(version="2026.11.3")
-
-    def route_status(self, requirements):
-        return {"available": True, "disposition": "admitted", "reason_codes": [], "generation": self.generation}
+from hamcp640_support import (  # noqa: E402
+    LIMIT, NOW, SECRET, TOKEN, Core, Socket, config, row,
+)
 
 
 class Base(unittest.IsolatedAsyncioTestCase):

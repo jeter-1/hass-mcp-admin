@@ -49,7 +49,7 @@ def _dashboard_content_fingerprint_reader(provider: Any, response_limit: int):
     """
 
     async def read(url_path: str) -> str:
-        result = await provider.get_dashboard_config(
+        result = await getattr(provider, "native", provider).get_dashboard_config(
             url_path=url_path, force_reload=True, response_limit=response_limit
         )
         data = getattr(result, "data", None)

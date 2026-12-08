@@ -130,7 +130,7 @@ class RoutingPolicy:
             return RoutingDecision(
                 capability,
                 CapabilityRoute.UPSTREAM_DASHBOARD,
-                "upstream_dashboard",
+                "direct_ha_api",
             )
         if capability in _PROHIBITED:
             return RoutingDecision(capability, CapabilityRoute.PROHIBITED, None)

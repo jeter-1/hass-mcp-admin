@@ -109,7 +109,7 @@ class F3AdapterIsolationTests(unittest.TestCase):
         # HAMCP-592 PR-5: +1 read-only get_script_config.
         # HAMCP-600: +1 read-only list_assistant_exposure.
         self.assertEqual(len(local_tools) - len(CAPABILITIES), 88)
-        self.assertEqual(len(local_tools), 113)  # HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
+        self.assertEqual(len(local_tools), 114)  # HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(len(PLANNED_CAPABILITIES), 0)
         self.assertEqual(TASK_SCHEMA_VERSION, 1)
         self.assertEqual(
