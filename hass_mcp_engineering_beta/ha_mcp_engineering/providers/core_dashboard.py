@@ -35,6 +35,7 @@ from typing import Any, Callable
 
 from .. import paging
 from ..errors import DashboardProviderError, GovernanceError, InvalidRequestError
+from ..observability import METRICS
 from ..sanitization import RedactionTally, sanitize_untrusted_data
 from ..search import config_files, core_contracts as c
 from .upstream_dashboard import (
@@ -119,6 +120,15 @@ class CoreDashboardProvider:
     # ------------------------------------------------------------------ list
 
     async def list_dashboards_page(
+        self, *, limit: int, cursor: str, response_limit: int
+    ) -> DashboardProviderResult:
+        return await self._accounted(
+            self._list_dashboards_page(
+                limit=limit, cursor=cursor, response_limit=response_limit
+            )
+        )
+
+    async def _list_dashboards_page(
         self, *, limit: int, cursor: str, response_limit: int
     ) -> DashboardProviderResult:
         """One page of the dashboard inventory, in ``url_path`` order.
@@ -222,6 +232,25 @@ class CoreDashboardProvider:
     # ---------------------------------------------------------------- config
 
     async def get_dashboard_config(
+        self,
+        *,
+        url_path: str,
+        force_reload: bool,
+        response_limit: int,
+        view: int | str | None = None,
+        card_path: str | None = None,
+    ) -> DashboardProviderResult:
+        return await self._accounted(
+            self._get_dashboard_config(
+                url_path=url_path,
+                force_reload=force_reload,
+                response_limit=response_limit,
+                view=view,
+                card_path=card_path,
+            )
+        )
+
+    async def _get_dashboard_config(
         self,
         *,
         url_path: str,
@@ -462,6 +491,29 @@ class CoreDashboardProvider:
             "fallback_occurred": False,
             "content_is_untrusted_data": True,
         }
+
+    async def _accounted(self, read: Any) -> DashboardProviderResult:
+        """Record the provider result of a read that reached Core.
+
+        Matches the delegated reader's accounting: a result counts with its
+        own completeness, a missing dashboard is an expected outcome and
+        counts as complete, and any other failure after dispatch is failed.
+        A refusal before Core was asked (arguments, cursor, configuration)
+        records nothing.
+        """
+
+        try:
+            result = await read
+        except (DashboardProviderError, GovernanceError, InvalidRequestError) as exc:
+            if exc.details.get("core_dispatch_occurred") is True:
+                if exc.details.get("failure_category") == "dashboard_not_found":
+                    METRICS.record_classified_outcome("dashboard_not_found")
+                    METRICS.record_provider_result(PROVIDER_ID, "complete", dispatched=True)
+                else:
+                    METRICS.record_provider_result(PROVIDER_ID, "failed", dispatched=True)
+            raise
+        METRICS.record_provider_result(PROVIDER_ID, result.completeness, dispatched=True)
+        return result
 
     def _read_failed(self, reason: str | None) -> None:
         category = _REASON_CATEGORY.get(reason or "", "upstream_error")

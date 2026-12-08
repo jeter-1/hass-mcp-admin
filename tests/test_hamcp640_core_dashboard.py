@@ -35,6 +35,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
 from ha_mcp_engineering.providers.core_dashboard import (  # noqa: E402
     CoreDashboardProvider,
 )
+from ha_mcp_engineering.observability import METRICS  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
 
@@ -344,6 +345,51 @@ class YamlModeTests(Base):
     async def test_a_storage_dashboard_never_reaches_the_file_reader(self):
         await self.fetched("synthetic-main")
         self.assertEqual(self.yaml_calls, [])
+
+
+class ProviderAccountingTests(Base):
+    """Native reads keep the delegated reader's provider accounting."""
+
+    def setUp(self):
+        super().setUp()
+        METRICS.reset()
+        self.addCleanup(METRICS.reset)
+
+    def counts(self):
+        return (
+            METRICS.provider_requests["direct_ha_api"],
+            METRICS.provider_successes["direct_ha_api"],
+            METRICS.provider_failures["direct_ha_api"],
+        )
+
+    async def test_successful_reads_count_as_successes(self):
+        await self.listed()
+        await self.fetched()
+        self.assertEqual(self.counts(), (2, 2, 0))
+
+    async def test_a_core_failure_counts_as_a_failure(self):
+        self.socket.body_error = HomeAssistantTimeoutError("synthetic")
+        await self.failure(self.fetched())
+        self.assertEqual(self.counts(), (1, 0, 1))
+
+    async def test_a_missing_dashboard_is_an_expected_outcome(self):
+        await self.failure(self.fetched("synthetic-missing"))
+        self.assertEqual(self.counts(), (1, 1, 0))
+
+    async def test_a_refusal_before_core_is_asked_records_nothing(self):
+        with self.assertRaises(ValueError):
+            await self.fetched(force_reload="yes")
+        with self.assertRaises(ValueError):
+            await self.listed(limit=0)
+        self.assertEqual(self.counts(), (0, 0, 0))
+
+    async def test_an_unconfigured_provider_records_nothing(self):
+        provider = CoreDashboardProvider()
+        with self.assertRaises(DashboardProviderError):
+            await provider.get_dashboard_config(
+                url_path="synthetic-main", force_reload=False, response_limit=LIMIT
+            )
+        self.assertEqual(self.counts(), (0, 0, 0))
 
 
 if __name__ == "__main__":
