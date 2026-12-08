@@ -8,6 +8,7 @@ attribute is ``None`` and is not drift.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import re
 from typing import Any
 
@@ -312,3 +313,140 @@ def project_todo_list(row: dict) -> tuple[dict[str, Any], list[str]]:
         invalid.append("supported_features")
         features = None
     return {"name": name, "icon": icon, "supported_features": features}, sorted(invalid)
+
+
+def _optional_bool(row: dict, key: str, invalid: list[str]) -> bool | None:
+    value = row.get(key)
+    if value is None or type(value) is bool:
+        return value
+    invalid.append(key)
+    return None
+
+
+def _optional_int(row: dict, key: str, invalid: list[str]) -> int | None:
+    value = row.get(key)
+    if value is None or type(value) is int:
+        return value
+    invalid.append(key)
+    return None
+
+
+def _iso_time(value: Any) -> str | None:
+    """A registry timestamp (``datetime.timestamp()``) as UTC ISO text, or
+    ``None`` for a value that is not a plausible time."""
+
+    if type(value) not in (int, float) or type(value) is bool:
+        return None
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def project_config_entry(row: dict, log_levels) -> tuple[dict[str, Any], list[str]]:
+    """HAMCP-645: a config entry's allowlisted fields and sorted invalid names.
+
+    ``data``, ``options``, ``unique_id`` and the translation placeholders
+    are never returned. ``log_levels`` is the ``logger/log_info`` rows by
+    domain, or ``None`` when that read was unavailable; a domain Core does
+    not list has a null level, which is not drift.
+    """
+
+    invalid: list[str] = []
+    fields: dict[str, Any] = {}
+    for key in ("domain", "title", "state"):
+        value = row.get(key)
+        if value is INVALID or type(value) is not str:
+            invalid.append(key)
+            value = None
+        fields[key] = value
+    if fields["state"] is not None and fields["state"] not in c.CONFIG_ENTRY_STATES:
+        fields["state"] = None
+        invalid.append("state")
+    fields["reason"] = _optional_str(row, "reason", "reason", invalid)
+    fields["error_reason_translation_key"] = _optional_str(
+        row, "error_reason_translation_key", "error_reason_translation_key", invalid)
+    fields["source"] = _optional_str(row, "source", "source", invalid)
+    fields["disabled_by"] = _optional_str(row, "disabled_by", "disabled_by", invalid)
+    for key in ("supports_options", "supports_unload", "supports_reconfigure", "supports_remove_device",
+                "pref_disable_new_entities", "pref_disable_polling"):
+        fields[key] = _optional_bool(row, key, invalid)
+    fields["num_subentries"] = _optional_int(row, "num_subentries", invalid)
+    fields["created_at"] = _optional_time(row, "created_at", invalid)
+    fields["modified_at"] = _optional_time(row, "modified_at", invalid)
+    level = name = None
+    domain = fields["domain"]
+    if log_levels is not None and domain is not None:
+        logged = log_levels.get(domain)
+        if logged is not None:
+            level = logged.get("level")
+            if level is INVALID or level is None:
+                invalid.append("log_level")
+                level = None
+            else:
+                name = c.LOG_LEVEL_NAMES.get(level)
+                if name is None:
+                    invalid.append("log_level")
+    fields["log_level"] = name
+    fields["log_level_value"] = level
+    return fields, sorted(set(invalid))
+
+
+def project_repair(issue: dict) -> tuple[dict[str, Any], list[str]]:
+    """HAMCP-645: one ``repair_issues`` row (already reduced to ha-mcp's
+    projection fields) with a withheld field named. ``ignored`` is a
+    dismissed issue."""
+
+    invalid: list[str] = []
+    fields: dict[str, Any] = {}
+    for key in ("issue_id", "domain", "severity", "translation_key", "ignored", "dismissed_version",
+                "is_fixable", "breaks_in_ha_version", "created", "issue_domain"):
+        value = issue.get(key)
+        if value is INVALID or (key == "severity" and value is not None and value not in c.REPAIR_SEVERITIES):
+            invalid.append(key)
+            value = None
+        fields[key] = value
+    return fields, sorted(invalid)
+
+
+def project_dead_entity(entity_id: str, kind: str, state: dict | None,
+                        registry: dict | None) -> tuple[dict[str, Any], list[str]]:
+    """HAMCP-645: a dead entity's allowlisted fields.
+
+    ``since`` is the state's ``last_changed`` for a restored state, else the
+    registry row's ``modified_at`` (a registered entity with no state has no
+    other time); ``since_basis`` names which. Neither the state's value nor
+    its attributes beyond the friendly name are returned.
+    """
+
+    invalid: list[str] = []
+    name = since = basis = platform = config_entry_id = None
+    if state is not None:
+        attributes = state.get("attributes")
+        if type(attributes) is dict:
+            name = _optional_str(attributes, "friendly_name", "name", invalid)
+        last_changed = state.get("last_changed")
+        if type(last_changed) is str:
+            since, basis = last_changed, "state_last_changed"
+        elif last_changed is not None:
+            invalid.append("since")
+    if registry is not None:
+        platform_value = registry.get("platform")
+        if platform_value is INVALID or type(platform_value) is not str:
+            invalid.append("platform")
+        else:
+            platform = platform_value
+        if name is None:
+            name = (_optional_str(registry, "name", "name", invalid)
+                    or _optional_str(registry, "original_name", "name", invalid))
+        config_entry_id = _optional_str(registry, "config_entry_id", "config_entry_id", invalid)
+        if since is None:
+            modified = registry.get("modified_at")
+            since = _iso_time(modified)
+            if since is not None:
+                basis = "registry_modified_at"
+            elif modified is not None:
+                invalid.append("since")
+    fields = {"kind": kind, "name": name, "platform": platform, "config_entry_id": config_entry_id,
+              "since": since, "since_basis": basis}
+    return fields, sorted(set(invalid))

@@ -29,8 +29,8 @@ from ..search.core_reads import INVALID
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
 from .projections import (
-    project_category, project_group, project_helper, project_label, project_resource, project_scene,
-    project_todo_list, project_zone,
+    project_category, project_config_entry, project_dead_entity, project_group, project_helper,
+    project_label, project_repair, project_resource, project_scene, project_todo_list, project_zone,
 )
 
 
@@ -807,6 +807,131 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget, listing=listing)
+
+
+async def list_config_entries(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of config entries with their state, reason and log level,
+    or a closed ``contracts.refusal`` (HAMCP-645).
+
+    Every entry is listed, whatever its state. ``domain`` and ``state``
+    narrow the listing after one ``config_entries/get`` read; an entry's
+    data, options and unique id are never returned. ``log_level`` is the
+    integration domain's effective level from ``logger/log_info``: null
+    for a domain Core does not list, and null on every row (with
+    ``log_levels_unavailable``) when that read fails.
+    """
+
+    contract = c.CONFIG_ENTRIES
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, entries = await _read(contract, session_factory,
+                                   lambda session: session.inventory("config_entries"))
+    reasons = _source_reasons(entries)
+    try:
+        levels = await session.inventory("log_levels")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    if levels.status == core.UNAVAILABLE:
+        reasons.add("log_levels_unavailable")
+        level_rows = None
+    else:
+        reasons |= _source_reasons(levels)
+        level_rows = levels.value
+    domain, wanted_state = request.get("domain"), request.get("state")
+    rows = ((entry_id, row) for entry_id, row in entries.value.items()
+            if (domain is None or row.get("domain") == domain)
+            and (wanted_state is None or row.get("state") == wanted_state))
+
+    def project(_entry_id, row):
+        fields, invalid = project_config_entry(row, level_rows)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_repairs(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of repair issues, or a closed ``contracts.refusal``
+    (HAMCP-645).
+
+    Active issues by default; ``include_dismissed`` adds the dismissed
+    (``ignored``) ones. An issue is identified by ``repair_id``
+    (``domain/issue_id``): two domains may use one ``issue_id``. Only
+    ha-mcp 9.2.0's projection fields are returned, so an issue's
+    translation placeholders and learn-more URL never are.
+    """
+
+    contract = c.REPAIRS
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, issues = await _read(contract, session_factory, lambda session: session.repair_issues())
+    include_dismissed = request.get("include_dismissed") == "true"
+    rows = []
+    for issue in issues.value:
+        # An issue whose ``ignored`` is unreadable is kept: never hide one.
+        if issue["ignored"] is True and not include_dismissed:
+            continue
+        rows.append((f"{issue['domain']}/{issue['issue_id']}", issue))
+
+    def project(_repair_id, issue):
+        fields, invalid = project_repair(issue)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, _source_reasons(issues), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_dead_entities(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                             known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of dead entities, or a closed ``contracts.refusal``
+    (HAMCP-645).
+
+    ``stale_restored``: a state Core restored and left ``unavailable``
+    (``attributes.restored`` is true). ``orphan``: a registered entity that
+    is not disabled and has no state. An unreadable registry lists the
+    stale states only and is partial (``entity_registry_unavailable``).
+    """
+
+    contract = c.DEAD_ENTITIES
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, states = await _read(contract, session_factory,
+                                  lambda session: session.inventory("state_rows"))
+    try:
+        registry = await session.inventory("entity_registry_rows")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    reasons = _source_reasons(states)
+    registered = None
+    if registry.status == core.UNAVAILABLE:
+        reasons.add("entity_registry_unavailable")
+    else:
+        reasons |= _source_reasons(registry)
+        registered = registry.value
+    rows = []
+    for entity_id, state in states.value.items():
+        attributes = state.get("attributes")
+        if (state.get("state") == "unavailable" and type(attributes) is dict
+                and attributes.get("restored") is True):
+            rows.append((entity_id, ("stale_restored", state)))
+    if registered is not None:
+        for entity_id, entry in registered.items():
+            if entity_id not in states.value and entry.get("disabled_by") is None:
+                rows.append((entity_id, ("orphan", None)))
+
+    def project(entity_id, row):
+        kind, state = row
+        entry = None if registered is None else registered.get(entity_id)
+        fields, invalid = project_dead_entity(entity_id, kind, state, entry)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
 
 
 def _area_counts(state_ids, entities, devices, areas, invalid: set[str]) -> tuple[dict, int]:

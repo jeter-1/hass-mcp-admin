@@ -35,11 +35,11 @@ from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
 
 # tool name -> (contract constant, schema, reads, row list key, identity, Core command or path)
 PROPOSED = {
-    "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v1", ("config_entries",),
+    "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v1", ("config_entries", "log_levels"),
                             "config_entries", "entry_id", "config_entries/get"),
-    "list_repairs": ("REPAIRS", "repair-list-v1", ("repair_issues",), "repairs", "issue_id",
+    "list_repairs": ("REPAIRS", "repair-list-v1", ("repair_issues",), "repairs", "repair_id",
                      "repairs/list_issues"),
-    "list_dead_entities": ("DEAD_ENTITIES", "dead-entity-list-v1", ("states", "entity_registry"),
+    "list_dead_entities": ("DEAD_ENTITIES", "dead-entity-list-v1", ("state_rows", "entity_registry_rows"),
                            "dead_entities", "entity_id", "GET /states + config/entity_registry/list"),
     "get_calendar_events": ("CALENDAR_EVENTS", "calendar-events-v1", ("calendar_events",), "events",
                             "uid", "GET /calendars/<entity_id>"),
@@ -120,6 +120,7 @@ class ConfigEntries(Base):
                        unique_id=ENTRY_UNIQUE_NEEDLE)
             entries.append(row)
         self.values["config_entries/get"] = entries
+        self.values["logger/log_info"] = [{"domain": "synthetic_integration", "level": 10}]
 
     async def run_list(self, **arguments):
         contract = contracts.CONFIG_ENTRIES

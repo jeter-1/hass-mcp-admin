@@ -151,6 +151,25 @@ issues; it is the one ``issues`` read, each issue identified by its
 ``(domain, issue_id)`` pair and reduced to ha-mcp 9.2.0's
 ``_REPAIR_PROJECTION_FIELDS``, so ``translation_placeholders`` and
 ``learn_more_url`` never leave the projection.
+
+HAMCP-645 (2.16.0, build sheet B; goal D2: remove ha-mcp with nothing lost;
+P1 and S1-S11 recorded by Josh): additive rows for the native reads ha-mcp
+serves today. Core 2026.12.0 (the source read for this change):
+
+- ``config_entries/get`` (``components/config/config_entries.py``, no admin
+  check; optional ``type_filter`` and ``domain`` are never sent) replies with
+  every entry's ``as_json_fragment``: ``entry_id``, ``domain``, ``title``,
+  ``source``, ``state``, ``reason``, ``disabled_by`` and the support and
+  preference flags. The wire dict has no ``data``, ``options`` or
+  ``unique_id``; the whole-row projection still withholds them.
+- ``logger/log_info`` (``components/logger/websocket_api.py``, no admin
+  check) replies ``[{"domain", "level"}]``, ``level`` the integer effective
+  level of ``homeassistant.components.<domain>`` for each loaded
+  integration, each discovery flow's handler and each integration with a
+  custom setting.
+- ``entity_registry_rows`` repeats ``config/entity_registry/list`` kept whole
+  (a registry row's ``modified_at`` is the only time a registered entity
+  with no state has).
 """
 
 from __future__ import annotations
@@ -303,6 +322,10 @@ READS = MappingProxyType({
                  "subscription"),
         CoreRead("core_config", "websocket", "get_config", BASIC_WEBSOCKET, False, "info"),
         CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "issues"),
+        # HAMCP-645: the native config-entry, log-level and dead-entity reads.
+        _rows("config_entries", "config_entries/get", BASIC_WEBSOCKET, False, "entry_id"),
+        _rows("log_levels", "logger/log_info", BASIC_WEBSOCKET, False, "domain"),
+        _rows("entity_registry_rows", "config/entity_registry/list", NON_DEVICE_REGISTRY, True, "entity_id"),
     )
 })
 
@@ -386,6 +409,10 @@ ROW_FIELDS = MappingProxyType({
     # and language leave ``get_config``.
     "core_config": MappingProxyType({"version": STR, "location_name": STR, "time_zone": STR,
                                      "language": STR}),
+    # HAMCP-645: kept whole; the native projections check every field they return.
+    "config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
+    "log_levels": MappingProxyType({"level": OPTIONAL_INT}),
+    "entity_registry_rows": MappingProxyType({"platform": STR}),
     # ha-mcp 9.2.0 ``_REPAIR_PROJECTION_FIELDS``; the identity pair is checked
     # by ``project_repair_issues``.
     "repair_issues": MappingProxyType({
@@ -410,6 +437,8 @@ WHOLE_ROWS = frozenset({
     # HAMCP-591: the native list tools' rows.
     "label_rows", "state_rows", "category_rows",
     *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),
+    # HAMCP-645.
+    "config_entries", "log_levels", "entity_registry_rows",
 })
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).

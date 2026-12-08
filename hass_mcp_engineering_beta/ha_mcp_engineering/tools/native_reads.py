@@ -36,6 +36,9 @@ RESOURCE_CURSORS = CursorCodec(contracts.DASHBOARD_RESOURCES.name)
 EXPOSURE_LIST_CURSORS = CursorCodec(contracts.ASSISTANT_EXPOSURE_LIST.name)
 ZONE_CURSORS = CursorCodec(contracts.ZONES.name)
 TODO_CURSORS = CursorCodec(contracts.TODO_LISTS.name)
+CONFIG_ENTRY_CURSORS = CursorCodec(contracts.CONFIG_ENTRIES.name)
+REPAIR_CURSORS = CursorCodec(contracts.REPAIRS.name)
+DEAD_ENTITY_CURSORS = CursorCodec(contracts.DEAD_ENTITIES.name)
 DATA_PROVIDERS = ("direct_ha_api",)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -64,6 +67,11 @@ _ZONES_PARTIAL = ("The zone list is partial: see partial_reasons and each zone's
                   "and source.")
 _TODO_PARTIAL = ("The to-do list list is partial: see partial_reasons and each list's invalid_fields "
                  "and item_counts.")
+_CONFIG_ENTRIES_PARTIAL = ("The config entry list is partial: see partial_reasons and each entry's "
+                           "invalid_fields and log_level.")
+_REPAIRS_PARTIAL = "The repair list is partial: see partial_reasons and each issue's invalid_fields."
+_DEAD_PARTIAL = ("The dead entity list is partial: see partial_reasons and each entity's "
+                 "invalid_fields and since_basis.")
 _HEALTH_PARTIAL = ("The system health answer is partial: see partial_reasons, stream, domain_status "
                    "and invalid_fields.")
 _OVERVIEW_PARTIAL = ("The overview is partial: see partial_reasons, the null parts and "
@@ -345,6 +353,85 @@ async def list_todo_lists(
                       lambda request, **kwargs: service.list_todo_lists(request, codec=TODO_CURSORS, **kwargs))
 
 
+async def list_config_entries(
+    domain: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[a-z0-9_]+$")] = None,
+    state: Annotated[str | None, Field(strict=True, max_length=32, pattern=r"^[a-z_]+$")] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant config entries with their status. Read-only.
+
+    Every entry is listed, whatever its state: entry_id, domain, title,
+    state (loaded, setup_error, migration_error, setup_retry, not_loaded,
+    failed_unload or setup_in_progress), reason (why a failed entry
+    failed; null when none), error_reason_translation_key, source,
+    disabled_by, the support and preference flags, num_subentries,
+    created_at and modified_at (Unix times), and log_level (the integration
+    domain's effective log level name with log_level_value, the number;
+    null for a domain Core does not list). Pass domain or state to return
+    only those entries. An entry's data, options and unique_id are never
+    returned. Pages in entry_id order: pass next_cursor back as cursor
+    while has_more is true; a changed entry set refuses the cursor. An
+    unreadable log level read or an unexpected field makes the result
+    partial with reasons. Never creates, changes, reloads or deletes an
+    entry.
+    """
+
+    return await _run(contracts.CONFIG_ENTRIES, "Returned config entries.", _CONFIG_ENTRIES_PARTIAL,
+                      {"limit": limit, "cursor": cursor, **_present(domain=domain, state=state)},
+                      lambda request, **kwargs: service.list_config_entries(
+                          request, codec=CONFIG_ENTRY_CURSORS, **kwargs))
+
+
+async def list_repairs(
+    include_dismissed: Annotated[bool | None, Field(strict=True)] = None,
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant repair issues. Read-only.
+
+    Active issues by default; pass include_dismissed true to add the
+    dismissed ones. Each issue's repair_id (domain/issue_id), issue_id,
+    domain, severity (critical, error or warning; null when none),
+    translation_key, ignored (dismissed), dismissed_version, is_fixable,
+    breaks_in_ha_version, created and issue_domain. An issue's translation
+    placeholders and learn-more URL are not returned. Pages in repair_id
+    order: pass next_cursor back as cursor while has_more is true; a
+    changed issue set refuses the cursor. An unexpected field makes the
+    result partial with reasons. Never fixes, dismisses or deletes an
+    issue.
+    """
+
+    return await _run(contracts.REPAIRS, "Returned repairs.", _REPAIRS_PARTIAL,
+                      {"limit": limit, "cursor": cursor, **_present(include_dismissed=include_dismissed)},
+                      lambda request, **kwargs: service.list_repairs(
+                          request, codec=REPAIR_CURSORS, **kwargs))
+
+
+async def list_dead_entities(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List Home Assistant dead entities. Read-only.
+
+    kind stale_restored: a state Core restored and left unavailable (its
+    restored attribute is true). kind orphan: a registered entity that is
+    not disabled and has no state. Each entity's entity_id, kind, name,
+    platform, config_entry_id and since with since_basis (state_last_changed
+    for a stale state; registry_modified_at for an orphan, the registry
+    row's last change). A state's value and attributes are never returned.
+    Pages in entity_id order: pass next_cursor back as cursor while
+    has_more is true; a changed entity set refuses the cursor. An
+    unreadable entity registry lists only stale states and makes the result
+    partial. Never removes or changes an entity.
+    """
+
+    return await _run(contracts.DEAD_ENTITIES, "Returned dead entities.", _DEAD_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_dead_entities(
+                          request, codec=DEAD_ENTITY_CURSORS, **kwargs))
+
+
 async def get_system_health() -> str:
     """Read Home Assistant's system health summary. Read-only.
 
@@ -447,6 +534,18 @@ def registered_zones_tool() -> Tool:
 
 def registered_todo_lists_tool() -> Tool:
     return _registered(list_todo_lists)
+
+
+def registered_config_entries_tool() -> Tool:
+    return _registered(list_config_entries)
+
+
+def registered_repairs_tool() -> Tool:
+    return _registered(list_repairs)
+
+
+def registered_dead_entities_tool() -> Tool:
+    return _registered(list_dead_entities)
 
 
 def registered_system_health_tool() -> Tool:

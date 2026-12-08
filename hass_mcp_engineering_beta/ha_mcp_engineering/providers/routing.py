@@ -164,6 +164,9 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_assistant_exposure": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_zones": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_todo_lists": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_config_entries": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_repairs": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_dead_entities": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_system_health": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_overview": ProviderCapability.CONFIGURATION_DEFINITIONS,
     # HAMCP-592 PR-5: a script's stored or loaded configuration is a
@@ -431,6 +434,21 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "list_todo_lists": {
         "policy_id": "todo_list_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status and each list's first 15 items' summary, status, due date and description (HAMCP-599), item uid not read out, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_config_entries": {
+        "policy_id": "config_entry_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "config_entries/get and logger/log_info in search.core_contracts.READS only, under the request's Core lease; every entry's state, reason and log level, no entry data, options or unique_id, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_repairs": {
+        "policy_id": "repair_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "repairs/list_issues in search.core_contracts.READS only, under the request's Core lease; active issues, dismissed ones on request, no translation placeholders or learn-more URL, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_dead_entities": {
+        "policy_id": "dead_entity_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "GET /api/states and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; stale-restored states and orphaned registry rows with a since time, state values and attributes never read out, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_system_health": {
@@ -743,7 +761,8 @@ def helper_settings_policy_allows_read() -> bool:
 
 NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
                                "list_dashboard_resources", "get_assistant_exposure", "list_assistant_exposure",
-                               "list_zones", "list_todo_lists", "get_system_health", "get_overview"})
+                               "list_zones", "list_todo_lists", "get_system_health", "get_overview",
+                               "list_config_entries", "list_repairs", "list_dead_entities"})
 
 
 def native_list_policy_allows_read(tool: str) -> bool:
