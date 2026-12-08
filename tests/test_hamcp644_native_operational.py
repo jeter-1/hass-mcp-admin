@@ -44,7 +44,7 @@ class NativeOperationalClassSweep(unittest.TestCase):
         source = _source("f3_runtime/runtime.py")
         self.assertRegex(
             source,
-            r"_provider_identity\(\s*(?:plan|operation)",
+            r"def _provider_identity\(self,\s*(?:plan|operation)",
             "_provider_identity must take the operation so the add-on read is "
             "reached only for restart_addon",
         )
