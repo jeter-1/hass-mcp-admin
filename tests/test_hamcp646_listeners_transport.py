@@ -13,7 +13,7 @@ Names and the frame shapes are PROPOSALS held in ``PROPOSED``. The peer follows
 Core's ``render_template`` subscription as ha-mcp 9.2.0 reads it
 (``client/rest_client.py`` ``_handle_render_template``): a result frame, then
 ``event`` frames carrying ``{"result", "listeners"}`` or ``{"error", "level"}``.
-The ``unsubscribe_events`` shape is VERIFIED against Core 2026.11.3
+The ``unsubscribe_events`` shape is VERIFIED against Core 2026.11.3 and 2026.12.0 (identical handlers)
 ``websocket_api/commands.py`` (read 2026-12-08, fetched outside the worktree):
 ``{"type": "unsubscribe_events", "subscription": <positive int>}`` where the
 subscription is the id of the original ``render_template`` command; Core replies
