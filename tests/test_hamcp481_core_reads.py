@@ -984,6 +984,12 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/tools/search.py", (
                 "ha_mcp_engineering.search.reply", "ha_mcp_engineering.search.reply.SearchError",
                 "ha_mcp_engineering.search.reply.warning_codes")),
+            # HAMCP-642: the public native ha_config_get_yaml reads one path
+            # through the one YAML reader (config_files) and names the
+            # credential-key rule of the neutral redaction layer. No upstream.
+            ("ha_mcp_engineering/tools/yaml_config.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files")),
+            ("ha_mcp_engineering/tools/yaml_config.py", (yr,)),
         ])
 
 

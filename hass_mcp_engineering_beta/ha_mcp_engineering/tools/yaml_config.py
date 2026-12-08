@@ -149,31 +149,48 @@ FAILURES: dict[str, tuple[str, str]] = {
 RETRYABLE_CODES = frozenset({READ_FAILED})
 
 
-class YamlRefusal(Exception):
-    """A closed refusal of the raw arguments. Never carries the refused value."""
+def validate_arguments(arguments: Any) -> tuple[str | None, str | None]:
+    """``(yaml_path, None)`` when accepted, else ``(None, refusal_code)``.
 
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
-
-
-def validate_arguments(arguments: Any) -> str:
-    """The accepted ``yaml_path``, or a ``YamlRefusal`` before any read."""
+    The refused value is never part of the result.
+    """
 
     if type(arguments) is not dict or not set(arguments) <= {"yaml_path", "file"}:
-        raise YamlRefusal(ARGUMENTS_INVALID)
+        return None, ARGUMENTS_INVALID
     if any(type(value) is not str for value in arguments.values()):
-        raise YamlRefusal(ARGUMENTS_INVALID)
+        return None, ARGUMENTS_INVALID
     if "yaml_path" not in arguments:
-        raise YamlRefusal(ARGUMENTS_INVALID)
+        return None, ARGUMENTS_INVALID
     if "file" in arguments and arguments["file"] != ALLOWED_FILE:
-        raise YamlRefusal(FILE_NOT_ALLOWED)
+        return None, FILE_NOT_ALLOWED
     yaml_path = arguments["yaml_path"]
     if not _YAML_PATH.fullmatch(yaml_path):
-        raise YamlRefusal(PATH_INVALID)
+        return None, PATH_INVALID
     if any(is_credential_key(segment.lower()) for segment in yaml_path.split(".")):
-        raise YamlRefusal(PATH_SENSITIVE)
-    return yaml_path
+        return None, PATH_SENSITIVE
+    return yaml_path, None
+
+
+def audit_parameters(parameters: Any, known_secrets: tuple[str, ...] = ()) -> dict:
+    """Closed audit values: the validated path, or the refusal and field names.
+
+    A refused value is never copied, and a path that contains a configured
+    secret is not recorded.
+    """
+
+    yaml_path, refusal = validate_arguments(parameters)
+    if refusal is not None:
+        # Unknown field names are caller content: only the two public names.
+        known = {"yaml_path", "file"}
+        given = parameters if type(parameters) is dict else {}
+        return {"validation": "rejected",
+                "argument_fields": sorted(known.intersection(given)),
+                "unknown_fields_present": any(key not in known for key in given),
+                "provider": "engineering", "fallback": "none"}
+    if any(secret and secret in yaml_path
+           for secret in (*known_secrets, *SEARCH.known_secrets)):
+        yaml_path = None
+    return {"yaml_path": yaml_path, "provider": "engineering", "fallback": "none"}
 
 
 def yaml_config_policy_allows_read() -> bool:
@@ -218,14 +235,10 @@ async def ha_config_get_yaml(arguments: Any) -> str:
     """One native read; every refusal and failure is a closed ``yaml_*`` code."""
 
     started = time.perf_counter()
-    try:
-        yaml_path = validate_arguments(arguments)
-    except YamlRefusal as refusal:
-        return _failure(refusal.code, started)
+    yaml_path, refusal = validate_arguments(arguments)
+    if refusal is not None:
+        return _failure(refusal, started)
     telemetry = current_telemetry()
-    if telemetry:
-        # Closed audit value: the validated path only, never the file text.
-        telemetry.audit_context["yaml_config"] = {"yaml_path": yaml_path}
     metadata = {"provider": "engineering", "data_providers": list(DATA_PROVIDERS),
                 "fallback": "none", "fallback_occurred": False,
                 "upstream_calls": 0}

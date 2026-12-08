@@ -655,6 +655,10 @@ SANITIZER_SITES = {
     # the same family), and the module's other screens are the delegated
     # configuration read's (providers/upstream_yaml_reader.screen).
     ("search/config_files.py", "_RuleK._identity_kept", "sanitize_untrusted_data"): (1, "delegated"),
+    # HAMCP-642: the raw blueprint source text is sanitized whole, with the
+    # configured secrets, before any caller cut (family "delegated": it is the
+    # replacement of the delegated blueprint source read).
+    ("search/config_files.py", "read_blueprint_source", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/core_logs.py", "CoreLogReader.evidence", "sanitize_log_lines"): (1, "logs"),
     ("providers/operational_lifecycle.py", "_safe_text", "sanitize_untrusted_data"): (1, "governance"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),

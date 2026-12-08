@@ -2544,7 +2544,11 @@ class SourceGuardTests(unittest.TestCase):
         self.assertEqual(importers, {
             "application.py", "dependency/yaml_sources.py",
             "recorder_settings/projection.py",
-            "search/configs.py", "search/engine.py", "tools/search.py"})
+            "search/configs.py", "search/engine.py", "tools/search.py",
+            # HAMCP-642: the public ha_config_get_yaml tool reads one path
+            # through the one reader (read_native_yaml_path); read_bodies
+            # stays search-only.
+            "tools/yaml_config.py"})
         self.assertEqual(callers, {"tools/search.py"})
 
     def test_closed_causes(self):

@@ -46,6 +46,7 @@ from ha_mcp_engineering.clients import upstream_read  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader as y  # noqa: E402
 from ha_mcp_engineering.search import yaml_redaction as ry  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
+    ALIAS_PREFIX,
     UpstreamReadGateway,
 )
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
@@ -90,6 +91,10 @@ def sent_arguments(path):
 
     return {**y.upstream_arguments(path), "include_content": y.YAML_READ_CONTRACTS["9.2.0"].include_content}
 TOOL = y.TOOL_NAME
+# HAMCP-642: the public name is the native tool (tools/yaml_config.py, audited
+# by its own branch); the delegated reader stays reachable until the gateway
+# retires it under the alias the gateway gives a colliding optional route.
+AUDITED_NAME = ALIAS_PREFIX + TOOL
 SYN = "SYNTHETIC_VALUE_162"
 # Fragments: synthetic secrets are assembled at runtime (hamcp162_synthetic).
 SEP = syn.SCHEME_SEPARATOR
@@ -1552,7 +1557,7 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
             await send({"type": "http.response.body", "body": body, "more_body": False})
 
         replace_dynamic_upstream_capabilities(({
-            "tool": TOOL, "upstream_tool": TOOL, "status": "delegated", "category": "upstream_read_gateway",
+            "tool": AUDITED_NAME, "upstream_tool": TOOL, "status": "delegated", "category": "upstream_read_gateway",
             "risk": "read", "operation_class": "automatic_read", "provider": "upstream_read_gateway",
             "fallback": "none",
         },), {})
@@ -1562,7 +1567,7 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
                 routed = AuthenticatedMcpGateway(app, replace(access_settings(), audit_path=str(audit_path)),
                                                  AuditLogger(str(audit_path), ACCESS_SECRET))
                 request = {"jsonrpc": "2.0", "id": "yaml-audit", "method": "tools/call",
-                           "params": {"name": TOOL, "arguments": arguments}}
+                           "params": {"name": AUDITED_NAME, "arguments": arguments}}
                 delivered = False
 
                 async def receive():
@@ -1590,7 +1595,7 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
         gateway, transport = await yaml_gateway()
         transport.respond = lambda tool, args: ok(payload({"password": s, "broker": "b"}, args["yaml_path"]))
         serialized, record = await self.audited(gateway, {"yaml_path": "mqtt"})
-        self.assertEqual(record["tool_name"], TOOL)
+        self.assertEqual(record["tool_name"], AUDITED_NAME)
         # HAMCP-191 Finding 11: the redacted password makes the read partial
         # (beta.19 recorded "success").
         self.assertEqual(record["result_status"], "partial")
@@ -1873,7 +1878,7 @@ class EnvelopeSealTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(case=case):
                 transport.respond = lambda tool, args, v=value: ok(payload(v, args["yaml_path"]))
                 serialized, record = await AuditTests.audited(self, gateway, {"yaml_path": path})
-                self.assertEqual(record["tool_name"], TOOL)
+                self.assertEqual(record["tool_name"], AUDITED_NAME)
                 assert_absent(self, serialized, KNOWN)
 
     def test_every_envelope_field_is_sealed(self):

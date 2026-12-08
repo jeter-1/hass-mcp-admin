@@ -13,7 +13,8 @@ through the one native YAML reader. Each guard has a test:
   fixed failure that carries no exception text;
 - the route is Engineering-native, no upstream is dispatched, and a changed
   routing policy refuses before any read;
-- the audit context records the validated path only.
+- the audit record is the validated path only (never a refused value, never a
+  path that holds a configured secret).
 
 Every tree is a disposable synthetic directory; every secret is a placeholder.
 """
@@ -63,7 +64,7 @@ dir: !include_dir_merge_list lists
 
 
 def call(files, arguments, *, links=None, known=(), patch_known=True):
-    """Run the tool on a synthetic mount; return (decoded reply, opened paths)."""
+    """Run the tool on a synthetic mount; return (decoded reply, opened paths, audit)."""
 
     opened: list[str] = []
     real_open = os.open
@@ -97,9 +98,9 @@ def call(files, arguments, *, links=None, known=(), patch_known=True):
             ):
                 reply = asyncio.run(yaml_config.ha_config_get_yaml(arguments))
         finally:
-            audit = dict(telemetry.audit_context)
             end_request(token)
-    return json.loads(reply), opened, audit
+    del telemetry
+    return json.loads(reply), opened, yaml_config.audit_parameters(arguments, tuple(known))
 
 
 class ArgumentBoundaryTests(unittest.TestCase):
@@ -109,7 +110,8 @@ class ArgumentBoundaryTests(unittest.TestCase):
         self.assertEqual(reply["error_code"], code)
         self.assertEqual(reply["details"], {"failure_category": category})
         self.assertEqual(opened, [], "a refusal opens nothing")
-        self.assertNotIn("yaml_config", audit)
+        self.assertEqual(audit["validation"], "rejected")
+        self.assertNotIn("yaml_path", audit)
         return reply
 
     def test_a_closed_set_of_keys_and_string_values(self):
@@ -152,11 +154,38 @@ class ArgumentBoundaryTests(unittest.TestCase):
 
 
 def reply_code(arguments):
-    try:
-        yaml_config.validate_arguments(arguments)
-    except yaml_config.YamlRefusal as refusal:
-        return refusal.code
-    raise AssertionError("expected a refusal")
+    path, code = yaml_config.validate_arguments(arguments)
+    assert path is None and code is not None, "expected a refusal"
+    return code
+
+
+class AuditTests(unittest.TestCase):
+    def test_an_accepted_call_records_the_validated_path_only(self):
+        self.assertEqual(
+            yaml_config.audit_parameters({"yaml_path": "recorder", "file": "configuration.yaml"}),
+            {"yaml_path": "recorder", "provider": "engineering", "fallback": "none"},
+        )
+
+    def test_a_path_holding_a_configured_secret_is_not_recorded(self):
+        record = yaml_config.audit_parameters({"yaml_path": "a.zxqsyntheticvalue4471"},
+                                              ("zxqsyntheticvalue4471",))
+        self.assertIsNone(record["yaml_path"])
+        self.assertNotIn("zxqsyntheticvalue4471", json.dumps(record))
+
+    def test_a_refused_call_records_names_never_values(self):
+        marker = f"zz{SECRET}"
+        for arguments in ({"yaml_path": marker + " bad"}, {"yaml_path": "a", marker: "x"},
+                          {"yaml_path": "password"}, "recorder", None):
+            with self.subTest(arguments=arguments):
+                record = yaml_config.audit_parameters(arguments, (SECRET,))
+                self.assertEqual(record["validation"], "rejected")
+                self.assertNotIn("yaml_path", record)
+                self.assertNotIn(SECRET, json.dumps(record))
+
+    def test_the_router_audits_the_tool_through_this_branch(self):
+        source = (Path(yaml_config.__file__).parent.parent / "routing.py").read_text()
+        self.assertIn('elif tool_name == "ha_config_get_yaml":', source)
+        self.assertIn("native_yaml_audit(parameters, self._known_secrets)", source)
 
 
 class ReadTests(unittest.TestCase):
@@ -185,7 +214,8 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(reply["metadata"]["data_providers"], ["mounted_configuration"])
         self.assertEqual(reply["metadata"]["fallback"], "none")
         self.assertIn(yaml_config.BEST_EFFORT_WARNING, reply["warnings"])
-        self.assertEqual(audit["yaml_config"], {"yaml_path": "recorder"})
+        self.assertEqual(audit, {"yaml_path": "recorder", "provider": "engineering",
+                                 "fallback": "none"})
 
     def test_a_package_merge_is_a_partial_result(self):
         reply, _, _ = call(self.files, {"yaml_path": "recorder"})
