@@ -1,0 +1,350 @@
+"""Standalone disposable-Core proof for the HAMCP-644 native operational paths.
+
+One cached exact Core image, one disposable container on loopback, no pull,
+no ha-mcp, no GitHub access, no publication. It is NOT one of the signed Core
+evidence groups: it proves that the native provider's closed WebSocket payloads
+work against a real Core (reload of the four reviewed domains, one config-entry
+reload, backup create with readback, Home Assistant restart with recovery) and
+writes a receipt. Failure is reported, never papered over. Synthetic tokens stay
+in memory. The Core runs without a Supervisor, so the backup agent is Core's
+``backup.local``.
+"""
+import argparse
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
+
+VERSION = "2026.12.0"
+IMAGE_ID = "sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6"
+PORT = 18123
+NAME = "hamcp644-operational-lane"
+LABEL = "org.hamcp.operational-lane-run"
+CONFIG = """default_config:
+homeassistant:
+  name: HAMCP disposable operational lane
+  time_zone: UTC
+http:
+  server_port: 8123
+automation: []
+script: {}
+input_boolean:
+  hamcp_lane:
+    initial: false
+input_number:
+  hamcp_lane:
+    min: 10
+    max: 30
+    step: 0.5
+    initial: 20
+"""
+RESTART_DEADLINE_SECONDS = 240
+BACKUP_DEADLINE_SECONDS = 180
+
+
+class Refusal(Exception):
+    pass
+
+
+def docker(*args, check=True, timeout=180):
+    result = subprocess.run(
+        ["docker", *args], cwd=ROOT, capture_output=True, timeout=timeout
+    )
+    if check and result.returncode:
+        # Never echo Docker output: it could carry paths or environment text.
+        raise Refusal("host_command_failed")
+    return result
+
+
+def start_core(run_dir, run_id, memory):
+    inspected = json.loads(docker("image", "inspect", IMAGE_ID).stdout)[0]
+    if inspected["Config"]["Labels"].get("io.hass.version") != VERSION:
+        raise Refusal("cached_image_is_not_the_expected_core")
+    config = run_dir / "config"
+    config.mkdir(mode=0o700)
+    (config / "configuration.yaml").write_text(CONFIG)
+    docker(
+        "run", "--detach", "--pull", "never", "--name", NAME,
+        "--label", f"{LABEL}={run_id}", "--memory", memory,
+        "--publish", f"127.0.0.1:{PORT}:8123",
+        "--security-opt", "no-new-privileges",
+        "--mount", f"type=bind,source={config},target=/config", IMAGE_ID,
+    )
+
+
+def remove_core():
+    docker("rm", "--force", "--volumes", NAME, check=False)
+
+
+class Receipt:
+    def __init__(self):
+        self.checks = []
+
+    def record(self, name, passed, **detail):
+        self.checks.append({"check": name, "passed": bool(passed), **detail})
+        print(("PASS " if passed else "FAIL ") + name, flush=True)
+
+    @property
+    def passed(self):
+        return bool(self.checks) and all(c["passed"] for c in self.checks)
+
+
+def noop_before_dispatch():
+    return None
+
+
+async def wait_until(probe, seconds, interval=2.0):
+    deadline = time.monotonic() + seconds
+    last = None
+    while time.monotonic() < deadline:
+        last = await probe()
+        if last is not None:
+            return last
+        await asyncio.sleep(interval)
+    return None
+
+
+async def exercise(receipt, harness):
+    from ha_mcp_engineering.clients import HomeAssistantRestClient
+    from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
+    from ha_mcp_engineering.governance.operational import (
+        BackupAdministrationGateway,
+    )
+    from ha_mcp_engineering.governance.operational_lifecycle import (
+        LifecycleGatewayError,
+        OperationalLifecycleGateway,
+    )
+    from ha_mcp_engineering.governance.runtime import GovernanceRuntime
+    from ha_mcp_engineering.providers.native_operational import (
+        NATIVE_RELOAD_DOMAINS,
+        NativeOperationalProvider,
+    )
+
+    token = await harness.bootstrap_disposable_admin()
+    configured = harness.settings(token)
+    rest = HomeAssistantRestClient(configured)
+    websocket = HomeAssistantWebSocketClient(configured)
+    observed = await harness.wait_for_runtime_ready(rest)
+    receipt.record(
+        "core_version", observed.get("version") == VERSION,
+        observed=observed.get("version"),
+    )
+    native = NativeOperationalProvider(websocket)
+    lifecycle = OperationalLifecycleGateway(
+        None, rest, websocket,
+        configuration_validator=GovernanceRuntime._configuration_validator(
+            rest, websocket
+        ),
+        runtime_snapshot=lambda: {},
+        process_instance_id="operational-lane",
+        native=native,
+    )
+    backups = BackupAdministrationGateway(native, websocket)
+
+    # Reload: the four reviewed domains, each planned, sent once, read back.
+    for domain in sorted(NATIVE_RELOAD_DOMAINS):
+        try:
+            await lifecycle.planning_evidence("controlled_reload", domain)
+            sent = await lifecycle.dispatch_reload(
+                domain, before_dispatch=noop_before_dispatch
+            )
+            verified = await lifecycle.verify_reload(domain)
+            receipt.record(
+                f"reload_domain_{domain}",
+                sent.provider_response_received
+                and verified["status"] == "verified",
+                verify_status=verified["status"],
+                mismatch_fields=verified["mismatch_fields"],
+            )
+        except LifecycleGatewayError as exc:
+            receipt.record(
+                f"reload_domain_{domain}", False, failure_category=exc.category,
+                dispatched=exc.dispatched,
+            )
+
+    # Config-entry reload: any loaded, enabled, non-ignored entry Core created.
+    entries = await websocket.command({"type": "config_entries/get"})
+    candidates = [
+        item for item in entries
+        if item.get("state") == "loaded" and not item.get("disabled_by")
+        and item.get("source") != "ignore"
+        and re.fullmatch(r"[a-z0-9]{20,40}", str(item.get("entry_id", "")))
+    ]
+    if not candidates:
+        receipt.record("reload_config_entry", False, reason="no_loaded_entry")
+    else:
+        entry = sorted(candidates, key=lambda i: i["domain"])[0]
+        entry_id = entry["entry_id"]
+        try:
+            await lifecycle.planning_evidence("controlled_reload", entry_id)
+            sent = await lifecycle.dispatch_reload(
+                entry_id, before_dispatch=noop_before_dispatch
+            )
+            verified = None
+            for _ in range(30):
+                verified = await lifecycle.verify_reload(entry_id)
+                if verified["status"] != "pending":
+                    break
+                await asyncio.sleep(2)
+            receipt.record(
+                "reload_config_entry",
+                sent.provider_response_received
+                and verified["status"] == "verified",
+                integration_domain=entry["domain"],
+                verify_status=verified["status"],
+                mismatch_fields=verified["mismatch_fields"],
+            )
+        except LifecycleGatewayError as exc:
+            receipt.record(
+                "reload_config_entry", False, failure_category=exc.category,
+                dispatched=exc.dispatched,
+            )
+
+    await exercise_backup(receipt, backups)
+    await exercise_restart(receipt, lifecycle, LifecycleGatewayError)
+
+
+async def exercise_backup(receipt, backups):
+    from ha_mcp_engineering.governance.operational import OperationalGatewayError
+
+    name = "hamcp644-lane-backup"
+    try:
+        planned = await backups.planning_evidence()
+        started = datetime.now(timezone.utc).isoformat()
+        created = await backups.create_full_backup(
+            name, before_dispatch=noop_before_dispatch
+        )
+    except OperationalGatewayError as exc:
+        receipt.record(
+            "backup_create", False, failure_category=exc.category,
+            dispatched=exc.dispatched,
+        )
+        return
+    receipt.record("backup_create_dispatched", bool(created.operation_id))
+    baseline = list(planned["baseline"]["backup_ids"])
+
+    async def probe():
+        result = await backups.verify_full_backup(
+            requested_name=name, baseline_ids=baseline,
+            apply_started_at=started, backup_id=created.backup_id,
+            operation_id=created.operation_id,
+        )
+        return result if result["status"] != "pending" else None
+
+    try:
+        verified = await wait_until(probe, BACKUP_DEADLINE_SECONDS)
+    except OperationalGatewayError as exc:
+        receipt.record("backup_verify", False, failure_category=exc.category)
+        return
+    receipt.record(
+        "backup_verify", verified is not None and verified["status"] == "verified",
+        status=None if verified is None else verified["status"],
+        mismatch_fields=None if verified is None else verified["mismatch_fields"],
+    )
+
+
+async def exercise_restart(receipt, lifecycle, gateway_error):
+    try:
+        planned = await lifecycle.planning_evidence(
+            "restart_home_assistant", "home_assistant"
+        )
+    except gateway_error as exc:
+        receipt.record("restart_plan", False, failure_category=exc.category)
+        return
+    baseline = planned["baseline"]
+    deadline = datetime.now(timezone.utc) + timedelta(
+        seconds=RESTART_DEADLINE_SECONDS
+    )
+    dispatch_category = None
+    try:
+        await lifecycle.dispatch_home_assistant_restart(
+            before_dispatch=noop_before_dispatch
+        )
+        confirmed = True
+    except gateway_error as exc:
+        # A restart may drop the socket before Core answers; the plan then
+        # relies on observed disruption, never on a second send.
+        dispatch_category = exc.category
+        confirmed = False
+        if not exc.dispatched:
+            receipt.record("restart_dispatch", False, failure_category=exc.category)
+            return
+    receipt.record(
+        "restart_dispatch", True, response_received=confirmed,
+        dispatch_category=dispatch_category,
+    )
+    outage_seen = False
+    stop = time.monotonic() + RESTART_DEADLINE_SECONDS
+    verified = None
+    while time.monotonic() < stop:
+        verified = await lifecycle.verify_home_assistant_restart(
+            baseline=baseline,
+            restart_dispatch_confirmed=confirmed,
+            authoritative_outage_observed=outage_seen,
+            outage_observation_window_open=datetime.now(timezone.utc) < deadline,
+            outage_observation_deadline=deadline.isoformat(),
+        )
+        evidence = verified.get("evidence") or {}
+        outage_seen = outage_seen or evidence.get("outage_observed") is True
+        if verified["status"] != "pending":
+            break
+        await asyncio.sleep(3)
+    receipt.record(
+        "restart_verify",
+        verified is not None and verified["status"] == "verified",
+        status=None if verified is None else verified["status"],
+        outage_observed=outage_seen,
+        mismatch_fields=None if verified is None else verified["mismatch_fields"],
+    )
+
+
+def main(argv=None):
+    if not __debug__:
+        raise Refusal("assertions_required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--memory", default="2g")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[1-9][0-9]*[mg]", args.memory):
+        raise Refusal("explicit_positive_container_memory_required")
+    run_dir = args.run_dir.resolve()
+    if not run_dir.is_relative_to(ROOT / ".artifacts"):
+        raise Refusal("run_dir_must_be_under_worktree_artifacts")
+    run_dir.mkdir(parents=True)
+    os.environ["REAL_HA_URL"] = f"http://127.0.0.1:{PORT}"
+    os.environ["REAL_HA_EXPECTED_VERSION"] = VERSION
+    os.environ["HA_CONTRACT_CONTAINER"] = NAME
+    run_id = f"{int(time.time())}"
+    receipt = Receipt()
+    remove_core()  # only our own fixed name; a missing container is fine
+    try:
+        start_core(run_dir, run_id, args.memory)
+        import real_ha_contract_tests as harness
+        asyncio.run(exercise(receipt, harness))
+    except Exception as exc:  # noqa: BLE001 - the receipt names the class only
+        receipt.record("lane_error", False, error_class=type(exc).__name__)
+    finally:
+        remove_core()
+    result = {
+        "version": VERSION, "image_id": IMAGE_ID, "passed": receipt.passed,
+        "checks": receipt.checks,
+        "finished_at": datetime.now(timezone.utc).isoformat(),
+    }
+    (run_dir / "operational_lane.json").write_text(
+        json.dumps(result, indent=2, sort_keys=True)
+    )
+    print("RESULT", "PASSED" if receipt.passed else "FAILED", flush=True)
+    return 0 if receipt.passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
