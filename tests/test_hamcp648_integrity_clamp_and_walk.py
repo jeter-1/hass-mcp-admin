@@ -8,7 +8,6 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hass_mcp_engineering_beta"))
 from ha_mcp_engineering.integrity import service as integrity_service  # noqa: E402
@@ -26,17 +25,14 @@ class ClampReasonTests(unittest.TestCase):
                     effective, reason = _effective_limit(requested, level)
                     self.assertEqual(reason is not None, effective != requested)
 
-    def test_every_clamp_names_a_reason_when_the_maximum_page_limit_binds(self):
-        caps = {**integrity_service.DETAIL_RESULT_CAPS, "compact": MAX_PAGE_LIMIT + 100}
-        with patch.object(integrity_service, "DETAIL_RESULT_CAPS", caps):
-            for requested in (MAX_PAGE_LIMIT, MAX_PAGE_LIMIT + 1, MAX_PAGE_LIMIT + 50):
-                with self.subTest(requested=requested):
-                    effective, reason = _effective_limit(requested, "compact")
-                    self.assertEqual(effective, MAX_PAGE_LIMIT)
-                    if requested > MAX_PAGE_LIMIT:
-                        self.assertEqual(reason, "maximum_limit")
-                    else:
-                        self.assertIsNone(reason)
+    def test_no_detail_cap_can_exceed_the_maximum_page_limit(self):
+        # The maximum-page-limit clamp is unreachable: validation rejects a
+        # limit above MAX_PAGE_LIMIT and every cap is at or below it. Raising
+        # a cap above it would make that clamp reachable with no reason
+        # named, so this guard fails first.
+        for level, cap in integrity_service.DETAIL_RESULT_CAPS.items():
+            with self.subTest(level=level):
+                self.assertLessEqual(cap, MAX_PAGE_LIMIT)
 
 
 class WalkGuidanceTests(unittest.IsolatedAsyncioTestCase):
