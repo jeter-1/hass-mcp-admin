@@ -113,7 +113,11 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "get_system_health",  # + HAMCP-591
                                                           "get_overview",  # + HAMCP-591
                                                           "get_script_config",  # + HAMCP-592 PR-5
-                                                          "list_assistant_exposure"})  # + HAMCP-600
+                                                          "list_assistant_exposure",  # + HAMCP-600
+                                                          "list_config_entries", "list_config_flows",  # + HAMCP-645
+                                                          "list_repairs", "list_dead_entities",  # + HAMCP-645
+                                                          "get_calendar_events", "get_scene_config",  # + HAMCP-645
+                                                          "get_todo_items", "list_persons"})  # + HAMCP-645
         self.assertEqual(set(expected) - set(actual), set())
         # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594

@@ -418,6 +418,13 @@ class ReachabilityTests(unittest.TestCase):
             # Core read contracts and the session's INVALID marker.
             ("ha_mcp_engineering/native_reads/contracts.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            # HAMCP-643: the options reader opens the one stored-options file
+            # through the configuration reader's bases and known-secret screen.
+            ("ha_mcp_engineering/native_reads/options_reader.py", (
+                "ha_mcp_engineering.search.config_files",
+                "ha_mcp_engineering.search.config_files.DEFAULT_BASES",
+                "ha_mcp_engineering.search.config_files._RuleK",
+                "ha_mcp_engineering.search.config_files.context_key")),
             ("ha_mcp_engineering/native_reads/projections.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),

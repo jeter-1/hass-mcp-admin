@@ -428,7 +428,7 @@ Write paths: none.
 
 | Gap | Missing | Requirement type | Requirement to close | Register |
 |---|---|---|---|---|
-| RCG-020 | Stored restore state file | impossible_via_ha_api | Core has no REST/WebSocket command returning core.restore_state; would need filesystem access (.storage denied) or a custom component (component use ruled out by owner decision 2026-10-21) | - |
+| RCG-020 | Stored restore state file | impossible_via_ha_api | Core has no REST/WebSocket command returning core.restore_state; would need filesystem access (.storage denied) or a custom component (component use ruled out by owner decision 2026-10-21) Exception (HAMCP-643, D29/D31, Josh "QR A"): the one file .storage/core.config_entries is read for config-entry options only by native_reads/options_reader.py, which opens exactly that name read-only; every other .storage file, including core.restore_state, stays denied to every reader. | - |
 
 ### UI helpers
 

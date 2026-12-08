@@ -346,6 +346,7 @@ def build(
         "completeness": None,
         "omissions": None,
         "omission_reason_count": None,
+        "completeness_reasons": None,
         "redaction": p.tally.summary() if p.tally.applied else None,
         "sources": sources,
         "thresholds": {
@@ -404,9 +405,19 @@ def finish(p: Projector, result: dict) -> dict:
     sources, redaction = result["sources"], result["redaction"]
     complete = (all(source["status"] == "complete" for source in sources)
                 and not p.omissions and redaction is None)
+    # HAMCP-648: why a report is partial, one fixed token per cause. A
+    # redaction-only report has an empty omission list, so it needs this.
+    completeness_reasons = [
+        f"source_incomplete:{source['source_id']}"
+        for source in sources if source["status"] != "complete"]
+    if p.omissions:
+        completeness_reasons.append("omissions_recorded")
+    if redaction is not None:
+        completeness_reasons.append("redaction_applied")
     result.update({
         "completeness": "complete" if complete else "partial",
         "omissions": omissions,
         "omission_reason_count": len(reasons),
+        "completeness_reasons": completeness_reasons,
     })
     return result

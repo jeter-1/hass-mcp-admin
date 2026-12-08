@@ -434,6 +434,7 @@ class ConfigurationDefinitionsService:
             "schema": c.SCHEMA,
             "observed_at": iso(started),
             "core_pin": CORE_PIN,
+            "core_version": c.core_version(CORE_PIN.split("@")[0], authority[1]),
             "scope": {"entity_ids": list(entity_ids), "integrations": list(integrations)},
             "entities": entities,
             "definitions": rendered,

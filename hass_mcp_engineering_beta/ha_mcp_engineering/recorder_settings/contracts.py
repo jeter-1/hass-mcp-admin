@@ -132,3 +132,10 @@ def validate_arguments(arguments: Any) -> tuple[str, ...]:
     if len(set(entity_ids)) != len(entity_ids):
         raise ValueError("Invalid recorder settings arguments.")
     return tuple(entity_ids)
+
+
+def core_version(reference: str, running: object) -> dict[str, object]:
+    """HAMCP-648: the pinned reference Core beside the running Core."""
+    running = running if isinstance(running, str) and running else None
+    return {"reference": reference, "running": running,
+            "reference_matches_running": running == reference if running else None}

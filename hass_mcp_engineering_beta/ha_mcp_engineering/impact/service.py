@@ -45,6 +45,18 @@ PAGINATION_SNAPSHOT_TTL_SECONDS = 300.0
 MAX_PAGINATION_SNAPSHOTS = 16
 
 
+COUNT_NOTES = {
+    "finding_count": "Rule findings in the whole analysis; one affected object can have several, so it is at least unique_affected_object_count.",
+    "direct_finding_count": "Findings with a confirmed direct designation; direct_finding_count plus indirect_finding_count equals finding_count.",
+    "indirect_finding_count": "Findings without a confirmed direct designation; it is finding_count minus direct_finding_count.",
+    "unique_affected_object_count": "Distinct affected objects (type and id pairs); it counts objects, where finding_count counts findings.",
+    "unique_root_cause_count": "Groups of one affected object and one consequence; one object can have several, so it can exceed unique_affected_object_count.",
+    "direct_impact_count": "Compatibility alias of direct_finding_count.",
+    "indirect_impact_count": "Compatibility alias of indirect_finding_count.",
+    "affected_object_count": "Compatibility alias of unique_affected_object_count.",
+}
+
+
 @dataclass
 class _PaginationSnapshot:
     expires_at: float
@@ -354,6 +366,9 @@ class ChangeImpactAnalysisService:
                 "manual_review_required": dynamic_review_count > 0,
                 "count": dynamic_review_count,
             },
+            # HAMCP-648: one line per count, naming what it counts and how it
+            # relates to its sibling. The numbers are not changed by the notes.
+            "count_notes": dict(COUNT_NOTES),
             "counter_semantics": {
                 "finding_count": "whole_analysis_rule_findings",
                 "direct_finding_count": "whole_analysis_findings_with_confirmed_direct_designation",

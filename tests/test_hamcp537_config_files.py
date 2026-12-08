@@ -2529,7 +2529,10 @@ class SourceGuardTests(unittest.TestCase):
                         getattr(node, "attr", None) == "read_bodies"
                         or getattr(node, "id", None) == "read_bodies"):
                     callers.add(relative)
-        self.assertEqual(importers, {"search/configs.py", "search/engine.py", "tools/search.py"})
+        # HAMCP-643: native_reads/options_reader.py borrows the bases and the
+        # string screen only; it never calls read_bodies.
+        self.assertEqual(importers, {"native_reads/options_reader.py", "search/configs.py",
+                                     "search/engine.py", "tools/search.py"})
         self.assertEqual(callers, {"tools/search.py"})
 
     def test_closed_causes(self):
