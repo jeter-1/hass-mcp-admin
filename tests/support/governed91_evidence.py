@@ -106,7 +106,7 @@ def typed_specs(core_version: str = CORE_VERSION,
             "terminal": True, "provider": governed.PROVIDERS[tool],
             "provider_contract": governed.PROVIDER_CONTRACTS[version][tool],
             "provider_attempt_count": 1, "dispatch_intent_recorded": True, "core_binding_version": core_version,
-            "upstream_dispatches": 1, "duplicate_dispatches": 0, "duplicate_same": True,
+            "upstream_dispatches": 0, "duplicate_dispatches": 0, "duplicate_same": True,
             "poll_reads_ok": True, "duplicate_read_ok": True,
             "expected_extra": extra, "expected": dict(want), "confirmation_reason": None}}
     return specs

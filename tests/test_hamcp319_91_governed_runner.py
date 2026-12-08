@@ -389,13 +389,16 @@ class BindingNegativeTests(Harness):
 
     def test_typed_wrong_provider_contract_duplicate_or_extra_dispatch_fails(self):
         breaks = (
-            ("provider", "upstream_read_gateway", "reviewed 9.2.0 provider"),
-            # HAMCP-437: the 8.5.0 contract left the reviewed set; its literal and another tool's
-            # 9.2.0 contract both stay refused.
-            ("provider_contract", "ha-mcp-8.5.0-single-power-v2", "reviewed 9.2.0 provider"),
-            ("provider_contract", governed.PROVIDER_CONTRACTS["9.2.0"]["control_fan"], "reviewed 9.2.0 provider"),
+            ("provider", "upstream_read_gateway", "native Core control contract"),
+            # HAMCP-638: the controls are native.  An ha-mcp control contract (the retired
+            # 9.2.0 literals, the 8.5.0 one, and another tool's native contract) stays refused.
+            ("provider_contract", "ha-mcp-9.2.0-single-power-v2", "native Core control contract"),
+            ("provider_contract", "ha-mcp-8.5.0-single-power-v2", "native Core control contract"),
+            ("provider_contract", governed.PROVIDER_CONTRACTS["9.2.0"]["control_fan"], "native Core control contract"),
             ("provider_attempt_count", 2, "single recorded attempt"),
-            ("upstream_dispatches", 2, "exactly one ha_call_service"),
+            # A control that reached the ha-mcp peer is refused, whatever the count.
+            ("upstream_dispatches", 1, "reached the ha-mcp peer"),
+            ("upstream_dispatches", 2, "reached the ha-mcp peer"),
             ("duplicate_dispatches", 1, "duplicate request"),
             ("duplicate_same", False, "duplicate request"),
             ("arguments", {"entity_id": "light.other", "action": "turn_on"}, "public tool or arguments"),
@@ -408,6 +411,23 @@ class BindingNegativeTests(Harness):
                     specs["power_light_turn_on"]["facts"][field] = value
                     result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
                     self.assert_rejected(result, TYPED, fragment)
+                finally:
+                    self.tearDown()
+
+    def test_typed_power_without_a_recorded_core_call_fails(self):
+        # HAMCP-638: the one Core call_service is proven by Core's own counter.  A readback
+        # that shows no new call is refused, and so is an expected state that drops the counter.
+        for where in ("readback", "expected"):
+            with self.subTest(where=where):
+                self.setUp()
+                try:
+                    specs = ev.specs_for(TYPED, self.core_version)
+                    spec = specs["power_light_turn_on"]
+                    target = spec["readback"] if where == "readback" else spec["facts"]["expected"]
+                    self.assertGreaterEqual(target["synthetic_service_calls"], 1)
+                    target["synthetic_service_calls"] -= 1
+                    result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
+                    self.assert_rejected(result, TYPED, "readback mismatch")
                 finally:
                     self.tearDown()
 
@@ -818,16 +838,16 @@ class PeerSourceBindingTests(unittest.TestCase):
 
     def test_version_bound_guide_reads_and_contracts_equal_the_runtime_source(self):
         from ha_mcp_engineering.clients import mcp as client
-        from ha_mcp_engineering.fan.contracts import FAN_SEMANTIC_CONTRACTS
-        from ha_mcp_engineering.helper_value.contracts import HELPER_SEMANTIC_CONTRACTS
-        from ha_mcp_engineering.power.contracts import POWER_SEMANTIC_CONTRACTS
+        from ha_mcp_engineering.fan.contracts import FAN_NATIVE_CONTRACT
+        from ha_mcp_engineering.helper_value.contracts import HELPER_NATIVE_CONTRACT
+        from ha_mcp_engineering.power.contracts import POWER_NATIVE_CONTRACT
         self.assertEqual(set(governed.GUIDE_ARGUMENTS_BY_VERSION), {"9.2.0"})
         self.assertEqual(governed.GUIDE_ARGUMENTS_BY_VERSION["9.2.0"],
                          dict(client._BEST_PRACTICES_ARGUMENT_REWRITES[("9.2.0", governed.GUIDE_TOOL)]))
         self.assertEqual(set(governed.PROVIDER_CONTRACTS), {"9.2.0"})
         self.assertEqual(governed.PROVIDER_CONTRACTS["9.2.0"], {
-            "control_power": POWER_SEMANTIC_CONTRACTS["9.2.0"], "control_fan": FAN_SEMANTIC_CONTRACTS["9.2.0"],
-            "control_helper": HELPER_SEMANTIC_CONTRACTS["9.2.0"]})
+            "control_power": POWER_NATIVE_CONTRACT, "control_fan": FAN_NATIVE_CONTRACT,
+            "control_helper": HELPER_NATIVE_CONTRACT})
 
     def test_peer_access_log_pattern_matches_only_the_stage_endpoint(self):
         legacy = governed.peer_post_pattern(governed.SECRET_PATH)
@@ -1002,7 +1022,7 @@ class FakeTypedSession:
         base = {k: v for k, v in args.items() if k != "operation_id"}
         self.current = next(k for k, v in governed.TYPED_TABLE.items() if v[0] == name and v[1] == base)
         if n == 1:
-            self.proxy.entries.append({"method": "tools/call", "tool": governed.SERVICE_TOOL})
+            # Native control (HAMCP-638): one Core call_service, nothing reaches the peer.
             self.counts[base["entity_id"]] = self.counts.get(base["entity_id"], 0) + 1
         receipt = self.receipt(name, terminal=not (n == 1 and self.polled))
         if n > 1 and self.bad == "duplicate":

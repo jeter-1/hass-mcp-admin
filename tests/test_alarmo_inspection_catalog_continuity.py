@@ -164,6 +164,8 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         actual = without_hamcp298_descriptor_changes(self, actual)
         from hamcp379_descriptor_changes import without_hamcp379_descriptor_changes  # + HAMCP-379
         actual = without_hamcp379_descriptor_changes(self, actual)
+        from hamcp638_descriptor_changes import without_hamcp638_descriptor_changes  # + HAMCP-638
+        actual = without_hamcp638_descriptor_changes(self, actual)
         from hamcp508_descriptor_changes import without_hamcp508_descriptor_changes  # + HAMCP-508
         actual = without_hamcp508_descriptor_changes(self, actual)
         from hamcp346_descriptor_changes import without_hamcp346_descriptor_changes  # + HAMCP-346

@@ -671,11 +671,10 @@ async def run(configured, entry, directory, *, mode, stub_url, stub_hashes, upst
         # clients, so the lane's observed ``ws`` still counts only the device
         # configuration sends.  Same root as production: both services share
         # one lock namespace.
-        power_service = PowerService(
-            directory / name,
-            PowerProvider.configured(safe, HomeAssistantRestClient(pinned(configured)),
-                                     HomeAssistantWebSocketClient(pinned(configured))),
-            PowerCoreAuthority(runtime))
+        power_rest = HomeAssistantRestClient(pinned(configured))
+        power_ws = HomeAssistantWebSocketClient(pinned(configured))
+        power_service = PowerService(directory / name, PowerProvider.configured(safe, power_rest, power_ws),
+                                     PowerCoreAuthority(runtime))
         services.append(power_service)
         return service, power_service
 

@@ -177,11 +177,12 @@ TYPED_TABLE: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
                                                              "action": "select_option", "value": "Away"},
                                           {"state": "Away"}),
 }
-# Reviewed typed semantic contract per upstream release and public tool
-# (power/fan/helper_value contracts.py; asserted equal to the source by tests).
-PROVIDER_CONTRACTS = {version: {"control_power": "ha-mcp-" + version + "-single-power-v2",
-                                "control_fan": "ha-mcp-" + version + "-single-fan-v2",
-                                "control_helper": "ha-mcp-" + version + "-single-helper-value-v1"}
+# Native typed control contract per public tool (HAMCP-638; the *_NATIVE_CONTRACT
+# constants in power/fan/helper_value contracts.py, asserted equal to the source
+# by tests).  The controls reach Core directly, so no ha-mcp contract is valid.
+PROVIDER_CONTRACTS = {version: {"control_power": "core-native-single-power-v1",
+                                "control_fan": "core-native-single-fan-v1",
+                                "control_helper": "core-native-single-helper-value-v1"}
                       for version in (UPSTREAM_VERSION,)}
 TYPED_OPERATIONS = tuple(TYPED_TABLE)
 REQUIRED_OPERATIONS: dict[str, tuple[str, ...]] = {
@@ -352,13 +353,13 @@ def _typed_problem(op: str, facts: dict[str, Any], readback: Any, context: dict[
     contract = (context.get("provider_contracts") or {}).get(tool)
     if facts.get("provider") != PROVIDERS[tool] or not isinstance(contract, str) \
             or facts.get("provider_contract") != contract:
-        return f"typed provider or contract is not the reviewed {version} provider"
+        return f"typed provider or contract is not the native Core control contract (peer {version})"
     if facts.get("provider_attempt_count") != 1 or facts.get("dispatch_intent_recorded") is not True:
         return "typed dispatch is not a single recorded attempt"
     if facts.get("core_binding_version") != context.get("core_version") or not context.get("core_version"):
         return "typed receipt is not bound to the disposable Core version"
-    if facts.get("upstream_dispatches") != 1:
-        return "peer request log does not show exactly one ha_call_service"
+    if facts.get("upstream_dispatches") != 0:
+        return "typed control reached the ha-mcp peer"
     if facts.get("duplicate_dispatches") != 0 or facts.get("duplicate_same") is not True:
         return "duplicate request dispatched again or returned a different receipt"
     if facts.get("duplicate_read_ok") is not True:
