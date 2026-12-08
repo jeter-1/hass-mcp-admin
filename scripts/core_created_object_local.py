@@ -41,7 +41,10 @@ MANIFEST = ROOT / "ci/core-contract-read-files.json"
 GROUPS = ROOT / "ci/core-evidence-groups.json"
 SOURCE_HASHES = ROOT / "docs/evidence/hamcp315/core-sources/2026.11.0.json"
 # CI mode's other reviewed anchors (HAMCP-489): each record is that anchor's exact-archive source hashes.
-ANCHOR_SOURCE_HASHES = {"2026.11.3": ROOT / "docs/evidence/hamcp315/core-sources/2026.11.3.json"}
+ANCHOR_SOURCE_HASHES = {
+    "2026.11.3": ROOT / "docs/evidence/hamcp315/core-sources/2026.11.3.json",
+    "2026.12.0": ROOT / "docs/evidence/hamcp315/core-sources/2026.12.0.json",
+}
 REVIEWED_ANCHORS = frozenset({VERSION, *ANCHOR_SOURCE_HASHES})
 # group -> (capability, the reviewed compiled fingerprint this lane proves, lane name).
 # A changed profile must be re-proven: the fingerprint here is the signing fingerprint.

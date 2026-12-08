@@ -38,7 +38,10 @@ CONTRACT_FINGERPRINT = "sha256:9393b59801d97786e3ac8cf2b44c1aec121198568bfb017ca
 MANIFEST = ROOT / "ci/core-contract-read-files.json"
 SOURCE_HASHES = ROOT / "docs/evidence/hamcp290/lane/core-marketplace-source-hashes.json"
 # CI mode's other reviewed anchors (HAMCP-489): each record is generated from that anchor's exact archive.
-ANCHOR_SOURCE_HASHES = {"2026.11.3": ROOT / "docs/evidence/hamcp290/lane/core-marketplace-source-hashes-2026.11.3.json"}
+ANCHOR_SOURCE_HASHES = {
+    "2026.11.3": ROOT / "docs/evidence/hamcp290/lane/core-marketplace-source-hashes-2026.11.3.json",
+    "2026.12.0": ROOT / "docs/evidence/hamcp290/lane/core-marketplace-source-hashes-2026.12.0.json",
+}
 REVIEWED_ANCHORS = frozenset({VERSION, *ANCHOR_SOURCE_HASHES})
 LANE = "ha-2026-11-0-marketplace"
 CORE = "beta25-real-ha-" + LANE

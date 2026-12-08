@@ -393,8 +393,13 @@ class ReadListCoverageTests(unittest.TestCase):
             lines = (SCRIPTS / (module + ".py")).read_text().splitlines()
             at = next(index for index, line in enumerate(lines) if line.startswith(name + " = "))
             self.assertIn(paths[0][len("homeassistant/"):], lines[at - 1])
-            keys = ast.literal_eval(ast.parse(lines[at]).body[0].value.keys[0])
-            self.assertIn(keys, REVIEWED_CORE_BINDINGS)
+            value = ast.parse(lines[at]).body[0].value
+            # A literal dict names one anchor; a comprehension over a version tuple names each reviewed anchor.
+            keys = (ast.literal_eval(value.generators[0].iter) if isinstance(value, ast.DictComp)
+                    else (ast.literal_eval(value.keys[0]),))
+            self.assertTrue(keys)
+            for key in keys:
+                self.assertIn(key, REVIEWED_CORE_BINDINGS)
         self.assertEqual(set(NODE_IDS), {path.name for path in (core_lane_host.MATTER_STUB / "nodes").iterdir()})
 
     def test_only_the_harness_send_allowlist_is_not_a_lane_route(self):

@@ -40,6 +40,7 @@ from core_lane_bindings import REVIEWED_CORE_BINDINGS  # noqa: E402
 
 ANCHOR = "2026.11.3"
 PREDECESSOR = "2026.11.0"
+NEXT = "2026.12.0"  # HAMCP-653: the candidate anchor over the signed 2026.11.3
 RUN = {"GITHUB_RUN_ID": "489", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_SHA": "a" * 40}
 JOURNAL = ROOT / "upstream-trust/ha-core-release-registry.json"
 # HAMCP-549: the exact sequence-19 journal (registry@a6c1606e), the tip these assembly cases were
@@ -63,6 +64,17 @@ RECORDS = {
          "fd03a8e356371c7ac9210bd929359cc12ccaffdead62b31f8f1f10f60dbcd2c5", {"homeassistant/const.py"}),
     device: ("docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.11.3.json",
              "a31e3717124369e88c06148e396f8fce2579873ce836f3884c40a3c53778ebca", {"homeassistant/const.py"}),
+}
+# HAMCP-653: the committed 2026.12.0 records, and the files that differ from the 2026.11.3 sibling.
+RECORDS_NEXT = {
+    marketplace: ("docs/evidence/hamcp290/lane/core-marketplace-source-hashes-2026.12.0.json",
+                  "91671a17f36e3a8bd99b928475bb3a6173688cb7a76c0aedabdf79e31434cbf5", 24),
+    security: ("docs/evidence/hamcp134/lane/core-security-metadata-source-hashes-2026.12.0.json",
+               "737d62240a5c51c706063d96543fe40f93556f1820d4ac65e5b2f65e33e859d7", 14),
+    a1: ("docs/evidence/hamcp231/lane/core-thread-matter-source-hashes-2026.12.0.json",
+         "8995567a38cfb8afe1ad2fb91e74fb3f576847d33b1087d5a42a7815bd7c6b16", 18),
+    device: ("docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.12.0.json",
+             "ccd52fdd24d41dc9d17eb57134deca531e6bf901c49552ec7528e3f587e5501b", 19),
 }
 PREFIX = {marketplace: "marketplace", security: "security_metadata", a1: "thread_matter",
           device: "device_configuration", created_object: "created_object"}
@@ -235,7 +247,7 @@ class LaneContext(unittest.TestCase):
     def test_every_lane_admits_the_2026_11_3_anchor(self):
         for module in LANES:
             with self.subTest(module=module.__name__):
-                self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR}))
+                self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR, NEXT}))
                 self.assertEqual(self.ci(module, main_ctx()), (main_ctx(), RUN["GITHUB_SHA"]))
 
     def test_an_anchor_without_the_lane_s_reviewed_data_refuses(self):
@@ -390,7 +402,7 @@ class Inputs(unittest.TestCase):
         self.assertEqual(REVIEWED_CORE_BINDINGS[ANCHOR].child_consumer, REVIEWED_CORE_BINDINGS[PREDECESSOR].child_consumer)
         for module in (device, helper):
             with self.subTest(module=module.__name__):
-                self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR}))
+                self.assertEqual(module.REVIEWED_ANCHORS, frozenset({PREDECESSOR, ANCHOR, NEXT}))
                 self.assertIn("REVIEWED_CORE_BINDINGS[anchor].child_consumer", Path(module.__file__).read_text())
 
     def test_a2_matter_identifier_is_reviewed_for_the_anchor(self):
@@ -410,7 +422,8 @@ class CommittedRecords(unittest.TestCase):
     def test_records_are_bound_to_the_anchor_fixture(self):
         for module, (path, digest, differing) in RECORDS.items():
             with self.subTest(module=module.__name__):
-                self.assertEqual(module.ANCHOR_SOURCE_HASHES, {ANCHOR: ROOT / path})
+                self.assertEqual(module.ANCHOR_SOURCE_HASHES,
+                                 {ANCHOR: ROOT / path, NEXT: ROOT / RECORDS_NEXT[module][0]})
                 self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), digest)
                 record = e.read_json(ROOT / path)
                 self.assertEqual((record["core_version"], record["source_commit"], record["source_archive_sha256"]),
@@ -421,7 +434,8 @@ class CommittedRecords(unittest.TestCase):
 
     def test_created_object_reads_the_o3_source_record(self):
         record = e.read_json(CORE_SOURCES / "2026.11.3.json")
-        self.assertEqual(created_object.ANCHOR_SOURCE_HASHES, {ANCHOR: CORE_SOURCES / "2026.11.3.json"})
+        self.assertEqual(created_object.ANCHOR_SOURCE_HASHES,
+                         {ANCHOR: CORE_SOURCES / "2026.11.3.json", NEXT: CORE_SOURCES / "2026.12.0.json"})
         self.assertEqual((record["version"], record["commit"], record["tree"], record["archive_sha256"]),
                          (ANCHOR, fixture()["source_commit"], fixture()["source_tree"], fixture()["source_archive_sha256"]))
         for group in created_object.LANES:
@@ -681,6 +695,122 @@ class Assemble(unittest.TestCase):
             assembly(self, renewal_ctx(), self.PRODUCTION, base=base)
         entry = e.read_json(base / "receipts/candidate/entry.json")
         self.assertEqual(entry["entry_id"], fixture(PREDECESSOR)["entry_id"])
+
+
+class Candidate_2026_12_0(unittest.TestCase):
+    """HAMCP-653: Core 2026.12.0 as a reviewed main anchor over the signed 2026.11.3 (HAMCP-489 pattern)."""
+
+    SIGNED = ANCHOR
+
+    @staticmethod
+    def ctx(**changes):
+        value = main_ctx(anchor=NEXT, binding=asdict(REVIEWED_CORE_BINDINGS[NEXT]), provenance=fixture(NEXT),
+                         predecessor=ANCHOR)
+        value.update(changes)
+        return value
+
+    def test_prepare_s_lane_guard_lists_no_lane_missing_the_candidate(self):
+        # HAMCP-636 R1: this pull request lifts prepare()'s reviewed_binding_lane_anchor_missing refusal for 2026.12.0.
+        self.assertEqual(w.lanes_missing_anchor(NEXT), [])
+        for module in LANES:
+            with self.subTest(module=module.__name__), \
+                    mock.patch.object(module, "REVIEWED_ANCHORS", module.REVIEWED_ANCHORS - {NEXT}):
+                self.assertEqual(w.lanes_missing_anchor(NEXT), [module.__name__])
+
+    def test_the_candidate_is_admitted_over_the_signed_2026_11_3(self):
+        self.assertEqual(e.verify_context(self.ctx(), RUN)["anchor"], NEXT)
+        self.assertEqual(e.verify_context(self.ctx(), RUN)["predecessor"], ANCHOR)
+        for predecessor in ("2026.12.1", "2026.12.0b1", "2026.12", ""):
+            with self.subTest(predecessor=predecessor), self.assertRaisesRegex(ValueError, "main_predecessor_invalid"):
+                e.verify_context(self.ctx(predecessor=predecessor), RUN)
+
+    def test_the_candidate_provenance_and_binding_cannot_be_substituted(self):
+        for key, value in (("source_commit", "d" * 40), ("source_tree", "d" * 40),
+                           ("source_archive_sha256", "d" * 64)):
+            changed = self.ctx(); changed["provenance"][key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "main binding provenance mismatch"):
+                e.verify_context(changed, RUN)
+        # The 2026.11.3 fixture under the 2026.12.0 anchor: another release's provenance.
+        with self.assertRaisesRegex(ValueError, "derived binding changes semantics|main binding provenance mismatch"):
+            e.verify_context(self.ctx(provenance=fixture(ANCHOR)), RUN)
+
+    def test_every_lane_admits_the_candidate_and_refuses_it_without_reviewed_data(self):
+        for module in LANES:
+            with self.subTest(module=module.__name__):
+                self.assertIn(NEXT, module.REVIEWED_ANCHORS)
+                self.assertEqual(LaneContext.ci(self, module, self.ctx()), (self.ctx(), RUN["GITHUB_SHA"]))
+                with mock.patch.object(module, "REVIEWED_ANCHORS", frozenset({PREDECESSOR, ANCHOR})), \
+                        self.assertRaises(module.Refusal) as caught:
+                    LaneContext.ci(self, module, self.ctx())
+                self.assertEqual(str(caught.exception), "lane_anchor_unreviewed")
+
+    def test_lane_provenance_is_the_candidate_s_committed_fixture(self):
+        self.assertEqual(lane_host.lane_provenance(self.ctx()), fixture(NEXT))
+        for key, value in (("source_commit", "d" * 40), ("version", ANCHOR), ("entry_id", "x")):
+            changed = self.ctx(); changed["provenance"][key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "lane_provenance_mismatch"):
+                lane_host.lane_provenance(changed)
+
+    def test_records_are_bound_to_the_candidate_fixture(self):
+        for module, (path, digest, changed) in RECORDS_NEXT.items():
+            with self.subTest(module=module.__name__):
+                self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), digest)
+                record = e.read_json(ROOT / path)
+                self.assertEqual((record["core_version"], record["source_commit"], record["source_archive_sha256"]),
+                                 (NEXT, fixture(NEXT)["source_commit"], fixture(NEXT)["source_archive_sha256"]))
+                self.assertEqual([row["path"] for row in record["files"]], profile(module))
+                old = {row["path"]: row["sha256"] for row in e.read_json(ROOT / RECORDS[module][0])["files"]}
+                differing = {row["path"] for row in record["files"] if old[row["path"]] != row["sha256"]}
+                self.assertEqual(len(differing), changed)
+                self.assertIn("homeassistant/const.py" if module is not security else "homeassistant/core_config.py",
+                              differing)
+
+    def test_created_object_reads_the_candidate_o3_record(self):
+        record = e.read_json(CORE_SOURCES / "2026.12.0.json")
+        self.assertEqual((record["version"], record["commit"], record["tree"], record["archive_sha256"]),
+                         (NEXT, fixture(NEXT)["source_commit"], fixture(NEXT)["source_tree"],
+                          fixture(NEXT)["source_archive_sha256"]))
+        for group in created_object.LANES:
+            self.assertLessEqual(set(profile(created_object, group)), set(record["hashes"]))
+
+    def test_a_record_that_is_not_the_candidate_fixture_s_refuses(self):
+        for module in LISTED:
+            record = e.read_json(ROOT / RECORDS_NEXT[module][0])
+            for key in ("core_version", "source_commit", "source_archive_sha256"):
+                with self.subTest(module=module.__name__, key=key):
+                    drifted = {**record, key: ANCHOR if key == "core_version" else "d" * (64 if "sha" in key else 40)}
+                    directory = scratch(self); path = directory / "record.json"; w.write(path, drifted)
+                    with mock.patch.dict(module.ANCHOR_SOURCE_HASHES, {NEXT: path}), \
+                            self.assertRaises(module.Refusal) as caught:
+                        module.source_manifest(directory / "absent.tar.gz", fixture(NEXT),
+                                               release_commit=fixture(NEXT)["source_commit"], anchor=NEXT)
+                    self.assertEqual(str(caught.exception), PREFIX[module] + "_source_provenance_mismatch")
+
+    def test_the_2026_11_3_record_under_the_candidate_refuses(self):
+        for module in LISTED:
+            with self.subTest(module=module.__name__), \
+                    mock.patch.dict(module.ANCHOR_SOURCE_HASHES, {NEXT: ROOT / RECORDS[module][0]}), \
+                    self.assertRaises(module.Refusal) as caught:
+                module.source_manifest(Path("absent.tar.gz"), fixture(NEXT),
+                                       release_commit=fixture(NEXT)["source_commit"], anchor=NEXT)
+            self.assertEqual(str(caught.exception), PREFIX[module] + "_source_provenance_mismatch")
+
+    def test_the_a2_matter_identifier_is_reviewed_for_the_candidate(self):
+        devices = [{"id": "dev-1", "identifiers": [["matter", "deviceid_" + "0" * 16 + "-" + "00000000000000A1"
+                                                     + "-MatterNodeDevice"]]}]
+        self.assertEqual(a2_acceptance.registry_node_devices(devices, anchor=NEXT),
+                         a2_acceptance.registry_node_devices(devices, anchor=ANCHOR))
+        self.assertEqual(a2_acceptance.node_identifier(NEXT).pattern, a2_acceptance.node_identifier(ANCHOR).pattern)
+        for anchor in ("2026.12.1", "2026.11.4", None):
+            with self.subTest(anchor=anchor), self.assertRaisesRegex(ValueError, "lane_anchor_unreviewed"):
+                a2_acceptance.node_identifier(anchor)
+
+    def test_the_candidate_is_not_signed_so_the_signed_baseline_is_2026_11_3(self):
+        self.assertNotIn(NEXT, signed_versions(w.journal(JOURNAL.read_bytes())[0]))
+        self.assertEqual(signed(ANCHOR)["version"], ANCHOR)
+        self.assertEqual(Baseline.baseline(self, self.ctx(), signed(ANCHOR)), signed(ANCHOR))
+        with self.assertRaisesRegex(proof.ProofRefusal, "baseline_not_newest"):
+            Baseline.baseline(self, self.ctx(predecessor=PREDECESSOR), signed(PREDECESSOR))
 
 
 class LocalModeUnchanged(unittest.TestCase):

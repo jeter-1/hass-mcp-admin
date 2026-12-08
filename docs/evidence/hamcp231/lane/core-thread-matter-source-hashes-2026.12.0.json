@@ -1,0 +1,159 @@
+{
+  "core_version": "2026.12.0",
+  "source_commit": "7574142344f54a1d052918c7ecb7c5172f2a7dcb",
+  "source_archive_sha256": "5ccd8ee34d110b045247633206d63f6b12f782f4bb70cda1163ab2c48f50f707",
+  "files": [
+    {
+      "path": "homeassistant/bootstrap.py",
+      "sha256": "09146f4aa9acc3953c96cba1603e0c66994451eb40e7e8ec390b8b8330321cc8"
+    },
+    {
+      "path": "homeassistant/components/matter/__init__.py",
+      "sha256": "99b73d9f07ff73913defc1e369731124536371d7d3791ff5b2bf77d008305fcc"
+    },
+    {
+      "path": "homeassistant/components/matter/adapter.py",
+      "sha256": "0861ee5788c73254b1ac71bbfccf9d59e370b57c8b5b000f8c402dbd90ca2260"
+    },
+    {
+      "path": "homeassistant/components/matter/api.py",
+      "sha256": "f83c7ba3622f49933b70deecb089168069c904ce68c13cd8e260979e3ef3f6b4"
+    },
+    {
+      "path": "homeassistant/components/matter/const.py",
+      "sha256": "dfae739d7a77ae713bf979beca9933cd3ffb16dd0b6f046722b936323cd75ac6"
+    },
+    {
+      "path": "homeassistant/components/matter/helpers.py",
+      "sha256": "dea31f9711a83bee0922f230751230aba63ac079791e20cd7c0d68d985312d8e"
+    },
+    {
+      "path": "homeassistant/components/matter/manifest.json",
+      "sha256": "1409fd193d7439ff593cc61773009bc5aefe9349dfe482ad67c5b6313cc23c3a"
+    },
+    {
+      "path": "homeassistant/components/thread/__init__.py",
+      "sha256": "0ff5764c8b48edac9a9b510d416f928e1ed5318aba03abfd723541225d8333a7"
+    },
+    {
+      "path": "homeassistant/components/thread/config_flow.py",
+      "sha256": "dca295e95f5b26b8d31eb3bde32f03a3e4adb40d7928612c37fdce6f6defc8b4"
+    },
+    {
+      "path": "homeassistant/components/thread/const.py",
+      "sha256": "9bb504bfafa57c90743b4b8abf1befe5dbfdea3f99535e19ff27b9995f95a80d"
+    },
+    {
+      "path": "homeassistant/components/thread/dataset_store.py",
+      "sha256": "c7be7120ce8d9e06def4cd685ccc5cb63eb9606c11a24fdd82d9784a31a56902"
+    },
+    {
+      "path": "homeassistant/components/thread/discovery.py",
+      "sha256": "9ccb0dbefdcc4db30c06033a8b01ff1f049c503b8812600629dca400348521d1"
+    },
+    {
+      "path": "homeassistant/components/thread/manifest.json",
+      "sha256": "fcba21f61a22ced66d91ce804e530e405c2511f5ed0d48f070b5cbe2ff09edeb"
+    },
+    {
+      "path": "homeassistant/components/thread/websocket_api.py",
+      "sha256": "0d954d29188ae452a562d4f908574c2d91e53b7c3f1b7dcf60789ec2aaacf5e1"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/__init__.py",
+      "sha256": "11167e420d9360fe7f1747d740ee54e8e6114fa8a804ae82f023b91d92fa70bf"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/auth.py",
+      "sha256": "49bf9fc817b4a075653e2202dccb625be1d7338a3e06dd82fcb5a6fe9f051524"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/automation.py",
+      "sha256": "f4cc086bbcbbf72f5f41c6e8148550026f11f497bf80ffa0fc8d06074e912a9a"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/commands.py",
+      "sha256": "bddd12077871b5c5505d4115dd8150e0f6e06cd170c8eaaac24951a6dcb3d907"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/connection.py",
+      "sha256": "abe7fc8e7fabc9a552bfb5b6df36117b42d0aa75b948064c1a384e42c608368c"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/const.py",
+      "sha256": "8c797be2529ba7ff0d6d29b98ce9b84fe845fabc77520aecf743ba00efd1602a"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/decorators.py",
+      "sha256": "e69652a7301b374d65bbd7892707ecfb503bb6ecd89eca359d09088eb039051d"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/error.py",
+      "sha256": "3ba1670a6e5ebd1494bf874ddd836c50a4b99b1a6e7b1eaa4061b169fe8b632e"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/http.py",
+      "sha256": "1b5b46404cf7b46bdf89c89ee007f867fba820c1244f526646ede662fda7acfc"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/manifest.json",
+      "sha256": "8303ed2a33d49102a15784784731f1b8da2029ba460ac527560bfa4f41626898"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/messages.py",
+      "sha256": "525d060ffc2aa2ab8f76a075d036c1ebb5cf243e5391f5ef11c73f7be1a5c7ed"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/sensor.py",
+      "sha256": "296b26508620757d6a0f5d17be9e99d4fda6f8b7645aff95d50ff4f9cf60adff"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/services.yaml",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/strings.json",
+      "sha256": "3eda21ee0c994c218e1be4aafe63013ad2ed8c7249fefc7149f14e8f084564df"
+    },
+    {
+      "path": "homeassistant/components/websocket_api/util.py",
+      "sha256": "205c173f78c4f4a8b89f9a657edc78be5736c25458bb7a14077c5fa05fa0f20f"
+    },
+    {
+      "path": "homeassistant/config_entries.py",
+      "sha256": "7b8886fb2d1f6b18040f24a249cb24a7a97a73d1962055b8f07501d7011e412e"
+    },
+    {
+      "path": "homeassistant/const.py",
+      "sha256": "f034333c3e1cad7d44dab6dbf6b03add047c2146d812458e538d4d8e30be33bb"
+    },
+    {
+      "path": "homeassistant/core.py",
+      "sha256": "cf2ec4cc9c72ec948b16f3aed56eb0d4525a5bebfb6765a3ab37f5d24d2f4ed9"
+    },
+    {
+      "path": "homeassistant/data_entry_flow.py",
+      "sha256": "f0fd6178a79b01e9db9a1932b66a01dabe69d76ccce8162899f1fbcebb50e629"
+    },
+    {
+      "path": "homeassistant/helpers/device_registry.py",
+      "sha256": "526e6c3be4b82ba7ee229df51ebe3ea7d521f70cafdbf9a4ed00cfaf42ed3c75"
+    },
+    {
+      "path": "homeassistant/helpers/json.py",
+      "sha256": "46cd30d50f658552a2eb0bbfe47d3b8ddca8a8dcb54ba42cb0037965a5ba7111"
+    },
+    {
+      "path": "homeassistant/helpers/storage.py",
+      "sha256": "6033697f1e4b650a2f99597b3a2a31d002a2b02fa761149c142a88b4f1070e2e"
+    },
+    {
+      "path": "homeassistant/loader.py",
+      "sha256": "d11e4c80ca8bbf398eabda939943e92e229fc3a21df2c676ef4ddb9b35361903"
+    },
+    {
+      "path": "homeassistant/util/ulid.py",
+      "sha256": "5b9672c2a2805e47cc09a42b37be43587e78910fc22609537910ab33e5afe657"
+    }
+  ]
+}

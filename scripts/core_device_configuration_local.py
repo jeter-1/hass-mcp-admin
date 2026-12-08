@@ -47,7 +47,10 @@ CAPABILITY = "core.device_configuration_entity_operation"
 MANIFEST = ROOT / "ci/core-contract-read-files.json"
 SOURCE_HASHES = ROOT / "docs/evidence/hamcp297/lane/core-device-configuration-source-hashes.json"
 # CI mode's other reviewed anchors (HAMCP-489): each record is generated from that anchor's exact archive.
-ANCHOR_SOURCE_HASHES = {"2026.11.3": ROOT / "docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.11.3.json"}
+ANCHOR_SOURCE_HASHES = {
+    "2026.11.3": ROOT / "docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.11.3.json",
+    "2026.12.0": ROOT / "docs/evidence/hamcp297/lane/core-device-configuration-source-hashes-2026.12.0.json",
+}
 REVIEWED_ANCHORS = frozenset({VERSION, *ANCHOR_SOURCE_HASHES})
 # The profile reference recorded for signing. A build whose compiled profile
 # differs in any of these values is not the signed build and does not run.
