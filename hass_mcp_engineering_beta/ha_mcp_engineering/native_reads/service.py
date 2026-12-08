@@ -700,7 +700,7 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     exposure, or a closed ``contracts.refusal``.
 
     The registry is listed and the cursor checked first; the exposure is
-    read, one ``get_entries`` per entity, only for the page's window.
+    read, one ``get_entries`` per 50 entities, only for the page's window.
     An entity whose read fails has every value ``None`` and the result is
     partial. ``homeassistant/expose_entity/list`` is never sent, so an
     exposure Core keeps outside the registry is not read (``coverage``).
@@ -715,12 +715,13 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     rows = list(entities.value.items())
     listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
     _clean, entries, _digest, offset = listing
+    window = [entry[1] for entry in entries[offset: offset + request.limit]]
+    ids = tuple(dict.fromkeys(entity_id for entity_id in window
+                              if type(entity_id) is str and core.STRICT_ENTITY_ID.fullmatch(entity_id)))
     outcomes: dict[str, Any] = {}
     try:
-        for entry in entries[offset: offset + request.limit]:
-            entity_id = entry[1]
-            if type(entity_id) is str and core.STRICT_ENTITY_ID.fullmatch(entity_id):
-                outcomes[entity_id] = await session.exposure_entry(entity_id)
+        if ids:
+            outcomes = await session.exposure_entries(ids)
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
     _merge_exposure_sources(session)
