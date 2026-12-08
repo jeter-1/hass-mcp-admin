@@ -37,8 +37,11 @@ Two further decisions are Josh's and also pending:
 - **[JOSH] 0.1** Whether the build ships new management actions (start, stop,
   update, options) or only the no-loss replacement of what Engineering
   exposes today. Section 2 separates the two so the choice is explicit.
-- **[JOSH] 0.2** Whether Engineering may ever update or restart *itself*
-  (section 8.4). This design excludes it.
+- **[JOSH] 0.2** Whether Engineering may ever *update, start or stop* itself
+  (section 8.4). This design excludes those. Engineering's existing
+  **self-restart is not excluded**: it is part of the no-loss baseline
+  (section 1), and dropping it would be a loss that is Josh's to accept or
+  refuse (section 12, item 6).
 
 ## 1. Goal and the no-loss baseline (D2)
 
@@ -63,6 +66,21 @@ Today (**verified** at `acb43b4f`):
   "unchanged running state is not restart evidence"
   (`docs/F3_OPERATIONAL_CONFORMANCE.md:30`). A read-only `get_addon`
   projection (no options, no secrets) supports the restart plan's pre-image.
+  **The restart target is not limited to other add-ons.** The lifecycle code
+  classifies the target as `engineering_addon`, `upstream_ha_mcp_addon` or
+  `other_addon` (`governance/operational_lifecycle.py` `_addon_target_class`,
+  ~1035-1090). For the `engineering_addon` class (Engineering restarting
+  itself) the plan baseline carries the runtime snapshot (server version,
+  build SHA and the registered, Engineering and delegated tool counts) and the
+  process instance id; apply fails closed when that baseline no longer matches
+  (`governance/service.py:14158`); and restart is proved by a **new process
+  instance** with a ready runtime (`operational_lifecycle.py` ~436-460), with
+  recovery after the restart interrupts the request exercised in
+  `tests/test_2_1a_beta2_operational_lifecycle.py` (~903-1007, ~2005).
+  **Self-restart is therefore an existing capability in the baseline**, with
+  its own recovery semantics, not an exclusion. The `upstream_ha_mcp_addon`
+  class leaves with `ha-mcp` and is listed as a loss that follows from D2/D3,
+  not as a design choice here.
 
 Everything else `ha-mcp` 9.2.0 offers for add-ons (install, update, rebuild,
 start, stop, uninstall, options, repositories, add-on web-API proxy) is **new
@@ -95,9 +113,9 @@ may be returned only alongside both versions and the relation, never alone.
 | Installed **and latest** version with explicit relation | no (improvement) | fixes C6; `ha_get_app` returns installed only plus a bare flag |
 | Update flag | yes | kept, but only with both versions and the relation |
 | Stats (cpu, memory) for started apps | yes | privilege-limited, see section 4 |
-| Restart (governed) | yes | unchanged semantics, new provider |
+| Restart (governed), any installed add-on **including Engineering itself** | yes | unchanged semantics, new provider; self-restart keeps its runtime-baseline and new-process-instance proof (section 1) |
 | Start, stop | no | new; modest consequence, section 6 |
-| Update (with optional backup) | no | new; high consequence, section 6 |
+| Update (with optional backup) | no | new; high consequence; approval **cannot bind the installed version**, section 6.1 |
 | Options read and write | no | new; options hold secrets, section 7 |
 | Install, uninstall, rebuild | no | **excluded** from this design; see section 8.1 |
 | Repository add/remove, store reload | no | **excluded**; see section 8.1 |
@@ -163,7 +181,10 @@ The Core proxy authenticates add-ons to Core as the admin `Supervisor` user
 
 - Services `hassio.app_start`, `app_restart`, `app_stop`, `app_stdin`
   (and legacy `addon_*`) are registered with `async_register_admin_service`
-  (`components/hassio/services.py`). Each takes the app slug.
+  (`components/hassio/services.py`). Each takes the app slug. `app_stdin` is a
+  **separate write capability**: it forwards a caller-supplied payload to the
+  app's container (`services.py:235-249`, `write_addon_stdin`). It is **not**
+  part of any allowlist in this design (sections 4.3, 6, 9 item 5).
 - The `update` platform entity `update.<app>_update` has `async_install(
   version, backup)`; `update_helper.py:16-39` makes an optional partial
   backup first and then calls the Supervisor store update.
@@ -228,8 +249,13 @@ privilege.
   versions) plus `GET /addons/<slug>/info` (description, repository, state,
   latest version), both reachable now.
 - **Actions** through typed, argument-constrained Core service calls:
-  `hassio.app_start`, `app_stop`, `app_restart` on the exact slug, and
+  `hassio.app_start`, `app_stop`, `app_restart` on the exact slug (plus the
+  legacy `addon_start`, `addon_stop`, `addon_restart` aliases only where
+  capability discovery finds the legacy names and not the new ones), and
   `update.install` on the exact update entity with `backup: true`.
+  **`app_stdin` and `addon_stdin` are excluded**, as is every other
+  `hassio.*` service (backup and restore services are named at
+  `services.py:51,56` but were not examined and are not allowed).
 - **Not reachable**: options write, options read, `GET /addons/<slug>/stats`
   for other apps, install/uninstall, rebuild, repository management, the
   web-API proxy. Each is a **loss against `ha-mcp`**, but none is in the
@@ -315,15 +341,71 @@ support, not an independent authority (AGENTS.md).
 | Action | Class | Approval | Pre-image / verification | Notes |
 | --- | --- | --- | --- | --- |
 | Inventory read | read | none | none | bounded, sanitized; no options, no secrets |
-| Restart | ELEVATED_ADMIN | hash-bound plan | unchanged state is not evidence; read back `state` after dispatch; bounded wait | **same as today** (150 s) |
-| Start / Stop | ELEVATED_ADMIN, lower consequence | hash-bound plan | read back `state` | stopping Engineering's own add-on or Core-critical apps (e.g. a database Core uses) disclosed; Engineering itself refused (8.4) |
-| Update | ELEVATED_ADMIN, **high** | hash-bound plan; plan shows installed, latest and relation; **refused** when relation is `store_older` or `not_comparable` unless the plan carries an explicit acknowledgement | backup (Supervisor partial backup) before update where `backup=true`; read back installed version equals `latest_version` | consequences disclosed: breaking changes, add-on restart, dependent apps |
+| Restart (any installed add-on, **Engineering itself included**) | ELEVATED_ADMIN | hash-bound plan | unchanged state is not evidence; read back `state` after dispatch; bounded wait; for Engineering itself the runtime baseline and new-process-instance proof stay as today | **same as today** (150 s); self-restart is baseline (section 1), its removal is [JOSH] item 6 |
+| Start / Stop | ELEVATED_ADMIN, lower consequence | hash-bound plan | read back `state` | Core-critical apps (e.g. a database Core uses) disclosed; Engineering itself **refused for start and stop** (8.4) |
+| Update | ELEVATED_ADMIN, **high** | hash-bound plan of "update to the store's current version"; plan shows installed, latest (as the *expected* target) and relation; **refused** when relation is `store_older` or `not_comparable` unless the plan carries an explicit acknowledgement | backup (Supervisor partial backup) before update where `backup=true`; re-read of `latest_version` immediately before dispatch (refuse on drift); read back installed version after; **flag, not `applied`, when it differs from the approved expected version**; see section 6.1 | consequences disclosed: breaking changes, add-on restart, dependent apps; **the installed version cannot be bound** (6.1) |
 | Options read | **excluded under (b')**; under (a) reads are redacted | none for redacted | secrets withheld by a positive allowlist | options frequently contain credentials |
 | Options write | **excluded from this design**; if Josh asks, a separate design | hash-bound plan, exact read-back of non-secret keys | pre-image of non-secret keys only | secret keys are never written, read or echoed |
 
-Apps Engineering must never act on through the typed actions: Engineering
-itself, and the Supervisor add-on set it depends on. Both refusals are
-`target_refused` classified results, not silent no-ops.
+Apps Engineering must never act on through the typed **start, stop and update**
+actions: Engineering itself, and the Supervisor add-on set it depends on.
+Both refusals are `target_refused` classified results, not silent no-ops.
+(Restart of Engineering itself is the existing baseline capability and is not
+refused; see section 1.)
+
+### 6.1 Update: what approval can and cannot bind
+
+**Verified at the pins: neither privilege path lets Engineering bind the
+version that gets installed.**
+
+- Core: `update.<app>_update` `async_install(version, backup)` ignores
+  `version` (`components/hassio/update.py:185-199` passes only slug, backup,
+  title and installed version); `update_addon` (`update_helper.py:16-39`) has no
+  version parameter and calls `client.store.update_addon(addon,
+  StoreAddonUpdate(backup=False))` after the optional backup.
+- Supervisor: `POST /store/addons/{app}/update` (also routed with a
+  `/{version}` suffix and as legacy `/addons/{app}/update`, `api/__init__.py`
+  ~1047-1062) reaches `apps_app_update` (`api/store.py:238-259`). That handler
+  reads only the `app` match key and a body of `backup` and `background`
+  (`SCHEMA_UPDATE`, `store.py:64-69`); the path `version` is accepted by
+  routing and **not read**. `AppManager.update` (`apps/manager.py` ~320-345)
+  takes no version and installs `self.store[slug]`; `App._update`
+  (`apps/app.py:1341-1348`) clones the store and installs `store.version` **at
+  execution time**.
+
+So the honest contract is approval of **"update to the store's current version
+at execution time"**, not of a named version:
+
+1. The plan records `installed_version`, `latest_version` (labelled
+   *expected target*), `version_relation` and the store-freshness state
+   (8.3). The approval hash covers all of them. The plan states in words that
+   the installed version is not bound and may differ if the store changes.
+2. **Immediately before dispatch** Engineering re-reads `latest_version`. If
+   it differs from the planned expected target the plan is refused with
+   `target_drift` and nothing is dispatched.
+3. After dispatch Engineering reads back `installed_version`. Equal to the
+   expected target: `applied`. Different from the expected target but changed
+   from the pre-image: **not `applied`**; a classified
+   `applied_unexpected_version` result reports expected, actual and the
+   pre-update backup reference, and does not claim the approved operation
+   happened. Unchanged from the pre-image: `not_applied`. A failure with no
+   readable version: `unknown_state`, never a success.
+4. **What this does not close.** After the re-read in step 2 the version can
+   still change before the Supervisor clones the store. Engineering can
+   detect this only after the fact (step 3); it cannot prevent it.
+5. **Rollback** is the pre-update backup only. The design provides no
+   automatic rollback and does not design backup restore (not in the baseline;
+   restore is a separate governed action that would need its own design and
+   [JOSH] approval).
+
+How the paths differ:
+
+| | (a) `manager` | (b') typed Core service |
+| --- | --- | --- |
+| Backup before update | Engineering can take the backup as its own step, then re-read `latest_version`, then dispatch the update with `backup=false`; the unbound window is Supervisor-internal only | Core's `update_addon` makes the backup and then the store call, so the unbound window **includes the whole backup duration** and Engineering cannot interpose. Taking the backup separately (a Core `hassio` backup service) would shrink the window to match (a), but that service was **not examined** and is not in the allowlist; adding it is a separate reviewed change |
+| Self-update guard | The Supervisor refuses an add-on updating itself **when the request comes from that add-on** (`store.py:241-242`, `app == request.get(REQUEST_FROM)`) | The request comes from Core, so that guard does **not** apply; Engineering's own refusal (8.4) is the only guard |
+| Version binding | None | None |
+
 
 ## 7. Secrets and options
 
@@ -366,11 +448,15 @@ reachable and the inventory says so.
 
 ### 8.4 Engineering updating itself
 
-The Supervisor store refuses an add-on's self-update. **Unverified**: the exact
-guard line at 2026.12.0 was not located. The design refuses a target slug
-equal to Engineering's own slug in all write actions regardless, and the
-test in section 9 pins that refusal. **[JOSH]** if self-update should ever be
-possible.
+**Verified** (`api/store.py:241-242`): the Supervisor refuses an add-on's
+update of itself, but only when the request originates from that add-on
+(`app == request.get(REQUEST_FROM)`). Under (b') the request comes from Core,
+so this guard does not cover Engineering. The design therefore refuses a
+target slug equal to Engineering's own slug for **start, stop and update**
+regardless of path, and the test in section 9 pins that refusal. Restart of
+Engineering itself is the existing baseline capability (section 1) and is not
+affected by this section. **[JOSH]** if self-update, self-start or self-stop
+should ever be possible.
 
 ## 9. Tests and mutants (class tests first)
 
@@ -386,10 +472,27 @@ Class tests, each with a mutant that disables the guard:
 4. Capability discovery: each missing capability yields
    `capability_unavailable`; no fallback; a mutant that falls back to
    `ha-mcp` must fail.
-5. Typed service allowlist: only the four named `hassio.*` services and
-   `update.install` on an exact entity; a mutant that forwards an arbitrary
-   service or entity must fail.
-6. Self and critical targets refused (8.4).
+5. Typed service allowlist: only `hassio.app_start`, `app_stop`,
+   `app_restart` (and the legacy `addon_*` equivalents where the new names are
+   absent) and `update.install` on an exact entity. Legitimate lifecycle calls
+   pass; `app_stdin`, `addon_stdin`, every other `hassio.*` service and
+   arbitrary services or entities are rejected before dispatch. A mutant that
+   adds `app_stdin` or forwards an arbitrary service or entity must fail.
+6. Self and critical targets refused for start, stop and update (8.4). A
+   restart of Engineering itself still takes the existing path with its
+   runtime baseline and new-process-instance proof; a mutant that drops that
+   proof must fail.
+6a. Baseline matrix (section 1): restart of an ordinary add-on and of
+   Engineering itself each keep today's governance, timeouts and recovery;
+   each proposed loss (for example the `ha-mcp` target class) is listed and
+   awaits Josh.
+6b. Update version binding (6.1): (i) store version unchanged between plan
+   and dispatch: `applied`; (ii) store version changed after approval and
+   before dispatch: refused `target_drift`, no dispatch; (iii) store version
+   changed during the backup: the call may install the newer version, and the
+   result must be `applied_unexpected_version`, never `applied`; (iv) a mutant
+   that reports `applied` on a version mismatch must fail; (v) a mutant that
+   skips the pre-dispatch re-read must fail case (ii).
 7. Update refusal when relation is `store_older` or `not_comparable` without
    acknowledgement.
 8. Secrets: no option value reaches plan, audit or response; a mutant that
@@ -410,7 +513,12 @@ well-known public add-on names, no tokens.
 - Whether `/addons/<slug>/info` carries stats or a store-refresh timestamp
   under role `homeassistant` was not established.
 - Whether the unix-socket path (`_socket_app`) changes any of section 3.3.
-- Whether the Supervisor guard against add-on self-update exists at these pins.
+- Whether Core's `hassio` backup services (`services.py:51,56`) are usable by
+  Engineering and could narrow the update window under (b'); named only.
+- Whether any caller other than the handlers read here can pass a target
+  version to a store update; the handler and manager read do not.
+- The target classes of the existing restart other than the three named in
+  `_addon_target_class` were not enumerated beyond that function.
 - The build's behaviour under Supervisor V2 (`/v2/apps`), which is off by
   default.
 - No test was run; this is a design document.
@@ -421,8 +529,10 @@ well-known public add-on names, no tokens.
   relation; a bare "update available" flag is no longer returned.
 - `ha_get_app` and the 100-app and 32-stats caps are replaced by a
   continuation-complete inventory.
-- Restart behaviour is unchanged; start, stop and update are new and
-  governed.
+- Restart behaviour is unchanged, including restart of Engineering itself;
+  start, stop and update are new and governed. Update approval cannot bind
+  the installed version (the Supervisor installs the store's current version
+  at execution); the result reports a mismatch instead of claiming success.
 - Install, uninstall, rebuild, repositories, options and the web-API proxy
   that `ha-mcp` offered are not provided natively; per-app stats depend on
   the privilege decision.
@@ -434,4 +544,9 @@ well-known public add-on names, no tokens.
 2. Whether the build ships start, stop and update, or only the baseline.
 3. Whether per-app stats are a must-keep baseline feature.
 4. Whether options read/write get their own later design.
-5. Whether Engineering may ever update or restart itself.
+5. Whether Engineering may ever update, start or stop itself (this design
+   excludes all three).
+6. Whether Engineering's existing self-restart (a baseline capability) stays.
+   This design keeps it under D2; removing it is a loss only Josh accepts.
+7. Whether the update flow's unbound-version contract (6.1) is acceptable, or
+   update stays out of the build until a version-bound path exists.
