@@ -34,8 +34,8 @@ This document recommends, but records no decision.
 Let Josh ask an assistant to change a YAML configuration file (a package, an
 include or `configuration.yaml`) through the same governed flow Engineering
 uses for other writes: **plan, hash-bound external approval, ordered apply,
-exact read-back, rollback, and a configuration check that gates anything
-taking effect.** Secrets are never written, read or echoed.
+exact read-back, rollback, and a configuration check that gates
+Engineering's own reload or restart (§7.3).** Secrets are never written, read or echoed.
 
 Today there is no native YAML write. The add-on mounts the Home Assistant
 configuration directory **read-only** (`hass_mcp_engineering_beta/config.yaml`,
@@ -304,7 +304,8 @@ closed or a stated maximum age) and deletion is audited by hash only.
 
 Rollback is a **governed plan of its own** (restore the pre-image, check,
 read back), not an automatic reaction, except for the one in-apply case in §7.3
-(restore on failed check **before activation**), which is part of the apply and
+(guarded restore on failed check, before Engineering initiates any reload or
+restart), which is part of the apply and
 is reported as such.
 
 ## 9. Activation
@@ -353,7 +354,8 @@ Each guard has a mutant that disables it and must fail a test:
    traversal, symlinks, case variants.
 4. Pre-image hash re-read before write; mismatch refuses.
 5. Config check required; skipping it must fail; a failing check must restore
-   the pre-image **before** any reload.
+   the pre-image (when the file still equals the candidate, 5a) **before
+   Engineering initiates** any reload or restart.
 5a. Guarded restore: an external edit inserted between the candidate write
    and the failed check is **preserved** and reported as `recovery_conflict`;
    the unchanged-candidate case restores and verifies the pre-image hash; a
