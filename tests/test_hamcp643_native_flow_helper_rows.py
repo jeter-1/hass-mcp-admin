@@ -91,6 +91,14 @@ class ProjectEntry(unittest.TestCase):
         self.assertIsNone(flow_helpers.project_entry(item, query="synthetic_helper", exact_match=True))
         self.assertEqual(flow_helpers.project_entry(item, query="synthetic_helper")["score"], 100)
 
+    def test_a_title_that_is_not_a_string_gives_no_row_even_when_it_would_match(self):
+        # ``name_tier`` scores a list or bytes title as a match, so the type
+        # gate in ``project_entry`` is what keeps a non-string ``name`` out.
+        for title, query in ((["synthetic"], "synthetic"), (b"synthetic", "synthetic"),
+                             ({"synthetic": 1}, "synthetic"), (5, "")):
+            self.assertIsNone(flow_helpers.project_entry(
+                {"entry_id": "e1", "domain": "template", "title": title}, query=query), title)
+
     def test_a_domain_outside_the_flow_helper_set_is_ignored(self):
         for domain in ("hue", "mqtt", "input_boolean", "esphome"):
             self.assertIsNone(flow_helpers.project_entry(
