@@ -384,6 +384,14 @@ enter any pending counter. List responses retain valid projections and expose
 bounded `projection_failures`, their total count, truncation, and `partial=true`.
 Systemic repository or task-storage failure remains a top-level failure.
 
+**`list_change_plans` lists the failures once (HAMCP-633).** The failures belong
+to the result set, not to a page. The first page (no cursor) lists the
+`projection_failures` rows; a later page returns `projection_failures: []` with
+`projection_failures_listed_on_this_page: false`, and still carries the
+result-set `projection_failure_count` and `partial=true`. Read the rows from
+the first page; `projection_failures_truncated` on that page says whether more
+than eight plans fail.
+
 ## 2.2.0-beta.7 configuration-provider response truth
 
 Configuration execution records transport receipt independently from provider

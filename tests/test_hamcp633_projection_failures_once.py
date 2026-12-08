@@ -20,6 +20,7 @@ import unittest
 
 from tests import test_hamcp528_plan_list_cursor as base
 from ha_mcp_engineering.errors import ErrorCode
+from ha_mcp_engineering.governance.service import MAX_PLAN_PROJECTION_FAILURES
 
 FAILED = {
     "synthetic_failure_a": ErrorCode.APPROVAL_AUTHORITY_MISMATCH,
@@ -63,6 +64,23 @@ class ProjectionFailuresOnceTests(base.PlanListHarness):
         self.assertFalse(page["has_more"])
         self.assertEqual(len(page["projection_failures"]), len(FAILED))
         self.assertIs(page["projection_failures_listed_on_this_page"], True)
+
+    def test_a_truncated_list_says_so_on_the_first_page_only(self):
+        # More failures than the cap: the first page lists the capped rows and
+        # says the list is cut; a later page lists none and does not claim a cut.
+        service = self.service()
+        service._ensure_projection_index_current()
+        count = MAX_PLAN_PROJECTION_FAILURES + 5
+        service._projection_failure_index.update(
+            {f"synthetic_failure_{i:03d}": ErrorCode.APPROVAL_AUTHORITY_MISMATCH for i in range(count)}
+        )
+        pages = self.walk(service, limit=3)
+        self.assertEqual(len(pages[0]["projection_failures"]), MAX_PLAN_PROJECTION_FAILURES)
+        self.assertIs(pages[0]["projection_failures_truncated"], True)
+        for later in pages[1:]:
+            self.assertEqual(later["projection_failures"], [])
+            self.assertIs(later["projection_failures_truncated"], False)
+            self.assertEqual(later["projection_failure_count"], count)
 
     def test_a_walk_without_failures_is_unchanged(self):
         # Guard (green today for the existing keys): no failure, no rows, not partial.
