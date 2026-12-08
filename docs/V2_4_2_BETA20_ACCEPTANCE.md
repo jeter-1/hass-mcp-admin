@@ -12,15 +12,16 @@ See also the release notes:
 **Release target.** `2.4.2-beta.20`, following 2.4.2-beta.19. The approved
 2.16.0 plan names this version. The change to `config.yaml` and `version.py`
 is a protected-file edit. The owner named it: decision D21 (Josh, 2026-12-08,
-"QJ - yes"), recorded in `release-2160-named-oks.md`. "2.16.0" names the
-build, not the version string.
+"QJ - yes"), recorded in the owner decision record kept outside this
+repository. "2.16.0" names the build,
+not the version string.
 
 **Why the version is materialized now.** `main` carries 2.4.2-beta.19 (#652),
 and CI validates every pull request against `origin/main` with a
 materialized, unstaged release whatever its base
 (`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`). So
 2.4.2-beta.20 is materialized once on `release/2.16.0`, created from `main`
-at d2f636bc, and item pull requests carry no version change of their own.
+at d2f636bc (#654, #655 and #656 have since merged into it), and item pull requests carry no version change of their own.
 
 The release is materialized in all three version authorities, with no staged
 declaration left. Nothing is published or deployed.
@@ -42,7 +43,9 @@ items by pull request and binds their evidence.
 
 | Item | Scope | State |
 | --- | --- | --- |
-| HAMCP-636 | Core 2026.12.0 CI binding and evidence-group anchors | merged to `main` before this branch |
+| HAMCP-636 (#654) | Core 2026.12.0 CI binding | on `release/2.16.0` at this declaration |
+| HAMCP-653 (#655) | Core 2026.12.0 evidence-group anchors | on `release/2.16.0` at this declaration |
+| HAMCP-656 (#656) | Per-Core owner signing retired for CI; Core current 2026.12.0 in `ci/support-window.yaml` | on `release/2.16.0` at this declaration |
 | Other 2.16.0 items | See the final release pull request | not landed |
 
 ## 1. Source and offline acceptance

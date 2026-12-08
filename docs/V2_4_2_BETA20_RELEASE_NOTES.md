@@ -19,11 +19,12 @@ this build is HAMCP-637; the version declaration is HAMCP-659.
 The 2.16.0 plan, as approved by the owner, aims to:
 - move every capability ha-mcp provides into native Engineering paths, except
   add-on inventory and management, so ha-mcp can be removed later;
-- bind Home Assistant Core 2026.12.0 in CI;
+- bind Home Assistant Core 2026.12.0 in CI (already on this branch: #654,
+  #655 and #656);
 - add completeness and gap labels to results;
 - design add-on inventory and management, E054 and Z-Wave and Zigbee health.
 
-This list is a plan, not a claim. An item that has not landed is not part of
+Except for the CI binding above, this list is a plan, not a claim. An item that has not landed is not part of
 this release. The final release pull request replaces this section with the
 landed items, their pull requests, the tool catalog, the disclosures and the
 rollback.
