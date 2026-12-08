@@ -26,9 +26,13 @@ method modelled on `read_system_health` is needed. Proposed shape:
 - Explicit release: after the verdict (or on any exit after the command was accepted) send
   `{"type": "unsubscribe_events", "subscription": <id>}`, then close. This DIFFERS from `read_system_health`, which only
   closes (Core ends that subscription when the connection closes). The architect asked for the explicit frame here; a template
-  subscription re-renders on every relevant state change while it lives. The `unsubscribe_events` shape is from memory of
-  Core's websocket API and is UNVERIFIED against Core source; verify before implementing. The close still follows, so a
-  lost unsubscribe frame does not leave the subscription alive.
+  subscription re-renders on every relevant state change while it lives. The `unsubscribe_events` shape is VERIFIED against Core
+  2026.11.3 `websocket_api/commands.py` (read 2026-12-08, copy kept outside the worktree): `subscription` is the id of the
+  original `render_template` command (positive int); Core replies `result`, or error `not_found` when none exists. Core
+  registers the subscription only after a successful setup, so a refused command (template error at setup, or
+  "Exceeded maximum execution time" under `timeout`) is a failed `result` frame with nothing to release: send no
+  unsubscribe then. Not checked against the Core version the house runs. The close still follows, so a lost unsubscribe
+  frame does not leave the subscription alive.
 - Never reuse the connection or the held session; a second call opens a second connection.
 - Dispatch authority is checked before the connection opens (the `read_system_health` pattern); telemetry counts one attempt.
 - Security section in the PR (new transport code). Covered by 646's existing Codex round.

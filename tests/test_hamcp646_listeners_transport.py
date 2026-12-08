@@ -13,8 +13,15 @@ Names and the frame shapes are PROPOSALS held in ``PROPOSED``. The peer follows
 Core's ``render_template`` subscription as ha-mcp 9.2.0 reads it
 (``client/rest_client.py`` ``_handle_render_template``): a result frame, then
 ``event`` frames carrying ``{"result", "listeners"}`` or ``{"error", "level"}``.
-The ``unsubscribe_events`` command shape is from memory of Core's websocket API
-and is UNVERIFIED against Core source. Loopback peer, synthetic values only.
+The ``unsubscribe_events`` shape is VERIFIED against Core 2026.11.3
+``websocket_api/commands.py`` (read 2026-12-08, fetched outside the worktree):
+``{"type": "unsubscribe_events", "subscription": <positive int>}`` where the
+subscription is the id of the original ``render_template`` command; Core replies
+``result`` on success or error ``not_found`` when no subscription exists. Core
+registers the subscription only AFTER a successful setup, so a refused command
+(template error at setup, or ``Exceeded maximum execution time`` under
+``timeout``) is a failed ``result`` frame with nothing to release. Not checked
+against the Core version the house runs. Loopback peer, synthetic values only.
 """
 
 import asyncio
@@ -44,6 +51,8 @@ RESULT = {"id": 1, "type": "result", "success": True, "result": None}
 VERDICT = {"id": 1, "type": "event", "event": {"result": "42", "listeners": LISTENERS}}
 WARNING = {"id": 1, "type": "event", "event": {"error": "synthetic warning", "level": "WARNING"}}
 ERROR = {"id": 1, "type": "event", "event": {"error": "synthetic template error", "level": "ERROR"}}
+REFUSED = {"id": 1, "type": "result", "success": False,
+           "error": {"code": "template_error", "message": "synthetic setup failure"}}
 
 
 class Listeners(unittest.IsolatedAsyncioTestCase):
@@ -89,6 +98,14 @@ class Listeners(unittest.IsolatedAsyncioTestCase):
             await self.read()
         await self.assertClosed()
         self.assertEqual(self.peer.received[-1], UNSUBSCRIBE)
+
+    async def test_a_refused_command_is_a_classified_error_and_sends_no_unsubscribe(self):
+        # Core registers the subscription only after a successful setup, so there is nothing to release.
+        self.peer.frames = [REFUSED]
+        with self.assertRaises(HomeAssistantApiError):
+            await self.read()
+        await self.assertClosed()
+        self.assertEqual(self.peer.received, [COMMAND])
 
     async def test_no_verdict_by_the_deadline_is_a_timeout_and_closes(self):
         self.peer.frames = [RESULT]
