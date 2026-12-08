@@ -17,7 +17,7 @@ from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 
 from ..errors import ErrorCode, GovernanceError
-from ..request_context import observe_provider_send
+from ..request_context import observe_provider_frame, observe_provider_send
 from .health_scan import HealthScanFence
 from ..governance.task_storage import TaskHealthSnapshotSuperseded
 from ..governance.operational_lifecycle import LifecycleGatewayError
@@ -2028,15 +2028,23 @@ class _EvidenceCapturingLifecycleGateway:
         self.auditor = auditor
         self.send_recorder = send_recorder
 
-    async def _dispatch(self, call, *, before_dispatch):
+    async def _dispatch(self, call, *, before_dispatch, frame_written=False):
         async def boundary():
             await before_dispatch()
             self.auditor("provider_invocation_started")
-            # OD-6(ii): the provider sends immediately after this callback.
-            self.send_recorder()
+            if not frame_written:
+                # OD-6(ii): the provider sends immediately after this callback.
+                self.send_recorder()
 
         try:
-            result = await call(boundary)
+            if frame_written:
+                # HAMCP-644 (D27): the send time is the instant the command
+                # frame was written, not the instant a connection was begun;
+                # a call that never wrote its frame records no send time.
+                with observe_provider_frame(self.send_recorder):
+                    result = await call(boundary)
+            else:
+                result = await call(boundary)
         except Exception as exc:
             self.auditor(_operational_failure_audit(exc))
             raise
@@ -2068,6 +2076,7 @@ class _EvidenceCapturingLifecycleGateway:
                 before_dispatch=boundary
             ),
             before_dispatch=before_dispatch,
+            frame_written=True,
         )
 
     async def verify_reload(self, target):
