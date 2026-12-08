@@ -551,6 +551,75 @@ class Redaction(MountCase):
         self.assertEqual(self.one(options).options["nested"]["values"], [1, 2])
 
 
+class CanonicalNamesAndNonFiniteNumbers(MountCase):
+    """Codex r1 R1 and R2: the added name rule follows every accepted spelling of
+    a name, and a number that overflows to infinity is refused."""
+
+    NEUTRAL = "Orchid-Harbor-643"
+
+    def test_every_accepted_spelling_of_a_denied_name_is_withheld(self):
+        names = [
+            "hmac", "hMaC", "HMAC", "ｈｍａｃ", "ｓｉｇｎａｔｕｒｅ", "ＯＴＰ", "%68mac", "%48MAC",
+            "s%69gnature", "%2568mac", "my%2548MAC", "my%48MAC", "ｍｙＨＭＡＣ", "ＡＰＩ-Key", "a%70i_key", "Ｓｅｔｕｐ_Ｃｏｄｅ",
+        ]
+        for name in names:
+            with self.subTest(name=name):
+                stored = self.one({name: self.NEUTRAL})
+                self.assertIs(stored.options[name], reader.WITHHELD)
+                self.assertNotIn(self.NEUTRAL, repr(stored))
+
+    def test_the_spellings_are_withheld_inside_mappings_and_list_items(self):
+        stored = self.one(
+            {"outer": {"ｈｍａｃ": self.NEUTRAL, "plain": 1}, "rows": [{"%4fTP": self.NEUTRAL}, {"hMaC": self.NEUTRAL}]}
+        )
+        self.assertIs(stored.options["outer"]["ｈｍａｃ"], reader.WITHHELD)
+        self.assertEqual(stored.options["outer"]["plain"], 1)
+        self.assertIs(stored.options["rows"][0]["%4fTP"], reader.WITHHELD)
+        self.assertIs(stored.options["rows"][1]["hMaC"], reader.WITHHELD)
+        self.assertNotIn(self.NEUTRAL, repr(stored))
+
+    def test_ordinary_names_are_not_withheld_by_the_decoding(self):
+        names = ["scan_interval", "Host", "ｓｃａｎ", "100%25", "a%20b", "mode", "volume_level", "chunk", "cotp"]
+        stored = self.one({name: self.NEUTRAL for name in names})
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(stored.options[name], self.NEUTRAL)
+        self.assertEqual(stored.redacted, 0)
+
+    def test_the_name_check_covers_each_form_of_a_key(self):
+        for name in ("hmac", "ｈｍａｃ", "%68mac", "hMaC"):
+            with self.subTest(name=name):
+                self.assertTrue(reader._key_denied(name))
+        for name in ("scan_interval", "ｓｃａｎ", "100%25"):
+            with self.subTest(name=name):
+                self.assertFalse(reader._key_denied(name))
+
+    def test_a_number_that_overflows_to_infinity_is_refused_whole(self):
+        for literal in ("1e400", "-1e400", "1E+999", "-2.5e1000"):
+            with self.subTest(literal=literal):
+                for shape in (
+                    '{"a": %s}', '{"a": {"b": [1, %s]}}',
+                ):
+                    options = shape % literal
+                    raw = (
+                        '{"version": 1, "minor_version": 5, "key": "core.config_entries", "data": {"entries": [{"entry_id": "%s", '
+                        '"domain": "synthetic_integration", "disabled_by": null, "source": "user", "options": %s}]}}'
+                    ) % (ENTRY_A, options)
+                    result = self.read(raw=raw.encode())
+                    self.assertEqual(result.status, "failed")
+                    self.assertEqual(result.cause, "storage_unparseable")
+                    self.assertEqual(dict(result.entries), {})
+
+    def test_finite_numbers_are_kept(self):
+        raw = (
+            '{"version": 1, "minor_version": 5, "key": "core.config_entries", "data": {"entries": [{"entry_id": "%s", '
+            '"domain": "synthetic_integration", "disabled_by": null, "source": "user", '
+            '"options": {"a": 1.5, "b": -2e3, "c": 1e300, "d": 7, "e": 0.0}}]}}'
+        ) % ENTRY_A
+        stored = self.read(raw=raw.encode()).entries[ENTRY_A]
+        self.assertEqual(stored.options, {"a": 1.5, "b": -2000.0, "c": 1e300, "d": 7, "e": 0.0})
+
+
 class Caps(MountCase):
     def test_depth_is_capped_at_eight_and_disclosed(self):
         deepest = {"leaf": 1}
@@ -681,8 +750,8 @@ class ModuleHygiene(unittest.TestCase):
         names = self.imports()
         self.assertEqual(
             names - {
-                "__future__", "dataclasses", "errno", "itertools", "json", "logging", "os", "re",
-                "stat", "types", "typing", "..logging_config", "..sanitization",
+                "__future__", "dataclasses", "errno", "itertools", "json", "logging", "math", "os", "re",
+                "stat", "types", "typing", "unicodedata", "urllib.parse", "..logging_config", "..sanitization",
                 "..search.config_files", ".contracts",
             },
             set(),

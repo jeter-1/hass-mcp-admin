@@ -423,7 +423,8 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/native_reads/options_reader.py", (
                 "ha_mcp_engineering.search.config_files",
                 "ha_mcp_engineering.search.config_files.DEFAULT_BASES",
-                "ha_mcp_engineering.search.config_files._RuleK")),
+                "ha_mcp_engineering.search.config_files._RuleK",
+                "ha_mcp_engineering.search.config_files.context_key")),
             ("ha_mcp_engineering/native_reads/projections.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),

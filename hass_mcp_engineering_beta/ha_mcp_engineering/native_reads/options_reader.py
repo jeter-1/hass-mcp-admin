@@ -68,15 +68,18 @@ import errno
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import stat
 from types import MappingProxyType
 from typing import Any, Mapping
+import unicodedata
+from urllib.parse import unquote
 
 from ..logging_config import log_event
 from ..sanitization import TRUNCATION_SUFFIX
-from ..search.config_files import DEFAULT_BASES, _RuleK
+from ..search.config_files import DEFAULT_BASES, _RuleK, context_key
 from .contracts import INTEGRATION_DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -299,13 +302,24 @@ def _reject_constant(_name: str) -> Any:
     raise ValueError("json_constant")
 
 
+def _finite_float(text: str) -> float:
+    """A JSON number with a fraction or exponent; overflow to infinity is refused."""
+
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("json_nonfinite")
+    return value
+
+
 def _is_int(value: Any) -> bool:
     return type(value) is int
 
 
 def _parse(raw: bytes, mtime: float, basis: str, known_secrets: tuple[str, ...]) -> OptionsRead:
     try:
-        document = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+        document = json.loads(
+            raw.decode("utf-8"), parse_constant=_reject_constant, parse_float=_finite_float
+        )
     except (ValueError, RecursionError):
         raise _refusal("storage_unparseable") from None
     if type(document) is not dict or document.get("key") != STORAGE_KEY:
@@ -368,7 +382,27 @@ def _entry(rule: _RuleK, raw: Any) -> StoredOptions | None:
 # Redaction and caps.
 
 
-def _key_denied(key: str) -> bool:
+def _key_forms(key: str) -> tuple[str, ...]:
+    """A key as written, with its escapes and compatibility forms decoded.
+
+    The decoded forms keep their case so camel-case words still split; the
+    shared canonical form (casefolded) is the last.
+    """
+
+    forms = [key]
+    decoded = key
+    for _ in range(3):
+        unquoted = unquote(decoded)
+        if unquoted == decoded:
+            break
+        decoded = unquoted
+        forms.append(decoded)
+    forms.append(unicodedata.normalize("NFKC", decoded))
+    forms.append(context_key(key))
+    return tuple(dict.fromkeys(forms))
+
+
+def _words_denied(key: str) -> bool:
     words = tuple(word.lower() for word in _WORD.findall(key))
     if any(word in _DENIED_WORDS for word in words):
         return True
@@ -377,6 +411,10 @@ def _key_denied(key: str) -> bool:
         for sequence in _DENIED_SEQUENCES
         for index in range(len(words))
     )
+
+
+def _key_denied(key: str) -> bool:
+    return any(_words_denied(form) for form in _key_forms(key))
 
 
 def _size(tree: Any) -> int:
