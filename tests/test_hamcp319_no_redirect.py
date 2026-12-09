@@ -8,10 +8,11 @@ Home Assistant access. All secrets and canaries are synthetic.
 Matrix test names follow ``test_no_redirect_<client>_<request_type>_<status>_<peer>``.
 For the site-canonical clients (gateway S-a and S-b, dashboard S-c, analysis
 S-d) one test runs every ``Location`` kind; the clients that share S-a through
-their own provider construction (backup, lifecycle) rotate the ``Location``
-kind by status. HAMCP-638: fan, power and helper no longer have an ha-mcp
-transport (native Core provider), so their 111 matrix cells were removed with
-the mechanism they exercised. ``notifications/cancelled`` and GET
+their own provider construction (lifecycle) rotate the ``Location`` kind by
+status. HAMCP-638: fan, power and helper no longer have an ha-mcp transport
+(native Core provider), so their 111 matrix cells were removed with the
+mechanism they exercised. HAMCP-644: the operational backup provider is native,
+so its ha-mcp transport row was removed too. ``notifications/cancelled`` and GET
 resumption are never emitted by Engineering under the pinned SDK (mcp 1.30.0):
 those cells drive the SDK session directly with the same no-redirect factory.
 """
@@ -67,9 +68,6 @@ from ha_mcp_engineering.clients.upstream_read import McpReadGatewayTransport  # 
 from ha_mcp_engineering.configuration import (  # noqa: E402
     Settings,
     parse_upstream_dashboard_endpoint,
-)
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    ReviewedOperationalBackupProvider,
 )
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     ReviewedOperationalLifecycleProvider,
@@ -213,12 +211,6 @@ CLIENTS = {
     ),
     "dashboard": (_dashboard_transport, "dashboard", READ_REQUESTS, True),
     "analysis": (_dashboard_transport, "analysis", ANALYSIS_REQUESTS, True),
-    "backup": (
-        _operational_transport(ReviewedOperationalBackupProvider),
-        "read",
-        READ_REQUESTS,
-        False,
-    ),
     "lifecycle": (
         _operational_transport(ReviewedOperationalLifecycleProvider),
         "read",

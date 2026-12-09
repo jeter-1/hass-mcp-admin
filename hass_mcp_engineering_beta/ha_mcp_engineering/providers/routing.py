@@ -230,6 +230,9 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "create_dashboard_update_plan": ProviderCapability.RISK_ASSESSMENT,
     "create_backup_plan": ProviderCapability.OPERATIONAL_ADMINISTRATION,
     "create_reload_plan": ProviderCapability.OPERATIONAL_ADMINISTRATION,
+    "create_config_entry_reload_plan": (
+        ProviderCapability.OPERATIONAL_ADMINISTRATION
+    ),
     "create_addon_restart_plan": (
         ProviderCapability.OPERATIONAL_ADMINISTRATION
     ),

@@ -268,7 +268,7 @@ class _BackupProvider:
     def __init__(self, fake):
         self.fake = fake
 
-    async def probe(self):
+    async def probe(self, operation=None):
         return SimpleNamespace(as_dict=lambda: copy.deepcopy(self.fake.evidence))
 
     async def create_full_backup(self, name, *, before_dispatch):

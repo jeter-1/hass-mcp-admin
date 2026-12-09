@@ -50,7 +50,6 @@ from .handoff import HANDOFF_GENERATION
 from .routing import AuthenticatedMcpGateway
 from .providers.upstream_dashboard import UPSTREAM_DASHBOARD
 from .providers.upstream_read_gateway import UPSTREAM_READ_GATEWAY
-from .providers.operational_backup import UPSTREAM_OPERATIONAL_BACKUP
 from .providers.operational_lifecycle import (
     UPSTREAM_OPERATIONAL_LIFECYCLE,
 )
@@ -303,7 +302,6 @@ def create_application(
         ),
         core_runtime=CORE_READMISSION,
     )
-    UPSTREAM_OPERATIONAL_BACKUP.configure(settings)
     UPSTREAM_OPERATIONAL_LIFECYCLE.configure(settings)
 
     def operational_runtime_snapshot():
@@ -368,7 +366,7 @@ def create_application(
         audit,
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        UPSTREAM_OPERATIONAL_BACKUP,
+        None,
         UPSTREAM_OPERATIONAL_LIFECYCLE,
         runtime_snapshot=operational_runtime_snapshot,
         dashboard_provider=UPSTREAM_DASHBOARD,

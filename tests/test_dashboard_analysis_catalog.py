@@ -160,6 +160,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_overview",  # + HAMCP-591
                           "get_script_config",  # + HAMCP-592 PR-5
                           "list_assistant_exposure",  # + HAMCP-600
+                          "create_config_entry_reload_plan",  # + HAMCP-644
                           "list_config_entries",  # + HAMCP-645
                           "list_repairs",  # + HAMCP-645
                           "list_dead_entities",  # + HAMCP-645
