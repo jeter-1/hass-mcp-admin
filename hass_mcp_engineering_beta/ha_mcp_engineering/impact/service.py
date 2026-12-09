@@ -16,11 +16,13 @@ import time
 from typing import Any
 import uuid
 
+from ..configuration import load_settings
 from ..dependency.extraction import valid_entity_id
 from ..dependency.models import SOURCE_TYPES
 from ..errors import EntityNotFoundError, ErrorCode, GovernanceError, InvalidRequestError
 from ..facilitation import DetailLevel
 from ..observability import METRICS
+from ..paging import ENVELOPE_RESERVE_CHARS
 from ..providers import (
     EvidenceRequest,
     ProviderCapability,
@@ -43,6 +45,7 @@ DETAIL_RESULT_CAPS = {"summary": 50, "standard": 30, "evidence": 20}
 MAX_SOURCE_TYPES = len(SOURCE_TYPES)
 PAGINATION_SNAPSHOT_TTL_SECONDS = 300.0
 MAX_PAGINATION_SNAPSHOTS = 16
+PAGINATED_WARNING = "Findings were paginated; continue with the returned cursor."
 
 
 COUNT_NOTES = {
@@ -118,8 +121,12 @@ class ChangeImpactAnalysisService:
         timeout_seconds: float = 60.0,
         clock=None,
         cursor_key: bytes | None = None,
+        response_limit: int | None = None,
     ):
         self.provider = provider
+        self.response_limit = (
+            response_limit if response_limit is not None else load_settings().response_size_limit
+        )
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
         self.clock = clock or _utc_now
         self.cursor_key = cursor_key or secrets.token_bytes(32)
@@ -252,24 +259,9 @@ class ChangeImpactAnalysisService:
         effective_limit, clamp_reason = _effective_limit(
             validated["limit"], validated["detail_level"]
         )
-        page = findings[:effective_limit]
-        has_more = len(page) < len(findings)
-        if has_more:
-            METRICS.record_impact_truncation()
+        window = findings[:effective_limit]
 
         include_evidence = validated["detail_level"] != "summary"
-        page_ids = {item.finding_id for item in page}
-        page_groups = [
-            item for item in groups if page_ids.intersection(item.finding_ids)
-        ]
-        page_reference_ids = {
-            reference for item in page for reference in item.evidence_references
-        }
-        evidence = _public_evidence(
-            bundle,
-            page_reference_ids,
-            detail_level=validated["detail_level"],
-        )
         coverage = [item.public() for item in bundle.coverage]
         required_source_failures = sum(
             item.failed_items
@@ -277,7 +269,6 @@ class ChangeImpactAnalysisService:
             if item.required_for_assessment and not item.assessment_complete
         )
         source_partial = bundle.source_partial
-        partial = source_partial or has_more
         warnings = list(
             dict.fromkeys(
                 [
@@ -291,10 +282,6 @@ class ChangeImpactAnalysisService:
             )
         )[:20]
         snapshot_warnings = tuple(warnings)
-        if has_more:
-            warnings.append(
-                "Findings were paginated; continue with the returned cursor."
-            )
 
         severity_counts = Counter(item.severity for item in findings)
         finding_object_counts = Counter(
@@ -324,7 +311,7 @@ class ChangeImpactAnalysisService:
             "replacement_entity_id": validated["replacement_entity_id"],
             "analysis_timestamp": analysis_timestamp,
             "final_assessment": assessment,
-            "result_status": "partial" if partial else "success",
+            "result_status": "success",
             "findings_by_severity": {
                 severity: severity_counts.get(severity, 0)
                 for severity in SEVERITIES
@@ -347,17 +334,12 @@ class ChangeImpactAnalysisService:
             "indirect_impact_count": indirect_count,
             "affected_object_count": len(unique_affected),
             "affected_object_totals": dict(sorted(unique_object_counts.items())),
-            "findings": [
-                item.public(include_evidence=include_evidence) for item in page
-            ],
-            "affected_object_groups": [
-                item.public(include_evidence=include_evidence)
-                for item in page_groups[:100]
-            ],
+            "findings": [],
+            "affected_object_groups": [],
             "advisory_remediation_checklist": remediation_checklist(
                 validated["operation"], findings
             ),
-            "evidence_references": evidence,
+            "evidence_references": [],
             "source_coverage_matrix": coverage,
             "dynamic_reference_summary": {
                 "confirmed_target_related_count": confirmed_dynamic_count,
@@ -394,9 +376,9 @@ class ChangeImpactAnalysisService:
                 ],
                 "clamped": validated["limit"] != effective_limit,
                 "clamp_reason": clamp_reason,
-                "returned": len(page),
+                "returned": 0,
                 "total": len(findings),
-                "has_more": has_more,
+                "has_more": False,
                 "next_cursor": None,
             },
             "index_and_cache_provenance": {
@@ -440,6 +422,75 @@ class ChangeImpactAnalysisService:
             "source_coverage": coverage,
         }
 
+        evidence_fingerprint = bundle.evidence_fingerprint()
+        index_generation = int(bundle.index.get("generation", 0))
+        index_fingerprint = str(bundle.index.get("fingerprint") or "")
+
+        def fill(count: int, cursor: str | None) -> bool:
+            """Put the first ``count`` rows of the window, and what hangs off them, in ``data``."""
+            page = window[:count]
+            page_ids = {item.finding_id for item in page}
+            page_groups = [
+                item for item in groups if page_ids.intersection(item.finding_ids)
+            ]
+            page_reference_ids = {
+                reference for item in page for reference in item.evidence_references
+            }
+            more = count < len(findings)
+            data["result_status"] = "partial" if source_partial or more else "success"
+            data["findings"] = [
+                item.public(include_evidence=include_evidence) for item in page
+            ]
+            data["affected_object_groups"] = [
+                item.public(include_evidence=include_evidence)
+                for item in page_groups[:100]
+            ]
+            data["evidence_references"] = _public_evidence(
+                bundle,
+                page_reference_ids,
+                detail_level=validated["detail_level"],
+            )
+            data["pagination"].update(
+                returned=len(page), has_more=more, next_cursor=cursor if more else None
+            )
+            return more
+
+        # HAMCP-666: fit the page to the response budget before a cursor exists,
+        # so the cursor advances by the rows the reply carries and no more.
+        sample_cursor = self._encode_cursor(
+            snapshot_id=uuid.uuid4().hex,
+            query_fingerprint=query_fingerprint,
+            evidence_fingerprint=evidence_fingerprint,
+            analysis_timestamp=analysis_timestamp,
+            index_generation=index_generation,
+            index_fingerprint=index_fingerprint,
+            offset=len(findings),
+        )
+
+        def reply_size(count: int) -> int:
+            more = fill(count, sample_cursor)
+            return _compact_size({
+                "data": data,
+                "warnings": [*warnings, PAGINATED_WARNING] if more else warnings,
+                "metadata": metadata,
+            })
+
+        count = _largest_fitting(
+            len(window), reply_size, self.response_limit - ENVELOPE_RESERVE_CHARS
+        )
+        if window and count == 0:
+            METRICS.record_impact_analysis_failure(ErrorCode.ANALYSIS_UNAVAILABLE.value)
+            raise GovernanceError(
+                ErrorCode.ANALYSIS_UNAVAILABLE,
+                details=_budget_details(),
+            )
+        has_more = fill(count, None)
+        page = window[:count]
+        partial = source_partial or has_more
+        if has_more:
+            METRICS.record_impact_truncation()
+            warnings.append(PAGINATED_WARNING)
+
         all_findings_public = tuple(
             item.public(include_evidence=include_evidence) for item in findings
         )
@@ -466,9 +517,6 @@ class ChangeImpactAnalysisService:
                 "timing_details",
             ):
                 data_base.pop(key, None)
-            evidence_fingerprint = bundle.evidence_fingerprint()
-            index_generation = int(bundle.index.get("generation", 0))
-            index_fingerprint = str(bundle.index.get("fingerprint") or "")
             active_index = _active_index_identity(self.provider)
             diagnostic_fingerprint = str(
                 getattr(bundle, "diagnostic_fingerprint", "") or ""
@@ -646,75 +694,99 @@ class ChangeImpactAnalysisService:
         effective_limit, clamp_reason = _effective_limit(
             limit, snapshot.detail_level
         )
-        page = snapshot.findings[offset : offset + effective_limit]
-        page_ids = {item["finding_id"] for item in page}
-        groups = [
-            group
-            for group in snapshot.groups
-            if page_ids.intersection(group.get("finding_ids", ()))
-        ]
-        references = {
-            reference
-            for item in page
-            for reference in item.get("evidence_references", ())
-        }
-        evidence = [
-            snapshot.evidence_by_id[reference]
-            for reference in sorted(references)
-            if reference in snapshot.evidence_by_id
-        ][:100]
-        next_offset = offset + len(page)
-        has_more = next_offset < len(snapshot.findings)
-        next_cursor = (
-            self._encode_cursor(
-                snapshot_id=str(payload["snapshot_id"]),
-                query_fingerprint=query_fingerprint,
-                evidence_fingerprint=snapshot.evidence_fingerprint,
-                analysis_timestamp=snapshot.analysis_timestamp,
-                index_generation=snapshot.index_generation,
-                index_fingerprint=snapshot.index_fingerprint,
-                offset=next_offset,
+        window = snapshot.findings[offset : offset + effective_limit]
+        metadata = copy.deepcopy(snapshot.metadata)
+
+        def build(count: int):
+            """The reply for the first ``count`` rows of this window."""
+            page = window[:count]
+            page_ids = {item["finding_id"] for item in page}
+            groups = [
+                group
+                for group in snapshot.groups
+                if page_ids.intersection(group.get("finding_ids", ()))
+            ]
+            references = {
+                reference
+                for item in page
+                for reference in item.get("evidence_references", ())
+            }
+            evidence = [
+                snapshot.evidence_by_id[reference]
+                for reference in sorted(references)
+                if reference in snapshot.evidence_by_id
+            ][:100]
+            next_offset = offset + len(page)
+            has_more = next_offset < len(snapshot.findings)
+            next_cursor = (
+                self._encode_cursor(
+                    snapshot_id=str(payload["snapshot_id"]),
+                    query_fingerprint=query_fingerprint,
+                    evidence_fingerprint=snapshot.evidence_fingerprint,
+                    analysis_timestamp=snapshot.analysis_timestamp,
+                    index_generation=snapshot.index_generation,
+                    index_fingerprint=snapshot.index_fingerprint,
+                    offset=next_offset,
+                )
+                if has_more
+                else None
             )
-            if has_more
-            else None
+            partial = snapshot.source_partial or has_more
+            warnings = list(snapshot.warnings)
+            if has_more:
+                warnings.append(PAGINATED_WARNING)
+            data = copy.deepcopy(snapshot.data_base)
+            data.update(
+                {
+                    "result_status": "partial" if partial else "success",
+                    "findings": list(page),
+                    "affected_object_groups": groups,
+                    "evidence_references": evidence,
+                    "pagination": {
+                        "requested_limit": limit,
+                        "effective_limit": effective_limit,
+                        "maximum_limit": MAX_FINDINGS,
+                        "effective_payload_cap": DETAIL_RESULT_CAPS[
+                            snapshot.detail_level
+                        ],
+                        "clamped": limit != effective_limit,
+                        "clamp_reason": clamp_reason,
+                        "returned": len(page),
+                        "total": len(snapshot.findings),
+                        "has_more": has_more,
+                        "next_cursor": next_cursor,
+                        "source": "bounded_sanitized_pagination_snapshot",
+                    },
+                    "timing_details": _timing_details(started, bundle=None),
+                }
+            )
+            return data, warnings, partial, has_more
+
+        # HAMCP-666: the same fit as the first page, before the cursor moves.
+        built: dict[int, tuple] = {}
+
+        def reply_size(count: int) -> int:
+            built[count] = build(count)
+            data, warnings, _partial, _more = built[count]
+            return _compact_size(
+                {"data": data, "warnings": warnings, "metadata": metadata}
+            )
+
+        count = _largest_fitting(
+            len(window), reply_size, self.response_limit - ENVELOPE_RESERVE_CHARS
         )
+        if window and count == 0:
+            raise GovernanceError(
+                ErrorCode.ANALYSIS_UNAVAILABLE,
+                details=_budget_details(),
+            )
+        data, warnings, partial, has_more = built.get(count) or build(count)
         if not has_more:
             self.pagination_snapshots.remove(str(payload["snapshot_id"]))
-        partial = snapshot.source_partial or has_more
-        warnings = list(snapshot.warnings)
-        if has_more:
-            warnings.append(
-                "Findings were paginated; continue with the returned cursor."
-            )
-        data = copy.deepcopy(snapshot.data_base)
-        data.update(
-            {
-                "result_status": "partial" if partial else "success",
-                "findings": list(page),
-                "affected_object_groups": groups,
-                "evidence_references": evidence,
-                "pagination": {
-                    "requested_limit": limit,
-                    "effective_limit": effective_limit,
-                    "maximum_limit": MAX_FINDINGS,
-                    "effective_payload_cap": DETAIL_RESULT_CAPS[
-                        snapshot.detail_level
-                    ],
-                    "clamped": limit != effective_limit,
-                    "clamp_reason": clamp_reason,
-                    "returned": len(page),
-                    "total": len(snapshot.findings),
-                    "has_more": has_more,
-                    "next_cursor": next_cursor,
-                    "source": "bounded_sanitized_pagination_snapshot",
-                },
-                "timing_details": _timing_details(started, bundle=None),
-            }
-        )
         return ImpactAnalysisOutput(
             data=data,
             warnings=warnings,
-            metadata=copy.deepcopy(snapshot.metadata),
+            metadata=metadata,
             partial=partial,
         )
 
@@ -949,6 +1021,36 @@ def _query_fingerprint(*parts):
     return hashlib.sha256(
         json.dumps(parts, sort_keys=True, separators=(",", ":"), default=str).encode()
     ).hexdigest()
+
+
+def _budget_details() -> dict[str, str]:
+    return {
+        "field": "response_limit",
+        "reason": "complete_page_exceeds_response_budget",
+        "operation": "change_impact_analysis",
+    }
+
+
+def _compact_size(value: Any) -> int:
+    return len(json.dumps(value, separators=(",", ":"), default=str))
+
+
+def _largest_fitting(count: int, size_of, budget: int) -> int:
+    """The most rows (up to ``count``) whose reply is no larger than ``budget``.
+
+    ``size_of`` grows with the row count except that the full window may drop
+    its cursor, so the full window is tried first and the rest is bisected.
+    """
+    if size_of(count) <= budget:
+        return count
+    fits, fails = 0, count
+    while fails - fits > 1:
+        middle = (fits + fails) // 2
+        if size_of(middle) <= budget:
+            fits = middle
+        else:
+            fails = middle
+    return fits
 
 
 def _effective_limit(requested: int, detail_level: str) -> tuple[int, str | None]:
