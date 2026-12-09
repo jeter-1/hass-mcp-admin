@@ -3,7 +3,8 @@
 Status: **design for Josh's review. Nothing here is built, enabled or
 authorized.** This document does not authorize a protected-file change, a
 `config.yaml` mapping change, a deployment, live Home Assistant access or a
-release. The build decision is Josh's at the 2.17 sheet (D10 R2): **[JOSH]**.
+release. The build decision is Josh's at the 2.17 sheet (D10 R2, deferred by
+D56; see Decisions (Josh)): **[JOSH]**.
 
 Base: `origin/release/2.16.0` `acb43b4f9040f4cc05e4423300d66733d8037851`.
 
@@ -19,6 +20,39 @@ The build must discover capabilities at run time and pin no exact version.
 
 Labels: **verified** (read in the named source), **inferred**, **unknown**.
 
+## Decisions (Josh)
+
+Josh answered this at the design review on 2026-12-09. The words are quoted
+from the architect's record, `D56` in
+`~/handoffs/architect-outbox/release-2160-named-oks.md`; the consequences are
+the architect's record of them.
+
+| ID | Question | Josh, verbatim | Outcome recorded |
+| --- | --- | --- | --- |
+| D56 (B1-B3) | Whether to build YAML write, and the route, scope and pre-image | "I like the idea of full build but how to we do it safely? Push it to 2.17" | The decision is **deferred to the 2.17 sheet**. Josh's stated direction is a **full build if it can be made safe**. This design merges in 2.16 as the design document only. |
+
+What the 2.17 sheet must answer ("how safely"), from the architect's record:
+
+- the **write route**: R-a rw mount (the whole config directory writable, with
+  narrowing only in code), R-c a narrow writer component, or R-b assist (§3.2,
+  §5);
+- the file scope (§6.1);
+- the pre-image (§8);
+- the configuration-check gate;
+- governed reload;
+- read-back;
+- rollback;
+- Codex review.
+
+Under D50 on #657 (HAMCP-649; Josh answered "A", `hassio_role: manager`), the
+**P2 pre-image, a Supervisor partial backup taken as the first apply step,
+becomes available** (§8). That removes the dependency on the privilege decision
+that P2 carried; it does not choose P2, and the pre-image choice is still the
+2.17 sheet's.
+
+Nothing here is built, and no write route, file scope or pre-image option is
+chosen.
+
 ## 0. Decisions pending (**[JOSH]**)
 
 1. Whether to build YAML write at all. "Do nothing" is a stated option (§3.1)
@@ -27,7 +61,9 @@ Labels: **verified** (read in the named source), **inferred**, **unknown**.
    reload or restart (§9).
 3. Where the rollback pre-image of a file that may hold secrets is kept (§8).
 
-This document recommends, but records no decision.
+This document recommends, but records no decision. Josh's only recorded
+answer is D56 (above): deferred to the 2.17 sheet, direction a full build if
+it can be made safe. Items 1 to 3 stay open for that sheet.
 
 ## 1. Goal
 
@@ -295,7 +331,7 @@ its pre-image in the plan store, the audit record or the approval page. Options
 | Option | Where the pre-image lives | Failure behaviour |
 | --- | --- | --- |
 | P1 | 0600 file in the add-on's private `/data`, referenced by hash only | lost if the add-on's data is wiped; restore refuses on hash mismatch |
-| P2 | Home Assistant partial backup (Supervisor) taken as the first apply step | restore is a Supervisor action (not available under role `homeassistant`); depends on §649's privilege decision |
+| P2 | Home Assistant partial backup (Supervisor) taken as the first apply step | restore is a Supervisor action (not available under role `homeassistant`); depends on §649's privilege decision; **available under D50** (`manager`, see Decisions (Josh)) |
 | P3 | none: rollback is "Josh restores from backup by hand" | Design A's behaviour |
 
 Recommendation: **P1 for Design B** (self-contained, hash-checked). Encryption
