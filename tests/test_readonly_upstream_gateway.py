@@ -5575,12 +5575,12 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health["dynamically_exposed_count"], 26)
         self.assertEqual(len(health["exposed_tools"]), 26)
         self.assertEqual(catalog["dynamic_upstream_count"], 26)
-        self.assertEqual(catalog["registered_count"], 139)  # HAMCP-253, HAMCP-311, HAMCP-229; HAMCP-290; HAMCP-134; HAMCP-297; HAMCP-231; HAMCP-476; HAMCP-501 W6 (+ native ha_search); HAMCP-519; HAMCP-547 (x2): 95 static + 26; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads
+        self.assertEqual(catalog["registered_count"], 140)  # HAMCP-253, HAMCP-311, HAMCP-229; HAMCP-290; HAMCP-134; HAMCP-297; HAMCP-231; HAMCP-476; HAMCP-501 W6 (+ native ha_search); HAMCP-519; HAMCP-547 (x2): 95 static + 26; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(
             catalog["upstream_read_gateway"]["dynamically_exposed_count"], 26
         )
         self.assertEqual(metadata["dynamic_upstream_tool_count"], 26)
-        self.assertEqual(metadata["tool_count"], 139)  # HAMCP-229 + HAMCP-290 + HAMCP-134 + HAMCP-297 + HAMCP-231 + HAMCP-476 + HAMCP-501 W6 (+ native ha_search) + HAMCP-519 + HAMCP-547 (x2): 95 static + 26; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads
+        self.assertEqual(metadata["tool_count"], 140)  # HAMCP-229 + HAMCP-290 + HAMCP-134 + HAMCP-297 + HAMCP-231 + HAMCP-476 + HAMCP-501 W6 (+ native ha_search) + HAMCP-519 + HAMCP-547 (x2): 95 static + 26; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(capability_for_tool("ha_read_0")["fallback"], "none")
 
         task.cancel()

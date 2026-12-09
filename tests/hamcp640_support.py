@@ -121,6 +121,23 @@ def fixture_socket():
     return socket
 
 
+def pinned_ha_span(milliseconds=0.125):
+    """Fix the request's Home Assistant wall-clock span for a size-exact test.
+
+    The span is final when the size estimate is taken, so a response is exactly
+    as large as its estimate; but it is measured in real time, and its digit
+    count varies between two reads of the same dashboard. A test that sizes a
+    response in one read and checks the size in another pins it.
+    """
+
+    from unittest.mock import PropertyMock, patch
+
+    from ha_mcp_engineering.request_context import RequestTelemetry
+
+    return patch.object(RequestTelemetry, "ha_wall_clock_span_ms",
+                        new_callable=PropertyMock, return_value=milliseconds)
+
+
 class native_dashboard:
     """Run a block with the application's CORE_DASHBOARD reading ``socket``."""
 

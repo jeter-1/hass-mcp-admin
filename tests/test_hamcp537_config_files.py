@@ -2548,7 +2548,11 @@ class SourceGuardTests(unittest.TestCase):
             # HAMCP-642: the public ha_config_get_yaml tool reads one path
             # through the one reader (read_native_yaml_path); read_bodies
             # stays search-only.
-            "tools/yaml_config.py"})
+            "tools/yaml_config.py",
+            # HAMCP-640: the native dashboard provider reads a YAML-mode
+            # dashboard's file through the one reader (read_native_yaml_file);
+            # read_bodies stays search-only.
+            "providers/core_dashboard.py"})
         self.assertEqual(callers, {"tools/search.py"})
 
     def test_closed_causes(self):

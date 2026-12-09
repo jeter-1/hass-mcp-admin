@@ -271,6 +271,9 @@ SOURCE_CAUSES = FILE_CAUSES + (
     "deadline",
     "package_merge",
     "internal",
+    # HAMCP-640: read_native_yaml_file refuses a file name that is not a
+    # relative name inside the mount.
+    "argument_validation",
 )
 ITEM_CAUSES = ("skipped_include", "item_nodes", "blueprint_refused")
 

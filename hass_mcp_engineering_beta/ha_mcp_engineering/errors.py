@@ -828,6 +828,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "SecurityMetadataError",
     "StateRunsError",
     "StatisticsReadError",
+    "SkillLibraryError",  # HAMCP-640: shipped skill library integrity
     "TopologyError",
     "TraceSnapshotError",
     "UnsafeRequestPathError",

@@ -40,7 +40,9 @@ from ha_mcp_engineering.request_context import (  # noqa: E402
 from ha_mcp_engineering.tool_framework import timing_since  # noqa: E402
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
-from hamcp640_support import SECRET, Socket, begin_core_request, native_dashboard, row  # noqa: E402
+from hamcp640_support import (  # noqa: E402
+    SECRET, Socket, begin_core_request, native_dashboard, pinned_ha_span, row,
+)
 from test_rc3a_dashboard_provider import settings  # noqa: E402
 
 
@@ -167,7 +169,7 @@ class DashboardReadSizeTests(unittest.IsolatedAsyncioTestCase):
         socket.bodies = {"home-admin-dashboard": config}
         _telemetry, token = begin_core_request(request_id)
         try:
-            with native_dashboard(socket), patch.object(
+            with native_dashboard(socket), pinned_ha_span(), patch.object(
                 dashboard_tools, "SETTINGS", settings(response_size_limit=limit)
             ), patch.object(
                 dashboard_tools,

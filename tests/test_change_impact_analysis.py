@@ -1864,6 +1864,7 @@ class ToolCompatibilityTests(unittest.TestCase):
                 "get_todo_items",  # HAMCP-645: additive native read
                 "get_calendar_events",  # HAMCP-645: additive native read
                 "get_scene_config",  # HAMCP-645: additive native read
+                "ha_get_skill_guide",  # HAMCP-640: additive native read
             },
         )
         from hamcp247_descriptor_changes import without_hamcp247_detail_section

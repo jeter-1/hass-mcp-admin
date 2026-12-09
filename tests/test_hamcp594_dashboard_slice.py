@@ -30,7 +30,9 @@ from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
 from ha_mcp_engineering.request_context import end_request  # noqa: E402
 from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
-from hamcp640_support import Socket, begin_core_request, native_dashboard, row  # noqa: E402
+from hamcp640_support import (  # noqa: E402
+    Socket, begin_core_request, native_dashboard, pinned_ha_span, row,
+)
 from test_hamcp306_dashboard_read_size import (  # noqa: E402
     FIXED_TIMESTAMP,
     compact_size,
@@ -170,7 +172,7 @@ class DashboardSliceTests(unittest.IsolatedAsyncioTestCase):
         socket.bodies = {URL_PATH: config}
         _telemetry, token = begin_core_request()
         try:
-            with native_dashboard(socket), patch.object(
+            with native_dashboard(socket), pinned_ha_span(), patch.object(
                 dashboard_tools, "SETTINGS", settings(response_size_limit=limit)
             ), patch.object(dashboard_tools, "timing_since", fixed_timing(1.5)):
                 rendered = await dashboard_tools.get_dashboard_config(URL_PATH, **selection)

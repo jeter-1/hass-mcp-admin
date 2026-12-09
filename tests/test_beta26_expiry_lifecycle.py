@@ -515,6 +515,7 @@ class Beta26PublicCompatibilityTests(unittest.TestCase):
                 "get_todo_items",  # HAMCP-645: additive native read
                 "get_calendar_events",  # HAMCP-645: additive native read
                 "get_scene_config",  # HAMCP-645: additive native read
+                "ha_get_skill_guide",  # HAMCP-640: additive native read
                 "get_integration_inspection",
                 "get_backup_inventory",
                 "get_recorder_settings",
