@@ -26,13 +26,41 @@ Labels used below: **verified** (read in the named source at the pin above),
 **inferred** (follows from verified facts but was not read or run),
 **unknown** (not established).
 
+## Decisions (Josh)
+
+Josh answered these at the design review on 2026-12-09. They are quoted from
+the architect's record, which is `D50` to `D55` in
+`~/handoffs/architect-outbox/release-2160-named-oks.md`; the quoted words are
+Josh's, the consequences are the architect's record of them. Nothing here is
+built, and the build is release 2.17. Where an earlier section still marks an
+item **[JOSH]** or "pending", this section supersedes it.
+
+| ID | Question | Josh, verbatim | Outcome recorded |
+| --- | --- | --- | --- |
+| D50 (A1) | Add-on privilege | "A" | Option (a): `hassio_role: manager` (the architect had recommended (b')). Engineering takes over `ha-mcp`'s Supervisor role in 2.17, relocating, not adding, that exposure. Per-app stats and options read are reachable natively, so the A2 sensor workaround is **moot**. The `config.yaml` `hassio_role` change is a protected-file edit and needs Josh's **named OK at the 2.17 build**. |
+| D51 (A3) | Start and stop of other add-ons | "Yes" | The 2.17 add-on build ships governed start and stop of **other** add-ons: hash-bound plan, read-back of state, one exact slug, never Engineering itself. |
+| D52 (A4) | Update of other add-ons | "Yes" | The 2.17 build includes governed update of **other** add-ons under the unbound-version contract in section 6.1: `target_drift` refusal before dispatch; with `manager`, Engineering takes its own pre-update backup as a **separate step**; read-back is `applied`, `applied_unexpected_version`, `not_applied` or `unknown_state`; rollback is that backup, by hand. The unbound window is disclosed. |
+| D53 (A5) | Engineering updating, starting or stopping itself | "Never" | Engineering never updates, starts or stops its own add-on. Such requests are refused with a closed reason (section 8.4). |
+| D54 (A6) | Engineering's existing self-restart | "Keep" | The existing governed self-restart stays, native in the 2.17 build (baseline under D2: runtime-snapshot binding, fail closed on mismatch, new process instance as proof). |
+| D55 (A7) | Add-on options read and write | "2.17" | Options **read and write** are in the 2.17 add-on build (the architect had recommended a later, separate design). |
+
+**Options section OWED before the 2.17 build.** D55 puts options write in the
+build, but section 7 of this design excludes write and only constrains read.
+Before the build, this design needs an options section covering: secret
+redaction on read; a hash-bound plan with the exact pre-image; a write that
+never echoes secrets; read-back; rollback to the pre-image; and Engineering's
+own options excluded or separately governed. It is reviewed by Codex
+(security-relevant, S11 precedent) at the 2.17 sheet. This section is **not
+written here**.
+
 ## 0. What Josh decides, and what this design does not decide
 
-The privilege decision is Josh's and is **pending** at this design review
-(D4): **[JOSH]**. This document states the options, what each grants beyond
-the need, and a recommendation. It records no decision.
+The privilege decision was Josh's and is answered (D50, above). The options
+analysis in sections 3 to 8 is kept as the record of what each option grants
+beyond the need, and the recommendation in 4.4 is the architect's, not the
+decision.
 
-Two further decisions are Josh's and also pending:
+Two further decisions were Josh's and are answered too (D51 to D55, above):
 
 - **[JOSH] 0.1** Whether the build ships new management actions (start, stop,
   update, options) or only the no-loss replacement of what Engineering
@@ -276,7 +304,14 @@ and otherwise states `stats: "unavailable_under_role"` — a classified result,
 never zeros and never absent. If Josh treats per-app stats as a must-keep
 baseline feature, only option (a) preserves it. **[JOSH]**
 
-### 4.4 Recommendation (not a decision)
+### 4.4 Recommendation (not a decision), and the decision
+
+**Decided (D50, "A"):** option (a) `hassio_role: manager`, with the
+`config.yaml` change needing Josh's named OK at the 2.17 build. A2 (the stats
+workaround) is moot under `manager`, and D51 to D55 settle start, stop, update,
+self-update, self-restart and options as set out in Decisions (Josh). The
+three bullets below are the recommendations as written before the answer; the
+architect-side recommendation (b') was **not** chosen.
 
 - **Features-first option:** (a) `manager`. Preserves stats and enables
   options and update in one provider; relocates, not creates, the exposure.
@@ -417,8 +452,10 @@ Under (a) they are, so the build must:
 - return only the **keys** and whether a value is set for non-allowlisted
   keys.
 
-Options **write** is excluded here. If Josh wants it, it needs its own design
-with the same plan, approval, read-back, rollback model as HAMCP-650.
+Options **write** is excluded in this section as written. D55 puts options
+read and write in the 2.17 build, so an options section is **owed before the
+build** (see Decisions (Josh)); until it is written and Codex-reviewed, this
+section stands as the read constraints only.
 
 ## 8. Exclusions and open items
 
@@ -455,8 +492,9 @@ so this guard does not cover Engineering. The design therefore refuses a
 target slug equal to Engineering's own slug for **start, stop and update**
 regardless of path, and the test in section 9 pins that refusal. Restart of
 Engineering itself is the existing baseline capability (section 1) and is not
-affected by this section. **[JOSH]** if self-update, self-start or self-stop
-should ever be possible.
+affected by this section. Decided (D53, "Never"): self-update, self-start and
+self-stop are never possible; the refusal stays. D54 ("Keep") keeps
+self-restart.
 
 ## 9. Tests and mutants (class tests first)
 
@@ -538,15 +576,21 @@ well-known public add-on names, no tokens.
   the privilege decision.
 - The production Supervisor version was not observed.
 
-## 12. Decisions pending (**[JOSH]**)
+## 12. Decisions
 
-1. Privilege: (a) `manager`, or (b') stay on `homeassistant`; (b) is blocked.
-2. Whether the build ships start, stop and update, or only the baseline.
-3. Whether per-app stats are a must-keep baseline feature.
-4. Whether options read/write get their own later design.
-5. Whether Engineering may ever update, start or stop itself (this design
-   excludes all three).
-6. Whether Engineering's existing self-restart (a baseline capability) stays.
-   This design keeps it under D2; removing it is a loss only Josh accepts.
-7. Whether the update flow's unbound-version contract (6.1) is acceptable, or
-   update stays out of the build until a version-bound path exists.
+All seven items were answered by Josh on 2026-12-09 (D50 to D55, quoted in
+Decisions (Josh) above). Item 4 leaves one piece of work owed.
+
+1. Privilege: **decided, (a) `manager`** (D50). The `config.yaml` change needs
+   Josh's named OK at the 2.17 build.
+2. Management actions: **decided**: start and stop of other add-ons (D51) and
+   update of other add-ons (D52) ship in the 2.17 build, with the baseline.
+3. Per-app stats: **reachable natively under `manager`** (D50; A2 moot).
+4. Options: **decided, read and write are in the 2.17 build** (D55). **Options
+   section OWED before the build** (secret redaction, plan, read-back,
+   rollback, Engineering's own options excluded; Codex review).
+5. Engineering updating, starting or stopping itself: **decided, never**
+   (D53).
+6. Engineering's self-restart: **decided, keep** (D54).
+7. The unbound-version update contract (6.1): **accepted under D52**, with the
+   unbound window disclosed and Engineering's own backup as a separate step.
