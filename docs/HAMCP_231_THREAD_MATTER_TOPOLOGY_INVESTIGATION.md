@@ -1029,8 +1029,11 @@ loses nothing (HAMCP-601, goal D2).
   `never_sent` stay exactly as they are: they state what *this lane* never
   sends, and that remains true. The signed profile fingerprint and its
   registry, evidence and test pins are therefore untouched.
-- **Opt-in.** Only `get_device include_matter_diagnostics=true` reads it; the
-  default `get_device` never does. One device per call, never in a loop.
+- **Opt-in.** The `get_device include_matter_diagnostics=true` opt-in arrives
+  with the wiring PR; this change adds the read and no caller, and a test pins
+  that nothing in production code calls it. When wired, only that flag may read
+  it and the default `get_device` never does. One device per call, never in a
+  loop.
 - **Fields (HAMCP-319 cuts).** `network_type`, `node_type`, `available`,
   `network_name`, `mac_address`, `active_fabric_index`, `active_fabrics`
   (`fabric_index`, `fabric_id`, `vendor_id`, `vendor_name`, `fabric_label`;

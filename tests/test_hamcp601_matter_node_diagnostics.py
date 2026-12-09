@@ -16,6 +16,7 @@ Synthetic values only; nothing is contacted.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 import sys
 import unittest
@@ -296,10 +297,29 @@ class TableTests(unittest.TestCase):
         self.assertIn(COMMAND, tm.NEVER_SENT_COMMANDS)
 
     def test_no_search_or_default_session_reads_it(self):
-        # Opt-in only: no session declares the read unless a caller names it.
+        # No other row sends the command.
         for name, read in c.READS.items():
             if name != "matter_node_diagnostics":
                 self.assertNotEqual(read.command, COMMAND, name)
+
+    def test_no_production_code_calls_the_four_new_session_methods(self):
+        # HAMCP601-R1-L1: the rows are reachable only from tests until the
+        # get_device / list_services wiring change. That change must add the
+        # exact caller file to the allowance below, so a call from search()
+        # or any default path fails here first.
+        methods = ("matter_node_diagnostics", "zha_device_rows", "zwave_node_status",
+                   "service_translations")
+        allowed: dict[str, frozenset[str]] = {name: frozenset() for name in methods}
+        package = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
+        found: dict[str, set[str]] = {name: set() for name in methods}
+        for path in sorted(package.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in found):
+                    found[node.func.attr].add(path.relative_to(package).as_posix())
+        for name in methods:
+            self.assertEqual(found[name], set(allowed[name]), name)
 
 
 if __name__ == "__main__":

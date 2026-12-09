@@ -1283,9 +1283,10 @@ class CoreReadSession:
 
     async def matter_node_diagnostics(self, device_id) -> ReadResult:
         """HAMCP-601 (D32): one Matter node's diagnostics, one
-        ``matter/node_diagnostics`` read for one device registry id. Only a
-        caller that asked for them (``get_device include_matter_diagnostics``)
-        calls this; there is no loop and no default caller."""
+        ``matter/node_diagnostics`` read for one device registry id. No
+        production code calls this yet. The ``get_device`` opt-in arrives with
+        the wiring PR; then only ``include_matter_diagnostics=true`` may call
+        it, once per device, never in a loop and never by default."""
 
         name = "matter_node_diagnostics"
         self._declared(name, "matter_node_diagnostics")
