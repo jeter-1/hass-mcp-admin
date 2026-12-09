@@ -27,9 +27,6 @@ from ha_mcp_engineering.ha_core_readmission.source import AiohttpCoreSnapshotSou
 from ha_mcp_engineering.ha_mcp_readmission import registry  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader  # noqa: E402
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    ReviewedOperationalBackupProvider,
-)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleProviderError,
     ReviewedOperationalLifecycleProvider,
@@ -171,13 +168,6 @@ class PureDecoderTests(unittest.TestCase):
 class ProviderDecoderTests(unittest.IsolatedAsyncioTestCase):
     def mcp_result(self, number):
         return {"content": [{"type": "text", "text": document(number)}], "isError": False}
-
-    async def test_backup_provider_refuses_overflow_as_invalid_response(self):
-        provider = ReviewedOperationalBackupProvider()
-        for number in OVERFLOWS:
-            with self.subTest(number=number), self.assertRaises(Exception) as raised:
-                provider._decode_result(self.mcp_result(number))
-            self.assertEqual(getattr(raised.exception, "category", None), "invalid_response")
 
     async def test_lifecycle_provider_refuses_overflow_as_invalid_response(self):
         provider = ReviewedOperationalLifecycleProvider()

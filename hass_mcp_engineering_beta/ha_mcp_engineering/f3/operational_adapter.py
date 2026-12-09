@@ -44,8 +44,6 @@ from .operational_models import (
     OPERATIONAL_ADAPTER_ID,
     OPERATIONAL_PLAN_CONTRACT_VERSION,
     OPERATIONAL_PREPARED_AUTHORITY_MODEL,
-    PROVIDER_CONTRACT_MODELS,
-    PROVIDER_OPERATIONS,
     RESTART_ADDON,
     RESTART_HOME_ASSISTANT,
     HELPER_VALUE_OPERATIONS,
@@ -55,6 +53,7 @@ from .operational_models import (
     TARGET_CLASSES,
     TARGET_TYPES,
     VERIFICATION_MODELS,
+    provider_binding as _provider_binding_or_none,
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
     OperationalEvidenceReader,
@@ -88,6 +87,13 @@ class OperationalAdapterError(RuntimeError):
     def __init__(self, category: str) -> None:
         super().__init__("The F3 operational adapter rejected the request.")
         self.category = category
+
+
+def _provider_binding(operation: str, provider_id: str) -> tuple[str, str]:
+    binding = _provider_binding_or_none(operation, provider_id)
+    if binding is None:
+        raise ValueError("operational provider identity is invalid")
+    return binding
 
 
 def _enum_value(value: Any) -> str:
@@ -421,8 +427,12 @@ class OperationalAdministrationAdapter:
             plan_expires_at=plan.expires_at,
             requested_name=operational.requested_name,
             provider_id=operational.provider,
-            provider_contract_model=PROVIDER_CONTRACT_MODELS[operation],
-            provider_operation=PROVIDER_OPERATIONS[operation],
+            provider_contract_model=_provider_binding(
+                operation, operational.provider
+            )[0],
+            provider_operation=_provider_binding(
+                operation, operational.provider
+            )[1],
             provider_arguments_json=arguments_json,
             provider_arguments_hash=stable_hash(arguments_json),
             provider_evidence_json=provider_json,

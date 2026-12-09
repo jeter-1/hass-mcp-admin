@@ -53,6 +53,27 @@ _CALENDAR_EVENT_KEYS = frozenset({
 _SCENE_CONFIG_KEYS = frozenset({"id", "name", "icon", "entities", "metadata"})
 
 
+# Core 2026.12.0 ``zwave_js`` ``node_status``: the reply keys, the two ha-mcp
+# keeps beside the seven it returns being ``ready`` and ``has_firmware_update_cc``.
+_ZWAVE_STATUS_KEYS = frozenset({
+    "node_id", "is_routing", "status", "is_secure", "ready", "zwave_plus_version",
+    "highest_security_class", "is_controller_node", "has_firmware_update_cc"})
+
+
+# HAMCP-601 (D32), HAMCP-319 field cuts for ``matter/node_diagnostics``.
+MATTER_LABEL_CHARS = 64
+MATTER_MAX_FABRICS = 32
+MATTER_MAX_ADDRESSES = 16
+# One line decides what is withheld beyond the Thread-address rule: HAMCP-319
+# passes ``mac_address`` and a Wi-Fi ``network_name``; add either name here to
+# withhold it.
+MATTER_WITHHELD_FIELDS: frozenset[str] = frozenset()
+_MATTER_KEYS = frozenset({"node_id", "network_type", "node_type", "network_name", "ip_adresses",
+                          "ip_addresses", "mac_address", "available", "active_fabrics",
+                          "active_fabric_index"})
+_MATTER_FABRIC_KEYS = ("fabric_index", "fabric_id", "vendor_id", "vendor_name", "fabric_label")
+
+
 class _Invalid:
     """A present field whose value does not match the fixed shape."""
 
@@ -670,6 +691,244 @@ def project_todo_item_rows(raw: Any) -> ReadResult:
     return _finished(name, tuple(kept), partial)
 
 
+_SUBENTRY_KEYS = frozenset({"subentry_id", "subentry_type", "title", "unique_id"})
+
+
+def project_config_entry_subentries(raw: Any) -> ReadResult:
+    """HAMCP-601: one entry's ``config_entries/subentries/list`` reply as a
+    tuple of rows in Core's order, for ``list_config_entries``. A reply that
+    is not a list is invalid; a key outside Core's four is drift; a row that
+    is not a mapping is kept as ``INVALID`` (a withheld, positioned row) and
+    is drift. The projection layer checks each field it returns."""
+
+    name = "config_entry_subentries"
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    partial: set[str] = set()
+    kept = []
+    for row in raw:
+        if type(row) is not dict:
+            kept.append(INVALID)
+            partial.add("field_drift")
+            continue
+        if not set(row) <= _SUBENTRY_KEYS:
+            partial.add("field_drift")
+        kept.append(MappingProxyType(dict(row)))
+    return _finished(name, tuple(kept), partial)
+
+
+def _plain_int(value: Any) -> bool:
+    return type(value) is int
+
+
+def project_zha_devices(raw: Any) -> ReadResult:
+    """HAMCP-601: the ``zha/devices`` reply as ``{ieee: {lqi, rssi}}``.
+
+    Only the link quality indicator and signal strength of each device are
+    kept, each an integer or ``None``; the ``ieee`` is lower-cased. A row
+    without a valid ``ieee`` is dropped (``malformed_rows``); an ``ieee``
+    claimed twice, in any case, drops every claimant (``duplicate_rows``); an
+    absent or wrong-kind ``lqi`` or ``rssi`` is ``INVALID`` (drift), never
+    coerced.
+    """
+
+    name = "zha_devices"
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    partial: set[str] = set()
+    claims: dict[str, list[dict]] = {}
+    dropped = 0
+    for device in raw:
+        ieee = device.get("ieee") if type(device) is dict else None
+        if type(ieee) is not str or c.ZHA_IEEE.fullmatch(ieee) is None:
+            partial.add("malformed_rows")
+            dropped += 1
+            continue
+        claims.setdefault(ieee.lower(), []).append(device)
+    rows: dict[str, Any] = {}
+    for ieee, claimed in claims.items():
+        if len(claimed) > 1:
+            partial.add("duplicate_rows")
+            dropped += len(claimed)
+            continue
+        device = claimed[0]
+        row = {}
+        for key in ("lqi", "rssi"):
+            value = device.get(key, INVALID)
+            row[key] = value if value is None or _plain_int(value) else INVALID
+        if INVALID in row.values():
+            partial.add("field_drift")
+        rows[ieee] = MappingProxyType(row)
+    if raw and not rows:
+        return _unavailable(name, "invalid_response")
+    return _finished(name, MappingProxyType(rows), partial, dropped)
+
+
+def project_zwave_node_status(raw: Any) -> ReadResult:
+    """HAMCP-601: one ``zwave_js/node_status`` reply, the seven fields
+    ha-mcp keeps: ``node_id`` and ``status`` (integers, required: without them
+    there is no status), ``is_routing``, ``is_secure`` and
+    ``highest_security_class`` and ``zwave_plus_version`` (``None`` where
+    Core sends none) and ``is_controller_node``. A field of another kind or
+    absent is ``INVALID`` (drift); a key outside Core's reply is drift and is
+    never kept.
+    """
+
+    name = "zwave_node_status"
+    if type(raw) is not dict or not all(_plain_int(raw.get(key)) for key in ("node_id", "status")):
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    if not set(raw) <= _ZWAVE_STATUS_KEYS:
+        partial.add("field_drift")
+    value = {"node_id": raw["node_id"], "status": raw["status"]}
+    for key, kind in (("is_routing", bool), ("is_secure", bool), ("highest_security_class", int),
+                      ("zwave_plus_version", int), ("is_controller_node", bool)):
+        item = raw.get(key, INVALID)
+        nullable = key != "is_controller_node"
+        value[key] = item if type(item) is kind or (nullable and item is None) else INVALID
+    if INVALID in value.values():
+        partial.add("field_drift")
+    return _finished(name, MappingProxyType(value), partial)
+
+
+def _matter_text(value: Any):
+    if value is None:
+        return None
+    if type(value) is not str:
+        return INVALID
+    return c.CONTROL_TEXT.sub("", value)[:MATTER_LABEL_CHARS]
+
+
+def project_matter_node_diagnostics(raw: Any) -> ReadResult:
+    """HAMCP-601 (D32): one ``matter/node_diagnostics`` reply with the
+    HAMCP-319 cuts.
+
+    Kept: ``network_type``, ``node_type``, ``network_name``, ``mac_address``,
+    ``available``, ``active_fabric_index`` and ``active_fabrics`` (rows of the
+    five fabric keys; ``vendor_name`` and ``fabric_label`` are stripped of
+    control characters and capped). ``ip_addresses`` pass only for
+    ``network_type`` exactly ``wifi`` or ``ethernet``; any other node has
+    ``None`` and ``ip_addresses_withheld`` ``thread_mesh_local_withheld``
+    (Thread addresses embed the mesh-local prefix). A field of another kind is
+    ``None`` and drift, never coerced. Any other key, at the top level or in a
+    fabric row, is dropped and only counted in ``dropped_fields``, never by
+    name or value. ``MATTER_WITHHELD_FIELDS`` withholds named fields.
+    """
+
+    name = "matter_node_diagnostics"
+    if type(raw) is not dict or type(raw.get("network_type")) is not str:
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    dropped = 0
+    unknown = sum(1 for key in raw if key not in _MATTER_KEYS)
+    network_type = raw["network_type"]
+    value: dict[str, Any] = {"network_type": network_type[:MATTER_LABEL_CHARS]}
+    for key in ("node_type", "network_name"):
+        value[key] = _matter_text(raw.get(key))
+    mac = raw.get("mac_address")
+    value["mac_address"] = (mac if mac is None or (type(mac) is str and c.MATTER_MAC.fullmatch(mac))
+                            else INVALID)
+    available = raw.get("available")
+    value["available"] = available if available is None or type(available) is bool else INVALID
+    index = raw.get("active_fabric_index")
+    value["active_fabric_index"] = index if index is None or _plain_int(index) else INVALID
+
+    addresses = raw.get("ip_adresses", raw.get("ip_addresses"))
+    if network_type in ("wifi", "ethernet"):
+        kept: list[str] = []
+        if type(addresses) is list:
+            for address in addresses[:MATTER_MAX_ADDRESSES]:
+                if type(address) is str and c.MATTER_ADDRESS.fullmatch(address):
+                    kept.append(address)
+                else:
+                    partial.add("malformed_rows")
+                    dropped += 1
+            overflow = len(addresses) - MATTER_MAX_ADDRESSES
+            if overflow > 0:
+                partial.add("malformed_rows")
+                dropped += overflow
+        elif addresses is not None:
+            value["ip_addresses"] = INVALID
+        value.setdefault("ip_addresses", tuple(kept))
+        value["ip_addresses_withheld"] = None
+    else:
+        value["ip_addresses"] = None
+        value["ip_addresses_withheld"] = "thread_mesh_local_withheld"
+
+    fabrics = raw.get("active_fabrics")
+    rows: list[dict] = []
+    if type(fabrics) is list:
+        for item in fabrics:
+            if type(item) is not dict or len(rows) >= MATTER_MAX_FABRICS:
+                partial.add("malformed_rows")
+                dropped += 1
+                continue
+            row: dict[str, Any] = {}
+            for key in ("fabric_index", "fabric_id", "vendor_id"):
+                number = item.get(key)
+                row[key] = number if number is None or _plain_int(number) else INVALID
+            for key in ("vendor_name", "fabric_label"):
+                row[key] = _matter_text(item.get(key))
+            unknown += sum(1 for key in item if key not in _MATTER_FABRIC_KEYS)
+            if INVALID in row.values():
+                partial.add("field_drift")
+            rows.append({key: (None if item_value is INVALID else item_value)
+                         for key, item_value in row.items()})
+    elif fabrics is not None:
+        partial.add("field_drift")
+    value["active_fabrics"] = tuple(rows)
+
+    withheld = tuple(sorted(MATTER_WITHHELD_FIELDS & {"mac_address", "network_name"}))
+    for key in withheld:
+        value[key] = None
+    if withheld:
+        value["withheld_fields"] = withheld
+    for key, item_value in tuple(value.items()):
+        if item_value is INVALID:
+            partial.add("field_drift")
+            value[key] = None
+    value["dropped_fields"] = unknown
+    return _finished(name, MappingProxyType(value), partial, dropped)
+
+
+def project_service_translations(raw: Any) -> ReadResult:
+    """HAMCP-601: the ``frontend/get_translations`` reply for category
+    ``services`` as its flat ``{key: text}`` map.
+
+    Only a key of the services grammar with a text value of at most
+    ``MAX_TRANSLATION_TEXT`` characters is kept; any other key or value is
+    dropped and counted (``malformed_rows``). A ``sections`` key is valid and
+    not kept. A map over ``MAX_TRANSLATION_KEYS`` is withheld whole with its
+    size. A reply key beside ``resources`` is drift.
+    """
+
+    name = "service_translations"
+    if type(raw) is not dict or type(raw.get("resources")) is not dict:
+        return _unavailable(name, "invalid_response")
+    resources = raw["resources"]
+    if len(resources) > c.MAX_TRANSLATION_KEYS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(resources))
+    partial: set[str] = set()
+    if set(raw) != {"resources"}:
+        partial.add("field_drift")
+    kept: dict[str, str] = {}
+    dropped = 0
+    for key, text in resources.items():
+        if type(key) is str and c.SERVICE_SECTION_KEY.fullmatch(key) is not None:
+            continue
+        if (type(key) is not str or c.SERVICE_TRANSLATION_KEY.fullmatch(key) is None
+                or type(text) is not str or len(text) > c.MAX_TRANSLATION_TEXT):
+            partial.add("malformed_rows")
+            dropped += 1
+            continue
+        kept[key] = text
+    return _finished(name, MappingProxyType(kept), partial, dropped)
+
+
 _HEALTH_STATUSES = frozenset({"pending", "failed"})
 _HEALTH_RAW = frozenset({"initial", "updates", "finished"})
 _HEALTH_BLOCK = frozenset({"info", "manage_url"})
@@ -1015,6 +1274,16 @@ class CoreReadSession:
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason else project_todo_item_rows(raw))
 
+    async def config_entry_subentries(self, entry_id) -> ReadResult:
+        """HAMCP-601: one config entry's subentry list, one
+        ``config_entries/subentries/list`` read with only its ``entry_id``."""
+
+        name = "config_entry_subentries"
+        self._declared(name, "subentry_rows")
+        payload = c.config_entry_subentries_payload(entry_id)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason else project_config_entry_subentries(raw))
+
     async def calendar_events(self, entity_id, start, end) -> ReadResult:
         """HAMCP-645: one calendar's events in one window, one GET of the
         calendar events route."""
@@ -1035,6 +1304,50 @@ class CoreReadSession:
         route = rest_route(name, config_id)
         raw, reason = await self._dispatch(lambda: self.rest_client.request("GET", route))
         return self._record(_unavailable(name, reason) if reason else project_scene_config(raw, config_id))
+
+    async def zha_device_rows(self) -> ReadResult:
+        """HAMCP-601: every ZHA device's ``lqi`` and ``rssi``, from
+        ``zha/devices`` (admin only in Core; a refusal is
+        ``permission_failure``)."""
+
+        read = self._declared("zha_devices", "zha_devices")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(read.name, reason) if reason else project_zha_devices(raw))
+
+    async def zwave_node_status(self, device_id) -> ReadResult:
+        """HAMCP-601: one Z-Wave JS node's status, one ``zwave_js/node_status``
+        read for one device registry id."""
+
+        name = "zwave_node_status"
+        self._declared(name, "zwave_node_status")
+        payload = c.zwave_node_status_payload(device_id)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason else project_zwave_node_status(raw))
+
+    async def matter_node_diagnostics(self, device_id) -> ReadResult:
+        """HAMCP-601 (D32): one Matter node's diagnostics, one
+        ``matter/node_diagnostics`` read for one device registry id. No
+        production code calls this yet. The ``get_device`` opt-in arrives with
+        the wiring PR; then only ``include_matter_diagnostics=true`` may call
+        it, once per device, never in a loop and never by default."""
+
+        name = "matter_node_diagnostics"
+        self._declared(name, "matter_node_diagnostics")
+        payload = c.matter_node_diagnostics_payload(device_id)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason
+                            else project_matter_node_diagnostics(raw))
+
+    async def service_translations(self, language) -> ReadResult:
+        """HAMCP-601: every service's name, description and field texts in
+        one language, one ``frontend/get_translations`` read (category
+        ``services``)."""
+
+        name = "service_translations"
+        self._declared(name, "service_translations")
+        payload = c.service_translations_payload(language)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason else project_service_translations(raw))
 
     async def repair_issues(self) -> ReadResult:
         """HAMCP-591: the active, not hidden repair issues."""

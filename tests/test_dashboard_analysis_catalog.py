@@ -162,6 +162,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_overview",  # + HAMCP-591
                           "get_script_config",  # + HAMCP-592 PR-5
                           "list_assistant_exposure",  # + HAMCP-600
+                          "create_config_entry_reload_plan",  # + HAMCP-644
                           "list_config_entries",  # + HAMCP-645
                           "list_repairs",  # + HAMCP-645
                           "list_dead_entities",  # + HAMCP-645
@@ -175,6 +176,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-640 is undone first: it is the newest change to its two dashboard tools.
         from hamcp640_descriptor_changes import without_hamcp640_descriptor_changes  # + HAMCP-640
         current = without_hamcp640_descriptor_changes(self, current)
+        # HAMCP-632 is undone next: it is the newest change to the two trace tools.
+        from hamcp632_descriptor_changes import without_hamcp632_descriptor_changes  # + HAMCP-632
+        current = without_hamcp632_descriptor_changes(self, current)
         # HAMCP-594 is undone next: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         current = without_hamcp594_descriptor_changes(self, current)

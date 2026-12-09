@@ -25,10 +25,10 @@ tool, or issue #92 helper-state execution.
 
 | Operation | Existing exact contract | Policy and consequence | Verification limitation |
 | --- | --- | --- | --- |
-| `create_full_backup` | `ha_manage_backup(scope=snapshot, action=create, name=<planned>)` through `upstream_operational_backup` | standard administration; moderate risk delta; indirect consequence | recorder is excluded; archive integrity, restore, download, deletion, and retention are not validated or exposed |
-| `controlled_reload` | `ha_reload_core(target=<reviewed plural>)` for automation, script, input-boolean, or input-number only | standard administration; moderate risk delta; indirect consequence | valid readiness after a lost response cannot prove that reload occurred |
+| `create_full_backup` | Core WebSocket `backup/generate` (one local agent, no database) through the code-owned `direct_home_assistant_operational` provider (HAMCP-644; no ha-mcp) | standard administration; moderate risk delta; indirect consequence | recorder is excluded; archive integrity, restore, download, deletion, and retention are not validated or exposed |
+| `controlled_reload` | Core WebSocket `call_service` `<domain>.reload` for automation, script, input_boolean, or input_number only, through `direct_home_assistant_operational` (HAMCP-644; no ha-mcp) | standard administration; moderate risk delta; indirect consequence | valid readiness after a lost response cannot prove that reload occurred |
 | `restart_addon` | `ha_manage_addon(slug=<planned installed slug>, action=restart)` through `upstream_operational_lifecycle` | elevated administration; high risk delta; indirect consequence | unchanged running state is not restart evidence |
-| `restart_home_assistant` | `ha_restart(confirm=true)` through `upstream_operational_lifecycle` | elevated administration; high risk delta; indirect consequence | current reachability or a provider response alone is not restart evidence |
+| `restart_home_assistant` | Core WebSocket `call_service` `homeassistant.restart` through `direct_home_assistant_operational` (HAMCP-644; no ha-mcp) | elevated administration; high risk delta; indirect consequence | current reachability or a provider response alone is not restart evidence |
 
 Preparation is a read-only projection of an exact operational plan contract 3.
 It preserves plan ID/hash, policy-decision and approval-bundle hashes, target,

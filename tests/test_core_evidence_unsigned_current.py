@@ -153,7 +153,7 @@ class UnsignedCurrentAcceptanceTarget(unittest.TestCase):
                          ('2026.11.3', '2026.11.3', '2026.11.0', '2026.11.0', '2026.11.2'))
 
     def test_unsigned_current_without_a_reviewed_binding_is_refused(self):
-        for version in ('2026.12.1', '2027.1.0', '2026.11.9'):
+        for version in ('2026.12.2', '2027.1.0', '2026.11.9'):
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, 'reviewed binding'):
                 w.acceptance_target(entries(*self.SIGNED), window(version))
 
@@ -201,7 +201,7 @@ class DeniedCurrentIsRefused(unittest.TestCase):
 
     def test_denial_is_checked_before_the_binding_and_predecessor_rules(self):
         with self.assertRaisesRegex(ValueError, REVOKED):
-            w.acceptance_target(entries(), window('2026.12.1'), denied={'2026.12.1'})
+            w.acceptance_target(entries(), window('2026.12.2'), denied={'2026.12.2'})
 
 
 class AcceptancePrepare(unittest.TestCase):
@@ -312,7 +312,7 @@ class AcceptancePrepare(unittest.TestCase):
     def test_unreviewed_current_is_refused_without_any_source_read(self):
         calls = []
         with self.assertRaisesRegex(ValueError, 'reviewed binding'):
-            self.prepare('2026.12.1', source=lambda *a: calls.append(a))
+            self.prepare('2026.12.2', source=lambda *a: calls.append(a))
         self.assertEqual(calls, [])
 
     def test_inherited_real_negative_refuses_for_an_unsigned_current(self):

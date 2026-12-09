@@ -907,6 +907,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "LockWaitTimeout",
     "McpSdkCompatibilityError",
     "NativeEnvelopeFailed",
+    "NativeOperationalError",
     "ObservationRefused",
     "OperationExecutorError",
     "OperationalAdapterError",

@@ -4363,7 +4363,7 @@
      "purpose_binding": "config_entry_list_read_v1",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain and state. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data, options and unique_id are never returned. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels are unreadable (log_level null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
+     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain, state and entry_id. include_subentries (requires entry_id; HAMCP-601, admin token) adds that entry's subentry_count and up to 100 subentries (subentry_id, subentry_type, title) from one config_entries/subentries/list read with only the entry_id; a subentry's data and unique_id are never returned, and a non-admin token leaves subentries null with the reason subentries_unavailable. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data, options and unique_id are never returned. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels or subentries are unreadable (log_level or subentries null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -6048,20 +6048,20 @@
       "create"
      ],
      "policy": "governed plan, exact-hash approval",
-     "admission": "upstream:ha_manage_backup via upstream_operational_backup; disposition held on 9.2.0; 7.14.1-9.1.2 are retired rows that refuse as unknown versions",
-     "detail": "Create full backup only; fixed args scope snapshot/action create; restore and delete disallowed.",
+     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); code-owned evidence, no ha-mcp release, catalog or add-on identity",
+     "detail": "Create full backup only through Core WebSocket backup/generate to one local agent; restore and delete disallowed.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
        "anchor": "create_backup_plan\":"
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_backup.py",
-       "anchor": "REQUIRED_TOOL ="
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/native_operational.py",
+       "anchor": "def backup_payload("
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_backup.py",
-       "anchor": "restore_allowed"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/native_operational.py",
+       "anchor": "\"arbitrary_selection_allowed\": False,"
       }
      ]
     }
@@ -6092,8 +6092,8 @@
      "register": [],
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_backup.py",
-       "anchor": "delete_allowed"
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/native_operational.py",
+       "anchor": "\"arbitrary_selection_allowed\": False,"
       }
      ]
     }
@@ -6382,16 +6382,16 @@
       "restart"
      ],
      "policy": "governed plan, exact-hash approval",
-     "admission": "upstream:ha_restart via lifecycle; admitted 7.14.1-8.1.1 and 9.2.0, held 8.2.0-9.1.2",
-     "detail": "Requires check_config pass; ha_restart physical_or_high_risk_action with no adapter at 8.6.0.",
+     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.restart",
+     "detail": "Requires check_config pass; one closed payload, no service data. The add-on restart (restart_addon) stays on ha-mcp until the 2.17 add-on build.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
        "anchor": "create_home_assistant_restart_plan\":"
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
-       "anchor": "HA_RESTART_TOOL ="
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/native_operational.py",
+       "anchor": "def restart_payload("
       }
      ]
     },
@@ -6400,17 +6400,36 @@
      "operations": [
       "reload"
      ],
-     "policy": "governed plan; RELOAD_TARGETS automation, script, input_boolean, input_number",
-     "admission": "upstream:ha_reload_core; same disposition as above",
-     "detail": "Four domains only.",
+     "policy": "governed plan; NATIVE_RELOAD_DOMAINS automation, script, input_boolean, input_number",
+     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service <domain>.reload",
+     "detail": "Four domains only; one fixed reload service each, no service data.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
        "anchor": "create_reload_plan\":"
       },
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
-       "anchor": "RELOAD_TARGETS ="
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/native_operational.py",
+       "anchor": "NATIVE_RELOAD_DOMAINS = {"
+      }
+     ]
+    },
+    {
+     "tool": "create_config_entry_reload_plan",
+     "operations": [
+      "reload"
+     ],
+     "policy": "governed plan; exact config entry id; unknown, disabled and ignored entries refused",
+     "admission": "native: direct_home_assistant_operational (direct-ha-operational-v1); Core WebSocket call_service homeassistant.reload_config_entry",
+     "detail": "One entry id per plan; one closed payload with only entry_id. Planning reads the entry with config_entries/get_single. Core facts are from the 2026.11.3 source.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/governance.py",
+       "anchor": "create_config_entry_reload_plan\":"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/native_operational.py",
+       "anchor": "CONFIG_ENTRY_RELOAD_SERVICE ="
       }
      ]
     }
@@ -6418,9 +6437,9 @@
    "gaps": [
     {
      "id": "RCG-091",
-     "missing": "Restart/reload at ha-mcp 8.2.0+ (lifecycle held)",
+     "missing": "Add-on restart at ha-mcp 8.2.0+ (lifecycle held; Home Assistant restart and reload are native)",
      "requirement_type": "upstream_admission",
-     "requirement": "Review and admit lifecycle disposition for current ha-mcp.",
+     "requirement": "Native add-on restart arrives with the 2.17 add-on build; until then it stays on ha-mcp.",
      "register": [],
      "refs": [
       {
@@ -6433,12 +6452,12 @@
      "id": "RCG-092",
      "missing": "Other reload domains",
      "requirement_type": "feature_work",
-     "requirement": "Extend RELOAD_TARGETS with negative tests.",
+     "requirement": "Extend NATIVE_RELOAD_DOMAINS with negative tests.",
      "register": [],
      "refs": [
       {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
-       "anchor": "RELOAD_TARGETS ="
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/native_operational.py",
+       "anchor": "NATIVE_RELOAD_DOMAINS = {"
       }
      ]
     }
@@ -7570,7 +7589,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "fe495a4444d5240ab2d19f398b3b85ff8eb442b65f44651b99ab70932d33bfeb",
+   "fingerprint": "405f1c3862406004720275021f6583f314ac00dde3ac1da55bf63dd1595e1d26",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7692,8 +7711,9 @@
     "native:control_helper": "83fe8ba593a3dd23",
     "native:control_power": "3fa31f0bf72612f6",
     "native:create_addon_restart_plan": "a0c7e581232344c7",
-    "native:create_backup_plan": "54694d76de3c86d9",
+    "native:create_backup_plan": "236de2b4ce1c211e",
     "native:create_change_plan": "895c397d9123f486",
+    "native:create_config_entry_reload_plan": "97da9639a3a0a746",
     "native:create_configuration_delete_plan": "1aa89c354aab1dda",
     "native:create_configuration_plan": "c861b4c347d3d4fb",
     "native:create_dashboard_metadata_plan": "40154aac4cb3818e",
@@ -7702,10 +7722,10 @@
     "native:create_entity_metadata_plan": "a80edb235f544c22",
     "native:create_helper_options_plan": "894c19b461e7e134",
     "native:create_helper_state_plan": "baa1fb6cd116f1d8",
-    "native:create_home_assistant_restart_plan": "b8ed984d52a76db7",
+    "native:create_home_assistant_restart_plan": "ed37385d39190120",
     "native:create_input_select_option_plan": "6253fa184e6b79eb",
     "native:create_label_plan": "34179ace8e370f30",
-    "native:create_reload_plan": "fdb140754ef5998f",
+    "native:create_reload_plan": "c269efc6c7e13ffe",
     "native:create_scene_configuration_plan": "2357d2af73865836",
     "native:dashboard_integrity_analysis": "0746323d497ce86a",
     "native:delete_automation": "3be2d494a6f61bdd",
@@ -7847,7 +7867,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "c835b4d5c0eb58ef90db7ae380d471d12576ae9fd9fa4d6675ec7215f4e3ea91",
+   "fingerprint": "dcfaab593be58213f73c7a8e1016bea4b39b3397b1c2b267f454af5e572433ea",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7884,7 +7904,7 @@
     "analytical_policy:incident_correlation": "294ec14845704317",
     "analytical_policy:list_assistant_exposure": "3fb1f4445092554a",
     "analytical_policy:list_categories": "94cd5f76040b22f8",
-    "analytical_policy:list_config_entries": "fe0897da993c618e",
+    "analytical_policy:list_config_entries": "076efa500d67b800",
     "analytical_policy:list_config_flows": "d70ced64b56d1b1e",
     "analytical_policy:list_dashboard_resources": "f88de5293f29ee44",
     "analytical_policy:list_dead_entities": "b39aeff6782ae7b0",
@@ -7932,7 +7952,7 @@
     "provider_matrix:get_calendar_events": "6aa2c7081d08c07c",
     "provider_matrix:get_configuration_definitions": "cf7bae4a78afe9d2",
     "provider_matrix:get_core_log_history": "b989dec69fd29a1a",
-    "provider_matrix:get_dashboard_config": "5326be59bd0740a4",
+    "provider_matrix:get_dashboard_config": "c2dfd90a28c47001",
     "provider_matrix:get_entity": "ed46c5a5330b1e02",
     "provider_matrix:get_helper_settings": "e89206a8e56a6396",
     "provider_matrix:get_history_slices": "12826be3f0519669",
@@ -7951,7 +7971,7 @@
     "provider_matrix:ha_config_get_yaml": "ac990922edd1e455",
     "provider_matrix:ha_get_app": "a413244a16901b27",
     "provider_matrix:ha_get_integration": "2957899469f2bc3a",
-    "provider_matrix:ha_get_skill_guide": "51783503d0c99036",
+    "provider_matrix:ha_get_skill_guide": "2560e00de958aedd",
     "provider_matrix:ha_get_system_health": "a1ce0ad9dd644c25",
     "provider_matrix:ha_search": "b31645833923c10d",
     "provider_matrix:handoff_generation": "a09ba7747e029885",
@@ -7959,10 +7979,10 @@
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
     "provider_matrix:list_assistant_exposure": "81c07c8b4750f9a0",
     "provider_matrix:list_categories": "4abe2b2488b9baba",
-    "provider_matrix:list_config_entries": "2bcc46c162041e59",
+    "provider_matrix:list_config_entries": "0b10147689e8b3b2",
     "provider_matrix:list_config_flows": "4039954557c2b360",
     "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
-    "provider_matrix:list_dashboards": "6ad2cf654c0fa7c5",
+    "provider_matrix:list_dashboards": "7b99c8276b65fdff",
     "provider_matrix:list_dead_entities": "3caa06500a10d4dd",
     "provider_matrix:list_groups": "f9324722adf38e79",
     "provider_matrix:list_helpers": "c3e9a576044a707d",
@@ -8056,6 +8076,7 @@
     "tool_capability:create_addon_restart_plan": "4ef7856c2345f203",
     "tool_capability:create_backup_plan": "4ef7856c2345f203",
     "tool_capability:create_change_plan": "25f21f99cd523e5b",
+    "tool_capability:create_config_entry_reload_plan": "4ef7856c2345f203",
     "tool_capability:create_configuration_delete_plan": "4ef7856c2345f203",
     "tool_capability:create_configuration_plan": "25f21f99cd523e5b",
     "tool_capability:create_dashboard_metadata_plan": "4ef7856c2345f203",

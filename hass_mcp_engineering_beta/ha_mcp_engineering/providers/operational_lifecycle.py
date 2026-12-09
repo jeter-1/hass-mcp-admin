@@ -78,28 +78,14 @@ LIFECYCLE_ADDON_RESPONSE_ENVELOPE_TEXT = "mcp-text-content-v1"
 LIFECYCLE_ADDON_RESPONSE_ENVELOPE_STRUCTURED = (
     "mcp-direct-structured-content-v1"
 )
-RELOAD_TOOL = "ha_reload_core"
 ADDON_ACTION_TOOL = "ha_manage_addon"
 ADDON_READ_TOOL = "ha_get_addon"
-HA_RESTART_TOOL = "ha_restart"
 # ha-mcp 9.2.0 names the add-on tools "app". Each admitted release's response
 # contract row names its exact add-on tools; the upstream renamed-tool redirect
 # is never relied on.
 APP_ACTION_TOOL = "ha_manage_app"
 APP_READ_TOOL = "ha_get_app"
 _VERSIONED_ADDON_TOOLS = frozenset({ADDON_ACTION_TOOL, ADDON_READ_TOOL})
-RELOAD_TARGETS = {
-    "automation": "automations",
-    "script": "scripts",
-    "input_boolean": "input_booleans",
-    "input_number": "input_numbers",
-}
-RELOAD_SERVICES = {
-    "automations": "automation.reload",
-    "scripts": "script.reload",
-    "input_booleans": "input_boolean.reload",
-    "input_numbers": "input_number.reload",
-}
 _SAFE_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 _SAFE_REPOSITORY = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 _SAFE_TEXT = re.compile(r"^[^\x00-\x1f\x7f]{1,160}$")
@@ -169,18 +155,14 @@ _INSTALLED_SUMMARY_FIELDS = frozenset(
     {"total_installed", "running", "stopped", "updates_available"}
 )
 _TOOL_POLICY = {
-    RELOAD_TOOL: "physical_or_high_risk_action",
     ADDON_ACTION_TOOL: "mixed_or_requires_wrapper",
     ADDON_READ_TOOL: "mixed_or_requires_wrapper",
-    HA_RESTART_TOOL: "physical_or_high_risk_action",
     APP_ACTION_TOOL: "mixed_or_requires_wrapper",
     APP_READ_TOOL: "mixed_or_requires_wrapper",
 }
 # HAMCP-401 9.2.0 envelope evidence labels (architect ruling 2026-11-16).
-LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0 = (
-    "real-Core 9.2.0 capture of the shared envelope, from another tool; "
-    "not a direct call of ha_reload_core or ha_restart"
-)
+# HAMCP-644: reload and Home Assistant restart no longer dispatch through
+# ha-mcp, so only the add-on tools carry envelope evidence here.
 LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0_SOURCES = (
     "docs/evidence/hamcp371/s6/run-b-9.2.0-2/out/9.2.0/calls/"
     "t-large-services.json",
@@ -260,10 +242,8 @@ _LIFECYCLE_ADDON_RESPONSE_CONTRACTS = {
         envelope_variant=LIFECYCLE_ADDON_RESPONSE_ENVELOPE_STRUCTURED,
     ),
     # HAMCP-401: every 9.2.0 lifecycle tool shares the output schema
-    # {"additionalProperties": true, "type": "object"}. The reload and
-    # restart envelope rests on a real-Core capture of that shared envelope
-    # from another tool; the app tools are derived from source at 51e3aac7.
-    # Live acceptance confirms both.
+    # {"additionalProperties": true, "type": "object"}. The app tools are
+    # derived from source at 51e3aac7. Live acceptance confirms them.
     (
         "ha-mcp-v9.2.0-9de5bf6c",
         "9.2.0",
@@ -274,14 +254,6 @@ _LIFECYCLE_ADDON_RESPONSE_CONTRACTS = {
         addon_action_tool=APP_ACTION_TOOL,
         addon_read_tool=APP_READ_TOOL,
         envelope_evidence=(
-            (
-                RELOAD_TOOL,
-                LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0,
-            ),
-            (
-                HA_RESTART_TOOL,
-                LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0,
-            ),
             (APP_ACTION_TOOL, LIFECYCLE_ENVELOPE_EVIDENCE_SOURCE_DERIVED),
             (APP_READ_TOOL, LIFECYCLE_ENVELOPE_EVIDENCE_SOURCE_DERIVED),
         ),
@@ -476,6 +448,9 @@ class ReviewedOperationalLifecycleProvider:
         self, operation: str
     ) -> OperationalProviderEvidence:
         required = self._required_tools(operation)
+        if not required:
+            # Only the add-on restart dispatches through ha-mcp (HAMCP-644).
+            self._fail("invalid_request", dispatched=False)
         with self._lock:
             self._state.probe_counts[operation] += 1
         if self._transport is None:
@@ -494,23 +469,6 @@ class ReviewedOperationalLifecycleProvider:
         except Exception:
             self._fail("provider_error", dispatched=False)
 
-    async def reload(
-        self,
-        target: str,
-        *,
-        before_dispatch: BeforeDispatch,
-    ) -> OperationalDispatchResult:
-        upstream_target = RELOAD_TARGETS.get(target)
-        if upstream_target is None:
-            self._fail("invalid_request", dispatched=False)
-        return await self._execute(
-            "controlled_reload",
-            RELOAD_TOOL,
-            {"target": upstream_target},
-            before_dispatch=before_dispatch,
-            timeout_seconds=90.0,
-        )
-
     async def restart_addon(
         self,
         slug: str,
@@ -525,19 +483,6 @@ class ReviewedOperationalLifecycleProvider:
             {"slug": slug, "action": "restart"},
             before_dispatch=before_dispatch,
             timeout_seconds=150.0,
-        )
-
-    async def restart_home_assistant(
-        self,
-        *,
-        before_dispatch: BeforeDispatch,
-    ) -> OperationalDispatchResult:
-        return await self._execute(
-            "restart_home_assistant",
-            HA_RESTART_TOOL,
-            {"confirm": True},
-            before_dispatch=before_dispatch,
-            timeout_seconds=90.0,
         )
 
     async def get_addon(self, slug: str) -> dict[str, Any]:
@@ -1209,20 +1154,11 @@ class ReviewedOperationalLifecycleProvider:
     @staticmethod
     def _required_tools(operation: str) -> tuple[str, ...]:
         return {
-            "controlled_reload": (RELOAD_TOOL,),
             "restart_addon": (ADDON_ACTION_TOOL, ADDON_READ_TOOL),
-            "restart_home_assistant": (HA_RESTART_TOOL,),
         }.get(operation, ())
 
     @staticmethod
     def _constraints(operation: str) -> dict[str, Any]:
-        if operation == "controlled_reload":
-            return {
-                "target_allowlist": sorted(RELOAD_TARGETS),
-                "entry_id_allowed": False,
-                "reload_all_allowed": False,
-                "arbitrary_arguments_allowed": False,
-            }
         if operation == "restart_addon":
             return {
                 "action": "restart",
@@ -1232,11 +1168,7 @@ class ReviewedOperationalLifecycleProvider:
                 "proxy_allowed": False,
                 "arbitrary_arguments_allowed": False,
             }
-        return {
-            "confirm": True,
-            "variants_allowed": False,
-            "arbitrary_arguments_allowed": False,
-        }
+        return {}
 
     def _decode(
         self,
@@ -1600,19 +1532,6 @@ class ReviewedOperationalLifecycleProvider:
     ) -> dict[str, Any]:
         if payload.get("success") is not True:
             self._fail("invalid_response", dispatched=True)
-        if operation == "controlled_reload":
-            expected_target = arguments["target"]
-            expected_service = RELOAD_SERVICES[expected_target]
-            if (
-                payload.get("target") != expected_target
-                or payload.get("service") != expected_service
-            ):
-                self._fail("invalid_response", dispatched=True)
-            return {
-                "success": True,
-                "target": expected_target,
-                "service": expected_service,
-            }
         if operation == "restart_addon":
             if (
                 payload.get("action") != "restart"
@@ -1624,10 +1543,7 @@ class ReviewedOperationalLifecycleProvider:
                 "action": "restart",
                 "slug": arguments["slug"],
             }
-        return {
-            "success": True,
-            "restart_initiated": True,
-        }
+        self._fail("invalid_response", dispatched=True)
 
     def _record_success(
         self, evidence: OperationalProviderEvidence

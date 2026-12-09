@@ -109,7 +109,18 @@ EXPECTED_TABLE = {
     "todo_item_rows": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_item_rows"),
     "calendar_events": ("rest", "GET /calendars/{entity_id}?start&end", "core.basic_rest_read", False,
                         "calendar_events"),
+    "config_entry_subentries": ("websocket", "config_entries/subentries/list", "core.basic_websocket_read",
+                                False, "subentry_rows"),
     "scene_config": ("rest", "GET /config/scene/config/{id}", "core.basic_rest_read", False, "scene_config"),
+    # HAMCP-601 (D30; ``get_device``'s no-loss fields).
+    "zha_devices": ("websocket", "zha/devices", "core.basic_websocket_read", False, "zha_devices"),
+    "zwave_node_status": ("websocket", "zwave_js/node_status", "core.basic_websocket_read", False,
+                          "zwave_node_status"),
+    "service_translations": ("websocket", "frontend/get_translations", "core.basic_websocket_read", False,
+                             "service_translations"),
+    # HAMCP-601 (D32): opt-in only; HAMCP-231's never-sent list is unchanged.
+    "matter_node_diagnostics": ("websocket", "matter/node_diagnostics", "core.basic_websocket_read",
+                                False, "matter_node_diagnostics"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -335,9 +346,12 @@ class ContractTableTests(unittest.TestCase):
             # HAMCP-645: ``config_entries/get``, ``logger/log_info`` and
             # ``config_entries/flow/progress`` only read (Core 2026.12.0);
             # the two REST commands are GET routes with a placeholder tail.
+            # HAMCP-601 (D30): ``zha/devices``, ``zwave_js/node_status`` and
+            # ``frontend/get_translations`` only read (Core 2026.12.0).
             self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
                                  "get_config", "list_issues", "get", "log_info", "progress",
-                                 "{entity_id}?start&end", "{id}"},
+                                 "{entity_id}?start&end", "{id}", "devices", "node_status",
+                                 "get_translations", "node_diagnostics"},
                           read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -400,7 +414,9 @@ class ContractTableTests(unittest.TestCase):
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
                           "exposure_entries", "todo_items", "subscription", "issues", "persons",
-                          "todo_item_rows", "calendar_events", "scene_config"})
+                          "todo_item_rows", "calendar_events", "scene_config", "subentry_rows",
+                          "zha_devices", "zwave_node_status", "service_translations",
+                          "matter_node_diagnostics"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config"})
 

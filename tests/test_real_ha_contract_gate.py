@@ -1791,7 +1791,11 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertEqual(contract._core_binding("2026.12.0"), dataclasses.replace(
             contract._core_binding("2026.11.3"),
             image_index_digest="sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6"))
-        for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3", "2026.12.0"):
+        # HAMCP-663: 2026.12.1 keeps the 2026.12.0 semantics (docs/evidence/hamcp663).
+        self.assertEqual(contract._core_binding("2026.12.1"), dataclasses.replace(
+            contract._core_binding("2026.12.0"),
+            image_index_digest="sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630"))
+        for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1"):
             self.assertIs(expected(version), schema.CHILD_DEVICE_NAME_PARTS)
         # HAMCP-437 (I2b): the 2026.9.0-2026.9.3 bindings are retired, and HAMCP-444
         # retires 2026.9.4, so those Cores take the migration route like any
