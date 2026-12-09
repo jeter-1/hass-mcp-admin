@@ -347,6 +347,158 @@ class YamlModeTests(Base):
         self.assertEqual(self.yaml_calls, [])
 
 
+class AnalysisTests(Base):
+    """The analysis surface's read: the public read's body, bounded and hashed."""
+
+    def setUp(self):
+        super().setUp()
+        from ha_mcp_engineering.clients.dashboard_analysis import CollectionBudget
+        from ha_mcp_engineering.dashboard_analysis import contracts as ac
+
+        self.ac = ac
+        self.budget = CollectionBudget()
+        self.authorized = 0
+
+    def authorize(self):
+        self.authorized += 1
+
+    async def analysed(self, url_path, authorize=None):
+        return await self.provider.get_analysis_configuration(
+            url_path=url_path, authorize=authorize or self.authorize, budget=self.budget)
+
+    async def refused(self, url_path, authorize=None):
+        with self.assertRaises(self.ac.AnalysisError) as caught:
+            await self.analysed(url_path, authorize)
+        return caught.exception.reason
+
+    async def test_a_listed_dashboard_is_the_exact_body_with_both_hashes_and_two_requests(self):
+        data = await self.analysed("synthetic-main")
+        self.assertEqual(data["configuration"], config())
+        self.assertFalse(data["partial"])
+        self.assertTrue(data["config_hash"] and data["engineering_config_hash"])
+        self.assertNotIn("size", data)
+        self.assertEqual(self.budget.requests, 2)
+        self.assertGreater(self.budget.bytes, 0)
+        self.assertEqual([call[0] for call in self.socket.calls], ["command", "batch"])
+        self.assertGreaterEqual(self.authorized, 3)
+
+    async def test_the_lovelace_alias_is_the_default_dashboard_in_one_request(self):
+        data = await self.analysed("lovelace")
+        self.assertEqual(data["configuration"]["title"], "Default")
+        self.assertEqual(self.budget.requests, 1)
+        self.assertEqual([call[0] for call in self.socket.calls], ["batch"])
+        self.assertNotIn("url_path", self.socket.calls[0][1][0])
+
+    async def test_a_yaml_dashboard_is_its_file_and_an_incomplete_read_is_partial(self):
+        self.socket.listing = [row("synthetic-yaml", mode="yaml", filename="ui-lovelace.yaml")]
+        self.yaml_result = yaml_result(config(title="From file"), not_read=("secrets_yaml_not_opened",))
+        data = await self.analysed("synthetic-yaml")
+        self.assertEqual(data["configuration"]["title"], "From file")
+        self.assertTrue(data["partial"])
+        self.assertEqual([call[0] for call in self.socket.calls], ["command"])
+        self.assertEqual(self.budget.requests, 1)
+
+    async def test_an_unknown_dashboard_is_a_closed_reason_and_its_request_is_still_counted(self):
+        self.assertEqual(await self.refused("synthetic-missing"), "source_rejected")
+        self.assertEqual(self.budget.requests, 1)
+        self.assertEqual(self.budget.bytes, 0)
+
+    async def test_a_core_failure_is_a_closed_reason_never_the_core_text(self):
+        self.socket.list_error = HomeAssistantUnavailableError("synthetic outage text")
+        reason = await self.refused("synthetic-main")
+        self.assertIn(reason, {"source_unavailable", "authority_unavailable"})
+        self.assertNotIn("synthetic outage text", reason)
+
+    async def test_a_body_that_is_not_a_dashboard_shape_is_malformed(self):
+        self.socket.bodies["synthetic-main"] = {"title": "no views"}
+        self.assertEqual(await self.refused("synthetic-main"), "malformed_response")
+
+    async def test_a_body_over_the_decode_bound_is_a_response_limit(self):
+        self.socket.bodies["synthetic-main"] = config(
+            title="x" * (self.ac.DASHBOARD_BYTES + 1_000))
+        self.assertEqual(await self.refused("synthetic-main"), "response_limit")
+
+    async def test_an_invalid_path_is_refused_before_any_read(self):
+        self.assertEqual(await self.refused("../escape"), "invalid_arguments")
+        self.assertEqual(self.socket.calls, [])
+
+    async def test_a_drifted_authority_stops_the_read_and_returns_no_configuration(self):
+        calls = []
+
+        def authorize():
+            calls.append(1)
+            if len(calls) == 2:
+                raise self.ac.AnalysisError("authority_drift")
+
+        self.assertEqual(await self.refused("synthetic-main", authorize), "authority_drift")
+
+    async def test_the_collection_budget_is_charged_the_serialized_size(self):
+        await self.analysed("lovelace")
+        first = self.budget.bytes
+        await self.analysed("lovelace")
+        self.assertEqual(self.budget.bytes, first * 2)
+
+
+class DependencyListTests(unittest.IsolatedAsyncioTestCase):
+    """The dependency index's dashboard list: Core rows plus the default dashboard."""
+
+    def setUp(self):
+        from ha_mcp_engineering.dashboard_analysis.dependency_reader import _Session
+
+        self.requested: list = []
+        self.rows: list = []
+        self.completeness = "complete"
+        test = self
+
+        class Dashboards:
+            async def list_dashboards_page(self, *, limit, cursor, response_limit):
+                test.requested.append(limit)
+                return SimpleNamespace(
+                    data={"dashboards": test.rows, "truncated": False}, completeness=test.completeness)
+
+        self.reader = SimpleNamespace(
+            dashboards=Dashboards(), known_secrets=(SECRET, TOKEN), audit=None,
+            _identity=lambda: "synthetic-identity", _expected=None)
+        self.session = _Session(self.reader, SimpleNamespace(caller_id="synthetic", request_id="parent"),
+                                lambda: True)
+
+    async def test_the_default_dashboard_is_added_because_core_does_not_list_it(self):
+        self.rows = [row("synthetic-main")]
+        listed = await self.session.list(10)
+        self.assertEqual([entry["url_path"] for entry in listed["dashboards"]], ["synthetic-main", "lovelace"])
+        self.assertFalse(listed["partial"])
+        self.assertEqual(self.reader._expected, "synthetic-identity")
+
+    async def test_an_empty_core_list_still_names_the_default_dashboard(self):
+        listed = await self.session.list(10)
+        self.assertEqual([entry["url_path"] for entry in listed["dashboards"]], ["lovelace"])
+        self.assertFalse(listed["partial"])
+
+    async def test_a_listed_lovelace_row_is_not_duplicated(self):
+        self.rows = [row("lovelace"), row("synthetic-main")]
+        listed = await self.session.list(10)
+        self.assertEqual([entry["url_path"] for entry in listed["dashboards"]].count("lovelace"), 1)
+
+    async def test_one_core_row_less_is_requested_so_the_bound_still_holds(self):
+        for limit, requested in ((50, 49), (2, 1), (1, 1)):
+            with self.subTest(limit=limit):
+                self.requested.clear()
+                await self.session.list(limit)
+                self.assertEqual(self.requested, [requested])
+
+    async def test_an_unusable_or_secret_named_row_is_dropped_and_makes_the_list_partial(self):
+        self.rows = [row("synthetic-main"), row(f"synthetic-{SECRET}"), {"url_path": 7}, "not-a-row"]
+        listed = await self.session.list(10)
+        self.assertEqual([entry["url_path"] for entry in listed["dashboards"]], ["synthetic-main", "lovelace"])
+        self.assertTrue(listed["partial"])
+        self.assertNotIn(SECRET, repr(listed))
+
+    async def test_a_partial_core_list_is_partial(self):
+        self.rows = [row("synthetic-main")]
+        self.completeness = "partial"
+        self.assertTrue((await self.session.list(10))["partial"])
+
+
 class ProviderAccountingTests(Base):
     """Native reads are counted per Core request, as every native reader is."""
 
