@@ -144,7 +144,7 @@ class CiContext(unittest.TestCase):
         self.assertEqual(str(caught.exception), "binding artifact digest mismatch")
 
     def test_another_anchor_refuses_before_any_command(self):
-        for anchor in ("2026.12.1", "2026.10.0", "2026.11", None):
+        for anchor in ("2026.12.2", "2026.10.0", "2026.11", None):
             with self.subTest(anchor=anchor):
                 self.assertEqual(self.refused(actions(GITHUB_ACTIONS="true"), context(anchor=anchor),
                                               mock.Mock(side_effect=Reached)), "lane_anchor_unreviewed")
@@ -483,7 +483,7 @@ class EveryHarnessRefusesCiOffActions(unittest.TestCase):
             with self.subTest(module=module.__name__):
                 self.assertEqual(self.outcome(module, actions()), ("Refusal", "ci_mode_requires_actions"))
                 self.assertEqual(self.outcome(module, actions(GITHUB_ACTIONS="true")), ("Refusal", "ci_context_required"))
-                self.assertEqual(self.outcome(module, actions(GITHUB_ACTIONS="true"), context(anchor="2026.12.1")),
+                self.assertEqual(self.outcome(module, actions(GITHUB_ACTIONS="true"), context(anchor="2026.12.2")),
                                  ("Refusal", "lane_anchor_unreviewed"))
 
 

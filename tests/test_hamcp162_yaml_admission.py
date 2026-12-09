@@ -89,7 +89,7 @@ S8 = ROOT / "docs/evidence/hamcp371/s8/profiles-2"
 S8_SUMS = S8 / "SHA256SUMS"
 S8_CAPTURES = ("out/standalone-9.2.0-fs-on/capture-1.json", "out/standalone-9.2.0-fs-on/capture-2.json")
 S8_OBSERVATION = "out/standalone-9.2.0-fs-on/observation.json"
-STOCK_PUBLIC = 130  # + HAMCP-106, + HAMCP-071, + HAMCP-253, + HAMCP-311, + HAMCP-229, + HAMCP-134; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+STOCK_PUBLIC = 141  # HAMCP-644: + create_config_entry_reload_plan; + HAMCP-106, + HAMCP-071, + HAMCP-253, + HAMCP-311, + HAMCP-229, + HAMCP-134; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652)
 
 
 def captured(version, label="A"):
@@ -561,7 +561,7 @@ class AdmissionTests(Harness):
         return self.exposed(gateway)
 
     async def test_stock_catalog_is_optional_absent_with_88_public_tools(self):
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 115)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         for version in VERSIONS:
             for mode in ("A", "B"):
                 with self.subTest(version=version, mode=mode):
@@ -1205,6 +1205,9 @@ class InvariantTests(Harness):
                         self.assertEqual(len(profiles), 1)
 
     async def test_power_fan_and_dashboard_admission_are_unchanged(self):
+        # HAMCP-638: power and fan no longer admit a ha-mcp catalog or take a
+        # gateway authority token, so only the dashboard attestation can still
+        # move with the YAML reader's state; the removed pieces stay removed.
         for version in VERSIONS:
             catalogs = {
                 "stock": stock_catalog(version),
@@ -1215,23 +1218,15 @@ class InvariantTests(Harness):
             for name, tools in catalogs.items():
                 gateway, _ = await self.gateway(version, tools)
                 health = gateway.health_snapshot()
-                c = replace(gateway._transport.catalog) if hasattr(gateway, "_transport") else None
-                provider_results = []
                 for provider_type in (PowerProvider, FanProvider):
-                    try:
-                        provider_results.append(provider_type(None, lambda *a: "a").validate_catalog(
-                            signed._GatewayTransport(tools, version=version).catalog))
-                    except Exception as error:  # noqa: BLE001 - outcome comparison
-                        provider_results.append(type(error).__name__)
-                outcomes[name] = (
-                    tuple(provider_results),
-                    health["dashboard_attestation_status"],
-                    gateway.power_provider_authority_token(version),
-                )
-                del c
+                    self.assertFalse(hasattr(provider_type, "validate_catalog"))
+                for removed in ("power_provider_authority_token", "fan_provider_authority_token",
+                                "helper_provider_authority_token"):
+                    self.assertFalse(hasattr(gateway, removed), removed)
+                outcomes[name] = health["dashboard_attestation_status"]
             with self.subTest(version=version):
                 self.assertEqual(outcomes["admitted"], outcomes["quarantined"])
-                self.assertEqual(outcomes["admitted"][1:], outcomes["stock"][1:])
+                self.assertEqual(outcomes["admitted"], outcomes["stock"])
 
 
 # ---------------------------------------------------------------------------

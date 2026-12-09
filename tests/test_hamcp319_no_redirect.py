@@ -8,8 +8,11 @@ Home Assistant access. All secrets and canaries are synthetic.
 Matrix test names follow ``test_no_redirect_<client>_<request_type>_<status>_<peer>``.
 For the site-canonical clients (gateway S-a and S-b, dashboard S-c, analysis
 S-d) one test runs every ``Location`` kind; the clients that share S-a through
-their own provider construction (fan, power, helper, backup, lifecycle) rotate
-the ``Location`` kind by status. ``notifications/cancelled`` and GET
+their own provider construction (lifecycle) rotate the ``Location`` kind by
+status. HAMCP-638: fan, power and helper no longer have an ha-mcp transport
+(native Core provider), so their 111 matrix cells were removed with the
+mechanism they exercised. HAMCP-644: the operational backup provider is native,
+so its ha-mcp transport row was removed too. ``notifications/cancelled`` and GET
 resumption are never emitted by Engineering under the pinned SDK (mcp 1.30.0):
 those cells drive the SDK session directly with the same no-redirect factory.
 """
@@ -66,18 +69,12 @@ from ha_mcp_engineering.configuration import (  # noqa: E402
     Settings,
     parse_upstream_dashboard_endpoint,
 )
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    ReviewedOperationalBackupProvider,
-)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     ReviewedOperationalLifecycleProvider,
 )
 from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
     UpstreamDashboardProvider,
 )
-from ha_mcp_engineering.providers.upstream_fan import FanProvider  # noqa: E402
-from ha_mcp_engineering.providers.upstream_helper_value import HelperProvider  # noqa: E402
-from ha_mcp_engineering.providers.upstream_power import PowerProvider  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
 )
@@ -137,13 +134,6 @@ def _settings(url: str, **overrides) -> Settings:
     return Settings(**values)
 
 
-_AUTHORITY = SimpleNamespace(
-    fan_provider_authority_token=object(),
-    power_provider_authority_token=object(),
-    helper_value_provider_authority_token=object(),
-)
-
-
 def _gateway_transport(url: str, *, retained: bool):
     gateway = UpstreamReadGateway()
     gateway.configure(_settings(url))
@@ -173,15 +163,6 @@ def _dashboard_transport(url: str):
     transport = provider._transport
     assert isinstance(transport, McpDashboardTransport)
     return transport
-
-
-def _typed_transport(cls):
-    def build(url: str):
-        transport = cls.configured(_settings(url), _AUTHORITY).transport
-        assert isinstance(transport, McpReadGatewayTransport)
-        return transport
-
-    return build
 
 
 def _operational_transport(cls):
@@ -230,15 +211,6 @@ CLIENTS = {
     ),
     "dashboard": (_dashboard_transport, "dashboard", READ_REQUESTS, True),
     "analysis": (_dashboard_transport, "analysis", ANALYSIS_REQUESTS, True),
-    "fan": (_typed_transport(FanProvider), "read", READ_REQUESTS, False),
-    "power": (_typed_transport(PowerProvider), "read", READ_REQUESTS, False),
-    "helper": (_typed_transport(HelperProvider), "read", READ_REQUESTS, False),
-    "backup": (
-        _operational_transport(ReviewedOperationalBackupProvider),
-        "read",
-        READ_REQUESTS,
-        False,
-    ),
     "lifecycle": (
         _operational_transport(ReviewedOperationalLifecycleProvider),
         "read",

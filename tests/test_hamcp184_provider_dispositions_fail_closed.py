@@ -38,10 +38,6 @@ from ha_mcp_engineering.compatibility_family import (  # noqa: E402
     PROVIDER_SURFACES,
 )
 from ha_mcp_engineering.providers import operational_lifecycle  # noqa: E402
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    OperationalBackupProviderError,
-    ReviewedOperationalBackupProvider,
-)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     ADDON_READ_TOOL,
     OperationalLifecycleProviderError,
@@ -52,7 +48,6 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     UpstreamToolPolicyError,
     load_reviewed_upstream_release_registry,
 )
-from support import synthetic_backup_admission  # noqa: E402
 from tests.test_upstream_release_registry import RegistryFixture  # noqa: E402
 
 # Legacy entry without capability-specific backup/lifecycle review evidence
@@ -249,30 +244,6 @@ class LoaderRefusalTests(unittest.TestCase):
 class ProviderGateRefusalTests(unittest.TestCase):
     """Negative reachability: a provider refuses a release without dispositions."""
 
-    def test_backup_provider_refuses_absent_disposition_before_dispatch(self):
-        # HAMCP-437: the shipped 9.2.0 backup is held, so the admitted row is
-        # the test-only synthetic admission (I2a-D ruling 1, group B).
-        registry = synthetic_backup_admission.registry()
-        stripped = replace(
-            registry,
-            releases=tuple(
-                replace(item, provider_dispositions=()) for item in registry.releases
-            ),
-        )
-        catalog = _catalog(synthetic_backup_admission.VERSION)
-        provider = ReviewedOperationalBackupProvider()
-        with synthetic_backup_admission.patch_backup_registry(stripped):
-            with self.assertRaises(OperationalBackupProviderError) as raised:
-                provider._validate_catalog(catalog)
-        self.assertEqual(raised.exception.category, "provider_held")
-        self.assertFalse(raised.exception.dispatched)
-        # The unmodified explicit entry passes the disposition gate and fails
-        # later only on the (empty) synthetic tool catalog.
-        with synthetic_backup_admission.patch_backup_registry():
-            with self.assertRaises(OperationalBackupProviderError) as later:
-                ReviewedOperationalBackupProvider()._validate_catalog(catalog)
-        self.assertNotEqual(later.exception.category, "upstream_version_mismatch")
-
 
 class LifecycleGateRefusalTests(unittest.TestCase):
     """HAMCP-437: the lifecycle gate on the admitted 9.2.0 row.
@@ -292,7 +263,7 @@ class LifecycleGateRefusalTests(unittest.TestCase):
                 for item in registry.releases
             ),
         )
-        for operation in ("controlled_reload", "restart_addon", "restart_home_assistant"):
+        for operation in ("restart_addon",):  # HAMCP-644: the one ha-mcp operation left
             required = ReviewedOperationalLifecycleProvider._required_tools(operation)
             with self.subTest(operation=operation):
                 self.assertTrue(required)
@@ -336,19 +307,6 @@ class HeldOperationalRefusalTests(unittest.TestCase):
     a copy of the 9.2.0 row (a hold, never an admission).
     """
 
-    def test_backup_provider_refuses_held_9_2_0_before_dispatch(self):
-        with self.assertRaises(OperationalBackupProviderError) as raised:
-            ReviewedOperationalBackupProvider()._validate_catalog(_catalog("9.2.0"))
-        self.assertEqual(raised.exception.category, "provider_held")
-        self.assertFalse(raised.exception.dispatched)
-        with synthetic_backup_admission.patch_backup_registry():
-            with self.assertRaises(OperationalBackupProviderError) as control:
-                ReviewedOperationalBackupProvider()._validate_catalog(
-                    _catalog(synthetic_backup_admission.VERSION)
-                )
-        self.assertNotIn(control.exception.category, {"provider_held", "upstream_version_mismatch"})
-        self.assertFalse(control.exception.dispatched)
-
     def test_lifecycle_provider_refuses_held_lifecycle_before_dispatch(self):
         registry = load_reviewed_upstream_release_registry()
         held = replace(
@@ -365,7 +323,7 @@ class HeldOperationalRefusalTests(unittest.TestCase):
             ),
         )
         self.assertEqual(held.by_version["9.2.0"].provider_disposition("lifecycle"), "held")
-        for operation in ("controlled_reload", "restart_addon", "restart_home_assistant"):
+        for operation in ("restart_addon",):  # HAMCP-644: the one ha-mcp operation left
             required = ReviewedOperationalLifecycleProvider._required_tools(operation)
             with self.subTest(operation=operation):
                 self.assertTrue(required)

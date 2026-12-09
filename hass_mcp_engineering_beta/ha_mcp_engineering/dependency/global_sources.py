@@ -69,7 +69,7 @@ GLOBAL_SOURCE_TYPES = ("scene", "group", "template", "dashboard")
 YAML_SOURCE_TYPES = ("template", "script")
 PARTITION_SOURCE_TYPES = (*GLOBAL_SOURCE_TYPES, "script")
 MEMBERSHIP_PROVIDER = "direct_ha_api"
-DASHBOARD_PROVIDER = "upstream_dashboard"
+DASHBOARD_PROVIDER = "direct_ha_api"
 MEMBERSHIP_LABEL = "loaded membership (state attributes), not stored configuration"
 MEMBERSHIP_POLICY = (
     f"{MEMBERSHIP_LABEL}; states and registry inventory reused; no extra request; "

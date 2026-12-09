@@ -38,15 +38,9 @@ if str(ROOT / "tests") not in sys.path:
     sys.path.append(str(ROOT / "tests"))
 
 from ha_mcp_engineering.clients.upstream_read import McpReadCatalog  # noqa: E402
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    OperationalBackupProviderError,
-    ReviewedOperationalBackupProvider,
-)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     APP_ACTION_TOOL,
     APP_READ_TOOL,
-    HA_RESTART_TOOL,
-    RELOAD_TOOL,
     OperationalLifecycleProviderError,
 )
 from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
@@ -55,11 +49,6 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     admit_reviewed_catalog_for_dispatch,
     load_reviewed_upstream_release_registry,
     validate_reviewed_release_catalog,
-)
-from support import synthetic_backup_admission  # noqa: E402
-from tests.test_2_1a_operational_backup import (  # noqa: E402
-    FakeTransport as BackupTransport,
-    exact_catalog,
 )
 from tests.test_hamcp401_lifecycle_9_2_0 import (  # noqa: E402
     CAPTURES,
@@ -79,14 +68,11 @@ GENERATOR = ROOT / "scripts/generate_hamcp436_component_helper_fixture.py"
 REWRITTEN_TOOL = "ha_config_set_helper"
 SOURCE_COMMIT = "51e3aac788482a081807591cd5d58d07dc4e540b"
 REGISTRY = load_reviewed_upstream_release_registry()
-# HAMCP-437: the shipped 9.2.0 backup is held, so the admitted backup cases run
-# on the test-only synthetic admission (I2a-D ruling 1, group B), alongside the
-# shipped (held) 9.2.0 row.
-BACKUP_REGISTRY = dataclasses.replace(
-    synthetic_backup_admission.registry(),
-    releases=(synthetic_backup_admission.release(), REGISTRY.by_version[VERSION]),
-)
-OPERATIONS = ("controlled_reload", "restart_addon", "restart_home_assistant")
+# HAMCP-644: reload, Home Assistant restart and backup left ha-mcp; the add-on
+# restart is the one operation this provider still dispatches.
+RELOAD_TOOL = "ha_reload_core"  # catalog name only, never dispatched
+HA_RESTART_TOOL = "ha_restart"  # catalog name only, never dispatched
+OPERATIONS = ("restart_addon",)
 
 
 def _fixture() -> dict:
@@ -153,11 +139,8 @@ async def _run_operation(provider, operation: str):
     # As the gateway does at planning: on 9.2.0 the probe selects the
     # reviewed renamed add-on tools before an add-on restart can dispatch.
     await provider.probe(operation)
-    if operation == "controlled_reload":
-        return await provider.reload("automation", before_dispatch=lambda: None)
-    if operation == "restart_addon":
-        return await provider.restart_addon(OTHER_ADDON, before_dispatch=lambda: None)
-    return await provider.restart_home_assistant(before_dispatch=lambda: None)
+    assert operation == "restart_addon"
+    return await provider.restart_addon(OTHER_ADDON, before_dispatch=lambda: None)
 
 
 class ComponentFixtureProvenanceTests(unittest.TestCase):
@@ -418,23 +401,6 @@ class LifecycleComponentCatalogTests(unittest.IsolatedAsyncioTestCase):
         rewritten = _fixture()["descriptor"]["inputSchema"]["properties"]["config"]["description"]
         self.assertNotIn(rewritten[:80], json.dumps(health))
 
-    async def test_reload_dispatches_once_on_the_component_catalog_and_reads_back(self):
-        transport = Transport920(catalog_920_component())
-        provider = provider_for(transport)
-        gateway = gateway_for(provider)
-        planned = await gateway.planning_evidence("controlled_reload", "automation")
-        self.assertEqual(planned["provider"]["compatibility_entry_id"], ENTRY)
-        persisted = []
-        result = await gateway.dispatch_reload("automation", before_dispatch=lambda: persisted.append(1))
-        self.assertEqual(action_calls(transport), [(RELOAD_TOOL, {"target": "automations"})])
-        self.assertEqual(persisted, [1])
-        self.assertEqual(result.provider_evidence.compatibility_entry_id, ENTRY)
-        verified = await gateway.verify_reload("automation")
-        self.assertEqual(verified["status"], "verified")
-        self.assertEqual(len(action_calls(transport)), 1)
-        self.assertEqual(provider.health_snapshot()["dispatch_counts"]["controlled_reload"], 1)
-        self._assert_drift_recorded(provider)
-
     async def test_app_restart_dispatches_once_on_the_component_catalog_and_reads_back(self):
         transport = Transport920(catalog_920_component())
         provider = provider_for(transport)
@@ -454,20 +420,6 @@ class LifecycleComponentCatalogTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(verified["status"], "verified")
         self.assertEqual(len(action_calls(transport)), 1)
-        self._assert_drift_recorded(provider)
-
-    async def test_home_assistant_restart_dispatches_once_on_the_component_catalog(self):
-        transport = Transport920(catalog_920_component())
-        provider = provider_for(transport)
-        gateway = gateway_for(provider)
-        await gateway.planning_evidence("restart_home_assistant", "home_assistant")
-        persisted = []
-        result = await gateway.dispatch_home_assistant_restart(
-            before_dispatch=lambda: persisted.append(1)
-        )
-        self.assertEqual(action_calls(transport), [(HA_RESTART_TOOL, {"confirm": True})])
-        self.assertEqual(persisted, [1])
-        self.assertEqual(result.response, {"success": True, "restart_initiated": True})
         self._assert_drift_recorded(provider)
 
     async def test_plan_evidence_is_unchanged_by_unused_tool_drift(self):
@@ -501,9 +453,7 @@ class LifecycleComponentCatalogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_drift_on_a_dispatched_or_versioned_addon_tool_is_refused(self):
         exact_by_operation = {
-            "controlled_reload": RELOAD_TOOL,
             "restart_addon": APP_ACTION_TOOL,
-            "restart_home_assistant": HA_RESTART_TOOL,
         }
         base = catalog_920_component()
         for operation in OPERATIONS:
@@ -540,135 +490,17 @@ class LifecycleComponentCatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_exact_920_catalog_is_still_accepted_exact(self):
         transport = Transport920()
         provider = provider_for(transport)
-        await provider.reload("automation", before_dispatch=lambda: None)
+        await _run_operation(provider, "restart_addon")
         admission = provider.health_snapshot()["catalog_admission"]
         self.assertEqual(admission["status"], "accepted_exact")
         self.assertEqual(admission["unused_tool_drift"], [])
         self.assertEqual(len(action_calls(transport)), 1)
 
 
-class BackupDispatchScopedCatalogTests(unittest.IsolatedAsyncioTestCase):
-    def _provider(self, catalog: McpReadCatalog):
-        transport = BackupTransport(catalog)
-        provider = ReviewedOperationalBackupProvider()
-        provider._transport = transport
-        provider._state.configured = True
-        return provider, transport
-
-    async def test_unused_tool_drift_is_recorded_and_backup_dispatches_once(self):
-        self.enterContext(synthetic_backup_admission.patch_backup_registry(BACKUP_REGISTRY))
-        exact = exact_catalog()
-        exact_evidence = await self._provider(exact)[0].probe()
-        provider, transport = self._provider(
-            _with_tools(exact, _drift_description(exact.tools, "ha_get_state"))
-        )
-        result = await provider.create_full_backup("Exact backup", before_dispatch=lambda: None)
-        self.assertEqual(transport.tool_name, "ha_manage_backup")
-        self.assertEqual(
-            transport.arguments,
-            {"scope": "snapshot", "action": "create", "name": "Exact backup"},
-        )
-        self.assertEqual(
-            result.provider_evidence.normalized_catalog_fingerprint,
-            exact_evidence.normalized_catalog_fingerprint,
-        )
-        health = provider.health_snapshot()
-        self.assertEqual(health["dispatch_count"], 1)
-        self.assertEqual(health["fallback_count"], 0)
-        admission = health["catalog_admission"]
-        self.assertEqual(admission["status"], "accepted_unused_tool_drift")
-        self.assertEqual(admission["exact_tools"], ["ha_manage_backup"])
-        self.assertEqual(admission["unused_tool_drift_count"], 1)
-        self.assertEqual(
-            [
-                (item["tool_name"], item["components"])
-                for item in admission["unused_tool_drift"]
-            ],
-            [("ha_get_state", ["description_fingerprint", "runtime_contract_fingerprint"])],
-        )
-
-    async def test_missing_duplicate_extra_or_reordered_names_are_refused(self):
-        self.enterContext(synthetic_backup_admission.patch_backup_registry(BACKUP_REGISTRY))
-        exact = exact_catalog()
-        for kind, tools in _structural_variants(exact.tools, "ha_get_state").items():
-            with self.subTest(kind=kind):
-                provider, transport = self._provider(_with_tools(exact, tools))
-                if kind == "reordered":
-                    # This release has no exact runtime order fingerprint, so
-                    # order is not part of its reviewed contract.
-                    await provider.create_full_backup("Exact backup", before_dispatch=lambda: None)
-                    self.assertEqual(provider.health_snapshot()["catalog_admission"]["status"], "accepted_exact")
-                    continue
-                with self.assertRaises(OperationalBackupProviderError) as raised:
-                    await provider.create_full_backup("Exact backup", before_dispatch=lambda: None)
-                self.assertEqual(raised.exception.category, "catalog_mismatch")
-                self.assertFalse(raised.exception.dispatched)
-                self.assertIsNone(transport.tool_name)
-                health = provider.health_snapshot()
-                self.assertEqual(health["dispatch_count"], 0)
-                self.assertFalse(health["catalog_admission"]["admitted"])
-
-    async def test_drift_on_the_dispatched_tool_is_refused(self):
-        self.enterContext(synthetic_backup_admission.patch_backup_registry(BACKUP_REGISTRY))
-        exact = exact_catalog()
-        provider, transport = self._provider(
-            _with_tools(exact, _drift_description(exact.tools, "ha_manage_backup"))
-        )
-        with self.assertRaises(OperationalBackupProviderError) as raised:
-            await provider.create_full_backup("Exact backup", before_dispatch=lambda: None)
-        self.assertEqual(raised.exception.category, "reviewed_contract_mismatch")
-        self.assertFalse(raised.exception.dispatched)
-        self.assertIsNone(transport.tool_name)
-        self.assertEqual(provider.health_snapshot()["dispatch_count"], 0)
-
-    async def test_a_later_refusal_clears_the_earlier_admission(self):
-        # Cursor round 1, HAMCP-436-R1-1: a refusal that returns before
-        # admission must not leave the previous catalog reported as admitted.
-        self.enterContext(synthetic_backup_admission.patch_backup_registry(BACKUP_REGISTRY))
-        exact = exact_catalog()
-        refusals = {
-            "reviewed_contract_mismatch": _with_tools(
-                exact, _drift_description(exact.tools, "ha_manage_backup")
-            ),
-            "required_tool_missing": _with_tools(
-                exact,
-                [tool for tool in exact.tools if tool["name"] != "ha_manage_backup"],
-            ),
-            "provider_held": catalog_920_component(),
-        }
-        for category, refused in refusals.items():
-            with self.subTest(category=category):
-                provider, transport = self._provider(exact)
-                await provider.probe()
-                health = provider.health_snapshot()
-                self.assertEqual(health["catalog_admission"]["status"], "accepted_exact")
-                self.assertIsNotNone(health["catalog_validation"])
-                transport.catalog = refused
-                with self.assertRaises(OperationalBackupProviderError) as raised:
-                    await provider.create_full_backup("Exact backup", before_dispatch=lambda: None)
-                self.assertEqual(raised.exception.category, category)
-                self.assertFalse(raised.exception.dispatched)
-                self.assertIsNone(transport.tool_name)
-                health = provider.health_snapshot()
-                self.assertEqual(health["dispatch_count"], 0)
-                self.assertIsNone(health["catalog_admission"])
-                self.assertIsNone(health["catalog_validation"])
-
-    def test_920_with_the_component_stays_provider_held(self):
-        provider = ReviewedOperationalBackupProvider()
-        with self.assertRaises(OperationalBackupProviderError) as raised:
-            provider._validate_catalog(catalog_920_component())
-        self.assertEqual(raised.exception.category, "provider_held")
-        self.assertFalse(raised.exception.dispatched)
-        health = provider.health_snapshot()
-        self.assertEqual(health["selected_compatibility_entry_id"], ENTRY)
-        self.assertIsNone(health["catalog_admission"])
-        self.assertEqual(health["dispatch_count"], 0)
-
-
 class SourceShapeTests(unittest.TestCase):
-    def test_both_providers_admit_through_the_dispatch_scoped_helper(self):
-        for name in ("operational_lifecycle.py", "operational_backup.py"):
+    def test_the_lifecycle_provider_admits_through_the_dispatch_scoped_helper(self):
+        # HAMCP-644: the backup provider left ha-mcp (native dispatch).
+        for name in ("operational_lifecycle.py",):
             with self.subTest(provider=name):
                 source = (
                     ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering/providers" / name

@@ -33,6 +33,7 @@ _PROPOSAL_ANNOTATIONS = ToolAnnotations(
 _PROPOSAL_TOOLS = {
     "create_backup_plan",
     "create_reload_plan",
+    "create_config_entry_reload_plan",
     "create_helper_state_plan",
     "create_entity_metadata_plan",
     "create_entity_availability_exposure_plan",
@@ -229,11 +230,16 @@ from .entity_reconciliation import registered_tool as entity_reconciliation_tool
 from .configuration_definitions import registered_tool as configuration_definitions_tool
 from .helper_settings import registered_tool as helper_settings_tool
 from .script_config import registered_tool as script_config_tool
+from .yaml_config import registered_tool as yaml_config_tool
+from .skill_guide import registered_tool as skill_guide_tool
 from .native_reads import (
     registered_assistant_exposure_list_tool, registered_assistant_exposure_tool, registered_categories_tool,
     registered_dashboard_resources_tool,
     registered_groups_tool, registered_helpers_tool, registered_labels_tool, registered_overview_tool,
     registered_scenes_tool, registered_system_health_tool, registered_todo_lists_tool, registered_zones_tool,
+    registered_config_entries_tool, registered_dead_entities_tool, registered_repairs_tool,
+    registered_config_flows_tool, registered_persons_tool, registered_scene_config_tool,
+    registered_todo_items_tool, registered_calendar_events_tool,
 )
 from .statistics_read import registered_tool as statistics_tool
 from .state_runs import registered_tool as state_runs_tool
@@ -264,9 +270,19 @@ _SDK_TOOLS.replace({**_SDK_TOOLS.snapshot(), "get_integration_inspection": integ
                     "list_assistant_exposure": registered_assistant_exposure_list_tool(),
                     "list_zones": registered_zones_tool(),
                     "list_todo_lists": registered_todo_lists_tool(),
+                    "list_config_entries": registered_config_entries_tool(),
+                    "list_repairs": registered_repairs_tool(),
+                    "list_dead_entities": registered_dead_entities_tool(),
+                    "list_config_flows": registered_config_flows_tool(),
+                    "list_persons": registered_persons_tool(),
+                    "get_todo_items": registered_todo_items_tool(),
+                    "get_calendar_events": registered_calendar_events_tool(),
+                    "get_scene_config": registered_scene_config_tool(),
                     "get_system_health": registered_system_health_tool(),
                     "get_overview": registered_overview_tool(),
                     "get_script_config": script_config_tool(),
+                    "ha_config_get_yaml": yaml_config_tool(),
+                    "ha_get_skill_guide": skill_guide_tool(),
                     "get_statistics": statistics_tool(),
                     "get_state_runs": state_runs_tool(),
                     "list_script_traces": script_trace_list_tool(),

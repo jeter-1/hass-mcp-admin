@@ -124,14 +124,14 @@ class CommittedWindowTests(SupportWindowFixture):
                 self.assertNotIn("addon_runtime", self.window["ha_mcp"][slot])
         self.assertNotIn("admission", self.window)
 
-    def test_committed_window_is_the_rotated_2026_12_0_and_9_2_0_pair(self):
-        # HAMCP-656 (release 2.16.0, Josh D17): Core 2026.12.0 is current, with its reviewed binding and
-        # evidence groups (run 47964012339) and no owner signature; 2026.11.3 is the rollback and nothing
-        # is a candidate. Both ha-mcp spare slots are empty (HAMCP-406).
-        self.assertEqual(self.window["core"]["current"]["version"], "2026.12.0")
+    def test_committed_window_is_the_rotated_2026_12_1_and_9_2_0_pair(self):
+        # HAMCP-663 (release 2.16.0, Josh D17): Core 2026.12.1 is current, with its reviewed binding and
+        # no owner signature; 2026.12.0 (HAMCP-656's current, evidence run 47964012339) is the rollback
+        # and nothing is a candidate. Both ha-mcp spare slots are empty (HAMCP-406).
+        self.assertEqual(self.window["core"]["current"]["version"], "2026.12.1")
         self.assertIsNone(self.window["core"]["candidate"])
         self.assertEqual(self.window["ha_mcp"]["current"]["version"], "9.2.0")
-        self.assertEqual(self.window["core"]["rollback"]["version"], "2026.11.3")
+        self.assertEqual(self.window["core"]["rollback"]["version"], "2026.12.0")
         for component, slot in (("ha_mcp", "candidate"), ("ha_mcp", "rollback")):
             with self.subTest(component=component, slot=slot):
                 self.assertIsNone(self.window[component][slot])
@@ -175,12 +175,12 @@ class CommittedWindowTests(SupportWindowFixture):
             self.assertEqual(row["peers"], {"candidate": by_version[ha_mcp]})
 
     def test_full_tier_adds_exactly_the_rollback_slot(self):
-        # The committed Core rollback (2026.11.3, HAMCP-656) adds its real-HA row
+        # The committed Core rollback (2026.12.0, HAMCP-663) adds its real-HA row
         # only; the ha-mcp rollback is empty, so the registry rows do not change.
         pr, full = self.derive("pr"), self.derive("full")
         self.assertEqual(full["real_ha"][: len(pr["real_ha"])], pr["real_ha"])
         self.assertEqual([(r["support_slot"], r["ha_version"]) for r in full["real_ha"][len(pr["real_ha"]):]],
-                         [("rollback", "2026.11.3")])
+                         [("rollback", "2026.12.0")])
         self.assertEqual((full["registry"], full["strict_full"]), (pr["registry"], pr["strict_full"]))
         # A populated rollback adds exactly its real-HA row and its registry
         # cross-check; the strict-full lane stays on ha_mcp.current.

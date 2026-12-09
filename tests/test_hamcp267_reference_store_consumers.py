@@ -304,7 +304,7 @@ class PickupTests(Harness):
                                 matrix[key]["completeness"]) for key in CONSUMED}, {
             "scene": ("direct_ha_api", "scene_loaded_membership", "complete"),
             "group": ("direct_ha_api", "group_loaded_membership", "complete"),
-            "dashboard": ("upstream_dashboard", "dashboard_configuration", "complete"),
+            "dashboard": ("direct_ha_api", "dashboard_configuration", "complete"),
         })
         self.assertTrue(any("Dashboards read: 1 of 1 listed" in item for item in matrix["dashboard"]["warnings"]))
         self.assertTrue(any("loaded membership" in item for item in matrix["scene"]["warnings"]))
@@ -434,7 +434,7 @@ class IncompleteSourceTests(Harness):
         outputs = await self.assert_incomplete(["dashboard"], integrity="failed", limitation="unavailable")
         matrix = rows(outputs["integrity"].data)
         self.assertEqual((matrix["dashboard"]["provider"], matrix["dashboard"]["failed_items"]),
-                         ("upstream_dashboard", 1))
+                         ("direct_ha_api", 1))
         for source_type in ("scene", "group"):
             self.assertEqual(matrix[source_type]["completeness"], "complete")
 

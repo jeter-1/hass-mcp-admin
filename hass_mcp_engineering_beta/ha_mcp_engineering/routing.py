@@ -182,14 +182,16 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "change_impact_analysis", "compare_automation_baselines",
             "configuration_integrity_analysis", "dashboard_integrity_analysis",
             "entity_dependency_analysis", "get_audit_log", "get_automation_trace",
-            "get_backup_inventory", "get_change_plan", "get_helper_settings",
+            "get_backup_inventory", "get_calendar_events", "get_change_plan", "get_helper_settings",
             "get_history_slices", "get_incident_logs", "get_integration_inspection",
-            "get_script_trace", "get_statistics", "get_trace_snapshot",
+            "get_script_trace", "get_statistics", "get_todo_items", "get_trace_snapshot",
             "get_unregistered_entities", "handoff_generation",
             "incident_correlation", "list_assistant_exposure", "list_automations", "list_categories",
-            "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",
+            "list_change_plans", "list_config_entries", "list_config_flows", "list_dashboard_resources",
+            "list_dashboards", "list_dead_entities", "list_devices",
             "list_entity_registry", "list_execution_tasks", "list_groups",
-            "list_helpers", "list_labels", "list_scenes", "list_todo_lists", "list_trace_snapshots",
+            "list_helpers", "list_labels", "list_persons", "list_repairs", "list_scenes",
+            "list_todo_lists", "list_trace_snapshots",
             "list_zones", "search_entities", "search_services",
         )
     },
@@ -208,13 +210,15 @@ CONTINUATION_CURSOR_MAX_CHARS = {
         name: 2048
         for name in (
             "dashboard_integrity_analysis", "get_automation_trace", "get_backup_inventory",
-            "get_change_plan", "get_helper_settings", "get_integration_inspection",
-            "get_script_trace", "get_statistics",
+            "get_calendar_events", "get_change_plan", "get_helper_settings", "get_integration_inspection",
+            "get_script_trace", "get_statistics", "get_todo_items",
             "get_unregistered_entities", "list_assistant_exposure", "list_automations",
             "list_categories",
-            "list_change_plans", "list_dashboard_resources", "list_dashboards", "list_devices",
+            "list_change_plans", "list_config_entries", "list_config_flows", "list_dashboard_resources",
+            "list_dashboards", "list_dead_entities", "list_devices",
             "list_entity_registry",
-            "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_scenes",
+            "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_persons", "list_repairs",
+            "list_scenes",
             "list_todo_lists", "list_zones", "search_entities", "search_services",
         )
     },
@@ -270,7 +274,7 @@ def _dashboard_config_audit_parameters(parameters):
     or an absent one, is recorded as ``None`` and never copied.
     """
 
-    from .providers.upstream_dashboard import (
+    from .providers.core_dashboard import (
         _parse_selection_card_path, _validate_selection_view,
     )
 
@@ -288,7 +292,7 @@ def _dashboard_config_audit_parameters(parameters):
         "force_reload": bool(parameters.get("force_reload", True)),
         "view": view,
         "card_path": card_path,
-        "provider": "upstream_dashboard",
+        "provider": "direct_ha_api",
     }
 
 
@@ -299,7 +303,7 @@ def _dashboard_refusal_url_path(url_path):
     rejected text is never copied.
     """
 
-    from .providers.upstream_dashboard import _validate_dashboard_url_path
+    from .providers.core_dashboard import _validate_dashboard_url_path
 
     try:
         _validate_dashboard_url_path(url_path)
@@ -1808,7 +1812,7 @@ class AuthenticatedMcpGateway:
                     audit_parameters = {
                         "limit": parameters.get("limit", 100),
                         "cursor_present": bool(parameters.get("cursor")),
-                        "provider": "upstream_dashboard",
+                        "provider": "direct_ha_api",
                     }
                 elif tool_name == "get_dashboard_config":
                     audit_parameters = _dashboard_config_audit_parameters(parameters)
@@ -1990,6 +1994,18 @@ class AuthenticatedMcpGateway:
                     # only; the query, filter and field texts are never copied.
                     from .tools.search import audit_parameters as native_search_audit
                     audit_parameters = native_search_audit(parameters)
+                    resource_ids = {}
+                elif tool_name == "ha_config_get_yaml":
+                    # HAMCP-642: the validated path only; a refused value and
+                    # a path holding a configured secret are never copied.
+                    from .tools.yaml_config import audit_parameters as native_yaml_audit
+                    audit_parameters = native_yaml_audit(parameters, self._known_secrets)
+                    resource_ids = {}
+                elif tool_name == "ha_get_skill_guide":
+                    # HAMCP-640 (D28): shipped skill and file names only; a
+                    # name outside the shipped set is never copied.
+                    from .tools.skill_guide import audit_parameters as native_skill_audit
+                    audit_parameters = native_skill_audit(parameters)
                     resource_ids = {}
                 elif tool_name == "run_held_read_canary":
                     # Canary arguments and upstream result content are

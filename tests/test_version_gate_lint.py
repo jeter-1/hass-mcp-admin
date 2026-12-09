@@ -237,8 +237,6 @@ SELECTORS = (
 )
 # The only rows classified history: text, records and labels that nothing compares.
 HISTORY_ROWS = frozenset({
-    ("capabilities.py", "CAPABILITY_PROVIDER_MATRIX.yaml_configuration_read.security_justification"),
-    ("capabilities.py", "CAPABILITY_PROVIDER_MATRIX.yaml_configuration_read.trust_profile"),
     ("capabilities.py", "_platform_read_profile"),
     ("clients/ha_mcp_endpoint.py", "UPSTREAM_CATALOG_MODE_OPERATOR_MESSAGE"),
     ("f3_dashboard/atomicity.py", "HOME_ASSISTANT_RELEASE"),

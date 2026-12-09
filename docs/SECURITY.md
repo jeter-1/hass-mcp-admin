@@ -1578,7 +1578,7 @@ reads are existing rows in native search's closed fixed table
   error, the tool refuses as `authority_unavailable`, and unreadable states
   refuse as `sources_unavailable`, never as an empty `complete` list.
 - **Allowlist projection.** Each scene returns only its entity id, name,
-  icon, scene id, member count, member ids (capped at 200), platform and
+  icon, scene id, member count, member ids (capped at 1000), platform and
   `platform_status`. Its state (the last activation time), context and any
   other attribute are dropped; a field of the wrong kind is withheld
   (`null`) and named in `invalid_fields` (`field_drift`). No scene body is
@@ -1638,8 +1638,9 @@ native search replies, reads and Core calls by digest).
   arguments are refused the same way.
 - **Allowlist projection.** Each row returns only the fields named in
   `TOOL_AUDIT.md`; every other Core key is dropped. A group keeps its
-  state's `context` with `user_id` (sheet B2); members are capped at 200
-  with the full count and a truncation flag. A field of the wrong kind is
+  state's `context` with `user_id` (sheet B2); members are capped at 1,000
+  with the full count and a truncation flag (a row too large for one reply
+  is cut to the longest id prefix that fits, and is never dropped). A field of the wrong kind is
   withheld (`null`) and named in `invalid_fields` (`field_drift`).
 - **Sanitization and paging.** As `list_scenes` below: every id and value
   passes the shared sanitizer with the caller's known secrets, ids the
@@ -1844,7 +1845,7 @@ changes what `list_zones` returns; it adds no tool, permission, route,
 read or write path. A zone now returns its latitude and longitude
 unrounded and the ids of its persons and device trackers, read from the
 same `zone.*` state attributes as before. The ids use a group's member
-projection and cap (200, with `*_ids_truncated` and the partial reason
+projection and cap (1000, with `*_ids_truncated` and the partial reason
 `member_list_truncated`); a wrong-kind or out-of-range coordinate is
 withheld and named in `invalid_fields`; `personal_data` marks the personal
 fields a row carries. The state is still not read. The output passes the

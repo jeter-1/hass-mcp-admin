@@ -13,11 +13,13 @@ from ..errors import (
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
-from ..providers.operational_backup import (
-    BackupDispatchResult,
-    OperationalBackupProviderError,
-    ReviewedOperationalBackupProvider,
+from ..providers.native_operational import (
+    BACKUP as NATIVE_BACKUP,
+    NativeBackupResult,
+    NativeOperationalError,
+    NativeOperationalProvider,
 )
+from ..providers.operational_backup import OperationalBackupProviderError
 
 
 BACKUP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,95}$")
@@ -38,17 +40,18 @@ class BackupAdministrationGateway:
 
     def __init__(
         self,
-        provider: ReviewedOperationalBackupProvider,
+        provider: NativeOperationalProvider,
         websocket: HomeAssistantWebSocketClient,
     ) -> None:
+        # HAMCP-644: the provider is the code-owned native one.
         self.provider = provider
         self.websocket = websocket
 
     async def planning_evidence(self) -> dict[str, Any]:
         try:
-            provider = await self.provider.probe()
+            provider = await self.provider.probe(NATIVE_BACKUP)
             inventory = await self.read_inventory()
-        except OperationalBackupProviderError as exc:
+        except (OperationalBackupProviderError, NativeOperationalError) as exc:
             raise OperationalGatewayError(
                 exc.category, dispatched=exc.dispatched
             ) from None
@@ -69,12 +72,12 @@ class BackupAdministrationGateway:
         name: str,
         *,
         before_dispatch: Callable[[], None | Awaitable[None]],
-    ) -> BackupDispatchResult:
+    ) -> NativeBackupResult:
         try:
             return await self.provider.create_full_backup(
                 name, before_dispatch=before_dispatch
             )
-        except OperationalBackupProviderError as exc:
+        except (OperationalBackupProviderError, NativeOperationalError) as exc:
             raise OperationalGatewayError(
                 exc.category, dispatched=exc.dispatched
             ) from None
