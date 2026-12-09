@@ -445,7 +445,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "list_config_entries": {
         "policy_id": "config_entry_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "config_entries/get and logger/log_info in search.core_contracts.READS only, under the request's Core lease; every entry's state, reason and log level, no entry data, options or unique_id, shared sanitizer, PC-1 cursor paging",
+        "scope": "config_entries/get and logger/log_info in search.core_contracts.READS, plus config_entries/subentries/list for include_subentries with one entry_id (admin token), under the request's Core lease; every entry's state, reason and log level, no entry data, options or unique_id, no subentry data or unique_id, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_repairs": {

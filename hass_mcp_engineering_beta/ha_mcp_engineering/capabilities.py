@@ -1363,11 +1363,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_config_entries", "capability": "configuration_definitions",
-        "required_semantics": "Every config entry's state, failure reason, log level and support flags, never its data, options or unique id; PC-1 pages; partial when log levels are unreadable or a field drifts.",
+        "required_semantics": "Every config entry's state, failure reason, log level and support flags, never its data, options or unique id; with entry_id and include_subentries that entry's subentry ids, types and titles (admin token; never their data or unique id); PC-1 pages; partial when log levels or subentries are unreadable or a field drifts.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_log_levels_unavailable",
-        "security_justification": "Fixed non-admin reads in search.core_contracts.READS: config_entries/get, logger/log_info (HAMCP-645); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
+        "security_justification": "Fixed reads in search.core_contracts.READS: config_entries/get, logger/log_info (HAMCP-645) and, only for include_subentries with an entry_id, config_entries/subentries/list (admin token; HAMCP-601); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "config-entry-list-read-v1",
     },
     {

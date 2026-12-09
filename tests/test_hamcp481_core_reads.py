@@ -109,6 +109,8 @@ EXPECTED_TABLE = {
     "todo_item_rows": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_item_rows"),
     "calendar_events": ("rest", "GET /calendars/{entity_id}?start&end", "core.basic_rest_read", False,
                         "calendar_events"),
+    "config_entry_subentries": ("websocket", "config_entries/subentries/list", "core.basic_websocket_read",
+                                False, "subentry_rows"),
     "scene_config": ("rest", "GET /config/scene/config/{id}", "core.basic_rest_read", False, "scene_config"),
 }
 # The signed check that pins each attested read's exact command and shape.
@@ -400,7 +402,7 @@ class ContractTableTests(unittest.TestCase):
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
                           "exposure_entries", "todo_items", "subscription", "issues", "persons",
-                          "todo_item_rows", "calendar_events", "scene_config"})
+                          "todo_item_rows", "calendar_events", "scene_config", "subentry_rows"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config"})
 
