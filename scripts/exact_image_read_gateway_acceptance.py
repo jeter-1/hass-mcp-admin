@@ -101,6 +101,12 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     schema_fingerprint,
 )
 from ha_mcp_engineering.providers.upstream_read_gateway import ALIAS_PREFIX  # noqa: E402
+from ha_mcp_engineering.skill_library import (  # noqa: E402
+    SKILL_ENTRY,
+    SKILL_NAME,
+    shipped as shipped_skill_library,
+)
+from ha_mcp_engineering.tools import skill_guide as native_skill_guide  # noqa: E402
 from ha_mcp_engineering.version import SERVER_VERSION  # noqa: E402
 from ha_mcp_engineering.request_context import current_request_id  # noqa: E402
 
@@ -169,6 +175,60 @@ def optional_wire_names(
         f"{ALIAS_PREFIX}{name}" if name in base_names else name
         for name in optional_exposed
     )
+
+
+def automatic_wire_names(
+    automatic: frozenset[str] | set[str], base_names: frozenset[str] | set[str]
+) -> dict[str, str]:
+    """The name each automatic delegated read is advertised under (HAMCP-640).
+
+    The gateway exposes a read whose public name an Engineering-native tool
+    owns under the ``ha_mcp__`` alias (the HAMCP-642 collision rule); one with
+    no native twin keeps its own name. ``ha_get_skill_guide`` is native from
+    HAMCP-640, so the reviewed upstream reader stays reachable only as
+    ``ha_mcp__ha_get_skill_guide``.
+    """
+
+    return {
+        name: f"{ALIAS_PREFIX}{name}" if name in base_names else name
+        for name in automatic
+    }
+
+
+def native_skill_guide_problem(
+    value: dict[str, Any], *, skill: str, file: str, library: Any
+) -> str | None:
+    """Why a plain-name ``ha_get_skill_guide`` reply is not the native serving.
+
+    ``None`` when the reply is Engineering-native, dispatched nothing to an
+    upstream and carries exactly the bytes the pinned manifest lists.
+    """
+
+    if value.get("success") is not True:
+        return "native skill guide did not succeed"
+    metadata = value.get("metadata") or {}
+    if metadata.get("provider") != "engineering":
+        return "native skill guide provider is not engineering"
+    if metadata.get("fallback") != "none" or metadata.get("fallback_occurred") is not False:
+        return "native skill guide reported a fallback"
+    if metadata.get("upstream_calls") != 0:
+        return "native skill guide reported an upstream call"
+    shipped_skill = library.skill(skill)
+    entry = shipped_skill.file(file) if shipped_skill else None
+    if entry is None:
+        return "pinned manifest does not list the skill file"
+    contents = find_values(value, "content")
+    digests = find_values(value, "sha256")
+    if len(contents) != 1 or not isinstance(contents[0], str):
+        return "native skill guide returned no single content value"
+    served = contents[0].encode("utf-8")
+    if hashlib.sha256(served).hexdigest() != entry.sha256:
+        return "served bytes differ from the pinned manifest digest"
+    if served != entry.text.encode("utf-8"):
+        return "served bytes differ from the pinned manifest text"
+    if digests != [entry.sha256]:
+        return "served digest differs from the pinned manifest"
+    return None
 
 
 def retired_exposed_names(policy: Any, retired_upstream: frozenset[str]) -> set[str]:
@@ -1963,6 +2023,9 @@ async def inspect_engineering(
                 "ha_search" not in automatic,
                 "delegated ha_search is still automatically exposed",
             )
+            # HAMCP-640: a read whose public name a native tool owns is
+            # advertised, called and annotated under its ha_mcp__ alias.
+            wire_names = automatic_wire_names(automatic, base_names)
             held = {
                 entry.exposed_name
                 for entry in policy.tools
@@ -2014,12 +2077,13 @@ async def inspect_engineering(
                 ),
                 None,
             )
-            if not base_names <= names or not automatic <= names:
+            automatic_wire = frozenset(wire_names.values())
+            if not base_names <= names or not automatic_wire <= names:
                 raise AcceptanceFailure(
                     "The first accepted Engineering catalog is incomplete.",
                     diagnostics=_bounded_catalog_diagnostics(
                         health_before,
-                        expected_names=base_names | automatic,
+                        expected_names=base_names | automatic_wire,
                         observed_names=names,
                         readiness=readiness,
                     ),
@@ -2038,7 +2102,7 @@ async def inspect_engineering(
             )
             require(not retired & names, "a retired delegated read is advertised")
             require(
-                len(names) == len(base_names | automatic | optional_wire),
+                len(names) == len(base_names | automatic_wire | optional_wire),
                 "unexpected tool exposed",
             )
             # HAMCP-501 W6: the native tool's own schema and annotations.
@@ -2069,7 +2133,9 @@ async def inspect_engineering(
                     or entry.exposed_name in internal
                 ):
                     continue
-                annotations = advertised_by_name[entry.exposed_name].get("annotations", {})
+                annotations = advertised_by_name[
+                    wire_names.get(entry.exposed_name, entry.exposed_name)
+                ].get("annotations", {})
                 expected_annotations = {
                     "readOnlyHint": entry.reviewed_annotations.read_only,
                     "destructiveHint": entry.reviewed_annotations.destructive,
@@ -2097,7 +2163,8 @@ async def inspect_engineering(
             require(bool(routing_before), "provider-routing metrics missing before calls")
 
             calls: dict[str, dict[str, Any]] = {}
-            for name, arguments in delegated_read_calls.items():
+            for read_name, arguments in delegated_read_calls.items():
+                name = wire_names[read_name]
                 result = await session.call_tool(name, arguments)
                 value = decode_tool_result(
                     result,
@@ -2112,11 +2179,85 @@ async def inspect_engineering(
                     == expected_upstream_version,
                     f"{name} version mismatch",
                 )
-                calls[name] = {
-                    "tool": name,
+                calls[read_name] = {
+                    # The upstream name is a substring of its alias, so the
+                    # audit check holds whichever name the audit records.
+                    "tool": read_name,
+                    "wire_tool": name,
                     "request_id": value.get("request_id"),
                     "provider": metadata.get("provider"),
                     "completeness": metadata.get("completeness"),
+                }
+
+            # HAMCP-640: where a native tool owns the public name, that name
+            # is served by Engineering from the pinned shipped library and the
+            # gateway sees no dispatch for it.
+            native_served: dict[str, Any] = {}
+            for read_name, wire_name in wire_names.items():
+                if wire_name == read_name or read_name != native_skill_guide.NAME:
+                    continue
+                native_tool = advertised_by_name.get(read_name) or {}
+                native_tool_annotations = native_tool.get("annotations") or {}
+                require(
+                    all(
+                        native_tool_annotations.get(key)
+                        == getattr(native_skill_guide.ANNOTATIONS, key)
+                        for key in (
+                            "readOnlyHint",
+                            "destructiveHint",
+                            "idempotentHint",
+                            "openWorldHint",
+                        )
+                    ),
+                    "native ha_get_skill_guide annotation mismatch",
+                )
+                native_arguments = {
+                    "skill": SKILL_NAME,
+                    "file": SKILL_ENTRY,
+                }
+
+                async def gateway_requests(phase: str) -> int:
+                    health_phase = decode_tool_result(
+                        await session.call_tool("get_server_health", {}),
+                        context=f"native_skill_guide_health_{phase}",
+                    )
+                    routing_phase = next(
+                        (
+                            item
+                            for item in find_values(health_phase, "provider_routing")
+                            if isinstance(item, dict)
+                        ),
+                        {},
+                    )
+                    by_provider = routing_phase.get("requests_by_provider")
+                    require(
+                        isinstance(by_provider, dict),
+                        "native skill guide routing metrics missing",
+                    )
+                    return by_provider.get("upstream_read_gateway", 0)
+
+                gateway_before_native = await gateway_requests("before")
+                native_value = decode_tool_result(
+                    await session.call_tool(read_name, native_arguments),
+                    context=f"native_read:{read_name}",
+                )
+                gateway_after_native = await gateway_requests("after")
+                problem = native_skill_guide_problem(
+                    native_value,
+                    skill=native_arguments["skill"],
+                    file=native_arguments["file"],
+                    library=shipped_skill_library(),
+                )
+                require(problem is None, problem or "")
+                require(
+                    gateway_before_native == gateway_after_native,
+                    "the plain ha_get_skill_guide name was dispatched to the gateway",
+                )
+                native_served[read_name] = {
+                    "tool": read_name,
+                    "request_id": native_value.get("request_id"),
+                    "provider": (native_value.get("metadata") or {}).get("provider"),
+                    "alias": wire_name,
                 }
 
             stats_before_invalid = fixture_stats(fixture_stats_url)
@@ -2621,6 +2762,7 @@ async def inspect_engineering(
         "base_engineering_tool_count": len(base_names),
         "dynamic_tool_count": len(automatic),
         "delegated_read_calls": calls,
+        "native_served_reads": native_served,
         "internal_only_delegated_reads": sorted(internal),
         "native_search": native_search,
         "error_calls": error_calls,
