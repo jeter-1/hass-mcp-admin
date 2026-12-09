@@ -101,7 +101,7 @@ ha-mcp's dimensions are deny ids, allow ids, areas, labels, categories and Assis
   (`search/entities.py:177`).
 - **Categories.** `list_categories` returns scope, name, icon and timestamps, with no member entity id
   (`native_reads/projections.py:65-76`; 591 design §15.2). The bulk projections above omit `categories`.
-  Only a `list_entity_registry` lookup serves an entity's `categories`, for 1-50 ids at a time. A
+  Only a `list_entity_registry` lookup serves an entity's `categories`, for 1-100 ids at a time. A
   full-registry category source is not established from current projections (section 6).
 - **Assist exposure** needs every entity's exposure. Native has the one-entity `get_assistant_exposure` and
   the bounded lookup above. Two full-house sources are possible:
