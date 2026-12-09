@@ -1,7 +1,7 @@
 """HAMCP-315 helper-only disposable acceptance; never a production entry point.
 
 Called only by core_helper_value_local after it owns and verifies both containers.
-Real Engineering service/provider/Core probes and real ha-mcp transport are used.
+Real Engineering service/provider/Core probes and the real native Core REST and WebSocket clients are used.
 The two signatures below use a fresh in-memory test key, never publication keys.
 """
 import asyncio
@@ -15,10 +15,10 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hass_mcp_engineering_beta"))
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from mcp.server.fastmcp import FastMCP
 from alarmo_inspection_contract_acceptance import close_disposable_authority
 from prepare_core_release_registry import prepare_candidate, sign_candidate
 from ha_mcp_engineering.clients import HomeAssistantRestClient
+from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
 from ha_mcp_engineering.clients.paths import rest_path
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
@@ -28,8 +28,6 @@ from ha_mcp_engineering.helper_value.service import HelperService, HelperCoreAut
 from ha_mcp_engineering.providers.upstream_helper_value import HelperProvider
 from ha_mcp_engineering.request_context import begin_request, end_request
 from ha_mcp_engineering.signed_registry import canonical_json
-from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
-from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
 
 from core_lane_proof import transition
 from core_registry_contract_lane import signed_reference_lane
@@ -84,19 +82,22 @@ class ObservedProvider(HelperProvider):
     block_after_write = False
     hide_readback = False
 
-    async def _call(self, tool, args, before, **kwargs):
-        if tool == "ha_get_state" and self.hide_readback:
-            raise TimeoutError("synthetic_readback_loss")
-        if tool == "ha_call_service":
-            original = before
-            async def before():
-                await original()
-                self.writes.append(dict(args))
-        result = await super()._call(tool, args, before, **kwargs)
-        if tool == "ha_call_service":
-            self.hide_readback = self.block_after_write
-            if self.lose_response:
-                raise TimeoutError("synthetic_response_loss_after_real_dispatch")
+    async def state(self, entity_id, authorize, *, contract=None):
+        if self.hide_readback:
+            raise self.refusal("fan_provider_timeout")  # synthetic_readback_loss
+        return await super().state(entity_id, authorize, contract=contract)
+
+    async def dispatch(self, request, before, *, contract=None):
+        async def recorded():
+            prepared = before()
+            if hasattr(prepared, "__await__"):
+                await prepared
+            self.writes.append(request.arguments())
+        result = await super().dispatch(request, recorded, contract=contract)
+        self.hide_readback = self.block_after_write
+        if self.lose_response:
+            # synthetic_response_loss_after_real_dispatch
+            raise self.refusal("fan_provider_dispatch_uncertain")
         return result
 
 
@@ -139,11 +140,8 @@ async def run(configured, entry, directory, *, mode):
 
     @diagnostics.checked("helper_setup", "provider_setup")
     async def compose(runtime, name):
-        gateway = UpstreamReadGateway()
-        gateway.configure(configured, release_registry=load_reviewed_upstream_release_registry(),
-                          core_runtime=runtime)
-        await gateway.reconcile_until_initialized(FastMCP("seq17-disposable-" + name))
-        provider = ObservedProvider.configured(configured, gateway)
+        provider = ObservedProvider.configured(
+            configured, HomeAssistantRestClient(configured), HomeAssistantWebSocketClient(configured))
         provider.writes = []
         service = HelperService(directory / name, provider, HelperCoreAuthority(runtime))
         services.append(service)

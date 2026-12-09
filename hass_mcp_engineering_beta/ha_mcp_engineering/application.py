@@ -443,9 +443,12 @@ def create_application(
         lambda: config_files.native_yaml_config_reader(
             audit=audit, purpose="dependency_index", known_secrets=SEARCH.known_secrets)
     )
-    FAN_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
-    POWER_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
-    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
+    FAN_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
+    POWER_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
+    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
     # HAMCP-297: no safety trigger in production (the empty first-build trigger).
     DEVICE_CONFIGURATION_OPERATIONS.configure(
         settings, CORE_READMISSION, HomeAssistantRestClient(settings),

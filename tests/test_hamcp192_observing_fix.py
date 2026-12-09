@@ -59,23 +59,31 @@ class SlowFanTransport(Transport):
         self.dispatched_at = None
         self.fail_reads = False
 
+        # The native clients: a REST read and one WebSocket call_service.  The
+        # wrappers add only this fixture's clock behavior around the shared fake.
+        rest_request, ws_command = self.rest.request, self.ws.command
+
+        async def request(method, path, *args, **kwargs):
+            if self.fail_reads:
+                raise TimeoutError("synthetic read failure")
+            if (self.dispatched_at is not None and self.delay is not None
+                    and self.clock() >= self.dispatched_at + timedelta(seconds=self.delay)):
+                self.reach()
+            return await rest_request(method, path, *args, **kwargs)
+
+        async def command(payload):
+            result = await ws_command(payload)
+            if payload.get("type") == "call_service":
+                self.dispatched_at = self.clock()
+            return result
+
+        self.rest.request, self.ws.command = request, command
+
     def reads(self):
-        return sum(tool == "ha_get_state" for tool, _ in self.calls)
+        return sum(tool == "get_state" for tool, _ in self.calls)
 
     def service_calls(self):
-        return sum(tool == "ha_call_service" for tool, _ in self.calls)
-
-    async def execute_read(self, tool, args, **kwargs):
-        if tool == "ha_get_state" and self.fail_reads:
-            raise TimeoutError("synthetic read failure")
-        if (tool == "ha_get_state" and self.dispatched_at is not None and self.delay is not None
-                and self.clock() >= self.dispatched_at + timedelta(seconds=self.delay)):
-            self.reach()
-        result = await super().execute_read(tool, args, **kwargs)
-        if tool == "ha_call_service":
-            # Stamped after the write: the dispatch-boundary read runs nested inside it.
-            self.dispatched_at = self.clock()
-        return result
+        return sum(tool == "call_service" for tool, _ in self.calls)
 
     def reach(self):
         self.state.update(state="on", last_updated="synthetic-late-revision")
@@ -101,7 +109,7 @@ class ObservingFixture(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.tmp.cleanup)
         self.clock, self.core = Clock(), Core()
         self.transport = SlowFanTransport(self.clock, self.delay)
-        self.provider = FanProvider(self.transport, lambda *_: self.transport.authority)
+        self.provider = self.transport.provider(FanProvider)
         self.audit = RecordingAudit()
         self.service = self.build()
         self.telemetry, token = begin_request("synthetic-hamcp192")
@@ -183,8 +191,8 @@ class InlineVerificationTests(ObservingFixture):
         self.assertEqual((self.clock() - started).total_seconds(), INLINE_POLL_BUDGET_SECONDS)
         # Reads at 0, 1, 2, 4, 6, 8 and 10 s after dispatch, one write.
         post_dispatch = [tool for tool, _ in self.transport.calls]
-        index = post_dispatch.index("ha_call_service")
-        self.assertEqual(post_dispatch[index + 1:].count("ha_get_state"), 7)
+        index = post_dispatch.index("call_service")
+        self.assertEqual(post_dispatch[index + 1:].count("get_state"), 7)
         self.assertEqual(receipt["observation_status"]["observation_attempts"], 1)
 
 
@@ -638,8 +646,9 @@ class ExpiredBlockerTests(ObservingFixture):
         first = self.request()
         await self.call(first)
         owned = {item.key: item for item in self.owned(first.task_id)}
+        # HAMCP-638: the native path no longer holds the ha-mcp provider key.
         self.assertEqual(sorted(item.mode for item in owned.values()),
-                         ["exclusive", "shared", "shared"])
+                         ["exclusive", "shared"])
         self.clock.advance(31)
         self.assertTrue(all(datetime.fromisoformat(item.lease_expires_at) < self.clock()
                             for item in owned.values()))
@@ -647,7 +656,7 @@ class ExpiredBlockerTests(ObservingFixture):
         self.assertEqual(receipt["terminal_outcome"], "lock_conflict", receipt)
         entries = receipt["blocking_tasks"]
         self.assertEqual({entry["task_id"] for entry in entries}, {first.task_id})
-        # The exclusive entity lease and both expired shared leases block.
+        # The exclusive entity lease and the expired shared core lease block.
         self.assertEqual(sorted(entry["lock_key"] for entry in entries), sorted(owned))
         for entry in entries:
             self.assertEqual(entry["lease_status"], "expired_pending_recovery")
@@ -655,7 +664,7 @@ class ExpiredBlockerTests(ObservingFixture):
             self.assertEqual(entry["lease_expired_at"], owned[entry["lock_key"]].lease_expires_at)
             self.assertEqual(entry["release"], "recovery_sweep_reconciles_expired_lease")
             self.assertEqual(entry["state"], "observing")
-        self.assertEqual(len(self.owned(first.task_id)), 3)
+        self.assertEqual(len(self.owned(first.task_id)), 2)
         self.assertEqual(self.transport.writes, 1)  # refused: no queueing, no superseding
 
     def shared_holder(self):
@@ -1053,7 +1062,9 @@ class RestartTests(ObservingFixture):
         entered, resume = asyncio.Event(), asyncio.Event()
 
         async def block(tool):
-            if tool == "ha_get_state" and self.transport.writes and self.transport.reads() >= 3:
+            operations = [name for name, _ in self.transport.calls]
+            if (tool == "get_state" and self.transport.writes
+                    and operations[operations.index("call_service") + 1:].count("get_state") >= 3):
                 entered.set()
                 await resume.wait()
 
@@ -1079,20 +1090,23 @@ class PowerInheritanceTests(unittest.IsolatedAsyncioTestCase):
     async def test_power_verifies_a_slow_light_inline_with_the_same_lease(self):
         with tempfile.TemporaryDirectory() as directory:
             clock, core = Clock(), Core()
-            transport = PowerTransport("9.2.0")
+            transport = PowerTransport()
             transport.mode = "ack_only"
-            original = transport.execute_read
+            rest_request, ws_command = transport.rest.request, transport.ws.command
             dispatched = []
 
-            async def execute_read(tool, args, **kwargs):
-                if tool == "ha_call_service":
-                    dispatched.append(clock())
-                elif tool == "ha_get_state" and dispatched and clock() >= dispatched[0] + timedelta(seconds=4):
+            async def request(method, path, *args, **kwargs):
+                if dispatched and clock() >= dispatched[0] + timedelta(seconds=4):
                     transport.states["light.synthetic"].update(state="on", last_updated="synthetic-late")
-                return await original(tool, args, **kwargs)
+                return await rest_request(method, path, *args, **kwargs)
 
-            transport.execute_read = execute_read
-            service = PowerService(directory, PowerProvider(transport, lambda *args: transport.authority),
+            async def command(payload):
+                if payload.get("type") == "call_service":
+                    dispatched.append(clock())
+                return await ws_command(payload)
+
+            transport.rest.request, transport.ws.command = request, command
+            service = PowerService(directory, transport.provider(PowerProvider),
                                    PowerCoreAuthority(core), now=clock, sleep=clock.sleep)
             self.addAsyncCleanup(service.close)
             telemetry, token = begin_request("synthetic-hamcp192-power")
