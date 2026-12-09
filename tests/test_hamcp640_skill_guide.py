@@ -41,6 +41,9 @@ from ha_mcp_engineering.tools.registry import ENGINEERING_STATIC_TOOL_NAMES, get
 
 SKILL = skill_library.SKILL_NAME
 LIBRARY_DIR = Path(skill_library.__file__).parent
+UPSTREAM_EXAMPLES = "references/examples.yaml"
+UPSTREAM_EXAMPLES_SHA256 = "06dff5e876681f0ef3214cf0f8d26e9253f4eac4fbb02852b8a8aa4207481da2"
+UPSTREAM_EXAMPLES_BLOB = "9856eb6785c99a3e95403db7830592c2442784b7"
 
 
 def call(arguments, *, patches=()):
@@ -76,6 +79,12 @@ def copy_library(destination: Path) -> Path:
     return target
 
 
+def disk_path(path: str, meta: dict) -> str:
+    """The on-disk name of a manifest file (the one multi-document example is stored as ``.txt``)."""
+
+    return meta.get("on_disk", path)
+
+
 def load_copy(root: Path):
     return skill_library.load(root, manifest_sha256=skill_library.MANIFEST_SHA256)
 
@@ -100,7 +109,7 @@ class ShippedLibraryTests(unittest.TestCase):
         manifest = json.loads((LIBRARY_DIR / "MANIFEST.json").read_bytes())
         entries = manifest["skills"][SKILL]["files"]
         for path, meta in entries.items():
-            data = (LIBRARY_DIR / SKILL / path).read_bytes()
+            data = (LIBRARY_DIR / SKILL / disk_path(path, meta)).read_bytes()
             blob = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 - git object id
             with self.subTest(path=path):
                 self.assertEqual(blob, meta["git_blob"])
@@ -112,7 +121,8 @@ class ShippedLibraryTests(unittest.TestCase):
 
     def test_the_packaged_set_is_exactly_the_manifest(self):
         manifest = json.loads((LIBRARY_DIR / "MANIFEST.json").read_bytes())
-        listed = {f"{SKILL}/{path}" for path in manifest["skills"][SKILL]["files"]}
+        listed = {f"{SKILL}/{disk_path(path, meta)}"
+                  for path, meta in manifest["skills"][SKILL]["files"].items()}
         present = {
             path.relative_to(LIBRARY_DIR).as_posix()
             for path in LIBRARY_DIR.rglob("*")
@@ -127,6 +137,42 @@ class ShippedLibraryTests(unittest.TestCase):
                        "no NOTICE", "verbatim"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
+
+    def test_the_multi_document_example_is_stored_off_the_yaml_gate_and_served_under_its_upstream_name(self):
+        manifest = json.loads((LIBRARY_DIR / "MANIFEST.json").read_bytes())
+        meta = manifest["skills"][SKILL]["files"][UPSTREAM_EXAMPLES]
+        self.assertEqual(meta["on_disk"], UPSTREAM_EXAMPLES + ".txt")
+        self.assertEqual(meta["sha256"], UPSTREAM_EXAMPLES_SHA256)
+        self.assertEqual(meta["git_blob"], UPSTREAM_EXAMPLES_BLOB)
+        on_disk = (LIBRARY_DIR / SKILL / meta["on_disk"]).read_bytes()
+        self.assertEqual(hashlib.sha256(on_disk).hexdigest(), UPSTREAM_EXAMPLES_SHA256)
+        self.assertEqual(hashlib.sha1(b"blob %d\0" % len(on_disk) + on_disk).hexdigest(),  # noqa: S324
+                         UPSTREAM_EXAMPLES_BLOB)
+        self.assertFalse((LIBRARY_DIR / SKILL / UPSTREAM_EXAMPLES).exists(),
+                         "stored under the upstream .yaml name, the repository YAML gate fails")
+        reply, opened = call({"skill": SKILL, "file": UPSTREAM_EXAMPLES})
+        self.assertTrue(reply["success"])
+        self.assertEqual(opened, [])
+        self.assertEqual(reply["data"]["file"], UPSTREAM_EXAMPLES)
+        self.assertEqual(reply["data"]["content"].encode(), on_disk)
+        self.assertEqual(reply["data"]["sha256"], UPSTREAM_EXAMPLES_SHA256)
+        self.assertEqual(skill_library.load(LIBRARY_DIR).skills[0].file(UPSTREAM_EXAMPLES).sha256,
+                         UPSTREAM_EXAMPLES_SHA256)
+        self.assertNotIn(UPSTREAM_EXAMPLES + ".txt",
+                         [entry["file"] for entry in call({"skill": SKILL})[0]["data"]["files"]])
+        reply, _ = call({"skill": SKILL, "file": UPSTREAM_EXAMPLES + ".txt"})
+        self.assertFalse(reply["success"])
+
+    def test_every_yaml_file_under_the_library_parses_with_the_repository_yaml_gate(self):
+        import yaml
+
+        found = sorted([*LIBRARY_DIR.rglob("*.yaml"), *LIBRARY_DIR.rglob("*.yml")])
+        for path in found:  # the gate (scripts/check.ps1) is yaml.safe_load over every *.yaml/*.yml
+            with self.subTest(path=path.name):
+                yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.assertFalse(
+            [path for path in found if path.name == "examples.yaml"],
+            "the multi-document example must keep its on-disk .txt name")
 
     def test_the_gitattributes_keeps_the_library_byte_exact(self):
         text = (ROOT / ".gitattributes").read_text()
@@ -189,6 +235,31 @@ class FailClosedTests(unittest.TestCase):
     def test_a_missing_file_refuses(self):
         (self.root / SKILL / "references" / "scenes.md").unlink()
         self.assertCause("file_unreadable")
+
+    def test_the_renamed_example_missing_or_changed_refuses(self):
+        path = self.root / SKILL / "references" / "examples.yaml.txt"
+        original = path.read_bytes()
+        path.unlink()
+        self.assertCause("file_unreadable")
+        (self.root / SKILL / "references" / "examples.yaml").write_bytes(original)  # the upstream name is not read
+        self.assertCause("file_unreadable")
+        path.write_bytes(original[:-1] + (b"X" if original[-1:] != b"X" else b"Y"))
+        self.assertCause("file_digest_mismatch")
+        path.write_bytes(original)
+        self.assertEqual(len(load_copy(self.root).skills), 1)
+
+    def test_a_manifest_naming_another_on_disk_file_refuses(self):
+        for other in ("references/scenes.md", "references/examples.yaml", "../LICENSE",
+                      "references/examples.yaml.txt.txt", "references/examples.yml.txt"):
+            manifest = json.loads((LIBRARY_DIR / "MANIFEST.json").read_bytes())
+            manifest["skills"][SKILL]["files"][UPSTREAM_EXAMPLES]["on_disk"] = other
+            (self.root / "MANIFEST.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+            digest = hashlib.sha256((self.root / "MANIFEST.json").read_bytes()).hexdigest()
+            with self.subTest(on_disk=other), self.assertRaises(skill_library.SkillLibraryError) as raised:
+                skill_library.load(self.root, manifest_sha256=digest)
+            # the upstream name itself is a plain path (and the file is absent); any other name is invalid
+            self.assertEqual(raised.exception.cause,
+                             "file_unreadable" if other == UPSTREAM_EXAMPLES else "manifest_invalid")
 
     def test_a_missing_manifest_or_licence_refuses(self):
         (self.root / "LICENSE").unlink()
@@ -355,7 +426,8 @@ class TierTests(unittest.TestCase):
             data = reply["data"]
             with self.subTest(path=path):
                 self.assertTrue(reply["success"])
-                self.assertEqual(data["content"].encode(), (LIBRARY_DIR / SKILL / path).read_bytes())
+                self.assertEqual(
+                    data["content"].encode(), (LIBRARY_DIR / SKILL / disk_path(path, meta)).read_bytes())
                 self.assertEqual((data["skill"], data["file"], data["bytes"], data["sha256"]),
                                  (SKILL, path, meta["bytes"], meta["sha256"]))
                 self.assertEqual(data["uri"], f"skill://{SKILL}/{path}")

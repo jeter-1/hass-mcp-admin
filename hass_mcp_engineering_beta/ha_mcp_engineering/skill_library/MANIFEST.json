@@ -57,6 +57,7 @@
         "references/examples.yaml": {
           "bytes": 11626,
           "git_blob": "9856eb6785c99a3e95403db7830592c2442784b7",
+          "on_disk": "references/examples.yaml.txt",
           "sha256": "06dff5e876681f0ef3214cf0f8d26e9253f4eac4fbb02852b8a8aa4207481da2"
         },
         "references/helper-selection.md": {

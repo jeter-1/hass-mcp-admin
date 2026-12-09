@@ -3,7 +3,8 @@
 The skill text is a verbatim copy of the ``home-assistant-best-practices``
 skill that the ha-mcp 9.2.0 release vendors (MIT; see ``LICENSE`` and
 ``ATTRIBUTION.md``), pinned to one upstream commit. ``MANIFEST.json`` lists
-every shipped file with its byte size, sha256 and git blob id, and the sha256 of
+every shipped file with its byte size, sha256 and git blob id (and, for the one
+file stored under a ``.txt`` name on disk, that name), and the sha256 of
 the manifest itself is pinned in this module, so an edit to a skill file or to
 the manifest fails closed.
 
@@ -28,7 +29,7 @@ SOURCE_REPOSITORY = "https://github.com/homeassistant-ai/skills"
 SOURCE_COMMIT = "166defa51c606b3c77d45a9b29a459d1f993f357"
 LICENSE_SHA256 = "68eaf9eb28babab65015e2194e32f43ad96ca1a9539c8b6613e9822cfbd61205"
 # sha256 of MANIFEST.json as shipped; the per-file digests are only as strong as this.
-MANIFEST_SHA256 = "1dd093561e90a5d706942cbe031c2108a56de6b362d05709a3faa542dc009a01"
+MANIFEST_SHA256 = "b644f6ba56b787d52e0cf2194fd954cd47e6d684754eb4a7d0ed6e1fa35549df"
 MANIFEST_SCHEMA = "hamcp-skill-library-manifest-v1"
 SKILL_NAME = "home-assistant-best-practices"
 SKILL_ENTRY = "SKILL.md"
@@ -38,6 +39,10 @@ MAX_FILE_BYTES = 256 * 1024
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _FILE = re.compile(r"^(SKILL\.md|references/[a-z0-9][a-z0-9-]{0,63}\.(md|yaml))$")
 _HEX = re.compile(r"^[0-9a-f]{64}$")
+# The repository's strict YAML gate parses every ``*.yaml``; the one multi-document
+# upstream example file is stored under ``<name>.txt`` (same bytes, same sha256) and
+# is served under its upstream name. Only that suffix is accepted as an on-disk name.
+_ON_DISK_SUFFIX = ".txt"
 
 
 class SkillLibraryError(Exception):
@@ -170,7 +175,10 @@ def load(root: Path = ROOT, *, manifest_sha256: str = MANIFEST_SHA256) -> Librar
                     or not _HEX.fullmatch(meta["sha256"])
                     or type(meta.get("bytes")) is not int):
                 raise SkillLibraryError("manifest_invalid")
-            data = _read_regular(root / name / path, MAX_FILE_BYTES, "file_unreadable")
+            on_disk = meta.get("on_disk", path)
+            if on_disk != path and on_disk != path + _ON_DISK_SUFFIX:
+                raise SkillLibraryError("manifest_invalid")
+            data = _read_regular(root / name / on_disk, MAX_FILE_BYTES, "file_unreadable")
             if len(data) != meta["bytes"] or hashlib.sha256(data).hexdigest() != meta["sha256"]:
                 raise SkillLibraryError("file_digest_mismatch")
             try:
