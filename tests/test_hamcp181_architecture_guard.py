@@ -90,6 +90,10 @@ EXPECTED_CONSUMERS = {
         # (OD-6(ii)), and the OD-11 refusal-only gate.
         "F3RuntimeIntegration._project_locked",
         "F3RuntimeIntegration._summary_send_times",
+        # HAMCP-644 R1: reads only the stored send-time key, a recorded
+        # timestamp, so restart verification can start its window at the
+        # send.  It reads no projected phase or fact.
+        "_OperationalEvidenceReader._provider_send_at",
         "F3RuntimeIntegration._plan_fresh_rollback",
     },
     "governance/service.py": {

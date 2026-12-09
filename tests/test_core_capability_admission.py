@@ -559,8 +559,9 @@ class OperationalPinsUnaffectedTests(unittest.TestCase):
 
     def test_operational_gates_key_on_the_upstream_version_and_not_on_core_selection(self):
         base = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering/providers"
-        for name, provider in (("operational_lifecycle.py", "lifecycle"),
-                               ("operational_backup.py", "backup")):
+        # HAMCP-644: backup create no longer has an ha-mcp gate (native
+        # provider); only the add-on-restart lifecycle provider keeps one.
+        for name, provider in (("operational_lifecycle.py", "lifecycle"),):
             source = (base / name).read_text()
             with self.subTest(file=name):
                 self.assertIn("registry.by_version.get(catalog.server_version)", source)

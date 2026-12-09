@@ -358,6 +358,16 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # TODO_LISTS requirements).
     "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),
     "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),
+    # HAMCP-645: native_reads.contracts CONFIG_ENTRIES, REPAIRS and DEAD_ENTITIES requirements.
+    "list_config_entries": ("core.basic_websocket_read",),
+    "list_repairs": ("core.basic_websocket_read",),
+    "list_dead_entities": ("core.basic_rest_read", "core.non_device_registry_read"),
+    # HAMCP-645: CONFIG_FLOWS, PERSONS, TODO_ITEMS and SCENE_CONFIG requirements.
+    "list_config_flows": ("core.basic_websocket_read",),
+    "list_persons": ("core.basic_websocket_read",),
+    "get_todo_items": ("core.basic_websocket_read",),
+    "get_scene_config": ("core.basic_rest_read",),
+    "get_calendar_events": ("core.basic_rest_read",),
     # HAMCP-591 B4: the one bounded system_health/info subscription
     # (native_reads.contracts.SYSTEM_HEALTH.requirements).
     "get_system_health": ("core.basic_websocket_read",),
@@ -468,6 +478,12 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
         "core.configuration_validation",
         "core.state_service_discovery",
     ),
+    # HAMCP-644 / D22: the planning reads are the reload plan's two profiles
+    # plus one ``config_entries/get_single`` on the exact entry.
+    "create_config_entry_reload_plan": (
+        "core.configuration_validation",
+        "core.state_service_discovery",
+    ),
     "create_addon_restart_plan": ("core.basic_websocket_read",),
     "create_home_assistant_restart_plan": (
         "core.basic_rest_read",
@@ -549,6 +565,19 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             "one GET /api/config time-zone read it acquires and commits its "
             "own core.basic_rest_read authority, and when that read is "
             "refused or fails no journal is read (time_zone_unavailable).",
+        ),
+        "ha_config_get_yaml": CoreIndependence(
+            CORE_INDEPENDENT_MOUNTED_SOURCE,
+            "Reads one path of configuration.yaml, with its includes and "
+            "packages, from the read-only mounted homeassistant_config "
+            "directory through the one confined YAML reader; it makes no Core "
+            "API call and no upstream dispatch (HAMCP-642).",
+        ),
+        "ha_get_skill_guide": CoreIndependence(
+            CORE_INDEPENDENT_LOCAL_STATE,
+            "Returns text from the digest-pinned skill library shipped inside "
+            "Engineering; it makes no Core API call, reads no other path and "
+            "makes no upstream dispatch (HAMCP-640, D28).",
         ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,

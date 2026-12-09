@@ -24,13 +24,15 @@ from ha_mcp_engineering.dashboard_analysis import contracts as c
 from ha_mcp_engineering.dashboard_analysis.provider import DashboardAnalysisProvider
 from ha_mcp_engineering.dashboard_analysis.service import DashboardAnalysisService
 from ha_mcp_engineering.dashboard_analysis.runtime import DASHBOARD_ANALYSIS
-from ha_mcp_engineering.clients.mcp import McpDashboardTransport
-from ha_mcp_engineering.providers.upstream_dashboard import (
-    UpstreamDashboardProvider, _analysis_configuration, _upstream_config_hash,
-    _engineering_config_hash)
+from ha_mcp_engineering.errors import (
+    AuthorizationError, HomeAssistantApiError, HomeAssistantTimeoutError, HomeAssistantUnavailableError)
+from ha_mcp_engineering.providers.core_dashboard import (
+    CoreDashboardProvider, _analysis_decode, _engineering_config_hash, _upstream_config_hash)
+from ha_mcp_engineering.search.core_reads import CoreReadSession
 from ha_mcp_engineering.request_context import begin_request, end_request
 from ha_mcp_engineering.tools import dashboard as dashboard_tools
-from test_rc3a_dashboard_provider import settings, handshake, call_result, dashboard_tool
+from test_rc3a_dashboard_provider import settings
+from hamcp640_support import NOW, TOKEN, Socket, row
 import test_dashboard_analysis_transport as transport_cases
 from support import loop_gap
 from support.real_time import real_time_measurement
@@ -159,8 +161,25 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_system_health",  # + HAMCP-591
                           "get_overview",  # + HAMCP-591
                           "get_script_config",  # + HAMCP-592 PR-5
-                          "list_assistant_exposure"})  # + HAMCP-600
-        # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
+                          "list_assistant_exposure",  # + HAMCP-600
+                          "create_config_entry_reload_plan",  # + HAMCP-644
+                          "list_config_entries",  # + HAMCP-645
+                          "list_repairs",  # + HAMCP-645
+                          "list_dead_entities",  # + HAMCP-645
+                          "list_config_flows",  # + HAMCP-645
+                          "list_persons",  # + HAMCP-645
+                          "get_todo_items",  # + HAMCP-645
+                          "get_calendar_events",  # + HAMCP-645
+                          "get_scene_config",  # + HAMCP-645
+                          "ha_config_get_yaml",  # + HAMCP-642
+                          "ha_get_skill_guide"})  # + HAMCP-640 (D28)
+        # HAMCP-640 is undone first: it is the newest change to its two dashboard tools.
+        from hamcp640_descriptor_changes import without_hamcp640_descriptor_changes  # + HAMCP-640
+        current = without_hamcp640_descriptor_changes(self, current)
+        # HAMCP-632 is undone next: it is the newest change to the two trace tools.
+        from hamcp632_descriptor_changes import without_hamcp632_descriptor_changes  # + HAMCP-632
+        current = without_hamcp632_descriptor_changes(self, current)
+        # HAMCP-594 is undone next: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         current = without_hamcp594_descriptor_changes(self, current)
         # HAMCP-582 is undone next: it is newer than every other change to its two tools.
@@ -201,6 +220,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         current["list_capabilities"] = without_hamcp247_descriptor_change(self, current["list_capabilities"])
         from hamcp311_descriptor_changes import without_hamcp311_descriptor_changes  # + HAMCP-311
         current = without_hamcp311_descriptor_changes(self, current)
+        from hamcp638_descriptor_changes import without_hamcp638_descriptor_changes  # + HAMCP-638
+        current = without_hamcp638_descriptor_changes(self, current)
         from hamcp294_descriptor_changes import without_hamcp294_descriptor_changes  # + HAMCP-294
         current = without_hamcp294_descriptor_changes(self, current)
         from hamcp518_descriptor_changes import without_hamcp518_and_475_descriptor_changes  # + HAMCP-475, HAMCP-518
@@ -319,65 +340,76 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class InnerPayloadTests(unittest.TestCase):
-    def payload(self):
-        config = {"views": [{"cards": [{"type": "button", "entity": "light.synthetic",
-                    "name": "synthetic-private-value", "url": "https://synthetic.invalid"}]}]}
-        return {"success": True, "url_path": "synthetic", "stored_config": True, "config": config,
-                "config_hash": _upstream_config_hash(config)}
+    """The decode step every native dashboard configuration passes through."""
 
-    def test_original_hashes_are_verified_before_projection(self):
-        payload = self.payload()
-        result = _analysis_configuration(call_result(payload), "synthetic", upstream_version=CURRENT)
-        self.assertEqual(result["engineering_config_hash"], _engineering_config_hash(payload["config"]))
-        self.assertEqual(result["config_hash"], payload["config_hash"])
-        self.assertEqual(result["configuration"], payload["config"])
+    def config(self):
+        return {"views": [{"cards": [{"type": "button", "entity": "light.synthetic",
+                    "name": "synthetic-private-value", "url": "https://synthetic.invalid"}]}]}
+
+    def test_both_hashes_are_engineerings_and_the_body_is_unchanged(self):
+        config = self.config()
+        result = _analysis_decode(config)
+        self.assertEqual(result["engineering_config_hash"], _engineering_config_hash(config))
+        self.assertEqual(result["config_hash"], _upstream_config_hash(config))
+        self.assertEqual(result["configuration"], config)
+        self.assertEqual(result["size"], len(c.canonical(config)))
 
     def test_unusable_configuration_root_refuses_but_empty_views_are_usable(self):
-        for config in ({"views": None}, {"views": "synthetic-private-value"}, {"strategy": False}):
-            with self.subTest(shape=type(next(iter(config.values()))).__name__):
-                payload = self.payload()
-                payload.update(config=config, config_hash=_upstream_config_hash(config))
-                with self.assertRaises(c.AnalysisError) as error:
-                    _analysis_configuration(call_result(payload), "synthetic", upstream_version=CURRENT)
-                self.assertEqual(error.exception.reason, "malformed_response")
-                self.assertFalse(error.exception.retryable)
-                self.assertNotIn("synthetic-private-value", str(error.exception))
-        payload = self.payload()
-        payload.update(config={"views": []}, config_hash=_upstream_config_hash({"views": []}))
-        self.assertEqual(_analysis_configuration(call_result(payload), "synthetic", upstream_version=CURRENT)["configuration"], {"views": []})
+        for config in ({"views": None}, {"views": "synthetic-private-value"}, {"strategy": False},
+                       [], "synthetic-private-value", None):
+            with self.subTest(shape=type(config).__name__), self.assertRaises(c.AnalysisError) as error:
+                _analysis_decode(config)
+            self.assertEqual(error.exception.reason, "malformed_response")
+            self.assertFalse(error.exception.retryable)
+            self.assertNotIn("synthetic-private-value", str(error.exception))
+        self.assertEqual(_analysis_decode({"views": []})["configuration"], {"views": []})
+        self.assertEqual(_analysis_decode({"strategy": {"type": "original-states"}})["size"],
+                         len(c.canonical({"strategy": {"type": "original-states"}})))
 
     def test_unpaired_unicode_is_permanent_malformed_source(self):
-        payload = self.payload()
-        payload["config"]["name"] = chr(0xD800)
-        payload["config_hash"] = _upstream_config_hash(payload["config"])
+        config = self.config()
+        config["name"] = chr(0xD800)
         with self.assertRaises(c.AnalysisError) as error:
-            _analysis_configuration(call_result(payload), "synthetic", upstream_version=CURRENT)
+            _analysis_decode(config)
         self.assertEqual(error.exception.reason, "malformed_response")
         self.assertFalse(error.exception.retryable)
 
-    def test_contradictions_are_permanent_and_never_reflected(self):
-        cases = []
-        for key, value in (("url_path", "synthetic-private-value"),
-                           ("config_hash", "0" * 16), ("success", False), ("config", None)):
-            value_payload = self.payload()
-            value_payload[key] = value
-            cases.append(call_result(value_payload))
-        cases.extend([{"content": []}, {"content": [{"type": "image", "data": "synthetic-private-value"}]},
-                      dict(call_result(self.payload()), isError=0),
-                      dict(call_result(self.payload()), structuredContent={}),
-                      dict(call_result(self.payload()), structuredContent=dict(self.payload(), success=1)),
-                      {"content": [{"type": "text", "text": '{"success":true,"success":false}'}]},
-                      {"content": [{"type": "text", "text": '{"success":NaN}'}]}])
-        for result in cases:
-            with self.subTest(result=result), self.assertRaises(c.AnalysisError) as error:
-                _analysis_configuration(result, "synthetic", upstream_version=CURRENT)
+    def test_depth_node_and_size_limits_are_refused_without_reflection(self):
+        deep = current = {"views": []}
+        for _ in range(200):
+            current["x"] = {}
+            current = current["x"]
+        wide = {"views": [], "x": ["synthetic-private-value"] * 250_000}
+        large = {"views": [], "x": "synthetic-private-value" * 100_000}
+        large["x"] = large["x"][:c.DASHBOARD_BYTES]
+        for name, config in (("depth", deep), ("nodes", wide), ("bytes", large)):
+            with self.subTest(limit=name), self.assertRaises(c.AnalysisError) as error:
+                _analysis_decode(config)
+            self.assertIn(error.exception.reason, {"response_limit", "malformed_response", "structural_limit"})
             self.assertFalse(error.exception.retryable)
             self.assertNotIn("synthetic-private-value", str(error.exception))
 
 
+class RetiringSocket(Socket):
+    """The synthetic Core socket; can retire the Core generation while the dashboard is read."""
+
+    def __init__(self, owner):
+        super().__init__()
+        self.owner = owner
+        self.retire = False
+
+    async def command_batch(self, payloads):
+        try:
+            return await super().command_batch(payloads)
+        finally:
+            if self.retire:
+                self.owner.generation += 1
+
+
 @signed_reference_required
 class AssembledTests(unittest.IsolatedAsyncioTestCase):
-    """Real locked SDK, real admission/hash/projection/page work, loopback only.
+    """Real analysis plumbing over a loopback peer for states and registry, and a synthetic
+    Core socket for the dashboard (HAMCP-640: Core's own lovelace WebSocket commands).
 
     Core authority is synthetic here; separate signed-Core cases exercise leases.
     No call below reaches an external host or an actual Home Assistant instance.
@@ -387,7 +419,7 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
     forbidden = transport_cases.NativeTransportTests.forbidden
 
     def add_routes(self, app):
-        app.router.add_route("*", "/base/catalog/full", self.mcp)
+        pass
 
     async def asyncSetUp(self):
         await transport_cases.NativeTransportTests.asyncSetUp(self)
@@ -407,20 +439,15 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
             {"type": "button", "entity": "input_text.synthetic",
              "name": "synthetic-private-value", "tap_action": {"action": "none"}}]}]}
         self.registry = [{"entity_id": "sensor.only", "disabled_by": None}]
-        self.dashboard_payload = None
-        self.descriptor = current_dashboard_tool()
-        self.server_version = CURRENT
-        self.retire_at = None
-        self.mcp_calls = []
         self.settings = settings(response_size_limit=32768)
-        port = self.site._server.sockets[0].getsockname()[1]
-        self.transport = McpDashboardTransport(f"http://127.0.0.1:{port}/base/catalog/full",
-                                                timeout_seconds=10, client_version="synthetic")
-        self.upstream = UpstreamDashboardProvider()
-        self.upstream.configure(self.settings, transport=self.transport)
-        # Synthetic startup admission. Collection itself never refreshes it.
-        self.upstream._validate_handshake(handshake(tools=current_catalog(), version=CURRENT))
-        self.provider = DashboardAnalysisProvider(self.client, self.core, self.upstream,
+        self.dashboard_socket = RetiringSocket(self)
+        self.dashboard_socket.listing = [row("synthetic")]
+        self.dashboard_socket.bodies = {"synthetic": self.configuration}
+        self.dashboards = CoreDashboardProvider()
+        self.dashboards.configure(
+            SimpleNamespace(access_secret="synthetic-private-value", ha_token=TOKEN),
+            lambda reads: CoreReadSession(None, self.dashboard_socket, self.core, reads, clock=lambda: NOW))
+        self.provider = DashboardAnalysisProvider(self.client, self.core, self.dashboards,
                                                    known_secrets=("synthetic-private-value",))
         self.service = DashboardAnalysisService(self.provider, response_limit=32768,
                                                 known_secrets=("synthetic-private-value",))
@@ -433,136 +460,110 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
         return {"available": self.authorized and self.missing_profile not in requirements,
                 "generation": self.generation}
 
-    async def mcp(self, request):
-        if request.method != "POST":
-            self.mcp_calls.append(request.method)
-            return web.Response(status=204 if request.method == "DELETE" else 405)
-        message = await request.json()
-        method = message["method"]
-        self.mcp_calls.append(method)
-        if method == self.retire_at:
-            self.generation += 1
-        if method == "notifications/initialized":
-            return web.Response(status=202)
-        if method == "initialize":
-            result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "ha-mcp", "version": self.server_version}}
-        elif method == "tools/list":
-            result = {"tools": [self.descriptor if x["name"] == self.descriptor["name"] else x
-                                for x in current_catalog()]}
-        elif method == "tools/call":
-            self.assertEqual(message["params"], {"name": "ha_config_get_dashboard",
-                "arguments": {"url_path": "synthetic", "force_reload": True,
-                              "include_screenshot": False, "list_only": False}})
-            payload = self.dashboard_payload or {"success": True, "url_path": "synthetic",
-                "stored_config": True, "config": self.configuration, "config_hash": _upstream_config_hash(self.configuration)}
-            result = call_result(payload)
-        else:
-            self.fail("Unexpected MCP command")
-        return web.Response(body=c.canonical({"jsonrpc": "2.0", "id": message["id"], "result": result}),
-                            content_type="application/json",
-                            headers={"mcp-session-id": "synthetic-analysis"})
-
-    async def invoke(self, **arguments):
+    async def invoke(self, url_path="synthetic", **arguments):
         with patch.object(DASHBOARD_ANALYSIS, "require", return_value=self.service), \
              patch.object(dashboard_tools, "SETTINGS", self.settings):
             return json.loads(await dashboard_tools.dashboard_integrity_analysis(
-                url_path="synthetic", **arguments))
+                url_path=url_path, **arguments))
 
-    def assert_upstream_timing(self, response, count):
+    def core_calls(self):
+        return list(self.dashboard_socket.calls)
+
+    def assert_no_upstream(self, response):
+        """The dashboard is Core's own: no ha-mcp request, wall time or attempt."""
         timing = response["timing"]
-        self.assertEqual(timing["upstream_request_count"], count)
+        self.assertEqual(timing["upstream_request_count"], 0)
+        # The framework reports "attempted" for any Home Assistant request.
+        self.assertEqual(timing["upstream_attempted"], timing["home_assistant_request_count"] > 0)
         self.assertEqual(self.telemetry.upstream_active_requests, 0)
         for field in ("upstream_ms", "upstream_wall_clock_span_ms"):
-            if count:
-                self.assertGreater(timing[field], 0)
-            else:
-                self.assertEqual(timing[field], 0)
+            self.assertEqual(timing[field], 0)
 
-    async def test_upstream_telemetry_in_success_response(self):
+    async def test_native_telemetry_in_success_response(self):
         response = await self.invoke()
         self.assertTrue(response["success"], response)
-        self.assertEqual(self.mcp_calls.count("tools/call"), 1)
-        self.assert_upstream_timing(response, 1)
-        self.assertTrue(response["timing"]["upstream_attempted"])
-        self.assertEqual(response["timing"]["home_assistant_request_count"], 2)
+        self.assert_no_upstream(response)
+        # One list and one body from Core, then states and registry.
+        self.assertEqual([x[0] for x in self.core_calls()], ["command", "batch"])
+        self.assertEqual(response["timing"]["home_assistant_request_count"], 4)
+        self.assertEqual(self.dashboard_socket.calls[1][1][0]["type"], "lovelace/config")
+        self.assertNotIn("force", self.dashboard_socket.calls[1][1][0])
+        self.assertEqual(response["data"]["header"]["authority"],
+                         {"core_generation": 1, "core_authority_hash": response["data"]["header"]["authority"]["core_authority_hash"]})
+        self.assertFalse(any(key.startswith("upstream_") for key in response["data"]["header"]["authority"]))
 
-    async def test_upstream_telemetry_in_dispatched_refusal_response(self):
-        self.dashboard_payload = {"success": False, "error": "synthetic refusal"}
+    async def test_native_refusal_response_is_classified_and_stops_before_other_reads(self):
+        self.dashboard_socket.outcomes["synthetic"] = (False, "config_not_found")
         response = await self.invoke()
         self.assertFalse(response["success"])
         self.assertEqual(response["details"]["reason"], "source_rejected")
-        self.assertEqual(self.mcp_calls.count("tools/call"), 1)
         self.assertEqual(self.calls, [])
-        self.assert_upstream_timing(response, 1)
-        self.assertTrue(response["timing"]["upstream_attempted"])
-        self.assertEqual(response["timing"]["home_assistant_request_count"], 0)
+        self.assert_no_upstream(response)
+        self.assertEqual(response["timing"]["home_assistant_request_count"], 2)
 
     async def test_continuation_telemetry_is_zero_with_fresh_request_context(self):
         first = await self.invoke(limit=1)
         self.assertTrue(first["success"], first)
-        before = list(self.calls), list(self.mcp_calls)
+        before = list(self.calls), self.core_calls()
         for admitted in (True, False):
             telemetry, token = begin_request()
             telemetry.caller_id = "synthetic-owner"
             telemetry.core_dispatch_authorizer = lambda: self.authorized
             self.telemetry = telemetry
+            generation = self.generation
             try:
                 if not admitted:
-                    self.upstream._state.capability_status = "unavailable"
+                    self.generation += 1
                 response = await self.invoke(cursor=first["data"]["pagination"]["next_cursor"])
                 self.assertEqual(response["success"], admitted, response)
-                self.assert_upstream_timing(response, 0)
-                self.assertFalse(response["timing"]["upstream_attempted"])
+                self.assert_no_upstream(response)
                 self.assertEqual(response["timing"]["home_assistant_request_count"], 0)
-                self.assertEqual(before, (self.calls, self.mcp_calls))
+                self.assertEqual(before, (self.calls, self.core_calls()))
             finally:
+                self.generation = generation
                 end_request(token)
 
     async def test_useful_mixed_report_and_frozen_export(self):
-        with patch.object(self.upstream, "refresh_capabilities", side_effect=AssertionError("refresh forbidden")), \
-             patch.object(self.upstream._registry, "refresh", side_effect=AssertionError("refresh forbidden")), \
-             patch.object(self.upstream, "_execute", side_effect=AssertionError("old retry path forbidden")):
-            first = await self.invoke(limit=1)
-            self.assertTrue(first["success"], first)
-            data, items = first["data"], list(first["data"]["items"])
-            calls = list(self.calls), list(self.mcp_calls)
-            while data["pagination"]["next_cursor"]:
-                response = await self.invoke(limit=100, cursor=data["pagination"]["next_cursor"])
-                self.assertTrue(response["success"], response)
-                self.assertLessEqual(len(c.canonical(response)), 32768)
-                data = response["data"]
-                self.assertEqual(data["header"], first["data"]["header"])
-                items.extend(data["items"])
-        self.assertEqual(calls, (self.calls, self.mcp_calls))
+        first = await self.invoke(limit=1)
+        self.assertTrue(first["success"], first)
+        data, items = first["data"], list(first["data"]["items"])
+        calls = list(self.calls), self.core_calls()
+        while data["pagination"]["next_cursor"]:
+            response = await self.invoke(limit=100, cursor=data["pagination"]["next_cursor"])
+            self.assertTrue(response["success"], response)
+            self.assertLessEqual(len(c.canonical(response)), 32768)
+            data = response["data"]
+            self.assertEqual(data["header"], first["data"]["header"])
+            items.extend(data["items"])
+        self.assertEqual(calls, (self.calls, self.core_calls()))
         references = {x["entity_id"]: x["availability"] for x in items if x["kind"] == "entity_reference"}
         self.assertEqual(references["sensor.test"], "unavailable")
         self.assertEqual(references["sensor.only"], "registry_only")
         self.assertEqual(references["sensor.absent"], "absent_from_observed_inventories")
         self.assertNotIn("synthetic-private-value", json.dumps(first))
         self.assertNotIn("synthetic", json.dumps(self.telemetry.audit_context))
-        self.assertEqual(self.mcp_calls.count("tools/call"), 1)
+        self.assertEqual([x[0] for x in self.core_calls()], ["command", "batch"])
         self.assertEqual(self.calls, ["states", "websocket", "auth",
                                     {"id": 1, "type": "config/entity_registry/list"}])
-        self.assertTrue(all(x == c.REQUIREMENTS for x in self.authority_checks))
+        self.assertTrue(all(x == c.REQUIREMENTS for x in self.authority_checks[:1]))
         self.assertEqual(data["header"]["transport"]["logical_reads"], 3)
         self.assertTrue(data["header"]["default_rules_applicable"])
         self.assertEqual(data["header"]["frontend_commit"], "1ea5f1ab4f487eee3e4042099d3bc8806e0c68fa")
         self.assertEqual(data["header"]["transport"]["retries"], 0)
         self.assertEqual(data["header"]["transport"]["native_auth_requests"], 1)
         self.assertEqual(data["header"]["transport"]["native_auth_frames"], 2)
+        dashboard_source = next(x for x in data["header"]["sources"] if x["kind"] == "dashboard")
+        self.assertEqual(dashboard_source["provider"], "direct_ha_api")
+        self.assertTrue(dashboard_source["complete"])
 
-    async def test_reviewed_current_dashboard_descriptor_uses_existing_admission(self):
-        from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
-        release = load_reviewed_upstream_release_registry().by_version[CURRENT]
-        capture = json.loads((ROOT / release.capture_resource).read_text())
-        self.descriptor = next(x for x in capture["tools"] if x["name"] == "ha_config_get_dashboard")
-        self.server_version = CURRENT
-        self.upstream._validate_handshake(handshake(tools=current_catalog(), version=CURRENT))
-        result = await self.invoke()
-        self.assertTrue(result["success"], result)
-        self.assertEqual(result["data"]["header"]["authority"]["upstream_version"], CURRENT)
-        self.assertEqual(self.mcp_calls.count("tools/call"), 1)
+    async def test_default_dashboard_is_read_through_the_lovelace_alias(self):
+        self.dashboard_socket.bodies[None] = self.configuration
+        response = await self.invoke(url_path="lovelace")
+        self.assertTrue(response["success"], response)
+        batch = self.dashboard_socket.calls[-1]
+        self.assertEqual(batch[0], "batch")
+        self.assertEqual(batch[1], [{"type": "lovelace/config"}])
+        self.assert_no_upstream(response)
 
     async def test_failed_inventory_preserves_static_and_positive_evidence(self):
         self.status = 503
@@ -576,67 +577,76 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"]["header"]["sources"][1]["failure"], "source_unavailable")
         self.assertEqual(self.calls.count("states"), 1)
 
-    async def test_each_profile_and_upstream_admission_required_before_io(self):
+    async def test_each_profile_and_core_authority_required_before_io(self):
         for profile in c.REQUIREMENTS:
             self.missing_profile = profile
             result = await self.invoke()
             self.assertFalse(result["success"])
         self.missing_profile = None
-        self.upstream._state.capability_status = "unavailable"
-        self.assertFalse((await self.invoke())["success"])
-        self.assertEqual(self.calls + self.mcp_calls, [])
+        self.authorized = False
+        result = await self.invoke()
+        self.assertFalse(result["success"])
+        self.assertEqual(self.calls + self.core_calls(), [])
         self.assertEqual(self.service.snapshots, {})
-        self.assert_upstream_timing(result, 0)
-        self.assertFalse(result["timing"]["upstream_attempted"])
+        self.assert_no_upstream(result)
+        self.assertEqual(result["timing"]["home_assistant_request_count"], 0)
 
-    async def test_core_retirement_during_upstream_read_discards_snapshot(self):
-        self.retire_at = "tools/call"
+    async def test_core_retirement_during_dashboard_read_discards_snapshot(self):
+        self.dashboard_socket.retire = True
         result = await self.invoke()
         self.assertFalse(result["success"])
         self.assertEqual(self.service.snapshots, {})
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.mcp_calls.count("tools/call"), 1)
+        self.assertEqual([x[0] for x in self.core_calls()], ["command", "batch"])
 
-    async def test_schema_and_identity_drift_never_dispatch_dashboard(self):
-        for change in ("schema", "version"):
-            self.descriptor = current_dashboard_tool()
-            self.server_version = CURRENT
-            if change == "schema":
-                self.descriptor["inputSchema"]["properties"]["force_reload"]["type"] = "string"
-            else:
-                self.server_version = "0.0.0"
-            result = await self.invoke()
-            self.assertFalse(result["success"])
-            self.assertEqual(self.service.snapshots, {})
-        self.assertNotIn("tools/call", self.mcp_calls)
+    async def test_core_failures_are_closed_reasons_and_never_commit(self):
+        cases = ((AuthorizationError(), "access_denied", False),
+                 (HomeAssistantTimeoutError(), "timeout", True),
+                 (HomeAssistantUnavailableError(), "source_unavailable", True),
+                 (HomeAssistantApiError(), "source_rejected", False),
+                 (RuntimeError("synthetic-private-value"), "source_unavailable", True))
+        for exc, reason, retryable in cases:
+            for where in ("list_error", "body_error"):
+                with self.subTest(reason=reason, where=where):
+                    self.dashboard_socket.list_error = self.dashboard_socket.body_error = None
+                    setattr(self.dashboard_socket, where, exc)
+                    result = await self.invoke()
+                    self.assertFalse(result["success"])
+                    self.assertEqual(result["details"]["reason"], reason, result)
+                    self.assertEqual(result["retryable"], retryable)
+                    self.assertNotIn("synthetic-private-value", json.dumps(result))
+                    self.assertEqual(self.service.snapshots, {})
+                    self.assertEqual(self.calls, [])
+
+    async def test_unusable_and_oversized_dashboards_never_commit(self):
+        self.dashboard_socket.bodies["synthetic"] = {"views": "synthetic-private-value"}
+        result = await self.invoke()
+        self.assertFalse(result["success"])
+        self.assertEqual(result["details"]["reason"], "malformed_response")
+        self.assertFalse(result["retryable"])
+        self.dashboard_socket.bodies["synthetic"] = {"views": [], "x": "y" * (c.DASHBOARD_BYTES + 1)}
+        result = await self.invoke()
+        self.assertFalse(result["success"])
+        self.assertIn(result["details"]["reason"], {"response_limit", "malformed_response"})
+        self.assertEqual(self.service.snapshots, {})
         self.assertEqual(self.calls, [])
+        self.assertNotIn("synthetic-private-value", json.dumps(result))
 
-    async def test_access_hash_and_path_refusals_never_commit(self):
-        for kind in ("access", "hash", "path"):
-            self.status = 403 if kind == "access" else 200
-            self.dashboard_payload = {"success": True, "url_path": "wrong" if kind == "path" else "synthetic",
-                "stored_config": True, "config": self.configuration, "config_hash": "0" * 16 if kind == "hash" else
-                _upstream_config_hash(self.configuration)}
-            result = await self.invoke()
-            self.assertFalse(result["success"])
-            self.assertFalse(result["retryable"])
-            self.assertEqual(self.service.snapshots, {})
-
-    async def test_upstream_retirement_on_continuation_has_zero_io(self):
+    async def test_core_retirement_on_continuation_has_zero_io(self):
         first = await self.invoke(limit=1)
         self.assertTrue(first["success"], first)
-        before = list(self.calls), list(self.mcp_calls)
-        self.upstream._state.capability_status = "unavailable"
+        before = list(self.calls), self.core_calls()
+        self.generation += 1
         result = await self.invoke(cursor=first["data"]["pagination"]["next_cursor"])
         self.assertFalse(result["success"])
-        self.assertEqual(before, (self.calls, self.mcp_calls))
+        self.assertEqual(before, (self.calls, self.core_calls()))
 
-    async def test_upstream_retirement_after_states_prevents_registry_read(self):
+    async def test_core_retirement_after_states_prevents_registry_read(self):
         original = c.worker
         async def retire(function, *args, **kwargs):
             result = await original(function, *args, **kwargs)
             if function.__name__ == "project_inventory":
-                self.upstream._state.capability_status = "unavailable"
+                self.generation += 1
             return result
         with patch.object(c, "worker", retire):
             result = await self.invoke()
@@ -739,7 +749,7 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
                 if stress:
                     await stress
             self.assertTrue(result["success"], result)
-            for name in ("_analysis_handshake", "_analysis_configuration", "project_inventory",
+            for name in ("_analysis_decode", "project_inventory",
                          "_freeze", "_prepare", "_page", "render_result"):
                 self.assertIn(name, stages)
                 self.assertNotIn(owner, stages[name])
@@ -784,7 +794,9 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
                 commits = runtime.consume(lease) if lease else None
                 self.telemetry.core_dispatch_authorizer = lambda: bool(lease and runtime.revalidate(lease, commits))
                 self.provider.core_runtime = runtime
-                before = list(self.calls), list(self.mcp_calls)
+                self.dashboards._session_factory = lambda reads: CoreReadSession(
+                    None, self.dashboard_socket, runtime, reads, clock=lambda: NOW)
+                before = list(self.calls), self.core_calls()
                 try:
                     result = await self.invoke()
                     self.assertEqual(result['success'], omitted is None, result)
@@ -794,7 +806,7 @@ class AssembledTests(unittest.IsolatedAsyncioTestCase):
                                          'a67b691a451e0b3fc469679b07158f963a61842c')
                         self.assertEqual(result['data']['header']['coverage']['controls'], 'partial')
                     else:
-                        self.assertEqual(before, (self.calls, self.mcp_calls))
+                        self.assertEqual(before, (self.calls, self.core_calls()))
                 finally:
                     if commits:
                         self.assertTrue(runtime.finish(commits))

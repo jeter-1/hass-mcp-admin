@@ -5,7 +5,7 @@ from ..fan.adapter import FanAdapter, PreparedFan
 from ..f3.contracts import (AdapterCapabilityDescriptor, F3_ADAPTER_CONTRACT_MODEL,
                             NormalizedOperationOutcome as Outcome, ObservationResult, OperationTarget)
 from ..ha_core_readmission.typed_operations import checked_binding
-from .contracts import (ACTIONS, FAMILY, HELPER_SEMANTIC_CONTRACTS, HelperRefusal, HelperRequest,
+from .contracts import (ACTIONS, FAMILY, HELPER_NATIVE_CONTRACT, HELPER_SEMANTIC_CONTRACTS, HelperRefusal, HelperRequest,
                         check_live, checked_state, desired, digest, verification_basis)
 
 EFFECTS = ("helper_value_changes", "automation_reactions_possible", "consumer_coverage_incomplete")
@@ -23,7 +23,7 @@ def prepare_record(request, baseline, contract=None, core_binding=None):
         # Signed-only: no legacy Core version or unsigned contract exists.
         raise HelperRefusal("helper_core_authority_unavailable")
     core_binding = checked_binding(core_binding, FAMILY)
-    if contract not in HELPER_SEMANTIC_CONTRACTS.values():
+    if contract not in (*HELPER_SEMANTIC_CONTRACTS.values(), HELPER_NATIVE_CONTRACT):
         raise HelperRefusal("helper_contract_unknown")
     material = {"request": request.model_dump(), "baseline": baseline, "contract": contract,
                 "core_binding": core_binding}

@@ -442,8 +442,17 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
         digest = "b" * 64 if self.provider == "drifted" else "a" * 64
         return {"slug": "core_ha_mcp", "evidence_hash": digest}
 
-    async def initialized(self):
-        created = await self.service.create_reload_plan(reload_target="automation")
+    async def initialized(self, *, addon=False):
+        # HAMCP-644: reload no longer reads the ha-mcp identity (native
+        # provider); the add-on restart is the lifecycle plan that still
+        # binds the ha-mcp provider identity until the 2.17 add-on build.
+        created = (
+            await self.service.create_addon_restart_plan(
+                addon_slug="local_test_addon"
+            )
+            if addon
+            else await self.service.create_reload_plan(reload_target="automation")
+        )
         approved = await self._grant(created)
         plan = self.service._load(approved["plan_id"])
         task, _prepared, _requests = await self.runtime._initialize(plan, approved["plan_hash"])
@@ -494,7 +503,7 @@ class DurableCancelTests(unittest.IsolatedAsyncioTestCase):
                          ExecutionTaskState.CANCELLED_PRE_DISPATCH)
 
     async def test_cancel_after_identity_drift_binds_stored_identity(self):
-        _approved, plan, task = await self.initialized()
+        _approved, plan, task = await self.initialized(addon=True)
         self.provider = "drifted"
         # Apply/recovery keep the live drift refusal.
         with self.assertRaises(GovernanceError) as raised:
