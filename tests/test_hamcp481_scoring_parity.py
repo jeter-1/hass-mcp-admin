@@ -371,6 +371,7 @@ class ReachabilityTests(unittest.TestCase):
 
     def test_no_runtime_module_outside_search_imports_it(self) -> None:
         importers = []
+        yr = "ha_mcp_engineering.search.yaml_redaction"
         for path in PACKAGE.rglob("*.py"):
             relative = path.relative_to(PACKAGE.parent)
             if relative.parts[1] == "search":
@@ -386,8 +387,12 @@ class ReachabilityTests(unittest.TestCase):
                     names = [module] + [f"{module}.{alias.name}" for alias in node.names]
                 hits = [n for n in names
                         if n == "ha_mcp_engineering.search" or n.startswith("ha_mcp_engineering.search.")]
+                # HAMCP-642: yaml_redaction is pinned at module level (the
+                # bridge re-exports its names); every other search module stays
+                # pinned name by name.
+                hits = sorted({yr if n.startswith(f"{yr}.") else n for n in hits})
                 if hits:
-                    importers.append((str(relative), tuple(sorted(hits))))
+                    importers.append((str(relative), tuple(hits)))
         # HAMCP-501 W4: the gateway's sub-call page readers take the fixed W3
         # page contract. W6: the application composes CoreReadSession with no
         # I/O, and the native tool reaches only the engine, SearchError and
@@ -395,11 +400,24 @@ class ReachabilityTests(unittest.TestCase):
         # Nothing else outside search imports the package.
         subcalls = "ha_mcp_engineering.search.subcalls"
         self.assertEqual(sorted(importers), [
+            # HAMCP-642: the application composes the native YAML reader
+            # (config_files.native_yaml_config_reader) over the config mount;
+            # the dependency index and the recorder projection name its
+            # provider id. No upstream dispatch.
+            ("ha_mcp_engineering/application.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files")),
             ("ha_mcp_engineering/application.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.CoreReadSession")),
             # HAMCP-447: the Core route's static requirements take the reads
             # the engine itself would issue (no I/O).
+            # HAMCP-642: the shared YAML redaction layer lives in the neutral
+            # search/yaml_redaction.py; its consumers outside search import it
+            # (pure functions, no I/O).
+            ("ha_mcp_engineering/configuration_definitions/credentials.py", (yr,)),
+            ("ha_mcp_engineering/configuration_definitions/projection.py", (yr,)),
+            ("ha_mcp_engineering/dependency/yaml_sources.py", (
+                "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             ("ha_mcp_engineering/ha_core_readmission/routes.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts",
                 "ha_mcp_engineering.search.engine")),
@@ -436,6 +454,9 @@ class ReachabilityTests(unittest.TestCase):
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
                 f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
+            ("ha_mcp_engineering/providers/upstream_yaml_reader.py", (yr,)),
+            ("ha_mcp_engineering/recorder_settings/projection.py", (
+                "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             # HAMCP-582: get_automation_config keeps only search/related's
             # modelled item types and row ids (RELATED_TYPES, ROW_ID; no I/O).
             ("ha_mcp_engineering/tools/compatibility.py", (
@@ -454,6 +475,12 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/tools/search.py", (
                 "ha_mcp_engineering.search.reply", "ha_mcp_engineering.search.reply.SearchError",
                 "ha_mcp_engineering.search.reply.warning_codes")),
+            # HAMCP-642: the public native ha_config_get_yaml reads one path
+            # through the one YAML reader (config_files) and names the
+            # credential-key rule of the neutral redaction layer. No upstream.
+            ("ha_mcp_engineering/tools/yaml_config.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files")),
+            ("ha_mcp_engineering/tools/yaml_config.py", (yr,)),
         ])
 
 

@@ -39,6 +39,7 @@ from ha_mcp_engineering.request_context import end_request  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.sanitization import sanitize_untrusted_data  # noqa: E402
 from ha_mcp_engineering.tools import compatibility, registry  # noqa: E402
+from tests.random_run_support import masked  # noqa: E402
 
 SEARCH = inspect.unwrap(compatibility.search_services)
 SERVICES_CODEC = "SEARCH_SERVICES_CURSORS"
@@ -1028,7 +1029,8 @@ class CursorPreCheckTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(dispatched, 0)
                     for where in (body, text):
                         self.assertNotIn(NEEDLE, where)
-                        self.assertNotIn("528528", where)
+                        # The reply can carry random ids and digests (HAMCP-661).
+                        self.assertNotIn("528528", masked(where))
                     self.assertEqual(len(records), 1, text)
                     if name not in OWN_REFUSALS:
                         self.assertEqual(reply["message"], "Invalid cursor argument.")

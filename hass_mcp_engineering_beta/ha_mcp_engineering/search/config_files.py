@@ -14,7 +14,7 @@ are never resolved (the process environment is never read), and every value
 reaches the corpus only through :meth:`_RuleK.withheld`, which applies the
 configuration read's path rules (credential keys by canonical path, the
 reference-marker collision, connection keys, the depth bound) and its uniform
-:func:`~..providers.upstream_yaml_reader.screen`. A withheld value becomes
+:func:`~.yaml_redaction.screen`. A withheld value becomes
 ``None`` in the corpus. A reference whose name passes the screen enters the
 corpus as its name alone.
 
@@ -169,6 +169,7 @@ the source's license notice:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import fnmatch
 import logging
@@ -191,7 +192,7 @@ from yaml.events import (
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 from ..logging_config import log_event
-from ..providers.upstream_yaml_reader import (
+from .yaml_redaction import (
     MAX_DEPTH,
     _COLLISION_KEY_SETS,
     _ENV_REF,
@@ -202,11 +203,16 @@ from ..providers.upstream_yaml_reader import (
     _L2_BASENAMES,
     _L2_SEGMENTS,
     _SECRET_REF,
+    BASE_SEAL_VOCABULARY,
+    SealFailed,
     context_key,
     is_connection_key,
     is_credential_key,
+    project_path,
+    project_value,
     reference_like,
     screen,
+    seal,
 )
 from ..sanitization import (
     ENV_VAR_REFERENCE_NAME,
@@ -215,6 +221,7 @@ from ..sanitization import (
     normalize_key,
     sanitize_untrusted_data,
 )
+from ..request_context import current_telemetry
 from . import core_contracts as c
 
 _LOGGER = logging.getLogger(__name__)
@@ -388,6 +395,9 @@ class _Context:
         self.base = ""
         self.real_root = ""
         self.basis: str | None = None
+        self.read_paths: list[str] = []
+        self.followed = False
+        self.skip_causes: set[str] = set()
 
     def deadline(self) -> None:
         if self.clock() - self.start > DEADLINE_SECONDS:
@@ -406,6 +416,7 @@ class _Context:
 
     def skip(self, cause: str) -> None:
         self.skipped[cause] += 1
+        self.skip_causes.add(cause)
         _LOGGER.debug("Configuration file skipped: %s", cause)
 
 
@@ -793,6 +804,9 @@ def _load_file(
         raise _SourceFailed("search_files")
     if ctx.bytes > MAX_SEARCH_BYTES:
         raise _SourceFailed("search_bytes")
+    ctx.read_paths.append(os.path.relpath(resolved, ctx.real_root))
+    if chain:
+        ctx.followed = True
     origin = _Origin(os.path.dirname(written_full), chain + (resolved,), role, bound)
     return _parse(ctx, data, origin)
 
@@ -2187,3 +2201,603 @@ def read_bodies(
         not_read=sum(1 for body in bodies if body.not_read is not None),
     )
     return ConfigFilesResult(outcome, cause, ctx.basis, automations, scripts, audit)
+
+
+# ---------------------------------------------------------------------------
+# HAMCP-642: the one native reader of a path in the mounted configuration.
+#
+# It follows includes and packages as Core does, never resolves a secret or an
+# environment variable (a reference is returned by name only), never opens
+# secrets.yaml, and never leaves the mount. Every consumer of a configuration
+# value (the public YAML tool, search, the dependency index, the recorder
+# settings and the configuration definitions) reads through it.
+
+NOT_READ_NAMES = (
+    "secrets_yaml_not_opened",
+    "env_var_not_resolved",
+    "outside_mount",
+    "unreadable",
+)
+_NOT_READ_BY_CAUSE = {
+    "secrets_name": "secrets_yaml_not_opened",
+    "outside_root": "outside_mount",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class YamlPathResult:
+    outcome: str
+    cause: str | None
+    basis: str | None
+    found: bool
+    value: Any
+    partial: bool
+    limitations: tuple[str, ...]
+    redacted_field_count: int
+    redaction_categories: tuple[str, ...]
+    sanitization_failed: bool
+    files_read: tuple[str, ...]
+    includes_followed: bool
+    packages_merged: tuple[str, ...]
+    not_read: tuple[str, ...]
+    audit: ConfigFilesAudit
+
+
+class _Plain:
+    """A resolved tree rewritten as plain data, references as their text."""
+
+    def __init__(self, ctx: _Context) -> None:
+        self.ctx = ctx
+        self.secrets = False
+        self.env_vars = False
+        self.unread = 0
+
+    def _leaf(self, node: Any) -> Any:
+        kind = type(node)
+        if kind is SecretRef:
+            self.secrets = True
+            return f"!secret {node.name}"
+        if kind is EnvRef:
+            self.env_vars = True
+            return f"!env_var {node.name}"
+        if kind is InputRef:
+            return f"!input {node.name}"
+        if kind is SkippedRef or kind is IncludeRef:
+            self.unread += 1
+            return None
+        return node
+
+    def _key(self, key: Any) -> Any:
+        if type(key) in (SecretRef, EnvRef, InputRef):
+            return self._leaf(key)
+        if key is None or type(key) in (str, int, float, bool):
+            return key
+        return str(key)
+
+    def build(self, root: Any) -> Any:
+        ctx = self.ctx
+
+        def shell(node: Any) -> Any:
+            ctx.compose()
+            kind = type(node)
+            if kind is dict:
+                return {}
+            if kind is list:
+                return []
+            return self._leaf(node)
+
+        out = shell(root)
+        stack: list[tuple[Any, Any]] = [(root, out)]
+        while stack:
+            source, target = stack.pop()
+            if type(source) is dict:
+                for key, child in source.items():
+                    built = shell(child)
+                    target[self._key(key)] = built
+                    if type(child) in (dict, list):
+                        stack.append((child, built))
+            elif type(source) is list:
+                for child in source:
+                    built = shell(child)
+                    target.append(built)
+                    if type(child) in (dict, list):
+                        stack.append((child, built))
+        return out
+
+
+def _lookup(mapping: dict[Any, Any], segment: str) -> tuple[bool, Any]:
+    if segment in mapping:
+        return True, mapping[segment]
+    # Python treats True == 1 and False == 0, so a membership test would let
+    # the segment "1" reach a YAML 1.1 boolean key (``on:``). Match each key by
+    # its own type instead: an integer key by its canonical decimal spelling,
+    # a boolean key by the spelling the rendered tree shows ("True"/"False").
+    for key, value in mapping.items():
+        if type(key) is bool:
+            if segment == str(key):
+                return True, value
+        elif type(key) is int and segment == str(key):
+            return True, value
+    return False, None
+
+
+def _merge_shapes(ctx: _Context, base: Any, package: Any) -> tuple[Any, str | None]:
+    """Core's package merge for one domain, on plain trees.
+
+    Lists concatenate (falsy entries removed); mappings merge recursively and
+    a duplicate scalar key keeps the first value. The second part names what
+    could not merge, or is None.
+    """
+
+    if type(base) is list or type(package) is list:
+        return _remove_falsy(_ensure_list(base) + _ensure_list(package)), None
+    package = {} if package is None else package
+    base = {} if base is None else base
+    if type(package) is not dict or type(base) is not dict:
+        return base, "not_mergeable"
+    try:
+        duplicate = _recursive_merge(ctx, base, package)
+    except (AttributeError, TypeError, RecursionError):
+        raise _SourceFailed("package_merge") from None
+    return base, ("duplicate_key" if duplicate is not None else None)
+
+
+def _read_path(ctx: _Context, segments: list[str], bases: tuple[tuple[str, str], ...]) -> tuple[bool, Any, list[str], list[str], _Plain]:
+    _probe_root(ctx, bases)
+    try:
+        config = _load_file(
+            ctx, os.path.join(ctx.base, ROOT_FILE), ROOT_FILE, (), "config",
+            ctx.real_root, _WALK_EXTS,
+        )
+    except _Skip as skip:
+        raise _SourceFailed(skip.cause) from None
+    config = _shallow(ctx, config)
+    if type(config) is SkippedRef:
+        raise _SourceFailed(config.cause)
+    if config is None:
+        config = {}
+    if type(config) is not dict:
+        raise _SourceFailed("root_not_mapping")
+    plain = _Plain(ctx)
+    limitations: list[str] = []
+    merged: list[str] = []
+    domain = segments[0]
+    present, value = _lookup(config, domain)
+
+    contributions: list[tuple[str, Any]] = []
+    core = _shallow(ctx, config.get("homeassistant"))
+    packages = _shallow(ctx, core.get("packages"), "package") if type(core) is dict else None
+    if type(packages) is dict and domain != "homeassistant":
+        for name in list(packages):
+            ctx.tick()
+            if name is None or type(name) in (SecretRef, EnvRef, IncludeRef, SkippedRef):
+                continue
+            if not _SLUG.fullmatch(str(name)):
+                continue
+            package = _shallow(ctx, packages[name], "package")
+            if type(package) is not dict:
+                continue
+            has, part = _lookup(package, domain)
+            if has and part is not None:
+                contributions.append((str(name), part))
+
+    if contributions:
+        base = plain.build(_resolve_deep(ctx, value, None)) if present else None
+        for name, part in contributions:
+            tree = plain.build(_resolve_deep(ctx, part, None))
+            base, problem = _merge_shapes(ctx, base, tree)
+            merged.append(name)
+            if problem is not None:
+                limitations.append(f"package_merge_{problem}:{name}")
+        limitations.append("package_merge_shape_inferred")
+        present, value = True, base
+        for segment in segments[1:]:
+            if type(value) is list:
+                limitations.append("path_through_list_unsupported")
+                return False, None, limitations, merged, plain
+            if type(value) is not dict:
+                return False, None, limitations, merged, plain
+            present, value = _lookup(value, segment)
+            if not present:
+                return False, None, limitations, merged, plain
+        return True, value, limitations, merged, plain
+
+    if not present:
+        return False, None, limitations, merged, plain
+    for segment in segments[1:]:
+        value = _shallow(ctx, value)
+        if type(value) is SkippedRef:
+            limitations.append("include_not_read_on_path")
+            return False, None, limitations, merged, plain
+        if type(value) is list:
+            limitations.append("path_through_list_unsupported")
+            return False, None, limitations, merged, plain
+        if type(value) is not dict:
+            return False, None, limitations, merged, plain
+        present, value = _lookup(value, segment)
+        if not present:
+            return False, None, limitations, merged, plain
+    return True, plain.build(_resolve_deep(ctx, value, None)), limitations, merged, plain
+
+
+def read_yaml_path(
+    *,
+    yaml_path: str,
+    known_secrets: tuple[str, ...] = (),
+    bases: tuple[tuple[str, str], ...] = DEFAULT_BASES,
+    max_string: int | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    proc_dir: str = "/proc/self/fd",
+    loader_base: type | None = None,
+) -> YamlPathResult:
+    """Read one dotted path of the mounted configuration (HAMCP-642).
+
+    The value is the one Home Assistant would load for the path: includes
+    followed inside the mount, packages merged into the domain. It is
+    projected through the shared redaction pipeline, so a reference is named
+    and never resolved, and a credential value never leaves the reader.
+    """
+
+    segments = yaml_path.split(".")
+    if not yaml_path or any(not segment for segment in segments):
+        raise ValueError("yaml_path_invalid")
+    ctx = _Context(clock, proc_dir, _loader_class(loader_base or _DEFAULT_LOADER_BASE))
+    found, value, limitations, merged = False, None, [], []
+    plain: _Plain | None = None
+    outcome, cause = "read", None
+    try:
+        found, value, limitations, merged, plain = _read_path(ctx, segments, tuple(bases))
+    except _SourceFailed as exc:
+        outcome, cause = "source_failed", exc.cause
+    except Exception as exc:  # noqa: BLE001 - fail closed; type name only.
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "config_yaml_path_read_failed",
+            "Configuration YAML path read failed unexpectedly.",
+            context={"error_type": type(exc).__name__},
+        )
+        outcome, cause = "source_failed", "internal"
+    redacted, categories, failed, partial = 0, (), False, False
+    if outcome == "source_failed":
+        found, value, limitations, merged = False, None, [], []
+        files_read: tuple[str, ...] = ()
+    else:
+        files_read = tuple(ctx.read_paths)
+        if found:
+            projected = project_value(
+                value, yaml_path, known_secrets=known_secrets, max_string=max_string
+            )
+            value = projected.value
+            redacted = projected.redacted_field_count
+            categories = projected.redaction_categories
+            failed = projected.sanitization_failed
+            partial = projected.partial
+            limitations = limitations + list(projected.limitations)
+    names: set[str] = {
+        _NOT_READ_BY_CAUSE.get(skip, "unreadable") for skip in ctx.skip_causes
+    }
+    if plain is not None:
+        if plain.secrets:
+            names.add("secrets_yaml_not_opened")
+        if plain.env_vars:
+            names.add("env_var_not_resolved")
+        if plain.unread:
+            names.add("unreadable")
+            limitations.append(f"include_not_read:{plain.unread}")
+    if names & {"outside_mount", "unreadable"} or limitations or redacted:
+        partial = True
+    audit = ConfigFilesAudit(
+        basis=ctx.basis,
+        files_read=ctx.files,
+        bytes_read=ctx.bytes,
+        skipped=tuple((name, ctx.skipped[name]) for name in FILE_CAUSES),
+        duration_ms=max(0, int((clock() - ctx.start) * 1000)),
+        kept=1 if found else 0,
+        not_read=sum(ctx.skipped.values()),
+    )
+    return YamlPathResult(
+        outcome=outcome,
+        cause=cause,
+        basis=ctx.basis,
+        found=found,
+        value=value,
+        partial=partial,
+        limitations=tuple(limitations),
+        redacted_field_count=redacted,
+        redaction_categories=tuple(categories),
+        sanitization_failed=failed,
+        files_read=files_read,
+        includes_followed=ctx.followed,
+        packages_merged=tuple(merged),
+        not_read=tuple(name for name in NOT_READ_NAMES if name in names),
+        audit=audit,
+    )
+
+
+# ---------------------------------------------------------------------------
+# HAMCP-642: the native reader as the internal consumers see it.
+#
+# The recorder settings, the configuration definitions and the dependency
+# index each read one fixed path at a time. Each purpose fixes its own paths
+# and audit event; a path outside the purpose is refused before any read.
+
+YAML_CONFIG_PATHS = frozenset({"recorder", "homeassistant.packages", "homeassistant"})
+DEFINITION_YAML_PATHS = frozenset({
+    "template", "sql", "group", "utility_meter", "sensor", "binary_sensor",
+    "homeassistant.packages", "homeassistant",
+})
+DEPENDENCY_YAML_PATHS = frozenset({
+    "template", "script", "homeassistant.packages", "homeassistant",
+})
+NATIVE_YAML_READER_PURPOSES = {
+    "recorder_settings": (YAML_CONFIG_PATHS, "recorder_settings_yaml_read"),
+    "configuration_definitions": (DEFINITION_YAML_PATHS, "configuration_definitions_yaml_read"),
+    "dependency_index": (DEPENDENCY_YAML_PATHS, "dependency_index_yaml_read"),
+}
+NATIVE_YAML_PROVIDER = "mounted_configuration"
+NATIVE_YAML_SOURCE = "mount"
+_PROVENANCE = (
+    "configuration mount; includes and packages followed inside the mount; "
+    "!secret and !env_var never resolved; no fallback"
+)
+_NATIVE_SEAL_VOCABULARY = BASE_SEAL_VOCABULARY | frozenset({
+    "file", "yaml_path", "source", "found", "value", "completeness", "limitations",
+    "redaction", "redacted_field_count", "categories", "includes_followed",
+    "files_read", "packages_merged", "not_read",
+    ROOT_FILE, NATIVE_YAML_SOURCE, "complete", "partial",
+    "package_merge_shape_inferred", "path_through_list_unsupported",
+    "include_not_read_on_path", "include_not_followed_truncated",
+    *NOT_READ_NAMES,
+})
+_FAILURE_BY_CAUSE = {
+    "missing": "yaml_file_not_found",
+    "mount_unavailable": "yaml_file_not_found",
+    "parse_error": "yaml_parse_error",
+    "alias_cycle": "yaml_parse_error",
+}
+
+
+class NativeEnvelopeFailed(Exception):
+    """The sealed envelope could not be built; the read fails closed."""
+
+
+def native_yaml_envelope(
+    result: YamlPathResult, yaml_path: str, known_secrets: tuple[str, ...]
+) -> dict[str, Any]:
+    """The client-visible body of one native read, every field sealed (H1/H4).
+
+    Raises ``NativeEnvelopeFailed`` when the read failed or its value could
+    not be accounted for, so no caller returns an unsealed or half-redacted
+    body.
+    """
+
+    if result.outcome != "read" or result.sanitization_failed:
+        raise NativeEnvelopeFailed()
+    body: dict[str, Any] = {
+        "file": ROOT_FILE,
+        "yaml_path": project_path(yaml_path.split("."), known_secrets),
+        "source": NATIVE_YAML_SOURCE,
+        "found": result.found,
+        "value": None,
+        "completeness": "partial" if result.partial else "complete",
+        "includes_followed": result.includes_followed,
+        "files_read": list(result.files_read),
+        "packages_merged": list(result.packages_merged),
+        "not_read": list(result.not_read),
+        "limitations": list(result.limitations),
+    }
+    try:
+        fields, sealed, sealed_categories = seal(body, known_secrets, _NATIVE_SEAL_VOCABULARY)
+        redacted = result.redacted_field_count + sealed
+        categories = set(result.redaction_categories) | sealed_categories
+        if redacted:
+            fields["completeness"] = "partial"
+        summary, _count, _categories = seal(
+            {"redaction": {"redacted_field_count": redacted, "categories": sorted(categories)}},
+            known_secrets,
+        )
+    except SealFailed:
+        raise NativeEnvelopeFailed() from None
+    envelope = dict(fields)
+    envelope["value"] = result.value
+    envelope["redaction"] = summary["redaction"]
+    return envelope
+
+
+@dataclass(frozen=True)
+class NativeYamlReader:
+    """One fixed native YAML reader for one purpose's closed path set."""
+
+    read: Callable[[str], Any]
+    current: Callable[[], bool]
+    provenance: str
+    purpose: str | None = None
+
+
+def _failed(code: str, category: str) -> dict[str, Any]:
+    return {"success": False, "error_code": code, "details": {"failure_category": category}}
+
+
+async def read_native_yaml_path(
+    yaml_path: str,
+    known_secrets: tuple[str, ...],
+    bases: tuple[tuple[str, str], ...],
+    clock: Callable[[], float],
+) -> tuple[dict[str, Any], str, int]:
+    """One native read as the reply dict, its audit status and files read.
+
+    The one body of every native YAML read: the reply is ``success`` with the
+    sealed envelope as ``data``, or a closed failure code and category. No
+    argument check happens here; each caller fixes its own path rule first.
+    """
+
+    result = await asyncio.to_thread(
+        read_yaml_path, yaml_path=yaml_path, known_secrets=known_secrets,
+        bases=bases, clock=clock,
+    )
+    files = len(result.files_read)
+    if result.outcome != "read":
+        code = _FAILURE_BY_CAUSE.get(result.cause or "", "yaml_read_failed")
+        return _failed(code, "source_failed"), "failed_or_cancelled", files
+    try:
+        data = native_yaml_envelope(result, yaml_path, known_secrets)
+    except NativeEnvelopeFailed:
+        return _failed("yaml_read_failed", "sanitization_failed"), "failed_or_cancelled", files
+    outcome = {
+        "success": True,
+        "metadata": {"provider": NATIVE_YAML_PROVIDER, "fallback_occurred": False},
+        "data": data,
+    }
+    return outcome, "success", files
+
+
+def native_yaml_config_reader(
+    *,
+    audit: Any = None,
+    purpose: str = "recorder_settings",
+    known_secrets: tuple[str, ...] = (),
+    bases: tuple[tuple[str, str], ...] = DEFAULT_BASES,
+    clock: Callable[[], float] = time.monotonic,
+) -> NativeYamlReader | None:
+    """The reader for one purpose, or None for an unknown purpose.
+
+    Replaces the gateway's ``yaml_config_reader`` route: same fixed paths and
+    audit events, same reply envelope, no upstream dispatch. Includes and
+    packages are followed inside the mount; a secret or environment variable
+    is named, never resolved; ``secrets.yaml`` is never opened.
+    """
+
+    if type(purpose) is not str or purpose not in NATIVE_YAML_READER_PURPOSES:
+        return None
+    allowed_paths, event = NATIVE_YAML_READER_PURPOSES[purpose]
+    secrets = tuple(secret for secret in known_secrets if secret)
+
+    async def read(yaml_path: str) -> dict[str, Any]:
+        outcome: dict[str, Any] = {}
+        telemetry = current_telemetry()
+        status = "failed_or_cancelled"
+        files = 0
+        try:
+            if type(yaml_path) is not str or yaml_path not in allowed_paths:
+                outcome = _failed("yaml_read_failed", "argument_validation")
+                return outcome
+            outcome, status, files = await read_native_yaml_path(
+                yaml_path, secrets, bases, clock
+            )
+            return outcome
+        finally:
+            if audit is not None:
+                audit.write({
+                    "event": event,
+                    "request_id": telemetry.request_id if telemetry else None,
+                    "provider": NATIVE_YAML_PROVIDER,
+                    "yaml_path": yaml_path if yaml_path in allowed_paths else None,
+                    "result_status": status,
+                    "files_read": files,
+                    "provider_dispatch_count": 0,
+                    "fallback_occurred": False,
+                })
+
+    return NativeYamlReader(
+        read=read, current=lambda: True, provenance=_PROVENANCE, purpose=purpose,
+    )
+
+# ---------------------------------------------------------------------------
+# HAMCP-642: the raw source of one blueprint (the text rule).
+
+
+BLUEPRINT_SOURCE_DOMAINS = ("automation", "script")
+_BLUEPRINT_SOURCE_EXTS = (".yaml", ".yml")
+
+
+@dataclass(frozen=True, slots=True)
+class BlueprintSourceResult:
+    """One blueprint file read as text.
+
+    ``outcome`` is ``read``, ``not_found``, ``refused`` or ``source_failed``.
+    ``text`` is the whole file with the strict sanitizer applied and no cut;
+    the caller bounds its own reply. A reference such as ``!secret`` or
+    ``!input`` is source text here, never resolved: the file is not parsed.
+    """
+
+    outcome: str
+    cause: str | None
+    basis: str | None
+    relative_path: str | None
+    text: str | None
+    sanitization_failed: bool
+
+
+def _blueprint_source_failure(outcome: str, cause: str) -> BlueprintSourceResult:
+    return BlueprintSourceResult(outcome, cause, None, None, None, False)
+
+
+def read_blueprint_source(
+    *,
+    domain: str,
+    path: str,
+    known_secrets: tuple[str, ...] = (),
+    bases: tuple[tuple[str, str], ...] = DEFAULT_BASES,
+    clock: Callable[[], float] = time.monotonic,
+    proc_dir: str = "/proc/self/fd",
+) -> BlueprintSourceResult:
+    """The sanitized text of one blueprint file under ``blueprints/<domain>``.
+
+    The same confined open as every other file of this module: realpath inside
+    the domain directory, no symlink at the last component, a regular file
+    whose descriptor resolves to the checked path, the deny floor and the
+    ``secrets`` names refused before any open, and the file size bounded.
+    Nothing is parsed, included or resolved. The text goes through the strict
+    sanitizer whole; a failed pass returns no text.
+    """
+
+    if (
+        type(domain) is not str
+        or domain not in BLUEPRINT_SOURCE_DOMAINS
+        or type(path) is not str
+        or not path
+        or "\x00" in path
+    ):
+        return _blueprint_source_failure("refused", "argument_validation")
+    ctx = _Context(clock, proc_dir, _loader_class(_DEFAULT_LOADER_BASE))
+    try:
+        _probe_root(ctx, tuple(bases))
+        bound = os.path.realpath(os.path.join(ctx.real_root, "blueprints", domain))
+        if not _inside(bound, ctx.real_root):
+            return _blueprint_source_failure("refused", "outside_root")
+        resolved = _admit(
+            ctx,
+            os.path.join(ctx.base, "blueprints", domain, path),
+            "/".join(("blueprints", domain, path)),
+            (),
+            "blueprint",
+            bound,
+            _BLUEPRINT_SOURCE_EXTS,
+        )
+        raw = _read(ctx, resolved)
+    except _SourceFailed as exc:
+        return _blueprint_source_failure("source_failed", exc.cause)
+    except _Skip as skip:
+        outcome = "not_found" if skip.cause == "missing" else "refused"
+        return _blueprint_source_failure(outcome, skip.cause)
+    except Exception as exc:  # noqa: BLE001 - fail closed; type name only.
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "config_blueprint_source_read_failed",
+            "Blueprint source read failed unexpectedly.",
+            context={"error_type": type(exc).__name__},
+        )
+        return _blueprint_source_failure("source_failed", "internal")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return _blueprint_source_failure("refused", "not_utf8")
+    sanitation = sanitize_untrusted_data(text, known_secrets=tuple(s for s in known_secrets if s))
+    relative = os.path.relpath(resolved, bound).replace(os.sep, "/")
+    if sanitation.failed_closed or not isinstance(sanitation.value, str):
+        return BlueprintSourceResult(
+            "read", None, ctx.basis, relative, None, True
+        )
+    return BlueprintSourceResult("read", None, ctx.basis, relative, sanitation.value, False)

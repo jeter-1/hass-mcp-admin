@@ -34,7 +34,7 @@ async def get_configuration_definitions(
     and the running Core and whether they match. Any unreadable source makes
     the result partial with reasons. Never changes, reloads or creates anything.
     """
-    metadata = {"provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+    metadata = {"provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
                 "fallback_occurred": False}
 
     async def action():
