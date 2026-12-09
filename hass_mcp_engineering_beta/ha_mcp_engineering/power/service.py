@@ -50,9 +50,9 @@ class PowerRuntime:
             raise PowerRefusal("power_service_unavailable")
         return self.service
 
-    def configure(self, settings, core_runtime, read_gateway, *, audit=None):
+    def configure(self, settings, core_runtime, rest_client, websocket_client, *, audit=None):
         self.service = PowerService(settings.governance_path,
-                                    PowerProvider.configured(settings, read_gateway),
+                                    PowerProvider.configured(settings, rest_client, websocket_client),
                                     PowerCoreAuthority(core_runtime), audit=audit)
 
 

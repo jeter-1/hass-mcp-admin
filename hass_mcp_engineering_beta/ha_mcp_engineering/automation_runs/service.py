@@ -33,6 +33,9 @@ from . import contracts as c
 ONE_US = timedelta(microseconds=1)
 MIN_SPLIT = timedelta(seconds=c.MIN_SPLIT_SECONDS)
 # The longest run time a row can carry: aware UTC at microsecond precision.
+# What "complete" covers (HAMCP-647b): the logbook fetch budget held. It is not a
+# claim that every run happened or was kept; completeness_notes names the gaps.
+COMPLETE_SCOPE = "logbook_fetch_budget"
 LONGEST_WHEN = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=timezone.utc)
 
 
@@ -232,6 +235,7 @@ def _result(mode, window, ids, totals, incomplete, reasons, uncovered, ignored, 
         "requests": {"logbook_gets": gets, "states_gets": int(all_mode),
                      "max_logbook_gets": max_gets, "max_seconds": max_seconds},
         "complete": not reasons,
+        "complete_scope": COMPLETE_SCOPE,
         "partial_reasons": reasons,
         "uncovered": uncovered,
         "completeness_notes": notes,

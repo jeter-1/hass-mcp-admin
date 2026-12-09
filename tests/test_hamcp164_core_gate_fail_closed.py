@@ -128,6 +128,7 @@ STATIC_CORE_TABLE = {
     "get_history_slices": MAPPED,
     "get_incident_logs": DOWNSTREAM,
     "get_blueprint": MOUNTED,
+    "ha_config_get_yaml": MOUNTED,  # HAMCP-642: the native mount reader
     "get_change_plan": LOCAL,
     "get_core_log_history": SUPERVISOR,
     "get_dashboard_config": MAPPED,
@@ -292,7 +293,7 @@ class StaticCoreTableTests(unittest.TestCase):
     """The complete reviewed inventory is pinned."""
 
     def test_every_static_tool_is_classified_exactly(self):
-        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 113)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
+        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 114)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
         self.assertEqual(set(STATIC_CORE_TABLE), set(ENGINEERING_STATIC_TOOL_NAMES))
         for name, expected in sorted(STATIC_CORE_TABLE.items()):
             route = static_tool_core_route(name, {})
@@ -317,7 +318,7 @@ class StaticCoreTableTests(unittest.TestCase):
 
     def test_allowlist_is_the_reviewed_closed_set(self):
         self.assertEqual(set(CORE_INDEPENDENT_STATIC_TOOLS), ALLOWLISTED)
-        self.assertEqual(len(ALLOWLISTED), 24)  # + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
+        self.assertEqual(len(ALLOWLISTED), 25)  # + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
         self.assertIsInstance(CORE_INDEPENDENT_STATIC_TOOLS, MappingProxyType)
         with self.assertRaises(TypeError):
             CORE_INDEPENDENT_STATIC_TOOLS["synthetic"] = CORE_INDEPENDENT_STATIC_TOOLS[
@@ -404,8 +405,15 @@ class StaticCoreTableTests(unittest.TestCase):
         # static and delegated is an internal-only route a native tool replaces;
         # each keeps its own requirement set.
         overlap = set(DELEGATED_CORE_REQUIREMENTS) & set(ENGINEERING_STATIC_TOOL_NAMES)
-        self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS))
-        for name in overlap:
+        # HAMCP-642: ha_config_get_yaml is now a Core-independent native static
+        # tool (the mount reader); its delegated optional route keeps its own
+        # requirement set until HAMCP-652 retires it.
+        native_and_delegated = {"ha_config_get_yaml"}
+        self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS) | native_and_delegated)
+        for name in native_and_delegated:
+            self.assertIn(name, CORE_INDEPENDENT_STATIC_TOOLS)
+            self.assertNotIn(name, STATIC_TOOL_CORE_REQUIREMENTS)
+        for name in overlap - native_and_delegated:
             self.assertNotEqual(DELEGATED_CORE_REQUIREMENTS[name], STATIC_TOOL_CORE_REQUIREMENTS[name])
         for name, values in DELEGATED_CORE_REQUIREMENTS.items():
             with self.subTest(tool=name):

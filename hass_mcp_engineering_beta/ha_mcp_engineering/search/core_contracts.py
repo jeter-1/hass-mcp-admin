@@ -200,6 +200,9 @@ MAX_SCENE_ENTITIES = 1_000
 # (``governance/dashboard_metadata.py`` ``URL_PATH_PATTERN``; a test binds
 # the two). A listed row outside it is not read.
 URL_PATH = re.compile(r"[a-z0-9_-]{1,256}\Z")
+# HAMCP-601: a config entry id (``governance/helper_options.ENTRY_ID_PATTERN``;
+# a test binds the two).
+CONFIG_ENTRY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
 # HAMCP-591: a category ``scope`` (the frontend sends ``automation``,
 # ``script``, ``scene`` and ``helpers``).
 CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\Z")
@@ -344,6 +347,12 @@ READS = MappingProxyType({
         # The whole item list of one to-do list (``get_todo_items``), not the counts.
         CoreRead("todo_item_rows", "websocket", "todo/item/list", BASIC_WEBSOCKET, False,
                  "todo_item_rows", argument=STRICT_ENTITY_ID),
+        # HAMCP-601: one entry's subentries (``list_config_entries`` with
+        # ``include_subentries``). Admin only in Core 2026.12.0
+        # (``require_admin``): a non-admin token is refused. Core's command
+        # returns the subentry id, type, title and unique id, never its data.
+        CoreRead("config_entry_subentries", "websocket", "config_entries/subentries/list",
+                 BASIC_WEBSOCKET, False, "subentry_rows", argument=CONFIG_ENTRY_ID),
         # One calendar's events in one window (``get_calendar_events``): Core's
         # calendar events view needs ``start`` and ``end`` query values.
         CoreRead("calendar_events", "rest", "GET /calendars/{entity_id}?start&end", BASIC_REST, False,
@@ -590,6 +599,16 @@ def todo_item_rows_payload(entity_id) -> dict:
             or read.argument.fullmatch(entity_id) is None):
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "entity_id": entity_id}
+
+
+def config_entry_subentries_payload(entry_id) -> dict:
+    """HAMCP-601: one ``config_entries/subentries/list`` read for one config
+    entry; refuses an entry id outside the entry id grammar."""
+
+    read = READS["config_entry_subentries"]
+    if type(entry_id) is not str or read.argument.fullmatch(entry_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entry_id": entry_id}
 
 
 def scene_config_argument(config_id) -> str:
