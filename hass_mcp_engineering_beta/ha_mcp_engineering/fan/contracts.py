@@ -32,6 +32,10 @@ FAN_RELEASES = {
 FAN_CONTRACTS = tuple(item[2] for item in FAN_RELEASES.values())
 FAN_SEMANTIC_CONTRACTS = {version: "ha-mcp-" + version + "-single-fan-v2"
                           for version in FAN_RELEASES}
+# HAMCP-638: the Core-native contract.  No ha-mcp release is involved, so one
+# string covers every Core; the signed Core binding on the receipt carries the
+# Core identity.  The ha-mcp contracts above stay recoverable and never dispatch.
+FAN_NATIVE_CONTRACT = "core-native-single-fan-v1"
 PROVIDER = "upstream_typed_fan"
 CORE_REQUIREMENTS = (
     "core.direct_entity_state_read", "core.state_service_discovery",
@@ -49,6 +53,7 @@ def digest(value: object) -> str:
 # Provider admission failures, raised before any upstream tools/call.
 ADMISSION_REFUSALS = frozenset({
     "provider_identity_unavailable", "provider_contract_mismatch", "provider_admission_failed",
+    "provider_unavailable", "provider_timeout",
 })
 
 

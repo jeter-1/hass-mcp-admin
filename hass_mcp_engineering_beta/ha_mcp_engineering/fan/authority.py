@@ -36,8 +36,10 @@ class FanCoreAuthority:
                 )
         # Preserve the exact shipped contract, including historical recovery.
         # Do not add future releases here or reinterpret a legacy receipt.
+        # Only a receipt that already carries a legacy contract may take this
+        # branch; a new request (no contract, no signed route) never does.
         contract = getattr(prepared, "provider_contract", None)
-        if contract is not None and contract not in self.legacy_contracts:
+        if contract not in self.legacy_contracts:
             return None
         return self.runtime.acquire(
             CORE_REQUIREMENTS, expected_core_version=CORE_VERSION,

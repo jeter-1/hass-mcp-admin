@@ -142,17 +142,16 @@ def index_for(*shapes, version=SUPPORTED):
 
 
 class Hamcp327Base(unittest.IsolatedAsyncioTestCase):
-    version = typed.HelperTests.version
     shapes = ("exact", "bounded", "noise")
 
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.clock, self.core = typed.Clock(), typed.SignedCore()
-        self.transport = typed.HelperTransport(self.version)
+        self.transport = typed.HelperTransport()
         self.use_index(index_for(*self.shapes))
         # The service's default reader is the shipped production reader.
-        self.service = HelperService(self.tmp.name, HelperProvider(self.transport, lambda *a: self.transport.authority),
+        self.service = HelperService(self.tmp.name, self.transport.provider(HelperProvider),
                                      HelperCoreAuthority(self.core), now=self.clock, sleep=self.clock.sleep)
         self.addAsyncCleanup(self.service.close)
         self.telemetry, token = begin_request("hamcp327-helper-request")
@@ -172,7 +171,9 @@ class Hamcp327Base(unittest.IsolatedAsyncioTestCase):
         return await self.service.control(request)
 
     def dispatches(self):
-        return [args for tool, args in self.transport.calls if tool == "ha_call_service"]
+        return [{"domain": payload["domain"], "service": payload["service"],
+                 "entity_id": payload["target"]["entity_id"],
+                 "data": payload.get("service_data", {})} for payload in self.transport.sent]
 
     async def assert_asks(self, request, reason):
         result = await self.call(request)

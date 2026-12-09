@@ -7,7 +7,7 @@ import binascii
 import hashlib
 import json
 
-from .power.contracts import POWER_CONTRACTS, POWER_SEMANTIC_CONTRACTS
+from .power.contracts import POWER_CONTRACTS, POWER_NATIVE_CONTRACT, POWER_SEMANTIC_CONTRACTS
 from .helper_value.contracts import HELPER_CONTRACTS
 from .device_configuration.contracts import PROVIDER as DEVICE_CONFIGURATION_PROVIDER
 from .device_configuration.contracts import PROVIDER_CONTRACT as DEVICE_CONFIGURATION_PROVIDER_CONTRACT
@@ -15,7 +15,7 @@ from .device_configuration.contracts import PROVIDER_CONTRACT as DEVICE_CONFIGUR
 from typing import Any
 
 from .errors import InvalidRequestError
-from .fan.contracts import CORE_VERSION, FAN_CONTRACTS, FAN_RELEASES, FAN_SEMANTIC_CONTRACTS
+from .fan.contracts import CORE_VERSION, FAN_CONTRACTS, FAN_NATIVE_CONTRACT, FAN_SEMANTIC_CONTRACTS
 
 from .version import (
     BUILD_DIRTY,
@@ -1552,21 +1552,21 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "control_power", "capability": "typed_power_execution",
         "required_semantics": "One exact light/switch ON/OFF action under connector authority, durable ownership and independent HA state verification.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_power", "fallback_policy": "none",
         "completeness": "reported_state_only_physical_feedback_not_verified",
-        "security_justification": "Separate compiled power contracts fix target, ON/OFF service and empty data. No generic services or uncertain-action replay.",
+        "security_justification": "The compiled native power contract fixes target, ON/OFF service and empty data over Core state, the Core service table and one closed call_service payload. No ha-mcp tool, generic service or uncertain-action replay.",
         "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": ", ".join((*POWER_CONTRACTS, *POWER_SEMANTIC_CONTRACTS.values())),
-        "core_applicability": "explicit_signed_core.typed_power_operation_or_exact_legacy_core_2026.9.2",
+        "trust_profile": ", ".join((POWER_NATIVE_CONTRACT, *POWER_CONTRACTS, *POWER_SEMANTIC_CONTRACTS.values())),
+        "core_applicability": "explicit_signed_core.typed_power_operation_only",
     },
     {
         "tool": "control_helper", "capability": "typed_helper_value_execution",
         "required_semantics": "One exact helper value change or transition (input_boolean, input_select, input_number, input_text, input_datetime, input_button, counter, timer) validated against live attributes, under connector authority, durable ownership and independent readback.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_helper_value", "fallback_policy": "none",
         "completeness": "reported_state_only_consumer_coverage_incomplete",
-        "security_justification": "A closed per-domain service allowlist fixes target, service and data keys. No generic services, arbitrary data or uncertain-action replay. Exact safety-critical dependency evidence requires a model-conveyed chat confirmation before any declaration.",
+        "security_justification": "A closed per-domain service allowlist fixes target, service and data keys over Core state, the Core service table and one closed call_service payload. No ha-mcp tool, generic services, arbitrary data or uncertain-action replay. Exact safety-critical dependency evidence requires a model-conveyed chat confirmation before any declaration.",
         "trust_mode": "reviewed_argument_constrained",
         "trust_profile": ", ".join(HELPER_CONTRACTS),
         "core_applicability": "explicit_signed_core.typed_helper_value_operation_only",
@@ -1586,20 +1586,22 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "tool": "control_fan",
         "capability": "typed_fan_execution",
         "required_semantics": "One exact fan action under authenticated connector authority, durable ownership and independent state/percentage verification.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
-        "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable",
+        "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_fan",
         "completeness": "reported_state_only_physical_feedback_not_verified",
         "fallback_policy": "none",
         "security_justification": (
-            f"Signed Core operation applicability or legacy Core {CORE_VERSION}/ha-mcp "
-            f"{', '.join(FAN_RELEASES)} fan contracts fix target, service and arguments; "
-            "the execution receipt identifies the selected exact contract. Generic "
-            "services remain closed and uncertain dispatch is reconciled without replay."
+            "The signed Core operation applicability and the compiled native fan contract fix "
+            "target, service and arguments: one Core state read, the Core service table, and one "
+            "closed call_service payload with the entity as target. No ha-mcp tool is called. "
+            "The execution receipt identifies the selected exact contract. Generic services "
+            "remain closed and uncertain dispatch is reconciled without replay. Receipts "
+            "written by the earlier ha-mcp path stay readable for recovery only."
         ),
         "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": ", ".join((*FAN_CONTRACTS, *FAN_SEMANTIC_CONTRACTS.values())),
-        "core_applicability": "explicit_signed_core.typed_fan_operation_or_exact_legacy_core_2026.9.2",
+        "trust_profile": ", ".join((FAN_NATIVE_CONTRACT, *FAN_CONTRACTS, *FAN_SEMANTIC_CONTRACTS.values())),
+        "core_applicability": "explicit_signed_core.typed_fan_operation_only",
     },
     {
         "tool": "ha_get_system_health",

@@ -741,8 +741,10 @@ class _FanPowerProofCases(_ProofAssertions):
         self.assertEqual(self.transport.writes, 0)
 
     async def test_b8_authority_retired_before_send_is_proven_not_sent(self):
+        # HAMCP-638: the controls dispatch on the signed Core authority (no ha-mcp
+        # authority token remains); retiring it at intent is the same fact.
         def retire():
-            self.transport.authority = "retired"
+            self.core.allowed = False
         result, events = await self.run_at_intent(retire)
         self.assert_proven_not_sent(result, events)
         self.assertEqual(self.transport.writes, 0)
@@ -752,16 +754,16 @@ class _FanPowerProofCases(_ProofAssertions):
         # tools/call: a refusal there is never the b8 not-sent row.
         self.kind = self.kind_type(self)
         await self.kind.build()
-        original = self.transport.execute_read
+        original = self.transport.ws.command
 
-        async def execute_read(tool, args, **kwargs):
+        async def command(payload):
             writes = self.transport.writes
-            value = await original(tool, args, **kwargs)
+            value = await original(payload)
             if self.transport.writes > writes:
-                self.transport.authority = "retired"
+                self.core.allowed = False
             return value
 
-        self.transport.execute_read = execute_read
+        self.transport.ws.command = command
         request = self.kind.request(self)
         self.kind.bind(self, request)
         result = await self.service.control(request)

@@ -4655,7 +4655,7 @@
       "state: light/switch on or off"
      ],
      "policy": "authenticated_exact_light_switch_operation",
-     "admission": "Core profile core.typed_power_operation (signed) or exact legacy Core 2026.9.2",
+     "admission": "Core profile core.typed_power_operation (signed only; native Core dispatch, no ha-mcp tool)",
      "detail": "One exact ON/OFF action; reported-state verification only, physical feedback not verified.",
      "refs": [
       {
@@ -4664,7 +4664,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "anchor": "explicit_signed_core.typed_power_operation_or_exact_legacy_core_2026.9.2"
+       "anchor": "explicit_signed_core.typed_power_operation_only"
       }
      ]
     },
@@ -4712,7 +4712,7 @@
       "state: fan on, off or percentage"
      ],
      "policy": "authenticated_exact_fan_operation",
-     "admission": "Core profile core.typed_fan_operation (signed) or exact legacy Core 2026.9.2",
+     "admission": "Core profile core.typed_fan_operation (signed only; native Core dispatch, no ha-mcp tool; legacy receipts stay readable for recovery)",
      "detail": "One exact fan action; state and percentage verification, physical feedback not verified.",
      "refs": [
       {
@@ -4721,7 +4721,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-       "anchor": "explicit_signed_core.typed_fan_operation_or_exact_legacy_core_2026.9.2"
+       "anchor": "explicit_signed_core.typed_fan_operation_only"
       }
      ]
     }
@@ -7847,7 +7847,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "84037d8b2ed7c746f3d7130f2892d4cea5a3901e76886f5df6126ea0d338c105",
+   "fingerprint": "7f94f34bb8e4ac89a31ee9e732846509c0760296294f4aa2189998440bcc9dc2",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7922,9 +7922,9 @@
     "provider_matrix:compare_automation_baselines": "86e8c20eabd39f36",
     "provider_matrix:configuration_integrity_analysis": "59d92cd85ba3771e",
     "provider_matrix:control_device_configuration": "2072d7fe4b9f2191",
-    "provider_matrix:control_fan": "38ad08c3181fbe0a",
-    "provider_matrix:control_helper": "1fe7658d73bda4fe",
-    "provider_matrix:control_power": "07107e880ef9495d",
+    "provider_matrix:control_fan": "f23409c8497747b1",
+    "provider_matrix:control_helper": "6b58df34a861583f",
+    "provider_matrix:control_power": "edbced02255002d4",
     "provider_matrix:dashboard_integrity_analysis": "672e9d35dfc77afa",
     "provider_matrix:get_assistant_exposure": "46c7ef281c5cb607",
     "provider_matrix:get_automation_run_counts": "f4939a817bc72fc2",

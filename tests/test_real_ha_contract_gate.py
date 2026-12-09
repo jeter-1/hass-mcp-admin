@@ -1509,7 +1509,9 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn("class SyntheticFan(FanEntity)", fan_source)
         self.assertIn("async def async_set_percentage", fan_source)
         lane = CONTRACT_PATH.read_text()
-        self.assertIn("await _run_typed_fan_contract(configured, core_runtime, read_gateway)", lane)
+        self.assertIn("await _run_typed_fan_contract(configured, core_runtime)", lane)
+        # HAMCP-638: the fan control reaches Core directly, never through ha-mcp.
+        self.assertIn("FanProvider.configured(configured, HomeAssistantRestClient(configured)", lane)
         self.assertIn('assert receipt["provider_attempt_count"] == 1', lane)
         self.assertIn('assert duplicate == receipt', lane)
         self.assertIn('assert readback.baseline["state"] == "off"', lane)

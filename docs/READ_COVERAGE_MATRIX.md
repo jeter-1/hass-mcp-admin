@@ -807,10 +807,10 @@ Completeness: **complete**. Current state of any entity is exactly readable (get
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
-| `control_power` | state: light/switch on or off | authenticated_exact_light_switch_operation | Core profile core.typed_power_operation (signed) or exact legacy Core 2026.9.2 | One exact ON/OFF action; reported-state verification only, physical feedback not verified. | `capabilities.py` `"tool": "control_power", "category": "ordinary_runtime_action"`<br>`capabilities.py` `explicit_signed_core.typed_power_operation_or_exact_legacy_core_2026.9.2` |
+| `control_power` | state: light/switch on or off | authenticated_exact_light_switch_operation | Core profile core.typed_power_operation (signed only; native Core dispatch, no ha-mcp tool) | One exact ON/OFF action; reported-state verification only, physical feedback not verified. | `capabilities.py` `"tool": "control_power", "category": "ordinary_runtime_action"`<br>`capabilities.py` `explicit_signed_core.typed_power_operation_only` |
 | `control_helper` | state: helper value or transition (input_boolean, input_select, input_number, input_text, input_datetime, input_button, counter, timer) | authenticated_exact_helper_value_operation | Core profile core.typed_helper_value_operation (signed only; no legacy Core path) | One exact helper value change validated against live attributes; reported-state readback only, consumer coverage incomplete. | `capabilities.py` `"tool": "control_helper", "category": "ordinary_runtime_action"`<br>`capabilities.py` `explicit_signed_core.typed_helper_value_operation_only` |
 | `control_device_configuration` | state: one Matter device-configuration entity (select option, switch on/off, number value) matched to a signed (domain, platform, translation_key) triple | authenticated_exact_device_configuration_operation | Core profile core.device_configuration_entity_operation (signed only; registry seq 19 names it for Core 2026.11.0 and 2026.11.3 only; deployed registry state unknown; no legacy Core path) | One exact config-category entity change with a composite registry/device/state check before dispatch; exact reported-state readback only, physical feedback not verified. | `capabilities.py` `"tool": "control_device_configuration", "category": "ordinary_runtime_action"`<br>`capabilities.py` `explicit_signed_core.device_configuration_entity_operation_only` |
-| `control_fan` | state: fan on, off or percentage | authenticated_exact_fan_operation | Core profile core.typed_fan_operation (signed) or exact legacy Core 2026.9.2 | One exact fan action; state and percentage verification, physical feedback not verified. | `capabilities.py` `"tool": "control_fan", "category": "ordinary_runtime_action"`<br>`capabilities.py` `explicit_signed_core.typed_fan_operation_or_exact_legacy_core_2026.9.2` |
+| `control_fan` | state: fan on, off or percentage | authenticated_exact_fan_operation | Core profile core.typed_fan_operation (signed only; native Core dispatch, no ha-mcp tool; legacy receipts stay readable for recovery) | One exact fan action; state and percentage verification, physical feedback not verified. | `capabilities.py` `"tool": "control_fan", "category": "ordinary_runtime_action"`<br>`capabilities.py` `explicit_signed_core.typed_fan_operation_only` |
 
 <a id="services-catalog"></a>
 #### Service catalog (`services_catalog`)
@@ -1261,6 +1261,6 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 | tool_catalog | 217 | `fe495a4444d5240a` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 39 | `95353227bea8d70e` |
-| provider_registry | 302 | `84037d8b2ed7c746` |
+| provider_registry | 302 | `7f94f34bb8e4ac89` |
 
 <!-- END GENERATED -->
