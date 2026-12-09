@@ -20,8 +20,9 @@ HAMCP632_LIST_OLD = (
 )
 HAMCP632_LIST_NEW = (
     "    Returns an object: automation_id (the automation's entity_id: the one\n"
-    "    passed, or for an internal id the one the entity registry maps it to,\n"
-    "    else null with automation_id_unresolved_reason: not_in_entity_registry,\n"
+    "    passed when the entity registry knows it, or for an internal id the one\n"
+    "    the registry maps it to; else null; for an internal id that is not\n"
+    "    named, automation_id_unresolved_reason says why: not_in_entity_registry,\n"
     "    ambiguous_in_entity_registry or entity_registry_unavailable), traces,\n"
     "    returned, total_available,\n"
 )
@@ -33,11 +34,11 @@ HAMCP632_GET_OLD = (
 HAMCP632_GET_NEW = (
     "    automation_id is the internal id or the entity_id\n"
     "    (automation.<object_id>, resolved through the entity registry).\n"
-    "    metadata.automation_id is the automation's entity_id: the one passed, or\n"
-    "    for an internal id the one the entity registry maps it to; else it is\n"
-    "    omitted and metadata.automation_id_unresolved_reason says why\n"
-    "    (not_in_entity_registry, ambiguous_in_entity_registry or\n"
-    "    entity_registry_unavailable).\n"
+    "    metadata.automation_id is the automation's entity_id: the one passed when\n"
+    "    the entity registry knows it, or for an internal id the one the registry\n"
+    "    maps it to; else it is omitted. For an internal id that is not named,\n"
+    "    metadata.automation_id_unresolved_reason says why (not_in_entity_registry,\n"
+    "    ambiguous_in_entity_registry or entity_registry_unavailable).\n"
 )
 
 

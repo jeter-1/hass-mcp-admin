@@ -1467,8 +1467,9 @@ async def list_automation_traces(
     the default, or 'oldest'); has_more says whether runs remain past this
     page.
     Returns an object: automation_id (the automation's entity_id: the one
-    passed, or for an internal id the one the entity registry maps it to,
-    else null with automation_id_unresolved_reason: not_in_entity_registry,
+    passed when the entity registry knows it, or for an internal id the one
+    the registry maps it to; else null; for an internal id that is not
+    named, automation_id_unresolved_reason says why: not_in_entity_registry,
     ambiguous_in_entity_registry or entity_registry_unavailable), traces,
     returned, total_available,
     offset, order, has_more, source_truncated and retention. Core keeps only
@@ -1676,11 +1677,11 @@ async def get_automation_trace(
     step's path and result, and with view="full" its variables.
     automation_id is the internal id or the entity_id
     (automation.<object_id>, resolved through the entity registry).
-    metadata.automation_id is the automation's entity_id: the one passed, or
-    for an internal id the one the entity registry maps it to; else it is
-    omitted and metadata.automation_id_unresolved_reason says why
-    (not_in_entity_registry, ambiguous_in_entity_registry or
-    entity_registry_unavailable).
+    metadata.automation_id is the automation's entity_id: the one passed when
+    the entity registry knows it, or for an internal id the one the registry
+    maps it to; else it is omitted. For an internal id that is not named,
+    metadata.automation_id_unresolved_reason says why (not_in_entity_registry,
+    ambiguous_in_entity_registry or entity_registry_unavailable).
     view="summary" (the default) returns the trigger, the branches taken and
     one bounded row per step, without variable values, service data or
     config; a long summary pages, so pass integrity.next_cursor until it is

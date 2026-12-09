@@ -6,7 +6,9 @@ returned ``automation_id: null`` when called with the automation's config id
 drafted here, for ``list_automation_traces`` (``data.automation_id``) and
 ``get_automation_trace`` (``metadata.automation_id``):
 
-* an entity_id argument is echoed as before, with no reason key;
+* an entity_id argument the registry knows is echoed as before, with no reason
+  key; one it does not know is not echoed and carries no reason key either (the
+  reason key is only for a config id that is not named);
 * a config id the entity registry maps to an automation entity (its
   ``unique_id``) reports that entity_id;
 * a config id the registry does not know reports null and says why in
@@ -101,6 +103,11 @@ class ListAutomationTraces(Reads):
         self.assertEqual(data["automation_id"], ENTITY_ID)
         self.assertNotIn("automation_id_unresolved_reason", data)
 
+    async def test_an_unregistered_entity_id_is_not_echoed_and_has_no_reason_key(self):
+        data = await self.listed("automation.synthetic_unregistered")
+        self.assertIsNone(data["automation_id"])
+        self.assertNotIn("automation_id_unresolved_reason", data)
+
     async def test_the_config_id_never_resolves_to_a_non_automation_entity(self):
         registry = [{"entity_id": "light.synthetic_hall", "unique_id": CONFIG_ID, "platform": "hue"}]
         data = await self.listed(CONFIG_ID, registry)
@@ -121,6 +128,11 @@ class GetAutomationTrace(Reads):
     async def test_an_entity_id_is_echoed_as_before(self):
         metadata = await self.traced(ENTITY_ID)
         self.assertEqual(metadata["automation_id"], ENTITY_ID)
+        self.assertNotIn("automation_id_unresolved_reason", metadata)
+
+    async def test_an_unregistered_entity_id_is_not_echoed_and_has_no_reason_key(self):
+        metadata = await self.traced("automation.synthetic_unregistered")
+        self.assertNotIn("automation_id", metadata)
         self.assertNotIn("automation_id_unresolved_reason", metadata)
 
 
