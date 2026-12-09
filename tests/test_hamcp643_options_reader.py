@@ -161,6 +161,53 @@ class ReadsTheFile(MountCase):
         self.assertEqual((c.disabled, c.ignored), (False, False))
         self.assertEqual(a.options, {"scan_interval": 30})
 
+    def test_a_base_that_is_not_a_directory_does_not_block_a_later_base(self):
+        # D48 / isdir_removed: a non-directory base is skipped; the next base is read.
+        self.put(envelope([entry()]))
+        with tempfile.TemporaryDirectory(prefix="hamcp643-notdir-") as scratch:
+            not_a_directory = Path(scratch) / "a-file"
+            not_a_directory.write_text("not a directory")
+            bases = ((os.fspath(not_a_directory), "mount_homeassistant"), (os.fspath(self.base), "mount_config"))
+            with patch.object(reader, "_BASES", bases):
+                result = reader.read_entry_options()
+        self.assertEqual((result.status, result.cause, result.basis), ("read", None, "mount_config"))
+
+    def test_any_disable_reason_marks_an_entry_disabled(self):
+        # D48 / disabled_only_user: disabled_by is any string, not only "user".
+        result = self.read(
+            envelope(
+                [
+                    entry(ENTRY_A, disabled_by="integration"),
+                    entry(ENTRY_B, disabled_by="config_entry"),
+                    entry("01SYNTHETICENTRYC0000000003", disabled_by="user"),
+                    entry("01SYNTHETICENTRYD0000000004", disabled_by=None),
+                ]
+            )
+        )
+        flags = {key: stored.disabled for key, stored in result.entries.items()}
+        self.assertEqual(
+            flags,
+            {ENTRY_A: True, ENTRY_B: True, "01SYNTHETICENTRYC0000000003": True, "01SYNTHETICENTRYD0000000004": False},
+        )
+
+    def test_only_the_ignore_source_marks_an_entry_ignored(self):
+        # D48 / ignored_not_user: a source other than "user" and "ignore" is not ignored.
+        result = self.read(
+            envelope(
+                [
+                    entry(ENTRY_A, source="dhcp"),
+                    entry(ENTRY_B, source="ignore", options={}),
+                    entry("01SYNTHETICENTRYC0000000003", source="user"),
+                    entry("01SYNTHETICENTRYD0000000004", source="zeroconf"),
+                ]
+            )
+        )
+        flags = {key: stored.ignored for key, stored in result.entries.items()}
+        self.assertEqual(
+            flags,
+            {ENTRY_A: False, ENTRY_B: True, "01SYNTHETICENTRYC0000000003": False, "01SYNTHETICENTRYD0000000004": False},
+        )
+
     def test_the_base_is_resolved_like_the_configuration_read(self):
         self.put(envelope([entry()]))
         link = self.base.parent / (self.base.name + "-link")
@@ -602,6 +649,44 @@ class CanonicalNamesAndNonFiniteNumbers(MountCase):
             with self.subTest(name=name):
                 self.assertFalse(reader._key_denied(name))
 
+    def test_a_fourth_layer_of_percent_encoding_is_not_decoded(self):
+        # D48 / percent_four_rounds: the decode stops after three layers.
+        # my%25252548MAC -> ... -> my%48MAC after three; a fourth would give myHMAC.
+        name = "my%25252548MAC"
+        self.assertFalse(reader._key_denied(name))
+        stored = self.one({name: self.NEUTRAL})
+        self.assertEqual(stored.options[name], self.NEUTRAL)
+        self.assertEqual(stored.redacted, 0)
+
+    def test_a_denied_word_the_next_decode_consumes_is_still_withheld(self):
+        # D48 / no_intermediate_forms: hm%61c%2567 -> hmac%67 (a denied word) -> hmacg.
+        # Only the intermediate form shows the word.
+        name = "hm%61c%2567"
+        self.assertTrue(reader._key_denied(name))
+        self.assertIn("hmac%67", reader._key_forms(name))
+        stored = self.one({name: self.NEUTRAL})
+        self.assertIs(stored.options[name], reader.WITHHELD)
+        self.assertNotIn(self.NEUTRAL, repr(stored))
+
+    def test_a_percent_encoded_fullwidth_spelling_is_withheld(self):
+        # D48 / nfkc_of_raw: the NFKC form is taken of the decoded text, not of the raw key.
+        name = "%EF%BD%8D%EF%BD%99%EF%BC%A8%EF%BC%AD%EF%BC%A1%EF%BC%A3"  # ｍｙＨＭＡＣ
+        self.assertTrue(reader._key_denied(name))
+        stored = self.one({name: self.NEUTRAL})
+        self.assertIs(stored.options[name], reader.WITHHELD)
+        self.assertNotIn(self.NEUTRAL, repr(stored))
+
+    def test_a_denied_word_sequence_is_found_after_the_first_word(self):
+        # D48 / sequence_index_zero: the sequence may start at any word.
+        names = ["mySetupCode", "zoneSetupCode", "my_device_setup_code", "myApiKey", "x_access_key"]
+        for name in names:
+            with self.subTest(name=name):
+                self.assertTrue(reader._key_denied(name))
+        stored = self.one({"mySetupCode": self.NEUTRAL, "zoneSetupCode": self.NEUTRAL})
+        self.assertIs(stored.options["mySetupCode"], reader.WITHHELD)
+        self.assertIs(stored.options["zoneSetupCode"], reader.WITHHELD)
+        self.assertNotIn(self.NEUTRAL, repr(stored))
+
     def test_a_number_that_overflows_to_infinity_is_refused_whole(self):
         for literal in ("1e400", "-1e400", "1E+999", "-2.5e1000"):
             with self.subTest(literal=literal):
@@ -640,6 +725,27 @@ class Caps(MountCase):
             node, levels = node["n"] if "n" in node else None, levels + 1
         self.assertIs(node, reader.WITHHELD)
         self.assertLessEqual(levels, reader.MAX_DEPTH + 1)
+
+    def test_a_list_nested_past_the_depth_cap_is_cut_and_disclosed(self):
+        # D48 / depth_lists_uncapped: lists count toward the depth cap as mappings do.
+        nested: object = 1
+        for _ in range(reader.MAX_DEPTH + 1):
+            nested = [nested]
+        stored = self.one({"rows": nested})
+        self.assertTrue(stored.truncated)
+        node, levels = stored.options["rows"], 0
+        while isinstance(node, list):
+            node, levels = node[0], levels + 1
+        self.assertIs(node, reader.WITHHELD)
+        self.assertLessEqual(levels, reader.MAX_DEPTH)
+
+    def test_a_list_at_the_depth_cap_is_not_cut(self):
+        nested: object = 1
+        for _ in range(reader.MAX_DEPTH - 1):
+            nested = [nested]
+        stored = self.one({"rows": nested})
+        self.assertFalse(stored.truncated)
+        self.assertEqual(stored.options["rows"], nested)
 
     def test_a_mapping_at_the_depth_cap_is_not_cut(self):
         inner: dict = {"leaf": 1}
@@ -715,6 +821,38 @@ class Caps(MountCase):
         stored = self.one(self._options_of_exact_size(reader.MAX_ENTRY_BYTES + 1))
         self.assertTrue(stored.omitted)
         self.assertIsNone(stored.options)
+
+    @staticmethod
+    def _null_size(tree: dict) -> int:
+        """The JSON size with each withheld node as null, computed without the module."""
+
+        plain = {key: (None if value is reader.WITHHELD else value) for key, value in tree.items()}
+        return len(json.dumps(plain, separators=(",", ":")))
+
+    def test_a_withheld_node_counts_as_its_four_byte_null_in_the_size_cap(self):
+        # D48 / withheld_size_as_zero: the size is measured as the JSON sent, where a
+        # withheld value is null (4 bytes). A tree of exactly cap + 1 bytes is omitted.
+        template = {"setupCode": reader.WITHHELD} | {key: prose(8_000) for key in "abcd"} | {"e": ""}
+        gap = reader.MAX_ENTRY_BYTES + 1 - self._null_size(template)
+        self.assertTrue(0 <= gap < reader.MAX_STRING)
+        template["e"] = prose(gap, "Hallway thermostat note. ")
+        self.assertEqual(self._null_size(template), reader.MAX_ENTRY_BYTES + 1)
+        self.assertEqual(reader._size(template), reader.MAX_ENTRY_BYTES + 1)
+        options = dict(template, setupCode="Orchid-Harbor-643")
+        stored = self.one(options)
+        self.assertEqual(stored.redacted, 1)
+        self.assertTrue(stored.omitted)
+        self.assertIsNone(stored.options)
+
+    def test_a_withheld_node_inside_the_size_cap_is_kept(self):
+        template = {"setupCode": reader.WITHHELD} | {key: prose(8_000) for key in "abcd"} | {"e": ""}
+        gap = reader.MAX_ENTRY_BYTES - self._null_size(template)
+        template["e"] = prose(gap, "Hallway thermostat note. ")
+        self.assertEqual(self._null_size(template), reader.MAX_ENTRY_BYTES)
+        self.assertEqual(reader._size(template), reader.MAX_ENTRY_BYTES)
+        stored = self.one(dict(template, setupCode="Orchid-Harbor-643"))
+        self.assertFalse(stored.omitted)
+        self.assertIs(stored.options["setupCode"], reader.WITHHELD)
 
     def test_the_size_cap_applies_per_entry_not_per_file(self):
         document = envelope(
