@@ -221,6 +221,38 @@ class PageCursorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             raised.exception.details["reason"], "complete_page_exceeds_response_budget")
 
+    async def test_impact_continuation_refuses_and_keeps_the_cursor_usable(self):
+        service = impact_service()
+        first = await Tools.impact(service, detail_level="standard", limit=100)
+        cursor = first["data"]["pagination"]["next_cursor"]
+        self.assertTrue(cursor)
+        delivered = len(first["data"]["findings"])
+        service.response_limit = 5000
+        refused = await Tools.impact(service, detail_level="standard", limit=100, cursor=cursor)
+        self.assertFalse(refused["success"], refused)
+        self.assertIn("complete_page_exceeds_response_budget", json.dumps(refused))
+        service.response_limit = LIMIT
+        resumed = await Tools.impact(service, detail_level="standard", limit=100, cursor=cursor)
+        self.assertTrue(resumed["success"], resumed)
+        every = self.keys("impact", await self.walk("impact", impact_service(), detail_level="standard", limit=100))
+        self.assertEqual(finding_key("impact", resumed["data"]["findings"][0]), every[delivered])
+        self.assertEqual(resumed["data"]["pagination"]["returned"], len(resumed["data"]["findings"]))
+
+    async def test_impact_snapshot_is_held_until_the_last_page_then_released(self):
+        service = impact_service()
+        store = service.pagination_snapshots._values
+        cursor, held = "", []
+        for _ in range(200):
+            reply = await Tools.impact(service, detail_level="standard", limit=100, cursor=cursor)
+            self.assertTrue(reply["success"], reply)
+            cursor = reply["data"]["pagination"]["next_cursor"]
+            held.append(len(store))
+            if not cursor:
+                break
+        self.assertGreater(len(held), 1)
+        self.assertTrue(all(count == 1 for count in held[:-1]), held)
+        self.assertEqual(held[-1], 0, held)
+
     # -- the service's own fit, apart from the tool wrapper -------------------
 
     async def test_dependency_service_page_fits_its_budget_by_itself(self):
