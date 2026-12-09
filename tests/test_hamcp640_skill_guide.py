@@ -303,6 +303,46 @@ class FailClosedTests(unittest.TestCase):
                 skill_library.load(self.root, manifest_sha256=digest)
             self.assertEqual(raised.exception.cause, "manifest_invalid")
 
+    def edited_manifest_cause(self, edit):
+        """Load the copy under an edited manifest that is declared as the pinned one."""
+
+        manifest = json.loads((LIBRARY_DIR / "MANIFEST.json").read_bytes())
+        edit(manifest)
+        (self.root / "MANIFEST.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+        digest = hashlib.sha256((self.root / "MANIFEST.json").read_bytes()).hexdigest()
+        with self.assertRaises(skill_library.SkillLibraryError) as raised:
+            skill_library.load(self.root, manifest_sha256=digest)
+        return raised.exception.cause
+
+    def test_a_consistent_manifest_naming_a_wrong_size_refuses(self):
+        def edit(manifest):
+            manifest["skills"][SKILL]["files"]["SKILL.md"]["bytes"] += 1
+        self.assertEqual(self.edited_manifest_cause(edit), "file_digest_mismatch")
+
+    def test_a_consistent_manifest_naming_another_repository_refuses(self):
+        def edit(manifest):
+            manifest["source"]["repository"] = "https://example.invalid/skills"
+        self.assertEqual(self.edited_manifest_cause(edit), "manifest_source_mismatch")
+
+    def test_a_consistent_manifest_naming_another_licence_digest_refuses(self):
+        def edit(manifest):
+            manifest["license"]["sha256"] = "0" * 64
+        self.assertEqual(self.edited_manifest_cause(edit), "manifest_license_mismatch")
+
+    def test_a_consistent_manifest_with_another_or_an_extra_skill_refuses(self):
+        def renamed(manifest):
+            manifest["skills"]["other-skill"] = manifest["skills"].pop(SKILL)
+
+        def extra(manifest):
+            manifest["skills"]["other-skill"] = manifest["skills"][SKILL]
+        self.assertEqual(self.edited_manifest_cause(renamed), "manifest_invalid")
+        self.assertEqual(self.edited_manifest_cause(extra), "manifest_invalid")
+
+    def test_a_consistent_manifest_without_the_skill_entry_refuses_closed(self):
+        def edit(manifest):
+            del manifest["skills"][SKILL]["files"]["SKILL.md"]
+        self.assertEqual(self.edited_manifest_cause(edit), "manifest_invalid")
+
     def test_a_failure_is_not_cached_and_a_success_is(self):
         with mock.patch.object(skill_library, "_SHIPPED", None):
             with mock.patch.object(skill_library, "load", side_effect=skill_library.SkillLibraryError("x")):
