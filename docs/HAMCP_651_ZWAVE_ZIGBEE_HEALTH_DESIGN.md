@@ -13,14 +13,54 @@ capabilities at run time and pins no exact version.
 
 Labels: **verified** (read in the named source), **inferred**, **unknown**.
 
-## 0. Decisions pending (**[JOSH]**)
+## Decisions (Josh)
 
-1. Whether the build adds anything beyond the no-loss baseline (§3):
-   per-node Z-Wave statistics and Zigbee neighbour data (§5).
-2. The tool name and shape (§4), including whether the public schema
-   `system-health-v1` gets a pointer field.
-3. Whether Zigbee2MQTT stays a labelled gap or gets a later read (§7).
-4. The live Z-Wave proof run (§9): who runs it and when.
+Josh answered these at the design review on 2026-12-09. The words are quoted
+from the architect's record, `D57` to `D62` in
+`~/handoffs/architect-outbox/release-2160-named-oks.md`; the outcomes are the
+architect's record of them. Nothing here is built, and the build is release
+2.17. Where an earlier section still says "pending" for an item answered
+here, or names a separate tool, this section supersedes it. The named-OK
+requirement for protected files (§4) is unchanged.
+
+| ID | Question | Josh, verbatim | Outcome recorded |
+| --- | --- | --- | --- |
+| D57 (C1) | Additions beyond the baseline | "As recommended" | Baseline fields uncapped, plus the free additions: Z-Wave per-node `ready`, `highest_security_class`, `has_firmware_update_cc`; ZHA `neighbors`, `routes`, `active_coordinator` behind `detail=nodes`. Per-node Z-Wave statistics are **not** in 2.17 and are revisited after the live Z-Wave proof. |
+| D58 (C2) | Tool shape | "Option" | Radio health is an **opt-in parameter on the existing `get_system_health`** (`include_radios=true`). The default output is unchanged, the public schema `system-health-v1` default shape is unchanged, and there is **no new tool**. This replaces the design's separate `get_radio_health` tool. The design builder updates the tool-shape section (docs only) before merge (section 4 below). |
+| D59 | Tool sprawl | "Yes" | A 2.18 row is filed for a tool-sprawl review (not part of this design). |
+| D60 (C3) | Zigbee2MQTT | "Gap" | Zigbee2MQTT stays a labelled gap (`not_supported`, never empty or healthy); no later read is planned now. |
+| D61 (C4) | Live Z-Wave proof | "As planned" | The proof runs after Josh's Z-Wave install (after 2026-12-25): a read-only HA Admin block from the architect compares the native read with `ha-mcp`'s on the real network. The 2.17 `ha-mcp` uninstall **waits for it to pass** (D7 gate unchanged). |
+| D62 (C5) | `home_id` | "Keep" | Z-Wave `home_id` stays in the radio health result (a baseline field); `ws_server_url` and secret-shaped values stay withheld. |
+
+D58 and D59 were asked together; Josh's two answers were "Option" and "Yes"
+in that order, as the architect records them.
+
+**Architect ruling under D58, not Josh's words.** D58 fixes the opt-in
+parameter, the unchanged default and the absence of a new tool. The architect
+ruled that how the radio arguments and paging attach to `get_system_health`
+falls within D58 and needs no further Josh decision. The ruling, as relayed:
+
+1. The radio arguments (`radio`, `entry_id`, `detail`, `cursor`) are accepted
+   only when `include_radios=true`. When `include_radios` is false or absent,
+   any of them is refused with a closed reason and no read happens.
+2. The radio output sits under its own key, for example `radios`, with its own
+   schema id, `radio-health-v1`. The `system-health-v1` default shape and its
+   values stay byte-for-byte unchanged when `include_radios` is absent.
+3. The paging and cursor of section 4.2 apply only to the radios section. The
+   platform sections are never paged.
+4. Completeness and error classes are reported per radio inside the radios
+   section.
+
+## 0. Decisions
+
+1. Additions beyond the no-loss baseline (§3, §5): **answered, D57**.
+2. The tool shape (§4): **answered, D58**; `include_radios` on
+   `get_system_health`, no new tool, no pointer field. The argument and paging
+   details are the architect's ruling under D58 (Decisions (Josh), §4).
+3. Zigbee2MQTT (§7): **answered, D60**, a labelled gap.
+4. The live Z-Wave proof (§9): **answered, D61**, after 2026-12-25, gating the
+   `ha-mcp` uninstall.
+5. `home_id` in the result (§6): **answered, D62**, kept.
 
 ## 1. Goal (D2, D7, D8)
 
@@ -127,32 +167,44 @@ That is a **stated gap**, not covered today by `ha-mcp` either (§7).
 
 ## 4. Tool shape
 
-A **separate read tool** `get_radio_health` (name proposed; **[JOSH]**).
+**Decided (D58, "Option"):** radio health is an **opt-in parameter on the
+existing `get_system_health`**, `include_radios` (boolean, default `false`).
+The **default output is unchanged** and the public schema `system-health-v1`
+default shape is unchanged. There is **no new tool**; the earlier proposal of a
+separate `get_radio_health` tool, and the question of a pointer field, are
+withdrawn.
 
 Two health reads exist today and this design keeps them apart:
 
 - `get_system_health` is the **native HAMCP-591 summary**: schema
   `system-health-v1` (`native_reads/contracts.py:315-316`), platform values for
-  `homeassistant`, `hassio` and `cloud` (`tools/native_reads.py:348-356`). It
-  carries **no** Z-Wave or ZHA section.
+  `homeassistant`, `hassio` and `cloud` (`tools/native_reads.py:348-356`). With
+  `include_radios` omitted or `false` it carries **no** Z-Wave or ZHA section,
+  exactly as today (byte-for-byte unchanged). With `include_radios=true` it
+  adds the radio result of §4.1 under its own key, for example `radios`, with
+  its own schema id `radio-health-v1`.
 - `ha_get_system_health` is the **delegated ha-mcp** read whose projection
   holds the `zha_network` and `zwave_network` sections (§2). That is the
-  baseline this design replaces.
+  baseline this design replaces. Its radio sections **remain** until
+  `include_radios` is an admitted replacement; nothing is removed by this
+  design alone. (An earlier draft cited a 61 KB system-health response and an
+  evidence id for it; that claim is **withdrawn**, since this tree holds no
+  such measurement.)
 
-Reasons for a separate tool: radio health has its own integration states and
-paging, and the capped delegated sections must not simply grow inside a
-summary read. A pointer field on `get_system_health` (for example
-`radio_health: "see get_radio_health"`) would **change the public schema
-`system-health-v1`**; it is an authorized schema addition only if Josh names it
-(**[JOSH]**), and the design does not depend on it. The delegated
-`ha_get_system_health` radio sections **remain** until `get_radio_health` is an
-admitted replacement; nothing is removed by this design alone. (An earlier
-draft cited a 61 KB system-health response and an evidence id for it; that
-claim is **withdrawn**, since this tree holds no such measurement.)
+Because the radio read is opt-in, the capped delegated sections cannot grow
+inside the default summary read: radio health keeps its own integration
+states and paging (§4.2), and a caller that does not ask for it pays nothing
+for it.
 
-- Arguments: `radio` (`zwave`, `zigbee`, or both by default), optional
-  `entry_id`, optional continuation cursor, optional `detail`
-  (`summary` | `nodes`; default `summary`, the baseline fields, §5).
+- Arguments `radio` (`zwave`, `zigbee`, or both by default), optional
+  `entry_id`, optional continuation cursor, optional `detail` (`summary` |
+  `nodes`; default `summary`, the baseline fields, §5). **Architect ruling
+  under D58, not Josh's words:** they are accepted **only** when
+  `include_radios=true`; when it is false or absent, any of them is refused
+  with a closed reason and **no read happens**. The paging and cursor of §4.2
+  apply only to the radios section, and the platform sections are never paged.
+  Completeness and error classes are reported per radio inside the radios
+  section (§4.1, §4.3).
 - **Entry selection.** The entry list comes from `config_entries/get` (domain
   `zwave_js` or `zha`) before any radio command. The rules are evaluated
   **per requested radio**, on that radio's own list, in this order (the list
@@ -246,7 +298,12 @@ None is returned as an empty success, and none is `complete: true` with an
 empty node list. Unknown or malformed fields become `null` with a warning,
 never a default.
 
-## 5. Baseline versus additions (**[JOSH]**)
+## 5. Baseline versus additions (decided, D57)
+
+Josh chose "As recommended" (D57): the baseline fields uncapped plus the free
+additions (the three Z-Wave per-node fields, and the ZHA `neighbors`, `routes`,
+`active_coordinator` behind `detail=nodes`). Per-node statistics are not in
+2.17. The table and the two options below are kept as the analysis.
 
 | Item | In baseline? | Cost | Notes |
 | --- | --- | --- | --- |
@@ -254,7 +311,7 @@ never a default.
 | ZHA device baseline fields, uncapped | yes | one call | |
 | `ready`, `highest_security_class`, `has_firmware_update_cc` per node | no | free (same reply) | additive; extra fields only |
 | ZHA `neighbors`, `routes`, `active_coordinator` | no | free (same reply) | additive; larger response, so behind `detail=nodes` |
-| Z-Wave per-node statistics (`subscribe_node_statistics`) | no | one subscription per node | breaks "one call each"; needs the bounded subscribe-read-unsubscribe fan-out below |
+| Z-Wave per-node statistics (`subscribe_node_statistics`) | no | one subscription per node | breaks "one call each"; **not in 2.17 (D57)**, revisited after the live Z-Wave proof; the fan-out below is the contract if it is revisited |
 | `network_neighbors` | no | RF off, can wedge older controllers | **excluded** |
 
 **Features-first**: the baseline plus the free additions, and per-node
@@ -286,14 +343,16 @@ connection is the Supervisor admin user, so no privilege change is needed
 **read-only**; none writes, restarts or rebuilds routes. The result **withholds**
 `ws_server_url` and any secret-shaped value, and withholds `home_id` unless
 the owner chooses to keep it (it is a baseline field today; its removal would
-be a loss, so it stays in the live result, **[JOSH]** if that should change).
+be a loss). Decided (D62, "Keep"): `home_id` stays in the radio health result;
+`ws_server_url` and secret-shaped values stay withheld.
 
 ## 7. Zigbee2MQTT gap
 
 Stated, not designed. Options: leave it a labelled gap (the Zigbee radio
 reports `not_supported`, §4.3), or a **later** read built on MQTT entities of the bridge
 device. The household has no Zigbee2MQTT today, so this is not a loss against
-`ha-mcp`. **[JOSH]** if wanted.
+`ha-mcp`. Decided (D60, "Gap"): it stays a labelled gap, `not_supported`,
+never empty or healthy, and no later read is planned now.
 
 ## 8. Tests and mutants (class tests first)
 
@@ -324,6 +383,11 @@ device. The household has no Zigbee2MQTT today, so this is not a loss against
    Z-Wave `entry_id` set, the single ZHA entry is still read.
 4b. A cursor issued for another radio, entry, `detail` or snapshot is refused
    with `cursor_mismatch`.
+4c. `radio`, `entry_id`, `detail` or a cursor sent without `include_radios=true`
+   is refused with a closed reason and no radio command is dispatched; the
+   default `get_system_health` output is byte-for-byte unchanged when
+   `include_radios` is absent; the `radios` key carries its own schema id
+   `radio-health-v1`; the platform sections are never paged.
 5. Unknown node status is `unknown`, not defaulted; a mutant defaulting to
    `alive` must fail.
 6. `ws_server_url` is never returned; a mutant including it must fail.
@@ -342,7 +406,11 @@ device. The household has no Zigbee2MQTT today, so this is not a loss against
 - **Zigbee**: synthetic fixtures only (D8), since Josh has no ZHA.
 - **Z-Wave**: a **live read-only proof on Josh's real Z-Wave network** after it
   exists (no earlier than 2026-12-25; D7 gate before `ha-mcp` is uninstalled),
-  run by a session Josh authorizes. Nothing in this design is live-proven.
+  run by a session Josh authorizes. Decided (D61, "As planned"): it runs after
+  Josh's Z-Wave install, as a read-only HA Admin block from the architect that
+  compares the native read with `ha-mcp`'s on the real network, and the 2.17
+  `ha-mcp` uninstall waits for it to pass. Nothing in this design is
+  live-proven.
 - **Fixtures** (synthetic; no house identifiers, no real `home_id`, `ieee`,
   `ws_server_url`): no integration; integration not loaded; loaded and empty;
   loaded with more than 50 nodes; a dead node; a sleeping node; controller not
@@ -371,8 +439,10 @@ device. The household has no Zigbee2MQTT today, so this is not a loss against
 
 ## 11. Notes for the release docs
 
-- Radio health gets its own tool; the 50-item caps are removed. The delegated
-  `ha_get_system_health` radio sections stay until the new tool is admitted as
+- Radio health is an opt-in `include_radios` parameter on `get_system_health`
+  (no new tool; default output and `system-health-v1` default shape
+  unchanged); the 50-item caps are removed. The delegated
+  `ha_get_system_health` radio sections stay until the new path is admitted as
   their replacement.
 - Zigbee2MQTT is not covered, as before. A household without ZHA gets a
   classified `no_integration` result for the Zigbee radio.
