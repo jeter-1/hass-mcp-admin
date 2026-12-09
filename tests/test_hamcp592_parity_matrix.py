@@ -229,7 +229,7 @@ TRACES_LIST_NATIVE_ONLY = {
     "data.source_truncated",
     *(f"data.retention.{key}" for key in (
         "source", "default_stored_traces", "stored_traces_read", "runs_ring_returned",
-        "not_triggered_ring_returned", "ring_full", "note")),
+        "not_triggered_ring_returned", "ring_full", "ring_size_basis", "note")),
 }
 TRACES_DETAIL = {
     "run_id": ("data.run_id", PARITY),
