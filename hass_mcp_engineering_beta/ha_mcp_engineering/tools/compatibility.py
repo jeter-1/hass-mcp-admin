@@ -1505,6 +1505,8 @@ async def list_automation_traces(
         "runs_ring_returned": runs,
         "not_triggered_ring_returned": not_triggered,
         "ring_full": max(runs, not_triggered) >= CORE_DEFAULT_STORED_TRACES,
+        # HAMCP-647b: ring_full is judged against this size source; a label only.
+        "ring_size_basis": "assumed_default",
         "note": (
             "Core keeps only the newest traces per ring for each automation "
             "(default 5; the automation's trace.stored_traces overrides it). "
@@ -1516,6 +1518,7 @@ async def list_automation_traces(
     if watch is not None:
         retention["watch"] = watch
         retention["ring_full"] = watch.pop("ring_full")
+        retention["ring_size_basis"] = watch["ring_size_source"]
     reply = {
         "automation_id": entity_id,
         "traces": page,

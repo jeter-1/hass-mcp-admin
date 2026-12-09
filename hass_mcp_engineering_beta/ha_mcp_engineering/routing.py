@@ -1995,6 +1995,12 @@ class AuthenticatedMcpGateway:
                     from .tools.search import audit_parameters as native_search_audit
                     audit_parameters = native_search_audit(parameters)
                     resource_ids = {}
+                elif tool_name == "ha_config_get_yaml":
+                    # HAMCP-642: the validated path only; a refused value and
+                    # a path holding a configured secret are never copied.
+                    from .tools.yaml_config import audit_parameters as native_yaml_audit
+                    audit_parameters = native_yaml_audit(parameters, self._known_secrets)
+                    resource_ids = {}
                 elif tool_name == "run_held_read_canary":
                     # Canary arguments and upstream result content are
                     # untrusted and may contain sensitive Home Assistant data.
