@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests"), str(ROOT)]
 
 import httpx  # noqa: E402
+import yaml as yaml11  # noqa: E402
 
 import hamcp162_synthetic as syn  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
@@ -34,6 +35,7 @@ from ha_mcp_engineering.capabilities import (  # noqa: E402
 )
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.configuration_definitions import contracts as c  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
 from ha_mcp_engineering.configuration_definitions import credentials  # noqa: E402
 from ha_mcp_engineering.configuration_definitions import diagnosis  # noqa: E402
 from ha_mcp_engineering.configuration_definitions import schemas as s  # noqa: E402
@@ -105,7 +107,7 @@ def envelope(path, value=MISSING, *, completeness="complete", limitations=()):
     found = value is not MISSING
     return {
         "success": True,
-        "metadata": {"provider": "upstream_read_gateway", "fallback_occurred": False,
+        "metadata": {"provider": "mounted_configuration", "fallback_occurred": False,
                      "completeness": completeness},
         "data": {"file": "configuration.yaml", "yaml_path": path, "source": "disk", "found": found,
                  "value": value if found else None, "completeness": completeness,
@@ -673,7 +675,7 @@ class OwnerShapeTests(Base):
         self.assertEqual(report["schema"], c.SCHEMA)
         self.assertEqual(report["core_pin"], s.CORE_PIN)
         self.assertEqual(report["observed_at"], "2026-10-21T12:00:00Z")
-        self.assertEqual(report["upstream_calls"], 8)
+        self.assertEqual(report["upstream_calls"], 0)
         self.assertEqual(report["coverage"]["definitions_found"], 7)
         self.assertEqual(report["coverage"]["definitions_listed"], 6)
         self.assertFalse(report["coverage"]["state_values_copied"])
@@ -1193,7 +1195,7 @@ class SourceFailureTests(Base):
                 ("other_file", {**envelope("sql", []), "data": {**envelope("sql", [])["data"],
                                                               "file": "secrets.yaml"}},
                  "yaml_read_response_identity_invalid"),
-                ("fallback", {**envelope("sql", []), "metadata": {"provider": "upstream_read_gateway",
+                ("fallback", {**envelope("sql", []), "metadata": {"provider": "mounted_configuration",
                                                                   "fallback_occurred": True}},
                  "yaml_read_response_identity_invalid")):
             with self.subTest(name):
@@ -1528,7 +1530,7 @@ class AuthorityTests(Base):
         self.assertEqual((env.telemetry.result_status, env.telemetry.completeness), ("partial", "partial"))
         context = env.telemetry.audit_context
         self.assertEqual((context["provider"], context["fallback"], context["upstream_calls"], context["entity_count"]),
-                         ("engineering", "none", 8, 6))
+                         ("engineering", "none", 0, 6))
         self.assertIn({"source": "entity/source", "status": "unavailable", "reason": "timeout"},
                       context["source_outcomes"])
         self.assertNotIn("sensor.", json.dumps(context))
@@ -1672,8 +1674,8 @@ class NoWritePathTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(imports, {
             ".", "..clients.paths", "..configuration_definitions.contracts", "..configuration_definitions.service",
             "..entity_ids", "..entity_reconciliation.contracts", "..entity_reconciliation.service", "..errors",
-            "..observability", "..providers.upstream_yaml_reader", "..recorder_settings.contracts",
-            "..recorder_settings.projection", "..request_context", "..sanitization", "..tool_framework",
+            "..observability", "..recorder_settings.contracts",
+            "..recorder_settings.projection", "..request_context", "..sanitization", "..search.yaml_redaction", "..tool_framework",
             ".compatibility", ".credentials", ".matching", ".naming", ".projection", ".schemas", "__future__", "asyncio",
             "datetime", "itertools", "json", "mcp.server.fastmcp.tools.base", "mcp.types", "pydantic", "re", "types",
             "typing", "unicodedata", "urllib.parse"})
@@ -1720,7 +1722,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((native["risk"], native["operation_class"], native["routing"], native["fallback"],
                           native["direct_write_allowed"], native["data_providers"]),
                          ("read", "read", "engineering_native", "none", False,
-                          ["direct_ha_api", "upstream_read_gateway"]))
+                          ["direct_ha_api", "mounted_configuration"]))
         matrix = next(item for item in CAPABILITY_PROVIDER_MATRIX if item["tool"] == "get_configuration_definitions")
         self.assertEqual((matrix["selected_provider"], matrix["fallback_policy"], matrix["trust_mode"]),
                          ("engineering", "none", "reviewed_native_read"))
@@ -1783,8 +1785,8 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
             {"entity_ids": list(OWNER_ENTITIES), "integrations": ["sql", "derivative"]})
         self.assertTrue(data["success"], data)
         self.assertEqual(data["data"]["schema"], c.SCHEMA)
-        self.assertEqual(data["metadata"]["data_providers"], ["direct_ha_api", "upstream_read_gateway"])
-        self.assertEqual(data["metadata"]["upstream_calls"], 8)
+        self.assertEqual(data["metadata"]["data_providers"], ["direct_ha_api", "mounted_configuration"])
+        self.assertEqual(data["metadata"]["upstream_calls"], 0)
         # Owner decision: the two SQL db_url policy redactions leave it complete.
         self.assertEqual(data["metadata"]["completeness"], "complete")
         self.assertEqual(data["data"]["omissions"], [])
@@ -1870,45 +1872,52 @@ class DefinitionReaderPurposeTests(yaml920.Harness):
         # dispatch authority; the no-parent refusal has its own tests.
         self.parent = enter_authorized_parent(self)
 
-    async def test_purpose_dispatches_only_its_paths(self):
-        for version in (yaml920.VERSION,):
-            with self.subTest(version=version):
-                gateway, transport = await self.gateway(version)
-                audit = Mock()
-                reader = gateway.yaml_config_reader(audit=audit, purpose=c.READER_PURPOSE)
-                self.assertIsNotNone(reader)
-                for path in sorted(DEFINITION_YAML_PATHS):
-                    data, failure = gateway_envelope(await reader.read(path), path)
-                    self.assertIsNone(failure)
-                    self.assertEqual(data["yaml_path"], path)
-                for path in ("recorder", "sql.db_url", "sensor[0]", "http", "secrets", "", "../secrets", "SQL",
-                             None, "template.sensor"):
-                    self.assertEqual(await reader.read(path), {
-                        "success": False, "details": {"failure_category": "argument_validation"}})
-                self.assertEqual([call[1]["yaml_path"] for call in transport.sent], sorted(DEFINITION_YAML_PATHS))
-                events = [call.args[0] for call in audit.write.call_args_list]
-                self.assertEqual({e["event"] for e in events}, {"configuration_definitions_yaml_read"})
-                self.assertEqual(len(events), len(DEFINITION_YAML_PATHS))
-                self.assertFalse(any(e["fallback_occurred"] for e in events))
+    def native(self, documents, *, purpose=c.READER_PURPOSE, audit=None):
+        directory = tempfile.TemporaryDirectory(prefix="hamcp132-mount-")
+        self.addCleanup(directory.cleanup)
+        mount = Path(directory.name, "config")
+        mount.mkdir()
+        (mount / "configuration.yaml").write_text(yaml11.safe_dump(documents, sort_keys=False))
+        return config_files.native_yaml_config_reader(
+            audit=audit, purpose=purpose, bases=((str(mount), "mount_config"),))
+
+    async def test_purpose_reads_only_its_paths(self):
+        audit = Mock()
+        reader = self.native({"sql": [{"name": "synthetic"}], "homeassistant": {"packages": {}}}, audit=audit)
+        self.assertIsNotNone(reader)
+        for path in sorted(DEFINITION_YAML_PATHS):
+            data, failure = gateway_envelope(await reader.read(path), path)
+            self.assertIsNone(failure)
+            self.assertEqual(data["yaml_path"], path)
+        for path in ("recorder", "sql.db_url", "sensor[0]", "http", "secrets", "", "../secrets", "SQL",
+                     None, "template.sensor"):
+            self.assertEqual(await reader.read(path), {
+                "success": False, "error_code": "yaml_read_failed",
+                "details": {"failure_category": "argument_validation"}})
+        events = [call.args[0] for call in audit.write.call_args_list]
+        self.assertEqual({e["event"] for e in events}, {"configuration_definitions_yaml_read"})
+        self.assertEqual([e["yaml_path"] for e in events if e["yaml_path"]], sorted(DEFINITION_YAML_PATHS))
+        self.assertFalse(any(e["fallback_occurred"] for e in events))
+        self.assertEqual({e["provider_dispatch_count"] for e in events}, {0})
 
     async def test_purposes_cannot_read_each_others_paths(self):
-        gateway, transport = await self.gateway()
-        recorder = gateway.yaml_config_reader()
-        definitions = gateway.yaml_config_reader(purpose=c.READER_PURPOSE)
+        recorder = self.native({}, purpose="recorder_settings")
+        definitions = self.native({})
         self.assertFalse((await recorder.read("sql"))["success"])
         self.assertFalse((await definitions.read("recorder"))["success"])
-        self.assertEqual(transport.sent, [])
         for purpose in (UNKNOWN_VALUE, None, "", "Configuration_Definitions"):
-            self.assertIsNone(gateway.yaml_config_reader(purpose=purpose))
+            self.assertIsNone(config_files.native_yaml_config_reader(purpose=purpose))
 
-    async def test_service_reads_real_gateway_envelopes(self):
-        gateway, transport = await self.gateway()
+    async def test_service_reads_native_envelopes(self):
         core = SyntheticCore()
         calls = []
         values = owner_core()
+        documents = {path: {"synthetic_key": 1} for path in DEFINITION_PATHS}
+        documents["homeassistant"] = {"packages": {"synthetic_pkg": {}}}
+        reader = self.native(documents)
         service = ConfigurationDefinitionsService(
             SyntheticRest(values, calls), SyntheticWebSocket(values, calls), core,
-            yaml_reader_factory=lambda: gateway.yaml_config_reader(purpose=c.READER_PURPOSE), clock=lambda: NOW)
+            yaml_reader_factory=lambda: reader, clock=lambda: NOW)
         telemetry, token = begin_request()
         telemetry.caller_id = "synthetic_authenticated_caller"
         telemetry.core_dispatch_authorizer = lambda: core.available
@@ -1916,13 +1925,11 @@ class DefinitionReaderPurposeTests(yaml920.Harness):
             report = await service.report(("sensor.database_size",), ())
         finally:
             end_request(token)
-        # The synthetic peer answers every path with one mapping, so each
-        # definition path is a non-list or non-definition shape: reported, never guessed.
-        self.assertEqual([call[1]["yaml_path"] for call in transport.sent],
-                         [*DEFINITION_PATHS, "homeassistant.packages"])
+        # Each definition path is a non-list or non-definition shape here:
+        # reported, never guessed.
         self.assertEqual(report["packages"], "present")
-        self.assertIn("ha-mcp", report["coverage"]["yaml_reader"])
-        self.assertEqual(report["upstream_calls"], 7)
+        self.assertIn("configuration mount", report["coverage"]["yaml_reader"])
+        self.assertEqual(report["upstream_calls"], 0)
         self.assertEqual(self.entities_of(report)["sensor.database_size"]["definition"]["reason"],
                          "no_read_definition_has_this_unique_id")
 

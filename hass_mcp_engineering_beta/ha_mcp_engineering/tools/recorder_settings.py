@@ -30,7 +30,7 @@ async def get_recorder_settings(
     URL and any credential are never returned. Any unreadable source makes the result partial with reasons. Never
     changes settings, purges, disables or enables recording.
     """
-    metadata = {"provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+    metadata = {"provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
                 "fallback_occurred": False}
 
     async def action():
