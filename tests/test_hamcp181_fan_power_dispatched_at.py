@@ -44,22 +44,17 @@ FACT_KEYS = ("dispatched_at", "dispatched_at_basis", "dispatch_intent_recorded_a
 
 
 def _delayed(transport, clock):
-    """Advance the fake clock between the intent commit and the provider send."""
+    """Advance the fake clock between the intent commit and the Core send."""
 
-    original = transport.execute_read
     transport.sent_at = None
 
-    async def execute_read(tool, args, *, catalog_validator, before_dispatch, **kwargs):
-        async def guarded():
-            await before_dispatch()
-            if tool == "ha_call_service":
-                clock.advance(7)
-                transport.sent_at = clock().isoformat()
-                clock.advance(3)
-        return await original(tool, args, catalog_validator=catalog_validator,
-                              before_dispatch=guarded, **kwargs)
+    async def before(operation):
+        if operation == "call_service":
+            clock.advance(7)
+            transport.sent_at = clock().isoformat()
+            clock.advance(3)
 
-    transport.execute_read = execute_read
+    transport.before = before
 
 
 class _Kind:
@@ -93,7 +88,7 @@ class FanKind(_Kind):
         return Transport()
 
     def service(self, test):
-        provider = FanProvider(test.transport, lambda *_: test.transport.authority)
+        provider = test.transport.provider(FanProvider)
         return FanService(test.tmp.name, provider, FanCoreAuthority(test.core),
                           now=test.clock, sleep=test.clock.sleep, audit=test.audit)
 
@@ -114,10 +109,10 @@ class PowerKind(_Kind):
     name = "power"
 
     def transport(self):
-        return PowerTransport("9.2.0")
+        return PowerTransport()
 
     def service(self, test):
-        provider = PowerProvider(test.transport, lambda *args: test.transport.authority)
+        provider = test.transport.provider(PowerProvider)
         return PowerService(test.tmp.name, provider, PowerCoreAuthority(test.core),
                             now=test.clock, sleep=test.clock.sleep, audit=test.audit)
 

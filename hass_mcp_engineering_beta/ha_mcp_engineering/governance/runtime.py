@@ -8,6 +8,7 @@ import uuid
 
 from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import ErrorCode, GovernanceError
+from ..providers.native_operational import NativeOperationalProvider
 from ..providers.supervisor_self import (
     SupervisorSelfAddonIdentityResolver,
 )
@@ -49,7 +50,7 @@ def _dashboard_content_fingerprint_reader(provider: Any, response_limit: int):
     """
 
     async def read(url_path: str) -> str:
-        result = await provider.get_dashboard_config(
+        result = await getattr(provider, "native", provider).get_dashboard_config(
             url_path=url_path, force_reload=True, response_limit=response_limit
         )
         data = getattr(result, "data", None)
@@ -130,12 +131,13 @@ class GovernanceRuntime:
             self_addon_identity = (
                 SupervisorSelfAddonIdentityResolver.from_settings(settings)
             )
-            operational_gateway = (
-                BackupAdministrationGateway(
-                    operational_provider, websocket_client
-                )
-                if operational_provider is not None
-                else None
+            # HAMCP-644: backup create, reload and Home Assistant restart go to
+            # Core's WebSocket API through the code-owned native provider;
+            # no ha-mcp provider is needed for them.  ``operational_provider``
+            # (the reviewed ha-mcp backup provider) is no longer used.
+            native_operational = NativeOperationalProvider(websocket_client)
+            operational_gateway = BackupAdministrationGateway(
+                native_operational, websocket_client
             )
             lifecycle_gateway = (
                 OperationalLifecycleGateway(
@@ -154,9 +156,8 @@ class GovernanceRuntime:
                         settings.access_secret,
                         settings.ha_token,
                     ),
+                    native=native_operational,
                 )
-                if lifecycle_provider is not None
-                else None
             )
             dashboard_gateway = (
                 DashboardExecutionGateway(

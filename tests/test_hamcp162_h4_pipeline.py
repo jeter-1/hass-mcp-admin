@@ -58,6 +58,7 @@ from ha_mcp_engineering import sanitization as S  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as G  # noqa: E402
 
 y = T.y
+ry = T.ry  # HAMCP-642: the screen, the registry and seal live here
 
 # Each gateway publishes its catalog into the process-wide capability catalog.
 # The shared per-test reset (tests/support/process_isolation.py) restores it
@@ -867,7 +868,7 @@ class CoverageTests(unittest.TestCase):
         dummy = y.ScannerRule(
             "test_only_unmatrixed",
             lambda scan: (y.CREDENTIAL_MARKER, "credential_key") if trigger in scan.text else None)
-        with patch.object(y, "SCANNER_REGISTRY", y.SCANNER_REGISTRY + (dummy,)):
+        with patch.object(ry, "SCANNER_REGISTRY", y.SCANNER_REGISTRY + (dummy,)):
             # The dummy really executes: its trigger is withheld everywhere.
             for position in sorted(y.OUTPUT_POSITIONS):
                 self.assertFalse(y.screen(trigger, (), position=position).kept, position)
@@ -880,7 +881,7 @@ class CoverageTests(unittest.TestCase):
         pem_text = next(rule.text for rule in RULES if rule.name == "pem")
         self.assertEqual(y._finding(pem_text, (), "value", ()).rule, "pem")
         without = tuple(rule for rule in y.SCANNER_REGISTRY if rule.rule_id != "pem")
-        with patch.object(y, "SCANNER_REGISTRY", without):
+        with patch.object(ry, "SCANNER_REGISTRY", without):
             finding = y._finding(pem_text, (), "value", ())
             self.assertTrue(finding is None or finding.rule != "pem")
             self.assertEqual(self._coverage_failures(), 1)
@@ -985,7 +986,7 @@ class UniformEntryTests(unittest.IsolatedAsyncioTestCase):
                     calls.append((position, result.text))
                     return result
 
-                with patch.object(y, "screen", spy):
+                with patch.object(y, "screen", spy), patch.object(ry, "screen", spy):
                     result = await T.call(gateway, TOOL, {"yaml_path": path})
                 outputs = set(calls)
                 emitted = []

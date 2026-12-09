@@ -426,7 +426,10 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn(NEVER_SENT, security_metadata.NEVER_SENT_COMMANDS)
         commands = {read.command for read in core.READS.values()}
         self.assertNotIn(NEVER_SENT, commands)
-        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS))
+        # HAMCP-645: ``person/list`` is the dedicated ``persons`` read (a
+        # projection that withholds ``user_id`` and ``picture``); it stays in
+        # the governed-payload never-sent list, which this read does not use.
+        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS) - {"person/list"})
         [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == LISTING.name]
         self.assertIn(NEVER_SENT, matrix["security_justification"])
 

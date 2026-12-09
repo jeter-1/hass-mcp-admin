@@ -554,7 +554,10 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(set(contracts.CONTRACTS),
                          {"list_scenes", "list_labels", "list_categories", "list_groups", "list_helpers",
                           "list_dashboard_resources", "get_assistant_exposure", "list_assistant_exposure", "list_zones",
-                          "list_todo_lists", "get_system_health", "get_overview"})
+                          "list_todo_lists", "get_system_health", "get_overview",
+                          # HAMCP-645
+                          "list_config_entries", "list_repairs", "list_dead_entities", "list_config_flows",
+                          "list_persons", "get_todo_items", "get_calendar_events", "get_scene_config"})
         self.assertEqual(set(contracts.CONTRACTS), set(routing.NATIVE_LIST_TOOLS))
         self.assertEqual(CATEGORIES.filters[0], contracts.Filter("scope", core.CATEGORY_SCOPE, True))
         for contract in (LABELS, CATEGORIES):
@@ -703,7 +706,10 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(routing.NATIVE_LIST_TOOLS,
                          frozenset({"list_scenes", "list_labels", "list_categories", "list_groups",
                                     "list_helpers", "list_dashboard_resources", "get_assistant_exposure",
-                                    "list_assistant_exposure", "list_zones", "list_todo_lists", "get_system_health", "get_overview"}))
+                                    "list_assistant_exposure", "list_zones", "list_todo_lists", "get_system_health", "get_overview",
+                                    # HAMCP-645
+                                    "list_config_entries", "list_repairs", "list_dead_entities", "list_config_flows",
+                                    "list_persons", "get_todo_items", "get_calendar_events", "get_scene_config"}))
 
     def test_policy_gate_refuses_every_weakened_decision(self):
         other_capability = next(capability for capability in routing.ProviderCapability

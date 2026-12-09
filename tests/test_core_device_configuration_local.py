@@ -3398,7 +3398,6 @@ class LaneSourceShape(unittest.TestCase):
         "from datetime import datetime, timezone", "import hashlib", "import re", "import sys", "import time",
         "from pathlib import Path", "from types import SimpleNamespace", "from uuid import uuid4", "import aiohttp",
         "from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey",
-        "from mcp.server.fastmcp import FastMCP",
         "from alarmo_inspection_contract_acceptance import close_disposable_authority",
         "from prepare_core_release_registry import prepare_candidate, sign_candidate",
         "from ha_mcp_engineering.clients import HomeAssistantRestClient, HomeAssistantWebSocketClient",
@@ -3417,10 +3416,8 @@ class LaneSourceShape(unittest.TestCase):
         "from ha_mcp_engineering.power.contracts import PowerRequest, digest as power_digest",
         "from ha_mcp_engineering.power.service import PowerCoreAuthority, PowerService",
         "from ha_mcp_engineering.providers.upstream_power import PowerProvider",
-        "from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway",
         "from ha_mcp_engineering.request_context import begin_request, end_request",
         "from ha_mcp_engineering.signed_registry import canonical_json",
-        "from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry",
         "from core_lane_proof import transition", "from core_registry_contract_lane import signed_reference_lane",
         "import lane_failure_diagnostics as diagnostics",
         "from lane_session import lane_session, refuse_redirect",
@@ -3623,15 +3620,21 @@ class LaneSourceShape(unittest.TestCase):
                           if isinstance(node, (ast.arg, ast.keyword)) and node.arg == "client"], [])
         self.assertEqual([node.value for node in self.nodes
                           if isinstance(node, ast.Constant) and node.value == "client"], [])
-        # A product client is built in those three constructors and is otherwise named only by the import.
-        for name, built in (("HomeAssistantWebSocketClient", ["LaneWebSocket.__init__"]),
-                            ("HomeAssistantRestClient", ["LaneRest.__init__", "LaneState.__init__"])):
+        # A product client is built in those three constructors, and once in ``run.compose`` as a plain assignment
+        # handed to the native ``PowerProvider.configured`` (HAMCP-638: the power control dispatches natively through
+        # these clients, not through an ha-mcp session); it is otherwise named only by the import.
+        for name, built in (("HomeAssistantWebSocketClient", ["LaneWebSocket.__init__", "run.compose"]),
+                            ("HomeAssistantRestClient", ["LaneRest.__init__", "LaneState.__init__", "run.compose"])):
             uses = self.named(name)
             self.assertEqual([node.where for node in uses], built)
             for node in uses:
                 self.assertTrue(isinstance(node.parent, ast.Call) and node.parent.func is node)
                 self.assertEqual(ast.unparse(node.parent), name + "(pinned(configured))")
                 self.assertIsInstance(node.parent.parent, ast.Assign)
+        # The native power provider receives exactly those two ``run.compose`` locals, built with the pinned settings.
+        configured = [ast.unparse(node) for node in self.nodes if isinstance(node, ast.Call)
+                      and ast.unparse(node.func) == "PowerProvider.configured"]
+        self.assertEqual(configured, ["PowerProvider.configured(safe, power_rest, power_ws)"])
 
     def test_the_refusal_records_written_outside_the_helper_are_the_reviewed_set(self):
         """Every ``record["refusals"][...]`` store, by enclosing function and key."""

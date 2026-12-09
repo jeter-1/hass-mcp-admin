@@ -231,7 +231,7 @@ class ScriptIntakeTests(Harness):
         self.assertEqual(len({item["finding_id"] for item in data["findings"]}), len(data["findings"]))
         matrix = rows(data)
         self.assertEqual(matrix["script"]["completeness"], "partial")
-        self.assertEqual(matrix["script"]["provider"], "direct_ha_api+upstream_read_gateway")
+        self.assertEqual(matrix["script"]["provider"], "direct_ha_api+mounted_configuration")
 
     async def test_scene_group_and_dashboard_counts_do_not_move_with_scripts(self):
         await self.setup_home(script_reader=False, documents=NO_SCRIPT_DOCUMENTS)
@@ -498,7 +498,7 @@ class WithdrawalTests(Harness):
         output = await self.integrity(include_orphan_candidates=True)
         data = output.data
         row = rows(data)["script"]
-        self.assertEqual((row["completeness"], row["provider"]), ("partial", "upstream_read_gateway"))
+        self.assertEqual((row["completeness"], row["provider"]), ("partial", "mounted_configuration"))
         self.assertIn("Script provider authority changed; cached script evidence is withheld.", row["warnings"])
         # The YAML copy of a loaded script returns once the loaded read is
         # withheld; nothing read only through the script reader remains.
@@ -530,7 +530,7 @@ class WithdrawalTests(Harness):
                 data = (await self.integrity()).data
                 row = rows(data)["script"]
                 self.assertEqual((row["completeness"], row["provider"]),
-                                 ("partial", "upstream_read_gateway"))
+                                 ("partial", "mounted_configuration"))
                 # No device or area target is resolved.
                 self.assertFalse(of(data, "script"))
 

@@ -151,11 +151,33 @@ issues; it is the one ``issues`` read, each issue identified by its
 ``(domain, issue_id)`` pair and reduced to ha-mcp 9.2.0's
 ``_REPAIR_PROJECTION_FIELDS``, so ``translation_placeholders`` and
 ``learn_more_url`` never leave the projection.
+
+HAMCP-645 (2.16.0, build sheet B; goal D2: remove ha-mcp with nothing lost;
+P1 and S1-S11 recorded by Josh): additive rows for the native reads ha-mcp
+serves today. Core 2026.12.0 (the source read for this change):
+
+- ``config_entries/get`` (``components/config/config_entries.py``, no admin
+  check; optional ``type_filter`` and ``domain`` are never sent) replies with
+  every entry's ``as_json_fragment``: ``entry_id``, ``domain``, ``title``,
+  ``source``, ``state``, ``reason``, ``disabled_by`` and the support and
+  preference flags. The wire dict has no ``data``, ``options`` or
+  ``unique_id``; the whole-row projection still withholds them.
+- ``logger/log_info`` (``components/logger/websocket_api.py``, no admin
+  check) replies ``[{"domain", "level"}]``, ``domain`` the bare integration
+  name (Core 2026.12.0 ``handle_integration_log_info``) and ``level`` the
+  integer effective level of the logger ``homeassistant.components.<domain>``
+  (the prefix names that logger, never the row's ``domain``) for each loaded
+  integration, each discovery flow's handler and each integration with a
+  custom setting.
+- ``entity_registry_rows`` repeats ``config/entity_registry/list`` kept whole
+  (a registry row's ``modified_at`` is the only time a registered entity
+  with no state has).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import re
 from types import MappingProxyType
 
@@ -165,10 +187,48 @@ from ..errors import ErrorCode, GovernanceError
 # A registry or collection row identity: non-empty, bounded, no control
 # character (``ha_core_readmission/device_registry.py`` ``_identifier``).
 ROW_ID = re.compile(r"[^\x00-\x1f\x7f]{1,255}\Z")
+# The grammar of a stored scene configuration id (``governance/scene_configuration``).
+SCENE_CONFIG_ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+# A ``calendar.*`` entity id and the ISO 8601 bounds of a calendar event window
+# (a date-time with an offset: Core refuses a bare date).
+CALENDAR_ENTITY_ID = re.compile(r"calendar\.[a-z0-9_]{1,250}\Z")
+CALENDAR_BOUND = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})\Z")
+# HAMCP-601 (D30): a ZHA device's ``ieee`` (a zigpy EUI64, eight hex pairs).
+ZHA_IEEE = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){7}\Z")
+# HAMCP-601 (D30): ``frontend/get_translations`` for category ``services``. A
+# language is a BCP 47 tag as Core configures it (``en``, ``pt-BR``, ``zh-Hans``).
+LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}\Z")
+# The flat keys of Core's service translations (``component.<domain>.services.
+# <service>.<leaf>`` and ``...fields.<field>.<leaf>``); a ``sections`` key is
+# valid but not read.
+_SERVICE_PART = r"[a-z0-9_]{1,64}"
+SERVICE_TRANSLATION_KEY = re.compile(
+    rf"component\.{_SERVICE_PART}\.services\.{_SERVICE_PART}"
+    rf"(?:\.(?:name|description)|\.fields\.{_SERVICE_PART}\.(?:name|description|example))\Z")
+SERVICE_SECTION_KEY = re.compile(
+    rf"component\.{_SERVICE_PART}\.services\.{_SERVICE_PART}"
+    rf"\.sections\.{_SERVICE_PART}\.(?:name|description)\Z")
+# The most translation keys and the longest text of one kept key.
+# HAMCP-601 (D32): the shapes ``matter/node_diagnostics`` text may take. An
+# address is screened by shape only (a dotted quad, or colon-hex of at most 45
+# characters holding a colon); a MAC is 6 to 8 colon-separated octets.
+MATTER_ADDRESS = re.compile(
+    r"(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\Z"
+    r"|(?=[0-9A-Fa-f:.]{2,45}\Z)(?=[^:]*:)[0-9A-Fa-f:.]+\Z")
+MATTER_MAC = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5,7}\Z")
+CONTROL_TEXT = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+MAX_TRANSLATION_KEYS = 100_000
+MAX_TRANSLATION_TEXT = 8_192
+# The most entities one scene configuration read returns.
+MAX_SCENE_ENTITIES = 1_000
 # A dashboard ``url_path`` native search sends to ``lovelace/config``
 # (``governance/dashboard_metadata.py`` ``URL_PATH_PATTERN``; a test binds
 # the two). A listed row outside it is not read.
 URL_PATH = re.compile(r"[a-z0-9_-]{1,256}\Z")
+# HAMCP-601: a config entry id (``governance/helper_options.ENTRY_ID_PATTERN``;
+# a test binds the two).
+CONFIG_ENTRY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
 # HAMCP-591: a category ``scope`` (the frontend sends ``automation``,
 # ``script``, ``scene`` and ``helpers``).
 CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\Z")
@@ -303,6 +363,46 @@ READS = MappingProxyType({
                  "subscription"),
         CoreRead("core_config", "websocket", "get_config", BASIC_WEBSOCKET, False, "info"),
         CoreRead("repair_issues", "websocket", "repairs/list_issues", BASIC_WEBSOCKET, False, "issues"),
+        # HAMCP-645: the native config-entry, log-level and dead-entity reads.
+        _rows("config_entries", "config_entries/get", BASIC_WEBSOCKET, False, "entry_id"),
+        _rows("log_levels", "logger/log_info", BASIC_WEBSOCKET, False, "domain"),
+        _rows("entity_registry_rows", "config/entity_registry/list", NON_DEVICE_REGISTRY, True, "entity_id"),
+        # Admin only in Core 2026.12.0 (``require_admin``): a non-admin token is refused.
+        _rows("config_flows", "config_entries/flow/progress", BASIC_WEBSOCKET, False, "flow_id"),
+        CoreRead("persons", "websocket", "person/list", BASIC_WEBSOCKET, False, "persons", "id"),
+        # The whole item list of one to-do list (``get_todo_items``), not the counts.
+        CoreRead("todo_item_rows", "websocket", "todo/item/list", BASIC_WEBSOCKET, False,
+                 "todo_item_rows", argument=STRICT_ENTITY_ID),
+        # HAMCP-601: one entry's subentries (``list_config_entries`` with
+        # ``include_subentries``). Admin only in Core 2026.12.0
+        # (``require_admin``): a non-admin token is refused. Core's command
+        # returns the subentry id, type, title and unique id, never its data.
+        CoreRead("config_entry_subentries", "websocket", "config_entries/subentries/list",
+                 BASIC_WEBSOCKET, False, "subentry_rows", argument=CONFIG_ENTRY_ID),
+        # One calendar's events in one window (``get_calendar_events``): Core's
+        # calendar events view needs ``start`` and ``end`` query values.
+        CoreRead("calendar_events", "rest", "GET /calendars/{entity_id}?start&end", BASIC_REST, False,
+                 "calendar_events", argument=CALENDAR_ENTITY_ID),
+        # One scene's stored configuration. Admin only in Core 2026.12.0
+        # (``require_admin``, no WebSocket command). Read only: the route's POST
+        # and DELETE stay with their governed gateways.
+        CoreRead("scene_config", "rest", "GET /config/scene/config/{id}", BASIC_REST, False,
+                 "scene_config", argument=SCENE_CONFIG_ID),
+        # HAMCP-601 (D30; ``get_device``'s no-loss fields). Admin only in Core
+        # 2026.12.0 (``require_admin``): a non-admin token is refused. No argument.
+        CoreRead("zha_devices", "websocket", "zha/devices", BASIC_WEBSOCKET, False, "zha_devices"),
+        # One Z-Wave JS node's status, by device registry id. Not admin only.
+        CoreRead("zwave_node_status", "websocket", "zwave_js/node_status", BASIC_WEBSOCKET, False,
+                 "zwave_node_status", argument=ROW_ID),
+        # The service name and description texts in one language (``list_services``'
+        # overlay). Not admin only in Core 2026.12.0. Takes a language only.
+        CoreRead("service_translations", "websocket", "frontend/get_translations", BASIC_WEBSOCKET, False,
+                 "service_translations", argument=LANGUAGE_TAG),
+        # HAMCP-601 (D32): one Matter node's diagnostics, opt-in only, one
+        # device per call. Separate from the HAMCP-231 lane, whose never-sent
+        # list stays as it is.
+        CoreRead("matter_node_diagnostics", "websocket", "matter/node_diagnostics", BASIC_WEBSOCKET,
+                 False, "matter_node_diagnostics", argument=ROW_ID),
     )
 })
 
@@ -386,6 +486,11 @@ ROW_FIELDS = MappingProxyType({
     # and language leave ``get_config``.
     "core_config": MappingProxyType({"version": STR, "location_name": STR, "time_zone": STR,
                                      "language": STR}),
+    # HAMCP-645: kept whole; the native projections check every field they return.
+    "config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
+    "log_levels": MappingProxyType({"level": OPTIONAL_INT}),
+    "entity_registry_rows": MappingProxyType({"platform": STR}),
+    "config_flows": MappingProxyType({"handler": STR, "context": MAPPING}),
     # ha-mcp 9.2.0 ``_REPAIR_PROJECTION_FIELDS``; the identity pair is checked
     # by ``project_repair_issues``.
     "repair_issues": MappingProxyType({
@@ -410,6 +515,8 @@ WHOLE_ROWS = frozenset({
     # HAMCP-591: the native list tools' rows.
     "label_rows", "state_rows", "category_rows",
     *(f"{domain}_list" for domain in LIST_ONLY_DOMAINS),
+    # HAMCP-645.
+    "config_entries", "log_levels", "entity_registry_rows", "config_flows",
 })
 
 # ``search/related`` buckets ha-mcp 9.2.0 models (``tools/smart_search/_graph.py``).
@@ -428,6 +535,7 @@ COMPLETE, PARTIAL, UNAVAILABLE = "complete", "partial", "unavailable"
 UNAVAILABLE_REASONS = frozenset({
     "permission_failure", "timeout", "home_assistant_unavailable", "command_failed",
     "source_unavailable", "invalid_response", "inventory_bound_exceeded",
+    "response_too_large",
 })
 PARTIAL_REASONS = frozenset({
     "malformed_rows", "duplicate_rows", "field_drift", "item_failures",
@@ -521,3 +629,92 @@ def todo_items_payload(entity_id) -> dict:
             or read.argument.fullmatch(entity_id) is None):
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "entity_id": entity_id}
+
+
+def todo_item_rows_payload(entity_id) -> dict:
+    """HAMCP-645: one ``todo/item/list`` read for one ``todo.*`` entity,
+    whose whole item list ``get_todo_items`` pages; refuses any other
+    entity id."""
+
+    read = READS["todo_item_rows"]
+    if (type(entity_id) is not str or not entity_id.startswith("todo.")
+            or read.argument.fullmatch(entity_id) is None):
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entity_id": entity_id}
+
+
+def config_entry_subentries_payload(entry_id) -> dict:
+    """HAMCP-601: one ``config_entries/subentries/list`` read for one config
+    entry; refuses an entry id outside the entry id grammar."""
+
+    read = READS["config_entry_subentries"]
+    if type(entry_id) is not str or read.argument.fullmatch(entry_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entry_id": entry_id}
+
+
+def scene_config_argument(config_id) -> str:
+    """HAMCP-645: the scene configuration id, or a refusal."""
+
+    read = READS["scene_config"]
+    if type(config_id) is not str or read.argument.fullmatch(config_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return config_id
+
+
+def zwave_node_status_payload(device_id) -> dict:
+    """HAMCP-601: one ``zwave_js/node_status`` read for one device registry
+    id; refuses any other value."""
+
+    read = READS["zwave_node_status"]
+    if type(device_id) is not str or read.argument.fullmatch(device_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "device_id": device_id}
+
+
+def matter_node_diagnostics_payload(device_id) -> dict:
+    """HAMCP-601 (D32): one ``matter/node_diagnostics`` read for one device
+    registry id; refuses any other value."""
+
+    read = READS["matter_node_diagnostics"]
+    if type(device_id) is not str or read.argument.fullmatch(device_id) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "device_id": device_id}
+
+
+def service_translations_payload(language) -> dict:
+    """HAMCP-601: one ``frontend/get_translations`` read of the ``services``
+    category in one language; refuses any other language value. No
+    ``integration`` filter and no ``config_flow``."""
+
+    read = READS["service_translations"]
+    if type(language) is not str or read.argument.fullmatch(language) is None:
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "language": language, "category": "services"}
+
+
+def calendar_events_arguments(entity_id, start, end) -> tuple[str, str, str]:
+    """HAMCP-645: the calendar entity id and the window bounds of one
+    ``calendar_events`` read, or a refusal (not a ``calendar.*`` id, a bound
+    that is not a date-time with an offset, or an end that is not after the
+    start)."""
+
+    read = READS["calendar_events"]
+    if (type(entity_id) is not str or read.argument.fullmatch(entity_id) is None
+            or type(start) is not str or CALENDAR_BOUND.fullmatch(start) is None
+            or type(end) is not str or CALENDAR_BOUND.fullmatch(end) is None):
+        raise CoreReadError("invalid_arguments")
+    if calendar_bound_time(start) is None or calendar_bound_time(end) is None \
+            or not calendar_bound_time(start) < calendar_bound_time(end):
+        raise CoreReadError("invalid_arguments")
+    return entity_id, start, end
+
+
+def calendar_bound_time(value: str):
+    """A window bound as an aware ``datetime``, or ``None`` when it is not a
+    real instant (month 13, hour 25)."""
+
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None

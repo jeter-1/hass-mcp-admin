@@ -38,7 +38,9 @@ HELPER_SEMANTIC_CONTRACTS = {version: "ha-mcp-" + version + "-single-helper-valu
 # so the provider's third release element is the semantic contract itself.
 HELPER_RELEASES = {version: (*source, HELPER_SEMANTIC_CONTRACTS[version])
                    for version, source in _SOURCES.items()}
-HELPER_CONTRACTS = tuple(HELPER_SEMANTIC_CONTRACTS.values())
+# HAMCP-638: Core-native contract; the ha-mcp contracts above stay recoverable only.
+HELPER_NATIVE_CONTRACT = "core-native-single-helper-value-v1"
+HELPER_CONTRACTS = (*HELPER_SEMANTIC_CONTRACTS.values(), HELPER_NATIVE_CONTRACT)
 
 HELPER_ACTIONS = {
     "input_boolean": ("turn_on", "turn_off"),

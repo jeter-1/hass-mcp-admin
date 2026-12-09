@@ -79,7 +79,7 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _freeze(path, dashboard, inventories, sources, authority, upstream_metadata,
+def _freeze(path, dashboard, inventories, sources, authority,
             started, finished, transport, known_secrets):
     from .rules import scan, frontend_profile_basis
     from .models import FrozenReport
@@ -99,7 +99,7 @@ def _freeze(path, dashboard, inventories, sources, authority, upstream_metadata,
               "collection_started_at": started, "collection_finished_at": finished,
               "non_atomic": True, "transport": transport,
               "authority": {"core_generation": authority[0],
-                            "core_authority_hash": c.digest(authority[:3]), **upstream_metadata}}
+                            "core_authority_hash": c.digest(authority[:3])}}
     return FrozenReport(c.canonical(header), tuple(c.canonical(x) for x in result["items"]),
                         authority, "")
 
@@ -107,8 +107,8 @@ def _freeze(path, dashboard, inventories, sources, authority, upstream_metadata,
 class DashboardAnalysisProvider:
     """Three logical reads with a conjunctive authority check at every boundary."""
 
-    def __init__(self, client, core_runtime, upstream, *, known_secrets=()):
-        self.client, self.core_runtime, self.upstream = client, core_runtime, upstream
+    def __init__(self, client, core_runtime, dashboards, *, known_secrets=()):
+        self.client, self.core_runtime, self.dashboards = client, core_runtime, dashboards
         self.known_secrets = tuple(known_secrets)
 
     def authority(self):
@@ -120,10 +120,9 @@ class DashboardAnalysisProvider:
         if (status.get("available") is not True or observation is None or telemetry is None
                 or telemetry.core_dispatch_authorizer is None or not telemetry.authorize_core_dispatch()):
             raise c.AnalysisError("authority_unavailable")
-        # Observation fingerprint and generation bind current signed profiles;
-        # upstream identity additionally binds the configured transport instance.
-        return (status["generation"], observation.version, observation.fingerprint,
-                self.upstream.analysis_authority())
+        # Observation fingerprint and generation bind current signed profiles.
+        # Every read is Core's own, so Core's identity is the whole authority.
+        return (status["generation"], observation.version, observation.fingerprint)
 
     async def collect(self, path):
         from ..clients.dashboard_analysis import CollectionBudget
@@ -136,9 +135,10 @@ class DashboardAnalysisProvider:
                 raise c.AnalysisError("authority_drift")
 
         before = _now()
-        dashboard, upstream_metadata = await self.upstream.get_analysis_configuration(
+        dashboard = await self.dashboards.get_analysis_configuration(
             url_path=path, authorize=authorize, budget=budget)
-        sources.append({"kind": "dashboard", "provider": "upstream_dashboard", "complete": True,
+        sources.append({"kind": "dashboard", "provider": "direct_ha_api",
+                        "complete": dashboard["partial"] is not True,
                         "failure": None, "started_at": before, "finished_at": _now(), "sanitized": True,
                         "examined": 1, "retained": 1, "omitted": 0, "invalid": 0, "duplicate": 0})
         authorize()
@@ -159,7 +159,7 @@ class DashboardAnalysisProvider:
                                 "finished_at": _now(), "sanitized": True})
         authorize()
         report = await c.worker(_freeze, path, dashboard, inventories, sources, authority,
-            upstream_metadata, started, _now(), {"requests": budget.requests, "bytes": budget.bytes,
+            started, _now(), {"requests": budget.requests, "bytes": budget.bytes,
                                                "logical_reads": 3, "retries": 0,
                                                "native_auth_requests": budget.auth_requests,
                                                "native_auth_frames": budget.auth_frames}, self.known_secrets)
