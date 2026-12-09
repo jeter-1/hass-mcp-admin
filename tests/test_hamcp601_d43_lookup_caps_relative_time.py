@@ -234,14 +234,68 @@ class HundredIdCapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entity_id for chunk in seen for entity_id in chunk], ids)
         self.assertEqual(set(entries), set(ids))
 
-    def test_a_json_string_list_keeps_the_shared_state_key_cap(self):
-        # A JSON-string entity_id is parsed by the shared _string_list, capped
-        # at MAX_STATE_KEYS (64); only a real list reaches 100. Disclosed.
-        self.assertEqual(compatibility.MAX_STATE_KEYS, 64)
-        text = "[" + ",".join(f'"light.synthetic_{n}"' for n in range(65)) + "]"
+    @staticmethod
+    def _json_list(count):
+        return "[" + ",".join(f'"light.synthetic_{n}"' for n in range(count)) + "]"
+
+    def test_a_json_string_list_of_one_hundred_is_accepted_and_one_hundred_and_one_refused(self):
+        ids = compatibility._requested_entity_ids(self._json_list(100))
+        self.assertEqual(len(ids), 100)
+        with self.assertRaises(Exception) as string_caught:
+            compatibility._requested_entity_ids(self._json_list(101))
+        with self.assertRaises(Exception) as list_caught:
+            compatibility._requested_entity_ids([f"light.synthetic_{n}" for n in range(101)])
+        self.assertEqual(string_caught.exception.details, list_caught.exception.details)
+        self.assertEqual(str(string_caught.exception), str(list_caught.exception))
+        self.assertEqual(string_caught.exception.details,
+                         {"field": "entity_id", "reason": "count_out_of_range"})
+
+    async def test_get_entity_accepts_a_json_string_of_one_hundred_ids(self):
+        state = {"entity_id": "light.synthetic_lamp", "state": "on", "attributes": {},
+                 "last_changed": "2026-12-08T11:00:00+00:00",
+                 "last_updated": "2026-12-08T11:00:00+00:00"}
+        rest_map = {"/states/": {**state}, "/config": {"time_zone": "UTC"}}
+        reply, _, _ = await native(
+            lambda: compatibility.get_entity(self._json_list(100)), rest_map=rest_map)
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(reply["data"]["count"], 100)
+        reply, rest, _ = await native(
+            lambda: compatibility.get_entity(self._json_list(101)), rest_map=rest_map)
+        self.assertFalse(reply["success"])
+        self.assertEqual(reply["details"], {"field": "entity_id", "reason": "count_out_of_range"})
+        rest.assert_not_awaited()
+
+    async def test_the_other_lookup_paths_take_no_string_encoded_list(self):
+        # list_entity_registry and get_history accept only a real list for
+        # entity_ids; a JSON string is refused as not_a_list, so they have no
+        # string-length cap to align.
+        text = self._json_list(100)
+        reply, rest, ws = await native(
+            lambda: compatibility.list_entity_registry(entity_ids=text), ws_map={})
+        self.assertEqual(reply["details"], {"field": "entity_ids", "reason": "not_a_list"})
+        self.assertEqual((rest.await_count, ws.await_count), (0, 0))
         with self.assertRaises(Exception) as caught:
-            compatibility._requested_entity_ids(text)
-        self.assertEqual(caught.exception.details["reason"], "count_out_of_range")
+            compatibility._history_request("", 24, True, options(entity_ids=text))
+        self.assertEqual(caught.exception.details,
+                         {"field": "entity_ids", "reason": "not_a_list"})
+
+    def test_a_non_lookup_string_list_caller_still_caps_at_sixty_four(self):
+        self.assertEqual(compatibility.MAX_STATE_KEYS, 64)
+        for field in ("fields", "attribute_keys"):
+            for count, ok in ((64, True), (65, False)):
+                with self.subTest(field=field, count=count):
+                    text = "[" + ",".join(f'"key_{n}"' for n in range(count)) + "]"
+                    if ok:
+                        self.assertEqual(len(compatibility._string_list(text, field)), 64)
+                    else:
+                        with self.assertRaises(Exception) as caught:
+                            compatibility._string_list(text, field)
+                        self.assertEqual(caught.exception.details,
+                                         {"field": field, "reason": "count_out_of_range"})
+
+    def test_the_default_cap_of_the_shared_helper_is_unchanged(self):
+        self.assertEqual(inspect.signature(compatibility._string_list).parameters["max_items"].default,
+                         compatibility.MAX_STATE_KEYS)
 
 
 if __name__ == "__main__":

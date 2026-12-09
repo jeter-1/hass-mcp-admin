@@ -469,10 +469,13 @@ _ATTRIBUTE_KEYS_NO_EFFECT = (
 _ATTRIBUTE_KEYS_NO_MATCH = "attribute_keys matched no attribute keys; attributes came out empty."
 
 
-def _string_list(value: Any, field: str) -> list[str] | None:
+def _string_list(
+    value: Any, field: str, max_items: int = MAX_STATE_KEYS
+) -> list[str] | None:
     """ha-mcp 9.2.0's ``parse_string_list_param`` (CSV allowed), bounded.
 
-    A list of strings, a JSON array string, or a comma-separated string.
+    A list of strings, a JSON array string, or a comma-separated string, at
+    most ``max_items`` long (MAX_STATE_KEYS unless a lookup passes its own cap).
     """
     if value is None:
         return None
@@ -486,7 +489,7 @@ def _string_list(value: Any, field: str) -> list[str] | None:
             value = [item.strip() for item in value.split(",") if item.strip()]
     if type(value) is not list or not all(type(item) is str for item in value):
         raise _refuse(field, "not_a_string_list")
-    if len(value) > MAX_STATE_KEYS:
+    if len(value) > max_items:
         raise _refuse(field, "count_out_of_range")
     if any(len(item) > MAX_STATE_KEY_CHARS for item in value):
         raise _refuse(field, "key_too_long")
@@ -501,7 +504,7 @@ def _requested_entity_ids(entity_id: Any) -> list[str] | None:
     not a string, or one that is not a valid entity_id.
     """
     if type(entity_id) is str and entity_id.strip().startswith("["):
-        entity_id = _string_list(entity_id, "entity_id")
+        entity_id = _string_list(entity_id, "entity_id", MAX_ENTITY_LOOKUP_IDS)
     if type(entity_id) is not list:
         return None
     if not entity_id or len(entity_id) > MAX_ENTITY_LOOKUP_IDS:
