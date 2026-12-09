@@ -875,7 +875,9 @@ class F3UnreadableProviderIdentityTests(f3_fixtures._OperationalActivationBase):
         reader, calls = _unreadable_identity_reader()
         await self._setup(reader)
         plan = await self._grant(
-            await self.service.create_reload_plan(reload_target="automation")
+            await self.service.create_addon_restart_plan(
+                addon_slug="local_test_addon"
+            )
         )
 
         with self.assertRaises(GovernanceError) as caught:
@@ -899,7 +901,9 @@ class F3UnreadableProviderIdentityTests(f3_fixtures._OperationalActivationBase):
         reader, calls = _unreadable_identity_reader(succeed_first=1)
         await self._setup(reader)
         approved = await self._grant(
-            await self.service.create_reload_plan(reload_target="automation")
+            await self.service.create_addon_restart_plan(
+                addon_slug="local_test_addon"
+            )
         )
         plan = self.service._load(approved["plan_id"])
         task, _prepared, _requests = await self.runtime._initialize(
@@ -930,7 +934,9 @@ class F3UnreadableProviderIdentityTests(f3_fixtures._OperationalActivationBase):
         reader, calls = _unreadable_identity_reader(succeed_first=100)
         await self._setup(reader)
         plan = await self._grant(
-            await self.service.create_reload_plan(reload_target="automation")
+            await self.service.create_addon_restart_plan(
+                addon_slug="local_test_addon"
+            )
         )
 
         result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
@@ -938,6 +944,24 @@ class F3UnreadableProviderIdentityTests(f3_fixtures._OperationalActivationBase):
         self.assertEqual(result["task_state"], "succeeded_verified")
         self.assertEqual(self.lifecycle.dispatch_count, 1)
         self.assertEqual(calls["count"], 1)
+
+
+    async def test_native_reload_and_restart_never_read_the_addon_identity(self):
+        # HAMCP-644: reload and Home Assistant restart are code-owned native
+        # operations, so an unreadable ha-mcp identity cannot block them and
+        # the identity reader is never called for them.
+        reader, calls = _unreadable_identity_reader()
+        await self._setup(reader)
+        for create in (
+            lambda: self.service.create_reload_plan(reload_target="automation"),
+            lambda: self.service.create_home_assistant_restart_plan(),
+        ):
+            before = self.lifecycle.dispatch_count
+            plan = await self._grant(await create())
+            result = await self.service.apply(plan["plan_id"], plan["plan_hash"])
+            self.assertEqual(self.lifecycle.dispatch_count, before + 1)
+            self.assertNotEqual(result.get("task_state"), "failed")
+        self.assertEqual(calls["count"], 0)
 
 
 if __name__ == "__main__":

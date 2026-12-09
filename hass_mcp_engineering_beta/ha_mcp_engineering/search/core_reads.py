@@ -691,6 +691,34 @@ def project_todo_item_rows(raw: Any) -> ReadResult:
     return _finished(name, tuple(kept), partial)
 
 
+_SUBENTRY_KEYS = frozenset({"subentry_id", "subentry_type", "title", "unique_id"})
+
+
+def project_config_entry_subentries(raw: Any) -> ReadResult:
+    """HAMCP-601: one entry's ``config_entries/subentries/list`` reply as a
+    tuple of rows in Core's order, for ``list_config_entries``. A reply that
+    is not a list is invalid; a key outside Core's four is drift; a row that
+    is not a mapping is kept as ``INVALID`` (a withheld, positioned row) and
+    is drift. The projection layer checks each field it returns."""
+
+    name = "config_entry_subentries"
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    partial: set[str] = set()
+    kept = []
+    for row in raw:
+        if type(row) is not dict:
+            kept.append(INVALID)
+            partial.add("field_drift")
+            continue
+        if not set(row) <= _SUBENTRY_KEYS:
+            partial.add("field_drift")
+        kept.append(MappingProxyType(dict(row)))
+    return _finished(name, tuple(kept), partial)
+
+
 def _plain_int(value: Any) -> bool:
     return type(value) is int
 
@@ -1240,6 +1268,16 @@ class CoreReadSession:
         payload = c.todo_item_rows_payload(entity_id)
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason else project_todo_item_rows(raw))
+
+    async def config_entry_subentries(self, entry_id) -> ReadResult:
+        """HAMCP-601: one config entry's subentry list, one
+        ``config_entries/subentries/list`` read with only its ``entry_id``."""
+
+        name = "config_entry_subentries"
+        self._declared(name, "subentry_rows")
+        payload = c.config_entry_subentries_payload(entry_id)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason else project_config_entry_subentries(raw))
 
     async def calendar_events(self, entity_id, start, end) -> ReadResult:
         """HAMCP-645: one calendar's events in one window, one GET of the

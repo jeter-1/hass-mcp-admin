@@ -59,6 +59,7 @@ import test_hamcp319_parity_entities as ent  # noqa: E402
 import test_hamcp371_blueprint_9_2 as bp  # noqa: E402
 import test_hamcp547_statistics_read as s547  # noqa: E402
 from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
+from tests.support.trace_registry_lease import admitting_lease  # noqa: E402
 
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
@@ -532,7 +533,7 @@ async def native(call, *, rest_map=None, ws_map=None, reader=None):
         AssertionError("unexpected statistics read"))
     try:
         with patch.object(compatibility, "rest", new=rest), \
-                patch.object(compatibility, "ws_command", new=ws), make_reader:
+                patch.object(compatibility, "ws_command", new=ws), admitting_lease(), make_reader:
             reply = json.loads(await call())
     finally:
         end_request(token)
@@ -1030,7 +1031,8 @@ class A5TraceClassTests(unittest.IsolatedAsyncioTestCase):
     view selects sections and deduplicates; every refusal comes first."""
 
     async def listed(self, *args, rows=None, registry=None, **kwargs):
-        ws_map = {"trace/list": trace_rows(7) if rows is None else rows}
+        ws_map = {"trace/list": trace_rows(7) if rows is None else rows,
+                  "config/entity_registry/list": []}
         if registry is not None:
             ws_map["config/entity_registry/get_entries"] = registry
         reply, _, ws = await native(lambda: compatibility.list_automation_traces(*args, **kwargs),
@@ -1100,9 +1102,14 @@ class A5TraceClassTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(reply["success"], reply)
                 self.assertNotIn("trace/list", [call.args[0]["type"] for call in ws.await_args_list])
 
-    async def test_a_storage_id_is_never_resolved(self):
+    async def test_a_storage_id_is_named_by_one_registry_list_and_nothing_else(self):
+        # HAMCP-632: the id is still passed through unchanged (it is the trace
+        # store's key); the one extra read only names its automation entity.
         reply, ws = await self.listed(STORAGE_ID)
-        self.assertEqual([call.args[0]["type"] for call in ws.await_args_list], ["trace/list"])
+        self.assertEqual([call.args[0]["type"] for call in ws.await_args_list],
+                         ["config/entity_registry/list", "trace/list"])
+        self.assertEqual(ws.await_args_list[1].args[0]["item_id"], STORAGE_ID)
+        self.assertEqual(reply["data"]["automation_id_unresolved_reason"], "not_in_entity_registry")
 
     async def test_other_dotted_ids_are_refused_before_any_read(self):
         for value in ("script.gateway_fixture", "automation.Bad", "automation.", "light.x"):

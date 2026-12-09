@@ -228,6 +228,12 @@ from .operational import (
     OperationalGatewayError,
     normalize_backup_name,
 )
+from ..providers.native_operational import (
+    NATIVE_OPERATIONS,
+    NATIVE_PROVIDER,
+    is_config_entry_id,
+    native_provider_evidence,
+)
 from .operational_lifecycle import (
     LifecycleGatewayError,
     OperationalLifecycleGateway,
@@ -4746,8 +4752,16 @@ class ChangeGovernanceService:
         try:
             evidence = await self.operational_gateway.planning_evidence()
         except OperationalGatewayError as exc:
+            # A planning refusal names its classified reason and stage; an
+            # empty details object told the caller nothing (E022).
             raise GovernanceError(
-                self._operational_error_code(exc.category, dispatched=False)
+                self._operational_error_code(exc.category, dispatched=False),
+                details={
+                    **_operational_failure_details(
+                        str(exc.category), dispatched=False
+                    ),
+                    "failure_stage": "planning",
+                },
             ) from None
         provider_evidence = evidence.get("provider")
         baseline = evidence.get("baseline")
@@ -4760,7 +4774,15 @@ class ChangeGovernanceService:
             or not isinstance(baseline.get("backup_ids"), list)
             or baseline.get("operation_state") != "idle"
         ):
-            raise GovernanceError(ErrorCode.BACKUP_PROVIDER_UNAVAILABLE)
+            raise GovernanceError(
+                ErrorCode.BACKUP_PROVIDER_UNAVAILABLE,
+                details={
+                    **_operational_failure_details(
+                        "backup_baseline_unusable", dispatched=False
+                    ),
+                    "failure_stage": "planning",
+                },
+            )
         risk = ChangeRiskAssessment(
             level=RiskLevel.MEDIUM,
             reasons=[
@@ -5586,6 +5608,39 @@ class ChangeGovernanceService:
             caller_context=caller_context,
         )
 
+    async def create_config_entry_reload_plan(
+        self,
+        *,
+        entry_id: str,
+        expiration_minutes: int = 120,
+        caller_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Propose one exact config-entry reload without dispatching it.
+
+        The plan binds ``homeassistant.reload_config_entry`` with the exact
+        ``entry_id`` only.  Planning reads the entry and refuses an unknown,
+        disabled or ignored one; the post-dispatch readback reads it again.
+        """
+
+        if not is_config_entry_id(entry_id):
+            raise GovernanceError(
+                ErrorCode.INVALID_REQUEST,
+                details={"reason": "invalid_config_entry_id"},
+            )
+        return await self._create_lifecycle_plan(
+            operation=ChangeOperation.CONTROLLED_RELOAD,
+            target_type="reload_domain",
+            target_id=entry_id,
+            title=f"Reload Home Assistant config entry {entry_id}"[:160],
+            description=(
+                "Reload one exact Home Assistant config entry after "
+                "configuration validation and external administrator "
+                "approval."
+            ),
+            expiration_minutes=expiration_minutes,
+            caller_context=caller_context,
+        )
+
     async def create_addon_restart_plan(
         self,
         *,
@@ -5670,8 +5725,16 @@ class ChangeGovernanceService:
             )
             if code == ErrorCode.ADDON_NOT_FOUND:
                 METRICS.record_classified_outcome(category)
+            # A planning refusal names its classified reason and stage; an
+            # empty details object told the caller nothing (E022).
             raise GovernanceError(
-                code
+                code,
+                details={
+                    **_operational_failure_details(
+                        str(category), dispatched=False
+                    ),
+                    "failure_stage": "planning",
+                },
             ) from None
         provider_evidence = evidence.get("provider")
         baseline = evidence.get("baseline")
@@ -5752,7 +5815,9 @@ class ChangeGovernanceService:
             verification_contract={
                 "version": 1,
                 "operation": operation.value,
-                "required": _lifecycle_verification_requirements(operation),
+                "required": _lifecycle_verification_requirements(
+                    operation, target_id
+                ),
                 "no_blind_redispatch": True,
                 "bounded_initial_response": True,
                 "startup_reconciliation": True,
@@ -10963,6 +11028,12 @@ class ChangeGovernanceService:
                     if plan.operation
                     == ChangeOperation.CREATE_FULL_BACKUP
                     else {
+                        "entry_id": plan.target_id
+                    }
+                    if plan.operation
+                    == ChangeOperation.CONTROLLED_RELOAD
+                    and is_config_entry_id(plan.target_id)
+                    else {
                         "target": plan.target_id
                     }
                     if plan.operation
@@ -14420,6 +14491,7 @@ class ChangeGovernanceService:
                     ) from None
                 if exc.category in {
                     "permission_failure",
+                    "operation_rejected",
                     "backup_rejected",
                     "backup_failed",
                 }:
@@ -14602,6 +14674,7 @@ class ChangeGovernanceService:
             "provider_unavailable": ErrorCode.BACKUP_PROVIDER_UNAVAILABLE,
             "permission_failure": ErrorCode.BACKUP_PERMISSION_FAILURE,
             "backup_rejected": ErrorCode.BACKUP_CREATION_REJECTED,
+            "operation_rejected": ErrorCode.BACKUP_CREATION_REJECTED,
             "backup_failed": ErrorCode.BACKUP_CREATION_FAILED,
             "provider_timeout": ErrorCode.BACKUP_OPERATION_TIMEOUT,
             "verification_timeout": ErrorCode.BACKUP_VERIFICATION_TIMEOUT,
@@ -16619,6 +16692,21 @@ class ChangeGovernanceService:
                 or stable_hash(operational.baseline)
                 != plan.current_state_fingerprint
             )
+            # HAMCP-644: a plan bound to the code-owned native provider must
+            # carry exactly that provider's evidence; every other operational
+            # plan keeps the legacy ha-mcp constraint checks.
+            is_native = (
+                operational is not None
+                and operational.provider == NATIVE_PROVIDER
+            )
+            invalid = invalid or (
+                is_native
+                and (
+                    plan.operation.value not in NATIVE_OPERATIONS
+                    or operational.provider_capability_evidence
+                    != native_provider_evidence(plan.operation.value)
+                )
+            )
             if plan.operation == ChangeOperation.CREATE_FULL_BACKUP:
                 try:
                     normalized_name = normalize_backup_name(
@@ -16646,12 +16734,15 @@ class ChangeGovernanceService:
                             if operational
                             else None
                         )
-                        != "upstream_operational_backup",
-                        constraints.get("scope") != "snapshot",
-                        constraints.get("action") != "create",
-                        constraints.get("restore_allowed") is not False,
-                        constraints.get("delete_allowed") is not False,
-                        constraints.get("arbitrary_arguments_allowed")
+                        not in {"upstream_operational_backup", NATIVE_PROVIDER},
+                        not is_native and constraints.get("scope") != "snapshot",
+                        not is_native and constraints.get("action") != "create",
+                        not is_native
+                        and constraints.get("restore_allowed") is not False,
+                        not is_native
+                        and constraints.get("delete_allowed") is not False,
+                        not is_native
+                        and constraints.get("arbitrary_arguments_allowed")
                         is not False,
                         stable_hash(
                             {
@@ -16690,18 +16781,35 @@ class ChangeGovernanceService:
                             if operational
                             else None
                         )
-                        != "upstream_operational_lifecycle",
-                        constraints.get("arbitrary_arguments_allowed")
+                        not in {
+                            "upstream_operational_lifecycle",
+                            NATIVE_PROVIDER,
+                        },
+                        not is_native
+                        and constraints.get("arbitrary_arguments_allowed")
                         is not False,
                         (
                             plan.operation
                             == ChangeOperation.CONTROLLED_RELOAD
                             and (
-                                plan.target_id not in RELOAD_SERVICES
-                                or constraints.get("entry_id_allowed")
-                                is not False
-                                or constraints.get("reload_all_allowed")
-                                is not False
+                                (
+                                    plan.target_id not in RELOAD_SERVICES
+                                    and not (
+                                        is_native
+                                        and is_config_entry_id(plan.target_id)
+                                    )
+                                )
+                                or (
+                                    not is_native
+                                    and (
+                                        constraints.get("entry_id_allowed")
+                                        is not False
+                                        or constraints.get(
+                                            "reload_all_allowed"
+                                        )
+                                        is not False
+                                    )
+                                )
                             )
                         ),
                         (
@@ -16718,6 +16826,7 @@ class ChangeGovernanceService:
                         (
                             plan.operation
                             == ChangeOperation.RESTART_HOME_ASSISTANT
+                            and not is_native
                             and constraints.get("confirm") is not True
                         ),
                         stable_hash(
@@ -18955,6 +19064,14 @@ class ChangeGovernanceService:
             provider_health = (
                 backup_provider
                 if operation == ChangeOperation.CREATE_FULL_BACKUP.value
+                # HAMCP-644: reload and restart are the code-owned native
+                # provider, whichever gateway holds it.
+                else self._native_lifecycle_provider_health_snapshot()
+                if operation
+                in {
+                    ChangeOperation.CONTROLLED_RELOAD.value,
+                    ChangeOperation.RESTART_HOME_ASSISTANT.value,
+                }
                 else helper_state_provider
                 if operation
                 == ChangeOperation.SET_INPUT_BOOLEAN_STATE.value
@@ -19062,6 +19179,21 @@ class ChangeGovernanceService:
             return {
                 "provider": "operational_backup_provider",
                 "configured": True,
+                "operational_status": "unavailable",
+                "fallback_count": 0,
+                "fallback_policy": "none",
+            }
+        return snapshot()
+
+    def _native_lifecycle_provider_health_snapshot(self) -> dict[str, Any]:
+        """Code-owned health of the native reload/restart provider (HAMCP-644)."""
+
+        native = getattr(self.lifecycle_gateway, "native", None)
+        snapshot = getattr(native, "health_snapshot", None)
+        if not callable(snapshot):
+            return {
+                "provider": NATIVE_PROVIDER,
+                "configured": False,
                 "operational_status": "unavailable",
                 "fallback_count": 0,
                 "fallback_policy": "none",
@@ -20210,6 +20342,18 @@ class ChangeGovernanceService:
                 "fallback_policy": "none",
             }
         )
+        native_lifecycle_provider_health = (
+            self._native_lifecycle_provider_health_snapshot()
+            if include_provider_health
+            else {
+                "provider": NATIVE_PROVIDER,
+                "configured": getattr(self.lifecycle_gateway, "native", None)
+                is not None,
+                "operational_status": "unavailable",
+                "fallback_count": 0,
+                "fallback_policy": "none",
+            }
+        )
         lifecycle_provider_health = (
             self._lifecycle_provider_health_snapshot()
             if include_provider_health
@@ -20252,6 +20396,12 @@ class ChangeGovernanceService:
                 backup_provider_health
                 if operation
                 == ChangeOperation.CREATE_FULL_BACKUP.value
+                else native_lifecycle_provider_health
+                if operation
+                in {
+                    ChangeOperation.CONTROLLED_RELOAD.value,
+                    ChangeOperation.RESTART_HOME_ASSISTANT.value,
+                }
                 else helper_state_provider_health
                 if operation
                 == ChangeOperation.SET_INPUT_BOOLEAN_STATE.value
@@ -20528,6 +20678,14 @@ def _configuration_validation_changed(
 def _lifecycle_expected_effects(
     operation: ChangeOperation, target_id: str
 ) -> list[str]:
+    if operation == ChangeOperation.CONTROLLED_RELOAD and is_config_entry_id(
+        target_id
+    ):
+        return [
+            "Invoke exactly homeassistant.reload_config_entry with "
+            f"entry_id {target_id} and no other service data.",
+            "Keep Home Assistant available while the one config entry reloads.",
+        ]
     if operation == ChangeOperation.CONTROLLED_RELOAD:
         return [
             f"Invoke exactly {target_id}.reload with no service data.",
@@ -20546,7 +20704,18 @@ def _lifecycle_expected_effects(
 
 def _lifecycle_verification_requirements(
     operation: ChangeOperation,
+    target_id: str = "",
 ) -> list[str]:
+    if operation == ChangeOperation.CONTROLLED_RELOAD and is_config_entry_id(
+        target_id
+    ):
+        return [
+            "provider_completion",
+            "home_assistant_connected",
+            "post_reload_configuration_valid",
+            "config_entry_present_and_not_disabled",
+            "config_entry_state_loaded",
+        ]
     if operation == ChangeOperation.CONTROLLED_RELOAD:
         return [
             "provider_completion",

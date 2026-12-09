@@ -160,6 +160,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_overview",  # + HAMCP-591
                           "get_script_config",  # + HAMCP-592 PR-5
                           "list_assistant_exposure",  # + HAMCP-600
+                          "create_config_entry_reload_plan",  # + HAMCP-644
                           "list_config_entries",  # + HAMCP-645
                           "list_repairs",  # + HAMCP-645
                           "list_dead_entities",  # + HAMCP-645
@@ -169,7 +170,10 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_calendar_events",  # + HAMCP-645
                           "get_scene_config",  # + HAMCP-645
                           "ha_config_get_yaml"})  # + HAMCP-642
-        # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
+        # HAMCP-632 is undone first: it is the newest change to the two trace tools.
+        from hamcp632_descriptor_changes import without_hamcp632_descriptor_changes  # + HAMCP-632
+        current = without_hamcp632_descriptor_changes(self, current)
+        # HAMCP-594 is undone next: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         current = without_hamcp594_descriptor_changes(self, current)
         # HAMCP-582 is undone next: it is newer than every other change to its two tools.
@@ -210,6 +214,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         current["list_capabilities"] = without_hamcp247_descriptor_change(self, current["list_capabilities"])
         from hamcp311_descriptor_changes import without_hamcp311_descriptor_changes  # + HAMCP-311
         current = without_hamcp311_descriptor_changes(self, current)
+        from hamcp638_descriptor_changes import without_hamcp638_descriptor_changes  # + HAMCP-638
+        current = without_hamcp638_descriptor_changes(self, current)
         from hamcp294_descriptor_changes import without_hamcp294_descriptor_changes  # + HAMCP-294
         current = without_hamcp294_descriptor_changes(self, current)
         from hamcp518_descriptor_changes import without_hamcp518_and_475_descriptor_changes  # + HAMCP-475, HAMCP-518

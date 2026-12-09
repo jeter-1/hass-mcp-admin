@@ -50,7 +50,6 @@ from .handoff import HANDOFF_GENERATION
 from .routing import AuthenticatedMcpGateway
 from .providers.upstream_dashboard import UPSTREAM_DASHBOARD
 from .providers.upstream_read_gateway import UPSTREAM_READ_GATEWAY
-from .providers.operational_backup import UPSTREAM_OPERATIONAL_BACKUP
 from .providers.operational_lifecycle import (
     UPSTREAM_OPERATIONAL_LIFECYCLE,
 )
@@ -303,7 +302,6 @@ def create_application(
         ),
         core_runtime=CORE_READMISSION,
     )
-    UPSTREAM_OPERATIONAL_BACKUP.configure(settings)
     UPSTREAM_OPERATIONAL_LIFECYCLE.configure(settings)
 
     def operational_runtime_snapshot():
@@ -368,7 +366,7 @@ def create_application(
         audit,
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        UPSTREAM_OPERATIONAL_BACKUP,
+        None,
         UPSTREAM_OPERATIONAL_LIFECYCLE,
         runtime_snapshot=operational_runtime_snapshot,
         dashboard_provider=UPSTREAM_DASHBOARD,
@@ -443,9 +441,12 @@ def create_application(
         lambda: config_files.native_yaml_config_reader(
             audit=audit, purpose="dependency_index", known_secrets=SEARCH.known_secrets)
     )
-    FAN_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
-    POWER_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
-    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
+    FAN_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
+    POWER_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
+    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
     # HAMCP-297: no safety trigger in production (the empty first-build trigger).
     DEVICE_CONFIGURATION_OPERATIONS.configure(
         settings, CORE_READMISSION, HomeAssistantRestClient(settings),

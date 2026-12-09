@@ -25,11 +25,11 @@ from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.registry import CoreReleaseRegistry
 from ha_mcp_engineering.ha_core_readmission.registry_models import CoreRegistryEnvelope
 from ha_mcp_engineering.ha_core_readmission.profiles import CORE_TYPED_OPERATION_PROFILES, CORE_CAPABILITY_PROFILES
-from ha_mcp_engineering.fan.contracts import FanRequest, digest
+from ha_mcp_engineering.fan.contracts import FanRequest, FAN_NATIVE_CONTRACT, digest
 from ha_mcp_engineering.fan.service import FanService
 from ha_mcp_engineering.fan.authority import FanCoreAuthority
 from ha_mcp_engineering.providers.upstream_fan import FanProvider
-from ha_mcp_engineering.power.contracts import PowerRequest
+from ha_mcp_engineering.power.contracts import PowerRequest, POWER_NATIVE_CONTRACT
 from ha_mcp_engineering.power.service import PowerService, PowerCoreAuthority
 from ha_mcp_engineering.providers.upstream_power import PowerProvider
 from ha_mcp_engineering.request_context import begin_request, end_request
@@ -75,19 +75,18 @@ class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.raw = self.signer.journal_raw(envelopes=[*previous['envelopes'], envelope])
         self.assertTrue(await self.registry.refresh())
 
-    # HAMCP-437: the reviewed provider is ha-mcp 9.2.0 (was 8.5.0).
-    def operation(self, family='fan', provider_version='9.2.0', action='turn_on'):
+    # HAMCP-638: the controls reach Core natively; no ha-mcp provider or version.
+    def operation(self, family='fan', action='turn_on'):
         if family == 'fan':
             transport = Transport()
-            transport.catalog = PowerTransport(provider_version).catalog
-            provider = FanProvider(transport, lambda *args: transport.authority)
+            provider = transport.provider(FanProvider)
             service = FanService(self.root/uuid.uuid4().hex, provider, FanCoreAuthority(self.core), now=self.clock, sleep=self.clock.sleep)
             request = FanRequest(entity_id='fan.synthetic', action=action,
                                  percentage=50 if action != 'turn_off' else None,
                                  operation_id=f'{int(self.clock().timestamp())}-{uuid.uuid4().hex}')
         else:
-            transport = PowerTransport(provider_version)
-            provider = PowerProvider(transport, lambda *args: transport.authority)
+            transport = PowerTransport()
+            provider = transport.provider(PowerProvider)
             service = PowerService(self.root/uuid.uuid4().hex, provider, PowerCoreAuthority(self.core), now=self.clock, sleep=self.clock.sleep)
             request = PowerRequest(entity_id=family+'.synthetic', action=action,
                                    operation_id=f'{int(self.clock().timestamp())}-{uuid.uuid4().hex}')
@@ -108,21 +107,20 @@ class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
             self.source.version = version
             await self.runtime()
             self.assertEqual(self.core.health_snapshot()['compatible_count'], 20)  # + HAMCP-311: typed entries sign all three typed profiles
-            # HAMCP-437: 9.2.0 is the one reviewed provider; the retired 8.4.3
-            # and 8.5.0 subcases were admission of old releases.
-            for provider_version in ('9.2.0',):
-                for family in ('fan', 'light', 'switch'):
-                    with self.subTest(core=version, provider=provider_version, family=family):
-                        service, transport, request = self.operation(family, provider_version)
-                        first = await service.control(request)
-                        self.assertEqual(first['state'], 'succeeded_verified', first)
-                        self.assertEqual(first['core_binding']['version'], version)
-                        self.assertEqual(first['provider_contract'], f'ha-mcp-{provider_version}-single-{service.core.family}-v2')
-                        self.assertEqual(first['provider'], service.provider_name)
-                        self.assertEqual(first['fallback'], 'none')
-                        self.assertEqual(await service.control(request), first)
-                        self.assertEqual(transport.writes, 1)
-                        self.assertEqual(service.load(request.task_id).core_binding, first['core_binding'])
+            # HAMCP-638: one native Core provider per family; no ha-mcp release.
+            native = {'fan': FAN_NATIVE_CONTRACT, 'light': POWER_NATIVE_CONTRACT, 'switch': POWER_NATIVE_CONTRACT}
+            for family in ('fan', 'light', 'switch'):
+                with self.subTest(core=version, family=family):
+                    service, transport, request = self.operation(family)
+                    first = await service.control(request)
+                    self.assertEqual(first['state'], 'succeeded_verified', first)
+                    self.assertEqual(first['core_binding']['version'], version)
+                    self.assertEqual(first['provider_contract'], native[family])
+                    self.assertEqual(first['provider'], service.provider_name)
+                    self.assertEqual(first['fallback'], 'none')
+                    self.assertEqual(await service.control(request), first)
+                    self.assertEqual(transport.writes, 1)
+                    self.assertEqual(service.load(request.task_id).core_binding, first['core_binding'])
         self.settled()
 
     async def test_another_exact_release_needs_data_only(self):
@@ -147,16 +145,20 @@ class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(transport.calls, [])
         self.settled()
 
-    async def test_legacy_core2_behavior_without_new_signed_references_is_preserved(self):
+    async def test_legacy_core2_unsigned_route_no_longer_dispatches_a_new_command(self):
+        # HAMCP-638 (S2 A): the unsigned Core 2026.9.2 route used to dispatch
+        # through the ha-mcp contract.  A new command now needs a signed typed
+        # route; the legacy branch serves legacy receipts for recovery only
+        # (pinned in test_native_control_provider and the beta3 fixture test below).
         self.source.version = '2026.9.2'
         self.raw = self.signer.journal_raw(entries=[core_entry()])
         await self.runtime()
         for family in ('fan', 'switch'):
             service, transport, request = self.operation(family)
-            result = await service.control(request)
-            self.assertEqual(result['state'], 'succeeded_verified')
-            self.assertTrue(result['provider_contract'].startswith('core-2026.9.2-'))
-            self.assertNotIn('core_binding', result)
+            with self.assertRaisesRegex(ValueError, 'core_authority'):
+                await service.control(request)
+            self.assertEqual(transport.calls, [])
+            self.assertEqual(transport.writes, 0)
         self.settled()
 
     async def test_wrong_fingerprint_cannot_grant_operation(self):
@@ -190,11 +192,11 @@ class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         for family in ('fan', 'switch'):
             self.source.version = '2026.9.3'; await self.runtime()
             service, transport, request = self.operation(family)
-            async def change(tool):
-                if tool == 'ha_call_service':
-                    self.source.version = '2026.9.2'
-                    await self.runtime()
-            transport.before = change
+            async def change():
+                self.source.version = '2026.9.2'
+                await self.runtime()
+            # The start of the pre-dispatch revalidation: the last read before the intent.
+            transport.at('get_services', 2, change)
             result = await service.control(request)
             self.assertNotEqual(result['state'], 'succeeded_verified')
             self.assertEqual(transport.writes, 0)
@@ -203,10 +205,9 @@ class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
     async def test_revocation_before_dispatch_never_uses_legacy_or_other_provider(self):
         await self.runtime()
         service, transport, request = self.operation()
-        async def revoke(tool):
-            if tool == 'ha_call_service':
-                await self.publish([], [core_revocation('2026.9.3')])
-        transport.before = revoke
+        async def revoke():
+            await self.publish([], [core_revocation('2026.9.3')])
+        transport.at('get_services', 2, revoke)
         result = await service.control(request)
         self.assertNotEqual(result['state'], 'succeeded_verified')
         self.assertEqual(transport.writes, 0)
@@ -274,17 +275,18 @@ class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(transport.calls, [])
         self.settled()
 
-    async def test_admitted_core_does_not_relax_provider_catalog_or_identity(self):
+    async def test_admitted_core_does_not_relax_the_provider_service_table(self):
+        # HAMCP-638: replaces the ha-mcp catalog/identity drift test.  An admitted
+        # Core signature does not skip the provider's own check: when Core's
+        # service table lacks the reviewed service, nothing is dispatched.
         await self.runtime()
         for family in ('fan', 'switch'):
-            for drift in ('version', 'schema', 'protocol'):
-                service, transport, request = self.operation(family)
-                changes = {'version': {'server_version':'99.0.0'}, 'schema': {'tools':()},
-                           'protocol': {'protocol_version':'unreviewed'}}[drift]
-                transport.catalog = replace(transport.catalog, **changes)
-                with self.assertRaisesRegex(ValueError, 'provider_'):
-                    await service.control(request)
-                self.assertEqual(transport.calls, [])
+            service, transport, request = self.operation(family)
+            transport.mode = 'missing_service'
+            with self.assertRaisesRegex(ValueError, 'service_unavailable'):
+                await service.control(request)
+            self.assertEqual(transport.writes, 0)
+            self.assertFalse(any(kind == 'call_service' for kind, _ in transport.calls))
         self.settled()
 
     async def test_noop_is_verified_without_dispatch_under_signed_operation_authority(self):
@@ -341,14 +343,14 @@ class TypedCoreContinuityTests(unittest.IsolatedAsyncioTestCase):
     async def test_postdispatch_version_change_keeps_uncertainty_and_readonly_recovery(self):
         await self.runtime()
         service, transport, request = self.operation()
-        original = transport.execute_read
-        async def change_after_effect(tool, args, **kwargs):
-            result = await original(tool, args, **kwargs)
-            if tool == 'ha_call_service':
+        original = transport.ws.command
+        async def change_after_effect(payload):
+            result = await original(payload)
+            if payload.get('type') == 'call_service':
                 self.source.version = '2026.9.2'
                 await self.runtime()
             return result
-        transport.execute_read = change_after_effect
+        transport.ws.command = change_after_effect
         result = await service.control(request)
         self.assertNotEqual(result['state'], 'succeeded_verified', result)
         self.assertEqual(transport.writes, 1)

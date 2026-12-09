@@ -19,7 +19,7 @@ from ..errors import (
     HomeAssistantUnavailableError,
 )
 from ..observability import METRICS
-from ..request_context import current_telemetry
+from ..request_context import current_telemetry, mark_provider_frame_written
 from .single_read import SINGLE_READ, MAX_READ_BYTES, session_options
 
 # HAMCP-209: the only commands a pipelined batch may carry. Each is an
@@ -510,6 +510,7 @@ class HomeAssistantWebSocketClient:
                             call_not_sent=True,
                         )
                     await websocket.send_json({"id": 1, **payload})
+                    mark_provider_frame_written()  # HAMCP-644 D27
                     while True:
                         message = await websocket.receive_json()
                         if message.get("id") != 1 or message.get("type") != "result":

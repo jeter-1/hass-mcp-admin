@@ -266,3 +266,32 @@ def observe_provider_send(observer: Callable[[], None]) -> Iterator[None]:
         yield
     finally:
         _PROVIDER_SEND_OBSERVER.reset(token)
+
+
+# HAMCP-644 (D27): the provider frame-written boundary.  ``mark_provider_send``
+# fires before the client connects, so it cannot prove the command frame left
+# the process.  The websocket client calls ``mark_provider_frame_written`` once,
+# immediately after the command frame is written; only then is a send time a
+# proof that the one call was issued.  A no-op unless a runtime observes it.
+_PROVIDER_FRAME_OBSERVER: ContextVar[Callable[[], None] | None] = ContextVar(
+    "provider_frame_observer", default=None
+)
+
+
+def mark_provider_frame_written() -> None:
+    """Report that the command frame has just been written."""
+
+    observer = _PROVIDER_FRAME_OBSERVER.get()
+    if observer is not None:
+        observer()
+
+
+@contextmanager
+def observe_provider_frame(observer: Callable[[], None]) -> Iterator[None]:
+    """Route ``mark_provider_frame_written`` to ``observer`` in this context."""
+
+    token = _PROVIDER_FRAME_OBSERVER.set(observer)
+    try:
+        yield
+    finally:
+        _PROVIDER_FRAME_OBSERVER.reset(token)

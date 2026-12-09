@@ -49,22 +49,15 @@ from ha_mcp_engineering.governance.operational_lifecycle import (  # noqa: E402
 from ha_mcp_engineering.governance.service import (  # noqa: E402
     ChangeGovernanceService,
 )
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    OperationalBackupProviderError,
-    ReviewedOperationalBackupProvider,
-)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     ADDON_ACTION_TOOL,
     ADDON_READ_TOOL,
     APP_ACTION_TOOL,
     APP_READ_TOOL,
-    HA_RESTART_TOOL,
     LIFECYCLE_ADDON_RESPONSE_ENVELOPE_STRUCTURED,
     LIFECYCLE_ADDON_RESPONSE_MODEL_STRUCTURED_V1,
-    LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0,
     LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0_SOURCES,
     LIFECYCLE_ENVELOPE_EVIDENCE_SOURCE_DERIVED,
-    RELOAD_TOOL,
     OperationalLifecycleProviderError,
     ReviewedOperationalLifecycleProvider,
     _TOOL_POLICY,
@@ -93,6 +86,10 @@ NEVER_A_ROW = "9.3.0"
 LEGACY_ADMITTED = "8.1.0"
 ENDPOINT = "http://abcdef12-ha-mcp:9583/synthetic-upstream-secret/mcp"
 OTHER_ADDON = "local_test_addon"
+# HAMCP-644: reload and Home Assistant restart left ha-mcp (native provider);
+# the literal catalog names remain only to describe the reviewed 9.2.0 capture.
+RELOAD_TOOL = "ha_reload_core"
+HA_RESTART_TOOL = "ha_restart"
 ACTION_TOOLS = {RELOAD_TOOL, HA_RESTART_TOOL, ADDON_ACTION_TOOL, APP_ACTION_TOOL}
 CAPTURES = ROOT / "docs" / "evidence" / "upstream-read-compatibility"
 SHARED_ENVELOPE_CAPTURE = (
@@ -318,8 +315,8 @@ class ReviewedRowTests(unittest.TestCase):
         for name in (RELOAD_TOOL, HA_RESTART_TOOL, APP_ACTION_TOOL, APP_READ_TOOL):
             with self.subTest(tool=name):
                 self.assertIn(name, tools)
-        self.assertEqual(_TOOL_POLICY[RELOAD_TOOL], "physical_or_high_risk_action")
-        self.assertEqual(_TOOL_POLICY[HA_RESTART_TOOL], "physical_or_high_risk_action")
+        self.assertNotIn(RELOAD_TOOL, _TOOL_POLICY)
+        self.assertNotIn(HA_RESTART_TOOL, _TOOL_POLICY)
         self.assertEqual(_TOOL_POLICY[APP_ACTION_TOOL], "mixed_or_requires_wrapper")
         self.assertEqual(_TOOL_POLICY[APP_READ_TOOL], "mixed_or_requires_wrapper")
         self.assertNotIn(ADDON_ACTION_TOOL, tools)
@@ -334,16 +331,9 @@ class ReviewedRowTests(unittest.TestCase):
         self.assertEqual(contract.envelope_variant, LIFECYCLE_ADDON_RESPONSE_ENVELOPE_STRUCTURED)
         self.assertEqual(contract.upstream_tool(ADDON_ACTION_TOOL), APP_ACTION_TOOL)
         self.assertEqual(contract.upstream_tool(ADDON_READ_TOOL), APP_READ_TOOL)
-        self.assertEqual(contract.upstream_tool(RELOAD_TOOL), RELOAD_TOOL)
-        self.assertEqual(contract.upstream_tool(HA_RESTART_TOOL), HA_RESTART_TOOL)
         evidence = dict(contract.envelope_evidence)
-        self.assertEqual(
-            LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0,
-            "real-Core 9.2.0 capture of the shared envelope, from another tool; "
-            "not a direct call of ha_reload_core or ha_restart",
-        )
-        self.assertEqual(evidence[RELOAD_TOOL], LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0)
-        self.assertEqual(evidence[HA_RESTART_TOOL], LIFECYCLE_ENVELOPE_EVIDENCE_REAL_CORE_SHARED_9_2_0)
+        self.assertNotIn(RELOAD_TOOL, evidence)
+        self.assertNotIn(HA_RESTART_TOOL, evidence)
         self.assertEqual(evidence[APP_ACTION_TOOL], LIFECYCLE_ENVELOPE_EVIDENCE_SOURCE_DERIVED)
         self.assertEqual(evidence[APP_READ_TOOL], LIFECYCLE_ENVELOPE_EVIDENCE_SOURCE_DERIVED)
         self.assertEqual(LIFECYCLE_ENVELOPE_EVIDENCE_SOURCE_DERIVED, "source_derived")
@@ -371,26 +361,6 @@ class ReviewedRowTests(unittest.TestCase):
 
 
 class PositiveDispatchTests(unittest.IsolatedAsyncioTestCase):
-    async def test_reload_dispatches_once_with_target_and_reads_back(self):
-        transport = Transport920()
-        provider = provider_for(transport)
-        gateway = gateway_for(provider)
-        planned = await gateway.planning_evidence("controlled_reload", "automation")
-        self.assertEqual(planned["provider"]["compatibility_entry_id"], ENTRY)
-        persisted = []
-        result = await gateway.dispatch_reload("automation", before_dispatch=lambda: persisted.append(1))
-        self.assertEqual(action_calls(transport), [(RELOAD_TOOL, {"target": "automations"})])
-        self.assertNotIn("entry_id", transport.calls[-1][1])
-        self.assertEqual(persisted, [1])
-        self.assertEqual(result.provider_evidence.compatibility_entry_id, ENTRY)
-        verified = await gateway.verify_reload("automation")
-        self.assertEqual(verified["status"], "verified")
-        self.assertEqual(len(action_calls(transport)), 1)
-        health = provider.health_snapshot()
-        self.assertEqual(health["dispatch_counts"]["controlled_reload"], 1)
-        self.assertEqual(health["selected_compatibility_entry_id"], ENTRY)
-        self.assertEqual(health["fallback_count"], 0)
-
     async def test_app_restart_dispatches_once_through_app_tools_and_reads_back(self):
         transport = Transport920()
         provider = provider_for(transport)
@@ -421,102 +391,18 @@ class PositiveDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(action_calls(transport)), 1)
         self.assertEqual(provider.health_snapshot()["selected_compatibility_entry_id"], ENTRY)
 
-    async def test_home_assistant_restart_dispatches_confirm_only(self):
-        transport = Transport920()
-        provider = provider_for(transport)
-        gateway = gateway_for(provider)
-        await gateway.planning_evidence("restart_home_assistant", "home_assistant")
-        persisted = []
-        result = await gateway.dispatch_home_assistant_restart(
-            before_dispatch=lambda: persisted.append(1)
-        )
-        self.assertEqual(action_calls(transport), [(HA_RESTART_TOOL, {"confirm": True})])
-        self.assertNotIn("safe_mode", transport.calls[-1][1])
-        self.assertEqual(persisted, [1])
-        self.assertEqual(result.response, {"success": True, "restart_initiated": True})
-        self.assertEqual(result.provider_evidence.compatibility_entry_id, ENTRY)
-
     async def test_transport_loss_after_dispatch_is_indeterminate_and_not_retried(self):
-        for operation in ("controlled_reload", "restart_addon", "restart_home_assistant"):
+        for operation in ("restart_addon",):
             with self.subTest(operation=operation):
                 transport = Transport920()
                 provider = provider_for(transport)
                 await provider.probe(operation)
                 transport.lose_transport_after_dispatch = True
                 with self.assertRaises(OperationalLifecycleProviderError) as raised:
-                    if operation == "controlled_reload":
-                        await provider.reload("automation", before_dispatch=lambda: None)
-                    elif operation == "restart_addon":
-                        await provider.restart_addon(OTHER_ADDON, before_dispatch=lambda: None)
-                    else:
-                        await provider.restart_home_assistant(before_dispatch=lambda: None)
+                    await provider.restart_addon(OTHER_ADDON, before_dispatch=lambda: None)
                 self.assertEqual(raised.exception.category, "indeterminate_dispatch")
                 self.assertTrue(raised.exception.dispatched)
                 self.assertEqual(len(action_calls(transport)), 1)
-
-
-class HomeAssistantRestartVerificationTests(unittest.IsolatedAsyncioTestCase):
-    """Ruling 19:35 item 1: verification rests on Engineering's own outage."""
-
-    async def _dispatched(self, rest):
-        transport = Transport920()
-        provider = provider_for(transport)
-        gateway = gateway_for(provider, rest)
-        planned = await gateway.planning_evidence("restart_home_assistant", "home_assistant")
-        await gateway.dispatch_home_assistant_restart(before_dispatch=lambda: None)
-        return transport, gateway, planned["baseline"]
-
-    async def test_reply_without_observed_outage_is_not_verified(self):
-        rest = Rest()
-        transport, gateway, baseline = await self._dispatched(rest)
-        deadline = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
-        with patch(f"{MODULE}.RESTART_DISRUPTION_PROBE_ATTEMPTS", 2), patch(
-            f"{MODULE}.RESTART_DISRUPTION_PROBE_INTERVAL_SECONDS", 0
-        ):
-            result = await gateway.verify_home_assistant_restart(
-                baseline=baseline,
-                restart_dispatch_confirmed=True,
-                authoritative_outage_observed=False,
-                outage_observation_window_open=True,
-                outage_observation_deadline=deadline,
-            )
-        self.assertNotEqual(result["status"], "verified")
-        self.assertIn("restart_evidence", result["mismatch_fields"])
-        self.assertFalse(result["evidence"]["outage_observed"])
-        self.assertFalse(result["evidence"]["redispatch_performed"])
-        self.assertEqual(action_calls(transport), [(HA_RESTART_TOOL, {"confirm": True})])
-
-    async def test_reply_with_observed_outage_and_recovery_is_verified(self):
-        rest = Rest()
-        transport, gateway, baseline = await self._dispatched(rest)
-        deadline = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
-        rest.available = False
-        outage = await gateway.verify_home_assistant_restart(
-            baseline=baseline,
-            restart_dispatch_confirmed=True,
-            authoritative_outage_observed=False,
-            outage_observation_window_open=True,
-            outage_observation_deadline=deadline,
-        )
-        self.assertEqual(outage["status"], "pending")
-        self.assertTrue(outage["evidence"]["outage_observed"])
-        self.assertEqual(
-            outage["evidence"]["restart_evidence_sources"],
-            ["home_assistant_core_connection_probe"],
-        )
-        rest.available = True
-        recovered = await gateway.verify_home_assistant_restart(
-            baseline=baseline,
-            restart_dispatch_confirmed=True,
-            authoritative_outage_observed=True,
-            outage_observation_window_open=False,
-            outage_observation_deadline=deadline,
-        )
-        self.assertEqual(recovered["status"], "verified", recovered["mismatch_fields"])
-        self.assertTrue(recovered["evidence"]["home_assistant_reconnected"])
-        self.assertEqual(recovered["evidence"]["upstream"]["compatibility_entry_id"], ENTRY)
-        self.assertFalse(recovered["evidence"]["redispatch_performed"])
-        self.assertEqual(action_calls(transport), [(HA_RESTART_TOOL, {"confirm": True})])
 
 
 class RefusalTests(unittest.IsolatedAsyncioTestCase):
@@ -583,7 +469,7 @@ class RefusalTests(unittest.IsolatedAsyncioTestCase):
         # generic registry-miss category as a version that never was a row.
         self.assertNotIn(DELETED_ROW, REGISTRY.by_version)
         self.assertNotIn(NEVER_A_ROW, REGISTRY.by_version)
-        for operation in ("controlled_reload", "restart_addon", "restart_home_assistant"):
+        for operation in ("restart_addon",):
             categories = {}
             for version in (DELETED_ROW, NEVER_A_ROW):
                 with self.subTest(operation=operation, version=version):
@@ -600,41 +486,19 @@ class RefusalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(categories[DELETED_ROW], categories[NEVER_A_ROW])
             self.assertEqual(categories[DELETED_ROW], "upstream_version_mismatch")
 
-    async def test_deleted_850_row_is_refused_by_both_providers(self):
-        # HAMCP-437 I2a-D: neither operational provider dispatches to an 8.5.0
-        # peer; both refuse with the registry-miss category.
+    async def test_deleted_850_row_is_refused_by_the_lifecycle_provider(self):
+        # HAMCP-437 I2a-D: the operational lifecycle provider does not dispatch
+        # to an 8.5.0 peer.  (HAMCP-644: the ha-mcp backup provider is gone.)
         self.assertNotIn(DELETED_ROW, REGISTRY.by_version)
         catalog = catalog_920(server_version=DELETED_ROW)
-        backup = ReviewedOperationalBackupProvider()
-        with self.assertRaises(OperationalBackupProviderError) as refused:
-            backup._validate_catalog(catalog)
-        self.assertEqual(refused.exception.category, "upstream_version_mismatch")
-        self.assertFalse(refused.exception.dispatched)
-        health = backup.health_snapshot()
-        self.assertIsNone(health["selected_compatibility_entry_id"])
-        self.assertEqual(health["dispatch_count"], 0)
         transport = Transport920(catalog)
         lifecycle = provider_for(transport)
         with self.assertRaises(OperationalLifecycleProviderError) as raised:
-            await lifecycle.probe("restart_home_assistant")
+            await lifecycle.probe("restart_addon")
         self.assertEqual(raised.exception.category, "upstream_version_mismatch")
         self.assertFalse(raised.exception.dispatched)
         self.assertEqual(sum(lifecycle.health_snapshot()["dispatch_counts"].values()), 0)
         self.assertEqual(transport.calls, [])
-
-    def test_held_backup_920_is_provider_held_with_entry_id(self):
-        provider = ReviewedOperationalBackupProvider()
-        with self.assertRaises(OperationalBackupProviderError) as raised:
-            provider._validate_catalog(catalog_920())
-        self.assertEqual(raised.exception.category, "provider_held")
-        self.assertFalse(raised.exception.dispatched)
-        health = provider.health_snapshot()
-        self.assertEqual(health["selected_compatibility_entry_id"], ENTRY)
-        self.assertEqual(health["observed_upstream_version"], VERSION)
-        self.assertEqual(
-            ChangeGovernanceService._operational_error_code("provider_held", dispatched=False),
-            ErrorCode.BACKUP_PROVIDER_UNAVAILABLE,
-        )
 
     async def test_unknown_version_is_still_upstream_version_mismatch(self):
         for version in ("9.2.1", "9.3.0"):
@@ -643,14 +507,9 @@ class RefusalTests(unittest.IsolatedAsyncioTestCase):
                 transport = Transport920(catalog_920(server_version=version))
                 provider = provider_for(transport)
                 with self.assertRaises(OperationalLifecycleProviderError) as raised:
-                    await provider.probe("restart_home_assistant")
+                    await provider.probe("restart_addon")
                 self.assertEqual(raised.exception.category, "upstream_version_mismatch")
                 self.assertIsNone(provider.health_snapshot()["selected_compatibility_entry_id"])
-                with self.assertRaises(OperationalBackupProviderError) as backup:
-                    ReviewedOperationalBackupProvider()._validate_catalog(
-                        catalog_920(server_version=version)
-                    )
-                self.assertEqual(backup.exception.category, "upstream_version_mismatch")
                 self.assertEqual(transport.calls, [])
 
 
@@ -670,7 +529,7 @@ class FilesystemToolsEnabledTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({t["name"] for t in capture["tools"]} - reviewed, set(OPTIONAL_TOOLS))
 
     async def test_every_operation_probes_and_binds_with_filesystem_tools_enabled(self):
-        for operation in ("controlled_reload", "restart_addon", "restart_home_assistant"):
+        for operation in ("restart_addon",):
             with self.subTest(operation=operation):
                 transport = Transport920(catalog_920_filesystem_on())
                 provider = provider_for(transport)
@@ -786,7 +645,7 @@ class FilesystemToolsEnabledTests(unittest.IsolatedAsyncioTestCase):
         transport = Transport920(McpReadCatalog(PROTOCOL, "ha-mcp", VERSION, tuple(stock), 1.0))
         provider = provider_for(transport)
         with self.assertRaises(OperationalLifecycleProviderError) as raised:
-            await provider.probe("controlled_reload")
+            await provider.probe("restart_addon")
         self.assertEqual(raised.exception.category, "catalog_mismatch")
         validation = provider.health_snapshot()["catalog_validation"]
         self.assertEqual(validation["missing_tools"], ["ha_get_overview"])
@@ -846,20 +705,17 @@ class ExactImageOperationalAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             )
         return result, calls
 
-    async def test_920_backup_held_and_lifecycle_probe_binds_reviewed_contracts(self):
-        (backup, lifecycle), calls = await self._run(VERSION, catalog_920())
-        self.assertEqual(len(calls), 1)  # the held backup attempt only
-        self.assertEqual(backup["status"], "quarantined")
-        self.assertEqual(backup["provider_dispatch_count"], 0)
+    async def test_920_lifecycle_probe_binds_reviewed_contracts(self):
+        # HAMCP-644: no held-backup lane; backup is native, not an ha-mcp tool.
+        lifecycle, calls = await self._run(VERSION, catalog_920())
+        self.assertEqual(calls, [])  # the probe lists tools; it calls none
         self.assertEqual(lifecycle["status"], "admitted")
         self.assertTrue(lifecycle["probe_only"])
         self.assertEqual(lifecycle["compatibility_entry_id"], ENTRY)
         self.assertEqual(lifecycle["provider_dispatch_count"], 0)
         contracts = REGISTRY.by_version[VERSION].tool_contracts_by_name
         expected = {
-            "controlled_reload": (RELOAD_TOOL,),
             "restart_addon": (APP_READ_TOOL, APP_ACTION_TOOL),
-            "restart_home_assistant": (HA_RESTART_TOOL,),
         }
         self.assertEqual(set(lifecycle["operations"]), set(expected))
         for operation, tools in expected.items():
@@ -870,19 +726,13 @@ class ExactImageOperationalAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     bound["tool_contract_fingerprints"],
                     {tool: contracts[tool].runtime_contract_fingerprint for tool in tools},
                 )
-        self.assertFalse(
-            lifecycle["operations"]["controlled_reload"]["argument_constraints"]["entry_id_allowed"]
-        )
-        self.assertFalse(
-            lifecycle["operations"]["restart_home_assistant"]["argument_constraints"]["variants_allowed"]
-        )
 
     async def test_920_probe_contract_drift_fails_acceptance(self):
         catalog = catalog_920()
         tools = [dict(tool) for tool in catalog.tools]
         for tool in tools:
-            if tool["name"] == HA_RESTART_TOOL:
-                tool["description"] = "Restart Home Assistant (drifted)."
+            if tool["name"] == APP_ACTION_TOOL:
+                tool["description"] = "Manage an app (drifted)."
         drifted = McpReadCatalog(PROTOCOL, "ha-mcp", VERSION, tuple(tools), 1.0)
         with self.assertRaisesRegex(
             gateway_acceptance.AcceptanceFailure, "admitted lifecycle probe"
@@ -900,7 +750,7 @@ class ExactImageOperationalAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unreviewed_disposition_or_missing_expectation_fails(self):
         admitted_backup = SimpleNamespace(
-            provider_disposition=lambda surface: "admitted",
+            provider_disposition=lambda surface: "unreviewed",
         )
         with self.assertRaisesRegex(
             gateway_acceptance.AcceptanceFailure, "was not held"

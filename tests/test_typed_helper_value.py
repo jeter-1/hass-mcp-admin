@@ -3,7 +3,8 @@
 Helper value changes are ordinary control: no plan and no approval panel. All
 targets, transport responses, authority inputs, dependency evidence and audit
 files are synthetic. The transport models Home Assistant Core 2026.10.3 helper
-service semantics; it is not live evidence.
+service semantics; it is not live evidence. The provider is the native Core one
+(REST state, WebSocket get_services and one closed call_service).
 """
 import asyncio
 from copy import deepcopy
@@ -21,9 +22,9 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'hass_mcp_engineering_beta'), str(ROOT)]
 from tests.test_typed_fan import Clock
-from tests.test_typed_power import PowerTransport
+from tests.native_control_fixtures import FakeHomeAssistant
 from ha_mcp_engineering.errors import ErrorCode
-from ha_mcp_engineering.helper_value.contracts import (ACTIONS, HELPER_ACTIONS, HELPER_RELEASES, HelperRefusal,
+from ha_mcp_engineering.helper_value.contracts import (ACTIONS, HELPER_ACTIONS, HELPER_NATIVE_CONTRACT, HelperRefusal,
                                                        HelperRequest, digest)
 from ha_mcp_engineering.helper_value.safety import CONFIRMATION, assess
 from ha_mcp_engineering.helper_value.service import (HELPER_VALUE_OPERATIONS, HelperCoreAuthority, HelperService,
@@ -67,18 +68,18 @@ SERVICE_DATA = {
 }
 
 
-class HelperTransport(PowerTransport):
-    """Reviewed ha-mcp catalog plus a synthetic Core 2026.10.3 helper model."""
+class HelperTransport(FakeHomeAssistant):
+    """Synthetic Core 2026.10.3 helper model behind the native REST and WebSocket clients."""
 
-    def __init__(self, version):
-        super().__init__(version)
-        self.states = {entity: {'entity_id': entity, 'last_updated': 'synthetic-revision-1', **deepcopy(value)}
-                       for entity, value in states().items()}
+    def __init__(self):
+        super().__init__({entity: {'entity_id': entity, 'last_updated': 'synthetic-revision-1', **deepcopy(value)}
+                          for entity, value in states().items()}, effect=self.apply)
         self.wrong_effect = None
 
-    def effect(self, args):
-        entity, domain, service, data = args['entity_id'], args['domain'], args['service'], args['data']
-        target = self.states[entity]; attrs = target.setdefault('attributes', {})
+    def apply(self, payload, target):
+        domain, service = payload['domain'], payload['service']
+        data = payload.get('service_data', {})
+        attrs = target.setdefault('attributes', {})
         if domain == 'input_boolean':
             target['state'] = 'on' if service == 'turn_on' else 'off'
         elif domain == 'input_select':
@@ -109,53 +110,8 @@ class HelperTransport(PowerTransport):
                 target['state'] = 'idle'
                 attrs['last_transition'] = 'cancelled' if service == 'cancel' else 'finished'
                 attrs.pop('finishes_at', None)
-        target['last_updated'] = f'synthetic-revision-{self.writes + 1}'
         if self.wrong_effect:
             target['state'] = self.wrong_effect
-
-    async def execute_read(self, tool, args, *, catalog_validator, before_dispatch, **kwargs):
-        catalog_validator(self.catalog)
-        if self.before:
-            await self.before(tool)
-        await before_dispatch()
-        self.calls.append((tool, deepcopy(args)))
-        if tool == 'ha_get_state':
-            entity = args['entity_id']; raw = self.states[entity]
-            if 'attribute_keys' in args:
-                assert args['fields'] == ['entity_id', 'state', 'attributes', 'last_updated']
-                attrs = {key: raw.get('attributes', {})[key] for key in args['attribute_keys']
-                         if key in raw.get('attributes', {})}
-                data = {'entity_id': raw['entity_id'], 'state': raw['state'], 'attributes': attrs,
-                        'last_updated': raw['last_updated']}
-            else:
-                assert set(args) == {'entity_id', 'fields'} and args['fields'] == ['entity_id', 'state', 'last_updated']
-                data = {key: deepcopy(raw[key]) for key in ('entity_id', 'state', 'last_updated')}
-            result = {'data': data}
-        elif tool == 'ha_list_services':
-            assert args == {'domain': args['domain'], 'limit': 50, 'offset': 0, 'detail_level': 'summary'}
-            assert args['domain'] in HELPER_ACTIONS
-            result = {'success': True, 'services': {args['domain'] + '.' + action: {}
-                                                    for action in HELPER_ACTIONS[args['domain']]}}
-            if self.mode == 'missing_service':
-                result['services'] = {}
-        elif tool == 'ha_call_service':
-            # The closed contract: exact keys, allowlisted service, fixed data keys.
-            assert set(args) == {'domain', 'service', 'entity_id', 'data', 'wait', 'return_response', 'verbose'}
-            assert args['entity_id'].split('.')[0] == args['domain']
-            assert args['service'] in HELPER_ACTIONS[args['domain']], args
-            assert set(args['data']) <= SERVICE_DATA[(args['domain'], args['service'])], args
-            assert args['wait'] is False and args['return_response'] is False and args['verbose'] is False
-            self.writes += 1
-            if self.mode != 'ack_only':
-                self.effect(args)
-            if self.mode == 'timeout':
-                raise TimeoutError('synthetic-private-provider-text')
-            if self.mode == 'malformed':
-                return SimpleNamespace(call_result={'structuredContent': None})
-            result = {'success': True}
-        else:
-            raise AssertionError('unrelated provider reachability: ' + tool)
-        return SimpleNamespace(call_result={'structuredContent': result, 'isError': False})
 
 
 @dataclass(frozen=True)
@@ -230,13 +186,11 @@ UNAVAILABLE = {'available': False, 'failure_category': 'DependencyIndexUnavailab
 
 
 class HelperTests(unittest.IsolatedAsyncioTestCase):
-    version = '9.2.0'
-
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.clock, self.core = Clock(), SignedCore()
-        self.transport = HelperTransport(self.version)
-        self.provider = HelperProvider(self.transport, lambda *args: self.transport.authority)
+        self.transport = HelperTransport()
+        self.provider = self.transport.provider(HelperProvider)
         self.evidence, self.reads = {}, []
         self.service = self.make_service()
         self.telemetry, token = begin_request('synthetic-helper-request')
@@ -270,7 +224,8 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
             self.fail(f'unexpected refusal: {refusal!r}')
 
     def dispatches(self):
-        return [args for tool, args in self.transport.calls if tool == 'ha_call_service']
+        return [{'domain': p['domain'], 'service': p['service'], 'entity_id': p['target']['entity_id'],
+                 'data': p.get('service_data', {})} for p in self.transport.sent]
 
     def settled(self):
         self.assertFalse(self.core.leases or self.core.commits)
@@ -282,7 +237,7 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['status'], 'succeeded_verified', result)
         self.assertEqual(result['state'], 'succeeded_verified')
         self.assertEqual(result['provider'], 'upstream_typed_helper_value')
-        self.assertEqual(result['provider_contract'], HELPER_RELEASES[self.version][2])
+        self.assertEqual(result['provider_contract'], HELPER_NATIVE_CONTRACT)
         self.assertEqual(result['provider_attempt_count'], 1)
         self.assertTrue(result['dispatch_intent_recorded'])
         self.assertEqual(result['core_binding'], {'version': '2026.10.3',
@@ -303,8 +258,10 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
     async def test_input_select_live_option(self):
         await self.assert_verified(self.request('input_select.synthetic', 'select_option', 'Night'), 'Night')
         self.assertEqual(self.dispatches(), [{'domain': 'input_select', 'service': 'select_option',
-            'entity_id': 'input_select.synthetic', 'data': {'option': 'Night'}, 'wait': False,
-            'return_response': False, 'verbose': False}])
+            'entity_id': 'input_select.synthetic', 'data': {'option': 'Night'}}])
+        self.assertEqual(self.transport.sent, [{'type': 'call_service', 'domain': 'input_select',
+            'service': 'select_option', 'target': {'entity_id': 'input_select.synthetic'},
+            'service_data': {'option': 'Night'}}])
 
     async def test_input_number_in_range_on_step(self):
         await self.assert_verified(self.request('input_number.synthetic', 'set_value', 22.5), '22.5')
@@ -639,7 +596,7 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('not external approval', result['next_step'])
         self.assertEqual(self.dispatches(), [])
         self.assertIsNone(self.service.load(request.task_id))
-        self.assertNotIn('ha_call_service', [tool for tool, _ in self.transport.calls])
+        self.assertNotIn('call_service', [tool for tool, _ in self.transport.calls])
         summary = request_summary(self.telemetry)
         self.assertEqual(summary['helper_value_outcome'], 'confirmation_required')
         self.assertEqual(summary['safety_gate'], 'confirmation_required')
@@ -824,7 +781,7 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
             request = self.request(); result = await self.call(request)
             self.assertEqual(result['status'], 'succeeded_verified', result)
             self.assertFalse(result['provider_response_received'])
-            self.assertNotIn('synthetic-private-provider-text', json.dumps(result))
+            self.assertNotIn('synthetic-private-exception-text', json.dumps(result))
             await self.call(request); await self.call(request)
         self.assertEqual(self.transport.writes, 2); self.settled()
 
@@ -865,20 +822,18 @@ class HelperTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(result['status'], 'succeeded_verified')
 
     async def test_changed_revision_at_dispatch_refuses(self):
-        async def change(tool):
-            if tool == 'ha_call_service':
-                self.transport.states['input_boolean.synthetic']['last_updated'] = 'outside-edit'
-        self.transport.before = change
+        def change():
+            self.transport.states['input_boolean.synthetic']['last_updated'] = 'outside-edit'
+        self.transport.at('get_services', 2, change)
         result = await self.call(self.request())
         self.assertNotEqual(result['status'], 'succeeded_verified')
         self.assertEqual(self.transport.writes, 0); self.settled()
 
     async def test_duplicate_overlapping_owner_dispatches_once(self):
         entered, resume = asyncio.Event(), asyncio.Event()
-        async def block(tool):
-            if tool == 'ha_call_service':
-                entered.set(); await resume.wait()
-        self.transport.before = block; request = self.request()
+        async def block():
+            entered.set(); await resume.wait()
+        self.transport.at('get_services', 2, block); request = self.request()
         pending = asyncio.create_task(self.call(request))
         await entered.wait()
         duplicate = await self.call(request)
@@ -1046,20 +1001,6 @@ class HelperBoundaryTests(unittest.TestCase):
         self.assertEqual(result['template_readers'],
                          'may read via templates: 50, including automation.t0, automation.t1, automation.t2')
 
-    def test_provider_authority_is_distinct_and_respects_retained_denial(self):
-        from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
-        from tests.test_readonly_upstream_gateway import settings
-        gateway = UpstreamReadGateway(); gateway.configure(settings())
-        for version in ['9.2.0']:
-            self.assertNotEqual(gateway.helper_value_provider_authority_token(version),
-                                gateway.power_provider_authority_token(version))
-        gateway._readmission_selector = SimpleNamespace(select=lambda **kw: SimpleNamespace(
-            authority=SimpleNamespace(decisions=[SimpleNamespace(status=SimpleNamespace(value='deny_only'))])))
-        with self.assertRaisesRegex(HelperRefusal, 'denied'):
-            gateway.helper_value_provider_authority_token('9.2.0')
-        with self.assertRaises(HelperRefusal):
-            gateway.helper_value_provider_authority_token('9.2.1')
-
     def test_descriptor_routing_and_metadata_agree(self):
         from ha_mcp_engineering.tools.registry import get_registered_server
         from ha_mcp_engineering.capabilities import capability_for_tool, CAPABILITY_PROVIDER_MATRIX
@@ -1078,8 +1019,7 @@ class HelperBoundaryTests(unittest.TestCase):
         route = routing_for_tool('control_helper')
         self.assertEqual(route.fallback_providers, ())
         matrix = next(x for x in CAPABILITY_PROVIDER_MATRIX if x['tool'] == 'control_helper')
-        for release in HELPER_RELEASES.values():
-            self.assertIn(release[2], matrix['trust_profile'])
+        self.assertIn(HELPER_NATIVE_CONTRACT, matrix['trust_profile'])
         self.assertEqual(matrix['core_applicability'], 'explicit_signed_core.typed_helper_value_operation_only')
 
     def test_existing_value_plans_remain_and_are_marked_superseded(self):
@@ -1139,11 +1079,11 @@ class HelperGatewayTests(unittest.TestCase):
         from ha_mcp_engineering.audit import AuditLogger
         with tempfile.TemporaryDirectory() as directory:
             settings = settings_for(directory); clock, core = Clock(), SignedCore()
-            transport = HelperTransport('9.2.0'); audit = AuditLogger(settings.audit_path, 'synthetic-audit-secret')
+            transport = HelperTransport(); audit = AuditLogger(settings.audit_path, 'synthetic-audit-secret')
             evidence = {'input_boolean.guest_mode': GUEST_MODE}
             async def reader(entity_id):
                 return deepcopy(evidence.get(entity_id, OPAQUE_ONLY))
-            service = HelperService(directory, HelperProvider(transport, lambda *args: transport.authority),
+            service = HelperService(directory, transport.provider(HelperProvider),
                                     HelperCoreAuthority(core), now=clock, sleep=clock.sleep, audit=audit,
                                     dependency_reader=reader)
             server = create_mcp_server(settings); server.tool()(control_helper)
