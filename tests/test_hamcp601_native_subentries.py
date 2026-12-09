@@ -28,6 +28,9 @@ ENTRY = "01SYNTHETICENTRYAAAAAAAAAA"
 OTHER = "01SYNTHETICENTRYBBBBBBBBBB"
 DATA_NEEDLE = "synthetic-subentry-data-needle"
 UNIQUE_NEEDLE = "synthetic-subentry-unique-needle"
+ENTRY_DATA_NEEDLE = "synthetic-entry-data-needle"
+ENTRY_OPTIONS_NEEDLE = "synthetic-entry-options-needle"
+ENTRY_UNIQUE_NEEDLE = "synthetic-entry-unique-needle"
 
 
 def entry(entry_id, **extra):
@@ -79,6 +82,23 @@ class Subentries(Base):
         text = json.dumps(reply)
         for needle in (DATA_NEEDLE, UNIQUE_NEEDLE, "unique_id"):
             self.assertNotIn(needle, text)
+
+    async def test_plain_string_data_never_reaches_the_reply_from_a_subentry_or_its_entry(self):
+        # Needles under non-secret-looking keys: only the projection's key list keeps them out,
+        # not the secret scrubber (R1-01).
+        self.values["config_entries/get"] = [
+            entry(ENTRY, data={"note": ENTRY_DATA_NEEDLE}, options={"note": ENTRY_OPTIONS_NEEDLE},
+                  unique_id=ENTRY_UNIQUE_NEEDLE)]
+        self.values[COMMAND] = [subentry(1, data={"note": DATA_NEEDLE}), subentry(2)]
+        reply = await self.run_list(entry_id=ENTRY, include_subentries=True)
+        text = json.dumps(reply)
+        for needle in (DATA_NEEDLE, UNIQUE_NEEDLE, ENTRY_DATA_NEEDLE, ENTRY_OPTIONS_NEEDLE, ENTRY_UNIQUE_NEEDLE):
+            self.assertNotIn(needle, text)
+        row = reply["config_entries"][0]
+        for key in ("data", "options", "unique_id"):
+            self.assertNotIn(key, row)
+        for item in row["subentries"]:
+            self.assertEqual(sorted(item), ["subentry_id", "subentry_type", "title"])
 
     async def test_the_default_listing_sends_no_subentries_command_and_adds_no_fields(self):
         reply = await self.run_list()
@@ -149,6 +169,21 @@ class Subentries(Base):
         self.assertEqual([item["subentry_id"] for item in row["subentries"]], ["sub0001", "sub0003", "sub0005", "sub0006"])
         self.assertIsNone(row["subentries"][1]["title"])
         self.assertIsNone(row["subentries"][3]["title"])
+
+    async def test_the_id_and_type_bounds_are_sixty_four_characters_exactly(self):
+        # R1-02: a 64-character id or type is kept; a 65-character id drops the row, a 65-character
+        # type becomes null and keeps the row.
+        self.values[COMMAND] = [subentry(1, subentry_id="i" * 64, subentry_type="t" * 64),
+                               subentry(2, subentry_id="i" * 65),
+                               subentry(3, subentry_type="t" * 65)]
+        reply = await self.run_list(entry_id=ENTRY, include_subentries=True)
+        row = reply["config_entries"][0]
+        self.assertEqual(row["subentry_count"], 3)
+        self.assertEqual([item["subentry_id"] for item in row["subentries"]], ["i" * 64, "sub0003"])
+        self.assertEqual([item["subentry_type"] for item in row["subentries"]], ["t" * 64, None])
+        self.assertEqual(row["subentries"][1]["title"], "Synthetic sub 3")
+        self.assertIn("subentries", row["invalid_fields"])
+        self.assertNotIn("i" * 65, json.dumps(reply))
 
     async def test_a_key_outside_cores_four_is_drift(self):
         self.values[COMMAND] = [subentry(1, synthetic_extra="x")]

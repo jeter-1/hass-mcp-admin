@@ -398,8 +398,10 @@ def project_subentries(rows) -> tuple[dict[str, Any], list[str], set[str]]:
     Core listed), up to ``MAX_SUBENTRIES`` rows of ``subentry_id``,
     ``subentry_type`` and ``title``, and ``subentries_truncated``. A subentry's
     ``unique_id`` and data are never returned. A row that is not a mapping, or
-    whose text is not a string within its bound, is left out and names
-    ``subentries`` as an invalid field."""
+    whose ``subentry_id`` is missing, not a string or over its bound, is left
+    out; a ``subentry_type`` or ``title`` that is not a string within its bound
+    becomes null and the row stays. Each case names ``subentries`` as an
+    invalid field."""
 
     invalid: list[str] = []
     own: set[str] = set()
