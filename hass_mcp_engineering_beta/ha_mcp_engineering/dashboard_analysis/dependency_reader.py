@@ -1,9 +1,9 @@
 """HAMCP-227: bounded dashboard reads for diagnostic dependency coverage.
 
-The reviewed ``list_dashboards`` path enumerates dashboards, and the reviewed
-analysis read path (``get_analysis_configuration``) reads each one. The
-existing dashboard walker (``rules.scan``) extracts the references. There is
-no other route, no direct Home Assistant fallback and no write path. Every
+Home Assistant Core's dashboard list enumerates dashboards, and the native
+analysis read (``get_analysis_configuration``) reads each one, the default
+dashboard included. The existing dashboard walker (``rules.scan``) extracts
+the references. There is no other route, no fallback and no write path. Every
 dispatch is gated on both the dependency build's authority and a separately
 acquired ``core.dashboard_configuration_read`` lease, and each one writes an
 attributed audit event.
@@ -22,7 +22,9 @@ from .models import Inventory
 
 CAPABILITIES = ("core.dashboard_configuration_read",)
 LIST_RESPONSE_BYTES = 262_144
-PROVIDER = "upstream_dashboard"
+PROVIDER = "direct_ha_api"
+# The dependency index names the default dashboard "lovelace".
+DEFAULT_DASHBOARD_PATH = "lovelace"
 _EMPTY_STATES = Inventory("states", (), False, 0, None, 0, 0)
 _EMPTY_REGISTRY = Inventory("registry", (), False, 0, None, 0, 0)
 
@@ -54,14 +56,14 @@ def summarize_scan(configuration: Any, result: dict) -> dict:
 class DashboardDependencyReader:
     """One build's dashboard reader; ``current`` stays bound to its authority."""
 
-    def __init__(self, core_runtime, upstream, *, audit=None, known_secrets=()):
-        self.core_runtime, self.upstream, self.audit = core_runtime, upstream, audit
+    def __init__(self, core_runtime, dashboards, *, audit=None, known_secrets=()):
+        self.core_runtime, self.dashboards, self.audit = core_runtime, dashboards, audit
         self.known_secrets = tuple(secret for secret in known_secrets if secret)
         self._expected: tuple | None = None
 
     @property
     def provenance(self) -> str:
-        return (f"{PROVIDER} reviewed list_dashboards and analysis read; "
+        return (f"{PROVIDER} dashboard list and configuration read; "
                 f"walker {c.MODEL}; no fallback")
 
     def _identity(self) -> tuple:
@@ -69,8 +71,7 @@ class DashboardDependencyReader:
         observation = self.core_runtime.current_observation
         if status.get("available") is not True or observation is None:
             raise c.AnalysisError("authority_unavailable")
-        return (status.get("generation"), observation.version, observation.fingerprint,
-                self.upstream.analysis_authority())
+        return (status.get("generation"), observation.version, observation.fingerprint)
 
     def current(self) -> bool:
         if self._expected is None:
@@ -150,10 +151,16 @@ class _Session:
                 end_request(token)
 
     async def list(self, limit: int) -> dict:
-        """One reviewed list request; returns validated, screened entries."""
+        """One Core list request; returns validated, screened entries.
+
+        Core does not list the default dashboard, so it is added as
+        ``lovelace``; one Core row less is requested so that the bound the
+        caller asked for still holds.
+        """
         result = await self._child(
-            "dependency_dashboard_list", "list_dashboards",
-            lambda: self.reader.upstream.list_dashboards(limit=limit, response_limit=LIST_RESPONSE_BYTES),
+            "dependency_dashboard_list", "lovelace/dashboards/list",
+            lambda: self.reader.dashboards.list_dashboards_page(
+                limit=max(1, limit - 1), cursor="", response_limit=LIST_RESPONSE_BYTES),
         )
         data = result.data if isinstance(result.data, dict) else {}
         entries, invalid = [], 0
@@ -165,7 +172,9 @@ class _Session:
                 continue
             title = item.get("title")
             entries.append({"url_path": path, "title": title if isinstance(title, str) else None})
-        # The list may refresh reviewed admission; bind reads to the result.
+        if all(entry["url_path"] != DEFAULT_DASHBOARD_PATH for entry in entries):
+            entries.append({"url_path": DEFAULT_DASHBOARD_PATH, "title": None})
+        # Bind reads to the authority the list was read under.
         self.reader._expected = self.reader._identity()
         return {"dashboards": entries, "truncated": data.get("truncated") is True,
                 "partial": result.completeness != "complete" or bool(invalid)}
@@ -183,9 +192,9 @@ class _Session:
                 raise c.AnalysisError("authority_drift")
 
         try:
-            data, _metadata = await self._child(
-                "dependency_dashboard_read", "get_analysis_configuration",
-                lambda: self.reader.upstream.get_analysis_configuration(
+            data = await self._child(
+                "dependency_dashboard_read", "lovelace/config",
+                lambda: self.reader.dashboards.get_analysis_configuration(
                     url_path=url_path, authorize=check, budget=CollectionBudget()),
             )
             configuration = data["configuration"]

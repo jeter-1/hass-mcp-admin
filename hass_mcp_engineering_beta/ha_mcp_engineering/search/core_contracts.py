@@ -535,6 +535,7 @@ COMPLETE, PARTIAL, UNAVAILABLE = "complete", "partial", "unavailable"
 UNAVAILABLE_REASONS = frozenset({
     "permission_failure", "timeout", "home_assistant_unavailable", "command_failed",
     "source_unavailable", "invalid_response", "inventory_bound_exceeded",
+    "response_too_large",
 })
 PARTIAL_REASONS = frozenset({
     "malformed_rows", "duplicate_rows", "field_drift", "item_failures",

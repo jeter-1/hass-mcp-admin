@@ -1012,6 +1012,12 @@ class ReachabilityTests(unittest.TestCase):
                 "ha_mcp_engineering.search.entities",
                 "ha_mcp_engineering.search.entities.effective_device_area_id",
                 "ha_mcp_engineering.search.entities.effective_entity_area_id")),
+            # HAMCP-640: the native dashboard provider reads through the fixed
+            # Core read contracts and the one YAML reader (config_files) for
+            # YAML-mode dashboards. No upstream.
+            ("ha_mcp_engineering/providers/core_dashboard.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
+                "ha_mcp_engineering.search.core_contracts")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",

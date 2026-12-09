@@ -141,6 +141,7 @@ class ErrorCode(str, Enum):
     )
     UPSTREAM_DASHBOARD_UPSTREAM_ERROR = "upstream_dashboard_upstream_error"
     UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE = "upstream_dashboard_response_too_large"
+    UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION = "upstream_dashboard_no_saved_configuration"
     DASHBOARD_NOT_FOUND = "dashboard_not_found"
     UPSTREAM_DASHBOARD_INTERNAL_ERROR = "upstream_dashboard_internal_error"
 
@@ -623,6 +624,12 @@ ERROR_CATALOG: dict[ErrorCode, ErrorDefinition] = {
         413,
         "invalid_request",
     ),
+    ErrorCode.UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION: ErrorDefinition(
+        "Home Assistant has no saved configuration for this dashboard (it may be auto-generated).",
+        False,
+        404,
+        "invalid_params",
+    ),
     ErrorCode.UPSTREAM_DASHBOARD_INTERNAL_ERROR: ErrorDefinition(
         "The upstream dashboard provider encountered an internal error.",
         False,
@@ -828,6 +835,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "SecurityMetadataError",
     "StateRunsError",
     "StatisticsReadError",
+    "SkillLibraryError",  # HAMCP-640: shipped skill library integrity
     "TopologyError",
     "TraceSnapshotError",
     "UnsafeRequestPathError",

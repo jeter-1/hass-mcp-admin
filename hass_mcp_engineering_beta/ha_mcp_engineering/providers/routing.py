@@ -130,7 +130,7 @@ class RoutingPolicy:
             return RoutingDecision(
                 capability,
                 CapabilityRoute.UPSTREAM_DASHBOARD,
-                "upstream_dashboard",
+                "direct_ha_api",
             )
         if capability in _PROHIBITED:
             return RoutingDecision(capability, CapabilityRoute.PROHIBITED, None)
@@ -179,6 +179,8 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "get_script_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
     # HAMCP-642 (D25): the public YAML fragment read is the native mount reader.
     "ha_config_get_yaml": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-640 (D28): the best-practices guide is a native read of the shipped skill library.
+    "ha_get_skill_guide": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -504,6 +506,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "ha_config_get_yaml": {
         "policy_id": "yaml_config_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "one dotted mapping-key path of the read-only configuration mount's configuration.yaml, with includes and packages followed inside the mount as Home Assistant loads them; !secret and !env_var named and never resolved, secrets.yaml never opened; shared redaction; no Home Assistant call and no upstream dispatch (HAMCP-642)",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "ha_get_skill_guide": {
+        "policy_id": "skill_guide_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "the digest-pinned best-practices skill library shipped inside Engineering (skill list, file list or one shipped file by exact name); no path is built from an argument; no Home Assistant call, network read or upstream dispatch (HAMCP-640, D28)",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {

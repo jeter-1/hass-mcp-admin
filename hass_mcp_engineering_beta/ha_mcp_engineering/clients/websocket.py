@@ -616,6 +616,15 @@ class HomeAssistantWebSocketClient:
                 }
             )
 
+        def too_large() -> HomeAssistantApiError:
+            self._set_error(ErrorCode.HA_API_ERROR)
+            return HomeAssistantApiError(
+                details={
+                    **self._error_details(category, provider_response_received=True),
+                    "reason": "response_too_large",
+                }
+            )
+
         timed_out = False
         try:
             async with aiohttp.ClientSession(timeout=timeout, **session_options()) as session:
@@ -645,7 +654,16 @@ class HomeAssistantWebSocketClient:
                             authorize()
                             await websocket.send_json({"id": sent + 1, **payloads[sent]})
                             sent += 1
-                        message = await websocket.receive_json()
+                        frame = await websocket.receive()
+                        if (
+                            frame.type == aiohttp.WSMsgType.ERROR
+                            and getattr(frame.data, "code", None)
+                            == aiohttp.WSCloseCode.MESSAGE_TOO_BIG
+                        ):
+                            raise too_large()
+                        if frame.type != aiohttp.WSMsgType.TEXT:
+                            raise malformed()
+                        message = frame.json()
                         if type(message) is not dict:
                             raise malformed()
                         if message.get("type") != "result":

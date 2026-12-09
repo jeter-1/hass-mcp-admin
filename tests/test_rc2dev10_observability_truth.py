@@ -359,14 +359,17 @@ class CapabilityMetadataTests(unittest.TestCase):
         ]
         self.assertEqual(len(active), 2)
         for item in active:
-            self.assertEqual(item["trust_profile"], CONTRACT_FAMILY)
+            # HAMCP-640: the dashboard reads are native Core reads; the compiled
+            # ha-mcp contract family no longer describes them.
+            self.assertEqual(item["trust_profile"], "dashboard-read-v1")
             self.assertEqual(item["fallback"], "none")
         for item in CAPABILITY_PROVIDER_MATRIX:
             if item["tool"] in {"list_dashboards", "get_dashboard_config"}:
-                self.assertEqual(item["trust_profile"], CONTRACT_FAMILY)
+                self.assertEqual(item["trust_profile"], "dashboard-read-v1")
                 self.assertNotIn("version-pinned", item["security_justification"])
-                self.assertIn("exact compiled dashboard-read contract family", item["security_justification"])
-                self.assertIn("exact release attestation authoritative", item["security_justification"])
+                self.assertIn("non-admin Core read", item["security_justification"])
+                self.assertIn("upstream dispatch", item["security_justification"])
+                self.assertNotIn(CONTRACT_FAMILY, item["security_justification"])
         serialized = json.dumps({"catalog": catalog, "matrix": CAPABILITY_PROVIDER_MATRIX})
         self.assertNotIn("ha_mcp_7_13_dashboard_read_v1", serialized)
 

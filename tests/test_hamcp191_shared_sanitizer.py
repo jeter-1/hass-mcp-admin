@@ -661,6 +661,12 @@ SANITIZER_SITES = {
     ("search/config_files.py", "read_blueprint_source", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/core_logs.py", "CoreLogReader.evidence", "sanitize_log_lines"): (1, "logs"),
     ("providers/operational_lifecycle.py", "_safe_text", "sanitize_untrusted_data"): (1, "governance"),
+    # HAMCP-640: the native dashboard provider sanitizes the same three
+    # outputs (the configuration, the dashboard metadata, a text field) that
+    # the ha-mcp provider's normalizer did.
+    ("providers/core_dashboard.py", "CoreDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
+    ("providers/core_dashboard.py", "CoreDashboardProvider._get_dashboard_config", "sanitize_untrusted_data"): (1, "dashboard"),
+    ("providers/core_dashboard.py", "CoreDashboardProvider._safe_string", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._safe_string", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider.get_dashboard_config.normalize", "sanitize_untrusted_data"): (1, "dashboard"),
