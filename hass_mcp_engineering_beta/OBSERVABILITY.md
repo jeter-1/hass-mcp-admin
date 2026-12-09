@@ -1421,5 +1421,9 @@ dashboard `lovelace`, because Core does not list it.
 which the governed dashboard update path uses until HAMCP-641; the three read
 tools do not depend on it. Public error codes keep
 their `upstream_dashboard_*` names. A Core frame over the 4 MiB websocket
-bound is reported as a generic command failure
-(`upstream_dashboard_upstream_error`), not a size-specific reason.
+bound is reported as `response_too_large`
+(`upstream_dashboard_response_too_large`); the shared batch read reports the
+same reason for any batch read over that bound. A dashboard with no saved
+configuration (the auto-generated default, or a listed dashboard Core holds no
+configuration for) is refused as `upstream_dashboard_no_saved_configuration`,
+which is not retryable.

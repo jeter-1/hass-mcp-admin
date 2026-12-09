@@ -30,6 +30,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantApiError,
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
+    error_definition,
     InvalidRequestError,
 )
 from ha_mcp_engineering.providers.core_dashboard import (  # noqa: E402
@@ -227,18 +228,24 @@ class ConfigTests(Base):
         self.assertEqual(result.data["url_path"], "synthetic-main")
         self.assertEqual(result.data["requested_url_path"], "internal_id")
 
-    async def test_listed_dashboard_without_saved_config_is_a_stated_upstream_error(self):
+    async def test_listed_dashboard_without_saved_config_is_a_stated_closed_reason(self):
         del self.socket.bodies["synthetic-main"]
         error = await self.failure(self.fetched())
-        self.assertEqual(error.code, ErrorCode.UPSTREAM_DASHBOARD_UPSTREAM_ERROR)
+        self.assertEqual(error.code, ErrorCode.UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION)
+        self.assertFalse(error_definition(error.code).retryable)
         self.assertEqual(error.details["provider_failure_kind"], "saved_configuration_unavailable")
+        self.assertEqual(error.details["failure_category"], "no_saved_configuration")
         self.assertEqual(error.details["dashboard_identity"], "exists")
 
-    async def test_default_without_saved_config_has_no_identity_claim(self):
+    async def test_default_without_saved_config_is_not_retryable_and_has_no_identity_claim(self):
         del self.socket.bodies[None]
         error = await self.failure(self.fetched("default"))
+        self.assertEqual(error.code, ErrorCode.UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION)
+        self.assertFalse(error_definition(error.code).retryable)
         self.assertEqual(error.details["provider_failure_kind"], "saved_configuration_unavailable")
+        self.assertEqual(error.details["saved_configuration"], "unavailable")
         self.assertNotIn("dashboard_identity", error.details)
+        self.assertNotEqual(error.code, ErrorCode.UPSTREAM_DASHBOARD_UPSTREAM_ERROR)
 
     async def test_body_failures_keep_their_closed_code(self):
         self.socket.body_error = HomeAssistantTimeoutError()
@@ -402,6 +409,12 @@ class AnalysisTests(Base):
         self.assertEqual(await self.refused("synthetic-missing"), "source_rejected")
         self.assertEqual(self.budget.requests, 1)
         self.assertEqual(self.budget.bytes, 0)
+
+    async def test_a_dashboard_without_a_saved_config_is_a_closed_source_rejection(self):
+        del self.socket.bodies[None]
+        self.assertEqual(await self.refused("lovelace"), "source_rejected")
+        del self.socket.bodies["synthetic-main"]
+        self.assertEqual(await self.refused("synthetic-main"), "source_rejected")
 
     async def test_a_core_failure_is_a_closed_reason_never_the_core_text(self):
         self.socket.list_error = HomeAssistantUnavailableError("synthetic outage text")

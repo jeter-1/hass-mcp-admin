@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .. import paging
-from ..errors import DashboardProviderError, GovernanceError, InvalidRequestError
+from ..errors import DashboardProviderError, ErrorCode, GovernanceError, InvalidRequestError
 from ..observability import METRICS
 from ..request_context import current_telemetry
 from ..sanitization import RedactionTally, sanitize_untrusted_data
@@ -68,6 +68,7 @@ _REASON_CATEGORY = {
     "home_assistant_unavailable": "connection_failed",
     "source_unavailable": "connection_failed",
     "command_failed": "upstream_error",
+    "response_too_large": "response_too_large",
     "invalid_response": "invalid_response",
     "inventory_bound_exceeded": "response_too_large",
 }
@@ -91,6 +92,7 @@ _ANALYSIS_REASON = {
     "connection_failed": "source_unavailable",
     "upstream_error": "source_rejected",
     "dashboard_not_found": "source_rejected",
+    "no_saved_configuration": "source_rejected",
 }
 
 
@@ -445,7 +447,19 @@ class CoreDashboardProvider:
             }
             if row is not None:
                 details["dashboard_identity"] = "exists"
-            self._raise("upstream_error", details=details)
+            # Core has no stored configuration to return: the dashboard is
+            # auto-generated (the default) or empty (a listed one). The
+            # failure is a closed, stated condition and never retryable.
+            safe = {
+                "provider": PROVIDER_ID,
+                "failure_category": "no_saved_configuration",
+                "completeness": "unavailable",
+                "upstream_dispatch_occurred": False,
+                "core_dispatch_occurred": True,
+                **details,
+            }
+            raise DashboardProviderError(
+                ErrorCode.UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION, details=safe)
         return {
             "config": result.value, "url_path": path, "mode": "storage",
             "redacted": 0, "categories": (), "partial": False, "warnings": [],

@@ -834,8 +834,13 @@ class CoreReadSession:
             reason = "timeout"
         except HomeAssistantUnavailableError:
             reason = "home_assistant_unavailable"
-        except HomeAssistantApiError:
-            reason = "command_failed"
+        except HomeAssistantApiError as exc:
+            details = getattr(exc, "details", None)
+            reason = (
+                "response_too_large"
+                if isinstance(details, dict) and details.get("reason") == "response_too_large"
+                else "command_failed"
+            )
         except Exception:
             # Exception text and provider values never enter a result.
             reason = "source_unavailable"

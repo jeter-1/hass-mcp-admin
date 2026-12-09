@@ -25,7 +25,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 from aiohttp import web  # noqa: E402
 
 from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient  # noqa: E402
-from ha_mcp_engineering.errors import DashboardProviderError, ErrorCode  # noqa: E402
+from ha_mcp_engineering.errors import DashboardProviderError, ErrorCode, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.providers.core_dashboard import (  # noqa: E402
     SESSION_READS, CoreDashboardProvider,
 )
@@ -43,8 +43,14 @@ WAIT = 30
 class FrameServer:
     """A loopback Core socket that answers the first command with one frame."""
 
-    def __init__(self, title_bytes: int):
+    def __init__(self, title_bytes: int, *, raw: str | None = None, id_offset: int = 0,
+                 close: bool = False, binary: bool = False, bad_utf8: bool = False):
         self.title_bytes = title_bytes
+        self.raw = raw
+        self.id_offset = id_offset
+        self.close = close
+        self.binary = binary
+        self.bad_utf8 = bad_utf8
         self.frame_bytes = 0
         self.commands: list = []
 
@@ -57,13 +63,23 @@ class FrameServer:
             await ws.send_json({"type": "auth_ok"})
             command = await ws.receive_json()
             self.commands.append(command)
-            frame = json.dumps({
-                "id": command["id"], "type": "result", "success": True,
+            if self.close:
+                await ws.close()
+                return ws
+            frame = self.raw if self.raw is not None else json.dumps({
+                "id": command["id"] + self.id_offset, "type": "result", "success": True,
                 "result": {"views": [{"title": "x" * self.title_bytes, "cards": []}]},
             })
             self.frame_bytes = len(frame.encode())
             try:
-                await ws.send_str(frame)
+                if self.binary:
+                    await ws.send_bytes(frame.encode())
+                elif self.bad_utf8:
+                    # A TEXT frame whose payload is not UTF-8: a protocol
+                    # error that is not a size error.
+                    await ws._writer.send_frame(b"\xff\xfe", web.WSMsgType.TEXT)
+                else:
+                    await ws.send_str(frame)
                 await ws.receive()
             except (ConnectionError, RuntimeError):
                 pass
@@ -91,8 +107,8 @@ class FrameBoundTests(unittest.IsolatedAsyncioTestCase):
         telemetry.caller_id = "synthetic_authenticated_caller"
         telemetry.core_dispatch_authorizer = lambda: True
 
-    async def serve(self, title_bytes):
-        server = FrameServer(title_bytes)
+    async def serve(self, title_bytes, **options):
+        server = FrameServer(title_bytes, **options)
         await server.start()
         self.addAsyncCleanup(server.stop)
         return server
@@ -120,7 +136,7 @@ class FrameBoundTests(unittest.IsolatedAsyncioTestCase):
         server = await self.serve(FRAME_BOUND + 100_000)
         result = await asyncio.wait_for(self.session(server).dashboard_body(None), WAIT)
         self.assertEqual(result.status, c.UNAVAILABLE)
-        self.assertEqual(result.reason, "command_failed")
+        self.assertEqual(result.reason, "response_too_large")
         self.assertIsNone(result.value)
         self.assertGreater(server.frame_bytes, FRAME_BOUND)
         self.assertEqual(server.commands[0]["type"], "lovelace/config")
@@ -131,7 +147,7 @@ class FrameBoundTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(
                 self.provider(server).get_dashboard_config(
                     url_path="default", force_reload=False, response_limit=LIMIT), WAIT)
-        self.assertEqual(caught.exception.code, ErrorCode.UPSTREAM_DASHBOARD_UPSTREAM_ERROR)
+        self.assertEqual(caught.exception.code, ErrorCode.UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE)
         self.assertNotIn("configuration", json.dumps(caught.exception.details, default=str))
 
     async def test_a_batch_read_over_the_bound_fails_its_targets_and_is_never_complete(self):
@@ -139,7 +155,7 @@ class FrameBoundTests(unittest.IsolatedAsyncioTestCase):
         result = await asyncio.wait_for(
             self.session(server).dashboard_configs((None,), lambda body: len(json.dumps(body))), WAIT)
         self.assertEqual(result.status, c.UNAVAILABLE)
-        self.assertEqual(result.reason, "command_failed")
+        self.assertEqual(result.reason, "response_too_large")
         self.assertEqual(dict(result.value or {}), {})
 
     async def test_a_frame_over_the_body_bound_but_under_the_frame_bound_is_transported(self):
@@ -148,6 +164,34 @@ class FrameBoundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, c.COMPLETE)
         self.assertGreater(server.frame_bytes, BODY_BOUND)
         self.assertLess(server.frame_bytes, FRAME_BOUND)
+
+    async def test_the_client_names_an_over_bound_frame_and_nothing_else_by_that_reason(self):
+        for options, reason in (
+            ({"title_bytes": FRAME_BOUND + 100_000}, "response_too_large"),
+            ({"title_bytes": 10, "raw": "not json"}, "malformed_response"),
+            ({"title_bytes": 10, "id_offset": 7}, "malformed_response"),
+            ({"title_bytes": 10, "close": True}, "malformed_response"),
+            ({"title_bytes": 10, "binary": True}, "malformed_response"),
+            ({"title_bytes": 10, "bad_utf8": True}, "malformed_response"),
+        ):
+            with self.subTest(reason=reason, options=sorted(options)):
+                server = await self.serve(**options)
+                with self.assertRaises(HomeAssistantApiError) as caught:
+                    await asyncio.wait_for(
+                        server.client.command_batch([{"type": "lovelace/config"}]), WAIT)
+                self.assertEqual(caught.exception.details.get("reason"), reason)
+
+    async def test_a_small_unparseable_or_misnumbered_frame_stays_a_generic_command_failure(self):
+        for options in (
+            {"title_bytes": 10, "raw": "not json"}, {"title_bytes": 10, "id_offset": 7},
+            {"title_bytes": 10, "binary": True}, {"title_bytes": 10, "bad_utf8": True},
+        ):
+            with self.subTest(options=sorted(options)):
+                server = await self.serve(**options)
+                result = await asyncio.wait_for(self.session(server).dashboard_body(None), WAIT)
+                self.assertEqual(result.status, c.UNAVAILABLE)
+                self.assertEqual(result.reason, "command_failed")
+                self.assertIsNone(result.value)
 
 
 if __name__ == "__main__":
