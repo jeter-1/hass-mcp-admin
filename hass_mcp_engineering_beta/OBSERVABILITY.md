@@ -1398,3 +1398,28 @@ only the fingerprint and counts are listed. `upstream_observation_stale_since`
 is the time of the first failure in the run; the next successful discovery
 clears all three. The fields appear in server health only; governed lifecycle
 evidence is unchanged.
+
+## 2.16.0 native dashboard reads (HAMCP-640)
+
+`list_dashboards`, `get_dashboard_config`, `dashboard_integrity_analysis` and
+the dependency index's dashboard source read Home Assistant Core directly
+(`lovelace/dashboards/list` and `lovelace/config`) and no longer dispatch to
+the delegated ha-mcp provider. Their responses report provider `engineering`
+with data provider `direct_ha_api`, plus `mounted_configuration` when a
+YAML-mode dashboard is read as its file (secrets stay unresolved), and
+`upstream_dispatch_occurred: false`.
+
+The dependency build's `dashboard_list` and `dashboard_configuration` request
+counts and its `dependency_dashboard_list` / `dependency_dashboard_read` audit
+events keep their names and fields. Each audit event now records provider
+`direct_ha_api` and the Core operation (`lovelace/dashboards/list` or
+`lovelace/config`) in `upstream_operation`. A non-default dashboard read counts two Core requests
+(the list, then the config). The dependency index always names the default
+dashboard `lovelace`, because Core does not list it.
+
+`get_server_health.upstream_dashboard` still describes the delegated provider,
+which the governed dashboard update path uses until HAMCP-641; the three read
+tools do not depend on it. Public error codes keep
+their `upstream_dashboard_*` names. A Core frame over the 4 MiB websocket
+bound is reported as a generic command failure
+(`upstream_dashboard_upstream_error`), not a size-specific reason.
