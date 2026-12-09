@@ -148,7 +148,15 @@ class FrameBoundTests(unittest.IsolatedAsyncioTestCase):
                 self.provider(server).get_dashboard_config(
                     url_path="default", force_reload=False, response_limit=LIMIT), WAIT)
         self.assertEqual(caught.exception.code, ErrorCode.UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE)
-        self.assertNotIn("configuration", json.dumps(caught.exception.details, default=str))
+        self.assertNotIn("xxxx", json.dumps(caught.exception.details, default=str))
+        details = caught.exception.details
+        # The refusal is Engineering's own frame bound, stated in bytes, and
+        # never reported as an upstream or ha-mcp failure.
+        self.assertEqual(details["core_frame_limit_bytes"], FRAME_BOUND)
+        self.assertEqual(details["refused_by"], "engineering_frame_limit")
+        self.assertIs(details["configuration_returned"], False)
+        self.assertIs(details["upstream_dispatch_occurred"], False)
+        self.assertEqual(details["core_read_reason"], "response_too_large")
 
     async def test_a_batch_read_over_the_bound_fails_its_targets_and_is_never_complete(self):
         server = await self.serve(FRAME_BOUND + 100_000)

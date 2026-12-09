@@ -247,6 +247,14 @@ class ConfigTests(Base):
         self.assertNotIn("dashboard_identity", error.details)
         self.assertNotEqual(error.code, ErrorCode.UPSTREAM_DASHBOARD_UPSTREAM_ERROR)
 
+    def test_no_saved_configuration_wording_blames_neither_upstream_nor_ha_mcp(self):
+        message = error_definition(ErrorCode.UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION).message
+        self.assertEqual(
+            message,
+            "Home Assistant has no saved configuration for this dashboard (it may be auto-generated).")
+        for word in ("upstream", "ha-mcp", "failed"):
+            self.assertNotIn(word, message.lower())
+
     async def test_body_failures_keep_their_closed_code(self):
         self.socket.body_error = HomeAssistantTimeoutError()
         error = await self.failure(self.fetched())

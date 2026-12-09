@@ -625,7 +625,7 @@ ERROR_CATALOG: dict[ErrorCode, ErrorDefinition] = {
         "invalid_request",
     ),
     ErrorCode.UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION: ErrorDefinition(
-        "The dashboard has no saved configuration; Home Assistant generates it automatically.",
+        "Home Assistant has no saved configuration for this dashboard (it may be auto-generated).",
         False,
         404,
         "invalid_params",

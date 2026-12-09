@@ -61,6 +61,10 @@ from .upstream_dashboard import (
 PROVIDER_ID = "direct_ha_api"
 DEFAULT_DASHBOARD = "default"
 SESSION_READS = ("dashboards", "dashboard_config")
+# The largest single Core WebSocket frame Engineering accepts (aiohttp's
+# default for a connection that sets no ``max_msg_size``). A larger
+# ``lovelace/config`` frame is refused by Engineering, not by Home Assistant.
+CORE_FRAME_LIMIT_BYTES = 4 * 1024 * 1024
 # A read failure's closed reason, as the category the public failure carries.
 _REASON_CATEGORY = {
     "permission_failure": "authentication_failed",
@@ -614,10 +618,18 @@ class CoreDashboardProvider:
 
     def _read_failed(self, reason: str | None) -> None:
         category = _REASON_CATEGORY.get(reason or "", "upstream_error")
-        self._raise(
-            category,
-            details={"core_read_reason": reason if reason in _REASON_CATEGORY else "unknown"},
-        )
+        details: dict[str, Any] = {
+            "core_read_reason": reason if reason in _REASON_CATEGORY else "unknown",
+        }
+        if reason == "response_too_large":
+            # Home Assistant answered; Engineering refused a frame over its own
+            # bound. The configuration is not returned and nothing was partial.
+            details.update({
+                "refused_by": "engineering_frame_limit",
+                "core_frame_limit_bytes": CORE_FRAME_LIMIT_BYTES,
+                "configuration_returned": False,
+            })
+        self._raise(category, details=details)
 
     def _raise(
         self,

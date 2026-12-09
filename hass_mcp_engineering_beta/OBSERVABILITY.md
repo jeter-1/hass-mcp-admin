@@ -1420,10 +1420,15 @@ dashboard `lovelace`, because Core does not list it.
 `get_server_health.upstream_dashboard` still describes the delegated provider,
 which the governed dashboard update path uses until HAMCP-641; the three read
 tools do not depend on it. Public error codes keep
-their `upstream_dashboard_*` names. A Core frame over the 4 MiB websocket
-bound is reported as `response_too_large`
-(`upstream_dashboard_response_too_large`); the shared batch read reports the
-same reason for any batch read over that bound. A dashboard with no saved
-configuration (the auto-generated default, or a listed dashboard Core holds no
-configuration for) is refused as `upstream_dashboard_no_saved_configuration`,
-which is not retryable.
+their `upstream_dashboard_*` names; the prefix is a legacy family name and
+does not mean the failure came from an upstream provider. A Core frame over the
+4 MiB (4,194,304-byte) websocket bound is Engineering's own refusal, reported
+as `response_too_large` (`upstream_dashboard_response_too_large`); its error
+details state `refused_by: engineering_frame_limit` and
+`core_frame_limit_bytes: 4194304` and that no configuration was returned. The
+shared batch read reports the same reason for any batch read over that bound. A
+dashboard with no saved configuration (the auto-generated default, or a listed
+dashboard Core holds no configuration for) is refused as
+`upstream_dashboard_no_saved_configuration` ("Home Assistant has no saved
+configuration for this dashboard (it may be auto-generated)."), which is not
+retryable.
