@@ -568,6 +568,14 @@ class CanonicalNamesAndNonFiniteNumbers(MountCase):
                 self.assertIs(stored.options[name], reader.WITHHELD)
                 self.assertNotIn(self.NEUTRAL, repr(stored))
 
+    def test_three_layers_of_percent_encoding_are_still_decoded(self):
+        # %252548 -> %2548 -> %48 -> H: the third decode is the last one taken.
+        for name in ("my%252548MAC", "%252568mac"):
+            with self.subTest(name=name):
+                stored = self.one({name: self.NEUTRAL})
+                self.assertIs(stored.options[name], reader.WITHHELD)
+                self.assertNotIn(self.NEUTRAL, repr(stored))
+
     def test_the_spellings_are_withheld_inside_mappings_and_list_items(self):
         stored = self.one(
             {"outer": {"ｈｍａｃ": self.NEUTRAL, "plain": 1}, "rows": [{"%4fTP": self.NEUTRAL}, {"hMaC": self.NEUTRAL}]}
@@ -686,6 +694,28 @@ class Caps(MountCase):
         self.assertFalse(stored.omitted)
         self.assertEqual(len(stored.options), 3)
 
+    def _options_of_exact_size(self, target: int) -> dict:
+        """Plain-text options whose projected JSON is exactly ``target`` bytes
+        (each string stays under the per-string cap, so nothing is cut)."""
+
+        options = {key: prose(8_000) for key in "abcd"} | {"e": ""}
+        gap = target - reader._size(options)
+        self.assertTrue(0 <= gap < reader.MAX_STRING)
+        options["e"] = prose(gap, "Hallway thermostat note. ")
+        self.assertEqual(reader._size(options), target)
+        return options
+
+    def test_an_entry_of_exactly_the_cap_is_kept(self):
+        stored = self.one(self._options_of_exact_size(reader.MAX_ENTRY_BYTES))
+        self.assertFalse(stored.omitted)
+        self.assertFalse(stored.truncated)
+        self.assertEqual(reader._size(stored.options), reader.MAX_ENTRY_BYTES)
+
+    def test_an_entry_one_byte_over_the_cap_keeps_no_options(self):
+        stored = self.one(self._options_of_exact_size(reader.MAX_ENTRY_BYTES + 1))
+        self.assertTrue(stored.omitted)
+        self.assertIsNone(stored.options)
+
     def test_the_size_cap_applies_per_entry_not_per_file(self):
         document = envelope(
             [entry(f"01SYNTHETICENTRY{index:011d}", options={"a": prose(8_000), "b": prose(8_000), "c": prose(8_000)})
@@ -798,6 +828,21 @@ class FailureNeverRaisesOrLogsData(MountCase):
         self.assertIn("RuntimeError", text)
         self.assertNotIn(SECRET_VALUE, text)
         self.assertNotIn(os.fspath(self.base), text)
+
+    def test_an_unexpected_error_puts_no_exception_text_in_the_result(self):
+        self.put(envelope([entry()]))
+        leak = f"leak {SECRET_VALUE} {self.base}"
+        for error in (RuntimeError(leak), KeyError(leak), OSError(leak)):
+            with self.subTest(error=type(error).__name__):
+                with patch.object(reader, "_parse", side_effect=error):
+                    with self.assertLogs(reader._LOGGER, level=logging.WARNING):
+                        result = reader.read_entry_options()
+                self.assertEqual((result.status, result.cause), ("failed", "storage_unreadable"))
+                for field in ("storage_minor", "mtime", "basis"):
+                    self.assertIsNone(getattr(result, field), field)
+                self.assertEqual((dict(result.entries), result.skipped, result.source), ({}, 0, reader.SOURCE))
+                for needle in (SECRET_VALUE, os.fspath(self.base), "leak"):
+                    self.assertNotIn(needle, repr(result))
 
     def test_a_refusal_logs_its_cause_and_never_text_or_paths(self):
         self.put(envelope([entry(options={"password": SECRET_VALUE})], version=7))
