@@ -1016,7 +1016,7 @@ absence instead of recording A4 reads. Finding 4's coverage limits stay;
 without A3, HA-run OTBRs appear only as A2 border-router neighbours, which
 the existing `coverage.border_routers` statement already covers.
 
-## 14. HAMCP-601 (D32, 2.16.0): `matter/node_diagnostics` as a separate opt-in read
+## 15. HAMCP-601 (D32, 2.16.0): `matter/node_diagnostics` as a separate opt-in read
 
 **Josh's 2026-11-08 exclusion of `matter/node_diagnostics` (item 16, A4) is
 reversed for one purpose only.** On 2026-12-08 Josh answered "a" to D32: admit
