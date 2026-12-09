@@ -406,6 +406,7 @@ class ErrorTaxonomyTests(unittest.TestCase):
             "upstream_dashboard_prohibited_argument",
             "upstream_dashboard_hash_contract_mismatch",
             "upstream_dashboard_upstream_error",
+            "upstream_dashboard_no_saved_configuration",
             "upstream_dashboard_response_too_large",
             "upstream_dashboard_internal_error",
         }

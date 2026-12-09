@@ -7847,7 +7847,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "7f94f34bb8e4ac89a31ee9e732846509c0760296294f4aa2189998440bcc9dc2",
+   "fingerprint": "f4d916a478c8bea47cef4809e5013bdd8ac42b2dc13b0a0cbdb99950b48c7fdb",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7932,7 +7932,7 @@
     "provider_matrix:get_calendar_events": "6aa2c7081d08c07c",
     "provider_matrix:get_configuration_definitions": "cf7bae4a78afe9d2",
     "provider_matrix:get_core_log_history": "b989dec69fd29a1a",
-    "provider_matrix:get_dashboard_config": "1473a8242471f165",
+    "provider_matrix:get_dashboard_config": "ef591efa7f22ed08",
     "provider_matrix:get_entity": "ed46c5a5330b1e02",
     "provider_matrix:get_helper_settings": "e89206a8e56a6396",
     "provider_matrix:get_history_slices": "12826be3f0519669",
@@ -7951,7 +7951,7 @@
     "provider_matrix:ha_config_get_yaml": "ac990922edd1e455",
     "provider_matrix:ha_get_app": "a413244a16901b27",
     "provider_matrix:ha_get_integration": "2957899469f2bc3a",
-    "provider_matrix:ha_get_skill_guide": "e431dc4b703307f4",
+    "provider_matrix:ha_get_skill_guide": "51783503d0c99036",
     "provider_matrix:ha_get_system_health": "a1ce0ad9dd644c25",
     "provider_matrix:ha_search": "b31645833923c10d",
     "provider_matrix:handoff_generation": "a09ba7747e029885",
@@ -7962,7 +7962,7 @@
     "provider_matrix:list_config_entries": "2bcc46c162041e59",
     "provider_matrix:list_config_flows": "4039954557c2b360",
     "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
-    "provider_matrix:list_dashboards": "ae0ef672bd2159d4",
+    "provider_matrix:list_dashboards": "6ad2cf654c0fa7c5",
     "provider_matrix:list_dead_entities": "3caa06500a10d4dd",
     "provider_matrix:list_groups": "f9324722adf38e79",
     "provider_matrix:list_helpers": "c3e9a576044a707d",
