@@ -1428,11 +1428,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_todo_lists", "capability": "configuration_definitions",
-        "required_semantics": "To-do list entity ids, names, icons and supported features with item counts by status and each list's first 15 items (summary, status, due date and description; fewer when their text is large; the rest counted, with a truncation flag); PC-1 cursor pages; partial when a field drifts or a list's items cannot be read.",
+        "required_semantics": "To-do list entity ids, names, icons and supported features with item counts by status and up to 15 items of each list (summary, status, due date and description; fewer when their text is large; the rest counted, with a truncation flag); PC-1 cursor pages; partial when a field drifts or a list's items cannot be read.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_item_counts_unavailable",
-        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states (todo rows only) and todo/item/list for at most one page's lists, reduced to item counts by status and the first 15 items' summary, status, due date and description (HAMCP-599: item text returned to the owner's own AI client; secret-bearing text redacted by the shared sanitizer; the item uid is not read out); shared sanitizer; no item change, service call or fallback.",
+        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states (todo rows only) and todo/item/list for at most one page's lists, reduced to item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599: item text returned to the owner's own AI client; secret-bearing text redacted by the shared sanitizer; the item uid is not read out); shared sanitizer; no item change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "todo-list-read-v2",
     },
     {

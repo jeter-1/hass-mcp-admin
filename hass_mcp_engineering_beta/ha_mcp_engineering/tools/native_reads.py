@@ -351,8 +351,8 @@ async def list_todo_lists(
     """List Home Assistant to-do lists with item counts and items. Read-only.
 
     Each list's entity_id, name, icon, supported_features and item_counts
-    (total, needs_action, completed, no_status, unrecognized), and its
-    first 15 items (summary, status, due, description; fewer when their text is
+    (total, needs_action, completed, no_status, unrecognized), and
+    up to 15 items (summary, status, due, description; fewer when their text is
     large; the item uid is not returned, items_truncated is true when more
     exist), read for the page's
     lists only. Item text is the owner's own data. A list whose items
