@@ -41,11 +41,18 @@ WAIT = 30
 
 
 class FrameServer:
-    """A loopback Core socket that answers the first command with one frame."""
+    """A loopback Core socket that answers the first command with one frame.
+
+    With ``list_first`` an empty ``lovelace/dashboards/list`` is answered on
+    its own connection (the client opens one per command) and the frame
+    answers any other command.
+    """
 
     def __init__(self, title_bytes: int, *, raw: str | None = None, id_offset: int = 0,
-                 close: bool = False, binary: bool = False, bad_utf8: bool = False):
+                 close: bool = False, binary: bool = False, bad_utf8: bool = False,
+                 list_first: bool = False):
         self.title_bytes = title_bytes
+        self.list_first = list_first
         self.raw = raw
         self.id_offset = id_offset
         self.close = close
@@ -63,6 +70,11 @@ class FrameServer:
             await ws.send_json({"type": "auth_ok"})
             command = await ws.receive_json()
             self.commands.append(command)
+            if self.list_first and command["type"] == "lovelace/dashboards/list":
+                # The default dashboard is read after the list (HAMCP-640 R1-01).
+                await ws.send_json({"id": command["id"], "type": "result", "success": True, "result": []})
+                await ws.receive()
+                return ws
             if self.close:
                 await ws.close()
                 return ws
@@ -142,11 +154,13 @@ class FrameBoundTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.commands[0]["type"], "lovelace/config")
 
     async def test_the_configuration_read_refuses_with_the_closed_provider_error(self):
-        server = await self.serve(FRAME_BOUND + 100_000)
+        server = await self.serve(FRAME_BOUND + 100_000, list_first=True)
         with self.assertRaises(DashboardProviderError) as caught:
             await asyncio.wait_for(
                 self.provider(server).get_dashboard_config(
                     url_path="default", force_reload=False, response_limit=LIMIT), WAIT)
+        self.assertEqual([command["type"] for command in server.commands],
+                         ["lovelace/dashboards/list", "lovelace/config"])
         self.assertEqual(caught.exception.code, ErrorCode.UPSTREAM_DASHBOARD_RESPONSE_TOO_LARGE)
         self.assertNotIn("xxxx", json.dumps(caught.exception.details, default=str))
         details = caught.exception.details

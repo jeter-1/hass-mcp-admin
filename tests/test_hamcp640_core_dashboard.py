@@ -212,10 +212,14 @@ class ConfigTests(Base):
         with self.assertRaises(ValueError):
             await self.fetched(force_reload="yes")
 
-    async def test_default_dashboard_reads_no_list_and_sends_no_path(self):
+    async def test_default_dashboard_reads_the_list_first_and_sends_no_path(self):
         result = await self.fetched("default")
         self.assertEqual(result.data["configuration"]["title"], "Default")
-        self.assertEqual(self.socket.calls, [("batch", [{"type": "lovelace/config"}])])
+        self.assertEqual(result.metadata["dashboard_mode"], "storage")
+        self.assertEqual(self.socket.calls, [
+            ("command", {"type": "lovelace/dashboards/list"}),
+            ("batch", [{"type": "lovelace/config"}]),
+        ])
 
     async def test_unknown_dashboard_is_not_found(self):
         error = await self.failure(self.fetched("synthetic-missing"))
@@ -362,6 +366,127 @@ class YamlModeTests(Base):
         self.assertEqual(self.yaml_calls, [])
 
 
+RESOLVED = "synthetic-resolved-secret-value-640"
+
+
+class DefaultDashboardModeTests(Base):
+    """HAMCP-640 R1-01: the default dashboard's mode comes from the list.
+
+    Core serves a listed ``lovelace`` dashboard in the default's place, and a
+    YAML one has its ``!secret`` tags resolved by Core. The default is read
+    only after the list says what it is, and never from Core's body when that
+    cannot be established.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.socket.bodies[None] = config(title="Default", views=[
+            {"title": "Home", "cards": [{"type": "markdown", "content": f"wifi {RESOLVED}"}]}])
+
+    def batches(self):
+        return [call for call in self.socket.calls if call[0] == "batch"]
+
+    async def test_a_listed_yaml_lovelace_row_is_read_as_its_file_and_never_from_core(self):
+        self.socket.listing = [row("lovelace", mode="yaml", filename="ui-lovelace.yaml"), row("synthetic-main")]
+        self.yaml_result = yaml_result(config(title="From file", views=[
+            {"title": "Home", "cards": [{"type": "markdown", "content": "wifi !secret wifi_key"}]}]))
+        result = await self.fetched("default")
+        self.assertEqual(result.metadata["dashboard_mode"], "yaml")
+        self.assertEqual(result.data["configuration"]["title"], "From file")
+        self.assertEqual(result.data["url_path"], "default")
+        self.assertEqual(self.yaml_calls[0]["filename"], "ui-lovelace.yaml")
+        self.assertEqual(self.batches(), [])
+        self.assertNotIn(RESOLVED, repr(result.data) + repr(result.metadata) + repr(result.warnings))
+        self.assertTrue(any("not resolved" in item for item in result.warnings))
+
+    async def test_a_storage_default_with_a_secret_looking_value_is_read_like_any_storage_dashboard(self):
+        # A value under a non-secret key is the dashboard's own content. The
+        # default is treated exactly as a listed storage dashboard holding it.
+        self.socket.bodies["synthetic-main"] = copy.deepcopy(self.socket.bodies[None])
+        listed = await self.fetched("synthetic-main")
+        default = await self.fetched("default")
+        self.assertEqual(default.metadata["dashboard_mode"], "storage")
+        self.assertEqual(default.data["configuration"], listed.data["configuration"])
+        self.assertEqual(self.yaml_calls, [])
+
+    async def test_a_listed_storage_lovelace_row_is_read_from_core_without_a_path(self):
+        self.socket.listing = [row("lovelace"), row("synthetic-main")]
+        result = await self.fetched("default")
+        self.assertEqual(result.metadata["dashboard_mode"], "storage")
+        self.assertEqual(self.batches(), [("batch", [{"type": "lovelace/config"}])])
+        self.assertEqual(self.yaml_calls, [])
+
+    async def test_a_failed_list_read_refuses_with_a_named_reason_and_reads_no_body(self):
+        self.socket.list_error = HomeAssistantUnavailableError("synthetic outage")
+        error = await self.failure(self.fetched("default"))
+        self.assertEqual(error.code, ErrorCode.UPSTREAM_DASHBOARD_CONNECTION_FAILED)
+        self.assertEqual(error.details["core_read_reason"], "home_assistant_unavailable")
+        self.assertEqual(self.batches(), [])
+        self.assertEqual(self.yaml_calls, [])
+        self.assertNotIn(RESOLVED, repr(error.details))
+
+    async def test_a_yaml_lovelace_row_without_a_file_is_refused_and_not_read_from_core(self):
+        self.socket.listing = [row("lovelace", mode="yaml")]
+        error = await self.failure(self.fetched("default"))
+        self.assertEqual(error.details["yaml_cause"], "filename_missing")
+        self.assertEqual(self.batches(), [])
+
+    async def test_a_mode_that_cannot_be_established_is_refused_and_never_read_from_core(self):
+        cases = {
+            "duplicate_lovelace_rows": [row("lovelace", mode="yaml", filename="a.yaml"), row("lovelace")],
+            "mode_not_stated": [row("lovelace", mode="strategy")],
+            "list_rows_unusable": ["not-a-row", row("synthetic-main")],
+        }
+        for cause, listing in cases.items():
+            with self.subTest(cause=cause):
+                self.socket.calls.clear()
+                self.socket.listing = listing
+                error = await self.failure(self.fetched("default"))
+                self.assertEqual(error.code, ErrorCode.UPSTREAM_DASHBOARD_INVALID_RESPONSE)
+                self.assertEqual(error.details["provider_failure_kind"], "default_dashboard_mode_undetermined")
+                self.assertEqual(error.details["default_mode_cause"], cause)
+                self.assertFalse(error.details["configuration_returned"])
+                self.assertEqual(self.batches(), [])
+                self.assertEqual(self.yaml_calls, [])
+
+    async def test_a_dropped_row_does_not_refuse_a_default_found_in_the_rest_of_the_list(self):
+        self.socket.listing = ["not-a-row", row("lovelace")]
+        result = await self.fetched("default")
+        self.assertEqual(result.metadata["dashboard_mode"], "storage")
+
+    async def test_the_analysis_read_of_the_default_follows_the_same_rule(self):
+        from ha_mcp_engineering.clients.dashboard_analysis import CollectionBudget
+        from ha_mcp_engineering.dashboard_analysis import contracts as ac
+
+        async def analysed():
+            budget = CollectionBudget()
+            return budget, await self.provider.get_analysis_configuration(
+                url_path="lovelace", authorize=lambda: None, budget=budget)
+
+        self.socket.listing = [row("lovelace", mode="yaml", filename="ui-lovelace.yaml")]
+        self.yaml_result = yaml_result(config(title="From file"), not_read=("secrets_yaml_not_opened",))
+        budget, data = await analysed()
+        self.assertEqual(data["configuration"]["title"], "From file")
+        self.assertTrue(data["partial"])
+        self.assertEqual(self.batches(), [])
+        self.assertEqual(budget.requests, 1)
+        self.assertNotIn(RESOLVED, repr(data))
+
+        self.socket.calls.clear()
+        self.socket.list_error = HomeAssistantUnavailableError("synthetic outage")
+        with self.assertRaises(ac.AnalysisError) as caught:
+            await analysed()
+        self.assertEqual(caught.exception.reason, "source_unavailable")
+        self.assertEqual(self.batches(), [])
+
+        self.socket.list_error = None
+        self.socket.listing = [row("lovelace", mode="strategy")]
+        with self.assertRaises(ac.AnalysisError) as caught:
+            await analysed()
+        self.assertEqual(caught.exception.reason, "malformed_response")
+        self.assertEqual(self.batches(), [])
+
+
 class AnalysisTests(Base):
     """The analysis surface's read: the public read's body, bounded and hashed."""
 
@@ -397,12 +522,12 @@ class AnalysisTests(Base):
         self.assertEqual([call[0] for call in self.socket.calls], ["command", "batch"])
         self.assertGreaterEqual(self.authorized, 3)
 
-    async def test_the_lovelace_alias_is_the_default_dashboard_in_one_request(self):
+    async def test_the_lovelace_alias_is_the_default_dashboard_in_two_requests(self):
         data = await self.analysed("lovelace")
         self.assertEqual(data["configuration"]["title"], "Default")
-        self.assertEqual(self.budget.requests, 1)
-        self.assertEqual([call[0] for call in self.socket.calls], ["batch"])
-        self.assertNotIn("url_path", self.socket.calls[0][1][0])
+        self.assertEqual(self.budget.requests, 2)
+        self.assertEqual([call[0] for call in self.socket.calls], ["command", "batch"])
+        self.assertNotIn("url_path", self.socket.calls[1][1][0])
 
     async def test_a_yaml_dashboard_is_its_file_and_an_incomplete_read_is_partial(self):
         self.socket.listing = [row("synthetic-yaml", mode="yaml", filename="ui-lovelace.yaml")]

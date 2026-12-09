@@ -17,9 +17,11 @@ release notes:
 - A dashboard in ``yaml`` mode is read as its file on the configuration mount
   (``search.config_files.read_native_yaml_file``), with ``!secret`` and
   ``!env_var`` named and never resolved. Core would return the resolved body.
-- The default dashboard cannot be told apart from a YAML-mode default through
-  Core's reads; its body is the one Core serves, redacted for the add-on's own
-  secrets only.
+- The default dashboard is read after the list. A listed ``lovelace`` row in
+  YAML mode is read as its file, like any YAML dashboard; with no such row
+  Core's own body is the storage one. A list that cannot be read, or a
+  ``lovelace`` row whose mode cannot be established, is refused: Core's
+  resolved body is never the fallback.
 - The delegated reader's 9.2.0 withheld-field counters and its reviewed
   warning templates are not produced.
 
@@ -424,21 +426,24 @@ class CoreDashboardProvider:
         """
 
         session = self._session()
-        row = None
-        if requested != DEFAULT_DASHBOARD:
-            listed = await session.dashboard_rows()
-            if listed.status == c.UNAVAILABLE:
-                self._read_failed(listed.reason)
+        listed = await session.dashboard_rows()
+        if listed.status == c.UNAVAILABLE:
+            self._read_failed(listed.reason)
+        if requested == DEFAULT_DASHBOARD:
+            row = self._default_row(listed)
+        else:
             row = self._find_row(listed.value, requested)
             if row is None:
                 self._raise(
                     "dashboard_not_found",
                     details={"provider_response_received": True},
                 )
-        path = DEFAULT_DASHBOARD if row is None else row["url_path"]
+        path = DEFAULT_DASHBOARD if requested == DEFAULT_DASHBOARD else row["url_path"]
         if row is not None and row.get("mode") == "yaml":
             return await self._yaml_body(row, path)
-        target = None if row is None else path
+        # Core resolves the default dashboard from no ``url_path``: a listed
+        # ``lovelace`` dashboard when there is one, else its own.
+        target = None if requested == DEFAULT_DASHBOARD else path
         result = await session.dashboard_body(target)
         if result.status == c.UNAVAILABLE:
             self._read_failed(result.reason)
@@ -505,6 +510,40 @@ class CoreDashboardProvider:
             "partial": bool(result.partial or result.not_read or result.sanitization_failed),
             "warnings": warnings,
         }
+
+    def _default_row(self, listed) -> dict[str, Any] | None:
+        """The listed ``lovelace`` row Core serves as the default, or ``None``.
+
+        Core serves a listed ``lovelace`` dashboard in the default's place,
+        and that one may be a YAML file whose ``!secret`` tags Core resolves.
+        A whole list without ``lovelace`` rules a YAML default out. The mode
+        is refused, never guessed, when it cannot be established: a row Core
+        listed that this read could not use, a second ``lovelace`` row, or a
+        mode that is neither ``storage`` nor ``yaml``.
+        """
+
+        matches = [
+            row for row in listed.value
+            if row.get("url_path") == ANALYSIS_DEFAULT_PATH or row.get("id") == ANALYSIS_DEFAULT_PATH
+        ]
+        cause = None
+        if len(matches) > 1:
+            cause = "duplicate_lovelace_rows"
+        elif matches and matches[0].get("mode") not in ("storage", "yaml"):
+            cause = "mode_not_stated"
+        elif not matches and (listed.dropped or listed.partial):
+            cause = "list_rows_unusable"
+        if cause is not None:
+            self._raise(
+                "invalid_response",
+                details={
+                    "provider_response_received": True,
+                    "provider_failure_kind": "default_dashboard_mode_undetermined",
+                    "default_mode_cause": cause,
+                    "configuration_returned": False,
+                },
+            )
+        return matches[0] if matches else None
 
     @staticmethod
     def _find_row(rows, requested: str) -> dict[str, Any] | None:

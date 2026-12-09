@@ -1695,7 +1695,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "selected_provider": "engineering",
         "completeness": "complete_or_explicitly_unavailable",
         "fallback_policy": "none",
-        "security_justification": "One fixed non-admin Core read, lovelace/config for an exact canonical URL path, sent without force; no mutation, service call, upstream dispatch or fallback.",
+        "security_justification": "Three fixed non-admin Core reads: dashboard list, lovelace/config (no force), a YAML dashboard's mount file; no mutation, service call, upstream dispatch or fallback.",
         "trust_mode": "reviewed_native_read",
         "trust_profile": "dashboard-read-v1",
     },

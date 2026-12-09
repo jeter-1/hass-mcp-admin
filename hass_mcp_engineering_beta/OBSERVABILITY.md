@@ -1413,9 +1413,10 @@ The dependency build's `dashboard_list` and `dashboard_configuration` request
 counts and its `dependency_dashboard_list` / `dependency_dashboard_read` audit
 events keep their names and fields. Each audit event now records provider
 `direct_ha_api` and the Core operation (`lovelace/dashboards/list` or
-`lovelace/config`) in `upstream_operation`. A non-default dashboard read counts two Core requests
-(the list, then the config). The dependency index always names the default
-dashboard `lovelace`, because Core does not list it.
+`lovelace/config`) in `upstream_operation`. A dashboard read, the default
+included, counts two Core requests (the list, then the config); a YAML-mode
+dashboard counts one (the list) and reads its file. The dependency index always
+names the default dashboard `lovelace`, because Core does not list it.
 
 `get_server_health.upstream_dashboard` still describes the delegated provider,
 which the governed dashboard update path uses until HAMCP-641; the three read
