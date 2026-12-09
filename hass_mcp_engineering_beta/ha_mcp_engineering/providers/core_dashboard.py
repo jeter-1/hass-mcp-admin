@@ -562,8 +562,10 @@ class CoreDashboardProvider:
 
         Serves ``dashboard_integrity_analysis`` and the dependency index. The
         read is the public tool's (``_body``), so a YAML-mode dashboard is its
-        file and the default dashboard is Core's. A failure is one of the
-        analysis surface's closed reasons. ``partial`` is true when a file
+        file. The default dashboard follows the same rule after the list: a
+        listed YAML ``lovelace`` row is the file, no such row means Core's
+        storage body, and a mode that cannot be established is refused. A
+        failure is one of the analysis surface's closed reasons. ``partial`` is true when a file
         read was incomplete; the caller records the source as incomplete.
         """
 
