@@ -100,6 +100,7 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     runtime_description_fingerprint,
     schema_fingerprint,
 )
+from ha_mcp_engineering.providers.upstream_read_gateway import ALIAS_PREFIX  # noqa: E402
 from ha_mcp_engineering.version import SERVER_VERSION  # noqa: E402
 from ha_mcp_engineering.request_context import current_request_id  # noqa: E402
 
@@ -152,6 +153,21 @@ def engineering_expectation(
             ),
             "reviewed_engineering_versions": [SERVER_VERSION],
         },
+    )
+
+
+def optional_wire_names(
+    optional_exposed: frozenset[str], base_names: frozenset[str] | set[str]
+) -> frozenset[str]:
+    """The names an admitted optional reader is advertised under (HAMCP-642).
+
+    A reader whose name an Engineering-native tool owns is exposed under the
+    ``ha_mcp__`` alias; one with no native twin keeps its own name.
+    """
+
+    return frozenset(
+        f"{ALIAS_PREFIX}{name}" if name in base_names else name
+        for name in optional_exposed
     )
 
 
@@ -2011,14 +2027,18 @@ async def inspect_engineering(
             require(not held & names, "held-for-canary tool became callable")
             require("ha_get_logs" not in names, "raw log delegation is reachable")
             require("ha_call_service" not in names, "write-classified tool is advertised")
-            require(optional_exposed <= names, "admitted optional reader is not advertised")
+            # HAMCP-642: the native ha_config_get_yaml owns the public name until
+            # the delegated route is retired, so the admitted upstream reader is
+            # exposed under the alias.
+            optional_wire = optional_wire_names(optional_exposed, base_names)
+            require(optional_wire <= names, "admitted optional reader is not advertised")
             require(
                 not prohibited_optional & names,
                 "a prohibited optional file sibling became callable",
             )
             require(not retired & names, "a retired delegated read is advertised")
             require(
-                len(names) == len(base_names | automatic | optional_exposed),
+                len(names) == len(base_names | automatic | optional_wire),
                 "unexpected tool exposed",
             )
             # HAMCP-501 W6: the native tool's own schema and annotations.
@@ -2455,7 +2475,7 @@ async def inspect_engineering(
             require(gateway_state.get("fallback_count") == 0, "gateway fallback occurred")
             require(
                 gateway_state.get("dynamically_exposed_count")
-                == len(automatic | optional_exposed),
+                == len(automatic | optional_wire),
                 "dynamic exposure count mismatch",
             )
             # HAMCP-290: public health keeps counts, not per-tool rows
@@ -2596,7 +2616,7 @@ async def inspect_engineering(
     require(not stats["http_mutations"], "an HTTP mutation reached the HA fixture")
     require(not stats["websocket_mutations"], "a WebSocket mutation reached the HA fixture")
     return {
-        "engineering_tool_count": len(base_names | automatic | optional_exposed),
+        "engineering_tool_count": len(base_names | automatic | optional_wire),
         "optional_exposed_tools": sorted(optional_exposed),
         "base_engineering_tool_count": len(base_names),
         "dynamic_tool_count": len(automatic),

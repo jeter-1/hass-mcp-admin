@@ -286,9 +286,9 @@ class HelperRuntime:
             raise HelperRefusal("helper_runtime_unavailable")
         return self.service
 
-    def configure(self, settings, core_runtime, read_gateway, *, audit=None):
+    def configure(self, settings, core_runtime, rest_client, websocket_client, *, audit=None):
         self.service = HelperService(settings.governance_path,
-                                     HelperProvider.configured(settings, read_gateway),
+                                     HelperProvider.configured(settings, rest_client, websocket_client),
                                      HelperCoreAuthority(core_runtime), audit=audit)
 
 

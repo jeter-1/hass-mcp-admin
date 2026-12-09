@@ -1385,7 +1385,9 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
         "domain_stats": domain_stats,
         "repairs": repairs,
         "updates": {"count": len(updates), "entity_ids": updates[:c.MAX_UPDATE_IDS],
-                    "entity_ids_truncated": len(updates) > c.MAX_UPDATE_IDS},
+                    "entity_ids_truncated": len(updates) > c.MAX_UPDATE_IDS,
+                    # HAMCP-647b: labels only; they never change which ids are returned.
+                    "basis": "state_on_only", "entity_ids_cap": c.MAX_UPDATE_IDS},
     }, dict, tally)
     if invalid:
         reasons.add("field_drift")

@@ -167,7 +167,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "list_persons",  # + HAMCP-645
                           "get_todo_items",  # + HAMCP-645
                           "get_calendar_events",  # + HAMCP-645
-                          "get_scene_config"})  # + HAMCP-645
+                          "get_scene_config",  # + HAMCP-645
+                          "ha_config_get_yaml"})  # + HAMCP-642
         # HAMCP-594 is undone first: it is the newest change to get_dashboard_config.
         from hamcp594_descriptor_changes import without_hamcp594_descriptor_changes  # + HAMCP-594
         current = without_hamcp594_descriptor_changes(self, current)
@@ -209,6 +210,8 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         current["list_capabilities"] = without_hamcp247_descriptor_change(self, current["list_capabilities"])
         from hamcp311_descriptor_changes import without_hamcp311_descriptor_changes  # + HAMCP-311
         current = without_hamcp311_descriptor_changes(self, current)
+        from hamcp638_descriptor_changes import without_hamcp638_descriptor_changes  # + HAMCP-638
+        current = without_hamcp638_descriptor_changes(self, current)
         from hamcp294_descriptor_changes import without_hamcp294_descriptor_changes  # + HAMCP-294
         current = without_hamcp294_descriptor_changes(self, current)
         from hamcp518_descriptor_changes import without_hamcp518_and_475_descriptor_changes  # + HAMCP-475, HAMCP-518

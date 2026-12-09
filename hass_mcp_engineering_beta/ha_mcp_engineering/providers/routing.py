@@ -177,6 +177,8 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     # HAMCP-592 PR-5: a script's stored or loaded configuration is a
     # configuration definition; the existing capability is reused.
     "get_script_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-642 (D25): the public YAML fragment read is the native mount reader.
+    "ha_config_get_yaml": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -494,6 +496,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_script_config": {
         "policy_id": "script_config_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/config/script/config/<key>, then script/config for script.<key> only when nothing is stored (404); config/entity_registry/get_entries for that one entity id under the tool's own Core lease (storage key and category only); config hash only over a stored body the reply does not redact",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "ha_config_get_yaml": {
+        "policy_id": "yaml_config_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one dotted mapping-key path of the read-only configuration mount's configuration.yaml, with includes and packages followed inside the mount as Home Assistant loads them; !secret and !env_var named and never resolved, secrets.yaml never opened; shared redaction; no Home Assistant call and no upstream dispatch (HAMCP-642)",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {

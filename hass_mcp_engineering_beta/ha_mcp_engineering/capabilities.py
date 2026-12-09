@@ -7,7 +7,7 @@ import binascii
 import hashlib
 import json
 
-from .power.contracts import POWER_CONTRACTS, POWER_SEMANTIC_CONTRACTS
+from .power.contracts import POWER_CONTRACTS, POWER_NATIVE_CONTRACT, POWER_SEMANTIC_CONTRACTS
 from .helper_value.contracts import HELPER_CONTRACTS
 from .device_configuration.contracts import PROVIDER as DEVICE_CONFIGURATION_PROVIDER
 from .device_configuration.contracts import PROVIDER_CONTRACT as DEVICE_CONFIGURATION_PROVIDER_CONTRACT
@@ -15,7 +15,7 @@ from .device_configuration.contracts import PROVIDER_CONTRACT as DEVICE_CONFIGUR
 from typing import Any
 
 from .errors import InvalidRequestError
-from .fan.contracts import CORE_VERSION, FAN_CONTRACTS, FAN_RELEASES, FAN_SEMANTIC_CONTRACTS
+from .fan.contracts import CORE_VERSION, FAN_CONTRACTS, FAN_NATIVE_CONTRACT, FAN_SEMANTIC_CONTRACTS
 
 from .version import (
     BUILD_DIRTY,
@@ -179,7 +179,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "get_recorder_settings", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "recorder_settings_read_v1", "direct_write_allowed": False,
     },
     {
@@ -193,7 +193,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "get_configuration_definitions", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "configuration_definitions_read_v1", "direct_write_allowed": False,
     },
     {
@@ -349,6 +349,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "operation_class": "read", "routing": "engineering_native",
         "provider": "engineering", "data_providers": ["direct_ha_api"],
         "fallback": "none", "policy": "script_config_read_v1", "direct_write_allowed": False,
+    },
+    {
+        "tool": "ha_config_get_yaml", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["mounted_configuration"],
+        "fallback": "none", "policy": "yaml_config_read_v1", "direct_write_allowed": False,
     },
     {
         "tool": "get_core_log_history", "category": "evidence",
@@ -1532,21 +1539,21 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "control_power", "capability": "typed_power_execution",
         "required_semantics": "One exact light/switch ON/OFF action under connector authority, durable ownership and independent HA state verification.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_power", "fallback_policy": "none",
         "completeness": "reported_state_only_physical_feedback_not_verified",
-        "security_justification": "Separate compiled power contracts fix target, ON/OFF service and empty data. No generic services or uncertain-action replay.",
+        "security_justification": "The compiled native power contract fixes target, ON/OFF service and empty data over Core state, the Core service table and one closed call_service payload. No ha-mcp tool, generic service or uncertain-action replay.",
         "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": ", ".join((*POWER_CONTRACTS, *POWER_SEMANTIC_CONTRACTS.values())),
-        "core_applicability": "explicit_signed_core.typed_power_operation_or_exact_legacy_core_2026.9.2",
+        "trust_profile": ", ".join((POWER_NATIVE_CONTRACT, *POWER_CONTRACTS, *POWER_SEMANTIC_CONTRACTS.values())),
+        "core_applicability": "explicit_signed_core.typed_power_operation_only",
     },
     {
         "tool": "control_helper", "capability": "typed_helper_value_execution",
         "required_semantics": "One exact helper value change or transition (input_boolean, input_select, input_number, input_text, input_datetime, input_button, counter, timer) validated against live attributes, under connector authority, durable ownership and independent readback.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_helper_value", "fallback_policy": "none",
         "completeness": "reported_state_only_consumer_coverage_incomplete",
-        "security_justification": "A closed per-domain service allowlist fixes target, service and data keys. No generic services, arbitrary data or uncertain-action replay. Exact safety-critical dependency evidence requires a model-conveyed chat confirmation before any declaration.",
+        "security_justification": "A closed per-domain service allowlist fixes target, service and data keys over Core state, the Core service table and one closed call_service payload. No ha-mcp tool, generic services, arbitrary data or uncertain-action replay. Exact safety-critical dependency evidence requires a model-conveyed chat confirmation before any declaration.",
         "trust_mode": "reviewed_argument_constrained",
         "trust_profile": ", ".join(HELPER_CONTRACTS),
         "core_applicability": "explicit_signed_core.typed_helper_value_operation_only",
@@ -1566,20 +1573,22 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "tool": "control_fan",
         "capability": "typed_fan_execution",
         "required_semantics": "One exact fan action under authenticated connector authority, durable ownership and independent state/percentage verification.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
-        "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable",
+        "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_fan",
         "completeness": "reported_state_only_physical_feedback_not_verified",
         "fallback_policy": "none",
         "security_justification": (
-            f"Signed Core operation applicability or legacy Core {CORE_VERSION}/ha-mcp "
-            f"{', '.join(FAN_RELEASES)} fan contracts fix target, service and arguments; "
-            "the execution receipt identifies the selected exact contract. Generic "
-            "services remain closed and uncertain dispatch is reconciled without replay."
+            "The signed Core operation applicability and the compiled native fan contract fix "
+            "target, service and arguments: one Core state read, the Core service table, and one "
+            "closed call_service payload with the entity as target. No ha-mcp tool is called. "
+            "The execution receipt identifies the selected exact contract. Generic services "
+            "remain closed and uncertain dispatch is reconciled without replay. Receipts "
+            "written by the earlier ha-mcp path stay readable for recovery only."
         ),
         "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": ", ".join((*FAN_CONTRACTS, *FAN_SEMANTIC_CONTRACTS.values())),
-        "core_applicability": "explicit_signed_core.typed_fan_operation_or_exact_legacy_core_2026.9.2",
+        "trust_profile": ", ".join((FAN_NATIVE_CONTRACT, *FAN_CONTRACTS, *FAN_SEMANTIC_CONTRACTS.values())),
+        "core_applicability": "explicit_signed_core.typed_fan_operation_only",
     },
     {
         "tool": "ha_get_system_health",
@@ -1626,17 +1635,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "ha_config_get_yaml",
         "capability": "yaml_configuration_read",
-        "required_semantics": "One mapping-key path of configuration.yaml on disk, redacted, with !secret/!env_var as typed reference-name markers and a YAML 1.2 parse disclosure.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
+        "required_semantics": "One mapping-key path of configuration.yaml on the read-only configuration mount as Home Assistant loads it (YAML 1.1; includes and packages followed inside the mount), redacted, with !secret/!env_var as typed reference-name markers that are never resolved, and the files read, includes followed, packages merged and what was not read disclosed.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable",
         "direct_ha_coverage": "not_used",
-        "selected_provider": "ha_mcp_delegated",
-        "completeness": "best_effort_redaction_partial_disclosed",
+        "selected_provider": "engineering",
+        "completeness": "partial_when_a_value_is_redacted_or_a_package_merge_or_unread_file_is_disclosed",
         "fallback_policy": "none",
-        "security_justification": "Engineering sends only file=configuration.yaml with include_parsed=true; include_content is false on 8.4.3 and 8.5.0, and true on 9.1.0, 9.1.2 and 9.2.0 only as transient input to a bounded, constructor-free YAML tag scan whose text is deleted from both response channels before projection and is never returned, logged or audited (tag loss or an unverifiable scan is disclosed as partial). Every other file and every credential-naming path is refused before dispatch. Optional per-version binding (8.4.3, 8.5.0, 9.1.0, 9.1.2, 9.2.0) is never default-admitted and is excluded from signed selections; the file siblings stay prohibited. Engineering makes no write or service call; the one accepted dependency (K1) is that the first call may make the component call POST ha_mcp_tools/get_caller_token and persist the admin caller token.",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": "ha-mcp-8.4.3-yaml-fragment-read-v1, ha-mcp-8.5.0-yaml-fragment-read-v1, ha-mcp-9.1.0-yaml-fragment-read-v1, ha-mcp-9.1.2-yaml-fragment-read-v1, ha-mcp-9.2.0-yaml-fragment-read-v1",
-        "dependencies": "ha_mcp_tools custom component; ha_mcp_filesystem_tools_flag",
-        "core_applicability": "core.basic_rest_read + core.basic_websocket_read, component routes unattested",
+        "security_justification": "The one native YAML reader of search/config_files.py: the confined open of the read-only configuration mount (realpath inside the mount, no symlink at the last component, regular files only, bounded bytes, depth, alias and file counts), the deny floor, a constructor-free loader that never builds an object and never resolves !secret or !env_var, secrets.yaml never opened, the shared redaction layer and a failed-closed seal. Arguments are closed to yaml_path and file=configuration.yaml before any read. Engineering makes no write, service call, Home Assistant call or upstream dispatch.",
+        "trust_mode": "reviewed_native_read",
+        "trust_profile": "yaml-config-read-v1",
         "writes": "none",
     },
     {
