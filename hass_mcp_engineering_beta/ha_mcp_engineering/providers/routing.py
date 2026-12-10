@@ -594,7 +594,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_template_render_read",
         "capability": ProviderCapability.TEMPLATE_RENDER.value,
         "access": "read",
-        "justification": "Template validation requires bounded server-side rendering without persisting configuration.",
+        "justification": "Template validation requires bounded server-side rendering without persisting configuration, plus a bounded WebSocket listener read that is always unsubscribed.",
     },
     "list_automation_traces": {
         "policy_id": "bounded_automation_trace_list_read",
@@ -666,7 +666,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_device_registry_read",
         "capability": ProviderCapability.DEVICE_REGISTRY_READ.value,
         "access": "read",
-        "justification": "Device relationships require bounded read-only device-registry enumeration.",
+        "justification": "Device relationships require bounded read-only device-registry enumeration; an exact lookup that opts in (include_matter_diagnostics=true) adds one bounded read-only matter/node_diagnostics WebSocket read for that Matter node.",
     },
     "list_entity_registry": {
         "policy_id": "bounded_entity_registry_read",
@@ -696,7 +696,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_service_schema_read",
         "capability": ProviderCapability.SERVICE_DISCOVERY.value,
         "access": "read",
-        "justification": "Full service schemas require a bounded read of the service catalog.",
+        "justification": "Full service schemas require a bounded read of the service catalog and two read-only Core reads for translations.",
     },
 }
 

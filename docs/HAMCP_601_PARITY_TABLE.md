@@ -60,11 +60,11 @@ envelope and `guidance_text` question open for Josh).
 | 8 | `ha_config_list_dashboard_resources` | `list_dashboard_resources` | query strings stay redacted (S6 = A, Josh) | accepted by Josh, disclosed | HAMCP-601 PR |
 | 9 | `ha_config_list_groups` | `list_groups` | member cap 200 vs uncapped; page 200 vs 500; entity_id vs friendly_name order; cursor vs offset; hidden listed | close or disclose per gap | HAMCP-601 PR |
 | 10 | `ha_config_list_helpers` | `list_helpers` | no type `all`; no helper flows; no person rows; page 200 vs 500; cursor; hidden ids listed | flows and persons via HAMCP-645 (`list_config_flows`, `list_persons`); rest per gap | HAMCP-601 PR after HAMCP-645 |
-| 11 | `ha_eval_template` | `render_template` (HAMCP-646) | secret screening, listeners, classified refusal | HAMCP-646 (Codex); listeners via `read_template_render` (S4 = A) | HAMCP-601 PR after HAMCP-646 |
+| 11 | `ha_eval_template` | `render_template` (HAMCP-646) | secret-class input passes through and the output is redacted with the class named (architect ruling under D26, HANDOFF.md:335, not Josh's words); listeners via `read_template_render` (S4 = A); REST and WebSocket render separately; no `timeout`/`report_errors` inputs | closed in HAMCP-646 (Codex); remaining gaps disclosed | HAMCP-601 PR after HAMCP-646 |
 | 12 | `ha_get_app` | none; kept | inventory and add-on paths are not retired in 2.16 (D4) | kept until 2.17 | not in 2.16 |
 | 13 | `ha_get_automation_traces` | `list_automation_traces`, `get_automation_trace` | `script_ids` refused; timestamp text differs; no detailed logbook entries; dedupe default True vs False; list hint (see hints below) | close or disclose per gap | HAMCP-601 PR |
 | 14 | `ha_get_blueprint` / `ha_manage_blueprints` | `get_blueprint`, `list_blueprints` | `used_by` (RCG-095); raw YAML source; 5 more matrix data gaps (file_stem_name, list_count, request_echoes, get_metadata, parsed_config) | close `used_by`; raw YAML [JOSH] | HAMCP-601 PR |
-| 15 | `ha_get_device` | `list_devices` | integration diagnostics (register row) | close in the HAMCP-601 PR, then retire | HAMCP-601 PR |
+| 15 | `ha_get_device` | `list_devices` | integration diagnostics (register row) | closed by HAMCP-673 (D32, D74, D75): `list_devices include_matter_diagnostics=true` on an exact device_id or entity_id lookup adds `matter_diagnostics` (complete, partial, unavailable with reason, or not_applicable); never by default; no new `get_device` tool | HAMCP-673 PR, then retire in the HAMCP-601 PR |
 | 16 | `ha_get_entity` | `list_entity_registry` | native cap raised 50 to 100 ids (D43, Josh "Q-AE all"; ha-mcp 9.2.0 takes 100 per the architect relay); one `get_entries` frame of 100 ids on a real Core is not measured | closed by D43 | HAMCP-601 PR |
 | 17 | `ha_get_entity_exposure` | `get_assistant_exposure`, `list_assistant_exposure` | full exposure list was moved to 2.15 (HAMCP-600); not re-measured | re-measure | HAMCP-601 PR |
 | 18 | `ha_get_history` | `get_history` | history note and timestamp-format rows (see hints below); 1-8 ids; 168 h window vs twin's 30-day statistics default; 10,000-row plan cap; relative `start_time`/`end_time` added by D43 (`min`, `h`, `d`, `w`, `m` = 30 days; the 168 h window still refuses `1m`, with the chaining recipe) | close or disclose per gap | HAMCP-601 PR |
@@ -77,7 +77,7 @@ envelope and `guidance_text` question open for Josh).
 | 25 | `ha_get_todo` | `list_todo_lists` + `get_todo_items` (new, HAMCP-645) | personal-data fields moved to 2.15 | build in HAMCP-645 | HAMCP-601 PR after HAMCP-645 |
 | 26 | `ha_get_zone` | `list_zones` | personal-data fields moved to 2.15 | re-measure | HAMCP-601 PR |
 | 27 | `ha_list_floors_areas` | `list_areas` | none beyond presentation; areas message (see hints below) | presentation not carried | HAMCP-601 PR |
-| 28 | `ha_list_services` | `list_services`, `search_services` | translations | close in the HAMCP-601 PR | after Builder D (HAMCP-601 PR) |
+| 28 | `ha_list_services` | `list_services`, `search_services` | translations: applied in `list_services` (HAMCP-674; ha-mcp 9.2.0 fallback chain, placeholders, sections; `translations` reply key); `search_services` is unchanged | closed in HAMCP-674 | HAMCP-674 PR |
 | 29 | `ha_search` (internal) | native `ha_search` | flow-helper rows come from the delegated route today | HAMCP-643 | HAMCP-643 PR (before HAMCP-652) |
 | - | themes (HAMCP-621) | `list_themes` (new) | no delegated twin in `routes.py` | build | HAMCP-601 / HAMCP-621 |
 

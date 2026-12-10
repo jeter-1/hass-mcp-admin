@@ -921,8 +921,9 @@ def project_service_translations(raw: Any) -> ReadResult:
 
     Only a key of the services grammar with a text value of at most
     ``MAX_TRANSLATION_TEXT`` characters is kept; any other key or value is
-    dropped and counted (``malformed_rows``). A ``sections`` key is valid and
-    not kept. A map over ``MAX_TRANSLATION_KEYS`` is withheld whole with its
+    dropped and counted (``malformed_rows``). A ``sections`` name or
+    description key is a services key of the same kind (HAMCP-674) and is kept
+    on the same terms. A map over ``MAX_TRANSLATION_KEYS`` is withheld whole with its
     size. A reply key beside ``resources`` is drift.
     """
 
@@ -938,9 +939,8 @@ def project_service_translations(raw: Any) -> ReadResult:
     kept: dict[str, str] = {}
     dropped = 0
     for key, text in resources.items():
-        if type(key) is str and c.SERVICE_SECTION_KEY.fullmatch(key) is not None:
-            continue
-        if (type(key) is not str or c.SERVICE_TRANSLATION_KEY.fullmatch(key) is None
+        if (type(key) is not str or (c.SERVICE_TRANSLATION_KEY.fullmatch(key) is None
+                                     and c.SERVICE_SECTION_KEY.fullmatch(key) is None)
                 or type(text) is not str or len(text) > c.MAX_TRANSLATION_TEXT):
             partial.add("malformed_rows")
             dropped += 1
@@ -1373,10 +1373,10 @@ class CoreReadSession:
 
     async def matter_node_diagnostics(self, device_id) -> ReadResult:
         """HAMCP-601 (D32): one Matter node's diagnostics, one
-        ``matter/node_diagnostics`` read for one device registry id. No
-        production code calls this yet. The ``get_device`` opt-in arrives with
-        the wiring PR; then only ``include_matter_diagnostics=true`` may call
-        it, once per device, never in a loop and never by default."""
+        ``matter/node_diagnostics`` read for one device registry id. The one
+        production caller is ``list_devices`` with ``include_matter_diagnostics=true``
+        on an exact device lookup (HAMCP-673); it calls this once per device,
+        never in a loop and never by default."""
 
         name = "matter_node_diagnostics"
         self._declared(name, "matter_node_diagnostics")

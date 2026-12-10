@@ -1029,11 +1029,20 @@ loses nothing (HAMCP-601, goal D2).
   `never_sent` stay exactly as they are: they state what *this lane* never
   sends, and that remains true. The signed profile fingerprint and its
   registry, evidence and test pins are therefore untouched.
-- **Opt-in.** The `get_device include_matter_diagnostics=true` opt-in arrives
-  with the wiring PR; this change adds the read and no caller, and a test pins
-  that nothing in production code calls it. When wired, only that flag may read
-  it and the default `get_device` never does. One device per call, never in a
-  loop.
+- **Opt-in.** HAMCP-601 added the read and no caller. HAMCP-673 (D74, D75,
+  Josh "Q-AW yes all 4") wires it into `list_devices` as
+  `include_matter_diagnostics=true`, not a new `get_device` tool. Only that
+  flag reads it; the default never does. It is refused (`requires_exact_lookup`)
+  unless one device_id or entity_id is named, and with a query, filter or
+  cursor. One device per call, never in a loop. The reply carries
+  `matter_diagnostics.status`: `complete`, `partial`, `unavailable` (with the
+  session's closed reason, never `complete` on a failure) or `not_applicable`
+  (not a Matter node, or no such device; no Matter command is sent). The
+  registry row is served in every case. The routing row adds
+  `core.basic_websocket_read` only for this opt-in, because the call-level
+  lease check (`authorize_core_dispatch`) revalidates the tool's static
+  requirements and never inspects which command is dispatched, so without the
+  row a lease lacking `core.basic_websocket_read` would not fail closed.
 - **Fields (HAMCP-319 cuts).** `network_type`, `node_type`, `available`,
   `network_name`, `mac_address`, `active_fabric_index`, `active_fabrics`
   (`fabric_index`, `fabric_id`, `vendor_id`, `vendor_name`, `fabric_label`;

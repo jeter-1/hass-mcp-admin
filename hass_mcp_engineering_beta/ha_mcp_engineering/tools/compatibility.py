@@ -34,9 +34,11 @@ from ..capabilities import (
     build_server_metadata,
 )
 from ..clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
+from ..clients.rest import carried_provider_reason
+from ..clients.websocket import DISPATCH_AUTHORITY_LOST
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
-from ..configuration import load_settings
+from ..configuration import load_settings, parse_upstream_dashboard_endpoint
 from ..health import HEALTH
 from ..ha_core_readmission.runtime import CORE_READMISSION
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
@@ -51,6 +53,8 @@ from ..errors import (
     ErrorCode,
     GovernanceError,
     HomeAssistantApiError,
+    HomeAssistantTimeoutError,
+    HomeAssistantUnavailableError,
     InvalidRequestError,
     client_error_category,
     client_error_name,
@@ -62,7 +66,7 @@ from ..mcp_server import create_mcp_server
 from ..models.responses import FailureResponse, dump_json
 from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
-from ..sanitization import sanitize_untrusted_data
+from ..sanitization import REDACTION_MARKER, ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..statistics_read import contracts as STATISTICS
@@ -1395,15 +1399,160 @@ async def get_error_log(tail_lines: int = 200) -> str:
     )
 
 
+def _template_secret_classes() -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """HAMCP-646: the secret classes a template reply is checked against, by name.
+
+    The add-on access secret, the Core token and the upstream ha-mcp
+    endpoint's secret values (until 652 removes the upstream). Only the class
+    names ever leave in a reply.
+    """
+
+    endpoint = parse_upstream_dashboard_endpoint(SETTINGS.upstream_dashboard_mcp_url)
+    return tuple(
+        (name, tuple(dict.fromkeys(value for value in values if value)))
+        for name, values in (
+            ("access_secret", (ACCESS_SECRET,)),
+            ("ha_token", (HA_TOKEN,)),
+            ("endpoint_secret", endpoint.secret_values if endpoint else ()),
+        )
+    )
+
+
+def _template_strings(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield from _template_strings(key)
+            yield from _template_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _template_strings(item)
+
+
+def _redact_template_reply(
+    value: Any, classes, registry: ReferenceMarkerRegistry | None = None
+) -> tuple[Any, dict[str, Any] | None]:
+    """``value`` with every known secret value redacted, and what was named.
+
+    HAMCP-646 (architect ruling under D26, HANDOFF.md:335): a template that
+    carries a secret is not refused; the reply is redacted and the class is
+    named. ``None`` when nothing was redacted. ``registry`` holds the strings
+    this request's own earlier sanitizer pass produced; one is kept by
+    identity, never rescanned.
+    """
+
+    texts = tuple(_template_strings(value))
+    named = [name for name, values in classes
+             if any(secret in text for secret in values for text in texts)]
+    known = tuple(dict.fromkeys(secret for _name, values in classes for secret in values))
+    result = sanitize_untrusted_data(value, known_secrets=known, registry=registry)
+    if not result.redaction_applied and not named:
+        return result.value, None
+    return result.value, {
+        "applied": True, "classes": named, "categories": list(result.redaction_categories)}
+
+
+_TEMPLATE_REJECTION_KEYS = ("status", "method", "endpoint_category", "provider_response_received")
+
+
+def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
+    """The details of Core's rejection of a template, screened for the reply.
+
+    HAMCP-646 (Codex r1 R683-05): the REST client already sanitized Core's
+    reason with the access secret and the Core token, so its text carries
+    Engineering's own markers (``[REDACTED:token]``). A second pass that
+    trusted no marker would collapse each into a collision. The details are
+    rebuilt from their closed fields; each reason string is cleared of every
+    known secret value (the upstream endpoint's too, which the REST pass did
+    not know) and joins this request's identity record, so the pass keeps it
+    as it is. Any other text is scanned as before. The reply says what was
+    redacted under ``redaction``.
+    """
+
+    telemetry = current_telemetry()
+    registry = telemetry.sanitizer_registry if telemetry is not None else ReferenceMarkerRegistry()
+    known = tuple(dict.fromkeys(secret for _name, values in classes for secret in values))
+    named: list[str] = []
+    categories: list[str] = []
+
+    def trusted(text: str) -> str:
+        for name, values in classes:
+            for secret in values:
+                if secret in text:
+                    text = text.replace(secret, "[REDACTED:token]")
+                    if name not in named:
+                        named.append(name)
+        for marker in REDACTION_MARKER.findall(text):
+            category = marker[len("[REDACTED:"):-1]
+            if category not in categories:
+                categories.append(category)
+        return registry.register_output(text, known)
+
+    def walk(value: Any) -> Any:
+        if type(value) is str:
+            return trusted(value)
+        if type(value) is list:
+            return [walk(item) for item in value]
+        if type(value) is dict:
+            return {key: walk(item) for key, item in value.items()}
+        return value
+
+    kept: dict[str, Any] = {}
+    if isinstance(details, Mapping):
+        for key in _TEMPLATE_REJECTION_KEYS:
+            if type(details.get(key)) in (int, str, bool):
+                kept[key] = details[key]
+        kept.update(walk(carried_provider_reason(details)))
+    safe, redaction = _redact_template_reply(kept, classes, registry)
+    if redaction is not None or named or categories:
+        redaction = redaction or {"applied": True, "classes": [], "categories": []}
+        redaction["classes"] = list(dict.fromkeys([*redaction["classes"], *named]))
+        redaction["categories"] = list(dict.fromkeys([*redaction["categories"], *categories]))
+        safe["redaction"] = redaction
+    return safe
+
+
 @mcp.tool()
 async def render_template(template: str) -> str:
     """Render a Jinja2 template against live HA state. Use this to test
     template logic before putting it in an automation. Returns success,
-    result (Core's rendered text, never parsed) and template."""
+    result (Core's rendered text, never parsed), template and listeners
+    (the entities, domains, all and time the template tracks; null with
+    listeners_unavailable when Core's subscription could not be read). A
+    template that carries a secret is rendered, and the reply redacts every
+    secret value and names its class under redaction."""
     # HAMCP-592 A3 (sheet B5: "REST + envelope"): the rendered text keeps
     # its exact characters inside the envelope.
-    text = await rest("POST", rest_path("/template"), {"template": template}, raw=True)
-    return dump({"success": True, "result": text, "template": template})
+    classes = _template_secret_classes()
+    try:
+        text = await rest("POST", rest_path("/template"), {"template": template}, raw=True)
+    except HomeAssistantApiError as error:
+        # Core's rejection can echo the template; the reason is screened again here.
+        raise HomeAssistantApiError(details=_template_rejection_details(error.details, classes)) from None
+    # HAMCP-646: REST cannot return the listeners; only Core's render_template
+    # subscription does. One bounded read, released explicitly; a failure keeps
+    # the rendered text and says why the listeners are missing.
+    telemetry = current_telemetry()
+    prior_error = telemetry.error_code if telemetry is not None else None
+    listeners = unavailable = None
+    try:
+        listeners = (await WEBSOCKET_CLIENT.read_template_render(template))["listeners"]
+    except (HomeAssistantApiError, HomeAssistantTimeoutError, HomeAssistantUnavailableError) as error:
+        if getattr(error, DISPATCH_AUTHORITY_LOST, False):
+            # Authority ended: the reply is not published, whatever the REST read returned.
+            raise
+        unavailable = error.code.value
+        if telemetry is not None:
+            telemetry.error_code = prior_error
+    payload, redaction = _redact_template_reply(
+        {"result": text, "template": template, "listeners": listeners}, classes)
+    data = {"success": True, **payload}
+    if unavailable is not None:
+        data["listeners_unavailable"] = unavailable
+    if redaction is not None:
+        data["redaction"] = redaction
+    return dump(data)
 
 
 # HAMCP-592 B5: the trace list pages. The bound and the default are the
@@ -2791,7 +2940,7 @@ def _device_registry_malformed() -> HomeAssistantApiError:
 
 
 def _device_arguments(query, device_id, entity_id, area_id, integration, manufacturer,
-                      detail_level) -> str:
+                      detail_level, include_matter_diagnostics=False, cursor="") -> str:
     """Refuse a bad shape or combination before any Core read; the integration."""
 
     def text(value: Any) -> bool:
@@ -2809,6 +2958,8 @@ def _device_arguments(query, device_id, entity_id, area_id, integration, manufac
         raise _refuse("integration", "invalid")
     if detail_level not in ("summary", "full"):
         raise _refuse("detail_level", "not_a_detail_level")
+    if type(include_matter_diagnostics) is not bool:
+        raise _refuse("include_matter_diagnostics", "invalid")
     if device_id and entity_id:
         raise _refuse("entity_id", "exclusive_with_device_id")
     if device_id or entity_id:
@@ -2816,7 +2967,54 @@ def _device_arguments(query, device_id, entity_id, area_id, integration, manufac
                              ("integration", normalized), ("manufacturer", manufacturer)):
             if value:
                 raise _refuse(field, "not_allowed_with_lookup")
+    if include_matter_diagnostics and (not (device_id or entity_id) or cursor):
+        # HAMCP-673 (D32): one node per call, named exactly; never a page or a list.
+        raise _refuse("include_matter_diagnostics", "requires_exact_lookup")
     return normalized
+
+
+def _plain_value(value: Any) -> Any:
+    """A projected read value as plain JSON types."""
+    if isinstance(value, Mapping):
+        return {key: _plain_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_value(item) for item in value]
+    return value
+
+
+async def _matter_diagnostics(target: dict | None) -> dict:
+    """HAMCP-673 (D32): the opt-in Matter node diagnostics for one device.
+
+    One ``matter/node_diagnostics`` read through the reviewed
+    ``CoreReadSession`` (HAMCP-601; reached through ``SEARCH.session_factory``,
+    not imported), only for a device whose identifiers name the ``matter``
+    domain, once, never retried. A node Core cannot serve is a
+    typed ``unavailable`` outcome with the session's closed reason, never
+    ``complete``; the registry row is served either way.
+    """
+
+    if target is None:
+        return {"status": "not_applicable", "reason": "device_not_found"}
+    if "matter" not in _device_integration(target)[1]:
+        return {"status": "not_applicable", "reason": "not_a_matter_node"}
+    # The session comes from the lazy factory ``application.py`` configures, as
+    # the native reads do; ``tools.search`` imports this module, so import late.
+    from .search import SEARCH
+
+    try:
+        if SEARCH.session_factory is None:
+            raise core_contracts.CoreReadError("authority_unavailable")
+        session = SEARCH.session_factory(("matter_node_diagnostics",))
+        result = await session.matter_node_diagnostics(target["id"])
+    except core_contracts.CoreReadError as error:
+        return {"status": "unavailable", "reason": error.reason}
+    if result.status == core_contracts.UNAVAILABLE:
+        return {"status": "unavailable", "reason": result.reason}
+    block = {"status": result.status, "value": _plain_value(result.value)}
+    if result.status == core_contracts.PARTIAL:
+        block["partial"] = list(result.partial)
+        block["dropped"] = result.dropped
+    return block
 
 
 def _device_integration(device: dict) -> tuple[str, list[str]]:
@@ -2949,6 +3147,7 @@ async def list_devices(
     integration: str = "",
     manufacturer: str = "",
     detail_level: Literal["summary", "full"] = "summary",
+    include_matter_diagnostics: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
 ) -> str:
     """The device registry (manufacturer, model, area, connections), with
     optional substring filter on name/manufacturer/model. Use this to find
@@ -2969,6 +3168,11 @@ async def list_devices(
     (its device). It serves the full row, errors naming a miss, queried_by
     and queried_entity_id. A cursor needs the same filters, detail_level
     and lookup.
+    include_matter_diagnostics=true (an exact lookup only; never by default,
+    refused with query, filters or cursor) adds matter_diagnostics for that
+    one Matter node: status complete, partial, unavailable (with reason) or
+    not_applicable (not a Matter node or no such device), read once from
+    Home Assistant's matter/node_diagnostics; Thread addresses are withheld.
     Returns at most limit rows; total counts every match and truncated is
     true when more matched than were returned.
     Pages in device id order: pass next_cursor back as cursor, with the same
@@ -2976,7 +3180,8 @@ async def list_devices(
     match set or a server restart refuses the cursor, so start again without
     one. A row too large for any page is named in omitted_ids."""
     integration = _device_arguments(
-        query, device_id, entity_id, area_id, integration, manufacturer, detail_level
+        query, device_id, entity_id, area_id, integration, manufacturer, detail_level,
+        include_matter_diagnostics, cursor,
     )
     q = query.lower()
     lookup = bool(device_id or entity_id)
@@ -3008,6 +3213,8 @@ async def list_devices(
             "queried_by": "entity_id" if entity_id else "device_id",
             "queried_entity_id": entity_id or None,
         }
+        if include_matter_diagnostics:
+            extra["matter_diagnostics"] = await _matter_diagnostics(target)
         return _list_page(
             codec, fingerprint, position, out, limit=limit,
             row_key="devices", identity="id", category="device_registry", extra=extra,
@@ -3381,11 +3588,117 @@ SERVICES_SUMMARY_FIELDS = ("name", "description")
 SERVICES_REPLY_FIELDS = (
     "domains", "domain_filter", "query", "detail_level", "returned_service_count",
     "total_service_count", "maximum_service_count", "truncated", "limit", "offset",
-    "has_more", "next_offset",
+    "has_more", "next_offset", "translations",
 )
 # Room the envelope and the paging keys keep inside the response limit.
 SERVICES_ENVELOPE_RESERVE = 4096
 MAX_SERVICES_QUERY_LENGTH = 200
+# HAMCP-674 (D74): Core's ``{placeholder}`` names, as ha-mcp 9.2.0 reads them.
+SERVICE_PLACEHOLDER = re.compile(r"\{([A-Za-z0-9_]+)\}")
+SERVICE_TRANSLATIONS_READS = ("core_config", "service_translations")
+SERVICE_TRANSLATIONS_FALLBACK_LANGUAGE = "en"
+
+
+def _fill_placeholders(text: str, placeholders: Any) -> str:
+    """Replace only the keys Core supplied, as ha-mcp 9.2.0 does: an unknown
+    placeholder, a ``None`` value and a literal brace stay as written."""
+    if not text or not isinstance(placeholders, Mapping):
+        return text
+
+    def replace(match: re.Match) -> str:
+        value = placeholders.get(match.group(1))
+        return str(value) if value is not None else match.group(0)
+
+    return SERVICE_PLACEHOLDER.sub(replace, text)
+
+
+def _service_text(translations: Mapping, key: str, own: Any, name: str,
+                  placeholders: Any, *, titled: bool) -> str:
+    """Translated text, then Core's own text, then the title-cased name (or
+    ``""`` for a description), with Core's placeholders applied."""
+    text = translations.get(key)
+    if not (isinstance(text, str) and text):
+        text = own if isinstance(own, str) and own else (
+            name.replace("_", " ").title() if titled else "")
+    return _fill_placeholders(text, placeholders)
+
+
+def _translate_service_fields(fields: Mapping, translations: Mapping, prefix: str,
+                              placeholders: Any) -> dict:
+    """Field and section texts. An entry holding a ``fields`` mapping is a
+    section (``sections.<name>``); its fields use the service's flat
+    ``fields.<name>`` keys. Every other key Core sent is kept as it was, and
+    an entry that is not a mapping is kept untouched."""
+    translated: dict = {}
+    for field_name, info in fields.items():
+        if not isinstance(info, Mapping):
+            translated[field_name] = info
+            continue
+        nested = info.get("fields")
+        is_section = isinstance(nested, Mapping)
+        base = f"{prefix}.{'sections' if is_section else 'fields'}.{field_name}"
+        entry = {key: value for key, value in info.items() if not (is_section and key == "fields")}
+        entry["name"] = _service_text(translations, f"{base}.name", info.get("name"),
+                                      str(field_name), placeholders, titled=True)
+        entry["description"] = _service_text(translations, f"{base}.description",
+                                             info.get("description"), str(field_name),
+                                             placeholders, titled=False)
+        example = translations.get(f"{base}.example")
+        if isinstance(example, str) and example:
+            entry["example"] = _fill_placeholders(example, placeholders)
+        elif entry.get("example") is None:
+            entry.pop("example", None)
+        if is_section:
+            entry["fields"] = _translate_service_fields(nested, translations, prefix, placeholders)
+        translated[field_name] = entry
+    return translated
+
+
+def _translate_service(domain: str, key: str, service: Mapping, translations: Mapping) -> dict:
+    prefix = f"component.{domain}.services.{key}"
+    placeholders = service.get("description_placeholders")
+    translated = dict(service)
+    translated["name"] = _service_text(translations, f"{prefix}.name", service.get("name"),
+                                       key, placeholders, titled=True)
+    translated["description"] = _service_text(translations, f"{prefix}.description",
+                                              service.get("description"), key, placeholders,
+                                              titled=False)
+    fields = service.get("fields")
+    if isinstance(fields, Mapping):
+        translated["fields"] = _translate_service_fields(fields, translations, prefix, placeholders)
+    return translated
+
+
+async def _service_translations_overlay() -> tuple[str | None, str, Mapping | None]:
+    """Core's configured language, then that language's service texts: two
+    reads over one session. Returns ``(language, status, translations)``;
+    ``translations`` is ``None`` when the services stay as Core returned them.
+
+    ``language`` is ``None`` when none was determined or no read was made. An
+    unusable language or an unreadable configuration reads ``en`` and is
+    ``partial``; a failed translation read is ``unavailable``. No error text
+    is kept."""
+    # Lazy: tools/search.py imports this module.
+    from .search import SEARCH
+
+    factory = SEARCH.session_factory
+    if factory is None:
+        return None, "unavailable", None
+    language: str | None = None
+    try:
+        session = factory(SERVICE_TRANSLATIONS_READS)
+        configured = await session.info("core_config")
+        value = configured.value if configured.status != core_contracts.UNAVAILABLE else None
+        tag = value.get("language") if isinstance(value, Mapping) else None
+        degraded = not (isinstance(tag, str) and core_contracts.LANGUAGE_TAG.fullmatch(tag))
+        language = SERVICE_TRANSLATIONS_FALLBACK_LANGUAGE if degraded else tag
+        result = await session.service_translations(language)
+    except core_contracts.CoreReadError:
+        return language, "unavailable", None
+    if result.status == core_contracts.UNAVAILABLE or not isinstance(result.value, Mapping):
+        return language, "unavailable", None
+    status = "partial" if degraded or result.status == core_contracts.PARTIAL else "ok"
+    return language, status, result.value
 
 
 @mcp.tool()
@@ -3402,7 +3715,10 @@ async def list_services(
     discovery, use search_services first; only call this (with a domain
     filter) when you need complete field metadata.
     query keeps services whose id, name or description contains it (case
-    insensitive). detail_level="summary" keeps only each service's name and
+    insensitive); name and description are Core's translations in its
+    configured language where it has them. translations reports that
+    language and whether the translations were applied (ok, partial or
+    unavailable). detail_level="summary" keeps only each service's name and
     description; service_fields keeps the named keys of each service; fields
     keeps the named top-level keys. limit (1-200, default 50) and offset
     page the services in Core's order; has_more and next_offset say where to
@@ -3438,17 +3754,28 @@ async def list_services(
             details={"endpoint_category": "services", "status": "malformed_response"})
     if domain:
         services = [s for s in services if s.get("domain") == domain]
+    language, translation_status, translations = await _service_translations_overlay()
+    if translations is not None:
+        services = [
+            {**item, "services": {
+                name: (_translate_service(item["domain"], name, service, translations)
+                       if isinstance(service, dict) and isinstance(item.get("domain"), str)
+                       else service)
+                for name, service in (item.get("services") or {}).items()}}
+            for item in services]
 
-    def matches(name, service) -> bool:
+    def matches(item, name, service) -> bool:
         if needle is None:
             return True
         service = service if isinstance(service, dict) else {}
-        texts = (name, service.get("name"), service.get("description"))
+        texts = (name, f"{item.get('domain')}.{name}", service.get("name"),
+                 service.get("description"))
         return any(isinstance(text, str) and needle in text.casefold() for text in texts)
 
     # One flat list in Core's order, so offset and limit count services.
     flat = [(item, name, service) for item in services
-            for name, service in (item.get("services") or {}).items() if matches(name, service)]
+            for name, service in (item.get("services") or {}).items()
+            if matches(item, name, service)]
     total_services = len(flat)
     budget = min(MAX_CHARS, SETTINGS.response_size_limit) - SERVICES_ENVELOPE_RESERVE
 
@@ -3483,6 +3810,7 @@ async def list_services(
             "offset": offset,
             "has_more": has_more,
             "next_offset": end if has_more else None,
+            "translations": {"language": language, "status": translation_status},
         }
         if reply_fields is not None:
             reply = {key: value for key, value in reply.items() if key in reply_fields}
