@@ -45,6 +45,7 @@ DATA_VALUE = "synthetic-643b-entry-data-value"
 CUT_TAIL = "synthetic-643b-beyond-the-cap-needle"
 OMITTED_VALUE = "synthetic-643b-omitted-entry-needle"
 DENIED_KEYS = ("api_key", "password", "token")
+NUMBER = "7391642"  # a stored numeric option; a query of this text must never confirm it
 
 
 def core_entry(entry_id, domain="template", title="Synthetic"):
@@ -232,6 +233,61 @@ class FailedReadsStayNameOnly(StoredFileWorld):
         result = await self.search_helpers("alpha")
         self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_source_failed"): None})
         self.assert_not_echoed(result, "synthetic-643b-reader-failure")
+
+
+class NumericQueriesNeverConfirmStoredOptions(StoredFileWorld):
+    """A numeric (or, fuzzy, digit-token) query could confirm an unscrubbed
+    numeric secret by matching a stored number, so no option text is matched;
+    the bucket says so with ``body_numeric_query`` (HAMCP-501 W6 F1)."""
+
+    NUMERIC_CODE = ("not_searched", "helper", "body_numeric_query")
+
+    def seed(self):
+        self.set_entries(core_entry("t1", title="Alpha"), core_entry("t2", title="Beta"))
+        self.store(("t1", "template", {"offset": int(NUMBER), "label": f"v{NUMBER}"}),
+                   ("t2", "template", {"mode": NEEDLE}))
+
+    async def test_an_exact_numeric_query_never_matches_a_stored_number_and_is_disclosed(self):
+        self.seed()
+        result = await self.search_helpers(NUMBER)
+        self.assertEqual(self.helpers(result), [])
+        self.assertEqual(reasons_of(result), {self.NUMERIC_CODE: None})
+        self.assertTrue(result["partial"])
+        self.assert_not_echoed(result, NUMBER)
+
+    async def test_a_fuzzy_query_with_a_digit_token_never_matches_a_stored_number(self):
+        self.seed()
+        result = await self.search_helpers(f"offset {NUMBER}", exact=False)
+        self.assertEqual(self.helpers(result), [])
+        self.assertEqual(reasons_of(result), {self.NUMERIC_CODE: None})
+
+    async def test_a_numeric_query_still_matches_a_name_and_counts_no_unread_bodies(self):
+        self.set_entries(core_entry("t1", title=f"Pump {NUMBER}"))
+        self.store(("t1", "template", {"offset": int(NUMBER)}))
+        result = await self.search_helpers(NUMBER, exact=False)
+        rows = self.helpers(result)
+        self.assertEqual([(r["entry_id"], r["match_in_name"], r["match_in_config"]) for r in rows],
+                         [("t1", True, False)])
+        # Options were never matched, so no body_not_read is counted for them.
+        self.assertEqual(reasons_of(result), {self.NUMERIC_CODE: None})
+
+    async def test_a_non_numeric_query_over_the_same_entries_still_reads_options(self):
+        # Control: the guard is the numeric query's, not a general loss of option matching.
+        self.seed()
+        result = await self.search_helpers(NEEDLE)
+        self.assertEqual([r["entry_id"] for r in self.helpers(result)], ["t2"])
+        self.assertEqual(reasons_of(result), {})
+
+
+class FieldsWithheldCountsAKeptFlowRow(StoredFileWorld):
+    async def test_a_kept_flow_row_counts_options_withheld_once(self):
+        self.set_entries(core_entry("t1", title="Alpha"), core_entry("t2", title="Alpha two"))
+        self.store(("t1", "template", {"mode": NEEDLE}), ("t2", "template", {"mode": NEEDLE}))
+        kept = await self.search_helpers(NEEDLE)
+        self.assertEqual(len(self.helpers(kept)), 2)
+        self.assertEqual(kept["fields_withheld"], 1)  # a name, not a row count
+        none = await self.search_helpers("synthetic-643b-no-such-text")
+        self.assertEqual((self.helpers(none), none["fields_withheld"]), ([], 0))
 
 
 class TheStoredFileIsReadOncePerHelperSearch(StoredFileWorld):
