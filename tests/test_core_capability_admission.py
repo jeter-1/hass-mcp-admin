@@ -524,14 +524,14 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
         def digest_of(profiles):
             return hashlib.sha256(json.dumps(
                 [p.to_mapping() for p in profiles], sort_keys=True).encode()).hexdigest()
-        # HAMCP-641 added exactly one profile; the 39 earlier ones are byte-identical.
+        # HAMCP-641 added exactly one profile (R5 corrected its recovery text); the 39 earlier ones are byte-identical.
         added = "core.dashboard_configuration_operation"
         self.assertEqual(
             digest_of([p for p in RUNTIME_PROFILES if p.capability_id != added]),
             "04546ad8a5197af4f452e037359b25349ad1d427fc5b63ceec83cb90cd4f5e95")
         self.assertEqual(
             digest_of(RUNTIME_PROFILES),
-            "f88645e507e1d9a2d41c7c51a3ef81dc75ad26cfc774fd9c646b76b4788e007b")
+            "ab873903694e4236612f18e5a9740f8b80f97475630d410bd37eb059c6a96940")
         self.assertEqual(LEGACY_PROBE_PROFILE.contract_fingerprint,
                          "sha256:017d6f12f0363f71385cece5bd72f9f8ddfc9adfec8787026411fe9933d1115a")
         self.assertEqual(CHILD_DEVICES.contract_fingerprint,
