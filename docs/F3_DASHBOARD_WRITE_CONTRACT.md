@@ -354,6 +354,11 @@ identity, and governed planning fails before approval or setter dispatch.
 
 ## Exact provider evidence boundary
 
+Superseded for the governed write by **Native Core save (HAMCP-641)** above: the
+one send is Core `lovelace/config/save` with exactly `type`, `url_path` and
+`config`, with no config hash and no best-practices receipt. The text below
+describes the retired `ha-mcp` setter and is kept for the pre-641 record.
+
 The sole mutating invocation is exact `ha_config_set_dashboard` with:
 
 - exact `url_path`;
@@ -439,8 +444,8 @@ rollback authority. Recovery is exact readback and classification only.
 
 ## Audit and observability
 
-Audit and telemetry distinguish dashboard preread, best-practices read, setter
-dispatch, and verification. Bounded records may include the operation, target
+Audit and telemetry distinguish dashboard preread, save dispatch (before
+HAMCP-641 also the best-practices read), and verification. Bounded records may include the operation, target
 hash, compatibility entry, upstream identity/version, provider, dispatch
 count/status, result category, verification status, and fallback count.
 
