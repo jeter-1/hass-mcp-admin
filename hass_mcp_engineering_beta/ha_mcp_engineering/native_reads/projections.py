@@ -393,6 +393,42 @@ def project_config_entry(row: dict, log_levels) -> tuple[dict[str, Any], list[st
     return fields, sorted(set(invalid))
 
 
+def project_subentries(rows) -> tuple[dict[str, Any], list[str], set[str]]:
+    """HAMCP-601: one entry's ``subentries`` fields: ``subentry_count`` (what
+    Core listed), up to ``MAX_SUBENTRIES`` rows of ``subentry_id``,
+    ``subentry_type`` and ``title``, and ``subentries_truncated``. A subentry's
+    ``unique_id`` and data are never returned. A row that is not a mapping, or
+    whose ``subentry_id`` is missing, not a string or over its bound, is left
+    out; a ``subentry_type`` or ``title`` that is not a string within its bound
+    becomes null and the row stays. Each case names ``subentries`` as an
+    invalid field."""
+
+    invalid: list[str] = []
+    own: set[str] = set()
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if row is INVALID:
+            invalid.append("subentries")
+            continue
+        fields = {}
+        for key, bound in (("subentry_id", c.MAX_SUBENTRY_ID), ("subentry_type", c.MAX_SUBENTRY_ID),
+                           ("title", c.MAX_SUBENTRY_TEXT)):
+            value = row.get(key)
+            if value is not None and (type(value) is not str or len(value) > bound):
+                invalid.append("subentries")
+                value = None
+            fields[key] = value
+        if type(fields["subentry_id"]) is not str or not fields["subentry_id"]:
+            invalid.append("subentries")
+            continue
+        kept.append(fields)
+    truncated = len(kept) > c.MAX_SUBENTRIES
+    if truncated:
+        own.add("member_list_truncated")
+    return ({"subentry_count": len(rows), "subentries": kept[:c.MAX_SUBENTRIES],
+             "subentries_truncated": truncated}, sorted(set(invalid)), own)
+
+
 def project_repair(issue: dict) -> tuple[dict[str, Any], list[str]]:
     """HAMCP-645: one ``repair_issues`` row (already reduced to ha-mcp's
     projection fields) with a withheld field named. ``ignored`` is a
@@ -476,7 +512,8 @@ def project_config_flow(row: dict) -> tuple[dict[str, Any], list[str]]:
 
 def project_person(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
     """HAMCP-645: a person's ``name``, ``source`` (``storage`` or ``config``),
-    ``has_user``, ``has_picture`` and up to ``MAX_MEMBERS`` tracker entity ids.
+    ``has_user``, ``has_picture`` and up to ``MAX_MEMBERS`` tracker entity ids
+    (``device_trackers_truncated`` says whether the list was capped).
     The linked ``user_id`` and the picture path are never returned."""
 
     invalid: list[str] = []
@@ -492,6 +529,7 @@ def project_person(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
             value = None
         fields[key] = value
     trackers = row.get("device_trackers")
+    capped = False
     if trackers is INVALID:
         invalid.append("device_trackers")
         trackers = None
@@ -499,8 +537,10 @@ def project_person(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
         trackers = list(trackers)
         if len(trackers) > c.MAX_MEMBERS:
             trackers = trackers[:c.MAX_MEMBERS]
+            capped = True
             own.add("member_list_truncated")
     fields["device_trackers"] = trackers
+    fields["device_trackers_truncated"] = capped
     return fields, sorted(invalid), own
 
 

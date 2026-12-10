@@ -990,10 +990,10 @@ class FanRuntime:
             raise FanRefusal("fan_service_unavailable")
         return self.service
 
-    def configure(self, settings, core_runtime, read_gateway, *, audit=None):
+    def configure(self, settings, core_runtime, rest_client, websocket_client, *, audit=None):
         from ..providers.upstream_fan import FanProvider
         self.service = FanService(settings.governance_path,
-                                  FanProvider.configured(settings, read_gateway),
+                                  FanProvider.configured(settings, rest_client, websocket_client),
                                   FanCoreAuthority(core_runtime), audit=audit)
 
 

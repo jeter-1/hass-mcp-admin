@@ -72,7 +72,7 @@ _ZONES_PARTIAL = ("The zone list is partial: see partial_reasons and each zone's
 _TODO_PARTIAL = ("The to-do list list is partial: see partial_reasons and each list's invalid_fields "
                  "and item_counts.")
 _CONFIG_ENTRIES_PARTIAL = ("The config entry list is partial: see partial_reasons and each entry's "
-                           "invalid_fields and log_level.")
+                           "invalid_fields, log_level and subentries.")
 _REPAIRS_PARTIAL = "The repair list is partial: see partial_reasons and each issue's invalid_fields."
 _DEAD_PARTIAL = ("The dead entity list is partial: see partial_reasons and each entity's "
                  "invalid_fields and since_basis.")
@@ -138,7 +138,7 @@ async def list_scenes(
     Each scene's entity_id, name, icon, scene_id (the stored id of a UI
     scene; null for most integration scenes), platform (from the entity
     registry, with platform_status), member_count and entity_ids (its
-    member entities, first 200, with entity_ids_truncated). A scene's body,
+    member entities, up to 1000, with entity_ids_truncated). A scene's body,
     its state (the time it was last activated) and its context are never
     returned. Pages in entity_id order: pass next_cursor back as cursor
     while has_more is true; a changed scene set refuses the cursor. An
@@ -207,7 +207,7 @@ async def list_groups(
     """List Home Assistant old-style groups (group.* entities). Read-only.
 
     Each group's entity_id, object_id, friendly_name, icon, state,
-    member_count and entity_ids (its members, first 200, with
+    member_count and entity_ids (its members, up to 1000, with
     entity_ids_truncated), order, auto (true for a group a service
     created), last_changed, last_updated, last_reported and context (id,
     parent_id, user_id). Group helpers of other domains (light.*, switch.*
@@ -331,7 +331,7 @@ async def list_zones(
     latitude and longitude (unrounded) and the person and device tracker
     ids in it with their full counts. The location and ids are personal
     data: personal_data names the ones a zone returns. Each id list keeps
-    its first 200 ids (member_list_truncated says more exist). Pages in
+    its first 1000 ids (member_list_truncated says more exist). Pages in
     entity_id order: pass
     next_cursor back as cursor while has_more is true; a changed zone set
     refuses the cursor. An unreadable entity registry or an unexpected
@@ -370,6 +370,8 @@ async def list_todo_lists(
 async def list_config_entries(
     domain: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[a-z0-9_]+$")] = None,
     state: Annotated[str | None, Field(strict=True, max_length=32, pattern=r"^[a-z_]+$")] = None,
+    entry_id: Annotated[str | None, Field(strict=True, max_length=64, pattern=r"^[0-9A-Za-z]+$")] = None,
+    include_subentries: Annotated[bool | None, Field(strict=True)] = None,
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
@@ -384,15 +386,23 @@ async def list_config_entries(
     domain's effective log level name with log_level_value, the number;
     null for a domain Core does not list). Pass domain or state to return
     only those entries. An entry's data, options and unique_id are never
-    returned. Pages in entry_id order: pass next_cursor back as cursor
+    returned. Pass entry_id to return that one entry. include_subentries
+    (requires entry_id) adds subentry_count and up to 100 subentries
+    (subentry_id, subentry_type, title; subentries_truncated is true when
+    more exist; a subentry's unique_id and data are never returned). It
+    needs an admin token: for a non-admin token the entry is returned with
+    subentries null and the result is partial (subentries_unavailable).
+    Pages in entry_id order: pass next_cursor back as cursor
     while has_more is true; a changed entry set refuses the cursor. An
-    unreadable log level read or an unexpected field makes the result
-    partial with reasons. Never creates, changes, reloads or deletes an
-    entry.
+    unreadable log level or subentries read or an unexpected field makes
+    the result partial with reasons. Never creates, changes, reloads or
+    deletes an entry.
     """
 
     return await _run(contracts.CONFIG_ENTRIES, "Returned config entries.", _CONFIG_ENTRIES_PARTIAL,
-                      {"limit": limit, "cursor": cursor, **_present(domain=domain, state=state)},
+                      {"limit": limit, "cursor": cursor,
+                       **_present(domain=domain, state=state, entry_id=entry_id,
+                                  include_subentries=include_subentries)},
                       lambda request, **kwargs: service.list_config_entries(
                           request, codec=CONFIG_ENTRY_CURSORS, **kwargs))
 
@@ -476,8 +486,8 @@ async def list_persons(
 
     Each person's person_id, name, source (storage: created in the UI; config:
     from YAML), has_user (a login user is linked), has_picture and
-    device_trackers (the tracker entity ids, first 200, with the
-    member_list_truncated reason). The linked user id and the picture path are
+    device_trackers (the tracker entity ids, first 1000; a longer list sets
+    device_trackers_truncated and the member_list_truncated reason). The linked user id and the picture path are
     not returned. Pages in person_id order: pass next_cursor back as cursor
     while has_more is true; a changed person set refuses the cursor. Never
     creates, changes or deletes a person.

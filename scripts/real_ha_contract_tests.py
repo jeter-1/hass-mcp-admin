@@ -4037,7 +4037,7 @@ async def _run_core_2026_9_child_contract(
         if binding.child_consumer in {"8.5.0", "9.2.0"}:
             await _run_script_dependency_contract(configured, core_runtime, read_gateway)
         if _core_test_authority(EXPECTED_HA_VERSION):
-            await _run_typed_fan_contract(configured, core_runtime, read_gateway)
+            await _run_typed_fan_contract(configured, core_runtime)
         tools = registered_tools(server)
         device_assessment = assess_device_registry(devices, schema=_expected_device_registry_schema())
         core_assessment = core_runtime.health_snapshot()
@@ -4266,7 +4266,7 @@ async def _run_core_2026_9_child_contract(
         raise restore_error
 
 
-async def _run_typed_fan_contract(configured, core_runtime, read_gateway):
+async def _run_typed_fan_contract(configured, core_runtime):
     """Only the fixed synthetic entity in this job's disposable Core/container."""
     from datetime import datetime, timezone
     from uuid import uuid4
@@ -4276,7 +4276,9 @@ async def _run_typed_fan_contract(configured, core_runtime, read_gateway):
     from ha_mcp_engineering.providers.upstream_fan import FanProvider
     from ha_mcp_engineering.request_context import begin_request, end_request
     with tempfile.TemporaryDirectory(prefix="typed-fan-contract-") as directory:
-        service = FanService(directory, FanProvider.configured(configured, read_gateway),
+        service = FanService(directory,
+                             FanProvider.configured(configured, HomeAssistantRestClient(configured),
+                                                    HomeAssistantWebSocketClient(configured)),
                              FanCoreAuthority(core_runtime))
         telemetry, context = begin_request()
         try:

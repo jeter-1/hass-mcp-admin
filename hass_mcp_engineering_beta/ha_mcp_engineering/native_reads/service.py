@@ -22,19 +22,22 @@ import json
 from typing import Any, Callable, Iterable
 
 from .. import paging
+from ..errors import GovernanceError
 from ..incident_logs.cursor import CursorCodec
-from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
+from ..sanitization import MAX_REDACTION_CATEGORIES, TRUNCATION_SUFFIX, ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts as core
 from ..search.core_reads import INVALID
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
 from .projections import (
     calendar_event_identity, project_calendar_event,
-    project_category, project_config_entry, project_config_flow, project_dead_entity, project_group,
+    project_category, project_config_entry, project_config_flow, project_subentries, project_dead_entity, project_group,
     project_helper, project_label, project_person, project_repair, project_resource, project_scene,
     project_todo_item, project_todo_list, project_zone, todo_item_identity,
 )
 
+
+_FIT_MARGIN = 64  # a longer window's count digits and comma, beyond the probe's
 
 def _compact(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), default=str)
@@ -55,13 +58,14 @@ class _Tally:
 
 
 class _Cleaner:
-    def __init__(self, known_secrets: tuple) -> None:
+    def __init__(self, known_secrets: tuple, max_text: int = c.MAX_TEXT) -> None:
         self.known_secrets = tuple(known_secrets)
+        self.max_text = max_text
         self.registry = ReferenceMarkerRegistry()
 
     def __call__(self, value: Any, kind: type, tally: _Tally) -> Any:
         result = sanitize_untrusted_data(value, known_secrets=self.known_secrets,
-                                         max_string=c.MAX_TEXT, registry=self.registry)
+                                         max_string=self.max_text, registry=self.registry)
         if result.failed_closed or type(result.value) is not kind:
             raise c.refusal("sanitization_failed")
         tally.redacted += result.redacted_field_count
@@ -91,6 +95,42 @@ def _identities(clean: _Cleaner, rows: Iterable[tuple[str, Any]], reasons: set[s
     return entries
 
 
+def _head(contract: c.ListContract, session, reasons: set[str], tallies: dict[str, tuple[_Tally, ...]],
+          row_reasons: dict[str, set[str]], kept, omitted=()) -> dict:
+    """A page head counting the ``kept`` rows' tallies and reasons.
+
+    A kept row counts its id and fields; an oversized row omitted from the
+    page shows only its sanitized id in ``omitted_ids``. Both keep their own
+    reasons: an omitted row never reaches a later page.
+    """
+
+    counted = _Tally()
+    page_reasons = set(reasons)
+    for key in kept:
+        for tally in tallies[key]:
+            counted.add(tally)
+        page_reasons |= row_reasons[key]
+    for key in omitted:
+        counted.add(tallies[key][0])
+        page_reasons |= row_reasons[key]
+    if counted.redacted:
+        page_reasons.add("redacted_by_policy")
+    if counted.truncated:
+        page_reasons.add("truncated_text")
+    page_reasons &= contract.partial_reasons
+    return {
+        "schema": contract.schema,
+        "completeness": "partial" if page_reasons else "complete",
+        "partial_reasons": sorted(page_reasons),
+        "redaction": {
+            "redacted_field_count": counted.redacted,
+            "categories": sorted(counted.categories),
+            "truncated_field_count": counted.truncated,
+        },
+        "sources": [dict(source) for source in session.sources],
+    }
+
+
 def _page(
     contract: c.ListContract,
     window: list[dict],
@@ -108,45 +148,15 @@ def _page(
 ) -> dict:
     """One page of ``window``, its head counting only the rows it shows."""
 
-    def head_for(kept, omitted=()) -> dict:
-        # A kept row counts its id and fields; an oversized row omitted from
-        # the page shows only its sanitized id in ``omitted_ids``. Both keep
-        # their own reasons: an omitted row never reaches a later page.
-        counted = _Tally()
-        page_reasons = set(reasons)
-        for key in kept:
-            for tally in tallies[key]:
-                counted.add(tally)
-            page_reasons |= row_reasons[key]
-        for key in omitted:
-            counted.add(tallies[key][0])
-            page_reasons |= row_reasons[key]
-        if counted.redacted:
-            page_reasons.add("redacted_by_policy")
-        if counted.truncated:
-            page_reasons.add("truncated_text")
-        page_reasons &= contract.partial_reasons
-        return {
-            "schema": contract.schema,
-            "completeness": "partial" if page_reasons else "complete",
-            "partial_reasons": sorted(page_reasons),
-            "redaction": {
-                "redacted_field_count": counted.redacted,
-                "categories": sorted(counted.categories),
-                "truncated_field_count": counted.truncated,
-            },
-            "sources": [dict(source) for source in session.sources],
-        }
-
     # The page is sized against the whole window's head; the returned head
     # counts only what the page shows, so it is never longer.
     page = paging.fill_page(
         window, codec=codec, query=fingerprint, digest=digest, offset=offset, total=total,
         row_key=contract.row_key, identity=contract.identity,
-        budget=budget - len(_compact(head_for(tallies))),
+        budget=budget - len(_compact(_head(contract, session, reasons, tallies, row_reasons, tallies))),
     )
     kept = [row[contract.identity] for row in page[contract.row_key]]
-    reply = {**head_for(kept, page.get("omitted_ids", ())), **page}
+    reply = {**_head(contract, session, reasons, tallies, row_reasons, kept, page.get("omitted_ids", ())), **page}
     if len(_compact(reply)) > budget:
         raise paging.page_exceeds_limit(codec.feature)
     return reply
@@ -167,15 +177,71 @@ def _platform(entity_id: str, registry, invalid: list[str]) -> tuple[str | None,
 
 
 def _listing(rows: Iterable[tuple[str, Any]], reasons: set[str], position, *,
-             known_secrets: tuple, codec: CursorCodec) -> tuple:
+             known_secrets: tuple, codec: CursorCodec, max_text: int = c.MAX_TEXT) -> tuple:
     """``(clean, entries, digest, offset)``: the sanitized identities and the
     cursor's checked position in them."""
 
-    clean = _Cleaner(known_secrets)
+    clean = _Cleaner(known_secrets, max_text)
     entries = _identities(clean, rows, reasons)
     digest = paging.set_digest(codec, [entry[0] for entry in entries])
     offset = position.require_set(codec, digest, len(entries))
     return clean, entries, digest, offset
+
+
+def _fit_row(contract: c.ListContract, row: dict, gate: Callable[[dict], bool],
+             fits: Callable[[dict], bool], tally: _Tally, reasons: set[str]) -> dict:
+    """``row``, or its longest disclosed prefix when it cannot fit a page alone.
+
+    A member list is cut to the longest common count that fits and says so
+    (``<list>_truncated`` and ``member_list_truncated``); then a text field
+    is cut to the longest common length that fits and is counted as
+    truncated. A row nothing can make fit is returned unchanged, and the
+    pager names it in ``omitted_ids``. ``gate`` says the row already fits the
+    page as it will be built, and is then returned unchanged; ``fits`` leaves
+    room for the head the cut itself lengthens.
+    """
+
+    if gate(row):
+        return row
+    row = dict(row)
+    lists = [key for key, value in row.items()
+             if type(value) is list and type(row.get(f"{key}_truncated")) is bool
+             and all(type(item) is str for item in value)]
+    if lists:
+        source = {key: row[key] for key in lists}
+
+        def with_count(count: int) -> dict:
+            return {**row, **{key: items[:count] for key, items in source.items()}}
+
+        low, high = 0, max(len(items) for items in source.values())  # high does not fit
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if fits(with_count(middle)) else (low, middle)
+        row = with_count(low)
+        for key, items in source.items():
+            if len(items) > low:
+                row[f"{key}_truncated"] = True
+                reasons.add("member_list_truncated")
+        if fits(row):
+            return row
+    texts = [key for key, value in row.items() if type(value) is str and key != contract.identity]
+    if not texts:
+        return row
+    source = {key: row[key] for key in texts}
+
+    def with_length(length: int) -> dict:
+        return {**row, **{key: text if len(text) <= length else text[:length] + TRUNCATION_SUFFIX
+                          for key, text in source.items()}}
+
+    low, high = 0, max(len(text) for text in source.values())
+    if not fits(with_length(low)):
+        return row
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if fits(with_length(middle)) else (low, middle)
+    row = with_length(low)
+    tally.truncated += sum(1 for text in source.values() if len(text) > low)
+    return row
 
 
 def _list(
@@ -201,17 +267,60 @@ def _list(
     result when the caller needed the window before projecting.
     """
 
-    clean, entries, digest, offset = listing or _listing(rows, reasons, position,
-                                                         known_secrets=known_secrets, codec=codec)
+    clean, entries, digest, offset = listing or _listing(rows, reasons, position, known_secrets=known_secrets,
+                                                         codec=codec, max_text=contract.max_text)
 
-    window, tallies, row_reasons = [], {}, {}
-    for key, raw_id, row, id_tally in entries[offset: offset + request.limit]:
+    # A row the pager would drop for its size alone is cut to a disclosed
+    # prefix instead. The pager sizes the page against the head of the whole
+    # window (every row's redaction and truncation tallies), so a row is judged
+    # against that head, not an empty one. A cut adds a truncation to the head,
+    # so the head is sized as if every row that needs a cut had been cut.
+    def probe(room: int) -> Callable[[dict, int], bool]:
+        def fits(row: dict, at: int) -> bool:
+            try:
+                page = paging.fill_page(
+                    [row], codec=codec, query=fingerprint, digest=digest, offset=at,
+                    total=len(entries), row_key=contract.row_key, identity=contract.identity,
+                    budget=room)
+            except GovernanceError:
+                return True  # not a row's size: the pager's own refusal follows
+            return not page.get("omitted_ids") and bool(page[contract.row_key])
+        return fits
+
+    projected, tallies, row_reasons = [], {}, {}
+    for at, (key, raw_id, row, id_tally) in enumerate(entries[offset: offset + request.limit], offset):
         fields, invalid, own = project(raw_id, row)
         row_reasons[key] = ({"field_drift"} if invalid else set()) | own
         field_tally = _Tally()
         fields = clean(fields, dict, field_tally)
         tallies[key] = (id_tally, field_tally)
-        window.append({contract.identity: key, **fields, "invalid_fields": invalid})
+        projected.append((at, key, {contract.identity: key, **fields, "invalid_fields": invalid}, field_tally))
+
+    def head_room(cut: set[str]) -> int:
+        counted, cut_reasons = dict(tallies), dict(row_reasons)
+        for key in cut:
+            own_tally = _Tally()
+            own_tally.add(tallies[key][1])
+            own_tally.truncated += 1
+            counted[key] = (tallies[key][0], own_tally)
+            cut_reasons[key] = row_reasons[key] | {"truncated_text", "member_list_truncated"}
+        return budget - len(_compact(_head(contract, session, reasons, counted, cut_reasons, counted)))
+
+    cut: set[str] = set()
+    while True:
+        gate = probe(head_room(cut))
+        more = {key for at, key, shown, _ in projected if key not in cut and not gate(shown, at)}
+        if not more:
+            break
+        cut |= more
+    aimed = probe(head_room(cut) - _FIT_MARGIN)
+
+    window = []
+    for at, key, shown, field_tally in projected:
+        if key in cut:
+            shown = _fit_row(contract, shown, lambda r: False, lambda r, at=at: aimed(r, at),
+                             field_tally, row_reasons[key])
+        window.append(shown)
     return _page(contract, window, tallies, row_reasons, reasons, session, codec=codec,
                  fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget)
 
@@ -863,15 +972,23 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
     """One page of config entries with their state, reason and log level,
     or a closed ``contracts.refusal`` (HAMCP-645).
 
-    Every entry is listed, whatever its state. ``domain`` and ``state``
-    narrow the listing after one ``config_entries/get`` read; an entry's
-    data, options and unique id are never returned. ``log_level`` is the
-    integration domain's effective level from ``logger/log_info``: null
+    Every entry is listed, whatever its state. ``domain``, ``state`` and
+    ``entry_id`` narrow the listing after one ``config_entries/get`` read; an
+    entry's data, options and unique id are never returned. ``log_level`` is
+    the integration domain's effective level from ``logger/log_info``: null
     for a domain Core does not list, and null on every row (with
     ``log_levels_unavailable``) when that read fails.
+
+    ``include_subentries`` (HAMCP-601; requires ``entry_id``, as ha-mcp's
+    ``ha_get_integration``) adds that one entry's subentries from one
+    ``config_entries/subentries/list`` read (admin only in Core). A failed read
+    leaves ``subentries`` null and names ``subentries_unavailable``.
     """
 
     contract = c.CONFIG_ENTRIES
+    wanted_entry, include_subentries = request.get("entry_id"), request.get("include_subentries") == "true"
+    if include_subentries and wanted_entry is None:
+        raise c.refusal("invalid_arguments")
     fingerprint = codec.fingerprint(dict(request.filters))
     position = paging.open_cursor(codec, request.cursor, fingerprint)
     session, entries = await _read(contract, session_factory,
@@ -888,13 +1005,35 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
         reasons |= _source_reasons(levels)
         level_rows = levels.value
     domain, wanted_state = request.get("domain"), request.get("state")
-    rows = ((entry_id, row) for entry_id, row in entries.value.items()
+    rows = [(entry_id, row) for entry_id, row in entries.value.items()
             if (domain is None or row.get("domain") == domain)
-            and (wanted_state is None or row.get("state") == wanted_state))
+            and (wanted_state is None or row.get("state") == wanted_state)
+            and (wanted_entry is None or entry_id == wanted_entry)]
+    subentries = None
+    if include_subentries and rows:
+        try:
+            listed = await session.config_entry_subentries(wanted_entry)
+        except core.CoreReadError:
+            raise c.refusal("authority_unavailable") from None
+        if listed.status == core.UNAVAILABLE:
+            reasons.add("subentries_unavailable")
+        else:
+            reasons |= _source_reasons(listed)
+            fields_, invalid_, own_ = project_subentries(listed.value)
+            # A key outside Core's four on any subentry is drift on this entry.
+            subentries = (fields_, invalid_, own_ | ({"field_drift"} if "field_drift" in listed.partial else set()))
 
     def project(_entry_id, row):
         fields, invalid = project_config_entry(row, level_rows)
-        return fields, invalid, set()
+        own: set[str] = set()
+        if include_subentries:
+            if subentries is None:
+                fields.update(subentry_count=None, subentries=None, subentries_truncated=None)
+            else:
+                extra, extra_invalid, own = subentries
+                fields.update(extra)
+                invalid = sorted({*invalid, *extra_invalid})
+        return fields, invalid, own
 
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
@@ -1246,7 +1385,9 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
         "domain_stats": domain_stats,
         "repairs": repairs,
         "updates": {"count": len(updates), "entity_ids": updates[:c.MAX_UPDATE_IDS],
-                    "entity_ids_truncated": len(updates) > c.MAX_UPDATE_IDS},
+                    "entity_ids_truncated": len(updates) > c.MAX_UPDATE_IDS,
+                    # HAMCP-647b: labels only; they never change which ids are returned.
+                    "basis": "state_on_only", "entity_ids_cap": c.MAX_UPDATE_IDS},
     }, dict, tally)
     if invalid:
         reasons.add("field_drift")

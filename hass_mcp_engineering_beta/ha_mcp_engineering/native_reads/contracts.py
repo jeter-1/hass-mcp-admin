@@ -110,8 +110,15 @@ DEFAULT_LIMIT = 100
 MAX_LIMIT = 200
 # Untrusted text longer than this is shortened by the shared sanitizer.
 MAX_TEXT = 1024
-# A member list keeps its first entity ids; the rest are counted.
-MAX_MEMBERS = 200
+# Label and category text (HAMCP-601, goal D2: nothing lost): ha-mcp 9.2.0 does
+# not shorten it. This bounds it by the reply budget instead, and a cut is
+# disclosed (``truncated_text``). Every other list keeps ``MAX_TEXT``.
+MAX_REGISTRY_TEXT = 8192
+# A member list keeps its first entity ids; the rest are counted. ha-mcp 9.2.0
+# keeps every member; a list longer than this is disclosed
+# (``member_list_truncated``) and a row that cannot fit a reply is named in
+# ``omitted_ids``.
+MAX_MEMBERS = 1000
 # ``get_system_health`` keeps the first other-domain names; the rest are
 # counted (``ha_get_system_health``'s ``CAPS["other_domains"]``, test-bound).
 MAX_OTHER_DOMAINS = 64
@@ -170,6 +177,7 @@ class ListContract:
     partial_reasons: frozenset[str]
     filters: tuple[Filter, ...] = ()
     paged: bool = True  # False: no limit or cursor; one reply
+    max_text: int = MAX_TEXT  # the sanitizer's string bound for this list's rows
 
 
 _ROW_REASONS = frozenset({
@@ -208,6 +216,7 @@ LABELS = ListContract(
     identity="label_id",
     partial_reasons=_ROW_REASONS,
     filters=(Filter("label_id", LABEL_ID, False),),
+    max_text=MAX_REGISTRY_TEXT,
 )
 CATEGORIES = ListContract(
     name="list_categories",
@@ -220,6 +229,7 @@ CATEGORIES = ListContract(
     partial_reasons=_ROW_REASONS,
     # The scope pattern is the Core read's own (``core.CATEGORY_SCOPE``).
     filters=(Filter("scope", core.CATEGORY_SCOPE, True), Filter("category_id", CATEGORY_ID, False)),
+    max_text=MAX_REGISTRY_TEXT,
 )
 GROUPS = ListContract(
     name="list_groups",
@@ -326,6 +336,13 @@ CONFIG_ENTRY_STATES = frozenset({
     "setup_in_progress",
 })
 INTEGRATION_DOMAIN = re.compile(r"[a-z0-9_]{1,64}\Z")
+# HAMCP-601: a config entry id, and the most subentries and the longest subentry
+# text one ``list_config_entries`` row carries (100 rows of the longest text
+# fit one reply whole, so a row is never dropped for its subentries).
+CONFIG_ENTRY_ID = core.CONFIG_ENTRY_ID
+MAX_SUBENTRIES = 100
+MAX_SUBENTRY_ID = 64
+MAX_SUBENTRY_TEXT = 256
 CONFIG_ENTRY_STATE = re.compile("(?:" + "|".join(sorted(CONFIG_ENTRY_STATES)) + r")\Z")
 # Python ``logging`` levels Core reports as integers (``logger/log_info``).
 LOG_LEVEL_NAMES = {0: "notset", 10: "debug", 20: "info", 30: "warning", 40: "error", 50: "critical"}
@@ -338,14 +355,17 @@ CONFIG_ENTRIES = ListContract(
     name="list_config_entries",
     schema="config-entry-list-v1",
     profile="config-entry-list-read-v1",
-    reads=("config_entries", "log_levels"),
-    requirements=core.requirements_for(("config_entries", "log_levels")),
+    reads=("config_entries", "log_levels", "config_entry_subentries"),
+    requirements=core.requirements_for(("config_entries", "log_levels", "config_entry_subentries")),
     row_key="config_entries",
     identity="entry_id",
     partial_reasons=_ROW_REASONS | {
         "log_levels_unavailable",  # logger/log_info was unreadable: log_level is null on every row
+        "subentries_unavailable",  # config_entries/subentries/list failed (admin only): subentries is null
+        "member_list_truncated",   # an entry had more than MAX_SUBENTRIES subentries
     },
-    filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False)),
+    filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False),
+             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True)),
 )
 REPAIRS = ListContract(
     name="list_repairs",

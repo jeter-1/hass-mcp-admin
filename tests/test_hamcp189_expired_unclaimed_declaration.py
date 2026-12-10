@@ -283,8 +283,9 @@ class OperationalUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
 
     async def test_before_deadline_recovery_still_prepares(self):
         # Preservation: before the deadline the local-first branch does not
-        # run; the sweep prepares as before (one identity read) and keeps the
-        # bounded retry.
+        # run; the sweep prepares as before and keeps the bounded retry.  A
+        # reload is a native operation (HAMCP-644), so preparing it reads no
+        # ha-mcp add-on identity.
         approved, task, declaration, _operation = await self.unclaimed()
         self.move_to(self.deadline(approved["plan_id"]) - timedelta(seconds=1))
         with patch.object(
@@ -294,7 +295,7 @@ class OperationalUnclaimedTests(_UnclaimedExpiry, unittest.IsolatedAsyncioTestCa
         ):
             before = self.identity_reads
             await self.runtime.recover_once("startup")
-        self.assertEqual(self.identity_reads, before + 1)
+        self.assertEqual(self.identity_reads, before)
         self.assertIsNone(self.runtime.children.get(declaration["child_id"]))
         self.assertEqual(
             self.runtime.children.runtime(declaration["child_id"])[

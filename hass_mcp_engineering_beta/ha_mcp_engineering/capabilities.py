@@ -7,7 +7,7 @@ import binascii
 import hashlib
 import json
 
-from .power.contracts import POWER_CONTRACTS, POWER_SEMANTIC_CONTRACTS
+from .power.contracts import POWER_CONTRACTS, POWER_NATIVE_CONTRACT, POWER_SEMANTIC_CONTRACTS
 from .helper_value.contracts import HELPER_CONTRACTS
 from .device_configuration.contracts import PROVIDER as DEVICE_CONFIGURATION_PROVIDER
 from .device_configuration.contracts import PROVIDER_CONTRACT as DEVICE_CONFIGURATION_PROVIDER_CONTRACT
@@ -15,7 +15,7 @@ from .device_configuration.contracts import PROVIDER_CONTRACT as DEVICE_CONFIGUR
 from typing import Any
 
 from .errors import InvalidRequestError
-from .fan.contracts import CORE_VERSION, FAN_CONTRACTS, FAN_RELEASES, FAN_SEMANTIC_CONTRACTS
+from .fan.contracts import CORE_VERSION, FAN_CONTRACTS, FAN_NATIVE_CONTRACT, FAN_SEMANTIC_CONTRACTS
 
 from .version import (
     BUILD_DIRTY,
@@ -98,7 +98,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "dashboard_integrity_analysis", "category": "analysis",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native", "provider": "engineering",
-        "data_providers": ["upstream_dashboard", "direct_ha_api"], "fallback": "none",
+        "data_providers": ["direct_ha_api"], "fallback": "none",
         "policy": "dashboard-integrity-v1", "direct_write_allowed": False,
     },
     {
@@ -179,7 +179,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "get_recorder_settings", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "recorder_settings_read_v1", "direct_write_allowed": False,
     },
     {
@@ -193,7 +193,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "get_configuration_definitions", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "configuration_definitions_read_v1", "direct_write_allowed": False,
     },
     {
@@ -351,6 +351,20 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "script_config_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "ha_config_get_yaml", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["mounted_configuration"],
+        "fallback": "none", "policy": "yaml_config_read_v1", "direct_write_allowed": False,
+    },
+    {
+        "tool": "ha_get_skill_guide", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["shipped_skill_library"],
+        "fallback": "none", "policy": "skill_guide_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_core_log_history", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -464,7 +478,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_operational_backup",
+        "provider": "direct_home_assistant_operational",
         "policy": "governed_full_backup_create_proposal",
         "fallback": "none",
         "external_approval_required": True,
@@ -479,7 +493,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_operational_lifecycle",
+        "provider": "direct_home_assistant_operational",
         "policy": "governed_controlled_reload_proposal",
         "fallback": "none",
         "external_approval_required": True,
@@ -491,6 +505,22 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
             "input_boolean",
             "input_number",
         ],
+    },
+    {
+        "tool": "create_config_entry_reload_plan",
+        "category": "operational_administration",
+        "status": "beta_native",
+        "risk": "infrastructure_write",
+        "additive": True,
+        "operation_class": "proposal",
+        "routing": "engineering_native",
+        "provider": "direct_home_assistant_operational",
+        "policy": "governed_controlled_reload_proposal",
+        "fallback": "none",
+        "external_approval_required": True,
+        "rollback_available": False,
+        "direct_write_allowed": False,
+        "target_allowlist": ["exact_config_entry_id"],
     },
     {
         "tool": "create_addon_restart_plan",
@@ -891,7 +921,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "additive": True,
         "operation_class": "proposal",
         "routing": "engineering_native",
-        "provider": "upstream_operational_lifecycle",
+        "provider": "direct_home_assistant_operational",
         "policy": "governed_home_assistant_restart_proposal",
         "fallback": "none",
         "external_approval_required": True,
@@ -911,12 +941,15 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "status": "beta_native",
         "risk": "read",
         "additive": True,
-        "routing": "upstream_dashboard",
-        "provider": "upstream_dashboard",
+        "operation_class": "read",
+        "routing": "engineering_native",
+        "provider": "engineering",
+        "data_providers": ["direct_ha_api"],
         "policy": "dashboard_inventory_read",
         "fallback": "none",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": "ha_mcp_dashboard_read_v2",
+        "direct_write_allowed": False,
+        "trust_mode": "reviewed_native_read",
+        "trust_profile": "dashboard-read-v1",
     },
     {
         "tool": "get_dashboard_config",
@@ -924,12 +957,15 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "status": "beta_native",
         "risk": "read",
         "additive": True,
-        "routing": "upstream_dashboard",
-        "provider": "upstream_dashboard",
+        "operation_class": "read",
+        "routing": "engineering_native",
+        "provider": "engineering",
+        "data_providers": ["direct_ha_api"],
         "policy": "exact_dashboard_configuration_read",
         "fallback": "none",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": "ha_mcp_dashboard_read_v2",
+        "direct_write_allowed": False,
+        "trust_mode": "reviewed_native_read",
+        "trust_profile": "dashboard-read-v1",
     },
     {"tool": "create_change_plan", "category": "governance", "status": "beta_native", "risk": "behavioral_write", "additive": True, "operation_class": "proposal"},
     {
@@ -1347,7 +1383,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_zones", "capability": "configuration_definitions",
-        "required_semantics": "Zone entity ids, names, icons, radius, passive and editable flags, source (storage or not stored), latitude and longitude, and the person and device tracker ids (first 200 each, with their full counts and a truncation flag) with a personal_data marker naming the personal fields returned; PC-1 cursor pages; partial when a field drifts or the entity registry cannot answer.",
+        "required_semantics": "Zone entity ids, names, icons, radius, passive and editable flags, source (storage or not stored), latitude and longitude, and the person and device tracker ids (first 1000 each, with their full counts and a truncation flag) with a personal_data marker naming the personal fields returned; PC-1 cursor pages; partial when a field drifts or the entity registry cannot answer.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
@@ -1356,11 +1392,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_config_entries", "capability": "configuration_definitions",
-        "required_semantics": "Every config entry's state, failure reason, log level and support flags, never its data, options or unique id; PC-1 pages; partial when log levels are unreadable or a field drifts.",
+        "required_semantics": "Every config entry's state, failure reason, log level and support flags, never its data, options or unique id; with entry_id and include_subentries that entry's subentry ids, types and titles (admin token; never their data or unique id); PC-1 pages; partial when log levels or subentries are unreadable or a field drifts.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_log_levels_unavailable",
-        "security_justification": "Fixed non-admin reads in search.core_contracts.READS: config_entries/get, logger/log_info (HAMCP-645); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
+        "security_justification": "Fixed reads in search.core_contracts.READS: config_entries/get, logger/log_info (HAMCP-645) and, only for include_subentries with an entry_id, config_entries/subentries/list (admin token; HAMCP-601); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "config-entry-list-read-v1",
     },
     {
@@ -1532,21 +1568,21 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "control_power", "capability": "typed_power_execution",
         "required_semantics": "One exact light/switch ON/OFF action under connector authority, durable ownership and independent HA state verification.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_power", "fallback_policy": "none",
         "completeness": "reported_state_only_physical_feedback_not_verified",
-        "security_justification": "Separate compiled power contracts fix target, ON/OFF service and empty data. No generic services or uncertain-action replay.",
+        "security_justification": "The compiled native power contract fixes target, ON/OFF service and empty data over Core state, the Core service table and one closed call_service payload. No ha-mcp tool, generic service or uncertain-action replay.",
         "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": ", ".join((*POWER_CONTRACTS, *POWER_SEMANTIC_CONTRACTS.values())),
-        "core_applicability": "explicit_signed_core.typed_power_operation_or_exact_legacy_core_2026.9.2",
+        "trust_profile": ", ".join((POWER_NATIVE_CONTRACT, *POWER_CONTRACTS, *POWER_SEMANTIC_CONTRACTS.values())),
+        "core_applicability": "explicit_signed_core.typed_power_operation_only",
     },
     {
         "tool": "control_helper", "capability": "typed_helper_value_execution",
         "required_semantics": "One exact helper value change or transition (input_boolean, input_select, input_number, input_text, input_datetime, input_button, counter, timer) validated against live attributes, under connector authority, durable ownership and independent readback.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_helper_value", "fallback_policy": "none",
         "completeness": "reported_state_only_consumer_coverage_incomplete",
-        "security_justification": "A closed per-domain service allowlist fixes target, service and data keys. No generic services, arbitrary data or uncertain-action replay. Exact safety-critical dependency evidence requires a model-conveyed chat confirmation before any declaration.",
+        "security_justification": "A closed per-domain service allowlist fixes target, service and data keys over Core state, the Core service table and one closed call_service payload. No ha-mcp tool, generic services, arbitrary data or uncertain-action replay. Exact safety-critical dependency evidence requires a model-conveyed chat confirmation before any declaration.",
         "trust_mode": "reviewed_argument_constrained",
         "trust_profile": ", ".join(HELPER_CONTRACTS),
         "core_applicability": "explicit_signed_core.typed_helper_value_operation_only",
@@ -1566,20 +1602,22 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "tool": "control_fan",
         "capability": "typed_fan_execution",
         "required_semantics": "One exact fan action under authenticated connector authority, durable ownership and independent state/percentage verification.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
-        "direct_ha_coverage": "not_used",
+        "standard_ha_mcp_coverage": "semantically_unsuitable",
+        "direct_ha_coverage": "complete_with_bound",
         "selected_provider": "upstream_typed_fan",
         "completeness": "reported_state_only_physical_feedback_not_verified",
         "fallback_policy": "none",
         "security_justification": (
-            f"Signed Core operation applicability or legacy Core {CORE_VERSION}/ha-mcp "
-            f"{', '.join(FAN_RELEASES)} fan contracts fix target, service and arguments; "
-            "the execution receipt identifies the selected exact contract. Generic "
-            "services remain closed and uncertain dispatch is reconciled without replay."
+            "The signed Core operation applicability and the compiled native fan contract fix "
+            "target, service and arguments: one Core state read, the Core service table, and one "
+            "closed call_service payload with the entity as target. No ha-mcp tool is called. "
+            "The execution receipt identifies the selected exact contract. Generic services "
+            "remain closed and uncertain dispatch is reconciled without replay. Receipts "
+            "written by the earlier ha-mcp path stay readable for recovery only."
         ),
         "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": ", ".join((*FAN_CONTRACTS, *FAN_SEMANTIC_CONTRACTS.values())),
-        "core_applicability": "explicit_signed_core.typed_fan_operation_or_exact_legacy_core_2026.9.2",
+        "trust_profile": ", ".join((FAN_NATIVE_CONTRACT, *FAN_CONTRACTS, *FAN_SEMANTIC_CONTRACTS.values())),
+        "core_applicability": "explicit_signed_core.typed_fan_operation_only",
     },
     {
         "tool": "ha_get_system_health",
@@ -1626,44 +1664,56 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     {
         "tool": "ha_config_get_yaml",
         "capability": "yaml_configuration_read",
-        "required_semantics": "One mapping-key path of configuration.yaml on disk, redacted, with !secret/!env_var as typed reference-name markers and a YAML 1.2 parse disclosure.",
-        "standard_ha_mcp_coverage": "reviewed_argument_constrained",
+        "required_semantics": "One mapping-key path of configuration.yaml on the read-only configuration mount as Home Assistant loads it (YAML 1.1; includes and packages followed inside the mount), redacted, with !secret/!env_var as typed reference-name markers that are never resolved, and the files read, includes followed, packages merged and what was not read disclosed.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable",
         "direct_ha_coverage": "not_used",
-        "selected_provider": "ha_mcp_delegated",
-        "completeness": "best_effort_redaction_partial_disclosed",
+        "selected_provider": "engineering",
+        "completeness": "partial_when_a_value_is_redacted_or_a_package_merge_or_unread_file_is_disclosed",
         "fallback_policy": "none",
-        "security_justification": "Engineering sends only file=configuration.yaml with include_parsed=true; include_content is false on 8.4.3 and 8.5.0, and true on 9.1.0, 9.1.2 and 9.2.0 only as transient input to a bounded, constructor-free YAML tag scan whose text is deleted from both response channels before projection and is never returned, logged or audited (tag loss or an unverifiable scan is disclosed as partial). Every other file and every credential-naming path is refused before dispatch. Optional per-version binding (8.4.3, 8.5.0, 9.1.0, 9.1.2, 9.2.0) is never default-admitted and is excluded from signed selections; the file siblings stay prohibited. Engineering makes no write or service call; the one accepted dependency (K1) is that the first call may make the component call POST ha_mcp_tools/get_caller_token and persist the admin caller token.",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": "ha-mcp-8.4.3-yaml-fragment-read-v1, ha-mcp-8.5.0-yaml-fragment-read-v1, ha-mcp-9.1.0-yaml-fragment-read-v1, ha-mcp-9.1.2-yaml-fragment-read-v1, ha-mcp-9.2.0-yaml-fragment-read-v1",
-        "dependencies": "ha_mcp_tools custom component; ha_mcp_filesystem_tools_flag",
-        "core_applicability": "core.basic_rest_read + core.basic_websocket_read, component routes unattested",
+        "security_justification": "The one native YAML reader of search/config_files.py: the confined open of the read-only configuration mount (realpath inside the mount, no symlink at the last component, regular files only, bounded bytes, depth, alias and file counts), the deny floor, a constructor-free loader that never builds an object and never resolves !secret or !env_var, secrets.yaml never opened, the shared redaction layer and a failed-closed seal. Arguments are closed to yaml_path and file=configuration.yaml before any read. Engineering makes no write, service call, Home Assistant call or upstream dispatch.",
+        "trust_mode": "reviewed_native_read",
+        "trust_profile": "yaml-config-read-v1",
+        "writes": "none",
+    },
+    {
+        "tool": "ha_get_skill_guide",
+        "capability": "skill_guide_read",
+        "required_semantics": "Best-practices skill, verbatim, digest-pinned, in three tiers, with source.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable",
+        "direct_ha_coverage": "not_used",
+        "selected_provider": "engineering",
+        "completeness": "complete_or_explicitly_shortened",
+        "fallback_policy": "none",
+        "security_justification": "Names match a closed, sha256-pinned manifest, never a path. No write, service call, network call or upstream dispatch.",
+        "trust_mode": "reviewed_native_read",
+        "trust_profile": "skill-guide-read-v1",
         "writes": "none",
     },
     {
         "tool": "list_dashboards",
         "capability": "dashboard_inventory",
-        "required_semantics": "Bounded storage-mode dashboard metadata from ha_config_get_dashboard(list_only=true).",
+        "required_semantics": "Bounded Core lovelace/dashboards/list metadata; default named separately.",
         "standard_ha_mcp_coverage": "unavailable",
-        "direct_ha_coverage": "not_used",
-        "selected_provider": "upstream_dashboard",
+        "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering",
         "completeness": "complete_or_explicitly_truncated",
         "fallback_policy": "none",
-        "security_justification": "The exact compiled dashboard-read contract family, with any exact release attestation authoritative when present, permits Engineering to construct only list_only=true with include_screenshot=false; the mixed upstream tool is not treated as globally read-only.",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": "ha_mcp_dashboard_read_v2",
+        "security_justification": "One fixed non-admin Core read, lovelace/dashboards/list; no write, service call, upstream dispatch or fallback.",
+        "trust_mode": "reviewed_native_read",
+        "trust_profile": "dashboard-read-v1",
     },
     {
         "tool": "get_dashboard_config",
         "capability": "dashboard_configuration_evidence",
         "required_semantics": "Exact dashboard configuration read by canonical URL path with a verified upstream-compatible optimistic-lock hash, a distinct full Engineering evidence hash, and bounded response handling; an optional view or card-path slice is cut from the verified, sanitized whole and keeps both whole-configuration hashes.",
         "standard_ha_mcp_coverage": "unavailable",
-        "direct_ha_coverage": "not_used",
-        "selected_provider": "upstream_dashboard",
+        "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering",
         "completeness": "complete_or_explicitly_unavailable",
         "fallback_policy": "none",
-        "security_justification": "The exact compiled dashboard-read contract family, with any exact release attestation authoritative when present, permits Engineering to construct only an exact URL-path read with include_screenshot=false; rendering, preferences, mutation, and service calls remain unreachable.",
-        "trust_mode": "reviewed_argument_constrained",
-        "trust_profile": "ha_mcp_dashboard_read_v2",
+        "security_justification": "Fixed non-admin Core reads (list, lovelace/config); YAML dashboards: read-only mount file read. No mutation, service call, fallback or upstream dispatch.",
+        "trust_mode": "reviewed_native_read",
+        "trust_profile": "dashboard-read-v1",
     },
     {
         "tool": "handoff_generation",

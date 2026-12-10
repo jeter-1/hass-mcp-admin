@@ -1,5 +1,20 @@
 # Ordinary helper value control
 
+> **HAMCP-638 (2.16.0): native Core provider.** `control_helper` no longer calls ha-mcp.
+> A new request reads the entity with one Core REST state read, checks the
+> reviewed service against Core's WebSocket `get_services` table, and sends one
+> closed `call_service` payload (the entity is a `target`, never service data)
+> over the Core WebSocket, once and never retried. The state readback, not the
+> send result, decides success; a Core rejection after the send is
+> indeterminate and reconciled by that readback. No ha-mcp tool, catalog, release
+> registry, transport, authority token or provider lock is involved, so an
+> unrelated ha-mcp change cannot affect it. The new receipts carry the native
+> contract `core-native-single-helper-value-v1`. Receipts written by the earlier ha-mcp path keep their
+> contract string: their state stays readable for recovery, but they can never be
+> prepared or dispatched again (`contract_retired`), and a plan made before the
+> upgrade must be planned again. The text below that names ha-mcp tools,
+> versions and hashes describes those retired contracts and is historical.
+
 `control_helper` changes one exact helper's value through the public Engineering
 connector and its reviewed internal ha-mcp provider (HAMCP-311). Helper value
 changes are ordinary runtime control, like a switch: there is no plan, no

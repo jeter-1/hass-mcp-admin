@@ -17,6 +17,7 @@ Synthetic values only; nothing is contacted.
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import sys
 import unittest
 
@@ -36,7 +37,7 @@ from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
 
 # tool name -> (contract constant, schema, reads, row list key, identity, Core command or path)
 PROPOSED = {
-    "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v1", ("config_entries", "log_levels"),
+    "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v1", ("config_entries", "log_levels", "config_entry_subentries"),
                             "config_entries", "entry_id", "config_entries/get"),
     "list_repairs": ("REPAIRS", "repair-list-v1", ("repair_issues",), "repairs", "repair_id",
                      "repairs/list_issues"),
@@ -398,6 +399,8 @@ class Persons(Base):
         self.assertEqual((rows["person_a"]["has_user"], rows["person_a"]["has_picture"]), (True, True))
         self.assertEqual((rows["person_b"]["has_user"], rows["person_b"]["has_picture"]), (False, False))
         self.assertEqual(rows["person_a"]["device_trackers"], ["device_tracker.synthetic_a"])
+        self.assertEqual((rows["person_a"]["device_trackers_truncated"], rows["person_b"]["device_trackers_truncated"]),
+                         (False, False))
 
     async def test_user_id_and_picture_path_never_reach_the_reply(self):
         text = repr(await self.run_list())
@@ -422,7 +425,64 @@ class Persons(Base):
         reply = await self.run_list()
         row = {row["person_id"]: row for row in reply["persons"]}["person_a"]
         self.assertEqual(len(row["device_trackers"]), contracts.MAX_MEMBERS)
+        self.assertTrue(row["device_trackers_truncated"])
         self.assertEqual(reply["completeness"], "partial")
+        self.assertIn("member_list_truncated", reply["partial_reasons"])
+
+    def tracker_ids(self, count, length, longer=0):
+        """``count`` distinct tracker ids of ``length`` characters, the first
+        ``longer`` of them one character longer (a row size in 1-character steps)."""
+
+        return [f"device_tracker.{index:04d}".ljust(length + (1 if index < longer else 0), "x")
+                for index in range(count)]
+
+    async def person_reply(self, name, trackers):
+        self.values["person/list"] = {"storage": [{"id": "person_big", "name": name,
+                                                   "device_trackers": trackers}], "config": []}
+        return await self.run_list()
+
+    def assert_person_kept(self, reply, redacted=False):
+        self.assertEqual(reply.get("omitted_ids", []), [])
+        [row] = reply["persons"]
+        self.assertEqual(row["person_id"], "person_big")
+        self.assertEqual(row["device_trackers_truncated"], len(row["device_trackers"]) < 1000)
+        self.assertEqual(reply["completeness"],
+                         "partial" if row["device_trackers_truncated"] or redacted else "complete")
+        self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), 60_000)
+        return row
+
+    async def test_a_person_with_1000_long_trackers_is_cut_not_dropped(self):
+        """HAMCP601-R3: a person row over the page is cut to a prefix, named
+        truncated, and never dropped and reported complete."""
+
+        reply = await self.person_reply("Synthetic Big", self.tracker_ids(1000, 80))
+        row = self.assert_person_kept(reply)
+        self.assertTrue(row["device_trackers_truncated"] and 0 < len(row["device_trackers"]) < 1000)
+        self.assertIn("member_list_truncated", reply["partial_reasons"])
+
+    async def test_no_person_row_size_around_the_page_edge_is_dropped(self):
+        """1000 trackers of 52 characters, 0 to 999 of them one character
+        longer: the row size walks in 10-character steps through the window where
+        the row fits an empty page head but not the real one."""
+
+        for secret in (False, True):
+            for longer in range(0, 1000, 10):
+                with self.subTest(secret=secret, longer=longer):
+                    name = f"Kitchen {SECRET}" if secret else "Synthetic Big"
+                    reply = await self.person_reply(name, self.tracker_ids(1000, 52, longer))
+                    row = self.assert_person_kept(reply, redacted=secret)
+                    self.assertGreater(len(row["device_trackers"]), 950)
+                    if secret:
+                        self.assertGreaterEqual(reply["redaction"]["redacted_field_count"], 1)
+                        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+                        self.assertNotIn(SECRET, json.dumps(reply))
+
+    async def test_a_person_whose_name_is_redacted_beside_an_over_long_tracker_list_is_cut_and_counted(self):
+        reply = await self.person_reply(f"Kitchen {SECRET}", self.tracker_ids(1000, 80))
+        row = self.assert_person_kept(reply, redacted=True)
+        self.assertTrue(row["device_trackers_truncated"] and 0 < len(row["device_trackers"]) < 1000)
+        self.assertGreaterEqual(reply["redaction"]["redacted_field_count"], 1)
+        self.assertNotIn(SECRET, json.dumps(reply))
         self.assertIn("member_list_truncated", reply["partial_reasons"])
 
 
