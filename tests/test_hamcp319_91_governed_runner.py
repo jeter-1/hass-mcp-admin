@@ -1068,6 +1068,21 @@ class FakeCoreEvents(governed.CoreEvents):
             "service_data": {"entity_id": [entity] if listed else entity}}}})
 
 
+class OrderedCoreEvents(FakeCoreEvents):
+    """Records whether the earlier-stage events were drained (settled) before the case window was marked."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    async def settle(self):
+        self.calls.append("settle")
+
+    def mark_saves(self):
+        self.calls.append("mark")
+        return super().mark_saves()
+
+
 class FakeTypedSession:
     """Synthetic Engineering MCP for the public typed flow.
 
@@ -1154,7 +1169,7 @@ class FlowHarness(Harness):
                       events="live", relay="live", earlier=False):
         plan, evidence = self.flow_plan(stage, stage.dashboard_case)
         proxy = FakeProxy()
-        feed = {"live": lambda: FakeCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
+        feed = {"live": lambda: FakeCoreEvents(), "ordered": lambda: OrderedCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
                 "dead": self.dead_feed, "missing": lambda: None}[events]()
         # ``relay``: live, dead (stopped serving), broken (an unreadable stream), missing (no relay at all).
         carrier = None if relay == "missing" else FakeCoreRelay(live=relay != "dead")
@@ -1173,8 +1188,8 @@ class FlowHarness(Harness):
         async def host_probe(_plan_id):
             return 403
 
-        during = (lambda: session.save(governed.DASHBOARD_URL_PATH, rejected=True)) \
-            if save_fault == "rejected_verify_core" else None
+        during = {"rejected_verify_core": lambda: session.save(governed.DASHBOARD_URL_PATH, rejected=True),
+                  "rejected_other_verify_core": lambda: session.save("energy", rejected=True)}.get(save_fault)
         flow = governed.dashboard_flow(plan, stage, session, proxy, FakeCoreSocket(during), ingress, host_probe,
                                        feed, carrier)
         with unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
@@ -1203,7 +1218,7 @@ class FlowHarness(Harness):
         proxy = FakeProxy()
         session = FakeTypedSession(proxy, stage, self.core_version, bad, polled, envelope)
         # "live" is a subscribed Core event feed, "unsubscribed" one that never subscribed, "missing" none at all.
-        feed = {"live": lambda: FakeCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
+        feed = {"live": lambda: FakeCoreEvents(), "ordered": lambda: OrderedCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
                 "stale": self.stale_feed, "missing": lambda: None}[events]()
         session.events, session.event_fault = feed, event_fault
         flow = governed.typed_flow(plan, stage, session, proxy, "http://127.0.0.1:1", "synthetic-token", feed)
@@ -1358,7 +1373,8 @@ class EnvelopeFlowTests(FlowHarness):
     def test_an_authorized_save_then_a_rejected_extra_during_verification_fails_the_case_and_the_gate(self):
         # Codex r3 probe 2: the final count used to be taken before the task read and both readbacks.
         for fault, accepted in (("rejected_verify_task", False), ("rejected_verify_task", True),
-                                ("rejected_verify_config", False), ("rejected_verify_core", False)):
+                                ("rejected_verify_config", False), ("rejected_verify_core", False),
+                                ("rejected_other_verify_core", False)):
             with self.subTest(fault=fault, accepted=accepted):
                 self.setUp()
                 result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault=fault,
@@ -1369,6 +1385,12 @@ class EnvelopeFlowTests(FlowHarness):
                 final = evidence[DASH]["operations"][-1]["facts"]
                 self.assertEqual((final["native_saves_any"], final["native_save_commands_any"]), (1, 2))
                 self.assertEqual(result["gate_code"], 1)
+
+    def test_the_case_window_opens_only_after_earlier_stage_events_are_drained(self):
+        result, evidence, session = self.run_dashboard(NINETY_ONE_STAGE, events="ordered", earlier=True)
+        self.assert_accepted(result, DASH)
+        calls = session.events.calls
+        self.assertEqual(calls[:2], ["settle", "mark"])
 
     def test_the_final_count_follows_the_core_readback_and_equals_the_one_approved_save(self):
         result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE)
