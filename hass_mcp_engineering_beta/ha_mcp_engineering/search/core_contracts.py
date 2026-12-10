@@ -240,7 +240,9 @@ MAX_ITEMS = 20_000
 MAX_BATCH_ITEMS = 4_096
 # ha-mcp 9.2.0 ``_GET_ENTRIES_CHUNK_SIZE`` (``tools/smart_search/_entities.py:27``).
 GET_ENTRIES_CHUNK = 500
-# HAMCP-634: ids per exposure ``get_entries`` request (``MAX_ENTITY_LOOKUP_IDS``).
+# HAMCP-634: ids per exposure ``get_entries`` request. A constant of its own: it equalled
+# ``MAX_ENTITY_LOOKUP_IDS`` when drafted; that cap is 100 since HAMCP-601 D43 and this
+# value does not follow it.
 EXPOSURE_CHUNK = 50
 # ``governance/dashboard_metadata.py`` ``MAX_DASHBOARDS``: one search reads
 # at most this many listed dashboards' configurations and discloses the rest.
