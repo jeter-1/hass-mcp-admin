@@ -1,6 +1,6 @@
 """HAMCP-592 A1 and A7: the native entity-registry lookup and the floors view.
 
-A1 extends ``list_entity_registry`` with an exact lookup (``entity_ids``, 1-50
+A1 extends ``list_entity_registry`` with an exact lookup (``entity_ids``, 1-100
 ids, read with ``config/entity_registry/get_entries``) and a ``unique_id``
 resolver (optionally narrowed by ``domain`` and ``platform``). A lookup row
 carries the registry fields ``ha_get_entity`` serves, Core's raw name as
@@ -391,7 +391,7 @@ class EntityRefusalTests(RegistryTestCase):
             ({"entity_ids": [ENTITY], "domain": "light"}, "domain", "not_allowed_with_entity_ids"),
             ({"entity_ids": [ENTITY], "platform": "hue"}, "platform", "not_allowed_with_entity_ids"),
             ({"entity_ids": []}, "entity_ids", "count_out_of_range"),
-            ({"entity_ids": [f"light.synthetic_{n}" for n in range(51)]}, "entity_ids",
+            ({"entity_ids": [f"light.synthetic_{n}" for n in range(101)]}, "entity_ids",
              "count_out_of_range"),
             ({"entity_ids": ["Light.Synthetic"]}, "entity_ids", "not_an_entity_id"),
             ({"entity_ids": ["light.synthetic__lamp"]}, "entity_ids", "not_an_entity_id"),
@@ -417,7 +417,7 @@ class EntityRefusalTests(RegistryTestCase):
             ({"entity_ids": [ENTITY], "query": "lamp", "domain": "light"}, "query",
              "not_allowed_with_lookup"),
             ({"entity_ids": [], "domain": "light"}, "domain", "not_allowed_with_entity_ids"),
-            ({"entity_ids": ["Light.Synthetic"] * 51}, "entity_ids", "count_out_of_range"),
+            ({"entity_ids": ["Light.Synthetic"] * 101}, "entity_ids", "count_out_of_range"),
             ({"unique_id": "x" * 256, "domain": "Light"}, "unique_id", "invalid"),
             ({"domain": "Light", "platform": "synthetic platform"}, "domain", "invalid"),
         ]
@@ -425,13 +425,13 @@ class EntityRefusalTests(RegistryTestCase):
             with self.subTest(kwargs=str(kwargs)[:80]):
                 await self.refused(lambda: call(**kwargs), field, reason)
 
-    async def test_fifty_ids_are_accepted(self):
-        ids = [f"light.synthetic_{n}" for n in range(50)]
+    async def test_one_hundred_ids_are_accepted(self):
+        ids = [f"light.synthetic_{n}" for n in range(100)]
         reply, _, ws = await native(
             lambda: compatibility.list_entity_registry(entity_ids=ids),
             ws_map={GET_ENTRIES: {entity_id: None for entity_id in ids}})
-        self.assertEqual(len(ws.await_args_list[0].args[0]["entity_ids"]), 50)
-        self.assertEqual(len(reply["data"]["errors"]), 50)
+        self.assertEqual(len(ws.await_args_list[0].args[0]["entity_ids"]), 100)
+        self.assertEqual(len(reply["data"]["errors"]), 100)
 
 
 class EntityMalformedTests(RegistryTestCase):
