@@ -1,6 +1,7 @@
 """Observable Home Assistant WebSocket transport with safe error mapping."""
 
 import asyncio
+import contextlib
 import json
 import re
 import time
@@ -109,6 +110,41 @@ SYSTEM_HEALTH_FRAME_BYTES = 262_144
 SYSTEM_HEALTH_BYTES = 1_048_576
 SYSTEM_HEALTH_FRAMES = 256  # every frame, the two auth frames included
 _EVENT_KEYS = frozenset({"id", "type", "event"})
+# HAMCP-646: the bounded ``render_template`` subscription (listeners).
+TEMPLATE_RENDER_COMMAND = "render_template"
+TEMPLATE_RENDER_SECONDS = 3.0
+TEMPLATE_RENDER_MAX_SECONDS = 10.0
+TEMPLATE_RENDER_FRAMES = 32  # every frame, the two auth frames included
+_TEMPLATE_LISTENER_FLAGS = ("all", "time")
+_TEMPLATE_LISTENER_LISTS = ("domains", "entities")
+
+
+# HAMCP-646: marks the ``HomeAssistantUnavailableError`` raised when the request's
+# dispatch authority ended during a template read. Every other handler sees an
+# unavailable error; a caller that keeps a reply when the transport is merely
+# unavailable must not keep it when authority is gone, so it checks this flag
+# first and propagates. An attribute, not a class: the package's exception
+# classes are a closed, pinned set (HAMCP-570).
+DISPATCH_AUTHORITY_LOST = "dispatch_authority_lost"
+
+
+@contextlib.asynccontextmanager
+async def _closing_within(connecting, bound):
+    """HAMCP-646: an open WebSocket whose close, the close-frame write included, takes ``bound``.
+
+    aiohttp applies ``ws_close`` only to reading the peer's close reply; the write
+    of the close frame before it has no timeout and can wait on a peer that stopped
+    reading. After an outer ``asyncio.timeout`` has fired nothing else bounds it.
+    """
+
+    websocket = await connecting
+    try:
+        yield websocket
+    finally:
+        try:
+            await asyncio.wait_for(websocket.close(), bound)
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError, TimeoutError, RuntimeError):
+            pass  # the transport is released either way; nothing here may outlast the bound
 
 
 class HomeAssistantWebSocketClient:
@@ -463,6 +499,319 @@ class HomeAssistantWebSocketClient:
         # The connection is closed; nothing is published without authority.
         authorized()
         return {"initial": initial, "updates": updates, "finished": not timed_out}
+
+    def _require_template_authority(self):
+        """Raise the flagged ``HomeAssistantUnavailableError`` unless dispatch authority holds."""
+
+        telemetry = current_telemetry()
+        if (telemetry is None or telemetry.core_dispatch_authorizer is None
+                or not telemetry.authorize_core_dispatch()):
+            if telemetry is not None:
+                telemetry.error_code = ErrorCode.PROVIDER_UNAVAILABLE.value
+            lost = HomeAssistantUnavailableError(details=self._error_details(TEMPLATE_RENDER_COMMAND))
+            setattr(lost, DISPATCH_AUTHORITY_LOST, True)
+            raise lost
+
+    async def read_template_render(
+        self, template: str, *, seconds: float = TEMPLATE_RENDER_SECONDS
+    ) -> dict:
+        """HAMCP-646: ``_read_template_render``, with authority revalidated behind a listener failure.
+
+        A caller keeps its REST reply when this read fails as an API error, a
+        timeout or an unreachable Core (the listeners are then missing, not the
+        reply). Authority is checked before the connection, after auth and after
+        the close, but a failure leaves before the last check. So the failure is
+        re-checked here: a lost authority raises the flagged
+        ``HomeAssistantUnavailableError`` ahead of it, and nothing is kept.
+        """
+
+        try:
+            return await self._read_template_render(template, seconds=seconds)
+        except (HomeAssistantApiError, HomeAssistantTimeoutError, HomeAssistantUnavailableError) as failure:
+            if not getattr(failure, DISPATCH_AUTHORITY_LOST, False):
+                self._require_template_authority()
+            raise
+
+    async def _read_template_render(
+        self, template: str, *, seconds: float = TEMPLATE_RENDER_SECONDS
+    ) -> dict:
+        """HAMCP-646: one bounded ``render_template`` subscription, for its listeners.
+
+        Core reports which entities, domains and time a template tracks only
+        on this subscription; REST ``POST /template`` cannot. One connection
+        and one subscription; no retry or redirect. The read stops at the
+        first verdict event, at ``seconds`` or at the first frame past a cap.
+        Once Core has accepted the command, every exit sends one explicit
+        ``unsubscribe_events`` for it before the close (the subscription is
+        released, not abandoned); a refused command registered nothing, so
+        none is sent. The connection is never reused. Returns
+        ``{"result", "listeners"}`` from the verdict, ``listeners`` checked
+        to be ``{"all", "time"}`` booleans and ``{"domains", "entities"}``
+        string lists. An ERROR event, a refusal, an unexpected frame or the
+        frame cap is ``HomeAssistantApiError``; no verdict by ``seconds``
+        is ``HomeAssistantTimeoutError``. Core's error text is not carried.
+
+        Core awaits a template preflight (it may send WARNING events) before
+        it registers the subscription and sends the result, and a close in
+        that window leaves the registration behind. So WARNING events before
+        the result are read and dropped, and any exit before the result (a
+        cancel included) reads on until the command's deadline plus one grace
+        for it; when Core accepted the command the unsubscribe is sent. The
+        command's own ``timeout`` makes Core end its preflight within
+        ``seconds`` of receiving it, so that read covers it. The command's
+        deadline never passes ``seconds + 2 * grace`` after the call began: a
+        slow connect or auth shortens the ``timeout`` it sends to what is
+        left. Each cleanup step (the late-result read, the unsubscribe, the
+        close with its frame write) has its own grace. Worst case is
+        ``seconds + 5 * grace``: the ``seconds + 2 * grace`` bound, then the
+        three steps. The cleanup starts by disarming that bound when an early
+        exit left it armed, so it cannot cut the late-result read short; the
+        steps' own graces bound it from there. A preflight that outlasts the
+        command's own ``timeout`` (a stalled Core event loop) can still
+        register after the close; nothing here can release it.
+
+        Dispatch authority is checked before the connection, after auth and
+        after the close; a lost authority is a ``HomeAssistantUnavailableError``
+        flagged ``DISPATCH_AUTHORITY_LOST``, which the caller must not
+        confuse with an unreachable Core. The template may be empty.
+        """
+
+        import math
+
+        if (type(seconds) not in (int, float) or not math.isfinite(seconds)
+                or not 0 < seconds <= TEMPLATE_RENDER_MAX_SECONDS):
+            raise ValueError("seconds")
+        if type(template) is not str:
+            raise ValueError("template")
+        category = TEMPLATE_RENDER_COMMAND
+        telemetry = current_telemetry()
+        grace = min(1.0, float(seconds))
+
+        def authorized():
+            self._require_template_authority()
+
+        def malformed():
+            self._set_error(ErrorCode.HA_API_ERROR)
+            return HomeAssistantApiError(
+                details=self._error_details(category, provider_response_received=True))
+
+        def warning_event(message):
+            body = message.get("event")
+            return (frozenset(message) == _EVENT_KEYS and message["type"] == "event"
+                    and type(message["id"]) is int and message["id"] == 1 and type(body) is dict
+                    and body.get("level") == "WARNING" and type(body.get("error")) is str
+                    and "listeners" not in body)
+
+        def pairs(items):
+            result = {}
+            for key, value in items:
+                if key in result:
+                    raise ValueError("duplicate key")
+                result[key] = value
+            return result
+
+        def constant(_value):
+            raise ValueError("constant")
+
+        def float_value(value):
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise ValueError("float")
+            return parsed
+
+        def checked_listeners(value):
+            if type(value) is not dict or set(value) != {*_TEMPLATE_LISTENER_FLAGS, *_TEMPLATE_LISTENER_LISTS}:
+                raise malformed()
+            if any(type(value[key]) is not bool for key in _TEMPLATE_LISTENER_FLAGS):
+                raise malformed()
+            for key in _TEMPLATE_LISTENER_LISTS:
+                if type(value[key]) is not list or any(type(item) is not str for item in value[key]):
+                    raise malformed()
+            return value
+
+        async def no_retry(request, handler):
+            try:
+                return await handler(request)
+            except (aiohttp.ClientOSError, aiohttp.ServerDisconnectedError):
+                raise aiohttp.ClientConnectionError() from None
+
+        async def reject_redirect(*_args):
+            raise aiohttp.ClientConnectionError()
+
+        authorized()
+        started = time.perf_counter()
+        telemetry.begin_ha_attempt(started)
+        trace = aiohttp.TraceConfig()
+        trace.on_request_redirect.append(reject_redirect)
+        loop = asyncio.get_running_loop()
+        bound_end = loop.time() + seconds + 2 * grace
+        frames = 0
+        consumed = 0
+        verdict = None
+        timed_out = False
+        try:
+            # One bound over every step, the connect and the auth writes included (aiohttp's
+            # send has no timeout of its own). The cleanup in the ``finally`` below runs after
+            # it has fired, each step on its own grace: the late-result read, the unsubscribe
+            # and the close.
+            async with asyncio.timeout(seconds + 2 * grace) as outer:
+                async with aiohttp.ClientSession(
+                    timeout=aiohttp.ClientTimeout(total=seconds + grace), trust_env=False,
+                    auto_decompress=False, middlewares=(no_retry,), trace_configs=[trace],
+                ) as session:
+                    async with _closing_within(session.ws_connect(
+                        self.settings.websocket_url, max_msg_size=SYSTEM_HEALTH_FRAME_BYTES + 1,
+                        autoping=False, compress=0,
+                        timeout=aiohttp.ClientWSTimeout(ws_receive=seconds + grace, ws_close=grace),
+                    ), grace) as websocket:
+                        async def receive(limit=SYSTEM_HEALTH_FRAME_BYTES):
+                            nonlocal frames, consumed
+                            frames += 1
+                            if frames > TEMPLATE_RENDER_FRAMES:
+                                raise malformed()
+                            frame = await websocket.receive()
+                            if frame.type != aiohttp.WSMsgType.TEXT:
+                                # MESSAGE_TOO_BIG, a close or a binary frame.
+                                raise malformed()
+                            size = len(frame.data.encode("utf-8"))
+                            consumed += size
+                            if size > limit or consumed > SYSTEM_HEALTH_BYTES:
+                                raise malformed()
+                            try:
+                                data = json.loads(frame.data, object_pairs_hook=pairs,
+                                                  parse_constant=constant, parse_float=float_value)
+                            except (ValueError, TypeError, RecursionError):
+                                raise malformed() from None
+                            if type(data) is not dict:
+                                raise malformed()
+                            return data
+
+                        greeting = await receive(SYSTEM_HEALTH_AUTH_BYTES)
+                        if greeting.get("type") != "auth_required":
+                            raise malformed()
+                        await websocket.send_json({"type": "auth", "access_token": self.settings.ha_token})
+                        auth = await receive(SYSTEM_HEALTH_AUTH_BYTES)
+                        if auth.get("type") != "auth_ok":
+                            self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                            # HAMCP-181 b2-A: the command frame is not written.
+                            raise AuthorizationError(details=self._error_details(category), call_not_sent=True)
+                        authorized()
+                        # Core ends its preflight ``timeout`` after it receives the command, so
+                        # no registration can come later than this deadline (plus the network).
+                        # A slow connect or auth leaves less than ``seconds`` before the outer
+                        # bound; the command then asks for what is left, never more.
+                        now = loop.time()
+                        remaining = min(seconds, bound_end - now)
+                        if remaining <= 0:
+                            raise asyncio.TimeoutError
+                        command_timeout = float(seconds) if remaining >= seconds else remaining
+                        deadline = now + remaining
+                        sent = resolved = subscribed = False
+
+                        async def settle():
+                            # Core awaits its template preflight before it registers the
+                            # subscription and sends the result. A close during that wait
+                            # leaves the registration behind, so an exit before the result
+                            # reads on until the command's deadline plus the grace, to release
+                            # it. True when Core accepted the command.
+                            end = max(loop.time(), deadline) + grace
+                            try:
+                                while True:
+                                    late = await asyncio.wait_for(receive(), max(0.0, end - loop.time()))
+                                    if late.get("type") == "result":
+                                        return (late.get("id") == 1 and type(late.get("id")) is int
+                                                and late.get("success") is True)
+                                    if not warning_event(late):
+                                        return False
+                            except Exception:
+                                return False
+
+                        try:
+                            sent = True
+                            await websocket.send_json({
+                                "id": 1, "type": TEMPLATE_RENDER_COMMAND, "template": template,
+                                "timeout": command_timeout, "report_errors": True})
+                            while True:
+                                message = await asyncio.wait_for(receive(), deadline - loop.time())
+                                if message.get("type") == "event" and warning_event(message):
+                                    continue  # a preflight warning, counted by the frame cap, never carried
+                                break
+                            if (message.get("type") != "result" or type(message.get("id")) is not int
+                                    or message["id"] != 1 or type(message.get("success")) is not bool):
+                                raise malformed()
+                            resolved = True
+                            if message["success"] is False:
+                                # Core registers the subscription only after a successful
+                                # setup: a refused command has nothing to release.
+                                error = message.get("error")
+                                code = error.get("code") if type(error) is dict else None
+                                if code in ("unauthorized", "forbidden"):
+                                    self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                                    raise AuthorizationError(
+                                        details=self._error_details(category, provider_response_received=True))
+                                raise malformed()
+                            subscribed = True
+                            if "result" not in message or "error" in message:
+                                raise malformed()
+                            while verdict is None:
+                                message = await asyncio.wait_for(receive(), deadline - loop.time())
+                                body = message.get("event")
+                                if (frozenset(message) != _EVENT_KEYS or message["type"] != "event"
+                                        or type(message["id"]) is not int or message["id"] != 1
+                                        or type(body) is not dict):
+                                    raise malformed()
+                                if "listeners" in body:
+                                    if "error" in body or "result" not in body:
+                                        raise malformed()
+                                    verdict = {"result": body["result"],
+                                               "listeners": checked_listeners(body["listeners"])}
+                                elif body.get("level") == "WARNING" and type(body.get("error")) is str:
+                                    continue  # counted by the frame cap, never carried
+                                else:
+                                    # An ERROR-level event or any other shape: no verdict.
+                                    raise malformed()
+                        finally:
+                            if sent and not websocket.closed:
+                                # An exit before the bound fired (a cancel, an unexpected frame)
+                                # leaves it armed: it would cut the late-result read short and
+                                # close before Core registers. The cleanup below has its own
+                                # bounds, so the bound is done once it starts. When it has fired
+                                # already, nothing is left to disarm.
+                                if not outer.expired():
+                                    outer.reschedule(None)
+                                if not resolved:
+                                    subscribed = await settle()
+                                if subscribed:
+                                    try:
+                                        await asyncio.wait_for(websocket.send_json({
+                                            "id": 2, "type": "unsubscribe_events", "subscription": 1}), grace)
+                                    except (aiohttp.ClientError, OSError, asyncio.TimeoutError, TimeoutError,
+                                            RuntimeError):
+                                        pass  # the close below still ends the subscription
+        except EngineeringServerError:
+            raise
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            timed_out = True
+            self._set_error(ErrorCode.HA_TIMEOUT)
+            raise HomeAssistantTimeoutError(details=self._error_details(category)) from exc
+        except aiohttp.WSServerHandshakeError as exc:
+            status = int(exc.status)
+            if status in {401, 403}:
+                self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
+                raise AuthorizationError(details=self._error_details(category, status=status),
+                                         call_not_sent=True) from None
+            self._set_error(ErrorCode.HA_API_ERROR)
+            raise HomeAssistantApiError(details=self._error_details(category, status=status)) from None
+        except (aiohttp.ClientError, OSError) as exc:
+            self._set_error(ErrorCode.HA_UNAVAILABLE)
+            raise HomeAssistantUnavailableError(details=self._error_details(category)) from exc
+        except (ValueError, TypeError, RecursionError):
+            raise malformed() from None
+        finally:
+            self._record(started, category, timeout=timed_out)
+        # The connection is closed; nothing is published without authority.
+        authorized()
+        return verdict
 
     async def command(self, payload: dict) -> Any:
         category = self._category(payload)

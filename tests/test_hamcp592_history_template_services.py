@@ -745,10 +745,16 @@ class RenderTemplateTests(Case):
     async def test_the_rendered_text_is_returned_in_the_envelope_unparsed(self):
         for rendered in ("2", "[1, 2]", "  on\n", "{\"a\": 1}", ""):
             with self.subTest(rendered=rendered):
-                reply, rest, _ = await served(lambda: compatibility.render_template("{{ x }}"),
-                                              rest_map={"/template": rendered})
-                self.assertEqual(reply["data"],
-                                 {"success": True, "result": rendered, "template": "{{ x }}"})
+                listeners = {"all": False, "domains": [], "entities": ["sensor.synthetic"],
+                             "time": False}
+                ws = type("Ws", (), {"read_template_render": AsyncMock(
+                    return_value={"result": rendered, "listeners": listeners})})()
+                with patch.object(compatibility, "WEBSOCKET_CLIENT", new=ws):
+                    reply, rest, _ = await served(lambda: compatibility.render_template("{{ x }}"),
+                                                  rest_map={"/template": rendered})
+                # HAMCP-646: the REST text stays unparsed; the listeners join it.
+                self.assertEqual(reply["data"], {"success": True, "result": rendered,
+                                                 "template": "{{ x }}", "listeners": listeners})
                 self.assertEqual(rest.await_args_list[0].args[2], {"template": "{{ x }}"})
                 self.assertIs(rest.await_args_list[0].kwargs["raw"], True)
 

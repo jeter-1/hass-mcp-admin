@@ -174,12 +174,13 @@ HISTORY_INPUTS = {
 # ----- A3 ha_eval_template / render_template ----------------------------------
 
 # HAMCP-592 A3 (sheet B5: "REST + envelope, listeners and timeout as accepted
-# differences").
+# differences"). HAMCP-646 serves the listeners (Core's WebSocket render), so
+# that row is parity; the timeout and the error report stay named gaps.
 TEMPLATE = {
     "result": ("data.result", PARITY),
     "template": ("data.template", PARITY),
     "success": ("data.success", PARITY),
-    "listeners": (None, "listeners"),
+    "listeners": ("data.listeners", PARITY),
     **envelope("unavailable_fields"),
 }
 TEMPLATE_NATIVE_ONLY = set()
@@ -438,7 +439,7 @@ VERDICT = "GAPS"
 GAPS = {
     "A1": sorted({ENVELOPE}),
     "A2": sorted({"guidance_text", ENVELOPE}),
-    "A3": sorted({"listeners", "error_report", "timeout", ENVELOPE}),
+    "A3": sorted({"error_report", "timeout", ENVELOPE}),
     "A4": sorted({"request_echoes", ENVELOPE}),
     "A5": sorted({"script_ids", "normalized_timestamps", "guidance_text", ENVELOPE}),
     "A6": sorted({"file_stem_name", "list_count", "request_echoes", "used_by", "yaml_source",
@@ -620,7 +621,7 @@ class MatrixShapeTests(unittest.TestCase):
     def test_verdict_is_gaps_with_the_exact_lists(self):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual({pair: len(names) for pair, names in GAPS.items()},
-                         {"A1": 1, "A2": 2, "A3": 4, "A4": 2, "A5": 4, "A6": 6, "A7": 2,
+                         {"A1": 1, "A2": 2, "A3": 3, "A4": 2, "A5": 4, "A6": 6, "A7": 2,
                           "A8": 4, "A9": 2})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
         self.assertEqual(NATIVE["A4"], ("get_script_config",))
@@ -826,9 +827,14 @@ class A3TemplateTests(DelegatedBase):
         arguments, structured = self.fixture("row_10_template")
         return arguments, await self.delegated(cfg.TEMPLATE, arguments, structured)
 
-    async def read(self, arguments, rendered):
-        return await native(lambda: compatibility.render_template(arguments["template"]),
-                            rest_map={"/template": rendered})
+    async def read(self, arguments, rendered, listeners=None):
+        # The WebSocket render serves Core's listeners; the fake passes through
+        # whatever the delegated reply carried so the two are compared on data.
+        ws = type("Ws", (), {"read_template_render": AsyncMock(
+            return_value={"result": rendered, "listeners": listeners or {}})})()
+        with patch.object(compatibility, "WEBSOCKET_CLIENT", new=ws):
+            return await native(lambda: compatibility.render_template(arguments["template"]),
+                                rest_map={"/template": rendered})
 
     async def test_reply_has_a_row_per_field(self):
         _, data = await self.delegated_template()
@@ -836,7 +842,7 @@ class A3TemplateTests(DelegatedBase):
 
     async def test_parity_rows_serve_equal_values(self):
         arguments, data = await self.delegated_template()
-        reply, rest, _ = await self.read(arguments, data["result"])
+        reply, rest, _ = await self.read(arguments, data["result"], data["listeners"])
         rest.assert_awaited_once()
         self.assertEqual(rest.await_args.args[2], {"template": arguments["template"]})
         self.assert_parity(data, reply, TEMPLATE, TEMPLATE_NATIVE_ONLY)
@@ -851,12 +857,13 @@ class A3TemplateTests(DelegatedBase):
         reply, _, _ = await self.read(arguments, data["result"])
         self.assertEqual((data["result"], reply["data"]["result"]), ("2", "2"))
 
-    async def test_listeners_gap(self):
-        # Core's REST render reports no listeners; only its WebSocket render does.
-        _, data = await self.delegated_template()
+    async def test_listeners_are_served_from_the_websocket_render(self):
+        # HAMCP-646: Core's REST render reports no listeners; its WebSocket
+        # render does, and the native read serves them beside the REST text.
+        arguments, data = await self.delegated_template()
         self.assertIn("listeners", data)
-        self.assertNotIn("render_template_listeners",
-                         json.dumps(native_tools()["render_template"].parameters))
+        reply, _, _ = await self.read(arguments, data["result"], data["listeners"])
+        self.assertEqual(reply["data"]["listeners"], data["listeners"])
 
 
 # ----- A4 ---------------------------------------------------------------------
