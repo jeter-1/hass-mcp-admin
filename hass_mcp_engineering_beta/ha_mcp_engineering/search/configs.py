@@ -640,9 +640,12 @@ async def search_configs(request: ConfigRequest, *, states: StateRows, sources: 
     if "helper" in types:
         results["helper"] = _storage_helpers(request, sources, reasons)
         # HAMCP-643: flow helpers, over the config entries the engine read.
-        results["helper"].extend(flow_helpers.search_rows(
+        flow_rows = flow_helpers.search_rows(
             source_result(sources, "config_entries"), options, query=request.query,
-            exact_match=request.exact_match, reasons=reasons))
+            exact_match=request.exact_match, reasons=reasons)
+        results["helper"].extend(flow_rows)
+        if flow_rows:
+            bucket_withheld[BUCKET_OF["helper"]] = flow_helpers.WITHHELD_NAMES
     if "dashboard" in types:
         # HAMCP-447: over the list the engine read (``source_result`` checked
         # it above) and the reader's configuration reads.

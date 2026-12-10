@@ -46,8 +46,13 @@ SEARCH_ROWS = (
     "device_registry", *(f"input_{domain}_list" for domain in (
         "boolean", "number", "select", "text", "datetime", "button")),
 )
-# Taken at a1d317cb (before the HAMCP-591 Q-A rows).
-SEARCH_DIGEST = "5276ac03899ff82c0d3575fedf88e6f7656c69017435cafcf1654c44f19ef6c7"
+# Taken at a1d317cb (before the HAMCP-591 Q-A rows) and re-recorded for HAMCP-643,
+# the one intended difference: a search that includes the helper type declares
+# and sends one more read, ``config_entries`` (``config_entries/get``), for its
+# native flow-helper rows. No reply changes, and the searches that do not reach
+# helpers (the domain, state and area filters) are unchanged.
+# Previous value: 5276ac03899ff82c0d3575fedf88e6f7656c69017435cafcf1654c44f19ef6c7
+SEARCH_DIGEST = "41ff314354f44a658c299d1fcd186e0558c69978d911c370afe72696d03e2e25"
 ROWS_DIGEST = "f4b123614426cde1c5a6e10ba8849de480b97252b75d94cf2946ac10826d10a2"
 
 

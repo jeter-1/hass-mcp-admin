@@ -1435,6 +1435,34 @@ class ConfigTests(World):
         quiet = await self.go(query="withheld", search_types=["helper"])
         self.assertEqual(quiet["helpers"], [])
 
+    async def test_a_kept_flow_helper_row_counts_options_withheld(self):
+        # HAMCP-643 (architect ruling, relayed): the retired route counted
+        # ``options_withheld`` in ``fields_withheld`` for a kept flow row; the
+        # native reply must not report 0 while the options are withheld.
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Alpha", "state": "loaded"},
+            {"entry_id": "t2", "domain": "template", "title": "Beta", "state": "loaded"}]
+        self.options_reader = lambda: self.stored_options(t1={"api_key": WITHHELD}, t2={"state": "x"})
+        kept = await self.go(query="alpha", search_types=["helper"])
+        self.assertEqual([r["entry_id"] for r in kept["helpers"]], ["t1"])
+        self.assertEqual(kept["fields_withheld"], 1)
+        none = await self.go(query="nothing-matches-here", search_types=["helper"])
+        self.assertEqual((none["helpers"], none["fields_withheld"]), ([], 0))
+        # A storage helper row (it has an entity_id) does not count the name.
+        other = await self.go(query="alpha", search_types=["automation"])
+        self.assertEqual(other["fields_withheld"], 0)
+
+    async def test_a_numeric_query_drops_the_options_match_through_the_engine(self):
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Alpha", "state": "loaded"},
+            {"entry_id": "t2", "domain": "template", "title": "Heater 2468", "state": "loaded"}]
+        self.options_reader = lambda: self.stored_options(t1={"threshold": 2468}, t2={"threshold": 1})
+        result = await self.go(query="2468", search_types=["helper"])
+        self.assertEqual([(r["entry_id"], r["match_in_name"], r["match_in_config"])
+                          for r in result["helpers"]], [("t2", True, False)])
+        self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_numeric_query"): None})
+        self.assertNotIn("threshold", json.dumps(result["helpers"]))
+
     async def test_the_options_reader_runs_only_for_a_helper_search(self):
         calls = []
         self.options_reader = lambda: calls.append(1) or self.stored_options()
