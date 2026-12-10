@@ -204,6 +204,26 @@ class SaveTapTests(unittest.TestCase):
         self.assertEqual(relay.command_counts(0, "lane")["native_save_commands_any"], 5)
 
 
+class LaneWiringTests(unittest.TestCase):
+    """Engineering must reach Core only through the relay; the lane's own sockets must not."""
+
+    def test_engineering_ha_url_names_the_relay_and_never_core(self):
+        lines = governed.engineering_env("synthetic-token", "/mcp").splitlines()
+        env = dict(line.split("=", 1) for line in lines)
+        self.assertEqual(env["HA_URL"], f"http://127.0.0.1:{governed.RELAY_PORT}")
+        self.assertNotEqual(governed.RELAY_PORT, governed.CORE_PORT)
+        self.assertNotIn(str(governed.CORE_PORT), env["HA_URL"])
+        self.assertEqual((env["HA_TOKEN"], env["SUPERVISOR_TOKEN"]), ("synthetic-token", "synthetic-token"))
+        self.assertTrue(env["UPSTREAM_DASHBOARD_MCP_URL"].endswith("/mcp"))
+
+    def test_the_relay_is_started_for_the_lane_and_reaches_core_on_its_port(self):
+        import inspect
+        source = inspect.getsource(governed.run_lane)
+        self.assertIn("CoreRelay(RELAY_PORT, CORE_PORT)", source)
+        self.assertIn("relay=relay", source)
+        self.assertIn("lane.relay", inspect.getsource(governed.run_stage))
+
+
 class FakeCore:
     """Disposable Core: an HTTP route and ``/api/websocket`` that answers commands like Core would.
 

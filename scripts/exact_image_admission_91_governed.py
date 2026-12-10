@@ -1817,6 +1817,16 @@ async def reset_core(lane: LaneContext) -> None:
             == SEED_CONFIG, "core_dashboard_reset_mismatch")
 
 
+def engineering_env(token: str, endpoint_path: str) -> str:
+    """Engineering's container environment.  ``HA_URL`` names the recording relay, not Core, so every command
+    Engineering sends to Core crosses it (HAMCP-641 R3); the lane's own sockets still go to Core directly."""
+
+    return "\n".join((
+        f"HA_URL=http://127.0.0.1:{RELAY_PORT}", f"HA_TOKEN={token}", f"SUPERVISOR_TOKEN={token}",
+        f"MCP_PORT={MCP_PORT}", f"APPROVAL_INGRESS_PORT={INGRESS_PORT}",
+        f"UPSTREAM_DASHBOARD_MCP_URL=http://{ADDON_HOST}:{PROXY_PORT}{endpoint_path}")) + "\n"
+
+
 async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
     """One Engineering deployment on the shared data: governed dashboard, then public typed controls."""
 
@@ -1839,10 +1849,7 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
     env_file = lane.work / f"engineering-{stage.key}.env"
     with env_file.open("x", encoding="utf-8") as stream:
         os.chmod(env_file, 0o600)
-        stream.write("\n".join((
-            f"HA_URL=http://127.0.0.1:{RELAY_PORT}", f"HA_TOKEN={lane.token}", f"SUPERVISOR_TOKEN={lane.token}",
-            f"MCP_PORT={MCP_PORT}", f"APPROVAL_INGRESS_PORT={INGRESS_PORT}",
-            f"UPSTREAM_DASHBOARD_MCP_URL=http://{ADDON_HOST}:{PROXY_PORT}{stage.endpoint_path}")) + "\n")
+        stream.write(engineering_env(lane.token, stage.endpoint_path))
     try:
         docker(*engineering_command(plan, stage, lane.data, env_file), timeout=120)
     finally:
