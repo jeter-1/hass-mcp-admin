@@ -44,13 +44,14 @@ from aiohttp import web  # noqa: E402
 from ha_mcp_engineering.clients import websocket as ws_module  # noqa: E402
 from ha_mcp_engineering.clients.websocket import (  # noqa: E402
     SYSTEM_HEALTH_AUTH_BYTES, SYSTEM_HEALTH_BYTES, SYSTEM_HEALTH_FRAME_BYTES,
-    HomeAssistantWebSocketClient,
+    DISPATCH_AUTHORITY_LOST, HomeAssistantWebSocketClient,
 )
 from ha_mcp_engineering.errors import (  # noqa: E402
     AuthorizationError, ErrorCode, HomeAssistantApiError, HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from tests.test_hamcp591_system_health_transport import TOKEN, Peer  # noqa: E402
 
 PROPOSED = {"method": "read_template_render", "timeout_default": 3.0, "frame_cap": 32}
@@ -73,6 +74,7 @@ class QuietPeer(Peer):
 
     stage = None  # "greeting": silent from the start; "auth_ok": silent after auth; "drop": no HTTP reply
     delay = 0.0
+    greeting_delay = 0.0
 
     async def handler(self, request):
         self.connections += 1
@@ -83,6 +85,7 @@ class QuietPeer(Peer):
         await socket.prepare(request)
         try:
             if self.stage != "greeting":
+                await asyncio.sleep(self.greeting_delay)
                 await socket.send_str(GREETING)
                 await socket.receive_json()
                 self.authenticated = True
@@ -197,6 +200,31 @@ class Listeners(Harness):
         await self.read()
         self.assertEqual(self.peer.connections, 2)
 
+    async def test_warnings_before_the_result_are_read_and_dropped(self):
+        # Core awaits its template preflight, which may log WARNING events, before the result.
+        self.peer.frames = [WARNING, WARNING, RESULT, WARNING, VERDICT]
+        self.assertEqual(await self.read(), {"result": "42", "listeners": LISTENERS})
+        await self.assertClosed()
+        self.assertEqual(self.peer.received, [COMMAND, UNSUBSCRIBE])
+
+    async def test_an_event_before_the_result_that_is_not_a_warning_is_refused_but_still_released(self):
+        # The command was accepted after all: the result follows, so the subscription is released.
+        cases = {"error level": ERROR, "a verdict": VERDICT, "other id": {**WARNING, "id": 2},
+                 "extra key": {**WARNING, "extra": 1}}
+        for name, event in cases.items():
+            with self.subTest(name):
+                self.reset()
+                await self.assertRefused([event, RESULT, VERDICT], unsubscribed=True)
+
+    async def test_a_flood_of_warnings_before_the_result_is_cut_at_the_frame_cap(self):
+        await self.assertRefused([*([WARNING] * (PROPOSED["frame_cap"] * 4)), RESULT], unsubscribed=False)
+
+    async def test_an_empty_template_is_read_like_any_other(self):
+        self.assertEqual(await self.client.read_template_render("", seconds=1.0),
+                         {"result": "42", "listeners": LISTENERS})
+        await self.assertClosed()
+        self.assertEqual(self.peer.received, [{**COMMAND, "template": ""}, UNSUBSCRIBE])
+
     # ---- guards: each case below is one refusal the method must keep ----
 
     async def assertRefused(self, frames, error=HomeAssistantApiError, *, unsubscribed):
@@ -265,8 +293,6 @@ class Listeners(Harness):
             "bool id": {**RESULT, "id": True},
             "float id": {**RESULT, "id": 1.0},
             "success not bool": {**RESULT, "success": 1},
-            "success without result": {"id": 1, "type": "result", "success": True},
-            "success with error": {**RESULT, "error": {"code": "x"}},
             "not a result": {**RESULT, "type": "event"},
         }
         for name, frame in cases.items():
@@ -275,6 +301,16 @@ class Listeners(Harness):
                 self.peer.closed_by_client.clear()
                 self.peer.received.clear()
                 await self.assertRefused([frame, VERDICT], unsubscribed=False)
+        # Core said ``success`` for our id: it registered the subscription, whatever else
+        # the frame carries, so the refusal still releases it (Codex r1 R683-02).
+        accepted = {
+            "success without result": {"id": 1, "type": "result", "success": True},
+            "success with error": {**RESULT, "error": {"code": "x"}},
+        }
+        for name, frame in accepted.items():
+            with self.subTest(name):
+                self.reset()
+                await self.assertRefused([frame, VERDICT], unsubscribed=True)
 
     async def test_an_authorization_refusal_is_an_authorization_error_and_sends_no_unsubscribe(self):
         for code in ("unauthorized", "forbidden"):
@@ -348,7 +384,7 @@ class Listeners(Harness):
         for seconds in (0, -1, 10.5, float("nan"), float("inf"), True, "3", None):
             with self.subTest(seconds=seconds), self.assertRaises(ValueError):
                 await self.client.read_template_render(TEMPLATE, seconds=seconds)
-        for template in ("", None, 1, b"x"):
+        for template in (None, 1, b"x"):
             with self.subTest(template=template), self.assertRaises(ValueError):
                 await self.client.read_template_render(template)
         self.assertEqual(self.peer.connections, 0)
@@ -365,8 +401,9 @@ class Listeners(Harness):
                 self.peer.closed_by_client.clear()
                 self.peer.received.clear()
                 self.peer.frames = [RESULT, VERDICT]
-                with self.assertRaises(HomeAssistantUnavailableError):
+                with self.assertRaises(HomeAssistantUnavailableError) as lost:
                     await self.read()
+                self.assertIs(getattr(lost.exception, DISPATCH_AUTHORITY_LOST, False), True)
                 await self.assertClosed()
                 # Revoked after auth: the command is not written; after the close: it was.
                 self.assertEqual(self.peer.received, [] if allowed == 1 else [COMMAND, UNSUBSCRIBE])
@@ -400,15 +437,17 @@ class Listeners(Harness):
 
     async def test_an_unreachable_peer_is_unavailable_and_records_that_code(self):
         await self.runner.cleanup()
-        with self.assertRaises(HomeAssistantUnavailableError):
+        with self.assertRaises(HomeAssistantUnavailableError) as unreachable:
             await self.read()
+        self.assertFalse(hasattr(unreachable.exception, DISPATCH_AUTHORITY_LOST))
         self.assertEqual(self.telemetry.error_code, ErrorCode.HA_UNAVAILABLE.value)
 
     async def test_an_unauthorized_dispatch_records_the_provider_code_and_needs_a_real_authorizer(self):
         with self.subTest("authorizer says no"):
             self.telemetry.core_dispatch_authorizer = lambda: False
-            with self.assertRaises(HomeAssistantUnavailableError):
+            with self.assertRaises(HomeAssistantUnavailableError) as lost:
                 await self.read()
+            self.assertIs(getattr(lost.exception, DISPATCH_AUTHORITY_LOST, False), True)
             self.assertEqual(self.telemetry.error_code, ErrorCode.PROVIDER_UNAVAILABLE.value)
         with self.subTest("no authorizer is not authority"):
             self.telemetry.core_dispatch_authorizer = None
@@ -594,6 +633,368 @@ class Stalls(Harness):
         with self.assertRaises(HomeAssistantUnavailableError):
             await self.read()
         self.assertEqual(self.peer.connections, 1)
+
+
+class CorePeer(Peer):
+    """Core's ``render_template`` lifecycle (2026.12.0 ``websocket_api``, as read).
+
+    The command handler runs as its own task: it awaits the template preflight
+    (``preflight`` seconds, with ``warnings`` WARNING events on the way), THEN registers
+    subscription 1 whether or not the socket is still open, then sends the result and the
+    verdict if it can. ``unsubscribe_events`` removes a registered subscription (its removal
+    callback runs); the close removes only those registered by then. ``refuse`` ends the
+    preflight with a failed result and registers nothing.
+    """
+
+    preflight = 0.0
+    warnings = 0
+    refuse = False
+
+    def __init__(self):
+        super().__init__()
+        self.subscribed = False
+        self.registrations = 0
+        self.removals = 0
+
+    def remove(self):
+        if self.subscribed:
+            self.subscribed = False
+            self.removals += 1
+            return True
+        return False
+
+    async def render(self, socket):
+        step = self.preflight / (self.warnings + 1)
+        for _ in range(self.warnings):
+            await asyncio.sleep(step)
+            if not socket.closed:
+                await socket.send_json(WARNING)
+        await asyncio.sleep(step)
+        if self.refuse:
+            if not socket.closed:
+                await socket.send_json(REFUSED)
+            return
+        self.subscribed = True
+        self.registrations += 1
+        if not socket.closed:
+            await socket.send_json(RESULT)
+            await socket.send_json(VERDICT)
+
+    async def handler(self, request):
+        self.connections += 1
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        tasks = []
+        try:
+            await socket.send_str(GREETING)
+            await socket.receive_json()
+            self.authenticated = True
+            await socket.send_json({"type": "auth_ok", "ha_version": "2026.11.3"})
+            while True:
+                message = await socket.receive()
+                if message.type == web.WSMsgType.TEXT:
+                    data = json.loads(message.data)
+                    self.received.append(data)
+                    if data["type"] == "render_template":
+                        tasks.append(asyncio.ensure_future(self.render(socket)))
+                    elif data["type"] == "unsubscribe_events":
+                        ok = data["subscription"] == 1 and self.remove()
+                        await socket.send_json(
+                            {"id": data["id"], "type": "result", "success": True, "result": None} if ok else
+                            {"id": data["id"], "type": "result", "success": False,
+                             "error": {"code": "not_found"}})
+                    continue
+                if message.type in (web.WSMsgType.CLOSE, web.WSMsgType.CLOSING, web.WSMsgType.CLOSED):
+                    self.closed_by_client.set()
+                break
+            self.remove()  # the connection's close removes what is registered by now
+            await asyncio.gather(*tasks, return_exceptions=True)  # a handler task outlives it
+        except (Exception, asyncio.CancelledError):
+            pass
+        finally:
+            for task in tasks:
+                task.cancel()
+            await socket.close()
+            self.done.set()
+        return socket
+
+
+class Lifecycle(Harness):
+    """The exact Core ordering: nothing stays registered after a bounded read (Codex r1 R683-02)."""
+
+    def make_peer(self):
+        return CorePeer()
+
+    async def settled(self):
+        await self.assertClosed()
+        self.assertFalse(self.peer.subscribed, "a subscription is still registered after the close")
+        self.assertEqual(self.peer.registrations, self.peer.removals)
+
+    async def test_a_slow_preflight_with_warnings_is_read_and_released(self):
+        self.peer.preflight, self.peer.warnings = 0.3, 3
+        self.assertEqual(await self.read(1.0), {"result": "42", "listeners": LISTENERS})
+        await self.settled()
+        self.assertEqual(self.peer.received, [COMMAND, UNSUBSCRIBE])
+        self.assertEqual(self.peer.registrations, 1)
+
+    async def test_a_preflight_that_ends_after_the_deadline_still_has_its_subscription_released(self):
+        # seconds 0.4: no result by 0.4 is a timeout, but Core registers at 0.6, inside the grace.
+        self.peer.preflight, self.peer.warnings = 0.6, 2
+        with self.assertRaises(HomeAssistantTimeoutError):
+            await self.read(0.4)
+        await self.settled()
+        self.assertEqual(self.peer.registrations, 1)
+        self.assertEqual(self.peer.received, [{**COMMAND, "timeout": 0.4}, {**UNSUBSCRIBE}])
+
+    async def test_a_cancelled_read_during_setup_still_has_its_subscription_released(self):
+        self.peer.preflight, self.peer.warnings = 0.4, 1
+        task = asyncio.ensure_future(self.read(5.0))
+        while not self.peer.received:
+            await asyncio.sleep(0.01)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await self.settled()
+        self.assertEqual(self.peer.registrations, 1)
+
+    async def test_a_refused_setup_registers_nothing_and_sends_no_unsubscribe(self):
+        self.peer.preflight, self.peer.warnings, self.peer.refuse = 0.2, 2, True
+        with self.assertRaises(HomeAssistantApiError):
+            await self.read(1.0)
+        await self.settled()
+        self.assertEqual((self.peer.registrations, self.peer.received), (0, [COMMAND]))
+
+    async def test_a_command_that_reached_core_before_its_write_stalled_is_released(self):
+        # The write stalls AFTER the command was delivered, so the command counts as sent. Core's
+        # preflight ends (1.4 s) after the outer bound (1.2 s) but inside the late-result grace.
+        self.peer.preflight = 1.4
+        original = aiohttp.ClientWebSocketResponse.send_json
+
+        async def send_json(connection, data, *args, **kwargs):
+            result = await original(connection, data, *args, **kwargs)
+            if type(data) is dict and data.get("type") == "render_template":
+                await asyncio.sleep(30)
+            return result
+        with mock.patch.object(aiohttp.ClientWebSocketResponse, "send_json", send_json), \
+                self.assertRaises(HomeAssistantTimeoutError):
+            await asyncio.wait_for(self.read(0.4), 5)
+        await self.settled()
+        self.assertEqual(self.peer.registrations, 1)
+        self.assertEqual(self.peer.received, [{**COMMAND, "timeout": 0.4}, UNSUBSCRIBE])
+
+    async def test_a_stalled_unsubscribe_write_does_not_turn_the_verdict_into_a_timeout(self):
+        original = aiohttp.ClientWebSocketResponse.send_json
+
+        async def send_json(connection, data, *args, **kwargs):
+            if type(data) is dict and data.get("type") == "unsubscribe_events":
+                await asyncio.sleep(30)
+            return await original(connection, data, *args, **kwargs)
+        with mock.patch.object(aiohttp.ClientWebSocketResponse, "send_json", send_json):
+            started = time.monotonic()
+            self.assertEqual(await asyncio.wait_for(self.read(0.4), 5), {"result": "42", "listeners": LISTENERS})
+        # the unsubscribe waits one grace (0.4 s), then the close ends the subscription
+        self.assertLess(time.monotonic() - started, 1.5)
+        await self.assertClosed()
+
+    async def test_a_preflight_that_outlasts_every_bound_is_still_a_bounded_timeout(self):
+        # Not releasable by any read (documented residual risk); the call must still end.
+        self.peer.preflight = 5.0
+        started = time.monotonic()
+        with self.assertRaises(HomeAssistantTimeoutError):
+            await asyncio.wait_for(self.read(0.4), 4)
+        self.assertLess(time.monotonic() - started, 0.4 + 4 * 0.4 + 0.5)
+        self.peer.preflight = 0.0
+
+
+class LatePeer(CorePeer):
+    """Core answers the command only after the read's own deadline, with ``late`` frames
+    (a dict is sent as JSON, a str as raw text) and registers nothing."""
+
+    late = ()
+    gap = 0.0
+
+    async def render(self, socket):
+        await asyncio.sleep(self.preflight)
+        for frame in self.late:
+            if socket.closed:
+                return
+            await (socket.send_str(frame) if type(frame) is str else socket.send_json(frame))
+            await asyncio.sleep(self.gap)
+
+
+class LateFrames(Harness):
+    """What the late-result read (``settle``) accepts as Core accepting the command."""
+
+    def make_peer(self):
+        peer = LatePeer()
+        peer.preflight = 0.6  # past seconds 0.4, inside the grace
+        return peer
+
+    async def timed_out(self, *late):
+        self.peer.late = late
+        with self.assertRaises(HomeAssistantTimeoutError):
+            await asyncio.wait_for(self.read(0.4), 5)
+        await self.assertClosed()
+        return self.peer.received
+
+    async def test_a_late_accepting_result_is_released(self):
+        self.assertEqual(await self.timed_out(RESULT), [{**COMMAND, "timeout": 0.4}, UNSUBSCRIBE])
+
+    async def test_a_late_refusal_is_not_released(self):
+        self.assertEqual(await self.timed_out(REFUSED), [{**COMMAND, "timeout": 0.4}])
+
+    async def test_a_late_result_for_another_command_is_not_released(self):
+        self.assertEqual(await self.timed_out({**RESULT, "id": 7}), [{**COMMAND, "timeout": 0.4}])
+
+    async def test_a_late_result_with_a_boolean_id_is_not_released(self):
+        self.assertEqual(await self.timed_out({**RESULT, "id": True}), [{**COMMAND, "timeout": 0.4}])
+
+    async def test_a_late_warning_is_skipped_and_the_result_after_it_is_released(self):
+        self.assertEqual(await self.timed_out(WARNING, RESULT), [{**COMMAND, "timeout": 0.4}, UNSUBSCRIBE])
+
+    async def test_a_late_non_warning_event_ends_the_read_without_a_release(self):
+        self.assertEqual(await self.timed_out(VERDICT, RESULT), [{**COMMAND, "timeout": 0.4}])
+
+    async def test_a_late_frame_that_cannot_be_read_ends_the_read_as_the_timeout(self):
+        self.assertEqual(await self.timed_out("not json", RESULT), [{**COMMAND, "timeout": 0.4}])
+
+    async def test_a_stream_of_late_warnings_is_read_for_one_grace_only(self):
+        self.peer.gap = 0.05
+        started = time.monotonic()
+        await self.timed_out(*[WARNING] * 30)
+        elapsed = time.monotonic() - started
+        # seconds 0.4 + one late-result grace 0.4 + the close, under the outer bound (1.2 s)
+        # that would end a read left open; 30 warnings alone span 1.5 s.
+        self.assertLess(elapsed, 1.05)
+
+
+class PreResultWarnings(Harness):
+    """Only a bare WARNING is skipped before the result (Codex r1 R683-02)."""
+
+    async def test_a_warning_shaped_event_that_carries_a_verdict_is_not_skipped(self):
+        carrying = {"id": 1, "type": "event", "event": {
+            "level": "WARNING", "error": "synthetic warning", "result": "1", "listeners": LISTENERS}}
+        self.peer.frames = [carrying, RESULT, VERDICT]
+        with self.assertRaises(HomeAssistantApiError):
+            await self.read(1.0)
+        await self.assertClosed()
+
+
+class Deadlines(Harness):
+    """The one outer bound over every step (Codex r1 R683-03): reads, writes and the sum of them."""
+
+    def make_peer(self):
+        return QuietPeer()
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.peer.frames = []  # Core answers nothing: any frame would come from no command
+
+    def stalled_write(self, kind):
+        original = aiohttp.ClientWebSocketResponse.send_json
+
+        async def send_json(connection, data, *args, **kwargs):
+            if type(data) is dict and data.get("type") == kind:
+                await asyncio.sleep(30)  # aiohttp's send has no timeout of its own
+            return await original(connection, data, *args, **kwargs)
+        return mock.patch.object(aiohttp.ClientWebSocketResponse, "send_json", send_json)
+
+    async def test_a_stalled_auth_write_ends_at_the_outer_bound(self):
+        started = time.monotonic()
+        with self.stalled_write("auth"), self.assertRaises(HomeAssistantTimeoutError):
+            await asyncio.wait_for(self.read(0.4), 3)
+        # seconds + 2 * grace (1.2 s), then the close inside its grace.
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual(self.peer.received, [])
+        self.assertEqual(self.telemetry.error_code, ErrorCode.HA_TIMEOUT.value)
+        self.assertTrue(self.telemetry.timeout_occurred)
+
+    async def test_a_stalled_command_write_ends_at_the_outer_bound(self):
+        started = time.monotonic()
+        with self.stalled_write("render_template"), self.assertRaises(HomeAssistantTimeoutError):
+            await asyncio.wait_for(self.read(0.4), 4)
+        # The outer bound, one late-result read and the close, each inside its grace.
+        self.assertLess(time.monotonic() - started, 2.4)
+        self.assertEqual(self.peer.received, [])
+        self.assertEqual(self.telemetry.error_code, ErrorCode.HA_TIMEOUT.value)
+
+    async def test_phases_that_each_fit_their_receive_bound_but_not_the_sum_time_out(self):
+        # seconds 1.0: each receive may take 2.0 s, the whole read 3.0 s. 1.75 s + 1.75 s passes
+        # every receive bound and still must not run past the whole.
+        self.peer.greeting_delay = self.peer.delay = 1.75
+        started = time.monotonic()
+        with self.assertRaises(HomeAssistantTimeoutError):
+            await asyncio.wait_for(self.read(1.0), 6)
+        self.assertLess(time.monotonic() - started, 4.5)
+        self.assertEqual(self.peer.received, [])
+        self.assertTrue(self.telemetry.timeout_occurred)
+
+
+class PublicTool(unittest.IsolatedAsyncioTestCase):
+    """The public ``render_template`` over the real client and a loopback Core."""
+
+    async def asyncSetUp(self):
+        self.peer = Peer()
+        self.peer.frames = [RESULT, VERDICT]
+        app = web.Application()
+
+        async def route(request):
+            return await self.peer.handler(request)
+        app.router.add_get("/{path:.*}", route)
+        self.runner = web.AppRunner(app, access_log=None)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        self.client = HomeAssistantWebSocketClient(SimpleNamespace(
+            websocket_url=f"ws://127.0.0.1:{port}/api/websocket", ha_token=TOKEN))
+        self.telemetry, self.token = begin_request("synthetic-hamcp646-public")
+        self.telemetry.caller_id = "synthetic_authenticated_caller"
+        self.telemetry.core_dispatch_authorizer = lambda: True
+
+    async def asyncTearDown(self):
+        end_request(self.token)
+        await self.runner.cleanup()
+
+    async def render(self, template="{{ 1 + 1 }}", text="2"):
+        with mock.patch.object(compatibility, "rest", new=mock.AsyncMock(return_value=text)), \
+                mock.patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.client):
+            raw = await compatibility.render_template(template)
+        return json.loads(raw), raw
+
+    async def test_a_lost_dispatch_authority_refuses_whatever_the_rest_read_returned(self):
+        # Checks, in order: before the connection, after auth_ok, after the close (Codex r1 R683-01).
+        for allowed in (0, 1, 2):
+            with self.subTest(allowed=allowed):
+                calls = []
+                self.telemetry.core_dispatch_authorizer = lambda: (calls.append(1) or len(calls) <= allowed)
+                self.telemetry.error_code = None
+                self.peer.received.clear()
+                self.peer.connections = 0
+                reply, raw = await self.render()
+                self.assertIs(reply["success"], False)
+                self.assertNotIn("data", reply)
+                self.assertNotIn("listeners", raw)
+                self.assertEqual(reply["error_code"], ErrorCode.HA_UNAVAILABLE.value)
+                self.assertEqual(self.peer.connections, 0 if allowed == 0 else 1)
+
+    async def test_an_unreachable_core_keeps_the_rest_text_and_says_why_the_listeners_are_missing(self):
+        await self.runner.cleanup()
+        reply, _raw = await self.render()
+        self.assertIs(reply["data"]["success"], True)
+        self.assertEqual(reply["data"]["result"], "2")
+        self.assertIsNone(reply["data"]["listeners"])
+        self.assertEqual(reply["data"]["listeners_unavailable"], ErrorCode.HA_UNAVAILABLE.value)
+        self.assertIsNone(self.telemetry.error_code)
+
+    async def test_an_empty_template_keeps_its_successful_empty_result(self):
+        # Core renders "" as "" over REST; the listeners read must not turn that into an error.
+        reply, _raw = await self.render("", "")
+        self.assertIs(reply["data"]["success"], True)
+        self.assertEqual(reply["data"]["result"], "")
+        self.assertEqual(reply["data"]["listeners"], LISTENERS)
+        self.assertNotIn("listeners_unavailable", reply["data"])
+        self.assertEqual(self.peer.received[0]["template"], "")
 
 
 if __name__ == "__main__":

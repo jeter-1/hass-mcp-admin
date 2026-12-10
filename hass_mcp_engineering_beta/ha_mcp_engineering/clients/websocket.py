@@ -113,6 +113,15 @@ _TEMPLATE_LISTENER_FLAGS = ("all", "time")
 _TEMPLATE_LISTENER_LISTS = ("domains", "entities")
 
 
+# HAMCP-646: marks the ``HomeAssistantUnavailableError`` raised when the request's
+# dispatch authority ended during a template read. Every other handler sees an
+# unavailable error; a caller that keeps a reply when the transport is merely
+# unavailable must not keep it when authority is gone, so it checks this flag
+# first and propagates. An attribute, not a class: the package's exception
+# classes are a closed, pinned set (HAMCP-570).
+DISPATCH_AUTHORITY_LOST = "dispatch_authority_lost"
+
+
 class HomeAssistantWebSocketClient:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -484,6 +493,24 @@ class HomeAssistantWebSocketClient:
         string lists. An ERROR event, a refusal, an unexpected frame or the
         frame cap is ``HomeAssistantApiError``; no verdict by ``seconds``
         is ``HomeAssistantTimeoutError``. Core's error text is not carried.
+
+        Core awaits a template preflight (it may send WARNING events) before
+        it registers the subscription and sends the result, and a close in
+        that window leaves the registration behind. So WARNING events before
+        the result are read and dropped, and any exit before the result reads
+        on for up to one grace for it; when Core accepted the command the
+        unsubscribe is sent. The command's own ``timeout`` makes Core end its
+        preflight within ``seconds`` of receiving it, so the late-result read
+        covers it. Worst case is about ``seconds + 4 * grace`` (the
+        ``seconds + 2 * grace`` bound, then the late-result read, the
+        unsubscribe and the close). A preflight that outlasts all of that
+        (a stalled Core event loop) can still register after the close;
+        nothing here can release it.
+
+        Dispatch authority is checked before the connection, after auth and
+        after the close; a lost authority is a ``HomeAssistantUnavailableError``
+        flagged ``DISPATCH_AUTHORITY_LOST``, which the caller must not
+        confuse with an unreachable Core. The template may be empty.
         """
 
         import math
@@ -491,7 +518,7 @@ class HomeAssistantWebSocketClient:
         if (type(seconds) not in (int, float) or not math.isfinite(seconds)
                 or not 0 < seconds <= TEMPLATE_RENDER_MAX_SECONDS):
             raise ValueError("seconds")
-        if type(template) is not str or not template:
+        if type(template) is not str:
             raise ValueError("template")
         category = TEMPLATE_RENDER_COMMAND
         telemetry = current_telemetry()
@@ -502,12 +529,21 @@ class HomeAssistantWebSocketClient:
                     or not telemetry.authorize_core_dispatch()):
                 if telemetry is not None:
                     telemetry.error_code = ErrorCode.PROVIDER_UNAVAILABLE.value
-                raise HomeAssistantUnavailableError(details=self._error_details(category))
+                lost = HomeAssistantUnavailableError(details=self._error_details(category))
+                setattr(lost, DISPATCH_AUTHORITY_LOST, True)
+                raise lost
 
         def malformed():
             self._set_error(ErrorCode.HA_API_ERROR)
             return HomeAssistantApiError(
                 details=self._error_details(category, provider_response_received=True))
+
+        def warning_event(message):
+            body = message.get("event")
+            return (frozenset(message) == _EVENT_KEYS and message["type"] == "event"
+                    and type(message["id"]) is int and message["id"] == 1 and type(body) is dict
+                    and body.get("level") == "WARNING" and type(body.get("error")) is str
+                    and "listeners" not in body)
 
         def pairs(items):
             result = {}
@@ -556,8 +592,11 @@ class HomeAssistantWebSocketClient:
         verdict = None
         timed_out = False
         try:
-            # The grace past ``seconds`` is only for the unsubscribe and the close.
-            async with asyncio.timeout(seconds + grace):
+            # One bound over every step, the connect and the auth writes included (aiohttp's
+            # send has no timeout of its own). The cleanup in the ``finally`` below runs after
+            # it has fired, each step on its own grace: the late-result read, the unsubscribe
+            # and the close.
+            async with asyncio.timeout(seconds + 2 * grace):
                 async with aiohttp.ClientSession(
                     timeout=aiohttp.ClientTimeout(total=seconds + grace), trust_env=False,
                     auto_decompress=False, middlewares=(no_retry,), trace_configs=[trace],
@@ -600,15 +639,40 @@ class HomeAssistantWebSocketClient:
                             raise AuthorizationError(details=self._error_details(category), call_not_sent=True)
                         authorized()
                         deadline = loop.time() + seconds
-                        await websocket.send_json({
-                            "id": 1, "type": TEMPLATE_RENDER_COMMAND, "template": template,
-                            "timeout": float(seconds), "report_errors": True})
-                        subscribed = False
+                        sent = resolved = subscribed = False
+
+                        async def settle():
+                            # Core awaits its template preflight before it registers the
+                            # subscription and sends the result. A close during that wait
+                            # leaves the registration behind, so an exit before the result
+                            # reads on for up to the grace, to release it. True when Core
+                            # accepted the command.
+                            end = loop.time() + grace
+                            try:
+                                while True:
+                                    late = await asyncio.wait_for(receive(), max(0.0, end - loop.time()))
+                                    if late.get("type") == "result":
+                                        return (late.get("id") == 1 and type(late.get("id")) is int
+                                                and late.get("success") is True)
+                                    if not warning_event(late):
+                                        return False
+                            except Exception:
+                                return False
+
                         try:
-                            message = await asyncio.wait_for(receive(), deadline - loop.time())
+                            sent = True
+                            await websocket.send_json({
+                                "id": 1, "type": TEMPLATE_RENDER_COMMAND, "template": template,
+                                "timeout": float(seconds), "report_errors": True})
+                            while True:
+                                message = await asyncio.wait_for(receive(), deadline - loop.time())
+                                if message.get("type") == "event" and warning_event(message):
+                                    continue  # a preflight warning, counted by the frame cap, never carried
+                                break
                             if (message.get("type") != "result" or type(message.get("id")) is not int
                                     or message["id"] != 1 or type(message.get("success")) is not bool):
                                 raise malformed()
+                            resolved = True
                             if message["success"] is False:
                                 # Core registers the subscription only after a successful
                                 # setup: a refused command has nothing to release.
@@ -619,9 +683,9 @@ class HomeAssistantWebSocketClient:
                                     raise AuthorizationError(
                                         details=self._error_details(category, provider_response_received=True))
                                 raise malformed()
+                            subscribed = True
                             if "result" not in message or "error" in message:
                                 raise malformed()
-                            subscribed = True
                             while verdict is None:
                                 message = await asyncio.wait_for(receive(), deadline - loop.time())
                                 body = message.get("event")
@@ -640,13 +704,16 @@ class HomeAssistantWebSocketClient:
                                     # An ERROR-level event or any other shape: no verdict.
                                     raise malformed()
                         finally:
-                            if subscribed and not websocket.closed:
-                                try:
-                                    await asyncio.wait_for(websocket.send_json({
-                                        "id": 2, "type": "unsubscribe_events", "subscription": 1}), grace)
-                                except (aiohttp.ClientError, OSError, asyncio.TimeoutError, TimeoutError,
-                                        RuntimeError):
-                                    pass  # the close below still ends the subscription
+                            if sent and not websocket.closed:
+                                if not resolved:
+                                    subscribed = await settle()
+                                if subscribed:
+                                    try:
+                                        await asyncio.wait_for(websocket.send_json({
+                                            "id": 2, "type": "unsubscribe_events", "subscription": 1}), grace)
+                                    except (aiohttp.ClientError, OSError, asyncio.TimeoutError, TimeoutError,
+                                            RuntimeError):
+                                        pass  # the close below still ends the subscription
         except EngineeringServerError:
             raise
         except (asyncio.TimeoutError, TimeoutError) as exc:
