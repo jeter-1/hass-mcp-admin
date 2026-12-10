@@ -123,9 +123,9 @@ DASHBOARD_URL_PATH = "hamcp-governed"
 NEW_TITLE = "After governed apply"
 GUIDE_TOOL, SETTER_TOOL, SERVICE_TOOL = "ha_get_skill_guide", "ha_config_set_dashboard", "ha_call_service"
 # The exact internal guide read per upstream release: 9.2.0 (HAMCP-371) takes the
-# file-only form. HAMCP-641 retired the product's own guide rewrite (the native
-# Core save needs no guide read); this lane still drives the upstream setter as
-# evidence about that peer only.
+# file-only form. HAMCP-641 retired the product's own guide rewrite: the governed
+# dashboard apply is the native Core save, so the peer log must show no setter or
+# guide call (dashboard_peer_unused_for_write).
 GUIDE_ARGUMENTS_BY_VERSION = {
     UPSTREAM_VERSION: {"file": "references/dashboard-guide.md"},
 }
@@ -150,7 +150,7 @@ DASHBOARD_OPERATIONS = (
     "dashboard_ingress_non_supervisor_refused",
     "dashboard_ingress_approval",
     "dashboard_apply",
-    "dashboard_bps_guide_read",
+    "dashboard_peer_unused_for_write",
     "dashboard_verify",
     "dashboard_core_readback",
 )
@@ -294,11 +294,11 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
                 or facts.get("redispatch_performed") is not False \
                 or not HEX32.fullmatch(str(facts.get("task_id"))):
             return "apply did not succeed verified with exactly one dispatch"
-        if not isinstance(readback, dict) or readback.get("setter_calls") != 1:
-            return "readback: peer request log does not show exactly one setter call"
+        if not isinstance(readback, dict) or readback.get("setter_calls") != 0:
+            return "readback: peer request log shows a setter call; the native Core save sends none"
         return None
-    if op == "dashboard_bps_guide_read":
-        return bps_problem(readback, context.get("guide_arguments"))
+    if op == "dashboard_peer_unused_for_write":
+        return peer_unused_problem(readback)
     if op == "dashboard_verify":
         if facts.get("task_read_ok") is not True or facts.get("config_read_ok") is not True:
             return "get_execution_task or get_dashboard_config was not an error-free envelope"
@@ -314,36 +314,13 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
     return "unknown operation"
 
 
-def bps_problem(log: Any, expected_arguments: Any = None) -> str | None:
-    """The internal guide read precedes the single setter, whose key is that receipt.
+def peer_unused_problem(log: Any) -> str | None:
+    """The governed apply is the native Core save: the peer saw no setter or guide call."""
 
-    ``expected_arguments`` is the stage's compiled guide read for its exact
-    upstream release (default: the 9.2.0 file-only read).
-    """
-
-    expected_arguments = GUIDE_ARGUMENTS if expected_arguments is None else expected_arguments
-    if not isinstance(expected_arguments, dict) or not expected_arguments:
-        return "no reviewed guide read for this upstream release"
     if not isinstance(log, list) or not all(isinstance(item, dict) for item in log):
         return "readback: peer request log is unreadable"
-    setters = [i for i, item in enumerate(log) if item.get("tool") == SETTER_TOOL]
-    if len(setters) != 1:
-        return "readback: peer request log does not show exactly one setter call"
-    index = setters[0]
-    guides = [item for item in log[:index] if item.get("tool") == GUIDE_TOOL]
-    if not guides:
-        return "missing guide read: no ha_get_skill_guide call precedes the setter"
-    guide = guides[-1]
-    if guide.get("arguments") != expected_arguments:
-        return "guide read arguments are not exactly the dashboard guide"
-    receipts = guide.get("receipt_sha256")
-    if not isinstance(receipts, list) or not receipts or not all(HEX64.fullmatch(str(r)) for r in receipts):
-        return "guide read returned no best-practice receipt"
-    key = log[index].get("best_practice_key_sha256")
-    if not isinstance(key, str) or key not in receipts:
-        return "setter BestPracticeKey is not the guide receipt"
-    if log[index].get("mandatory_bps") is not False:
-        return "setter MandatoryBPS is not false"
+    if any(item.get("tool") in (SETTER_TOOL, GUIDE_TOOL) for item in log):
+        return "readback: peer request log shows a dashboard setter or guide call; the governed apply is native"
     return None
 
 
@@ -419,9 +396,7 @@ def case_context(case: str, observed: Any) -> dict[str, Any]:
     version = stage.upstream_version if stage is not None else None
     if case in DASHBOARD_CASES:
         return {"plan_hash": binding.get("plan_hash"), "url_path": DASHBOARD_URL_PATH,
-                "seed_config": SEED_CONFIG, "patched_config": PATCHED_CONFIG,
-                # An unknown release has no reviewed guide read: never another release's.
-                "guide_arguments": GUIDE_ARGUMENTS_BY_VERSION.get(version, {})}
+                "seed_config": SEED_CONFIG, "patched_config": PATCHED_CONFIG}
     core_version = observed.get("core_version") if isinstance(observed, dict) else None
     return {"core_version": core_version if binding.get("core_version") == core_version else None,
             "upstream_version": version, "provider_contracts": PROVIDER_CONTRACTS.get(version)}
@@ -1295,9 +1270,9 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
             "redispatch_performed": data.get("redispatch_performed"), "task_id": task_id,
             "poll_reads_ok": poll_ok})
 
-    guide = [item for item in window if item.get("tool") == GUIDE_TOOL]
-    record("dashboard_bps_guide_read", {"log_window": [item.get("arguments_sha256") for item in guide]},
-           {"responses": [item.get("response_sha256") for item in guide]}, bps_projection(window), {})
+    peer_writes = [item for item in window if item.get("tool") in (GUIDE_TOOL, SETTER_TOOL)]
+    record("dashboard_peer_unused_for_write", {"log_window": [item.get("arguments_sha256") for item in peer_writes]},
+           {"responses": [item.get("response_sha256") for item in peer_writes]}, bps_projection(window), {})
 
     request, task = await mcp_call(session, "get_execution_task", {"task_id": task_id})
     _, after = await mcp_call(session, "get_dashboard_config", {"url_path": DASHBOARD_URL_PATH, "force_reload": True})

@@ -4,7 +4,7 @@ Exercises ``scripts/exact_image_admission_91_governed.py`` with injected
 runners only: no Docker, no network, no live system. Every required operation
 of ``91_governed_dashboard_verified_readback`` and
 ``91_typed_public_verified_readback`` is broken one at a time -- omitted,
-failed, readback mismatch, and (for the dashboard) missing guide read -- and
+failed, readback mismatch, and (for the dashboard) any peer setter or guide call -- and
 each break is followed end to end: runner command -> case file -> lane
 manifest -> gate, which must report the case failed, the 91_only lane FAIL and
 91_only NOT ACCEPTED. Forged ``passed`` case files and forged manifests are
@@ -47,7 +47,7 @@ DASHBOARD_FAILED = {
     "dashboard_ingress_non_supervisor_refused": {"http_status": 200},
     "dashboard_ingress_approval": {"rounds": [{"get_status": 200, "post_status": 200, "decision": "denied"}]},
     "dashboard_apply": {"success": False},
-    "dashboard_bps_guide_read": None,  # failure is in the peer log: no setter call happened
+    "dashboard_peer_unused_for_write": None,  # failure is in the peer log: a setter call happened
     "dashboard_verify": {"task_state": "verification_failed"},
     "dashboard_core_readback": None,  # failure: Core readback unavailable
 }
@@ -61,8 +61,8 @@ DASHBOARD_MISMATCH = {
     "dashboard_approval_request": {"plan_status": "approved", "plan_read_ok": True},
     "dashboard_ingress_non_supervisor_refused": {"plan_status": "approved", "plan_read_ok": True},
     "dashboard_ingress_approval": {"plan_status": "awaiting_approval", "plan_read_ok": True},
-    "dashboard_apply": {"setter_calls": 2},
-    "dashboard_bps_guide_read": ev.bps_log(setters=2),
+    "dashboard_apply": {"setter_calls": 1},
+    "dashboard_peer_unused_for_write": ev.bps_log(setters=1),
     "dashboard_verify": copy.deepcopy(governed.SEED_CONFIG),
     "dashboard_core_readback": copy.deepcopy(governed.SEED_CONFIG),
 }
@@ -84,8 +84,8 @@ def failed(case: str, op: str, core_version: str) -> list[dict]:
     specs = ev.specs_for(case, core_version)
     if is_typed(case):
         specs[op]["facts"]["success"] = False
-    elif op == "dashboard_bps_guide_read":
-        specs[op]["readback"] = ev.bps_log(setters=0)
+    elif op == "dashboard_peer_unused_for_write":
+        specs[op]["readback"] = ev.bps_log(setters=1)
     elif op == "dashboard_core_readback":
         specs[op]["readback"] = None
     else:
@@ -102,10 +102,9 @@ def mismatched(case: str, op: str, core_version: str) -> list[dict]:
     return rebuild(case, specs, core_version)
 
 
-def no_guide(core_version: str, case: str = DASH, **log) -> list[dict]:
+def peer_used(core_version: str, case: str = DASH, **log) -> list[dict]:
     specs = ev.specs_for(case, core_version)
-    log = {"guide": False} if not log else log
-    specs["dashboard_bps_guide_read"]["readback"] = ev.bps_log(version=ev.version_of(case), **log)
+    specs["dashboard_peer_unused_for_write"]["readback"] = ev.bps_log(version=ev.version_of(case), **log)
     return rebuild(case, specs, core_version)
 
 
@@ -321,30 +320,33 @@ class RequiredOperationNegativeTests(Harness):
                     finally:
                         self.tearDown()
 
-    def test_missing_guide_read_fails_the_dashboard_case_and_the_gate(self):
+    def test_a_peer_setter_or_guide_call_fails_the_dashboard_case_and_the_gate(self):
+        # HAMCP-641: the governed apply is the native Core save, so the ha-mcp peer must see no
+        # setter call and no guide read. Every shape of peer write traffic is refused.
         variants = {
-            "absent": ({}, "missing guide read"),
-            "wrong file": ({"arguments": {"file": "references/automation-guide.md"}}, "guide read arguments"),
-            "extra argument": ({"arguments": {"file": "references/dashboard-guide.md", "section": "x"}},
-                               "guide read arguments"),
-            "key not the receipt": ({"key": "f" * 64}, "BestPracticeKey"),
-            "no key": ({"key": None}, "BestPracticeKey"),
+            "setter only": {"guide": False, "setters": 1},
+            "guide only": {"guide": True, "setters": 0},
+            "guide and setter": {"guide": True, "setters": 1},
+            "two setters": {"guide": False, "setters": 2},
         }
-        for label, (log, fragment) in variants.items():
+        for label, log in variants.items():
             with self.subTest(variant=label):
                 self.setUp()
                 try:
-                    result = self.run_break(DASH, no_guide(self.core_version, **log))
-                    self.assert_rejected(result, DASH, fragment)
+                    result = self.run_break(DASH, peer_used(self.core_version, **log))
+                    self.assert_rejected(result, DASH, "dashboard setter or guide call")
                 finally:
                     self.tearDown()
 
-    def test_guide_read_after_the_setter_does_not_count(self):
+    def test_an_unreadable_peer_log_fails_the_dashboard_case(self):
         specs = ev.specs_for(DASH, self.core_version)
-        log = ev.bps_log()
-        specs["dashboard_bps_guide_read"]["readback"] = [log[0], log[2], log[1]]
+        specs["dashboard_peer_unused_for_write"]["readback"] = {"not": "a list"}
         result = self.run_break(DASH, rebuild(DASH, specs, self.core_version))
-        self.assert_rejected(result, DASH, "missing guide read")
+        self.assert_rejected(result, DASH, "peer request log is unreadable")
+
+    def test_a_native_apply_with_an_unused_peer_passes_the_peer_check(self):
+        self.assertIsNone(governed.peer_unused_problem([]))
+        self.assertIsNone(governed.peer_unused_problem([{"tool": "ha_get_dashboard_config", "status": 200}]))
 
     def test_duplicated_or_unknown_operation_fails(self):
         records = ev.records(TYPED, core_version=self.core_version)
@@ -541,12 +543,12 @@ class ForgeryTests(Harness):
             value = json.loads(path.read_text())
             value.update(status="passed", reason="")
             path.write_text(json.dumps(value))
-        breaks = omitted(DASH, "dashboard_bps_guide_read", self.core_version)
+        breaks = omitted(DASH, "dashboard_peer_unused_for_write", self.core_version)
         result = self.pipeline(self.good(dashboard=breaks), forge=forge)
         self.assertEqual(result["cases"][DASH]["status"], "failed")
         entry = next(c for c in result["manifest"]["cases"] if c["name"] == DASH)
         self.assertEqual(entry["status"], "failed")
-        self.assertIn("dashboard_bps_guide_read", entry["reason"])
+        self.assertIn("dashboard_peer_unused_for_write", entry["reason"])
         self.assertEqual(result["gate"]["acceptance"]["91_only"], "NOT ACCEPTED")
 
     def forged_gate(self, mutate) -> tuple[dict, list[str]]:
@@ -607,7 +609,7 @@ class ProxyLogTests(unittest.TestCase):
                                                          "BestPracticeKey": receipt}}}, 200, "application/json", b"{}")
         self.assertEqual(setter["best_practice_key_sha256"], guide["receipt_sha256"][0])
         self.assertNotIn(receipt, json.dumps(setter))
-        self.assertIsNone(governed.bps_problem([guide, setter]))
+        self.assertIsNotNone(governed.peer_unused_problem([guide, setter]))
 
     def test_initialize_protocol_is_read_from_sse(self):
         body = b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}\n\n'
@@ -960,8 +962,6 @@ class FakeDashboardSession:
             self.applies += 1
             if self.applies == 1:
                 return mcp_result({"success": False, "error_code": "approval_required"}, False)
-            self.proxy.entries.extend([dict(x, method="tools/call")
-                                       for x in ev.bps_log(version=self.stage.upstream_version)])
             data = {"status": "accepted", "task_id": ev.TASK_ID, "provider_dispatch_occurred": True,
                     "redispatch_performed": False} if self.accepted else \
                 {"status": "applied", "task_state": "succeeded_verified", "provider_dispatch_occurred": True,
