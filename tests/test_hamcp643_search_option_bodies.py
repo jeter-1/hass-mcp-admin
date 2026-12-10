@@ -170,6 +170,17 @@ class MatchesAreScreenedValuesOnly(StoredFileWorld):
         # A cut tree is not a read body: the entry is disclosed, not silently searched.
         self.assertEqual(reasons_of(found), {("not_searched", "helper", "body_not_read"): 1})
 
+    async def test_a_cut_tree_is_not_scored_even_for_its_visible_options(self):
+        # Only a usable (uncut) tree is scored: the option kept before the cut
+        # does not match either, and the entry is disclosed (Cursor r1 R1-02 on #682).
+        self.set_entries(core_entry("t1", title="Alpha"), core_entry("t2", title="Beta"))
+        self.store(("t1", "template",
+                    {"note": prose(reader.MAX_STRING + 200) + CUT_TAIL, "mode": NEEDLE}),
+                   ("t2", "template", {"mode": NEEDLE}))
+        result = await self.search_helpers(NEEDLE)
+        self.assertEqual([r["entry_id"] for r in self.helpers(result)], ["t2"])
+        self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_not_read"): 1})
+
     async def test_an_entry_omitted_for_size_never_matches_and_is_disclosed(self):
         self.set_entries(core_entry("t1", title="Alpha"), core_entry("t2", title="Beta"))
         big = {f"key{index}": prose(900, f"{OMITTED_VALUE} ") for index in range(60)}
