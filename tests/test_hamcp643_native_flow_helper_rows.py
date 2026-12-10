@@ -243,6 +243,28 @@ class SearchRows(unittest.TestCase):
         found, _ = rows({"a": entry(title="Kitchen")}, query=OPTIONS_NEEDLE, options=failed)
         self.assertEqual(found, [])
 
+    def test_a_populated_failed_read_never_marks_a_title_match_as_body_read(self):
+        # A name match under a failed read has no options body behind it, even
+        # when the (hypothetical) failed read carries the entry's options.
+        failed = OptionsRead("failed", "storage_unreadable", None, None, None,
+                             MappingProxyType({"a": stored("a", options={"x": "synthetic"})}), 0)
+        found, reasons = rows({"a": entry(title="Synthetic helper")}, options=failed)
+        self.assertEqual([(r["entry_id"], r["match_in_config"], body) for r, body in found],
+                         [("a", False, False)])
+        self.assertEqual(codes(reasons), {("not_searched", "helper", "body_source_failed"): None})
+
+    def test_exact_mode_does_not_match_options_by_token(self):
+        # In fuzzy mode a query token equal to an options token scores 100; exact
+        # mode needs the whole query as a substring of a key or value.
+        item = {"entry_id": "e1", "domain": "template", "title": "Kitchen"}
+        options = stored("e1", options={"mode": "needleword"})
+        self.assertIs(flow_helpers.project_entry(
+            item, options, query="alphaword needleword")["match_in_config"], True)
+        self.assertIsNone(flow_helpers.project_entry(
+            item, options, query="alphaword needleword", exact_match=True))
+        self.assertIs(flow_helpers.project_entry(
+            item, options, query="needleword", exact_match=True)["match_in_config"], True)
+
     def test_a_read_that_did_not_finish_is_read_failed_with_a_null_count(self):
         for status in (c.UNAVAILABLE, "failed"):
             reasons = Reasons()
