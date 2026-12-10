@@ -1528,8 +1528,6 @@ def _partial_reason_codes(data: dict[str, Any]) -> list[list[Any]]:
 async def inspect_native_search(
     session: ClientSession,
     fixture_stats_url: str,
-    *,
-    subcall_admitted: bool,
 ) -> dict[str, Any]:
     """Engineering's native ha_search, checked in its own health bracket.
 
@@ -1539,7 +1537,6 @@ async def inspect_native_search(
     read; the audit keeps each outcome; and no fallback occurs.
     """
 
-    expected_route = "admitted" if subcall_admitted else "not_admitted"
     health_before = decode_tool_result(
         await session.call_tool("get_server_health", {}),
         context="engineering_health_before_native_search",
@@ -1576,7 +1573,9 @@ async def inspect_native_search(
             f"native ha_search {label} fallback mismatch",
         )
         require(
-            metadata.get("subcall_route") == expected_route,
+            # HAMCP-643: flow-helper rows are native; no sub-call route is
+            # admitted (the key stays until tools/search.py drops it).
+            metadata.get("subcall_route") == "not_admitted",
             f"native ha_search {label} sub-call route mismatch",
         )
         require(
@@ -2687,11 +2686,7 @@ async def inspect_engineering(
                 )
             # HAMCP-501 W6: after every delegated-read accounting check
             # above, in its own health bracket.
-            native_search = await inspect_native_search(
-                session,
-                fixture_stats_url,
-                subcall_admitted="ha_search" in internal,
-            )
+            native_search = await inspect_native_search(session, fixture_stats_url)
 
     stats = fixture_stats(fixture_stats_url)
     require(not stats["http_mutations"], "an HTTP mutation reached the HA fixture")
