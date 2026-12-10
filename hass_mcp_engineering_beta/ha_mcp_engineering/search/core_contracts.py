@@ -240,6 +240,8 @@ MAX_ITEMS = 20_000
 MAX_BATCH_ITEMS = 4_096
 # ha-mcp 9.2.0 ``_GET_ENTRIES_CHUNK_SIZE`` (``tools/smart_search/_entities.py:27``).
 GET_ENTRIES_CHUNK = 500
+# HAMCP-634: ids per exposure ``get_entries`` request (``MAX_ENTITY_LOOKUP_IDS``).
+EXPOSURE_CHUNK = 50
 # ``governance/dashboard_metadata.py`` ``MAX_DASHBOARDS``: one search reads
 # at most this many listed dashboards' configurations and discloses the rest.
 MAX_DASHBOARDS = 500
@@ -593,6 +595,18 @@ def exposure_payload(entity_id) -> dict:
     if type(entity_id) is not str or read.argument.fullmatch(entity_id) is None:
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "entity_ids": [entity_id]}
+
+
+def exposure_entries_payload(entity_ids) -> dict:
+    """HAMCP-634: one ``get_entries`` read for up to ``EXPOSURE_CHUNK``
+    entities; refuses an empty, oversized, duplicated or malformed chunk."""
+
+    read = READS["entity_exposure_entries"]
+    if (type(entity_ids) is not tuple or not 1 <= len(entity_ids) <= EXPOSURE_CHUNK
+            or len(set(entity_ids)) != len(entity_ids)
+            or not all(type(item) is str and read.argument.fullmatch(item) for item in entity_ids)):
+        raise CoreReadError("invalid_arguments")
+    return {"type": read.command, "entity_ids": list(entity_ids)}
 
 
 def config_payload(url_path) -> dict:

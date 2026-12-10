@@ -355,18 +355,9 @@ def _should_expose(options: Any, assistant: str) -> Any:
     return value if type(value) is bool else INVALID
 
 
-def project_exposure(entity_id: str, raw: Any) -> ReadResult:
-    """HAMCP-591: one ``get_entries`` reply reduced to each known assistant's
-    stored ``should_expose``. The value is ``None`` when Core has no registry
-    entry for the entity; nothing else of the entry is kept."""
+def _exposure_result(name: str, entry: Any, partial: set[str]) -> ReadResult:
+    """One entity's stored exposure from its ``get_entries`` entry."""
 
-    name = "entity_exposure_entries"
-    if type(raw) is not dict or entity_id not in raw:
-        return _unavailable(name, "invalid_response")
-    partial: set[str] = set()
-    if set(raw) != {entity_id}:
-        partial.add("field_drift")
-    entry = raw[entity_id]
     if entry is None:
         return _finished(name, None, partial)
     if type(entry) is not dict:
@@ -383,6 +374,35 @@ def project_exposure(entity_id: str, raw: Any) -> ReadResult:
         if any(value is INVALID for value in settings.values()):
             partial.add("field_drift")
     return _finished(name, MappingProxyType(settings), partial)
+
+
+def project_exposure(entity_id: str, raw: Any) -> ReadResult:
+    """HAMCP-591: one ``get_entries`` reply reduced to each known assistant's
+    stored ``should_expose``. The value is ``None`` when Core has no registry
+    entry for the entity; nothing else of the entry is kept."""
+
+    name = "entity_exposure_entries"
+    if type(raw) is not dict or entity_id not in raw:
+        return _unavailable(name, "invalid_response")
+    partial: set[str] = set()
+    if set(raw) != {entity_id}:
+        partial.add("field_drift")
+    return _exposure_result(name, raw[entity_id], partial)
+
+
+def project_exposure_chunk(chunk: tuple[str, ...], raw: Any) -> dict[str, ReadResult]:
+    """HAMCP-634: one ``get_entries`` reply for ``chunk``, reduced per entity
+    exactly as ``project_exposure`` reduces a one-entity reply. An id the reply
+    lacks is unavailable alone; an id the chunk did not ask for is drift for
+    every id in the chunk."""
+
+    name = "entity_exposure_entries"
+    if type(raw) is not dict:
+        return {entity_id: _unavailable(name, "invalid_response") for entity_id in chunk}
+    drift = not set(raw) <= set(chunk)
+    return {entity_id: (_exposure_result(name, raw[entity_id], {"field_drift"} if drift else set())
+                        if entity_id in raw else _unavailable(name, "invalid_response"))
+            for entity_id in chunk}
 
 
 # HAMCP-599: the items one list keeps; the rest are counted, not returned.
@@ -1230,6 +1250,33 @@ class CoreReadSession:
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason
                             else project_exposure(entity_id, raw))
+
+    async def exposure_entries(self, entity_ids) -> dict[str, ReadResult]:
+        """HAMCP-634: the stored assistant exposure of many entities, one
+        ``get_entries`` request per ``EXPOSURE_CHUNK`` ids rather than one per
+        entity.
+
+        Each entity keeps its own outcome and source record, as one
+        ``exposure_entry`` read per entity left it. A failed request makes
+        only its own chunk's entities unavailable.
+        """
+
+        name = "entity_exposure_entries"
+        self._declared(name, "exposure_entries")
+        entity_ids = tuple(entity_ids) if type(entity_ids) in (tuple, list) else None
+        if (entity_ids is None or len(entity_ids) > c.MAX_ITEMS
+                or len(set(entity_ids)) != len(entity_ids)):
+            raise c.CoreReadError("invalid_arguments")
+        outcomes: dict[str, ReadResult] = {}
+        for start in range(0, len(entity_ids), c.EXPOSURE_CHUNK):
+            chunk = entity_ids[start:start + c.EXPOSURE_CHUNK]
+            payload = c.exposure_entries_payload(chunk)
+            raw, reason = await self._dispatch(lambda payload=payload: self.client.command(payload))
+            projected = ({entity_id: _unavailable(name, reason) for entity_id in chunk} if reason
+                         else project_exposure_chunk(chunk, raw))
+            for entity_id in chunk:
+                outcomes[entity_id] = self._record(projected[entity_id])
+        return outcomes
 
     async def todo_item_counts(self, entity_ids) -> ReadResult:
         """HAMCP-591/599: the item counts and first items of up to
