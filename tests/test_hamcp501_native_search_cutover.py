@@ -466,6 +466,28 @@ class RoutedTests(NativeBase):
 
 
 
+    async def test_a_flow_helper_search_is_audited_by_its_completeness(self):
+        # HAMCP-643 (architect ruling, relayed): the native helper path keeps the
+        # delegated route's audit rule: complete is "success", a reply with partial
+        # reasons is "partial". (A failure keeps the existing failure rule, pinned
+        # by the refusal tests below.)
+        ok = OptionsRead("read", None, 5, 0.0, "synthetic", MappingProxyType({}), 0)
+        failed = OptionsRead("failed", "storage_unreadable", None, None, None, MappingProxyType({}), 0)
+        arguments = {"query": "kitchen", "search_types": ["helper"]}
+        with patch.object(search_module.SEARCH, "options_reader", lambda: (lambda: ok)):
+            result, _, record, _ = await self.post(arguments)
+        self.assertIs(result["success"], True, result)
+        self.assertEqual(result["data"]["partial_reasons"], [])
+        self.assertEqual(result["metadata"]["completeness"], "complete")
+        self.assertEqual(record["result_status"], "success")
+        with patch.object(search_module.SEARCH, "options_reader", lambda: (lambda: failed)):
+            result, _, record, _ = await self.post(arguments)
+        self.assertIs(result["success"], True, result)
+        self.assertIn("body_source_failed", json.dumps(result["data"]["partial_reasons"]))
+        self.assertIs(result["data"]["partial"], True)
+        self.assertEqual(result["metadata"]["completeness"], "partial")
+        self.assertEqual(record["result_status"], "partial")
+
     async def test_invalid_arguments_are_refused_before_the_lease(self):
         for arguments in ({"query": "synthetic-needle-query", "synthetic_unreviewed": True},
                           {"query": "synthetic-needle-query", "limit": 0}, {}):

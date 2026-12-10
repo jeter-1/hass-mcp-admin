@@ -17,7 +17,11 @@ write-class call and native search does not make it. It reads the stored options
 (HAMCP-643, D29 method A: :mod:`..native_reads.options_reader`, the screened
 options of ``.storage/core.config_entries``, never ``data``). A row matches by
 name, or by the screened options text (``match_in_config``); a withheld value
-never matches, and no options text reaches a row. A read that failed as a
+never matches, and no options text reaches a row. A purely numeric query (or a
+fuzzy query with a digit token, :func:`.subcalls.body_match_unsafe`) matches no
+options text, so search is not an oracle for a numeric secret: rows keep only
+the name tier and the bucket is ``not_searched`` ``body_numeric_query``, as the
+retired route's A'+ trigger did (HAMCP-501 W6 F1). A read that failed as a
 whole leaves every flow-helper row name-only and is ``not_searched``
 ``body_source_failed`` (null count); a helper entry whose options are absent
 from the file, omitted for size, or cut by a cap is counted ``body_not_read``.
@@ -39,6 +43,12 @@ from . import core_contracts as c
 from . import scoring
 from .core_reads import INVALID, ReadResult
 from .reply import Reasons
+from .subcalls import body_match_unsafe
+
+# The name Row 25 withheld from a reviewed flow-helper row (a flow row's
+# options). A reply that keeps a flow row counts it in ``fields_withheld``, as
+# the retired page scan did.
+WITHHELD_NAMES = frozenset({"options_withheld"})
 
 FLOW_HELPER_DOMAINS = frozenset({
     "derivative", "filter", "generic_hygrostat", "generic_thermostat", "group",
@@ -62,14 +72,16 @@ def _matchable(tree: Any) -> Any:
 
 
 def project_entry(entry: Mapping, options: StoredOptions | None = None, *,
-                  query: str = "", exact_match: bool = False) -> dict | None:
+                  query: str = "", exact_match: bool = False,
+                  body_unsafe: bool = False) -> dict | None:
     """One flow-helper row, or ``None`` when ``entry`` is not a flow helper or
     neither its title nor its screened options match the query.
 
     Only ``entry_id``, ``domain`` and ``title`` are read from ``entry``;
     ``data``, ``options`` and every other key are ignored, so none can reach
     the row. ``options`` is the screened stored options of the same entry
-    (:class:`StoredOptions`) or ``None`` for a name-only match.
+    (:class:`StoredOptions`) or ``None`` for a name-only match. ``body_unsafe``
+    keeps only the name tier (no options text is matched).
     """
 
     if not isinstance(entry, Mapping):
@@ -79,6 +91,12 @@ def project_entry(entry: Mapping, options: StoredOptions | None = None, *,
             or domain not in FLOW_HELPER_DOMAINS or type(title) is not str or not title):
         return None
     query_lower = query.lower()
+    if body_unsafe:
+        score = scoring.name_tier(query_lower, (title,), exact=exact_match)
+        if score is None:
+            return None
+        return {"entry_id": entry_id, "helper_type": domain, "name": title, "score": score,
+                "match_in_name": True, "match_in_config": False, "match_in_references": False}
     name_score = scoring.name_tier(query_lower, (title,), exact=False) or 0
     config_score = 0
     if options is not None and not options.omitted and options.domain == domain:
@@ -106,9 +124,14 @@ def search_rows(result: ReadResult, options: OptionsRead | None, *, query: str,
     a failed read (``body_source_failed``, rows name-only), or the read. For a
     read, a helper entry with no stored options, with options omitted for
     size, or cut by a cap is counted ``body_not_read``; a matching row of an
-    entry whose options were read has ``body_read`` true.
+    entry whose options were read has ``body_read`` true. Under a numeric query
+    (``body_numeric_query``) no options text is matched, so no row has
+    ``body_read`` and ``body_not_read`` is not counted.
     """
 
+    unsafe = body_match_unsafe(query, exact_match)
+    if unsafe:
+        reasons.add("not_searched", "helper", "body_numeric_query", None)
     if result.status not in (c.COMPLETE, c.PARTIAL) or not isinstance(result.value, Mapping):
         reasons.add("not_searched", "helper", "read_failed", None)
         return []
@@ -131,17 +154,17 @@ def search_rows(result: ReadResult, options: OptionsRead | None, *, query: str,
         if type(entry.get("title")) is not str or not entry["title"]:
             unreadable += 1
             continue
-        found = stored.get(entry_id)
+        found = None if unsafe else stored.get(entry_id)
         usable = (found is not None and not found.omitted and not found.truncated
                   and found.domain == domain)
         if not usable:
             not_read += 1
         record = project_entry({**entry, "entry_id": entry_id}, found if not failed else None,
-                               query=query, exact_match=exact_match)
+                               query=query, exact_match=exact_match, body_unsafe=unsafe)
         if record is not None:
             records.append((record, usable))
     reasons.add("not_searched", "helper", "read_failed", unreadable)
-    if not failed:
+    if not failed and not unsafe:
         reasons.add("not_searched", "helper", "body_not_read", not_read if options is not None
                     else helpers)
     return records

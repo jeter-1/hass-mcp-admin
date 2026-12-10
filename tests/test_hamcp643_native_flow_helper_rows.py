@@ -29,7 +29,8 @@ from ha_mcp_engineering.search.core_reads import INVALID, ReadResult  # noqa: E4
 from ha_mcp_engineering.search.reply import Reasons  # noqa: E402
 
 ENTRY_SECRET = "synthetic-643-entry-secret-needle"
-OPTIONS_NEEDLE = "synthetic-643-options-needle"
+# Digit-free on purpose: a fuzzy query with a digit token is the numeric-query guard.
+OPTIONS_NEEDLE = "synthetic-options-needle-alpha"
 
 
 def source(relative):
@@ -315,6 +316,92 @@ class SearchRows(unittest.TestCase):
                                     data={"t": ENTRY_SECRET})})
         self.assertNotIn(OPTIONS_NEEDLE, repr(found))
         self.assertNotIn(ENTRY_SECRET, repr(found))
+
+
+class NumericQueryGuard(unittest.TestCase):
+    """The retired route's A'+ trigger (``subcalls.body_match_unsafe``): a query
+    that could confirm a numeric secret matches the name tier only, and the
+    bucket says so with ``body_numeric_query`` (HAMCP-501 W6 F1). Architect
+    ruling under HAMCP-643 (relayed, not Josh's words)."""
+
+    NUMERIC = (("2468", False), ("2468", True), ("10:00", False), ("10:00", True),
+               ("unlock 10", False), ("-1.5e3", True))
+
+    def entries(self):
+        return {"a": entry(title="Kitchen")}
+
+    def test_a_numeric_options_value_is_not_matched_and_the_bucket_says_so(self):
+        for query, exact in self.NUMERIC:
+            with self.subTest(query=query, exact=exact):
+                found, reasons = rows(
+                    self.entries(), query=query, exact=exact,
+                    options=options_read(stored("a", options={"threshold": 2468, "label": "10:00 unlock"})))
+                self.assertEqual(found, [])
+                self.assertEqual(codes(reasons), {("not_searched", "helper", "body_numeric_query"): None})
+
+    def test_a_label_inside_the_options_is_a_body_match_and_is_dropped(self):
+        # "10:00 unlock" is stored option text, not the entry's title: it fell on the
+        # body side of the old route, so the numeric query drops it.
+        found, _ = rows(self.entries(), query="10:00",
+                        options=options_read(stored("a", options={"label": "10:00 unlock"})))
+        self.assertEqual(found, [])
+
+    def test_a_numeric_title_still_matches_by_name_and_reads_no_body(self):
+        for query, exact in (("2468", False), ("2468", True), ("10:00", False)):
+            with self.subTest(query=query, exact=exact):
+                title = "Heater 2468" if query == "2468" else "Timer 10:00 unlock"
+                title = title if not exact else "2468"
+                found, reasons = rows(
+                    {"a": entry(title=title)}, query=query, exact=exact,
+                    options=options_read(stored("a", options={"threshold": 2468})))
+                self.assertEqual([(r["entry_id"], r["match_in_name"], r["match_in_config"], body)
+                                  for r, body in found], [("a", True, False, False)])
+                self.assertEqual(codes(reasons), {("not_searched", "helper", "body_numeric_query"): None})
+
+    def test_exact_mode_keeps_the_exact_name_tier_under_a_numeric_query(self):
+        # A separator-normalised match is a fuzzy-mode match only.
+        found, _ = rows({"a": entry(title="Heater 24 68")}, query="24-68", exact=True)
+        self.assertEqual(found, [])
+        found, _ = rows({"a": entry(title="Heater 24 68")}, query="24-68", exact=False)
+        self.assertEqual([r["entry_id"] for r, _ in found], ["a"])
+        found, _ = rows({"a": entry(title="Heater 2468")}, query="2468", exact=True)
+        self.assertEqual([r["entry_id"] for r, _ in found], ["a"])
+
+    def test_a_numeric_query_never_marks_a_row_with_the_options_value(self):
+        found, _ = rows({"a": entry(title="Heater 2468")}, query="2468",
+                        options=options_read(stored("a", options={"threshold": 2468})))
+        self.assertNotIn("threshold", repr(found))
+        self.assertTrue(all(row["match_in_config"] is False for row, _ in found))
+
+    def test_an_exact_query_with_a_word_is_not_numeric_and_matches_options(self):
+        # Exact mode needs every character to be a number's; one digit token is
+        # only unsafe in fuzzy mode (the old route's rule).
+        found, reasons = rows(
+            self.entries(), query="unlock 10", exact=True,
+            options=options_read(stored("a", options={"label": "unlock 10"})))
+        self.assertEqual([(r["entry_id"], r["match_in_config"]) for r, _ in found], [("a", True)])
+        self.assertEqual(reasons, [])
+
+    def test_a_numeric_query_does_not_count_body_not_read(self):
+        _, reasons = rows(self.entries(), query="2468",
+                          options=options_read(stored("a", omitted=True)))
+        self.assertEqual(codes(reasons), {("not_searched", "helper", "body_numeric_query"): None})
+
+    def test_a_numeric_query_with_a_failed_options_read_discloses_both(self):
+        _, reasons = rows(self.entries(), query="2468", options=options_read(status="failed"))
+        self.assertEqual(codes(reasons), {("not_searched", "helper", "body_numeric_query"): None,
+                                          ("not_searched", "helper", "body_source_failed"): None})
+
+    def test_a_numeric_query_with_a_failed_config_entries_read_still_says_so(self):
+        found, reasons = rows({}, query="2468", status=c.UNAVAILABLE)
+        self.assertEqual(found, [])
+        self.assertEqual(codes(reasons), {("not_searched", "helper", "body_numeric_query"): None,
+                                          ("not_searched", "helper", "read_failed"): None})
+
+
+class WithheldNames(unittest.TestCase):
+    def test_the_withheld_name_is_the_one_row_25_names(self):
+        self.assertEqual(flow_helpers.WITHHELD_NAMES, frozenset({"options_withheld"}))
 
 
 class ReadOptions(unittest.TestCase):
