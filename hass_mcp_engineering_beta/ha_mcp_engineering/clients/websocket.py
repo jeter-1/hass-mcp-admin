@@ -1,6 +1,7 @@
 """Observable Home Assistant WebSocket transport with safe error mapping."""
 
 import asyncio
+import contextlib
 import json
 import re
 import time
@@ -120,6 +121,25 @@ _TEMPLATE_LISTENER_LISTS = ("domains", "entities")
 # first and propagates. An attribute, not a class: the package's exception
 # classes are a closed, pinned set (HAMCP-570).
 DISPATCH_AUTHORITY_LOST = "dispatch_authority_lost"
+
+
+@contextlib.asynccontextmanager
+async def _closing_within(connecting, bound):
+    """HAMCP-646: an open WebSocket whose close, the close-frame write included, takes ``bound``.
+
+    aiohttp applies ``ws_close`` only to reading the peer's close reply; the write
+    of the close frame before it has no timeout and can wait on a peer that stopped
+    reading. After an outer ``asyncio.timeout`` has fired nothing else bounds it.
+    """
+
+    websocket = await connecting
+    try:
+        yield websocket
+    finally:
+        try:
+            await asyncio.wait_for(websocket.close(), bound)
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError, TimeoutError, RuntimeError):
+            pass  # the transport is released either way; nothing here may outlast the bound
 
 
 class HomeAssistantWebSocketClient:
@@ -475,7 +495,39 @@ class HomeAssistantWebSocketClient:
         authorized()
         return {"initial": initial, "updates": updates, "finished": not timed_out}
 
+    def _require_template_authority(self):
+        """Raise the flagged ``HomeAssistantUnavailableError`` unless dispatch authority holds."""
+
+        telemetry = current_telemetry()
+        if (telemetry is None or telemetry.core_dispatch_authorizer is None
+                or not telemetry.authorize_core_dispatch()):
+            if telemetry is not None:
+                telemetry.error_code = ErrorCode.PROVIDER_UNAVAILABLE.value
+            lost = HomeAssistantUnavailableError(details=self._error_details(TEMPLATE_RENDER_COMMAND))
+            setattr(lost, DISPATCH_AUTHORITY_LOST, True)
+            raise lost
+
     async def read_template_render(
+        self, template: str, *, seconds: float = TEMPLATE_RENDER_SECONDS
+    ) -> dict:
+        """HAMCP-646: ``_read_template_render``, with authority revalidated behind a listener failure.
+
+        A caller keeps its REST reply when this read fails as an API error, a
+        timeout or an unreachable Core (the listeners are then missing, not the
+        reply). Authority is checked before the connection, after auth and after
+        the close, but a failure leaves before the last check. So the failure is
+        re-checked here: a lost authority raises the flagged
+        ``HomeAssistantUnavailableError`` ahead of it, and nothing is kept.
+        """
+
+        try:
+            return await self._read_template_render(template, seconds=seconds)
+        except (HomeAssistantApiError, HomeAssistantTimeoutError, HomeAssistantUnavailableError) as failure:
+            if not getattr(failure, DISPATCH_AUTHORITY_LOST, False):
+                self._require_template_authority()
+            raise
+
+    async def _read_template_render(
         self, template: str, *, seconds: float = TEMPLATE_RENDER_SECONDS
     ) -> dict:
         """HAMCP-646: one bounded ``render_template`` subscription, for its listeners.
@@ -497,13 +549,17 @@ class HomeAssistantWebSocketClient:
         Core awaits a template preflight (it may send WARNING events) before
         it registers the subscription and sends the result, and a close in
         that window leaves the registration behind. So WARNING events before
-        the result are read and dropped, and any exit before the result reads
-        on for up to one grace for it; when Core accepted the command the
-        unsubscribe is sent. The command's own ``timeout`` makes Core end its
-        preflight within ``seconds`` of receiving it, so the late-result read
-        covers it. Worst case is about ``seconds + 4 * grace`` (the
-        ``seconds + 2 * grace`` bound, then the late-result read, the
-        unsubscribe and the close). A preflight that outlasts all of that
+        the result are read and dropped, and any exit before the result (a
+        cancel included) reads on until the command's deadline plus one grace
+        for it; when Core accepted the command the unsubscribe is sent. The
+        command's own ``timeout`` makes Core end its preflight within
+        ``seconds`` of receiving it, so that read covers it. The command's
+        deadline never passes ``seconds + 2 * grace`` after the call began: a
+        slow connect or auth shortens the ``timeout`` it sends to what is
+        left. Each cleanup step (the late-result read, the unsubscribe, the
+        close with its frame write) has its own grace. Worst case is
+        ``seconds + 5 * grace``: the ``seconds + 2 * grace`` bound, then the
+        three steps. A preflight that outlasts the command's own ``timeout``
         (a stalled Core event loop) can still register after the close;
         nothing here can release it.
 
@@ -525,13 +581,7 @@ class HomeAssistantWebSocketClient:
         grace = min(1.0, float(seconds))
 
         def authorized():
-            if (telemetry is None or telemetry.core_dispatch_authorizer is None
-                    or not telemetry.authorize_core_dispatch()):
-                if telemetry is not None:
-                    telemetry.error_code = ErrorCode.PROVIDER_UNAVAILABLE.value
-                lost = HomeAssistantUnavailableError(details=self._error_details(category))
-                setattr(lost, DISPATCH_AUTHORITY_LOST, True)
-                raise lost
+            self._require_template_authority()
 
         def malformed():
             self._set_error(ErrorCode.HA_API_ERROR)
@@ -587,6 +637,7 @@ class HomeAssistantWebSocketClient:
         trace = aiohttp.TraceConfig()
         trace.on_request_redirect.append(reject_redirect)
         loop = asyncio.get_running_loop()
+        bound_end = loop.time() + seconds + 2 * grace
         frames = 0
         consumed = 0
         verdict = None
@@ -601,11 +652,11 @@ class HomeAssistantWebSocketClient:
                     timeout=aiohttp.ClientTimeout(total=seconds + grace), trust_env=False,
                     auto_decompress=False, middlewares=(no_retry,), trace_configs=[trace],
                 ) as session:
-                    async with session.ws_connect(
+                    async with _closing_within(session.ws_connect(
                         self.settings.websocket_url, max_msg_size=SYSTEM_HEALTH_FRAME_BYTES + 1,
                         autoping=False, compress=0,
                         timeout=aiohttp.ClientWSTimeout(ws_receive=seconds + grace, ws_close=grace),
-                    ) as websocket:
+                    ), grace) as websocket:
                         async def receive(limit=SYSTEM_HEALTH_FRAME_BYTES):
                             nonlocal frames, consumed
                             frames += 1
@@ -638,16 +689,25 @@ class HomeAssistantWebSocketClient:
                             # HAMCP-181 b2-A: the command frame is not written.
                             raise AuthorizationError(details=self._error_details(category), call_not_sent=True)
                         authorized()
-                        deadline = loop.time() + seconds
+                        # Core ends its preflight ``timeout`` after it receives the command, so
+                        # no registration can come later than this deadline (plus the network).
+                        # A slow connect or auth leaves less than ``seconds`` before the outer
+                        # bound; the command then asks for what is left, never more.
+                        now = loop.time()
+                        remaining = min(seconds, bound_end - now)
+                        if remaining <= 0:
+                            raise asyncio.TimeoutError
+                        command_timeout = float(seconds) if remaining >= seconds else remaining
+                        deadline = now + remaining
                         sent = resolved = subscribed = False
 
                         async def settle():
                             # Core awaits its template preflight before it registers the
                             # subscription and sends the result. A close during that wait
                             # leaves the registration behind, so an exit before the result
-                            # reads on for up to the grace, to release it. True when Core
-                            # accepted the command.
-                            end = loop.time() + grace
+                            # reads on until the command's deadline plus the grace, to release
+                            # it. True when Core accepted the command.
+                            end = max(loop.time(), deadline) + grace
                             try:
                                 while True:
                                     late = await asyncio.wait_for(receive(), max(0.0, end - loop.time()))
@@ -663,7 +723,7 @@ class HomeAssistantWebSocketClient:
                             sent = True
                             await websocket.send_json({
                                 "id": 1, "type": TEMPLATE_RENDER_COMMAND, "template": template,
-                                "timeout": float(seconds), "report_errors": True})
+                                "timeout": command_timeout, "report_errors": True})
                             while True:
                                 message = await asyncio.wait_for(receive(), deadline - loop.time())
                                 if message.get("type") == "event" and warning_event(message):

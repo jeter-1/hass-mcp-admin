@@ -628,6 +628,41 @@ class Stalls(Harness):
         self.peer.delay = 0.5
         self.assertEqual((await self.read(0.4))["result"], "42")
 
+    async def test_a_slow_auth_shortens_the_commands_timeout_to_what_the_bound_leaves(self):
+        # seconds 0.4, grace 0.4: the outer bound is 1.2 s, each receive 0.8 s. A greeting and an auth_ok
+        # held back 0.5 s each leave about 0.2 s, so the command asks Core for no more; an ordinary
+        # auth (above) still asks for the full 0.4.
+        self.peer.greeting_delay = self.peer.delay = 0.5
+        self.assertEqual((await self.read(0.4))["result"], "42")
+        asked = self.peer.received[0]["timeout"]
+        self.assertGreater(asked, 0.0)
+        self.assertLess(asked, 0.3)
+        self.assertEqual({**self.peer.received[0], "timeout": 0.4}, {**COMMAND, "timeout": 0.4})
+
+    async def test_a_slow_auth_leaves_the_cleanup_inside_the_outer_bound_plus_one_grace(self):
+        # seconds 1.0, grace 1.0: the outer bound is 3.0 s. A greeting and an auth_ok held back 1.3 s
+        # each leave about 0.4 s; Core then goes silent. The command's deadline is clipped to the bound,
+        # so the late-result read ends at 3.0 + 1.0 s, not at (now + seconds) + 1.0 s, about 4.6 s.
+        self.peer.greeting_delay = self.peer.delay = 1.3
+        self.peer.frames = []
+        started = time.monotonic()
+        with self.assertRaises(HomeAssistantTimeoutError):
+            await asyncio.wait_for(self.read(1.0), 8)
+        elapsed = time.monotonic() - started
+        self.assertEqual(len(self.peer.received), 1)
+        self.assertLess(elapsed, 3.0 + 1.0 + 0.35)
+
+    async def test_a_bound_already_spent_after_auth_sends_no_command(self):
+        # Only the bound recorded at the start can end this read: the outer timeout is held back, so
+        # an auth_ok that arrives after it must not be followed by a command (it would carry no time).
+        real = asyncio.timeout
+        self.peer.greeting_delay = self.peer.delay = 0.7  # seconds 0.4: the bound is 1.2 s
+        with mock.patch.object(asyncio, "timeout", lambda delay: real(None if delay is None else delay + 5)):
+            with self.assertRaises(HomeAssistantTimeoutError):
+                await asyncio.wait_for(self.read(0.4), 8)
+        self.assertEqual(self.peer.received, [])
+        await self.assertClosed()
+
     async def test_a_connection_dropped_before_any_reply_is_unavailable_and_never_retried(self):
         self.peer.stage = "drop"
         with self.assertRaises(HomeAssistantUnavailableError):
@@ -930,6 +965,94 @@ class Deadlines(Harness):
         self.assertTrue(self.telemetry.timeout_occurred)
 
 
+class InterruptedRead(Harness):
+    """An interrupted read waits out Core's preflight before it closes (Codex r2 R683-02)."""
+
+    def make_peer(self):
+        return CorePeer()
+
+    async def cancelled(self, seconds):
+        task = asyncio.ensure_future(self.read(seconds))
+        while not self.peer.received:
+            await asyncio.sleep(0.01)
+        started = time.monotonic()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        return time.monotonic() - started
+
+    async def test_a_cancel_inside_a_preflight_longer_than_one_grace_still_releases_the_subscription(self):
+        # seconds 2.0: the grace is 1.0 s, Core's preflight 1.5 s, inside the command deadline.
+        self.peer.preflight, self.peer.warnings = 1.5, 1
+        await self.cancelled(2.0)
+        await self.settled()
+        self.assertEqual((self.peer.registrations, self.peer.removals), (1, 1))
+        self.assertEqual(self.peer.received, [{**COMMAND, "timeout": 2.0}, UNSUBSCRIBE])
+
+    async def test_an_unexpected_frame_inside_a_long_preflight_still_releases_the_subscription(self):
+        # An exit that is not a cancel (here a verdict frame before the result) waits the same way.
+        self.peer.preflight = 1.5
+
+        async def render(socket):
+            await socket.send_json(VERDICT)
+            await CorePeer.render(self.peer, socket)
+        self.peer.render = render
+        with self.assertRaises(HomeAssistantApiError):
+            await self.read(2.0)
+        await self.settled()
+        self.assertEqual((self.peer.registrations, self.peer.removals), (1, 1))
+
+    async def test_a_core_that_never_answers_is_waited_for_until_the_command_deadline_and_one_grace(self):
+        # Silent Core, seconds 0.6 (grace 0.6): the close comes after deadline + grace, not before,
+        # and the whole cleanup still ends inside deadline + 3 graces.
+        self.peer.preflight = 30.0
+        elapsed = await self.cancelled(0.6)
+        self.assertGreater(elapsed, 0.6 + 0.6 - 0.15)
+        self.assertLess(elapsed, 0.6 + 3 * 0.6 + 0.4)
+
+    async def settled(self):
+        await self.assertClosed()
+        self.assertFalse(self.peer.subscribed, "a subscription is still registered after the close")
+        self.assertEqual(self.peer.registrations, self.peer.removals)
+
+
+class CloseBounds(Harness):
+    """The whole close, its frame write included, is bounded (Codex r2 R683-03)."""
+
+    def stalled_close(self):
+        original = aiohttp.http_websocket.WebSocketWriter.close  # the client's writer masks
+
+        async def close(writer, *args, **kwargs):
+            if writer.use_mask:
+                await asyncio.sleep(30)
+            return await original(writer, *args, **kwargs)
+        return mock.patch.object(aiohttp.http_websocket.WebSocketWriter, "close", close)
+
+    async def test_a_stalled_close_write_after_the_verdict_does_not_hold_the_read(self):
+        started = time.monotonic()
+        with self.stalled_close():
+            value = await asyncio.wait_for(self.read(0.3), 4)
+        self.assertEqual(value["result"], "42")
+        self.assertLess(time.monotonic() - started, 1.2)
+
+    async def test_a_stalled_close_write_after_the_outer_bound_ends_as_the_timeout(self):
+        # The command is delivered, then its write never returns: the outer bound (0.9 s) fires,
+        # and the cleanup after it (late-result read, close) is what must still be bounded.
+        self.peer.frames = []
+        original = aiohttp.ClientWebSocketResponse.send_json
+
+        async def send_json(connection, data, *args, **kwargs):
+            result = await original(connection, data, *args, **kwargs)
+            if type(data) is dict and data.get("type") == "render_template":
+                await asyncio.sleep(30)
+            return result
+        started = time.monotonic()
+        with mock.patch.object(aiohttp.ClientWebSocketResponse, "send_json", send_json), \
+                self.stalled_close(), self.assertRaises(HomeAssistantTimeoutError):
+            await asyncio.wait_for(self.read(0.3), 5)
+        self.assertLess(time.monotonic() - started, 0.9 + 2 * 0.3 + 0.6)
+
+
 class PublicTool(unittest.IsolatedAsyncioTestCase):
     """The public ``render_template`` over the real client and a loopback Core."""
 
@@ -977,6 +1100,57 @@ class PublicTool(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("listeners", raw)
                 self.assertEqual(reply["error_code"], ErrorCode.HA_UNAVAILABLE.value)
                 self.assertEqual(self.peer.connections, 0 if allowed == 0 else 1)
+
+    async def read_for(self, seconds):
+        original = HomeAssistantWebSocketClient.read_template_render.__get__(self.client)
+
+        async def shorter(template, **_kwargs):
+            return await original(template, seconds=seconds)
+        self.client.read_template_render = shorter
+
+    async def test_a_lost_authority_is_not_hidden_by_a_listener_failure(self):
+        # Codex r2 R683-01. Checks, in order: before the connection, after auth_ok, after the close.
+        # Revoked at the last one, behind each listener failure: the rest text is not published.
+        cases = {
+            "api error": ([RESULT, ERROR], 2, 3.0),
+            "timeout": ([RESULT], 2, 0.3),
+            "unavailable": (None, 1, 3.0),
+        }
+        for name, (frames, allowed, seconds) in cases.items():
+            with self.subTest(name):
+                calls = []
+                self.telemetry.core_dispatch_authorizer = lambda: (calls.append(1) or len(calls) <= allowed)
+                self.telemetry.error_code = None
+                await self.read_for(seconds)
+                if frames is None:
+                    await self.runner.cleanup()
+                else:
+                    self.peer.frames = frames
+                reply, raw = await self.render()
+                self.assertIs(reply["success"], False)
+                self.assertNotIn("data", reply)
+                self.assertNotIn("listeners", raw)
+                self.assertNotIn('"result"', raw)
+                self.assertEqual(reply["error_code"], ErrorCode.HA_UNAVAILABLE.value)
+                self.assertEqual(len(calls), allowed + 1)
+
+    async def test_a_listener_failure_with_authority_kept_still_preserves_the_rest_text(self):
+        cases = {
+            "api error": ([RESULT, ERROR], 3.0, ErrorCode.HA_API_ERROR),
+            "timeout": ([RESULT], 0.3, ErrorCode.HA_TIMEOUT),
+        }
+        for name, (frames, seconds, code) in cases.items():
+            with self.subTest(name):
+                self.telemetry.error_code = None
+                await self.read_for(seconds)
+                self.peer.frames = frames
+                reply, _raw = await self.render()
+                self.assertIs(reply["data"]["success"], True)
+                self.assertEqual(reply["data"]["result"], "2")
+                self.assertIsNone(reply["data"]["listeners"])
+                self.assertEqual(reply["data"]["listeners_unavailable"], code.value)
+                self.assertIsNone(self.telemetry.error_code)
+
 
     async def test_an_unreachable_core_keeps_the_rest_text_and_says_why_the_listeners_are_missing(self):
         await self.runner.cleanup()
