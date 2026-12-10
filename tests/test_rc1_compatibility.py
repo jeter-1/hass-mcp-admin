@@ -576,6 +576,12 @@ class RC1PublicContractTests(unittest.TestCase):
                 "Bounded exact entity history requires the Home Assistant history API.",
                 "native get_statistics policy admits them",
             ),
+            # HAMCP-646: the render_template justification names the bounded listener read.
+            (
+                "render_template",
+                "Template validation requires bounded server-side rendering without persisting configuration.",
+                "bounded WebSocket listener read that is always unsubscribed",
+            ),
         ):
             policy = baseline_direct_policy["policies"][name]
             self.assertTrue(policy["justification"].startswith(beta26_text[:-1]), name)

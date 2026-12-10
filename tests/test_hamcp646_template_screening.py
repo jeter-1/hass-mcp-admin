@@ -49,7 +49,8 @@ def rejection(message):
 
 
 class Screening(unittest.IsolatedAsyncioTestCase):
-    async def render(self, template, core_text="ok", *, rest_error=None, listeners_error=None):
+    async def render(self, template, core_text="ok", *, rest_error=None, listeners_error=None,
+                     prior_error=None):
         rest = AsyncMock(return_value=core_text, side_effect=rest_error)
         read = AsyncMock(return_value={"result": core_text, "listeners": LISTENERS},
                          side_effect=listeners_error)
@@ -57,6 +58,7 @@ class Screening(unittest.IsolatedAsyncioTestCase):
         self.telemetry = telemetry
         telemetry.caller_id = "synthetic_authenticated_caller"
         telemetry.core_dispatch_authorizer = lambda: True
+        telemetry.error_code = prior_error
         try:
             with patch.object(compatibility, "rest", new=rest), \
                     patch.object(compatibility, "WEBSOCKET_CLIENT",
@@ -169,6 +171,54 @@ class Screening(unittest.IsolatedAsyncioTestCase):
         self.assertIs(reply["success"], False)
         self.assertEqual(reply["error_code"], ErrorCode.AUTHORIZATION_FAILURE.value)
         self.assertNotIn("listeners_unavailable", text)
+
+    async def test_the_listeners_read_gets_the_template_exactly_as_the_text_read_did(self):
+        template = "{{ states('sensor.synthetic') }} "
+        _reply, _text, rest, read = await self.render(template)
+        self.assertEqual(read.await_args.args, (template,))
+        self.assertEqual(rest.await_args.args[2], {"template": template})
+
+    async def test_a_listener_failure_restores_the_error_code_the_request_already_had(self):
+        async def failing(*_args, **_kwargs):
+            self.telemetry.error_code = ErrorCode.HA_TIMEOUT.value
+            raise HomeAssistantTimeoutError()
+
+        _reply, _text, _rest, _read = await self.render(
+            "{{ 1 + 1 }}", core_text="2", listeners_error=failing, prior_error="synthetic_prior_code")
+        self.assertEqual(self.telemetry.error_code, "synthetic_prior_code")
+
+
+class RedactionHelper(unittest.TestCase):
+    """``_redact_template_reply`` named directly: where a value hides and what the notice carries."""
+
+    CLASSES = (("access_secret", (PLANTED_ACCESS,)), ("ha_token", (PLANTED_TOKEN,)),
+               ("endpoint_secret", (PLANTED_ENDPOINT,)))
+
+    def redact(self, value):
+        return compatibility._redact_template_reply(value, self.CLASSES)
+
+    def test_a_secret_hiding_in_a_key_a_list_a_tuple_or_a_nested_value_is_named(self):
+        for name, value in {
+            "mapping key": {PLANTED_TOKEN: "x"},
+            "list item": {"listeners": {"entities": [PLANTED_TOKEN]}},
+            "tuple item": {"listeners": (PLANTED_TOKEN,)},
+            "nested key": {"outer": {"inner": [{PLANTED_TOKEN: 1}]}},
+        }.items():
+            with self.subTest(name):
+                safe, notice = self.redact(value)
+                self.assertNotIn(PLANTED_TOKEN, json.dumps(safe))
+                self.assertEqual(notice["classes"], ["ha_token"])
+
+    def test_secret_shaped_text_is_redacted_and_noticed_with_no_class_and_its_categories(self):
+        safe, notice = self.redact({"result": "password: hunter2hunter2"})
+        self.assertNotIn("hunter2hunter2", json.dumps(safe))
+        self.assertEqual(notice["applied"], True)
+        self.assertEqual(notice["classes"], [])
+        self.assertEqual(notice["categories"], ["password"])
+
+    def test_a_clean_reply_carries_no_notice(self):
+        self.assertEqual(self.redact({"result": "ok", "listeners": None}),
+                         ({"result": "ok", "listeners": None}, None))
 
 
 if __name__ == "__main__":
