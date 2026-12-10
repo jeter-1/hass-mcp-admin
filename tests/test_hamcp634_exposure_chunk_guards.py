@@ -77,6 +77,22 @@ class ProjectionParityTests(unittest.TestCase):
         self.assertEqual(set(chunk), {IDS[0], IDS[1]})
         self.assertTrue(all(result.partial == ("field_drift",) for result in chunk.values()))
 
+    def test_an_unasked_entry_never_stands_in_for_an_asked_id(self):
+        # HAMCP634-R1-01: the unasked id carries different stored values; each asked id
+        # keeps the value of its own entry, as the one-entity projection reads it.
+        own = {IDS[0]: entry(conversation={"should_expose": True}),
+               IDS[1]: entry(**{"cloud.alexa": {"should_expose": False}})}
+        unasked = entry(conversation={"should_expose": False},
+                        **{"cloud.alexa": {"should_expose": True}, "cloud.google_assistant": {"should_expose": True}})
+        chunk = core.project_exposure_chunk((IDS[0], IDS[1]), {**own, IDS[2]: unasked})
+        self.assertEqual(set(chunk), {IDS[0], IDS[1]})
+        for entity_id, reply in own.items():
+            with self.subTest(entity_id):
+                self.assertEqual(chunk[entity_id].value,
+                                 core.project_exposure(entity_id, {entity_id: reply}).value)
+                self.assertNotEqual(chunk[entity_id].value,
+                                    core.project_exposure(IDS[2], {IDS[2]: unasked}).value)
+
     def test_a_reply_that_is_not_a_mapping_makes_every_id_unavailable(self):
         chunk = core.project_exposure_chunk((IDS[0], IDS[1]), ["x"])
         self.assertEqual({result.status for result in chunk.values()}, {core.c.UNAVAILABLE})

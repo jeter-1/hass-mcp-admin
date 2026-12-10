@@ -66,6 +66,7 @@ class BulkBase(listing.ListBase):
         self.requests = []
         self.fail_request_with = None
         self.no_entry_for = None
+        self.unasked = None
         real = self.socket.command
 
         async def command(payload):
@@ -81,6 +82,9 @@ class BulkBase(listing.ListBase):
                 index = int(entity_id.rsplit("_", 1)[1])
                 row = registry_row(entity_id, "synthetic_light", options=options(index))
                 reply[entity_id] = None if entity_id == self.no_entry_for else row
+            if self.unasked is not None:
+                every = {name: {"should_expose": True} for name in ASSISTANTS}
+                reply[self.unasked] = registry_row(self.unasked, "synthetic_light", options=every)
             return reply
 
         self.socket.command = command
@@ -128,6 +132,30 @@ class ParityTests(BulkBase):
                 self.assertEqual(row["exposed_to"], exposed_to)
                 self.assertIs(row["is_exposed_anywhere"], anywhere)
                 self.assertEqual(row["invalid_fields"], [])
+
+
+class UnaskedEntryTests(BulkBase):
+    async def test_an_unasked_entry_never_stands_in_for_a_row(self):
+        # HAMCP634-R1-01: the unasked id stores True everywhere; no asked row may show it.
+        self.unasked = "light.synthetic_unasked_999"
+        reply = await self.page()
+        rows = self.listed_rows(reply)
+        self.assertNotIn(self.unasked, rows)
+        self.assertEqual(len(rows), ROWS)
+        self.assertIn("field_drift", reply["partial_reasons"])
+        for index in range(ROWS):
+            with self.subTest(index=index):
+                self.assertEqual(rows[object_id(index)]["exposed_to"], expected(index)[0])
+
+
+class EmptyPageTests(BulkBase):
+    async def test_an_empty_registry_sends_no_get_entries_request(self):
+        # HAMCP634-R1-02: limit 1 (limit 0 is invalid_arguments); nothing on the page, nothing read.
+        self.set_states([])
+        reply = await self.page(limit=1)
+        self.assertEqual(reply["returned"], 0)
+        self.assertEqual(self.requests, [])
+        self.assertNotIn(listing.GET_ENTRIES, self.dispatched())
 
 
 class FailureIsolationTests(BulkBase):
