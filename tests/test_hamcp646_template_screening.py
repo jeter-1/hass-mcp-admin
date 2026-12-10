@@ -1,10 +1,13 @@
-"""HAMCP-646 (folds HAMCP-538): render_template screens secrets (RED until implemented).
+"""HAMCP-646 (folds HAMCP-538): render_template passes through and redacts (RED until implemented).
 
-Architect ruling (peer, 2026-12-08): refuse a template that carries one of the
-secret classes (access secret, HA token, and the upstream ha-mcp URL's secret
-path segment, until 652 removes the upstream) on input, naming the class and never
-the value, with no Core request made; redact the same classes from the rendered
-output. A benign template keeps the 2.13 envelope. The values below are
+Architect ruling under D26 (``~/handoffs/architect/HANDOFF.md:335``, which
+reverses his earlier ruling 7; not Josh's words): a template that carries one
+of the secret classes (access secret, HA token, and the upstream ha-mcp URL's
+secret path segment, until 652 removes the upstream) is NOT refused. It
+reaches Core as ``ha_eval_template`` sent it, and the reply is redacted: the
+rendered text, the echoed template and any error text carry no raw value, and
+the reply names the class that was redacted, never the value. A benign
+template keeps the 2.13 envelope and gains the listeners. The values below are
 synthetic and unmistakable. Nothing is contacted.
 """
 
@@ -20,6 +23,7 @@ from unittest.mock import AsyncMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
+from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
@@ -27,19 +31,32 @@ PLANTED_ACCESS = "synthetic-646-access-secret-value"
 PLANTED_TOKEN = "synthetic-646-ha-token-value"
 PLANTED_ENDPOINT = "synthetic646endpointsecretsegment"
 ENDPOINT_URL = f"https://synthetic-ha.invalid/{PLANTED_ENDPOINT}/mcp"
+LISTENERS = {"all": False, "entities": ["sensor.synthetic"], "domains": [], "time": False}
 # One table: class name -> planted value. The class names are proposals.
 CLASSES = (("access_secret", PLANTED_ACCESS), ("ha_token", PLANTED_TOKEN),
            ("endpoint_secret", PLANTED_ENDPOINT))
+ALL_VALUES = tuple(value for _cls, value in CLASSES)
+
+
+def rejection(message):
+    return HomeAssistantApiError(details={
+        "status": 400, "method": "POST", "endpoint_category": "template",
+        "provider_response_received": True,
+        "provider_reason": {"message": message}})
 
 
 class Screening(unittest.IsolatedAsyncioTestCase):
-    async def render(self, template, core_text="ok"):
-        rest = AsyncMock(return_value=core_text)
+    async def render(self, template, core_text="ok", *, rest_error=None, listeners_error=None):
+        rest = AsyncMock(return_value=core_text, side_effect=rest_error)
+        read = AsyncMock(return_value={"result": core_text, "listeners": LISTENERS},
+                         side_effect=listeners_error)
         telemetry, token = begin_request("synthetic-hamcp646")
         telemetry.caller_id = "synthetic_authenticated_caller"
         telemetry.core_dispatch_authorizer = lambda: True
         try:
             with patch.object(compatibility, "rest", new=rest), \
+                    patch.object(compatibility, "WEBSOCKET_CLIENT",
+                                 new=type("Ws", (), {"read_template_render": read})()), \
                     patch.object(compatibility, "ACCESS_SECRET", PLANTED_ACCESS), \
                     patch.object(compatibility, "HA_TOKEN", PLANTED_TOKEN), \
                     patch.object(compatibility, "SETTINGS", dataclasses.replace(
@@ -47,29 +64,78 @@ class Screening(unittest.IsolatedAsyncioTestCase):
                 text = await compatibility.render_template(template)
         finally:
             end_request(token)
-        return json.loads(text), text, rest
+        return json.loads(text), text, rest, read
 
-    async def test_a_benign_template_keeps_the_envelope(self):
-        reply, _, rest = await self.render("{{ 1 + 1 }}", core_text="2")
-        self.assertEqual(reply["data"], {"success": True, "result": "2", "template": "{{ 1 + 1 }}"})
+    async def test_a_benign_template_keeps_the_envelope_and_gains_listeners(self):
+        reply, _, rest, read = await self.render("{{ 1 + 1 }}", core_text="2")
+        self.assertEqual(reply["data"], {
+            "success": True, "result": "2", "template": "{{ 1 + 1 }}", "listeners": LISTENERS})
         rest.assert_awaited_once()
+        read.assert_awaited_once()
 
-    async def test_an_input_carrying_a_secret_is_refused_by_class_before_any_request(self):
+    async def test_an_input_carrying_a_secret_still_reaches_core_and_the_reply_names_the_class(self):
         for cls, value in CLASSES:
             with self.subTest(cls=cls):
-                reply, text, rest = await self.render(f"{{{{ '{value}' }}}}")
-                rest.assert_not_awaited()
-                self.assertIs(reply.get("success", reply.get("data", {}).get("success")), False)
-                self.assertIn(cls, text)
-                self.assertNotIn(value, text)
-
-    async def test_an_output_carrying_a_secret_is_redacted(self):
-        for _cls, value in CLASSES:
-            with self.subTest(value=value):
-                reply, text, rest = await self.render("{{ states('sensor.synthetic') }}",
-                                                      core_text=f"prefix {value} suffix")
+                template = f"{{{{ '{value}' }}}}"
+                reply, text, rest, read = await self.render(template, core_text=value)
+                # Passed through as ha_eval_template sent it: Core sees the template.
                 rest.assert_awaited_once()
+                self.assertEqual(rest.await_args.args[2], {"template": template})
+                read.assert_awaited_once()
                 self.assertNotIn(value, text)
+                self.assertIs(reply["data"]["success"], True)
+                self.assertEqual(reply["data"]["redaction"]["classes"], [cls])
+                self.assertIs(reply["data"]["redaction"]["applied"], True)
+
+    async def test_an_output_carrying_a_secret_is_redacted_and_the_class_named(self):
+        for cls, value in CLASSES:
+            with self.subTest(cls=cls):
+                reply, text, _rest, _read = await self.render(
+                    "{{ states('sensor.synthetic') }}", core_text=f"prefix {value} suffix")
+                self.assertNotIn(value, text)
+                self.assertIn("prefix", reply["data"]["result"])
+                self.assertIn("suffix", reply["data"]["result"])
+                self.assertEqual(reply["data"]["redaction"]["classes"], [cls])
+
+    async def test_every_class_in_one_reply_is_named_once_in_a_stable_order(self):
+        reply, text, _rest, _read = await self.render(
+            "{{ x }}", core_text=" ".join(ALL_VALUES * 2))
+        for value in ALL_VALUES:
+            self.assertNotIn(value, text)
+        self.assertEqual(reply["data"]["redaction"]["classes"],
+                         ["access_secret", "ha_token", "endpoint_secret"])
+
+    async def test_the_endpoint_url_form_is_redacted_whole(self):
+        reply, text, _rest, _read = await self.render("{{ x }}", core_text=ENDPOINT_URL)
+        self.assertNotIn(PLANTED_ENDPOINT, text)
+        self.assertEqual(reply["data"]["redaction"]["classes"], ["endpoint_secret"])
+
+    async def test_a_rejection_that_echoes_a_secret_carries_no_raw_value(self):
+        for cls, value in CLASSES:
+            with self.subTest(cls=cls):
+                reply, text, _rest, read = await self.render(
+                    f"{{{{ '{value}' }}}}", rest_error=rejection(f"TemplateSyntaxError near {value}"))
+                self.assertIs(reply["success"], False)
+                self.assertNotIn(value, text)
+                self.assertEqual(reply["details"]["status"], 400)
+                self.assertIn("TemplateSyntaxError near", reply["details"]["provider_reason"]["message"])
+                read.assert_not_awaited()
+
+    async def test_a_listener_failure_keeps_the_text_and_discloses_the_gap(self):
+        reply, text, rest, _read = await self.render(
+            "{{ 1 + 1 }}", core_text="2",
+            listeners_error=HomeAssistantApiError(f"subscription failed near {PLANTED_TOKEN}"))
+        rest.assert_awaited_once()
+        self.assertEqual(reply["data"]["result"], "2")
+        self.assertIsNone(reply["data"]["listeners"])
+        self.assertEqual(reply["data"]["listeners_unavailable"], "home_assistant_api_error")
+        for value in ALL_VALUES:
+            self.assertNotIn(value, text)
+
+    async def test_a_rejected_template_makes_no_listener_subscription(self):
+        reply, _text, _rest, read = await self.render("{{ ", rest_error=rejection("TemplateSyntaxError"))
+        self.assertIs(reply["success"], False)
+        read.assert_not_awaited()
 
 
 if __name__ == "__main__":

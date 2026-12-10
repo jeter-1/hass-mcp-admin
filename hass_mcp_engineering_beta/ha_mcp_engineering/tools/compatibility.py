@@ -36,7 +36,7 @@ from ..capabilities import (
 from ..clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
-from ..configuration import load_settings
+from ..configuration import load_settings, parse_upstream_dashboard_endpoint
 from ..health import HEALTH
 from ..ha_core_readmission.runtime import CORE_READMISSION
 from ..identifiers import AUTOMATION_CONFIG_ID_PATTERN, require_automation_config_id, require_entity_id
@@ -51,6 +51,8 @@ from ..errors import (
     ErrorCode,
     GovernanceError,
     HomeAssistantApiError,
+    HomeAssistantTimeoutError,
+    HomeAssistantUnavailableError,
     client_error_category,
     client_error_name,
     map_exception,
@@ -1344,15 +1346,94 @@ async def get_error_log(tail_lines: int = 200) -> str:
     )
 
 
+def _template_secret_classes() -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """HAMCP-646: the secret classes a template reply is checked against, by name.
+
+    The add-on access secret, the Core token and the upstream ha-mcp
+    endpoint's secret values (until 652 removes the upstream). Only the class
+    names ever leave in a reply.
+    """
+
+    endpoint = parse_upstream_dashboard_endpoint(SETTINGS.upstream_dashboard_mcp_url)
+    return tuple(
+        (name, tuple(dict.fromkeys(value for value in values if value)))
+        for name, values in (
+            ("access_secret", (ACCESS_SECRET,)),
+            ("ha_token", (HA_TOKEN,)),
+            ("endpoint_secret", endpoint.secret_values if endpoint else ()),
+        )
+    )
+
+
+def _template_strings(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield from _template_strings(key)
+            yield from _template_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _template_strings(item)
+
+
+def _redact_template_reply(value: Any, classes) -> tuple[Any, dict[str, Any] | None]:
+    """``value`` with every known secret value redacted, and what was named.
+
+    HAMCP-646 (architect ruling under D26, HANDOFF.md:335): a template that
+    carries a secret is not refused; the reply is redacted and the class is
+    named. ``None`` when nothing was redacted.
+    """
+
+    texts = tuple(_template_strings(value))
+    named = [name for name, values in classes
+             if any(secret in text for secret in values for text in texts)]
+    known = tuple(dict.fromkeys(secret for _name, values in classes for secret in values))
+    result = sanitize_untrusted_data(value, known_secrets=known)
+    if not result.redaction_applied and not named:
+        return result.value, None
+    return result.value, {
+        "applied": True, "classes": named, "categories": list(result.redaction_categories)}
+
+
 @mcp.tool()
 async def render_template(template: str) -> str:
     """Render a Jinja2 template against live HA state. Use this to test
     template logic before putting it in an automation. Returns success,
-    result (Core's rendered text, never parsed) and template."""
+    result (Core's rendered text, never parsed), template and listeners
+    (the entities, domains, all and time the template tracks; null with
+    listeners_unavailable when Core's subscription could not be read). A
+    template that carries a secret is rendered, and the reply redacts every
+    secret value and names its class under redaction."""
     # HAMCP-592 A3 (sheet B5: "REST + envelope"): the rendered text keeps
     # its exact characters inside the envelope.
-    text = await rest("POST", rest_path("/template"), {"template": template}, raw=True)
-    return dump({"success": True, "result": text, "template": template})
+    classes = _template_secret_classes()
+    try:
+        text = await rest("POST", rest_path("/template"), {"template": template}, raw=True)
+    except HomeAssistantApiError as error:
+        # Core's rejection can echo the template; the reason is redacted again here.
+        safe, _named = _redact_template_reply(error.details, classes)
+        raise HomeAssistantApiError(details=safe) from None
+    # HAMCP-646: REST cannot return the listeners; only Core's render_template
+    # subscription does. One bounded read, released explicitly; a failure keeps
+    # the rendered text and says why the listeners are missing.
+    telemetry = current_telemetry()
+    prior_error = telemetry.error_code if telemetry is not None else None
+    listeners = unavailable = None
+    try:
+        listeners = (await WEBSOCKET_CLIENT.read_template_render(template))["listeners"]
+    except (HomeAssistantApiError, HomeAssistantTimeoutError, HomeAssistantUnavailableError) as error:
+        unavailable = error.code.value
+        if telemetry is not None:
+            telemetry.error_code = prior_error
+    payload, redaction = _redact_template_reply(
+        {"result": text, "template": template, "listeners": listeners}, classes)
+    data = {"success": True, **payload}
+    if unavailable is not None:
+        data["listeners_unavailable"] = unavailable
+    if redaction is not None:
+        data["redaction"] = redaction
+    return dump(data)
 
 
 # HAMCP-592 B5: the trace list pages. The bound and the default are the
