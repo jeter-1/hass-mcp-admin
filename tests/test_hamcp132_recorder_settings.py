@@ -60,6 +60,7 @@ from ha_mcp_engineering.recorder_settings.service import (  # noqa: E402
 )
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
 from ha_mcp_engineering.tools import get_registered_server, registered_tools  # noqa: E402
 from ha_mcp_engineering.tools import recorder_settings as public  # noqa: E402
 
@@ -100,7 +101,7 @@ def envelope(path, value=MISSING, *, completeness="complete", limitations=()):
     found = value is not MISSING
     return {
         "success": True,
-        "metadata": {"provider": "upstream_read_gateway", "fallback_occurred": False,
+        "metadata": {"provider": "mounted_configuration", "fallback_occurred": False,
                      "completeness": completeness},
         "data": {"file": "configuration.yaml", "yaml_path": path, "source": "disk", "found": found,
                  "value": value if found else None, "completeness": completeness,
@@ -217,7 +218,9 @@ class Base(unittest.IsolatedAsyncioTestCase):
         return report
 
     def assert_default(self, entry, value):
-        self.assertEqual(entry, {"value": value, "origin": "core_default", "pin": f.CORE_PIN})
+        # HAMCP-648: a pin-inferred default says so (additive key).
+        self.assertEqual(entry, {"value": value, "origin": "core_default", "pin": f.CORE_PIN,
+                                 "inferred_from_reference": True})
 
     def assert_unknown(self, report, reason, keys=tuple(c.SCALAR_SETTINGS)):
         for key in keys:
@@ -249,9 +252,9 @@ class SettingsTests(Base):
         self.assertEqual(report["coverage"]["yaml_reader"], SyntheticReader.provenance)
         self.assertFalse(report["coverage"]["includes_followed"])
         self.assertEqual(self.telemetry.result_status, "success")
-        self.assertEqual(self.telemetry.audit_context["upstream_calls"], 3)
+        self.assertEqual(self.telemetry.audit_context["upstream_calls"], 0)
         self.assertEqual(self.telemetry.audit_context["entity_count"], 1)
-        self.assertEqual(report["upstream_calls"], 3)
+        self.assertEqual(report["upstream_calls"], 0)
 
     async def test_no_recorder_key_and_empty_recorder_key_are_core_defaults(self):
         for recorder in (MISSING, None, {}):
@@ -361,7 +364,7 @@ class SettingsTests(Base):
             "wrong_provider": (dict(envelope("recorder", {}), metadata={"provider": "direct_ha_api",
                                                                         "fallback_occurred": False}),
                                "yaml_read_response_identity_invalid"),
-            "fallback": (dict(envelope("recorder", {}), metadata={"provider": "upstream_read_gateway",
+            "fallback": (dict(envelope("recorder", {}), metadata={"provider": "mounted_configuration",
                                                                   "fallback_occurred": True}),
                          "yaml_read_response_identity_invalid"),
             "other_path": (envelope("homeassistant", {}), "yaml_read_response_identity_invalid"),
@@ -1314,8 +1317,8 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         response, data, audit = await serve_through_gateway({"entity_ids": ["light.kitchen", "sensor.temperature"]})
         self.assertTrue(data["success"], data)
         self.assertEqual(data["data"]["schema"], c.SCHEMA)
-        self.assertEqual(data["metadata"]["data_providers"], ["direct_ha_api", "upstream_read_gateway"])
-        self.assertEqual(data["metadata"]["upstream_calls"], 3)
+        self.assertEqual(data["metadata"]["data_providers"], ["direct_ha_api", "mounted_configuration"])
+        self.assertEqual(data["metadata"]["upstream_calls"], 0)
         self.assertFalse(data["metadata"]["fallback_occurred"])
         self.assertNotIn("upstream_calls", data["data"])
         for value in NEEDLES:
@@ -1326,7 +1329,7 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["parameters"]["profile"], "recorder-settings-read-v1")
         self.assertEqual(record["parameters"]["entity_count"], 2)
         self.assertNotIn("light.kitchen", json.dumps(record))
-        self.assertEqual(record["analysis_summary"]["upstream_calls"], 3)
+        self.assertEqual(record["analysis_summary"]["upstream_calls"], 0)
         self.assertEqual(record["analysis_summary"]["fallback"], "none")
 
 
@@ -1456,32 +1459,37 @@ class YamlConfigReaderTests(yaml920.Harness):
         # dispatch authority; the no-parent refusal has its own tests.
         self.parent = enter_authorized_parent(self)
 
-    async def test_admitted_reader_dispatches_only_contract_paths(self):
-        for version in READER_VERSIONS:
-            with self.subTest(version=version):
-                gateway, transport = await self.gateway(version)
-                audit = Mock()
-                reader = gateway.yaml_config_reader(audit=audit)
-                self.assertIsNotNone(reader)
-                self.assertIn(f"ha-mcp {version}", reader.provenance)
-                for path in ("recorder", "homeassistant.packages", "homeassistant"):
-                    result = await reader.read(path)
-                    data, failure = gateway_envelope(result, path)
-                    self.assertIsNone(failure, result)
-                    self.assertEqual(data["yaml_path"], path)
-                for path in ("http", "recorder.db_url", "homeassistant.auth_providers", "", "../secrets",
-                             "Recorder", None):
-                    result = await reader.read(path)
-                    self.assertEqual(result, {"success": False,
-                                              "details": {"failure_category": "argument_validation"}})
-                self.assertEqual([call[0] for call in transport.sent], [yaml_admission.TOOL] * 3)
-                self.assertEqual([call[1]["yaml_path"] for call in transport.sent],
-                                 ["recorder", "homeassistant.packages", "homeassistant"])
-                events = [call.args[0] for call in audit.write.call_args_list]
-                self.assertEqual([e["event"] for e in events], ["recorder_settings_yaml_read"] * 3)
-                self.assertEqual({e["provider"] for e in events}, {"upstream_read_gateway"})
-                self.assertFalse(any(e["fallback_occurred"] for e in events))
-                self.assertIs(current_telemetry(), self.parent)
+    def native(self, documents, *, purpose="recorder_settings", audit=None):
+        directory = tempfile.TemporaryDirectory(prefix="hamcp132-mount-")
+        self.addCleanup(directory.cleanup)
+        mount = Path(directory.name, "config")
+        mount.mkdir()
+        (mount / "configuration.yaml").write_text(yaml11.safe_dump(documents, sort_keys=False))
+        return config_files.native_yaml_config_reader(
+            audit=audit, purpose=purpose, bases=((str(mount), "mount_config"),))
+
+    async def test_native_reader_reads_only_contract_paths(self):
+        audit = Mock()
+        reader = self.native({"recorder": {"purge_keep_days": 10}, "homeassistant": {"packages": {}}}, audit=audit)
+        self.assertIsNotNone(reader)
+        self.assertIn("configuration mount", reader.provenance)
+        for path in ("recorder", "homeassistant.packages", "homeassistant"):
+            result = await reader.read(path)
+            data, failure = gateway_envelope(result, path)
+            self.assertIsNone(failure, result)
+            self.assertEqual(data["yaml_path"], path)
+        for path in ("http", "recorder.db_url", "homeassistant.auth_providers", "", "../secrets",
+                     "Recorder", None):
+            result = await reader.read(path)
+            self.assertEqual(result, {"success": False, "error_code": "yaml_read_failed",
+                                      "details": {"failure_category": "argument_validation"}})
+        events = [call.args[0] for call in audit.write.call_args_list]
+        self.assertEqual({e["event"] for e in events}, {"recorder_settings_yaml_read"})
+        self.assertEqual([e["yaml_path"] for e in events if e["yaml_path"]],
+                         ["recorder", "homeassistant.packages", "homeassistant"])
+        self.assertEqual({e["provider"] for e in events}, {"mounted_configuration"})
+        self.assertFalse(any(e["fallback_occurred"] for e in events))
+        self.assertEqual({e["provider_dispatch_count"] for e in events}, {0})
 
     async def test_reader_propagates_caller_and_restores_parent_context(self):
         gateway, transport = await self.gateway()
@@ -1539,12 +1547,12 @@ class YamlConfigReaderTests(yaml920.Harness):
         self.assertFalse((await script_reader.read("../script.x"))["success"])
         self.assertEqual(transport.sent, [])
 
-    async def test_service_reads_real_gateway_envelopes(self):
-        gateway, transport = await self.gateway()
+    async def test_service_reads_native_envelopes(self):
         core = SyntheticCore()
+        reader = self.native({"recorder": {"purge_keep_days": 10}, "homeassistant": {"packages": {"synthetic": {}}}})
         service = RecorderSettingsService(
             SyntheticClient(healthy_ws()), core,
-            yaml_reader_factory=lambda: gateway.yaml_config_reader(), clock=lambda: NOW)
+            yaml_reader_factory=lambda: reader, clock=lambda: NOW)
         telemetry, token = begin_request()
         telemetry.caller_id = "synthetic_authenticated_caller"
         telemetry.core_dispatch_authorizer = lambda: core.available
@@ -1552,15 +1560,11 @@ class YamlConfigReaderTests(yaml920.Harness):
             report = await service.report()
         finally:
             end_request(token)
-        # The synthetic peer answers every path with ``{"purge_keep_days": 10}``,
-        # so packages are reported present and unwritten keys unknown. The
-        # parsed integer is definite (owner decision 1).
         self.assertEqual(report["settings"]["purge_keep_days"], {"value": 10, "origin": "configured"})
         self.assertEqual(report["packages"], "present")
         self.assertEqual(report["settings"]["auto_purge"]["reason"], "packages_present")
         self.assertEqual(source(report, "configuration_yaml:recorder")["status"], "complete")
-        self.assertIn("ha-mcp 9.2.0", report["coverage"]["yaml_reader"])
-        self.assertEqual([call[1]["yaml_path"] for call in transport.sent], ["recorder", "homeassistant.packages"])
+        self.assertIn("configuration mount", report["coverage"]["yaml_reader"])
 
 
 if __name__ == "__main__":

@@ -112,6 +112,7 @@ STATIC_CORE_TABLE = {
     "create_helper_state_plan": MAPPED,
     "create_home_assistant_restart_plan": MAPPED,
     "create_reload_plan": MAPPED,
+    "create_config_entry_reload_plan": MAPPED,  # HAMCP-644 D22
     "dashboard_integrity_analysis": MAPPED,
     "delete_automation": REFUSED,
     "entity_dependency_analysis": MAPPED,
@@ -127,6 +128,8 @@ STATIC_CORE_TABLE = {
     "get_history_slices": MAPPED,
     "get_incident_logs": DOWNSTREAM,
     "get_blueprint": MOUNTED,
+    "ha_config_get_yaml": MOUNTED,  # HAMCP-642: the native mount reader
+    "ha_get_skill_guide": LOCAL,  # HAMCP-640 (D28): the digest-pinned skill library shipped inside Engineering
     "get_change_plan": LOCAL,
     "get_core_log_history": SUPERVISOR,
     "get_dashboard_config": MAPPED,
@@ -153,6 +156,14 @@ STATIC_CORE_TABLE = {
     "get_assistant_exposure": MAPPED,  # HAMCP-591: native, search.core_contracts entity_exposure_entries
     "list_assistant_exposure": MAPPED,  # HAMCP-600: native, entity_registry + entity_exposure_entries (needs the held routes.py entry)
     "list_zones": MAPPED,  # HAMCP-591: native, search.core_contracts states + entity_registry
+    "list_config_entries": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "list_repairs": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "list_dead_entities": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "list_config_flows": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "list_persons": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "get_todo_items": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "get_calendar_events": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
+    "get_scene_config": MAPPED,  # HAMCP-645: native read (static_tool_core_requirements row)
     "list_todo_lists": MAPPED,  # HAMCP-591: native, search.core_contracts states + todo_items
     "get_system_health": MAPPED,  # HAMCP-591: native, search.core_contracts system_health
     "get_overview": MAPPED,  # HAMCP-591: native, search.core_contracts states, core_config, registries, repair_issues
@@ -283,7 +294,7 @@ class StaticCoreTableTests(unittest.TestCase):
     """The complete reviewed inventory is pinned."""
 
     def test_every_static_tool_is_classified_exactly(self):
-        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(len(ENGINEERING_STATIC_TOOL_NAMES), 115)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(set(STATIC_CORE_TABLE), set(ENGINEERING_STATIC_TOOL_NAMES))
         for name, expected in sorted(STATIC_CORE_TABLE.items()):
             route = static_tool_core_route(name, {})
@@ -308,7 +319,7 @@ class StaticCoreTableTests(unittest.TestCase):
 
     def test_allowlist_is_the_reviewed_closed_set(self):
         self.assertEqual(set(CORE_INDEPENDENT_STATIC_TOOLS), ALLOWLISTED)
-        self.assertEqual(len(ALLOWLISTED), 24)  # + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
+        self.assertEqual(len(ALLOWLISTED), 26)  # + HAMCP-640 ha_get_skill_guide, + HAMCP-311 control_helper, HAMCP-297 control_device_configuration (downstream authority)
         self.assertIsInstance(CORE_INDEPENDENT_STATIC_TOOLS, MappingProxyType)
         with self.assertRaises(TypeError):
             CORE_INDEPENDENT_STATIC_TOOLS["synthetic"] = CORE_INDEPENDENT_STATIC_TOOLS[
@@ -395,8 +406,16 @@ class StaticCoreTableTests(unittest.TestCase):
         # static and delegated is an internal-only route a native tool replaces;
         # each keeps its own requirement set.
         overlap = set(DELEGATED_CORE_REQUIREMENTS) & set(ENGINEERING_STATIC_TOOL_NAMES)
-        self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS))
-        for name in overlap:
+        # HAMCP-642: ha_config_get_yaml is now a Core-independent native static
+        # tool (the mount reader); its delegated optional route keeps its own
+        # requirement set until HAMCP-652 retires it. HAMCP-640 (D28): the same
+        # holds for ha_get_skill_guide, the native skill-library tool.
+        native_and_delegated = {"ha_config_get_yaml", "ha_get_skill_guide"}
+        self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS) | native_and_delegated)
+        for name in native_and_delegated:
+            self.assertIn(name, CORE_INDEPENDENT_STATIC_TOOLS)
+            self.assertNotIn(name, STATIC_TOOL_CORE_REQUIREMENTS)
+        for name in overlap - native_and_delegated:
             self.assertNotEqual(DELEGATED_CORE_REQUIREMENTS[name], STATIC_TOOL_CORE_REQUIREMENTS[name])
         for name, values in DELEGATED_CORE_REQUIREMENTS.items():
             with self.subTest(tool=name):

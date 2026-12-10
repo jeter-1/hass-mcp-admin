@@ -67,8 +67,13 @@ LEGACY_PAGES = {
 }
 
 
+# HAMCP-633 added this additive key; the pinned digests cover the rows and every
+# other key exactly as before, so the pin stays a proof the rows did not change.
+ADDITIVE_KEYS = ("next_cursor", "projection_failures_listed_on_this_page")
+
+
 def _digest(page: dict) -> str:
-    value = {key: item for key, item in page.items() if key != "next_cursor"}
+    value = {key: item for key, item in page.items() if key not in ADDITIVE_KEYS}
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

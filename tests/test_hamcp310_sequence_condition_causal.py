@@ -1017,18 +1017,14 @@ class Hamcp310PayloadProjectionTests(unittest.IsolatedAsyncioTestCase):
 class Hamcp310ControlHelperTests(unittest.IsolatedAsyncioTestCase):
     """control_helper over the shipped evidence reader and a real index."""
 
-    version = typed.HelperTests.version
-
     async def asyncSetUp(self):
         import tempfile
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.clock, self.core = typed.Clock(), typed.SignedCore()
-        self.transport = typed.HelperTransport(self.version)
-        self.provider = HelperProvider(
-            self.transport, lambda *args: self.transport.authority
-        )
+        self.transport = typed.HelperTransport()
+        self.provider = self.transport.provider(HelperProvider)
         index = DependencyIndex(_provider())
         runtime = SimpleNamespace(
             require=lambda: SimpleNamespace(index=index)
@@ -1060,9 +1056,13 @@ class Hamcp310ControlHelperTests(unittest.IsolatedAsyncioTestCase):
 
     def dispatches(self):
         return [
-            args
-            for tool, args in self.transport.calls
-            if tool == "ha_call_service"
+            {
+                "domain": payload["domain"],
+                "service": payload["service"],
+                "entity_id": payload["target"]["entity_id"],
+                "data": payload.get("service_data", {}),
+            }
+            for payload in self.transport.sent
         ]
 
     async def test_shipped_reader_sees_exact_sequence_condition_evidence(self):

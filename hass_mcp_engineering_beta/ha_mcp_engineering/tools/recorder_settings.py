@@ -24,11 +24,13 @@ async def get_recorder_settings(
     and what it ignores; the recorder's runtime status (recorder/info); and,
     for up to 50 ``entity_ids``, Core's own answer (recorder/entity_options/
     get) beside the filter computed from the file, flagging filter_drift when
-    they disagree. The database URL and any credential are never returned.
-    Any unreadable source makes the result partial with reasons. Never
+    they disagree. A default marked inferred_from_reference comes from the
+    pinned reference Core, not from this installation; core_version states
+    the reference and the running Core and whether they match. The database
+    URL and any credential are never returned. Any unreadable source makes the result partial with reasons. Never
     changes settings, purges, disables or enables recording.
     """
-    metadata = {"provider": "engineering", "data_providers": ["direct_ha_api", "upstream_read_gateway"],
+    metadata = {"provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
                 "fallback_occurred": False}
 
     async def action():

@@ -7,14 +7,23 @@ from datetime import datetime, timezone
 import re
 from typing import Any, Awaitable, Callable
 
+from ..clients.logbook import decode_records
 from ..clients.paths import rest_path
 from ..clients.rest import HomeAssistantRestClient
 from ..clients.websocket import HomeAssistantWebSocketClient
 from ..errors import (
     AuthorizationError,
+    ErrorCode,
+    GovernanceError,
     HomeAssistantApiError,
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
+)
+from ..providers.native_operational import (
+    CONFIG_ENTRY_RELOAD_SERVICE,
+    NativeOperationalError,
+    NativeOperationalProvider,
+    is_config_entry_id,
 )
 from ..providers.operational_lifecycle import (
     OperationalDispatchResult,
@@ -57,8 +66,14 @@ RELOAD_SERVICES = {
     "input_number": ("input_number", "reload"),
 }
 MAX_STATES = 20_000
+# Config-entry states after a reload (HA ``ConfigEntryState``): ``loaded`` is
+# the verified outcome, these two are transitional, everything else failed.
+_ENTRY_PENDING_STATES = frozenset({"setup_in_progress", "setup_retry"})
 RESTART_DISRUPTION_PROBE_ATTEMPTS = 15
 RESTART_DISRUPTION_PROBE_INTERVAL_SECONDS = 1.0
+# HAMCP-644 / D24: the bounded read of Core's own "started" logbook entry.
+START_EVIDENCE_MAX_ENTRIES = 2_000
+START_EVIDENCE_MAX_MATCHES = 5
 RESTART_OUTAGE_ELIGIBILITY_WINDOW_SECONDS = 180.0
 _SAFE_IDENTITY = re.compile(r"^[^\x00-\x1f\x7f]{1,160}$")
 _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES = frozenset(
@@ -88,6 +103,23 @@ def _parse_aware_timestamp(value: Any) -> datetime | None:
     return parsed
 
 
+def _start_evidence(
+    status: str,
+    reason: str,
+    entries_read: int | None = None,
+    match_count: int | None = None,
+    started_at: str | None = None,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {"status": status, "reason": reason}
+    if entries_read is not None:
+        result["entries_read"] = entries_read
+    if match_count is not None:
+        result["match_count"] = match_count
+    if started_at is not None:
+        result["started_at"] = started_at
+    return result
+
+
 class LifecycleGatewayError(RuntimeError):
     """Bounded operation failure carrying authoritative dispatch evidence."""
 
@@ -102,7 +134,7 @@ class OperationalLifecycleGateway:
 
     def __init__(
         self,
-        provider: ReviewedOperationalLifecycleProvider,
+        provider: ReviewedOperationalLifecycleProvider | None,
         rest: HomeAssistantRestClient,
         websocket: HomeAssistantWebSocketClient,
         *,
@@ -113,7 +145,12 @@ class OperationalLifecycleGateway:
             Callable[[], Awaitable[SupervisorSelfAddonIdentity]] | None
         ) = None,
         sensitive_values: tuple[str, ...] = (),
+        native: NativeOperationalProvider | None = None,
     ) -> None:
+        # HAMCP-644: reload and Home Assistant restart use ``native`` when it
+        # is configured; the add-on restart and its reads stay on ``provider``
+        # (the reviewed ha-mcp provider) until the 2.17 add-on build.
+        self.native = native
         self.provider = provider
         self.rest = rest
         self.websocket = websocket
@@ -129,9 +166,28 @@ class OperationalLifecycleGateway:
         self, operation: str, target: str
     ) -> dict[str, Any]:
         try:
-            provider = await self.provider.probe(operation)
+            provider = await self._provider_for(operation).probe(operation)
             provider_evidence = provider.as_dict()
-            if operation == "controlled_reload":
+            if operation == "controlled_reload" and is_config_entry_id(target):
+                if self.native is None:
+                    raise LifecycleGatewayError("provider_unavailable")
+                validation = await self.configuration_validation()
+                services = await self.read_services()
+                if not _service_available(
+                    services, "homeassistant", CONFIG_ENTRY_RELOAD_SERVICE
+                ):
+                    raise LifecycleGatewayError("service_unavailable")
+                entry = await self.read_config_entry(target)
+                baseline = {
+                    "configuration_validation": validation,
+                    "service_available": True,
+                    "service": f"homeassistant.{CONFIG_ENTRY_RELOAD_SERVICE}",
+                    "domain_evidence": _entry_identity(entry),
+                    # Informational only: the preflight compares the stable
+                    # identity above, never the entry's current state.
+                    "entry_state": entry["state"],
+                }
+            elif operation == "controlled_reload":
                 validation = await self.configuration_validation()
                 services = await self.read_services()
                 domain, service = RELOAD_SERVICES[target]
@@ -156,7 +212,7 @@ class OperationalLifecycleGateway:
                     raise LifecycleGatewayError(
                         "self_addon_identity_unavailable"
                     ) from None
-                addon = await self.provider.get_addon(target)
+                addon = await self._legacy().get_addon(target)
                 upstream_identity = addon.get(
                     "upstream_addon_identity"
                 )
@@ -232,11 +288,26 @@ class OperationalLifecycleGateway:
                 }
             else:
                 raise LifecycleGatewayError("invalid_request")
-        except OperationalLifecycleProviderError as exc:
+        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
             raise LifecycleGatewayError(
                 exc.category, dispatched=exc.dispatched
             ) from None
         return {"provider": provider_evidence, "baseline": baseline}
+
+    def _provider_for(self, operation: str) -> Any:
+        if self.native is not None and operation in {
+            "controlled_reload",
+            "restart_home_assistant",
+        }:
+            return self.native
+        return self._legacy()
+
+    def _legacy(self) -> ReviewedOperationalLifecycleProvider:
+        """The ha-mcp provider: add-on restart and its reads only."""
+
+        if self.provider is None:
+            raise LifecycleGatewayError("provider_unavailable")
+        return self.provider
 
     async def configuration_validation(self) -> dict[str, Any]:
         checked_at = datetime.now(timezone.utc).isoformat()
@@ -301,10 +372,10 @@ class OperationalLifecycleGateway:
         before_dispatch: Callable[[], None | Awaitable[None]],
     ) -> OperationalDispatchResult:
         try:
-            return await self.provider.reload(
+            return await self._provider_for("controlled_reload").reload(
                 target, before_dispatch=before_dispatch
             )
-        except OperationalLifecycleProviderError as exc:
+        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
             raise LifecycleGatewayError(
                 exc.category, dispatched=exc.dispatched
             ) from None
@@ -316,7 +387,7 @@ class OperationalLifecycleGateway:
         before_dispatch: Callable[[], None | Awaitable[None]],
     ) -> OperationalDispatchResult:
         try:
-            return await self.provider.restart_addon(
+            return await self._legacy().restart_addon(
                 slug, before_dispatch=before_dispatch
             )
         except OperationalLifecycleProviderError as exc:
@@ -330,15 +401,66 @@ class OperationalLifecycleGateway:
         before_dispatch: Callable[[], None | Awaitable[None]],
     ) -> OperationalDispatchResult:
         try:
-            return await self.provider.restart_home_assistant(
-                before_dispatch=before_dispatch
-            )
-        except OperationalLifecycleProviderError as exc:
+            return await self._provider_for(
+                "restart_home_assistant"
+            ).restart_home_assistant(before_dispatch=before_dispatch)
+        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
             raise LifecycleGatewayError(
                 exc.category, dispatched=exc.dispatched
             ) from None
 
+    async def verify_config_entry_reload(self, target: str) -> dict[str, Any]:
+        validation = await self.configuration_validation()
+        if validation.get("status") != "valid":
+            return {
+                "status": (
+                    "pending"
+                    if validation.get("status") == "unavailable"
+                    else "failed"
+                ),
+                "mismatch_fields": ["configuration_validation"],
+                "evidence": {
+                    "configuration_validation": validation,
+                    "redispatch_performed": False,
+                },
+            }
+        try:
+            entry = await self.read_config_entry(target)
+        except LifecycleGatewayError as exc:
+            if exc.category in {"resource_not_found", "invalid_response"}:
+                return {
+                    "status": "failed",
+                    "mismatch_fields": ["config_entry"],
+                    "evidence": {
+                        "failure_category": exc.category,
+                        "redispatch_performed": False,
+                    },
+                }
+            raise
+        state = entry["state"]
+        if state == "loaded":
+            status, mismatch = "verified", []
+        elif state in _ENTRY_PENDING_STATES:
+            status, mismatch = "pending", ["config_entry_state"]
+        else:
+            status, mismatch = "failed", ["config_entry_state"]
+        return {
+            "status": status,
+            "mismatch_fields": mismatch,
+            "evidence": {
+                "configuration_validation": validation,
+                "service": f"homeassistant.{CONFIG_ENTRY_RELOAD_SERVICE}",
+                "service_available": True,
+                "domain_evidence": _entry_identity(entry),
+                "entry_state": state,
+                "home_assistant_connected": True,
+                "redispatch_performed": False,
+            },
+        }
+
     async def verify_reload(self, target: str) -> dict[str, Any]:
+        if is_config_entry_id(target):
+            return await self.verify_config_entry_reload(target)
         validation = await self.configuration_validation()
         if validation.get("status") != "valid":
             return {
@@ -387,7 +509,7 @@ class OperationalLifecycleGateway:
         provider_evidence: dict[str, Any],
     ) -> dict[str, Any]:
         try:
-            addon = await self.provider.get_addon(slug)
+            addon = await self._legacy().get_addon(slug)
         except OperationalLifecycleProviderError as exc:
             if exc.category in {
                 "provider_timeout",
@@ -513,7 +635,7 @@ class OperationalLifecycleGateway:
                     ),
                 )
             try:
-                admitted = await self.provider.probe("restart_addon")
+                admitted = await self._legacy().probe("restart_addon")
             except OperationalLifecycleProviderError as exc:
                 if exc.category in _CONCLUSIVE_PROVIDER_CONTRACT_FAILURES:
                     return _upstream_binding_verification_result(
@@ -595,6 +717,7 @@ class OperationalLifecycleGateway:
         authoritative_outage_observed: bool,
         outage_observation_window_open: bool,
         outage_observation_deadline: str | None,
+        restart_window_start: str | None = None,
     ) -> dict[str, Any]:
         if (
             not authoritative_outage_observed
@@ -674,8 +797,10 @@ class OperationalLifecycleGateway:
             else None
         )
         try:
-            provider = await self.provider.probe("restart_home_assistant")
-        except OperationalLifecycleProviderError as exc:
+            provider = await self._provider_for(
+                "restart_home_assistant"
+            ).probe("restart_home_assistant")
+        except (OperationalLifecycleProviderError, NativeOperationalError) as exc:
             evidence = {
                 "failure_category": exc.category,
                 "home_assistant_reconnected": (
@@ -708,27 +833,29 @@ class OperationalLifecycleGateway:
         configuration_valid = validation.get("status") == "valid"
         if not configuration_valid:
             mismatch.append("configuration_validation")
-        if not (
-            restart_dispatch_confirmed
-            and authoritative_outage_observed
-        ):
+        start_evidence: dict[str, Any] = {
+            "status": "unverified",
+            "reason": "not_requested",
+        }
+        if restart_dispatch_confirmed and authoritative_outage_observed:
+            start_evidence = await self._restart_start_evidence(
+                restart_window_start, outage_observation_deadline
+            )
+        if start_evidence["status"] != "found":
             mismatch.append("restart_evidence")
         expected_runtime = baseline.get("runtime")
+        # The registered and delegated counts derive from the upstream
+        # catalog; a native restart compares only Engineering-owned identity
+        # (R3).  ``restart_addon`` keeps its exact gate elsewhere.
         if not isinstance(expected_runtime, dict) or any(
             runtime.get(field) != expected_runtime.get(field)
             for field in (
                 "server_version",
                 "build_sha",
-                "registered_tool_count",
                 "engineering_tool_count",
-                "delegated_tool_count",
             )
         ):
             mismatch.append("engineering_runtime")
-        if provider.server_version != (
-            baseline.get("runtime", {}).get("upstream_version")
-        ):
-            mismatch.append("upstream_identity")
         runtime_checks = {
             "governance_storage_status": runtime.get(
                 "governance_storage_status"
@@ -744,14 +871,10 @@ class OperationalLifecycleGateway:
             "audit_write_failures": runtime.get(
                 "audit_write_failures"
             ),
-            "upstream_admission_status": runtime.get(
-                "upstream_admission_status"
-            ),
-            "upstream_catalog_fingerprint": runtime.get(
-                "upstream_catalog_fingerprint"
-            ),
             "fallback_count": runtime.get("fallback_count"),
         }
+        # A native restart reads no ha-mcp version, catalog or admission
+        # state (R3); an unrelated upstream change cannot hold it pending.
         if runtime_checks["governance_storage_status"] != "healthy":
             mismatch.append("governance_storage")
         if runtime_checks["audit_storage_status"] != "healthy":
@@ -765,12 +888,6 @@ class OperationalLifecycleGateway:
             mismatch.append("governance_persistence")
         if runtime_checks["audit_write_failures"] != 0:
             mismatch.append("audit_continuity")
-        if runtime_checks["upstream_admission_status"] != "admitted_exact":
-            mismatch.append("upstream_admission")
-        if runtime_checks["upstream_catalog_fingerprint"] != (
-            planned_runtime.get("upstream_catalog_fingerprint")
-        ):
-            mismatch.append("upstream_catalog")
         if (
             runtime_checks["dependency_index_state"]
             not in {
@@ -809,8 +926,16 @@ class OperationalLifecycleGateway:
                 ),
                 "home_assistant_identity_unchanged": identity_unchanged,
                 "post_restart_configuration_valid": configuration_valid,
+                "restart_start_evidence": start_evidence,
                 "restart_evidence_sources": (
-                    ["home_assistant_core_reconnected"]
+                    [
+                        "home_assistant_core_reconnected",
+                        *(
+                            ["home_assistant_start_logbook_entry"]
+                            if start_evidence["status"] == "found"
+                            else []
+                        ),
+                    ]
                     if authoritative_outage_observed
                     else []
                 ),
@@ -862,6 +987,52 @@ class OperationalLifecycleGateway:
         if not isinstance(raw, dict) or len(raw) > 2_000:
             raise LifecycleGatewayError("invalid_response")
         return raw
+
+    async def read_config_entry(self, entry_id: str) -> dict[str, Any]:
+        """Read one exact config entry; refuse unknown, disabled, ignored.
+
+        The result carries the stable identity plus the current state; a
+        disabled or ignored entry is refused here so no reload is planned or
+        dispatched for it.
+        """
+
+        try:
+            raw = await self.websocket.command(
+                {"type": "config_entries/get_single", "entry_id": entry_id}
+            )
+        except AuthorizationError:
+            raise LifecycleGatewayError("permission_failure") from None
+        except HomeAssistantTimeoutError:
+            raise LifecycleGatewayError("provider_timeout") from None
+        except HomeAssistantUnavailableError:
+            raise LifecycleGatewayError("provider_unavailable") from None
+        except HomeAssistantApiError as exc:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            if details.get("status") == 404 or details.get("code") == "not_found":
+                raise LifecycleGatewayError("resource_not_found") from None
+            raise LifecycleGatewayError("provider_error") from None
+        entry = raw.get("config_entry") if isinstance(raw, dict) else None
+        if (
+            not isinstance(entry, dict)
+            or entry.get("entry_id") != entry_id
+            or not isinstance(entry.get("domain"), str)
+            or not _SAFE_IDENTITY.fullmatch(entry["domain"])
+            or not isinstance(entry.get("state"), str)
+            or not _SAFE_IDENTITY.fullmatch(entry["state"])
+            or not isinstance(entry.get("source"), str)
+            or not _SAFE_IDENTITY.fullmatch(entry["source"])
+        ):
+            raise LifecycleGatewayError("invalid_response")
+        if entry.get("disabled_by") is not None:
+            raise LifecycleGatewayError("invalid_request")
+        if entry["source"] == "ignore":
+            raise LifecycleGatewayError("invalid_request")
+        return {
+            "entry_id": entry_id,
+            "domain": entry["domain"],
+            "source": entry["source"],
+            "state": entry["state"],
+        }
 
     async def read_domain(self, target: str) -> dict[str, Any]:
         try:
@@ -917,14 +1088,131 @@ class OperationalLifecycleGateway:
             "connected": True,
         }
 
+    async def read_home_assistant_start_evidence(
+        self, since: datetime, until: datetime
+    ) -> dict[str, Any]:
+        """One bounded, single-attempt look for Core's own "started" entry.
+
+        Core writes ``domain: homeassistant, message: started`` (no
+        ``entity_id`` key at all) to its logbook on every start.  Only that
+        exact shape, strictly later than ``since`` (the confirmed send) and no
+        later than ``until`` (the restart deadline), counts.  The read uses the
+        existing bounded logbook transport (``logbook_read``): the 1 MiB body
+        cap, identity encoding, no redirect and no reconnect retry.  It is
+        never retried and never falls back.  An oversize, malformed or
+        ambiguous window is ``unverified`` rather than a pass.  Transport
+        failures raise ``LifecycleGatewayError`` like every other read here.
+        """
+
+        since_utc = since.astimezone(timezone.utc)
+        until_utc = until.astimezone(timezone.utc)
+        try:
+            text = await self.rest.request(
+                "GET",
+                rest_path(
+                    "/logbook/{}",
+                    since_utc.isoformat(),
+                    kinds=("timestamp",),
+                    query=[("end_time", until_utc.isoformat())],
+                ),
+                raw=True,
+                logbook_read=True,
+            )
+        except AuthorizationError:
+            raise LifecycleGatewayError("permission_failure") from None
+        except HomeAssistantTimeoutError:
+            raise LifecycleGatewayError("provider_timeout") from None
+        except HomeAssistantUnavailableError:
+            raise LifecycleGatewayError("provider_unavailable") from None
+        except GovernanceError as exc:
+            if exc.code is ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED:
+                return _start_evidence("unverified", "oversize")
+            raise LifecycleGatewayError("provider_error") from None
+        except HomeAssistantApiError as exc:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            status = details.get("status")
+            if status in {502, 503, 504}:
+                raise LifecycleGatewayError(
+                    "provider_unavailable"
+                ) from None
+            if status is None and not details.get("provider_response_received"):
+                # The bounded transport refused the body: encoded, redirected,
+                # not text or not JSON.
+                return _start_evidence("unverified", "malformed")
+            raise LifecycleGatewayError("provider_error") from None
+        if not isinstance(text, str):
+            return _start_evidence("unverified", "malformed")
+        try:
+            raw = await asyncio.to_thread(decode_records, text)
+        except GovernanceError as exc:
+            if exc.code is ErrorCode.LOGBOOK_RESPONSE_LIMIT_EXCEEDED:
+                return _start_evidence("unverified", "oversize")
+            return _start_evidence("unverified", "malformed")
+        except HomeAssistantApiError:
+            return _start_evidence("unverified", "malformed")
+        if len(raw) > START_EVIDENCE_MAX_ENTRIES:
+            return _start_evidence("unverified", "oversize", len(raw))
+        started: list[datetime] = []
+        for item in raw:
+            if (
+                item.get("domain") != "homeassistant"
+                or item.get("message") != "started"
+            ):
+                continue
+            # A start entry has no entity: any ``entity_id`` key (even a
+            # falsy one) is a different or malformed row, never a start.
+            if "entity_id" in item:
+                continue
+            when = _parse_aware_timestamp(item.get("when"))
+            if when is None:
+                return _start_evidence("unverified", "malformed", len(raw))
+            when = when.astimezone(timezone.utc)
+            if since_utc < when <= until_utc:
+                started.append(when)
+        if len(started) > START_EVIDENCE_MAX_MATCHES:
+            return _start_evidence(
+                "unverified", "too_many_matches", len(raw), len(started)
+            )
+        if not started:
+            return _start_evidence("absent", "no_start_entry", len(raw), 0)
+        return _start_evidence(
+            "found",
+            "start_entry_after_send",
+            len(raw),
+            len(started),
+            min(started).isoformat(),
+        )
+
+    async def _restart_start_evidence(
+        self, window_start: str | None, deadline: str | None
+    ) -> dict[str, Any]:
+        since = _parse_aware_timestamp(window_start)
+        until = _parse_aware_timestamp(deadline)
+        if since is None or until is None or until <= since:
+            return _start_evidence("unverified", "window_unavailable")
+        try:
+            return await self.read_home_assistant_start_evidence(
+                since, until
+            )
+        except LifecycleGatewayError as exc:
+            return _start_evidence("unverified", exc.category)
+
     def health_snapshot(self) -> dict[str, Any]:
+        if self.provider is None:
+            return {
+                "provider": "upstream_operational_lifecycle",
+                "configured": False,
+                "operational_status": "unavailable",
+                "fallback_count": 0,
+                "fallback_policy": "none",
+            }
         return self.provider.health_snapshot()
 
     async def authoritative_provider_identity(self) -> dict[str, str]:
         """Expose only the exact bounded provider-lock identity evidence."""
 
         try:
-            return await self.provider.authoritative_provider_identity()
+            return await self._legacy().authoritative_provider_identity()
         except Exception:
             raise LifecycleGatewayError(
                 "upstream_addon_identity_unavailable"
@@ -1013,6 +1301,18 @@ def _service_available(
         return False
     service_value = domain_value.get(service)
     return isinstance(service_value, dict)
+
+
+def _entry_identity(entry: dict[str, Any]) -> dict[str, Any]:
+    """Stable identity of a config entry: no state and no title."""
+
+    return {
+        "kind": "config_entry",
+        "entry_id": entry["entry_id"],
+        "integration_domain": entry["domain"],
+        "source": entry["source"],
+        "state_inventory_readable": True,
+    }
 
 
 def _safe_identity(value: Any) -> str | None:

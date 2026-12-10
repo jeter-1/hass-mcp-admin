@@ -9,8 +9,10 @@ import json
 import time
 from typing import Any
 
+from ..configuration import load_settings
 from ..errors import EngineeringServerError, ErrorCode, GovernanceError, InvalidRequestError
 from ..observability import METRICS
+from ..paging import ENVELOPE_RESERVE_CHARS
 from ..sanitization import sanitize_untrusted_data
 from ..untrusted_text import screen_tree
 from .bounded_sources import EMPTY as EMPTY_BOUNDED, bounded_source_entries, screening_warnings, target_availability
@@ -35,8 +37,11 @@ MAX_EXIT_VALUE_BYTES = 512
 
 
 class EntityDependencyAnalysisService:
-    def __init__(self, index: DependencyIndex):
+    def __init__(self, index: DependencyIndex, *, response_limit: int | None = None):
         self.index = index
+        self.response_limit = (
+            response_limit if response_limit is not None else load_settings().response_size_limit
+        )
 
     def known_secrets(self) -> tuple[str, ...]:
         secret = getattr(self.index.provider, "secret", "")
@@ -163,12 +168,7 @@ class EntityDependencyAnalysisService:
             raise GovernanceError(ErrorCode.STALE_CURSOR)
         requested_limit = limit
         effective_limit = min(requested_limit, 100)
-        page = findings[offset : offset + effective_limit]
-        next_offset = offset + len(page)
-        has_more = next_offset < len(findings)
-        next_cursor = _encode_cursor(snapshot.fingerprint, query_fingerprint, next_offset) if has_more else None
-        if has_more:
-            METRICS.record_dependency_truncation()
+        window = findings[offset : offset + effective_limit]
 
         metadata = dict(snapshot.target_metadata.get(target, {}))
         metadata.setdefault("entity_id", target)
@@ -232,107 +232,176 @@ class EntityDependencyAnalysisService:
         warnings[:0] = screening_warnings(bounded)
         if availability["state"] in {"unavailable", "unknown"}:
             warnings.append(f"The target entity exists but its current state is {availability['state']}.")
-        if has_more:
-            warnings.append("Findings were truncated; continue with the returned cursor.")
         possible_stale = not metadata["entity_exists"] and bool(direct)
-        if possible_stale:
-            warnings.append("The target entity is missing but configuration references remain; this may be stale configuration.")
 
         assessment_status, reason = _assessment(bool(direct), any(not item.direct for item in findings), partial, possible_stale)
-        path_ids = {edge for item in page if not item.direct and item.relation == "script_call"
-                    for edge in item.evidence_path}
-        path_evidence = [
-            {"evidence_id": item.evidence_id, "source_type": item.source_type,
-             "source_id": item.source_id, "source_entity_id": item.source_entity_id,
-             "target_entity_id": item.target_entity_id, "relation": item.relation,
-             "config_path": _exit_text(item.config_path, self.known_secrets()),
-             # HAMCP-212: a script's evidence names the source it was read from.
-             "provider": (
-                 (diagnostic.provider_for(item.source_id) if diagnostic else "upstream_read_gateway")
-                 if item.source_type == "script"
-                 # HAMCP-227: scene, group and dashboard evidence names its own source.
-                 else global_sources.provider_for(item.source_type)
-                 if global_sources and item.source_type in GLOBAL_SOURCE_TYPES
-                 else "direct_ha_api"
-             )}
-            for item in analysis_findings if item.evidence_id in path_ids
-        ]
-        data = {
-            "target": metadata,
-            "target_availability": availability,
-            "overview": {
-                "dependency_status": "referenced" if findings else "not_detected",
-                "direct_reference_count": len(direct),
-                "indirect_reference_count": sum(not item.direct for item in findings),
-                "unique_source_count": len({(item.source_type, item.source_id) for item in findings}),
-                "unresolved_dynamic_reference_count": len(dynamic_in_scope),
-                "unresolved_dynamic_reference_withheld": dynamic_withheld,
-                "indirect_reference_gaps": list(indirect_gaps),
-                "coverage_complete": not partial,
-                "possible_stale_reference": possible_stale,
-            },
-            "assessment": {"rename_or_removal_status": assessment_status, "reason": reason},
-            "findings": [
-                _summary_finding(item, self.known_secrets())
-                if detail_level == "summary"
-                else _public_finding(item, self.known_secrets(), include_excerpt=detail_level == "evidence")
-                for item in page
-            ],
-            "source_coverage": [item.public() for item in coverage],
-            **bounded.public(),
-            "pagination": {
-                "requested_limit": requested_limit,
-                "effective_limit": effective_limit,
-                "maximum_limit": 100,
-                "clamped": effective_limit != requested_limit,
-                "clamp_reason": "maximum_limit" if effective_limit != requested_limit else None,
-                "returned": len(page),
-                "total": len(findings),
-                "total_complete": not indirect_gaps,
-                "has_more": has_more,
-                "next_cursor": next_cursor,
-            },
-            "script_call_graph": {
-                "considered": bool(diagnostic),
-                "completeness": ("unavailable" if diagnostic is None or diagnostic.coverage.completeness == "unavailable"
-                                 else "partial"),
-                "max_depth": max_depth,
-                "maximum_indirect_results": MAX_GRAPH_RESULTS,
-                "maximum_traversal_steps": MAX_GRAPH_STEPS,
-                "gaps": graph_gaps,
-                "path_evidence": sorted(path_evidence, key=lambda item: item["evidence_id"]),
-                "configuration_providers": list(dict.fromkeys(
-                    [provider for provider in ("direct_ha_api", *diagnostic.coverage.provider.split("+")) if provider != "none"]
-                )) if diagnostic else [],
-                "script_provider_policy": diagnostic.coverage.policy if diagnostic else None,
-                "limitations": diagnostic.coverage.warnings[:10] if diagnostic else [],
-                "fallback_occurred": False,
-            },
-            "index": {
-                "fingerprint": index_fingerprint(snapshot, diagnostic, global_sources)[:16],
-                "generation": snapshot.generation,
-                "built_at": snapshot.built_at,
-                "cache_hit": not rebuilt,
-                "refreshed": bool(refresh_index and rebuilt),
-                "lookup_duration_ms": round(lookup_duration_ms, 3),
-                "original_build_duration_ms": round(snapshot.build_duration_ms, 3),
-                "current_request_duration_ms": round(
-                    (time.perf_counter() - request_started) * 1000,
-                    3,
-                ),
-                **self.index.evidence_metadata(snapshot),
-            },
-        }
-        # HAMCP-226: Home Assistant's names, IDs, paths and excerpts leave
-        # through the default-mode screen. A withheld field keeps its finding,
-        # so a reference is never hidden by withholding its name.
-        data, screened = screen_tree(data, self.known_secrets())
-        warnings, screened_warnings = screen_tree(list(dict.fromkeys(warnings)), self.known_secrets())
-        warnings[:0] = screening_warnings(EMPTY_BOUNDED, screened + screened_warnings)
+        def render(count: int):
+            """The reply for the first ``count`` rows of this window."""
+            page = window[:count]
+            next_offset = offset + len(page)
+            has_more = next_offset < len(findings)
+            next_cursor = _encode_cursor(snapshot.fingerprint, query_fingerprint, next_offset) if has_more else None
+            page_warnings = list(warnings)
+            if has_more:
+                page_warnings.append("Findings were truncated; continue with the returned cursor.")
+            if possible_stale:
+                page_warnings.append("The target entity is missing but configuration references remain; this may be stale configuration.")
+            path_ids = {edge for item in page if not item.direct and item.relation == "script_call"
+                        for edge in item.evidence_path}
+            path_evidence = [
+                {"evidence_id": item.evidence_id, "source_type": item.source_type,
+                 "source_id": item.source_id, "source_entity_id": item.source_entity_id,
+                 "target_entity_id": item.target_entity_id, "relation": item.relation,
+                 "config_path": _exit_text(item.config_path, self.known_secrets()),
+                 # HAMCP-212: a script's evidence names the source it was read from.
+                 "provider": (
+                     (diagnostic.provider_for(item.source_id) if diagnostic else "upstream_read_gateway")
+                     if item.source_type == "script"
+                     # HAMCP-227: scene, group and dashboard evidence names its own source.
+                     else global_sources.provider_for(item.source_type)
+                     if global_sources and item.source_type in GLOBAL_SOURCE_TYPES
+                     else "direct_ha_api"
+                 )}
+                for item in analysis_findings if item.evidence_id in path_ids
+            ]
+            data = {
+                "target": metadata,
+                "target_availability": availability,
+                "overview": {
+                    "dependency_status": "referenced" if findings else "not_detected",
+                    "direct_reference_count": len(direct),
+                    "indirect_reference_count": sum(not item.direct for item in findings),
+                    "unique_source_count": len({(item.source_type, item.source_id) for item in findings}),
+                    "unresolved_dynamic_reference_count": len(dynamic_in_scope),
+                    "unresolved_dynamic_reference_withheld": dynamic_withheld,
+                    "indirect_reference_gaps": list(indirect_gaps),
+                    "coverage_complete": not partial,
+                    "possible_stale_reference": possible_stale,
+                },
+                "count_notes": {
+                    "direct_reference_count": (
+                        "Findings that name the target themselves; indirect_reference_count "
+                        "counts the ones reached through another object."),
+                    "indirect_reference_count": (
+                        "Findings reached through another object; direct_reference_count "
+                        "counts the ones that name the target."),
+                    "unique_source_count": (
+                        "Distinct automations, scripts and other sources behind the findings, "
+                        "counting direct_reference_count and indirect_reference_count together."),
+                    "unresolved_dynamic_reference_count": (
+                        "References whose target is built at run time and could not be resolved; "
+                        "not part of direct_reference_count."),
+                },
+                "assessment": {"rename_or_removal_status": assessment_status, "reason": reason},
+                "findings": [
+                    _summary_finding(item, self.known_secrets())
+                    if detail_level == "summary"
+                    else _public_finding(item, self.known_secrets(), include_excerpt=detail_level == "evidence")
+                    for item in page
+                ],
+                "source_coverage": [item.public() for item in coverage],
+                **bounded.public(),
+                "pagination": {
+                    "requested_limit": requested_limit,
+                    "effective_limit": effective_limit,
+                    "maximum_limit": 100,
+                    "clamped": effective_limit != requested_limit,
+                    "clamp_reason": "maximum_limit" if effective_limit != requested_limit else None,
+                    "returned": len(page),
+                    "total": len(findings),
+                    "total_complete": not indirect_gaps,
+                    "has_more": has_more,
+                    "next_cursor": next_cursor,
+                },
+                "script_call_graph": {
+                    "considered": bool(diagnostic),
+                    "completeness": ("unavailable" if diagnostic is None or diagnostic.coverage.completeness == "unavailable"
+                                     else "partial"),
+                    "max_depth": max_depth,
+                    "maximum_indirect_results": MAX_GRAPH_RESULTS,
+                    "maximum_traversal_steps": MAX_GRAPH_STEPS,
+                    "gaps": graph_gaps,
+                    "path_evidence": sorted(path_evidence, key=lambda item: item["evidence_id"]),
+                    "configuration_providers": list(dict.fromkeys(
+                        [provider for provider in ("direct_ha_api", *diagnostic.coverage.provider.split("+")) if provider != "none"]
+                    )) if diagnostic else [],
+                    "script_provider_policy": diagnostic.coverage.policy if diagnostic else None,
+                    "limitations": diagnostic.coverage.warnings[:10] if diagnostic else [],
+                    "fallback_occurred": False,
+                },
+                "index": {
+                    "fingerprint": index_fingerprint(snapshot, diagnostic, global_sources)[:16],
+                    "generation": snapshot.generation,
+                    "built_at": snapshot.built_at,
+                    "cache_hit": not rebuilt,
+                    "refreshed": bool(refresh_index and rebuilt),
+                    "lookup_duration_ms": round(lookup_duration_ms, 3),
+                    "original_build_duration_ms": round(snapshot.build_duration_ms, 3),
+                    "current_request_duration_ms": round(
+                        (time.perf_counter() - request_started) * 1000,
+                        3,
+                    ),
+                    **self.index.evidence_metadata(snapshot),
+                },
+            }
+            # HAMCP-226: Home Assistant's names, IDs, paths and excerpts leave
+            # through the default-mode screen. A withheld field keeps its finding,
+            # so a reference is never hidden by withholding its name.
+            data, screened = screen_tree(data, self.known_secrets())
+            page_warnings, screened_warnings = screen_tree(list(dict.fromkeys(page_warnings)), self.known_secrets())
+            page_warnings[:0] = screening_warnings(EMPTY_BOUNDED, screened + screened_warnings)
+            return data, list(dict.fromkeys(page_warnings))[:20], has_more
+
+        # HAMCP-666: fit the page to the response budget before a cursor exists,
+        # so the cursor advances by the rows the reply carries and no more.
+        reply_metadata = {"detail_level": detail_level, "partial": partial}
+        rendered: dict[int, tuple[dict[str, Any], list[str], bool]] = {}
+
+        def reply_size(count: int) -> int:
+            rendered[count] = render(count)
+            data, page_warnings, _more = rendered[count]
+            return _compact_size({"data": data, "warnings": page_warnings, "metadata": reply_metadata})
+
+        count = _largest_fitting(len(window), reply_size, self.response_limit - ENVELOPE_RESERVE_CHARS)
+        if window and count == 0:
+            METRICS.record_dependency_analysis_failure(ErrorCode.ANALYSIS_UNAVAILABLE.value)
+            raise GovernanceError(
+                ErrorCode.ANALYSIS_UNAVAILABLE,
+                details={
+                    "field": "response_limit",
+                    "reason": "complete_page_exceeds_response_budget",
+                    "operation": "entity_dependency_analysis",
+                },
+            )
+        data, warnings, has_more = rendered.get(count) or render(count)
+        if has_more:
+            METRICS.record_dependency_truncation()
         METRICS.record_dependency_analysis_success()
         if partial:
             METRICS.record_dependency_analysis_partial()
-        return AnalysisOutput(data, list(dict.fromkeys(warnings))[:20], {"detail_level": detail_level, "partial": partial}, partial)
+        return AnalysisOutput(data, warnings, reply_metadata, partial)
+
+
+def _compact_size(value: Any) -> int:
+    return len(json.dumps(value, separators=(",", ":"), default=str))
+
+
+def _largest_fitting(count: int, size_of, budget: int) -> int:
+    """The most rows (up to ``count``) whose reply is no larger than ``budget``.
+
+    ``size_of`` grows with the row count except that the full window may drop
+    its cursor, so the full window is tried first and the rest is bisected.
+    """
+    if size_of(count) <= budget:
+        return count
+    fits, fails = 0, count
+    while fails - fits > 1:
+        middle = (fits + fails) // 2
+        if size_of(middle) <= budget:
+            fits = middle
+        else:
+            fails = middle
+    return fits
 
 
 def merged_coverage(coverage, scripts=None, global_sources=None) -> tuple[SourceCoverageItem, ...]:

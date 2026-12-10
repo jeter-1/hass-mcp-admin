@@ -340,7 +340,7 @@ class DashboardWalkTests(unittest.TestCase):
         reader = FakeReader({"lovelace": configuration})
         result = collect(reader)
         self.assertEqual(result["coverage"].completeness, "complete")
-        self.assertEqual(result["coverage"].provider, "upstream_dashboard")
+        self.assertEqual(result["coverage"].provider, "direct_ha_api")
         found = {(item.target_entity_id, item.config_path, item.relation) for item in result["findings"]}
         self.assertEqual(found, {
             ("light.synthetic_cond", "$.views[0].cards[0].conditions[0].entity", "dashboard_condition_entity"),
@@ -723,29 +723,28 @@ class FakeCoreRuntime:
         self.calls.append("release")
 
 
-class FakeUpstream:
+class FakeDashboards:
+    """The native provider's two analysis reads, as Core answers them (no default row in the list)."""
+
     def __init__(self, documents, *, listed=None):
         self.documents = documents
         self.listed = listed
         self.calls: list[tuple] = []
         self.callers: list[str | None] = []
-        self.authority = "synthetic-upstream"
 
-    def analysis_authority(self):
-        return self.authority
-
-    async def list_dashboards(self, *, limit, response_limit):
+    async def list_dashboards_page(self, *, limit, cursor, response_limit):
         self.calls.append(("list", limit))
         self.callers.append(current_telemetry().caller_id)
-        paths = self.listed if self.listed is not None else [{"url_path": p, "title": p} for p in self.documents]
+        paths = (self.listed if self.listed is not None
+                 else [{"url_path": p, "title": p} for p in self.documents if p != "lovelace"])
         return SimpleNamespace(data={"dashboards": paths, "truncated": False}, completeness="complete")
 
     async def get_analysis_configuration(self, *, url_path, authorize, budget):
         authorize()
         self.calls.append(("read", url_path))
         self.callers.append(current_telemetry().caller_id)
-        return ({"configuration": self.documents[url_path], "config_hash": "c" * 64,
-                 "engineering_config_hash": "e" * 64}, {})
+        return {"configuration": self.documents[url_path], "config_hash": "c" * 64,
+                "engineering_config_hash": "e" * 64, "partial": False}
 
 
 class FakeAudit:
@@ -760,7 +759,7 @@ class DashboardDependencyReaderTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.core = FakeCoreRuntime()
         self.audit = FakeAudit()
-        self.upstream = FakeUpstream({"lovelace": DEFAULT_DASHBOARD, "synthetic-two": DEFAULT_DASHBOARD})
+        self.upstream = FakeDashboards({"lovelace": DEFAULT_DASHBOARD, "synthetic-two": DEFAULT_DASHBOARD})
         self.reader = DashboardDependencyReader(self.core, self.upstream, audit=self.audit,
                                                 known_secrets=(SECRET,))
 
@@ -776,7 +775,8 @@ class DashboardDependencyReaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_list_and_one_read_per_dashboard_with_attributed_audit(self):
         parent, result = await self.collect()
         self.assertEqual(result["coverage"].completeness, "complete")
-        self.assertEqual(self.upstream.calls[0], ("list", g.MAX_DEPENDENCY_DASHBOARDS + 1))
+        # Core does not list the default dashboard: one row less is asked for and "lovelace" is added.
+        self.assertEqual(self.upstream.calls[0], ("list", g.MAX_DEPENDENCY_DASHBOARDS))
         self.assertEqual(sorted(self.upstream.calls[1:]), [("read", "lovelace"), ("read", "synthetic-two")])
         self.assertEqual(len(self.upstream.calls), 3)
         self.assertEqual(self.core.calls, ["acquire", "consume", "finish"])
@@ -786,7 +786,7 @@ class DashboardDependencyReaderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(event["parent_request_id"], parent.request_id)
             self.assertNotEqual(event["request_id"], parent.request_id)
             self.assertEqual((event["provider"], event["result_status"], event["fallback_occurred"]),
-                             ("upstream_dashboard", "success", False))
+                             ("direct_ha_api", "success", False))
         self.assertEqual(self.upstream.callers, ["synthetic-caller"] * 3)
         self.assertTrue(self.reader.current())
         self.assertIn("no fallback", result["coverage"].policy)
@@ -841,30 +841,17 @@ class DashboardDependencyReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.reader.current())
         self.assertEqual([call[0] for call in self.upstream.calls], ["list"])
 
-    async def test_upstream_authority_drift_refuses_the_read_before_dispatch(self):
-        telemetry, token = begin_request()
-        telemetry.core_dispatch_authorizer = lambda: True
-        try:
-            async with self.reader.session() as session:
-                await session.list(5)
-                self.upstream.authority = "synthetic-upstream-replaced"
-                self.assertEqual(await session.read("lovelace"), {"failure": "authority_drift"})
-        finally:
-            end_request(token)
-        self.assertEqual([call[0] for call in self.upstream.calls], ["list"])
-        self.assertEqual([event["event"] for event in self.audit.events], ["dependency_dashboard_list"])
-
     async def test_oversize_document_is_refused_by_the_reviewed_size_cap(self):
-        from ha_mcp_engineering.providers.upstream_dashboard import _analysis_configuration
+        from ha_mcp_engineering.providers.core_dashboard import _analysis_decode
 
-        oversize = {"content": [{"type": "text", "text": " " * (dc.DASHBOARD_BYTES + 1)}]}
+        oversize = {"views": [{"title": " " * (dc.DASHBOARD_BYTES + 1)}]}
         original = self.upstream.get_analysis_configuration
 
         async def read(*, url_path, authorize, budget):
             if url_path == "synthetic-two":
                 authorize()
                 self.upstream.calls.append(("read", url_path))
-                return _analysis_configuration(oversize, url_path, upstream_version="8.5.0"), {}
+                return await dc.worker(_analysis_decode, oversize)
             return await original(url_path=url_path, authorize=authorize, budget=budget)
 
         self.upstream.get_analysis_configuration = read
@@ -934,7 +921,7 @@ class DependencyBuildTests(unittest.IsolatedAsyncioTestCase):
         rows = {item.source_type: item for item in snapshot.global_sources.coverage}
         self.assertEqual({key: (row.provider, row.completeness) for key, row in rows.items()}, {
             "scene": ("direct_ha_api", "complete"), "group": ("direct_ha_api", "complete"),
-            "template": ("none", "unavailable"), "dashboard": ("upstream_dashboard", "complete"),
+            "template": ("none", "unavailable"), "dashboard": ("direct_ha_api", "complete"),
             "script": ("none", "unavailable"),  # HAMCP-264: no dependency_index reader wired
         })
         self.assertIn("1 template-platform", rows["template"].warnings[1])
@@ -1066,7 +1053,7 @@ class ConsumerTests(unittest.IsolatedAsyncioTestCase):
         for entity_id, source_type, source_id, provider in (
             ("light.synthetic_only_scene", "scene", "scene.synthetic_evening", "direct_ha_api"),
             ("light.synthetic_only_group", "group", "group.synthetic_downstairs", "direct_ha_api"),
-            ("light.synthetic_only_dashboard", "dashboard", "lovelace", "upstream_dashboard"),
+            ("light.synthetic_only_dashboard", "dashboard", "lovelace", "direct_ha_api"),
         ):
             with self.subTest(source_type=source_type):
                 data = await self.dependency(entity_id)
@@ -1119,7 +1106,7 @@ class ConsumerTests(unittest.IsolatedAsyncioTestCase):
             detail_level="evidence", source_types=ALL_SOURCES)
         rows = {item["source_type"]: item for item in output.data["source_coverage_matrix"]}
         self.assertEqual((rows["dashboard"]["provider"], rows["dashboard"]["completeness"]),
-                         ("upstream_dashboard", "unavailable"))
+                         ("direct_ha_api", "unavailable"))
         self.assertNotEqual(output.data["final_assessment"], "no_known_impacts_with_complete_coverage")
 
     async def test_impact_reports_deferred_template_coverage(self):

@@ -5,11 +5,12 @@ from types import SimpleNamespace
 from ..f3.contracts import (
     CALLBACK_FAILED_NOT_SENT_DECLARATION, PROVIDER_CALL_NOT_SENT,
     AdapterCapabilityDescriptor, DispatchResult, F3_ADAPTER_CONTRACT_MODEL,
-    HA_MCP_PROVIDER_LOCK_KEY, LockMode, LockRequest, LockScope,
+    LockMode, LockRequest, LockScope,
     NormalizedOperationOutcome as Outcome, ObservationResult, OperationTarget,
     PreflightResult, PreparedOperation, VerificationResult,
 )
-from .contracts import FanRequest, FanRefusal, FAN_CONTRACT, FAN_CONTRACTS, FAN_SEMANTIC_CONTRACTS, check_features, desired, digest
+from .contracts import (FanRequest, FanRefusal, FAN_CONTRACT, FAN_CONTRACTS, FAN_NATIVE_CONTRACT, FAN_SEMANTIC_CONTRACTS,
+                        check_features, desired, digest)
 from ..ha_core_readmission.typed_operations import checked_binding
 
 
@@ -24,7 +25,9 @@ class PreparedFan(PreparedOperation):
 def prepare_record(request, baseline, contract=FAN_CONTRACT, core_binding=None):
     if core_binding is not None:
         core_binding = checked_binding(core_binding, "fan")
-        allowed = FAN_SEMANTIC_CONTRACTS.values()
+        # Legacy semantic contracts stay readable for recovery; only a signed
+        # native binding ever prepares a new operation (providers refuse the rest).
+        allowed = (*FAN_SEMANTIC_CONTRACTS.values(), FAN_NATIVE_CONTRACT)
     else:
         allowed = FAN_CONTRACTS
     if contract not in allowed:
@@ -60,6 +63,12 @@ class FanAdapter:
     def domain(request):
         return "fan"
 
+    @staticmethod
+    def _category(exc):
+        # Family-neutral ``fan_*`` form of the classified refusal category.
+        category = str(getattr(exc, "details", {}).get("category", "fan_provider_dispatch_uncertain"))
+        return "fan_" + category.partition("_")[2]
+
     capabilities = AdapterCapabilityDescriptor(
         "typed_fan", F3_ADAPTER_CONTRACT_MODEL, "ordinary_fan",
         ("turn_on", "turn_off", "set_percentage"), False, True, True,
@@ -88,8 +97,6 @@ class FanAdapter:
                         LockMode.EXCLUSIVE, (self.target_reason,)),
             LockRequest("home_assistant:core", (LockScope.RESOURCE,),
                         LockMode.SHARED, ("home_assistant_availability_dependency",)),
-            LockRequest(HA_MCP_PROVIDER_LOCK_KEY, (LockScope.PROVIDER,),
-                        LockMode.SHARED, ("upstream_provider_dependency",)),
         )
 
     async def preflight(self, prepared, *, acquired_locks):
@@ -101,7 +108,7 @@ class FanAdapter:
             fresh and not no_op,
             Outcome.SUCCEEDED_VERIFIED if no_op else None if fresh else Outcome.PREFLIGHT_REJECTED,
             prepared.target, current.current_state_fingerprint, prepared.provider_contract,
-            "ha_call_service", digest(prepared.request.arguments()),
+            "core_call_service", digest(prepared.request.arguments()),
             digest(current.baseline), ("desired_state_already_reached",) if no_op else () if fresh else (self.diagnostic("fan_state_changed"),),
         )
 
@@ -143,18 +150,18 @@ class FanAdapter:
                     )
                 raise self.refusal("fan_dispatch_refused") from None
             if isinstance(exc, self.refusal) and getattr(exc, "call_not_sent", False) is True:
-                # HAMCP-181 b8: the provider's post-callback authority recheck
-                # refused strictly before tools/call.
+                # The client proved the one frame was never written.
                 return DispatchResult(
                     Outcome.DISPATCH_FAILED_CONFIRMED, True, 1, True, False,
-                    diagnostic_codes=(
-                        PROVIDER_CALL_NOT_SENT,
-                        self.diagnostic("fan_provider_authority_retired"),
-                    ),
+                    diagnostic_codes=(PROVIDER_CALL_NOT_SENT, self.diagnostic(self._category(exc)),),
                 )
+            # A Core rejection or a lost reply stays indeterminate: the state
+            # readback decides, and the classified category is kept for the audit.
+            codes = (self.diagnostic("fan_response_uncertain"),)
+            if isinstance(exc, self.refusal):
+                codes += (self.diagnostic(self._category(exc)),)
             return DispatchResult(
-                Outcome.DISPATCH_INDETERMINATE, True, 1, True, False,
-                diagnostic_codes=(self.diagnostic("fan_response_uncertain"),),
+                Outcome.DISPATCH_INDETERMINATE, True, 1, True, False, diagnostic_codes=codes,
             )
 
     async def observe(self, prepared, dispatch):

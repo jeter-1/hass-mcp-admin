@@ -78,6 +78,7 @@ def _identifier_metadata(**fields: Any) -> dict[str, Any]:
 IDENTIFIER_INPUTS: dict[str, tuple[str, ...]] = {
     "create_backup_plan": (),
     "create_reload_plan": (),
+    "create_config_entry_reload_plan": ("entry_id",),
     "create_helper_state_plan": ("entity_id",),
     "create_entity_metadata_plan": (
         "entity_id",
@@ -285,6 +286,41 @@ async def create_reload_plan(
             locals(),
             lambda: GOVERNANCE.require().create_reload_plan(
                 reload_target=reload_target,
+                expiration_minutes=expiration_minutes,
+            ),
+        ),
+        metadata={
+            "resource_type": "reload_domain",
+            "operation": "controlled_reload",
+        },
+        response_limit=SETTINGS.response_size_limit,
+    )
+
+
+async def create_config_entry_reload_plan(
+    entry_id: Annotated[
+        str,
+        Field(min_length=20, max_length=40, pattern=r"^[A-Za-z0-9]{20,40}$"),
+    ],
+    expiration_minutes: Annotated[int, Field(ge=5, le=1440)] = 120,
+) -> str:
+    """Propose reloading one exact Home Assistant config entry; never dispatches.
+
+    The plan calls homeassistant.reload_config_entry with the exact entry_id
+    and nothing else. Planning reads the entry and refuses an unknown, disabled
+    or ignored one; verification reads it again and requires it to be loaded.
+    Entity, device and area targets, several entries, reload-all, and other
+    services are unreachable. External administrator approval and the shared
+    apply_change_plan lifecycle are required.
+    """
+    return await run_structured(
+        "create_config_entry_reload_plan",
+        "Created a governed config-entry reload proposal without dispatching it.",
+        _screened(
+            "create_config_entry_reload_plan",
+            locals(),
+            lambda: GOVERNANCE.require().create_config_entry_reload_plan(
+                entry_id=entry_id,
                 expiration_minutes=expiration_minutes,
             ),
         ),
@@ -1931,6 +1967,7 @@ def registered_scene_configuration_tool():
 GOVERNANCE_TOOLS = (
     create_backup_plan,
     create_reload_plan,
+    create_config_entry_reload_plan,
     create_helper_state_plan,
     create_entity_metadata_plan,
     create_entity_availability_exposure_plan,

@@ -113,9 +113,7 @@ class RecorderSettingsService:
         projector = Projector()
 
         reader = self.yaml_reader_factory() if self.yaml_reader_factory else None
-        yaml_reads = 0
         recorder, recorder_failure = await self._yaml(reader, c.YAML_RECORDER_PATH, authority)
-        yaml_reads += reader is not None
         self._source(sources, "configuration_yaml:recorder",
                      "unavailable" if recorder is None else
                      ("complete" if recorder["completeness"] == "complete" else "partial"),
@@ -123,13 +121,11 @@ class RecorderSettingsService:
                                           else "include_or_truncation"))
 
         packages, packages_failure = await self._yaml(reader, c.YAML_PACKAGES_PATH, authority)
-        yaml_reads += reader is not None
         core, core_failure = None, None
         if packages is not None and not packages["found"]:
             # Only the node type and whether a ``packages`` key exists are
             # used; nothing else from ``homeassistant`` is kept or returned.
             core, core_failure = await self._yaml(reader, c.YAML_CORE_PATH, authority)
-            yaml_reads += 1
         package_state = packages_status(packages, packages_failure, core, core_failure)
         del core
         self._source(sources, "configuration_yaml:homeassistant.packages",
@@ -178,6 +174,7 @@ class RecorderSettingsService:
             "schema": c.SCHEMA,
             "observed_at": iso(started),
             "core_pin": CORE_PIN,
+            "core_version": c.core_version(CORE_PIN, authority[1]),
             "settings": settings,
             "filters": filters,
             "runtime": runtime,
@@ -194,7 +191,7 @@ class RecorderSettingsService:
                 "yaml_reader": reader.provenance if reader is not None else None,
             },
             "sources": sources,
-            "upstream_calls": yaml_reads,
+            "upstream_calls": 0,
         }
         result = self._finish(report, projector, sources)
         if telemetry:
@@ -202,7 +199,7 @@ class RecorderSettingsService:
             telemetry.result_status = "success" if result["complete"] else "partial"
             telemetry.completeness = result["completeness"]
             telemetry.audit_context.update(
-                provider="engineering", upstream_calls=yaml_reads, fallback="none",
+                provider="engineering", upstream_calls=0, fallback="none",
                 source_outcomes=[{"source": s["source"], "status": s["status"],
                                   "reason": s["reason"]} for s in sources],
                 entity_count=len(entity_ids),

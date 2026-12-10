@@ -8,6 +8,8 @@ attribute is ``None`` and is not drift.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import hashlib
 import re
 from typing import Any
 
@@ -312,3 +314,314 @@ def project_todo_list(row: dict) -> tuple[dict[str, Any], list[str]]:
         invalid.append("supported_features")
         features = None
     return {"name": name, "icon": icon, "supported_features": features}, sorted(invalid)
+
+
+def _optional_bool(row: dict, key: str, invalid: list[str]) -> bool | None:
+    value = row.get(key)
+    if value is None or type(value) is bool:
+        return value
+    invalid.append(key)
+    return None
+
+
+def _optional_int(row: dict, key: str, invalid: list[str]) -> int | None:
+    value = row.get(key)
+    if value is None or type(value) is int:
+        return value
+    invalid.append(key)
+    return None
+
+
+def _iso_time(value: Any) -> str | None:
+    """A registry timestamp (``datetime.timestamp()``) as UTC ISO text, or
+    ``None`` for a value that is not a plausible time."""
+
+    if type(value) not in (int, float) or type(value) is bool:
+        return None
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def project_config_entry(row: dict, log_levels) -> tuple[dict[str, Any], list[str]]:
+    """HAMCP-645: a config entry's allowlisted fields and sorted invalid names.
+
+    ``data``, ``options``, ``unique_id`` and the translation placeholders
+    are never returned. ``log_levels`` is the ``logger/log_info`` rows by
+    domain, or ``None`` when that read was unavailable; a domain Core does
+    not list has a null level, which is not drift.
+    """
+
+    invalid: list[str] = []
+    fields: dict[str, Any] = {}
+    for key in ("domain", "title", "state"):
+        value = row.get(key)
+        if value is INVALID or type(value) is not str:
+            invalid.append(key)
+            value = None
+        fields[key] = value
+    if fields["state"] is not None and fields["state"] not in c.CONFIG_ENTRY_STATES:
+        fields["state"] = None
+        invalid.append("state")
+    fields["reason"] = _optional_str(row, "reason", "reason", invalid)
+    fields["error_reason_translation_key"] = _optional_str(
+        row, "error_reason_translation_key", "error_reason_translation_key", invalid)
+    fields["source"] = _optional_str(row, "source", "source", invalid)
+    fields["disabled_by"] = _optional_str(row, "disabled_by", "disabled_by", invalid)
+    for key in ("supports_options", "supports_unload", "supports_reconfigure", "supports_remove_device",
+                "pref_disable_new_entities", "pref_disable_polling"):
+        fields[key] = _optional_bool(row, key, invalid)
+    fields["num_subentries"] = _optional_int(row, "num_subentries", invalid)
+    fields["created_at"] = _optional_time(row, "created_at", invalid)
+    fields["modified_at"] = _optional_time(row, "modified_at", invalid)
+    level = name = None
+    domain = fields["domain"]
+    if log_levels is not None and domain is not None:
+        logged = log_levels.get(domain)
+        if logged is not None:
+            level = logged.get("level")
+            if level is INVALID or level is None:
+                invalid.append("log_level")
+                level = None
+            else:
+                name = c.LOG_LEVEL_NAMES.get(level)
+                if name is None:
+                    invalid.append("log_level")
+    fields["log_level"] = name
+    fields["log_level_value"] = level
+    return fields, sorted(set(invalid))
+
+
+def project_subentries(rows) -> tuple[dict[str, Any], list[str], set[str]]:
+    """HAMCP-601: one entry's ``subentries`` fields: ``subentry_count`` (what
+    Core listed), up to ``MAX_SUBENTRIES`` rows of ``subentry_id``,
+    ``subentry_type`` and ``title``, and ``subentries_truncated``. A subentry's
+    ``unique_id`` and data are never returned. A row that is not a mapping, or
+    whose ``subentry_id`` is missing, not a string or over its bound, is left
+    out; a ``subentry_type`` or ``title`` that is not a string within its bound
+    becomes null and the row stays. Each case names ``subentries`` as an
+    invalid field."""
+
+    invalid: list[str] = []
+    own: set[str] = set()
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if row is INVALID:
+            invalid.append("subentries")
+            continue
+        fields = {}
+        for key, bound in (("subentry_id", c.MAX_SUBENTRY_ID), ("subentry_type", c.MAX_SUBENTRY_ID),
+                           ("title", c.MAX_SUBENTRY_TEXT)):
+            value = row.get(key)
+            if value is not None and (type(value) is not str or len(value) > bound):
+                invalid.append("subentries")
+                value = None
+            fields[key] = value
+        if type(fields["subentry_id"]) is not str or not fields["subentry_id"]:
+            invalid.append("subentries")
+            continue
+        kept.append(fields)
+    truncated = len(kept) > c.MAX_SUBENTRIES
+    if truncated:
+        own.add("member_list_truncated")
+    return ({"subentry_count": len(rows), "subentries": kept[:c.MAX_SUBENTRIES],
+             "subentries_truncated": truncated}, sorted(set(invalid)), own)
+
+
+def project_repair(issue: dict) -> tuple[dict[str, Any], list[str]]:
+    """HAMCP-645: one ``repair_issues`` row (already reduced to ha-mcp's
+    projection fields) with a withheld field named. ``ignored`` is a
+    dismissed issue."""
+
+    invalid: list[str] = []
+    fields: dict[str, Any] = {}
+    for key in ("issue_id", "domain", "severity", "translation_key", "ignored", "dismissed_version",
+                "is_fixable", "breaks_in_ha_version", "created", "issue_domain"):
+        value = issue.get(key)
+        if value is INVALID or (key == "severity" and value is not None and value not in c.REPAIR_SEVERITIES):
+            invalid.append(key)
+            value = None
+        fields[key] = value
+    return fields, sorted(invalid)
+
+
+def project_dead_entity(entity_id: str, kind: str, state: dict | None,
+                        registry: dict | None) -> tuple[dict[str, Any], list[str]]:
+    """HAMCP-645: a dead entity's allowlisted fields.
+
+    ``since`` is the state's ``last_changed`` for a restored state, else the
+    registry row's ``modified_at`` (a registered entity with no state has no
+    other time); ``since_basis`` names which. Neither the state's value nor
+    its attributes beyond the friendly name are returned.
+    """
+
+    invalid: list[str] = []
+    name = since = basis = platform = config_entry_id = None
+    if state is not None:
+        attributes = state.get("attributes")
+        if type(attributes) is dict:
+            name = _optional_str(attributes, "friendly_name", "name", invalid)
+        last_changed = state.get("last_changed")
+        if type(last_changed) is str:
+            since, basis = last_changed, "state_last_changed"
+        elif last_changed is not None:
+            invalid.append("since")
+    if registry is not None:
+        platform_value = registry.get("platform")
+        if platform_value is INVALID or type(platform_value) is not str:
+            invalid.append("platform")
+        else:
+            platform = platform_value
+        if name is None:
+            name = (_optional_str(registry, "name", "name", invalid)
+                    or _optional_str(registry, "original_name", "name", invalid))
+        config_entry_id = _optional_str(registry, "config_entry_id", "config_entry_id", invalid)
+        if since is None:
+            modified = registry.get("modified_at")
+            since = _iso_time(modified)
+            if since is not None:
+                basis = "registry_modified_at"
+            elif modified is not None:
+                invalid.append("since")
+    fields = {"kind": kind, "name": name, "platform": platform, "config_entry_id": config_entry_id,
+              "since": since, "since_basis": basis}
+    return fields, sorted(set(invalid))
+
+
+def project_config_flow(row: dict) -> tuple[dict[str, Any], list[str]]:
+    """HAMCP-645: an in-progress config flow's ``handler`` (the integration
+    domain), ``source`` (``context.source``) and ``step_id``. The rest of
+    its context (title placeholders, unique id, discovery details) is not
+    returned."""
+
+    invalid: list[str] = []
+    handler = row.get("handler")
+    if handler is INVALID or type(handler) is not str:
+        invalid.append("handler")
+        handler = None
+    context = row.get("context")
+    source = None
+    if context is INVALID or type(context) is not dict:
+        invalid.append("source")
+    else:
+        source = _optional_str(context, "source", "source", invalid)
+    step_id = _optional_str(row, "step_id", "step_id", invalid)
+    return {"handler": handler, "source": source, "step_id": step_id}, sorted(set(invalid))
+
+
+def project_person(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
+    """HAMCP-645: a person's ``name``, ``source`` (``storage`` or ``config``),
+    ``has_user``, ``has_picture`` and up to ``MAX_MEMBERS`` tracker entity ids
+    (``device_trackers_truncated`` says whether the list was capped).
+    The linked ``user_id`` and the picture path are never returned."""
+
+    invalid: list[str] = []
+    own: set[str] = set()
+    fields: dict[str, Any] = {"name": row.get("name"), "source": row.get("source")}
+    if fields["name"] is INVALID:
+        invalid.append("name")
+        fields["name"] = None
+    for key in ("has_user", "has_picture"):
+        value = row.get(key)
+        if value is INVALID:
+            invalid.append(key)
+            value = None
+        fields[key] = value
+    trackers = row.get("device_trackers")
+    capped = False
+    if trackers is INVALID:
+        invalid.append("device_trackers")
+        trackers = None
+    else:
+        trackers = list(trackers)
+        if len(trackers) > c.MAX_MEMBERS:
+            trackers = trackers[:c.MAX_MEMBERS]
+            capped = True
+            own.add("member_list_truncated")
+    fields["device_trackers"] = trackers
+    fields["device_trackers_truncated"] = capped
+    return fields, sorted(invalid), own
+
+
+def todo_item_identity(position: int, item: Any) -> str:
+    """HAMCP-645: an item's page identity: its zero-padded Core position,
+    then the first 8 hex characters of a SHA-256 of its ``uid`` (its
+    summary when it has none), so Core's order is kept and an item added,
+    removed or replaced changes the set the cursor binds. The ``uid`` is
+    never returned."""
+
+    basis = ""
+    if item is not INVALID:
+        uid = item.get("uid")
+        summary = item.get("summary")
+        basis = uid if type(uid) is str else (summary if type(summary) is str else "")
+    return f"{position:05d}-{hashlib.sha256(basis.encode('utf-8', 'replace')).hexdigest()[:8]}"
+
+
+def project_todo_item(item: Any) -> tuple[dict[str, Any], list[str], set[str]]:
+    """HAMCP-645: one item's ``summary``, ``status``, ``due`` and
+    ``description``; a field of the wrong kind is withheld and named, and a
+    status Core does not define is withheld with ``unrecognized_item_status``."""
+
+    if item is INVALID:
+        return {"summary": None, "status": None, "due": None, "description": None}, ["item"], set()
+    invalid: list[str] = []
+    own: set[str] = set()
+    fields = {key: _optional_str(item, key, key, invalid) for key in ("summary", "due", "description")}
+    status = item.get("status")
+    if status is not None and not (type(status) is str and status in c.core.TODO_STATUSES):
+        own.add("unrecognized_item_status")
+        status = None
+    fields["status"] = status
+    return {"summary": fields["summary"], "status": fields["status"], "due": fields["due"],
+            "description": fields["description"]}, sorted(invalid), own
+
+
+def calendar_event_identity(position: int, event: Any) -> str:
+    """HAMCP-645: an event's page identity: its zero-padded Core position,
+    then the first 8 hex characters of a SHA-256 of its ``uid`` (its summary
+    and start when it has none), so Core's order is kept and an event added,
+    removed or replaced changes the set the cursor binds. The ``uid`` is
+    never returned."""
+
+    basis = ""
+    if event is not INVALID:
+        uid = event.get("uid")
+        if type(uid) is str:
+            basis = uid
+        else:
+            basis = f"{event.get('summary')!s}|{event.get('start')!s}"
+    return f"{position:05d}-{hashlib.sha256(basis.encode('utf-8', 'replace')).hexdigest()[:8]}"
+
+
+def _calendar_time(event: dict, key: str, invalid: list[str]) -> tuple[str | None, bool | None]:
+    """One event bound (Core's ``{"dateTime": ...}`` or ``{"date": ...}``) as
+    its text and whether it is a date (all day)."""
+
+    value = event.get(key)
+    if type(value) is dict and len(value) == 1:
+        (kind, text), = value.items()
+        if kind in ("dateTime", "date") and type(text) is str:
+            return text, kind == "date"
+    invalid.append(key)
+    return None, None
+
+
+def project_calendar_event(event: Any) -> tuple[dict[str, Any], list[str], set[str]]:
+    """HAMCP-645: one event's ``summary``, ``start``, ``end``, ``all_day``,
+    ``description``, ``location`` and whether it ``recurring`` (a recurrence
+    rule or a recurrence id is set). The ``uid``, ``recurrence_id`` and rule
+    text are not returned. A field of the wrong kind is withheld and named."""
+
+    if event is INVALID:
+        return {"summary": None, "start": None, "end": None, "all_day": None, "description": None,
+                "location": None, "recurring": None}, ["event"], set()
+    invalid: list[str] = []
+    start, all_day = _calendar_time(event, "start", invalid)
+    end, _ = _calendar_time(event, "end", invalid)
+    fields = {key: _optional_str(event, key, key, invalid) for key in ("summary", "description", "location")}
+    recurring = bool(event.get("rrule")) or bool(event.get("recurrence_id"))
+    return {"summary": fields["summary"], "start": start, "end": end, "all_day": all_day,
+            "description": fields["description"], "location": fields["location"],
+            "recurring": recurring}, sorted(set(invalid)), set()

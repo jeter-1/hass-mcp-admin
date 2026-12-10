@@ -65,7 +65,7 @@ def application_gateway(runtime, *, reconciled=True, deadline_elapsed=False):
     app = gateway_fixtures.RecordingApp()
     with ExitStack() as stack:
         for name in (
-            'CORE_READMISSION', 'UPSTREAM_OPERATIONAL_BACKUP',
+            'CORE_READMISSION',
             'UPSTREAM_OPERATIONAL_LIFECYCLE', 'UPSTREAM_DASHBOARD', 'GOVERNANCE',
             'DEPENDENCY_ANALYSIS', 'RELIABILITY_ANALYSIS', 'CHANGE_IMPACT_ANALYSIS',
             'CONFIGURATION_INTEGRITY_ANALYSIS', 'INCIDENT_CORRELATION',

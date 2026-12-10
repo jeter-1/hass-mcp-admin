@@ -276,6 +276,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "create_home_assistant_restart_plan",
         "dashboard_integrity_analysis",
         "get_automation_run_counts",  # HAMCP-476
+        "get_calendar_events",  # HAMCP-645
         "get_configuration_definitions",
         "get_entity",  # HAMCP-541 (Q26 a): GET /config for the time zone
         "get_history",
@@ -283,10 +284,12 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_logbook",
         "get_overview",  # HAMCP-591
         "get_recorder_settings",
+        "get_scene_config",  # HAMCP-645
         "get_script_config",  # HAMCP-592 PR-5
         "get_state_runs",  # HAMCP-547
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
+        "list_dead_entities",  # HAMCP-645
         "list_groups",  # HAMCP-591
         "list_scenes",  # HAMCP-445
         "list_todo_lists",  # HAMCP-591
@@ -308,19 +311,25 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_state_runs",  # HAMCP-547
         "get_statistics",  # HAMCP-547
         "get_system_health",  # HAMCP-591
+        "get_todo_items",  # HAMCP-645
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
         "list_assistant_exposure",  # HAMCP-600
         "list_blueprints",
         "list_categories",  # HAMCP-591
+        "list_config_entries",  # HAMCP-645
+        "list_config_flows",  # HAMCP-645
         "list_dashboard_resources",  # HAMCP-591
         "list_helpers",  # HAMCP-591
+        "list_persons",  # HAMCP-645
+        "list_repairs",  # HAMCP-645
         "list_todo_lists",  # HAMCP-591
     ],
     "core.config_entry_helper_options_operation": ["create_helper_options_plan"],
     "core.configuration_delete_operation": ["create_configuration_delete_plan"],
     "core.configuration_validation": [
         "check_config",
+        "create_config_entry_reload_plan",  # HAMCP-644 D22
         "create_home_assistant_restart_plan",
         "create_reload_plan",
     ],
@@ -382,6 +391,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "ha_search",  # HAMCP-501 W6
         "list_areas",
         "list_assistant_exposure",  # HAMCP-600
+        "list_dead_entities",  # HAMCP-645
         "list_entity_registry",
         "list_helpers",  # HAMCP-591
         "list_labels",  # HAMCP-591
@@ -391,6 +401,7 @@ EXPECTED_AFFECTED_TOOLS = {
     "core.script_trace_read": ["get_script_trace", "list_script_traces"],
     "core.security_metadata_read": ["get_security_metadata"],  # HAMCP-134
     "core.state_service_discovery": [
+        "create_config_entry_reload_plan",  # HAMCP-644 D22
         "create_reload_plan",
         "list_services",
         "search_services",
@@ -877,7 +888,12 @@ class DispositionTests(unittest.TestCase):
                 "capability_id": target,
                 "disposition": "held",
                 "reason_code": "verified_compatible_release",
-                "affected_tools": ["create_reload_plan", "list_services", "search_services"],
+                "affected_tools": [
+                    "create_config_entry_reload_plan",
+                    "create_reload_plan",
+                    "list_services",
+                    "search_services",
+                ],
             }],
         )
         self.assert_counts_agree(projection)

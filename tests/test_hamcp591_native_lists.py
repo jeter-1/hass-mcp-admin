@@ -557,14 +557,20 @@ class GuardTests(Base):
         self.assertEqual((second["redaction"]["redacted_field_count"], second["partial_reasons"]),
                          (1, ["redacted_by_policy"]))
 
-    async def test_an_omitted_row_keeps_its_id_count_and_its_reason(self):
+    async def test_a_cut_row_keeps_its_id_count_and_its_reason(self):
+        # A row the page budget cannot hold is cut to a disclosed prefix (HAMCP-601
+        # R1) instead of dropped: it keeps its redacted id and its full member count.
         members = [f"light.synthetic_{index:03d}" for index in range(contracts.MAX_MEMBERS + 1)]
         self.set_states([self.scene(ID_SECRET, entity_id=members), self.scene("synthetic_b")])
         reply = await self.report(budget=3_000)
-        self.assertEqual(len(reply["omitted_ids"]), 1)
+        self.assertNotIn("omitted_ids", reply)
         self.assertNotIn(ID_SECRET, json.dumps(reply))
-        self.assertEqual(list(self.by_id(reply)), ["scene.synthetic_b"])
-        self.assertEqual(reply["redaction"]["redacted_field_count"], 1)
+        cut = reply["scenes"][0]
+        self.assertEqual(cut["entity_id"], "scene.[REDACTED:token]")
+        self.assertEqual(cut["member_count"], contracts.MAX_MEMBERS + 1)
+        self.assertTrue(cut["entity_ids_truncated"])
+        self.assertLess(len(cut["entity_ids"]), contracts.MAX_MEMBERS)
+        self.assertEqual(reply["redaction"]["redacted_field_count"], 2)
         self.assertEqual(reply["partial_reasons"], ["member_list_truncated", "redacted_by_policy"])
 
     async def test_a_page_over_the_budget_refuses(self):
