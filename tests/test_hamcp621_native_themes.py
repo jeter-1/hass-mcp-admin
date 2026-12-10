@@ -1,6 +1,4 @@
-"""HAMCP-621: native theme list (``list_themes``). RED until the protected
-implementation lands; prep only, not pushed before the architect names the
-protected files.
+"""HAMCP-621: native theme list (``list_themes``). Release 2.16.0 build.
 
 Release 2.16.0: Josh D74 ("also build the theme list"), the architect's
 ruling that an empty list in safe or recovery mode must not read as "no
@@ -118,11 +116,12 @@ class ThemeSafeModeTests(ThemeBase):
 
 
 class ThemeFailureTests(ThemeBase):
-    async def test_a_failed_read_is_unavailable_and_never_falls_back(self):
+    async def test_a_failed_read_refuses_and_never_falls_back(self):
         self.values[THEMES] = KeyError("frontend")
         with self.assertRaises(GovernanceError) as error:
             await self.run_list()
-        self.assertEqual(error.exception.details.get("reason"), "authority_unavailable")
+        # The primary source unreadable: the closed refusal every native list uses.
+        self.assertEqual(error.exception.details.get("reason"), "sources_unavailable")
         # Only the one native command was attempted; nothing else was sent.
         self.assertEqual([call[1]["type"] for call in self.calls], [THEMES])
 
@@ -168,6 +167,34 @@ class ThemeSanitizationTests(ThemeBase):
         self.assertNotIn(SECRET, json.dumps(out))
 
 
+class ThemeDefaultsTests(ThemeBase):
+    async def test_a_default_name_is_sanitized_and_counted_in_the_head(self):
+        self.values[THEMES] = reply(("Alpha",), default=f"Synthetic {SECRET}", dark=f"Dark {SECRET}")
+        out = await self.run_list()
+        self.assertNotIn(SECRET, json.dumps(out))
+        self.assertTrue(out["default_theme"].startswith("Synthetic"))
+        self.assertTrue(out["default_dark_theme"].startswith("Dark"))
+
+    async def test_a_default_of_the_wrong_kind_is_drift_not_a_value(self):
+        for bad_default, bad_dark in ((7, None), ("default", 7), (None, None)):
+            with self.subTest(default=bad_default, dark=bad_dark):
+                self.values[THEMES] = reply(("Alpha",), default=bad_default, dark=bad_dark)
+                out = await self.run_list()
+                self.assertEqual(out["completeness"], "partial")
+                self.assertIn("field_drift", out["partial_reasons"])
+                self.assertNotIn(7, (out["default_theme"], out["default_dark_theme"]))
+
+    async def test_the_extra_fields_are_exactly_the_two_declared_names(self):
+        out = await self.run_list()
+        self.assertEqual({"default_theme", "default_dark_theme"} - set(out), set())
+        self.assertNotIn("css", json.dumps(out).lower())
+
+    async def test_a_reply_past_the_bound_is_refused_not_cut_short(self):
+        self.values[THEMES] = reply([f"T{index:05d}" for index in range(core.MAX_ITEMS + 1)])
+        with self.assertRaises(GovernanceError):
+            await self.run_list()
+
+
 class OtherListsUnchangedTests(ZoneBase):
     """Architect ruling 2026-12-10: the extra-fields hook is opt-in with a
     fixed allowlist, and every other native list's reply stays byte-unchanged.
@@ -208,7 +235,7 @@ class ScenesUnchangedTests(Base):
 class ThemeWiringTests(unittest.TestCase):
     def test_the_core_read_is_a_websocket_basic_read_without_argument(self):
         read = core.READS["themes"]
-        self.assertEqual((read.kind, read.command, read.requirement), ("websocket", THEMES, core.BASIC_WEBSOCKET))
+        self.assertEqual((read.transport, read.command, read.requirement), ("websocket", THEMES, core.BASIC_WEBSOCKET))
         self.assertIsNone(read.argument)
 
     def test_the_route_needs_only_the_basic_websocket_read(self):

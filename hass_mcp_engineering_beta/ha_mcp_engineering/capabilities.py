@@ -302,6 +302,13 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "fallback": "none", "policy": "person_list_read_v1", "direct_write_allowed": False,
     },
     {
+        "tool": "list_themes", "category": "evidence",
+        "status": "beta_native", "risk": "read", "additive": True,
+        "operation_class": "read", "routing": "engineering_native",
+        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "fallback": "none", "policy": "theme_list_read_v1", "direct_write_allowed": False,
+    },
+    {
         "tool": "get_todo_items", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
@@ -1434,6 +1441,15 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "partial_with_reasons_when_field_drifts_or_rows_dropped",
         "security_justification": "One fixed non-admin read in search.core_contracts.READS: person/list (HAMCP-645); user id and picture path never read out; shared sanitizer; no change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "person-list-read-v1",
+    },
+    {
+        "tool": "list_themes", "capability": "configuration_definitions",
+        "required_semantics": "Theme names and the default theme names; PC-1 pages; partial on dropped rows or themes_not_loaded.",
+        "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
+        "selected_provider": "engineering", "fallback_policy": "none",
+        "completeness": "partial_with_reasons",
+        "security_justification": "One fixed read, frontend/get_themes (HAMCP-621); no CSS body read out; no fallback.",
+        "trust_mode": "reviewed_native_read", "trust_profile": "theme-list-read-v1",
     },
     {
         "tool": "get_todo_items", "capability": "configuration_definitions",

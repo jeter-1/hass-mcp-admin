@@ -1,9 +1,9 @@
 # HAMCP-621: native `list_themes` (design, release 2.16.0)
 
-Status: DESIGN ONLY, prep before any protected edit. Josh D74 (relayed by the architect, verbatim):
-"QAu (a) plus the three small ones: also build the theme list and connect Matter diagnostics and service
-translations in 2.16." Protected files for this item come by name; none is edited until Josh answers Q-AW and the
-architect or orchestrator say so. Not an approval of any edit.
+Status: built in HAMCP-621 (draft PR into `release/2.16.0`; Cursor review pending). Josh D74 (relayed by the architect,
+verbatim): "QAu (a) plus the three small ones: also build the theme list and connect Matter diagnostics and service
+translations in 2.16." Josh's named OK D75 ("Q-AW yes all 4", `architect-outbox/release-2160-named-oks.md`) covers the
+protected files named in section 4. Not checked here: a live Home Assistant.
 
 ## 1. Twin and purpose
 
@@ -33,7 +33,7 @@ Schema `theme-list-v1`, profile `theme-list-read-v1`, capability `configuration_
 Safe-mode disclosure (architect, 2026-12-10): `themes == {}` with no `default_dark_theme` key is partial with
 reason `themes_not_loaded` (Home Assistant may be in safe or recovery mode, so its themes are not loaded). A real
 empty set carries the key (`None`) and stays complete. A non-mapping reply, or `themes` that is not a mapping of
-mappings, is `invalid_response`; a failed command is unavailable. A blank or oversized name is dropped and
+mappings, is `invalid_response`; a failed command is the closed `sources_unavailable` refusal every native list uses. A blank or oversized name is dropped and
 disclosed (`malformed_rows`). No fallback to ha-mcp.
 
 ## 4. Wiring (pattern: `list_repairs` for the read, `list_zones` for the registration)
@@ -43,7 +43,7 @@ Protected, by name (all `hass_mcp_engineering_beta/ha_mcp_engineering/`): `nativ
 and one SHAPES row), `search/core_reads.py` (`project_themes`, a `theme_names` session method),
 `ha_core_readmission/routes.py` (`"list_themes": ("core.basic_websocket_read",)`), `providers/routing.py`,
 `routing.py`, `capabilities.py` (two rows; stay inside the 56,000-character `list_capabilities` bound).
-`native_reads/projections.py` only if a row is more than a name.
+`native_reads/projections.py` is not needed: a row is a name.
 
 Extra-fields hook (architect ruling 2026-12-10): `default_theme` and `default_dark_theme` are reply-level, so
 `_list`/`_head` in `native_reads/service.py` gain a small opt-in hook. `ListContract` declares `extra_fields`, a
@@ -54,5 +54,16 @@ contract's `extra_fields` is empty.
 
 ## 5. Tests and tier
 
-`tests/test_hamcp621_native_themes.py` (red until the implementation lands). Fast + CI only (release/* exception);
+`tests/test_hamcp621_native_themes.py`. Fast + CI only (release/* exception);
 independent review by Cursor, one round plus at most one delta. Not checked here: a live Home Assistant.
+
+## 6. Implementation notes
+
+- `search/core_reads.py` `project_themes` validates the reply and returns `names` (sorted), `loaded`, `default_theme` and
+  `default_dark_theme`; `loaded = bool(themes) or "default_dark_theme" in reply`. A default of the wrong kind, or the
+  dark key absent while themes are present, is `field_drift`. The session method `theme_names` is one `websocket` command.
+- `native_reads/service.py` `_extra` sanitizes the allowlisted values with the list's cleaner and returns them with their
+  redaction tally; the tally is counted in every page head so sanitization stays disclosed. For a list with no
+  `extra_fields` it returns nothing and the reply is byte-identical to before (pinned for `list_zones` and `list_scenes`).
+- `capabilities.py`: the provider-matrix detail row is kept to the minimum text because the `list_capabilities`
+  `provider_matrix` section is within a few characters of its 56,000-character bound.

@@ -4690,6 +4690,28 @@
        "anchor": "async def list_persons("
       }
      ]
+    },
+    {
+     "tool": "list_themes",
+     "provider": "direct_ha_api",
+     "purpose_binding": "theme_list_read_v1",
+     "admission": "native; core.basic_websocket_read compiled-active",
+     "completeness": "partial",
+     "detail": "HAMCP-621: Engineering-native list of the frontend theme names from frontend/get_themes (a non-admin websocket read, no argument) under the request's Core lease. Returns each theme's name and invalid_fields, plus the reply-level default_theme and default_dark_theme (null when absent); no CSS variable name or value is read into a row. Pages of at most 200 by name with a set-bound cursor. An empty set with no default_dark_theme key (Core's safe or recovery mode) is partial with reason themes_not_loaded; a real empty set stays complete. A failed read is refused; there is no ha-mcp fallback. No theme can be set or changed.",
+     "refs": [
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
+       "anchor": "\"list_themes\": ProviderCapability"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"list_themes\": (\"core."
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
+       "anchor": "async def list_themes("
+      }
+     ]
     }
    ],
    "write_paths": [
@@ -7640,7 +7662,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "405f1c3862406004720275021f6583f314ac00dde3ac1da55bf63dd1595e1d26",
+   "fingerprint": "692f1f5c50a268c3907eed267c1b115ddad4c10e5dec7fdbb0ce806d8074bf10",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7847,6 +7869,7 @@
     "native:list_scenes": "f987c964ec1d4704",
     "native:list_script_traces": "934fb2d85ef8ba30",
     "native:list_services": "af01a6059f79814b",
+    "native:list_themes": "716059ce1cc9ed4e",
     "native:list_todo_lists": "2b0fee8c33361981",
     "native:list_trace_snapshots": "fe2e585d8be39e15",
     "native:list_zones": "5b12d49960ab2ff1",
@@ -7919,7 +7942,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "a442190c813e9efd790caaaafcd271f5fb63e3ea9c7414e8a9e280589ce55aa5",
+   "fingerprint": "bc3062dd1cdaa38b4431f6aa97c91090e88673ae01871dbd88842b80d53d0aa4",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7967,6 +7990,7 @@
     "analytical_policy:list_repairs": "42d2e715230d4a3c",
     "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
+    "analytical_policy:list_themes": "22c09d309fa3d43a",
     "analytical_policy:list_todo_lists": "def1a5ce5388393d",
     "analytical_policy:list_zones": "b922cfe46c82b2ed",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
@@ -8043,6 +8067,7 @@
     "provider_matrix:list_repairs": "23a118590075b37e",
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
     "provider_matrix:list_services": "ccad9f364543778c",
+    "provider_matrix:list_themes": "0db3a1bac3189404",
     "provider_matrix:list_todo_lists": "2cf3fd7fc512e4dc",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
     "provider_matrix:list_zones": "fb74c67e3c291118",
@@ -8211,6 +8236,7 @@
     "tool_capability:list_scenes": "f51fc2e30ae1c558",
     "tool_capability:list_script_traces": "8171d54e0e02451e",
     "tool_capability:list_services": "66c3ef0b898d55eb",
+    "tool_capability:list_themes": "f51fc2e30ae1c558",
     "tool_capability:list_todo_lists": "f51fc2e30ae1c558",
     "tool_capability:list_trace_snapshots": "4d89a17bb1fec68b",
     "tool_capability:list_zones": "f51fc2e30ae1c558",

@@ -106,6 +106,7 @@ EXPECTED_TABLE = {
                              True, "rows"),
     "config_flows": ("websocket", "config_entries/flow/progress", "core.basic_websocket_read", False, "rows"),
     "persons": ("websocket", "person/list", "core.basic_websocket_read", False, "persons"),
+    "themes": ("websocket", "frontend/get_themes", "core.basic_websocket_read", False, "themes"),  # HAMCP-621
     "todo_item_rows": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_item_rows"),
     "calendar_events": ("rest", "GET /calendars/{entity_id}?start&end", "core.basic_rest_read", False,
                         "calendar_events"),
@@ -351,7 +352,7 @@ class ContractTableTests(unittest.TestCase):
             self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
                                  "get_config", "list_issues", "get", "log_info", "progress",
                                  "{entity_id}?start&end", "{id}", "devices", "node_status",
-                                 "get_translations", "node_diagnostics"},
+                                 "get_translations", "node_diagnostics", "get_themes"},  # HAMCP-621: get_themes
                           read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -414,7 +415,7 @@ class ContractTableTests(unittest.TestCase):
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
                           "exposure_entries", "todo_items", "subscription", "issues", "persons",
-                          "todo_item_rows", "calendar_events", "scene_config", "subentry_rows",
+                          "themes", "todo_item_rows", "calendar_events", "scene_config", "subentry_rows",
                           "zha_devices", "zwave_node_status", "service_translations",
                           "matter_node_diagnostics"})
         for read in c.READS.values():

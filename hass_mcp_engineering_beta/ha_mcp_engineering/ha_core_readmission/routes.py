@@ -371,6 +371,7 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # HAMCP-645: CONFIG_FLOWS, PERSONS, TODO_ITEMS and SCENE_CONFIG requirements.
     "list_config_flows": ("core.basic_websocket_read",),
     "list_persons": ("core.basic_websocket_read",),
+    "list_themes": ("core.basic_websocket_read",),
     "get_todo_items": ("core.basic_websocket_read",),
     "get_scene_config": ("core.basic_rest_read",),
     "get_calendar_events": ("core.basic_rest_read",),

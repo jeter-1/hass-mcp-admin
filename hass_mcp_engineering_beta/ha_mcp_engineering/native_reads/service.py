@@ -96,7 +96,7 @@ def _identities(clean: _Cleaner, rows: Iterable[tuple[str, Any]], reasons: set[s
 
 
 def _head(contract: c.ListContract, session, reasons: set[str], tallies: dict[str, tuple[_Tally, ...]],
-          row_reasons: dict[str, set[str]], kept, omitted=()) -> dict:
+          row_reasons: dict[str, set[str]], kept, omitted=(), extra: tuple[dict, _Tally] | None = None) -> dict:
     """A page head counting the ``kept`` rows' tallies and reasons.
 
     A kept row counts its id and fields; an oversized row omitted from the
@@ -113,6 +113,8 @@ def _head(contract: c.ListContract, session, reasons: set[str], tallies: dict[st
     for key in omitted:
         counted.add(tallies[key][0])
         page_reasons |= row_reasons[key]
+    if extra:
+        counted.add(extra[1])
     if counted.redacted:
         page_reasons.add("redacted_by_policy")
     if counted.truncated:
@@ -128,6 +130,7 @@ def _head(contract: c.ListContract, session, reasons: set[str], tallies: dict[st
             "truncated_field_count": counted.truncated,
         },
         "sources": [dict(source) for source in session.sources],
+        **(extra[0] if extra else {}),
     }
 
 
@@ -145,6 +148,7 @@ def _page(
     offset: int,
     total: int,
     budget: int,
+    extra: tuple[dict, _Tally] | None = None,
 ) -> dict:
     """One page of ``window``, its head counting only the rows it shows."""
 
@@ -153,10 +157,11 @@ def _page(
     page = paging.fill_page(
         window, codec=codec, query=fingerprint, digest=digest, offset=offset, total=total,
         row_key=contract.row_key, identity=contract.identity,
-        budget=budget - len(_compact(_head(contract, session, reasons, tallies, row_reasons, tallies))),
+        budget=budget - len(_compact(_head(contract, session, reasons, tallies, row_reasons, tallies, extra=extra))),
     )
     kept = [row[contract.identity] for row in page[contract.row_key]]
-    reply = {**_head(contract, session, reasons, tallies, row_reasons, kept, page.get("omitted_ids", ())), **page}
+    reply = {**_head(contract, session, reasons, tallies, row_reasons, kept, page.get("omitted_ids", ()), extra),
+             **page}
     if len(_compact(reply)) > budget:
         raise paging.page_exceeds_limit(codec.feature)
     return reply
@@ -244,6 +249,22 @@ def _fit_row(contract: c.ListContract, row: dict, gate: Callable[[dict], bool],
     return row
 
 
+def _extra(contract: c.ListContract, extra: dict | None, clean: "_Cleaner") -> tuple[dict, _Tally] | None:
+    """The sanitized reply-level fields of a contract that declares
+    ``extra_fields`` and their sanitizer counts; ``None`` for every other
+    list, so its reply is unchanged. Only the declared keys are accepted."""
+
+    if not contract.extra_fields:
+        if extra:
+            raise AssertionError(contract.name)
+        return None
+    if set(extra or ()) != set(contract.extra_fields):
+        raise AssertionError(contract.name)
+    tally = _Tally()
+    shown = {key: None if extra[key] is None else clean(extra[key], str, tally) for key in contract.extra_fields}
+    return shown, tally
+
+
 def _list(
     contract: c.ListContract,
     request: c.ListRequest,
@@ -258,17 +279,21 @@ def _list(
     codec: CursorCodec,
     budget: int,
     listing: tuple | None = None,
+    extra: dict | None = None,
 ) -> dict:
     """One page of ``rows`` (``(raw_id, row)``), each projected only when
     it falls in the page's window.
 
     ``project`` returns a row's fields, its sorted invalid field names and
     its own reasons beside ``field_drift``. ``listing`` is ``_listing``'s
-    result when the caller needed the window before projecting.
+    result when the caller needed the window before projecting. ``extra``
+    holds the reply-level fields of a contract that declares
+    ``extra_fields``: exactly those keys, never another.
     """
 
     clean, entries, digest, offset = listing or _listing(rows, reasons, position, known_secrets=known_secrets,
                                                          codec=codec, max_text=contract.max_text)
+    head_extra = _extra(contract, extra, clean)
 
     # A row the pager would drop for its size alone is cut to a disclosed
     # prefix instead. The pager sizes the page against the head of the whole
@@ -304,7 +329,8 @@ def _list(
             own_tally.truncated += 1
             counted[key] = (tallies[key][0], own_tally)
             cut_reasons[key] = row_reasons[key] | {"truncated_text", "member_list_truncated"}
-        return budget - len(_compact(_head(contract, session, reasons, counted, cut_reasons, counted)))
+        return budget - len(_compact(_head(contract, session, reasons, counted, cut_reasons, counted,
+                                           extra=head_extra)))
 
     cut: set[str] = set()
     while True:
@@ -322,7 +348,8 @@ def _list(
                              field_tally, row_reasons[key])
         window.append(shown)
     return _page(contract, window, tallies, row_reasons, reasons, session, codec=codec,
-                 fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget)
+                 fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget,
+                 extra=head_extra)
 
 
 async def _read(contract: c.ListContract, session_factory, reader) -> tuple[Any, Any]:
@@ -1146,6 +1173,35 @@ async def list_config_flows(request: c.ListRequest, *, session_factory: Callable
     return _list(contract, request, list(flows.value.items()), project, _source_reasons(flows), session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget)
+
+
+async def list_themes(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                      known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of theme names, or a closed ``contracts.refusal``
+    (HAMCP-621).
+
+    One ``frontend/get_themes`` read. A theme's CSS variables are never
+    read into a row: a row is its name. The reply also carries
+    ``default_theme`` and ``default_dark_theme`` (``null`` when Core sends
+    none). Core replies an empty ``themes`` with no ``default_dark_theme``
+    key in safe or recovery mode; that is partial (``themes_not_loaded``),
+    never read as "no themes", while a real empty set stays complete.
+    """
+
+    contract = c.THEMES
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, themes = await _read(contract, session_factory, lambda session: session.theme_names())
+    value = themes.value
+    reasons = set(themes.partial)
+    if not value["loaded"]:
+        reasons.add("themes_not_loaded")
+
+    return _list(contract, request, [(name, None) for name in value["names"]], lambda _name, _row: ({}, [], set()),
+                 reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget,
+                 extra={key: value[key] for key in contract.extra_fields})
 
 
 async def list_persons(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],

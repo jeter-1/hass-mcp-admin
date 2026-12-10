@@ -618,6 +618,54 @@ def project_persons(raw: Any) -> ReadResult:
     return _finished(name, MappingProxyType(rows), partial, dropped)
 
 
+def project_themes(raw: Any) -> ReadResult:
+    """HAMCP-621: the ``frontend/get_themes`` reply reduced to the theme
+    names and the two default names. A theme's CSS variables are never read
+    into a result.
+
+    ``value`` holds ``names`` (sorted), ``loaded`` and the two defaults. A
+    reply that is not a mapping, or whose ``themes`` is not a mapping of
+    mappings, is ``invalid_response``. Core replies ``{"themes": {},
+    "default_theme": "default"}`` with no ``default_dark_theme`` key in recovery
+    or safe mode, so that shape is ``loaded`` false; a real empty set still
+    carries the key. A name that is not a row id is dropped
+    (``malformed_rows``); a default of an unexpected kind, or a missing key
+    outside that shape, is drift.
+    """
+
+    name = "themes"
+    themes = raw.get("themes") if type(raw) is dict else None
+    if type(themes) is not dict or any(type(body) is not dict for body in themes.values()):
+        return _unavailable(name, "invalid_response")
+    if len(themes) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(themes))
+    partial: set[str] = set()
+    names = []
+    dropped = 0
+    for theme in themes:
+        if type(theme) is str and c.ROW_ID.fullmatch(theme):
+            names.append(theme)
+        else:
+            partial.add("malformed_rows")
+            dropped += 1
+    if themes and not names:
+        return _unavailable(name, "invalid_response")
+    loaded = bool(themes) or "default_dark_theme" in raw
+    default, dark = raw.get("default_theme"), raw.get("default_dark_theme")
+    if type(default) is not str:
+        default = None
+        partial.add("field_drift")
+    if "default_dark_theme" in raw:
+        if dark is not None and type(dark) is not str:
+            dark = None
+            partial.add("field_drift")
+    elif loaded:
+        partial.add("field_drift")
+    return _finished(name, MappingProxyType({"names": tuple(sorted(names)), "loaded": loaded,
+                                            "default_theme": default, "default_dark_theme": dark}),
+                     partial, dropped)
+
+
 def project_scene_config(raw: Any, config_id: str) -> ReadResult:
     """HAMCP-645: one scene's stored configuration (``name``, ``icon``,
     ``entities`` and ``metadata``).
@@ -1402,6 +1450,14 @@ class CoreReadSession:
         read = self._declared("repair_issues", "issues")
         raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
         return self._record(_unavailable(read.name, reason) if reason else project_repair_issues(raw))
+
+    async def theme_names(self) -> ReadResult:
+        """HAMCP-621: the theme names and the two default names, one
+        ``frontend/get_themes`` read."""
+
+        read = self._declared("themes", "themes")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(read.name, reason) if reason else project_themes(raw))
 
     async def person_rows(self) -> ReadResult:
         """HAMCP-645: every person, from ``person/list``."""

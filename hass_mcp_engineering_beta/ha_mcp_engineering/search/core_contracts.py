@@ -280,7 +280,7 @@ class CoreRead:
     attested: bool
     # "rows", "scoped_rows", "related", "entries" or "config"; HAMCP-591 adds
     # "listed", "info", "exposure_entries", "todo_items", "subscription" and
-    # "issues".
+    # "issues"; HAMCP-621 adds "themes".
     shape: str
     key: str | None = None  # the identity field of a row
     argument: re.Pattern[str] | None = None  # the grammar of one argument
@@ -374,6 +374,9 @@ READS = MappingProxyType({
         # Admin only in Core 2026.12.0 (``require_admin``): a non-admin token is refused.
         _rows("config_flows", "config_entries/flow/progress", BASIC_WEBSOCKET, False, "flow_id"),
         CoreRead("persons", "websocket", "person/list", BASIC_WEBSOCKET, False, "persons", "id"),
+        # HAMCP-621: ``frontend/get_themes`` (not admin only, no argument); only the
+        # theme names and the two default names leave the reply, never a CSS body.
+        CoreRead("themes", "websocket", "frontend/get_themes", BASIC_WEBSOCKET, False, "themes"),
         # The whole item list of one to-do list (``get_todo_items``), not the counts.
         CoreRead("todo_item_rows", "websocket", "todo/item/list", BASIC_WEBSOCKET, False,
                  "todo_item_rows", argument=STRICT_ENTITY_ID),

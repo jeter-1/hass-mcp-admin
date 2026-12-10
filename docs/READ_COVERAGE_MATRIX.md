@@ -165,7 +165,7 @@ Do not edit the generated block by hand.
 | Registries | [Label registry](#label-registry) | partial | 2 | 1 | RCG-059 |
 | Registries | [Category registry](#category-registry) | partial | 2 | 1 | RCG-060 |
 | Integrations, states and services | [Config entries and integrations](#config-entries-and-integrations) | partial | 8 | 0 | RCG-061, RCG-062 |
-| Integrations, states and services | [Entity states, search, overview and templates](#entity-states) | complete | 10 | 4 | - |
+| Integrations, states and services | [Entity states, search, overview and templates](#entity-states) | complete | 11 | 4 | - |
 | Integrations, states and services | [Service catalog](#services-catalog) | partial | 3 | 0 | RCG-063 |
 | Integrations, states and services | [Zones, to-do lists, calendar events](#zones-todo-calendar) | partial | 8 | 0 | RCG-064 |
 | Logs and traces | [Home Assistant Core logs](#logs-core) | partial | 3 | 0 | RCG-065, RCG-066, RCG-067 |
@@ -806,6 +806,7 @@ Completeness: **complete**. Current state of any entity is exactly readable (get
 | `ha_eval_template` | upstream_read_gateway | ha-mcp-9.2.0-public-reads-v1 | upstream:ha_eval_template 9.2.0; signed:core.template_semantics compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) | partial | Delegated template evaluation. | `upstream_tool_policy_9_2_0.json` `"ha_eval_template"`<br>`routes.py` `"ha_eval_template"` |
 | `ha_get_operation_status` | upstream_read_gateway | none (generic delegated read) | ha-mcp automatic_read; held_for_canary in later reviewed policies | partial | Status of device operations started through ha-mcp; not a general state read. | `upstream_tool_policy_9_2_0.json` `"exposed_name":"ha_get_operation_status"` |
 | `list_persons` | direct_ha_api | person_list_read_v1 | native; core.basic_websocket_read compiled-active | partial | HAMCP-645: Engineering-native list of the person records from person/list (storage and config) under the request's Core lease. Returns person_id, name, source, has_user, has_picture, device_trackers (at most the shared member cap, with device_trackers_truncated and partial reason member_list_truncated) and invalid_fields; the linked user id and the picture path are never returned. Pages of at most 200 by person id with a set-bound cursor. No person can be created or changed. | `routing.py` `"list_persons": ProviderCapability`<br>`routes.py` `"list_persons": ("core.`<br>`service.py` `async def list_persons(` |
+| `list_themes` | direct_ha_api | theme_list_read_v1 | native; core.basic_websocket_read compiled-active | partial | HAMCP-621: Engineering-native list of the frontend theme names from frontend/get_themes (a non-admin websocket read, no argument) under the request's Core lease. Returns each theme's name and invalid_fields, plus the reply-level default_theme and default_dark_theme (null when absent); no CSS variable name or value is read into a row. Pages of at most 200 by name with a set-bound cursor. An empty set with no default_dark_theme key (Core's safe or recovery mode) is partial with reason themes_not_loaded; a real empty set stays complete. A failed read is refused; there is no ha-mcp fallback. No theme can be set or changed. | `routing.py` `"list_themes": ProviderCapability`<br>`routes.py` `"list_themes": ("core.`<br>`service.py` `async def list_themes(` |
 
 | Write path | Operations | Policy | Admission | Detail | Code |
 |---|---|---|---|---|---|
@@ -1262,9 +1263,9 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 
 | Inventory | Items | Fingerprint |
 |---|---|---|
-| tool_catalog | 218 | `405f1c3862406004` |
+| tool_catalog | 219 | `692f1f5c50a268c3` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 40 | `5c88a59db5074800` |
-| provider_registry | 303 | `a442190c813e9efd` |
+| provider_registry | 306 | `bc3062dd1cdaa38b` |
 
 <!-- END GENERATED -->
