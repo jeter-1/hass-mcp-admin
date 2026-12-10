@@ -53,6 +53,7 @@ from ..errors import (
     HomeAssistantApiError,
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
+    InvalidRequestError,
     client_error_category,
     client_error_name,
     map_exception,
@@ -470,10 +471,13 @@ _ATTRIBUTE_KEYS_NO_EFFECT = (
 _ATTRIBUTE_KEYS_NO_MATCH = "attribute_keys matched no attribute keys; attributes came out empty."
 
 
-def _string_list(value: Any, field: str) -> list[str] | None:
+def _string_list(
+    value: Any, field: str, max_items: int = MAX_STATE_KEYS
+) -> list[str] | None:
     """ha-mcp 9.2.0's ``parse_string_list_param`` (CSV allowed), bounded.
 
-    A list of strings, a JSON array string, or a comma-separated string.
+    A list of strings, a JSON array string, or a comma-separated string, at
+    most ``max_items`` long (MAX_STATE_KEYS unless a lookup passes its own cap).
     """
     if value is None:
         return None
@@ -487,7 +491,7 @@ def _string_list(value: Any, field: str) -> list[str] | None:
             value = [item.strip() for item in value.split(",") if item.strip()]
     if type(value) is not list or not all(type(item) is str for item in value):
         raise _refuse(field, "not_a_string_list")
-    if len(value) > MAX_STATE_KEYS:
+    if len(value) > max_items:
         raise _refuse(field, "count_out_of_range")
     if any(len(item) > MAX_STATE_KEY_CHARS for item in value):
         raise _refuse(field, "key_too_long")
@@ -502,7 +506,7 @@ def _requested_entity_ids(entity_id: Any) -> list[str] | None:
     not a string, or one that is not a valid entity_id.
     """
     if type(entity_id) is str and entity_id.strip().startswith("["):
-        entity_id = _string_list(entity_id, "entity_id")
+        entity_id = _string_list(entity_id, "entity_id", MAX_ENTITY_LOOKUP_IDS)
     if type(entity_id) is not list:
         return None
     if not entity_id or len(entity_id) > MAX_ENTITY_LOOKUP_IDS:
@@ -571,7 +575,7 @@ async def get_entity(
     names the zone. When the zone cannot be read, the copies are absent and
     home_assistant_timezone is null. metadata.timestamp_format and
     metadata.note say which of the two applies.
-    entity_id may also be a list of up to 50 ids (duplicates read once),
+    entity_id may also be a list of up to 100 ids (duplicates read once),
     which returns data {success, count, states: {entity_id: state}}; ids
     that do not exist are listed in errors as {entity_id} with partial
     true. When none exists the call fails with entity_not_found, naming the
@@ -748,11 +752,14 @@ async def get_history(
     longer windows, make multiple chunked calls). Set minimal=False to
     include attribute changes (much larger output).
     Any of the arguments below returns the structured reply instead:
-    entity_ids (1-8 ids, instead of entity_id); start_time and end_time
-    (ISO 8601 with seconds and an offset; at most 168 hours, default the
-    last hours); significant_changes_only (default true); limit (1-1000,
-    default 100) and offset page each entity's rows; order (desc, the
-    default, or asc); fields keeps only the named top-level keys.
+    entity_ids (1-8 ids per call, instead of entity_id; for more, make
+    several calls); start_time and end_time (ISO 8601 with seconds and an
+    offset, or relative to now: 30min, 24h, 7d, 2w, or 1m = 30 days; a
+    window is at most 168 hours per call, so chain longer spans with
+    end_time; default the last hours); significant_changes_only (default
+    true); limit (1-1000, default 100) and offset page each entity's rows;
+    order (desc, the default, or asc); fields keeps only the named
+    top-level keys.
     The reply has source, entities (entity_id, period, states, total_count,
     offset, limit, count, has_more, next_offset), period and query_params.
     Each state keeps Core's UTC last_changed, last_updated and
@@ -802,6 +809,51 @@ async def get_history(
         metadata=metadata,
         response_limit=SETTINGS.response_size_limit,
     )
+
+
+# D43: the relative grammar ha-mcp 9.2.0 accepts for a history window,
+# ``^(\d+)(min|[hdwm])$`` on the stripped, lowercased text (``m`` is 30 days).
+# The count is bounded only so a huge one cannot overflow; any count that
+# large fails the 168 hour window check anyway.
+RELATIVE_TIME = re.compile(r"(\d{1,9})(min|[hdwm])", re.ASCII)
+_RELATIVE_UNITS = {
+    "min": timedelta(minutes=1), "h": timedelta(hours=1), "d": timedelta(days=1),
+    "w": timedelta(weeks=1), "m": timedelta(days=30),
+}
+RELATIVE_TIME_HINT = ("Use ISO format or relative (e.g., '30min', '24h', '7d', '2w', "
+                      "'1m' (= 30 days)).")
+WINDOW_SPLIT_HINT = ("Split the request into windows of at most 168 hours and chain them with "
+                     "end_time (for example start_time='14d' with end_time='7d', then "
+                     "start_time='7d').")
+
+
+def _relative_time(value, now):
+    """The ISO time a relative ``start_time``/``end_time`` names; else unchanged."""
+    if type(value) is not str:
+        return value
+    match = RELATIVE_TIME.fullmatch(value.strip().lower())
+    if match is None:
+        return value
+    try:
+        return (now - int(match[1]) * _RELATIVE_UNITS[match[2]]).isoformat()
+    except OverflowError:
+        raise InvalidRequestError(
+            f"The relative time is out of range. {RELATIVE_TIME_HINT}") from None
+
+
+def _history_window(hours, start_time, end_time):
+    """The window, with relative times resolved against one now (history only)."""
+    now = datetime.now(timezone.utc)
+    start_time, end_time = _relative_time(start_time, now), _relative_time(end_time, now)
+    try:
+        return resolve_window(now, hours, start_time, end_time, default_hours=24)
+    except InvalidRequestError as error:
+        message = str(error)
+        if "ISO-8601" in message:
+            raise InvalidRequestError(f"{message} {RELATIVE_TIME_HINT}") from None
+        if "168 hours" in message:
+            raise InvalidRequestError(f"{message} {WINDOW_SPLIT_HINT}") from None
+        raise
 
 
 def _history_request(entity_id, hours, minimal, options) -> dict:
@@ -866,8 +918,7 @@ def _history_request(entity_id, hours, minimal, options) -> dict:
                 raise _refuse(name, "not_a_boolean")
 
     fields = _closed_keys(options["fields"], "fields", HISTORY_FIELDS[source])
-    window = resolve_window(datetime.now(timezone.utc), hours, options["start_time"],
-                            options["end_time"], default_hours=24)
+    window = _history_window(hours, options["start_time"], options["end_time"])
     return {
         "source": source, "ids": tuple(ids), "limit": limit, "offset": offset,
         "order": order or "desc", "minimal": minimal,
@@ -3095,7 +3146,7 @@ ENTITY_OPTIONS_ALLOWLIST = {
     "cloud.google_assistant": ("should_expose",),
     "switch_as_x": ("entity_id", "invert"),
 }
-MAX_ENTITY_LOOKUP_IDS = 50
+MAX_ENTITY_LOOKUP_IDS = 100
 MAX_UNIQUE_ID_CHARS = 255
 REGISTRY_SLUG = re.compile(r"[a-z0-9_]{1,64}\Z", re.ASCII)
 
@@ -3267,7 +3318,7 @@ async def list_entity_registry(
     Each row also has entity_category as Core sends it: null, config or
     diagnostic.
     domain and platform filter exactly. Exact lookup, not with query:
-    entity_ids (1-50 ids) or unique_id (exact; domain and platform narrow
+    entity_ids (1-100 ids) or unique_id (exact; domain and platform narrow
     it). A lookup row adds registry_name (Core's raw name), original_name,
     aliases, categories, device_class, original_device_class, icon, labels,
     unique_id, config_entry_id, enabled, hidden, uses_device_name, the

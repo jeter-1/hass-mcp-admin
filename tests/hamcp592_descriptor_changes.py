@@ -111,7 +111,7 @@ HAMCP592_OPTIONAL_INPUTS = {"get_history": {"entity_id": ""}}
 HAMCP592_INSERTED_TEXT = {
     "list_entity_registry": (
         "    domain and platform filter exactly. Exact lookup, not with query:\n"
-        "    entity_ids (1-50 ids) or unique_id (exact; domain and platform narrow\n"
+        "    entity_ids (1-100 ids) or unique_id (exact; domain and platform narrow\n"
         "    it). A lookup row adds registry_name (Core's raw name), original_name,\n"
         "    aliases, categories, device_class, original_device_class, icon, labels,\n"
         "    unique_id, config_entry_id, enabled, hidden, uses_device_name, the\n"
@@ -152,11 +152,14 @@ HAMCP592_INSERTED_TEXT = {
     "get_history": (
         "\n"
         "    Any of the arguments below returns the structured reply instead:\n"
-        "    entity_ids (1-8 ids, instead of entity_id); start_time and end_time\n"
-        "    (ISO 8601 with seconds and an offset; at most 168 hours, default the\n"
-        "    last hours); significant_changes_only (default true); limit (1-1000,\n"
-        "    default 100) and offset page each entity's rows; order (desc, the\n"
-        "    default, or asc); fields keeps only the named top-level keys.\n"
+        "    entity_ids (1-8 ids per call, instead of entity_id; for more, make\n"
+        "    several calls); start_time and end_time (ISO 8601 with seconds and an\n"
+        "    offset, or relative to now: 30min, 24h, 7d, 2w, or 1m = 30 days; a\n"
+        "    window is at most 168 hours per call, so chain longer spans with\n"
+        "    end_time; default the last hours); significant_changes_only (default\n"
+        "    true); limit (1-1000, default 100) and offset page each entity's rows;\n"
+        "    order (desc, the default, or asc); fields keeps only the named\n"
+        "    top-level keys.\n"
         "    The reply has source, entities (entity_id, period, states, total_count,\n"
         "    offset, limit, count, has_more, next_offset), period and query_params.\n"
         "    Each state keeps Core's UTC last_changed, last_updated and\n"
