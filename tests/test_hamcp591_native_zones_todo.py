@@ -1043,7 +1043,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn("latitude and longitude (unrounded) and the person and device tracker ids", description)
         self.assertIn("personal_data names the ones a zone returns", description)
         self.assertNotIn("never returned", description)
-        self.assertIn("first 15 items (summary, status, due, description", " ".join(todo.description.split()))
+        self.assertIn("up to 15 items (summary, status, due, description", " ".join(todo.description.split()))
         self.assertNotIn("No item's text", todo.description)
 
     def test_registered_routed_and_cataloged(self):
@@ -1081,9 +1081,9 @@ class RegistrationTests(unittest.TestCase):
                  ("latitude, longitude and person and device tracker ids returned", "personal_data"),
                  ("no coordinates", "counts only")),
                 (TODO, "todo-list-read-v2", "todo-list-v1", "todo_list_read_v1",
-                 ("first 15 items", "summary, status, due date and description"),
+                 ("up to 15 items", "summary, status, due date and description"),
                  ("without item text", "no item summary"),
-                 ("first 15 items' summary, status, due date and description",),
+                 ("up to 15 items' summary, status, due date and description",),
                  ("no item text", "counts by status only"))):
             with self.subTest(contract.name):
                 self.assertEqual((contract.profile, contract.schema), (profile, schema))
