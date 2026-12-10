@@ -209,7 +209,14 @@ class OverlayTests(Case):
         self.values["frontend/get_translations"] = {"resources": {}}
         data = await self.data(domain="light")
         self.assertEqual(data["translations"], {"language": "de", "status": "ok"})
-        self.assertEqual(self.entry(data, "light", "turn_off")["name"], "Turn Off")
+        # Architect ruling 2026-12-10 (as ha-mcp 9.2.0): a service with no
+        # description gains ``description: ""``; it only adds a key.
+        turn_off = self.entry(data, "light", "turn_off")
+        self.assertEqual((turn_off["name"], turn_off["description"]), ("Turn Off", ""))
+        self.assertEqual(turn_off["fields"]["transition"]["description"], "Fade time")
+        # Services that already had a name and description are unchanged.
+        self.assertEqual(self.entry(data, "light", "turn_on")["description"],
+                         "Turn on one or more lights.")
 
 
 class QueryTests(Case):
