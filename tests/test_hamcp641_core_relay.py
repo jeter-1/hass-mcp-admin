@@ -379,6 +379,26 @@ class CoreRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.relay.command_counts(0, "lane")["native_save_commands"])
         self.assertIsNotNone(aiohttp)
 
+    async def test_a_fault_in_the_tap_fails_the_relay_at_once_and_cuts_the_connection(self):
+        ws = await self.session()
+        original = governed.SaveTap.feed
+
+        def broken_feed(tap_self, data):
+            raise RuntimeError("synthetic tap fault")
+
+        governed.SaveTap.feed = broken_feed
+        try:
+            await ws.send_json(save("lane"))
+            message = await ws.receive()
+        finally:
+            governed.SaveTap.feed = original
+        self.assertIn(message.type, aiohttp_closed_types())
+        self.assertTrue(self.relay.failed)
+        self.assertFalse(self.relay.active)
+        self.assertEqual(self.relay.command_counts(0, "lane"),
+                         {"native_save_commands": None, "native_save_commands_any": None,
+                          "save_relay_live": False})
+
     async def test_a_core_that_is_down_closes_the_client_and_does_not_break_the_relay(self):
         await self.core.__aexit__()
         try:

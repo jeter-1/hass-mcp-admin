@@ -1439,11 +1439,20 @@ class CoreRelay:
             tap = SaveTap(self)
 
             async def up() -> None:
-                while chunk := await reader.read(65536):
-                    upstream_writer.write(tap.feed(chunk))
-                    await upstream_writer.drain()
-                if upstream_writer.can_write_eof():
-                    upstream_writer.write_eof()
+                try:
+                    while chunk := await reader.read(65536):
+                        upstream_writer.write(tap.feed(chunk))
+                        await upstream_writer.drain()
+                    if upstream_writer.can_write_eof():
+                        upstream_writer.write_eof()
+                except OSError:
+                    raise
+                except Exception:
+                    # a tap fault: record it now and cut the connection so the case fails, never passes unread
+                    self.failed = True
+                    writer.close()
+                    upstream_writer.close()
+                    raise
 
             async def down() -> None:
                 while chunk := await upstream_reader.read(65536):
