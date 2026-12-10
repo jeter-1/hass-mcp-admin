@@ -51,6 +51,9 @@
   "dashboard_metadata": [
     "core.dashboard_metadata_operation"
   ],
+  "dashboard_configuration": [
+    "core.dashboard_configuration_operation"
+  ],
   "scene_configuration": [
     "core.scene_configuration_operation"
   ],

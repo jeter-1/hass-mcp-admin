@@ -20,41 +20,12 @@ from ..request_context import current_telemetry
 
 
 REQUIRED_DASHBOARD_TOOL = "ha_config_get_dashboard"
-REQUIRED_DASHBOARD_WRITE_TOOL = "ha_config_set_dashboard"
-REQUIRED_BEST_PRACTICES_TOOL = "ha_get_skill_guide"
 ALLOWED_DASHBOARD_ARGUMENTS = frozenset(
     {"url_path", "list_only", "force_reload", "include_screenshot"}
 )
 MAX_TOOL_CATALOG_SIZE = 500
 MAX_TOOL_CATALOG_PAGES = 20
 MAX_UPSTREAM_CONTENT_CHARS = 2_000_000
-# The one fixed internal guide read (strict BPS / governed dashboard writes).
-BEST_PRACTICES_GUIDE_ARGUMENTS = (
-    ("skill", "home-assistant-best-practices"),
-    ("file", "references/dashboard-guide.md"),
-)
-# Compiled, version-bound rewrites of that read for releases whose exact
-# ha_get_skill_guide is file-only (8.6.0; 9.1.0 per HAMCP-319 section 7.1).
-# Keyed by (exact upstream version, tool). Only the exact fixed arguments are
-# accepted and rewritten; any other internal argument set is refused before
-# dispatch. A release without a row keeps its reviewed pass-through (8.5.0).
-_BEST_PRACTICES_ARGUMENT_REWRITES = {
-    ("8.6.0", REQUIRED_BEST_PRACTICES_TOOL): (
-        ("file", "references/dashboard-guide.md"),
-    ),
-    ("9.1.0", REQUIRED_BEST_PRACTICES_TOOL): (
-        ("file", "references/dashboard-guide.md"),
-    ),
-    # HAMCP-351: the exact 9.1.2 ha_get_skill_guide descriptor equals 9.1.0's.
-    ("9.1.2", REQUIRED_BEST_PRACTICES_TOOL): (
-        ("file", "references/dashboard-guide.md"),
-    ),
-    # HAMCP-371: the exact 9.2.0 ha_get_skill_guide descriptor equals 9.1.2's
-    # (S4 capture, byte-identical).
-    ("9.2.0", REQUIRED_BEST_PRACTICES_TOOL): (
-        ("file", "references/dashboard-guide.md"),
-    ),
-}
 MAX_GROUPED_ERROR_CATEGORIES = 8
 TRANSPORT_FAILURE_KINDS = frozenset(
     {
@@ -304,23 +275,6 @@ class McpDashboardTransport:
             raise DashboardTransportError("internal_error")
         return result
 
-    async def execute_dashboard_write(
-        self,
-        arguments: dict[str, Any],
-        capability_validator: CapabilityValidator,
-    ) -> McpDashboardRead:
-        """Call only the exact governed dashboard setter."""
-
-        validate_dashboard_write_arguments(arguments)
-        result = await self._run(
-            tool_name=REQUIRED_DASHBOARD_WRITE_TOOL,
-            arguments=dict(arguments),
-            capability_validator=capability_validator,
-        )
-        if not isinstance(result, McpDashboardRead):
-            raise DashboardTransportError("internal_error")
-        return result
-
     async def execute_analysis_read(
         self, arguments, capability_validator, *, authorize, budget,
     ) -> McpDashboardRead:
@@ -341,22 +295,6 @@ class McpDashboardTransport:
             self, dict(arguments), capability_validator,
             authorize=authorize, budget=budget,
         )
-
-    async def execute_best_practices_read(
-        self,
-        capability_validator: CapabilityValidator,
-    ) -> McpDashboardRead:
-        """Fetch only the reviewed dashboard guide used by strict BPS."""
-
-        arguments = dict(BEST_PRACTICES_GUIDE_ARGUMENTS)
-        result = await self._run(
-            tool_name=REQUIRED_BEST_PRACTICES_TOOL,
-            arguments=arguments,
-            capability_validator=capability_validator,
-        )
-        if not isinstance(result, McpDashboardRead):
-            raise DashboardTransportError("internal_error")
-        return result
 
     async def _run(
         self,
@@ -452,16 +390,6 @@ class McpDashboardTransport:
         if tool_name is None:
             raise DashboardTransportError("internal_error")
         capability_validator(handshake)
-        rewrite = _BEST_PRACTICES_ARGUMENT_REWRITES.get(
-            (handshake.server_version, tool_name)
-        )
-        if rewrite is not None:
-            # The validated exact 8.6 and 9.1 guides dropped the skill
-            # selector. Keep this one internal read fixed; caller data cannot
-            # select another file or manufacture an acknowledgement.
-            if arguments != dict(BEST_PRACTICES_GUIDE_ARGUMENTS):
-                raise DashboardTransportError("prohibited_argument")
-            arguments = dict(rewrite)
         telemetry = current_telemetry()
         if (
             telemetry is not None
@@ -532,43 +460,6 @@ def validate_dashboard_read_arguments(arguments: dict[str, Any]) -> None:
         or arguments.get("list_only") is not False
         or not isinstance(arguments.get("force_reload"), bool)
         or arguments.get("include_screenshot") is not False
-    ):
-        raise DashboardTransportError("prohibited_argument")
-
-
-def validate_dashboard_write_arguments(arguments: dict[str, Any]) -> None:
-    """Accept only one exact full-result replacement of an existing target."""
-
-    required = {
-        "url_path",
-        "config",
-        "config_hash",
-        "MandatoryBPS",
-        "return_screenshot",
-    }
-    allowed = required | {"BestPracticeKey"}
-    if not isinstance(arguments, dict) or set(arguments) - allowed:
-        raise DashboardTransportError("prohibited_argument")
-    if not required.issubset(arguments):
-        raise DashboardTransportError("prohibited_argument")
-    if (
-        not isinstance(arguments.get("url_path"), str)
-        or not re.fullmatch(r"[a-z0-9_-]{1,256}", arguments["url_path"])
-        or not isinstance(arguments.get("config"), dict)
-        or not isinstance(arguments.get("config_hash"), str)
-        or not re.fullmatch(r"[0-9a-f]{16}", arguments["config_hash"])
-        or arguments.get("MandatoryBPS") is not False
-        or arguments.get("return_screenshot") is not False
-        or (
-            "BestPracticeKey" in arguments
-            and (
-                not isinstance(arguments["BestPracticeKey"], str)
-                or not re.fullmatch(
-                    r"I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-[0-9a-f]{8}",
-                    arguments["BestPracticeKey"],
-                )
-            )
-        )
     ):
         raise DashboardTransportError("prohibited_argument")
 

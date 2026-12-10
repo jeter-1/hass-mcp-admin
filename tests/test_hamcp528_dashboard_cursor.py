@@ -47,10 +47,14 @@ from test_rc3a_dashboard_provider import FakeTransport, settings  # noqa: E402
 MAX_WALK_PAGES = 1000
 
 
-# The sha256 of ``UpstreamDashboardProvider.list_dashboards``'s source at
-# the 2.12.0 base (release/2.12.0 a8768b28). The preread calls this method.
+# The sha256 of ``UpstreamDashboardProvider.list_dashboards``'s source. At the
+# 2.12.0 base (release/2.12.0 a8768b28) it was
+# fa719fc97515532cdaad789397401125764ac9d373b8d27232eb7342bcfc8e04. HAMCP-641
+# changed exactly one expression: the reply no longer carries the retired
+# upstream provider-authority record (``provider_authority=None``), since the
+# governed dashboard path no longer reads through ha-mcp.
 LIST_DASHBOARDS_SOURCE_SHA256 = (
-    "fa719fc97515532cdaad789397401125764ac9d373b8d27232eb7342bcfc8e04"
+    "64847b3adc42b9076a2b0d550ee1f038717f6768d3cd670f6a723eb7123453ee"
 )
 LIST_COMMAND = {"type": "lovelace/dashboards/list"}
 
@@ -391,10 +395,11 @@ class PrereadUnchangedTests(unittest.IsolatedAsyncioTestCase):
             ["limit", "response_limit"])
 
     def test_the_preread_caller_still_calls_list_dashboards(self):
-        # The governed preread still lists through the delegated provider. The dependency
-        # reader moved to Core's own dashboard list (HAMCP-640) and no longer calls it.
+        # HAMCP-641: the governed preread reads Core's own storage dashboard and
+        # no longer lists through the delegated provider; neither does the
+        # dependency reader (HAMCP-640). No governed path calls the method.
         text = (BETA / "ha_mcp_engineering" / "f3_dashboard/gateway.py").read_text(encoding="utf-8")
-        self.assertIn(".list_dashboards(", text)
+        self.assertNotIn(".list_dashboards(", text)
         self.assertNotIn("list_dashboards_page", text)
         reader = (BETA / "ha_mcp_engineering" / "dashboard_analysis/dependency_reader.py").read_text(
             encoding="utf-8")

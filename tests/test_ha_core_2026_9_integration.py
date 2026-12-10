@@ -133,9 +133,39 @@ def _fixture(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _core_2026_9_evidence(version: str = "2026.9.0") -> list[dict]:
+def _core_2026_9_evidence(
+    version: str = "2026.9.0", *, dashboard_save: bool = False
+) -> list[dict]:
+    """Probe evidence for the signed compiled set.
+
+    HAMCP-641: ``dashboard_save`` adds only the runtime-only
+    ``core.dashboard_configuration_operation`` row, produced by the product
+    probe (which always passes ``include_entity_metadata`` in production). It
+    is opt-in because a coordinator built on the compiled signed set would
+    quarantine that row as an uncompiled capability.
+    """
     registry = _fixture(DEVICE_FIXTURE)
+    evidence = _core_2026_9_probe_evidence(
+        version, registry, include_entity_metadata=dashboard_save
+    )
+    if not dashboard_save:
+        return evidence
+    compiled = {item["capability_id"] for item in _core_2026_9_probe_evidence(
+        version, registry, include_entity_metadata=False
+    )}
+    return [
+        item
+        for item in evidence
+        if item["capability_id"] in compiled
+        or item["capability_id"] == "core.dashboard_configuration_operation"
+    ]
+
+
+def _core_2026_9_probe_evidence(
+    version: str, registry: dict, *, include_entity_metadata: bool
+) -> list[dict]:
     return capability_evidence_for_probes(
+        include_entity_metadata=include_entity_metadata,
         version=version,
         rest_config={"version": version},
         states=[
@@ -173,11 +203,12 @@ def _core_2026_9_snapshot(
     *,
     version: str = "2026.9.0",
     session_id: str = "core-session-2026-9",
+    dashboard_save: bool = False,
 ) -> dict:
     return _snapshot(
         version,
         session_id=session_id,
-        evidence=_core_2026_9_evidence(version),
+        evidence=_core_2026_9_evidence(version, dashboard_save=dashboard_save),
     )
 
 
@@ -2332,6 +2363,39 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.reconcile_once("startup")
         return runtime, source
 
+    async def _runtime_with_dashboard_save(
+        self, snapshot: dict
+    ) -> tuple[CoreRuntime, _MutableSource]:
+        """HAMCP-641: the dashboard identity also needs the runtime-only save
+        profile. It is admitted by capability checks (no signed reference for
+        it, empty exclusions as in production) against a fresh signed
+        registry; compiled-exact authority alone never admits it."""
+        from core_registry_fixtures import CoreSigner, core_entry, NOW
+        from ha_mcp_engineering.ha_core_readmission.registry import (
+            CoreReleaseRegistry,
+        )
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        signer = CoreSigner()
+        raw = signer.journal_raw(entries=[core_entry("2026.9.0")])
+
+        async def fetch(url, maximum):
+            return raw
+
+        registry = CoreReleaseRegistry(
+            enabled=True,
+            public_key=signer.public_key_base64,
+            cache_path=Path(tmp.name) / "core.json",
+            fetcher=fetch,
+            now=lambda: NOW,
+        )
+        source = _MutableSource(snapshot)
+        runtime = CoreRuntime()
+        runtime.configure(object(), source=source, release_registry=registry)
+        await runtime.reconcile_once("startup")
+        return runtime, source
+
     async def test_transition_retires_old_generation_but_keeps_siblings(self):
         old = _snapshot("2026.8.1", evidence=_evidence())
         runtime, source = await self._runtime(old)
@@ -2879,7 +2943,11 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             f3_requirements(dashboard),
-            tuple(sorted((verification, "core.dashboard_configuration_read"))),
+            tuple(sorted((
+                verification,
+                "core.dashboard_configuration_read",
+                "core.dashboard_configuration_operation",
+            ))),
         )
 
         unsupported = f3_requirements(
@@ -2908,7 +2976,7 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health["fallback_count"], 0)
 
     async def test_f3_predispatch_reprobes_and_core_2026_9_is_admitted(self):
-        runtime, source = await self._runtime(_core_2026_9_snapshot())
+        runtime, source = await self._runtime_with_dashboard_save(_core_2026_9_snapshot(dashboard_save=True))
         guard = _CoreDispatchAuthorityGuard(
             runtime, datetime.now(timezone.utc).isoformat()
         )
@@ -2921,7 +2989,7 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health["fallback_count"], 0)
 
     async def test_f3_readback_uses_current_core_2026_9_authority(self):
-        runtime, source = await self._runtime(_core_2026_9_snapshot())
+        runtime, source = await self._runtime_with_dashboard_save(_core_2026_9_snapshot(dashboard_save=True))
 
         class Adapter:
             capabilities = AdapterCapabilityDescriptor(
@@ -2949,7 +3017,7 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(source.calls, 4)
 
     async def test_f3_readback_revalidates_before_every_provider_read(self):
-        runtime, _source = await self._runtime(_core_2026_9_snapshot())
+        runtime, _source = await self._runtime_with_dashboard_save(_core_2026_9_snapshot(dashboard_save=True))
 
         class Adapter:
             capabilities = AdapterCapabilityDescriptor(

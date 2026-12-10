@@ -24,17 +24,16 @@ from ha_mcp_engineering.f3_dashboard.planning import (  # noqa: E402
     create_dashboard_update_plan,
     create_dashboard_update_plan_projection,
 )
-from ha_mcp_engineering.f3_dashboard.provider import EXACT_CONTRACTS  # noqa: E402
+from ha_mcp_engineering.f3_dashboard.provider import native_runtime_evidence  # noqa: E402
 from ha_mcp_engineering.f3_dashboard.raw_evidence import build_raw_dashboard_evidence  # noqa: E402
-from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry  # noqa: E402
 from f3_dashboard_support import FakeExactReader, load_dashboard, make_preread, make_proposal  # noqa: E402
 
 
 class RawDashboardEvidenceTests(unittest.TestCase):
     def test_exact_storage_prereads_are_accepted_for_reviewed_releases(self):
-        # HAMCP-437 I2a-D: every release the shipped registry reviews (9.2.0
-        # only; the 7.14.2-8.4.3 rows are retired).
-        for version in load_reviewed_upstream_release_registry().by_version:
+        # HAMCP-641: the native provider is admitted by capability, so any
+        # observed Core release carries the same evidence shape.
+        for version in ("2026.12.0", "2027.1.0"):
             with self.subTest(version=version):
                 source = make_preread(version=version)
                 evidence = build_raw_dashboard_evidence(
@@ -91,7 +90,7 @@ class RawDashboardEvidenceTests(unittest.TestCase):
         candidates = (
             (replace(base, canonical_url_path="default"), "default"),
             (base, "other-dashboard"),
-            (replace(base, upstream_version="8.0.1"), "synthetic-dashboard"),
+            (replace(base, upstream_version="2026.12.0-unobserved"), "synthetic-dashboard"),
             (replace(base, protocol_version="2026-01-01"), "synthetic-dashboard"),
         )
         for candidate, requested in candidates:
@@ -119,7 +118,7 @@ class DashboardPlanningTests(unittest.IsolatedAsyncioTestCase):
         for configuration, operation, expected_count in cases:
             with self.subTest(operation=operation["operation_id"]):
                 metrics = DashboardWriteObservability()
-                reader = FakeExactReader(make_preread(configuration, version="9.2.0"))
+                reader = FakeExactReader(make_preread(configuration, version="2026.12.0"))
                 with self.assertRaises(PatchCompilationError):
                     await create_dashboard_update_plan(
                         reader=reader, url_path="synthetic-dashboard",
@@ -154,7 +153,6 @@ class DashboardPlanningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             proposal.lock_keys,
             (
-                "addon:ha_mcp",
                 "dashboard:synthetic-dashboard",
                 "home_assistant:core",
             ),
@@ -183,8 +181,8 @@ class DashboardPlanningTests(unittest.IsolatedAsyncioTestCase):
             description="No raw data.",
             expiration_minutes=30,
             requested_by="test.operator",
-            provider_evidence=EXACT_CONTRACTS["9.2.0"],
-            authoritative_provider_slug="ha_mcp",
+            provider_evidence=native_runtime_evidence("2026.12.0"),
+            authoritative_provider_slug="core_dashboard",
             now=datetime(2026, 8, 4, 12, 5, tzinfo=timezone.utc),
             plan_id="plan000000000002",
         )
@@ -248,8 +246,8 @@ class DashboardPlanningTests(unittest.IsolatedAsyncioTestCase):
                     description="Synthetic",
                     expiration_minutes=30,
                     requested_by="test.operator",
-                    provider_evidence=EXACT_CONTRACTS["9.2.0"],
-                    authoritative_provider_slug="ha_mcp",
+                    provider_evidence=native_runtime_evidence("2026.12.0"),
+                    authoritative_provider_slug="core_dashboard",
                     plan_id=f"plan00000000{index + 10:04d}",
                 )
             self.assertEqual(reader.mutation_count, 0)
@@ -265,8 +263,8 @@ class DashboardPlanningTests(unittest.IsolatedAsyncioTestCase):
                 description="Synthetic",
                 expiration_minutes=30,
                 requested_by="test.operator",
-                provider_evidence=EXACT_CONTRACTS["9.2.0"],
-                authoritative_provider_slug="ha_mcp",
+                provider_evidence=native_runtime_evidence("2026.12.0"),
+                authoritative_provider_slug="core_dashboard",
             )
         self.assertEqual(reader.preread_count, 0)
         self.assertEqual(reader.mutation_count, 0)
@@ -289,8 +287,8 @@ class DashboardPlanningTests(unittest.IsolatedAsyncioTestCase):
             description="Synthetic",
             expiration_minutes=30,
             requested_by="test.operator",
-            provider_evidence=EXACT_CONTRACTS["9.2.0"],
-            authoritative_provider_slug="ha_mcp",
+            provider_evidence=native_runtime_evidence("2026.12.0"),
+            authoritative_provider_slug="core_dashboard",
             observability=metrics,
             now=datetime(2026, 8, 4, 12, 5, tzinfo=timezone.utc),
             plan_id="plan000000000004",

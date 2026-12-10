@@ -32,11 +32,21 @@ provider's own, imported so the two cannot drift.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+import re
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .. import paging
-from ..errors import DashboardProviderError, ErrorCode, GovernanceError, InvalidRequestError
+from ..errors import (
+    AuthorizationError,
+    DashboardProviderError,
+    ErrorCode,
+    GovernanceError,
+    HomeAssistantApiError,
+    InvalidRequestError,
+)
+from ..models.responses import _compact_json
 from ..observability import METRICS
 from ..request_context import current_telemetry
 from ..sanitization import RedactionTally, sanitize_untrusted_data
@@ -136,6 +146,20 @@ def _analysis_decode(configuration: Any) -> dict[str, Any]:
         }
     except (TypeError, ValueError, OverflowError, RecursionError, UnicodeError):
         raise ac.AnalysisError("malformed_response") from None
+
+
+@dataclass(frozen=True)
+class RawDashboardRead:
+    """The raw read the governed update plans and verifies against (HAMCP-641)."""
+
+    url_path: str
+    mode: str
+    dashboard_id: str | None
+    config: Any
+    config_hash: str
+    engineering_hash: str
+    envelope_size: int
+    read_at: str
 
 
 class CoreDashboardProvider:
@@ -471,6 +495,7 @@ class CoreDashboardProvider:
                 ErrorCode.UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION, details=safe)
         return {
             "config": result.value, "url_path": path, "mode": "storage",
+            "dashboard_id": row.get("id") if row is not None else None,
             "redacted": 0, "categories": (), "partial": False, "warnings": [],
         }
 
@@ -554,6 +579,60 @@ class CoreDashboardProvider:
         return None
 
     # -------------------------------------------------------------- analysis
+
+    async def read_raw(self, *, url_path: str) -> "RawDashboardRead":
+        """One dashboard's raw stored configuration for the governed path.
+
+        The governed update needs the configuration as Core holds it, not the
+        sanitized public copy: its hashes are over the raw configuration and
+        both secret guards run on it. The result never reaches a public tool
+        reply. A YAML dashboard is returned with its mode so the caller can
+        refuse it; the default dashboard is returned as ``default``.
+        """
+
+        return await self._accounted(self._read_raw(url_path=url_path))
+
+    async def _read_raw(self, *, url_path: str) -> "RawDashboardRead":
+        _validate_dashboard_url_path(url_path)
+        body = await self._body(url_path)
+        config = body["config"]
+        try:
+            config_hash = _upstream_config_hash(config)
+            engineering_hash = _engineering_config_hash(config)
+        except (TypeError, ValueError, OverflowError):
+            self._raise(
+                "invalid_response",
+                details={"hash_validation": "configuration_not_json"},
+            )
+        canonical = body["url_path"]
+        metadata = self._metadata("complete")
+        metadata["dashboard_mode"] = body["mode"]
+        data: dict[str, Any] = {
+            "url_path": canonical,
+            "configuration": config,
+            "config_hash": config_hash,
+            "engineering_config_hash": engineering_hash,
+            "estimated_serialized_size": 0,
+            "configuration_returned": True,
+        }
+        try:
+            estimated = _estimated_configuration_response_size(data, [], metadata)
+            envelope = estimated - len(_compact_json(config)) - len(str(estimated))
+        except (TypeError, ValueError, OverflowError):
+            self._raise(
+                "invalid_response",
+                details={"hash_validation": "configuration_not_json"},
+            )
+        return RawDashboardRead(
+            url_path=canonical,
+            mode=body["mode"],
+            dashboard_id=body.get("dashboard_id"),
+            config=config,
+            config_hash=config_hash,
+            engineering_hash=engineering_hash,
+            envelope_size=max(envelope, 0),
+            read_at=metadata["source_timestamp"],
+        )
 
     async def get_analysis_configuration(
         self, *, url_path: str, authorize: Callable[[], Any], budget: Any
@@ -692,21 +771,126 @@ class CoreDashboardProvider:
         raise DashboardProviderError(_ERROR_CODES[category], details=safe)
 
 
-class GovernedDashboardProvider:
-    """The governed dashboard path's provider until HAMCP-641.
+# ---------------------------------------------------------------- save (641)
 
-    The governed update pre-read, apply and read-back still go to the
-    delegated upstream provider; every attribute not named here is the
-    upstream provider's. ``native`` is the Core reader, which the metadata
-    plan's content fingerprint reads (HAMCP-640). HAMCP-641 moves the rest.
+SAVE_COMMAND = "lovelace/config/save"
+SAVE_PROFILE = "core.dashboard_configuration_operation"
+# Core's own answers to ``lovelace/config/save`` (``config_not_found`` when the
+# dashboard has no store, ``invalid_format`` for a configuration that is not a
+# mapping, ``error`` for a failed save, ``unauthorized`` for a non-admin).
+SAVE_ERROR_CODES = frozenset(
+    {"config_not_found", "error", "unauthorized", "invalid_format"}
+)
+_SAVE_URL_PATH = re.compile(r"^[a-z0-9_-]{1,256}$")
+
+
+class DashboardSaveError(Exception):
+    """A save that was refused before sending, or that Core answered with an error.
+
+    ``code`` is one of :data:`SAVE_ERROR_CODES` when Core answered, or a closed
+    Engineering reason when nothing was sent. ``dispatched`` is true when the
+    command may have reached Core. A failed or unknown send is never retried.
     """
 
-    def __init__(self, upstream: Any, native: CoreDashboardProvider) -> None:
-        self._upstream = upstream
-        self.native = native
+    def __init__(
+        self,
+        code: str,
+        *,
+        dispatched: bool,
+        response_received: bool = False,
+    ) -> None:
+        super().__init__(code)
+        self.code = code
+        self.dispatched = dispatched
+        self.response_received = response_received
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._upstream, name)
+
+@dataclass(frozen=True)
+class DashboardSaveOutcome:
+    """What one send did. The reply is never proof the content was stored."""
+
+    dispatched: bool
+    reply_received: bool
+    # Always false here: only an exact read-back of the raw configuration
+    # (``lovelace/config``) verifies a save.
+    verified: bool = False
+
+
+class CoreDashboardSaver:
+    """The one closed ``lovelace/config/save`` sender (HAMCP-641).
+
+    It sends ``{type, url_path, config}`` once for a storage dashboard, with a
+    mapping configuration, and nothing else: never a string, never a YAML
+    dashboard, never ``lovelace/config/delete``. It has no admission of its own
+    (``DashboardSaveGateway`` holds the Core admission and dispatch-window
+    gate) and no retry: a failed or unknown send is not sent again.
+    """
+
+    def __init__(self, *, command: Callable[[dict[str, Any]], Any]) -> None:
+        self._command = command
+
+    async def save(
+        self, *, url_path: str | None, config: Any, mode: str
+    ) -> DashboardSaveOutcome:
+        if mode != "storage":
+            raise DashboardSaveError("dashboard_not_storage_mode", dispatched=False)
+        if type(config) is not dict:
+            raise DashboardSaveError("configuration_not_a_mapping", dispatched=False)
+        if url_path is not None and (
+            type(url_path) is not str
+            or not _SAVE_URL_PATH.fullmatch(url_path)
+        ):
+            raise DashboardSaveError("url_path_invalid", dispatched=False)
+        payload: dict[str, Any] = {"type": SAVE_COMMAND}
+        if url_path is not None:
+            payload["url_path"] = url_path
+        payload["config"] = config
+        try:
+            await self._command(payload)
+        except AuthorizationError as exc:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            received = details.get("provider_response_received") is True
+            if exc.call_not_sent:
+                raise DashboardSaveError("unauthorized", dispatched=False) from exc
+            raise DashboardSaveError(
+                "unauthorized", dispatched=True, response_received=received
+            ) from exc
+        except HomeAssistantApiError as exc:
+            details = exc.details if isinstance(exc.details, dict) else {}
+            if details.get("provider_response_received") is True:
+                code = "config_not_found" if details.get("status") == 404 else "error"
+                raise DashboardSaveError(
+                    code, dispatched=True, response_received=True
+                ) from exc
+            raise
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            if type(code) is str and code in SAVE_ERROR_CODES:
+                raise DashboardSaveError(
+                    code, dispatched=True, response_received=True
+                ) from exc
+            raise
+        return DashboardSaveOutcome(dispatched=True, reply_received=True)
+
+
+class GovernedDashboardProvider:
+    """What the governed dashboard path talks to (HAMCP-641): Core, only.
+
+    ``native`` reads (the raw pre-read, the read-back and the metadata plan's
+    content fingerprint), ``saver`` is the one ``lovelace/config/save``
+    sender and ``core_runtime`` supplies Core admission and the release. There
+    is no delegated provider behind it and no attribute forwarding.
+    """
+
+    def __init__(
+        self,
+        native: CoreDashboardProvider,
+        saver: CoreDashboardSaver,
+        core_runtime: Any,
+    ) -> None:
+        self.native = native
+        self.saver = saver
+        self.core_runtime = core_runtime
 
 
 CORE_DASHBOARD = CoreDashboardProvider()

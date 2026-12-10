@@ -843,7 +843,8 @@ class PeerSourceBindingTests(unittest.TestCase):
         from ha_mcp_engineering.power.contracts import POWER_NATIVE_CONTRACT
         self.assertEqual(set(governed.GUIDE_ARGUMENTS_BY_VERSION), {"9.2.0"})
         self.assertEqual(governed.GUIDE_ARGUMENTS_BY_VERSION["9.2.0"],
-                         dict(client._BEST_PRACTICES_ARGUMENT_REWRITES[("9.2.0", governed.GUIDE_TOOL)]))
+                         {"file": "references/dashboard-guide.md"})
+        self.assertFalse(hasattr(client, "_BEST_PRACTICES_ARGUMENT_REWRITES"))  # HAMCP-641
         self.assertEqual(set(governed.PROVIDER_CONTRACTS), {"9.2.0"})
         self.assertEqual(governed.PROVIDER_CONTRACTS["9.2.0"], {
             "control_power": POWER_NATIVE_CONTRACT, "control_fan": FAN_NATIVE_CONTRACT,

@@ -48,7 +48,11 @@ from .integrity import CONFIGURATION_INTEGRITY_ANALYSIS
 from .incident import INCIDENT_CORRELATION
 from .handoff import HANDOFF_GENERATION
 from .routing import AuthenticatedMcpGateway
-from .providers.core_dashboard import CORE_DASHBOARD, GovernedDashboardProvider
+from .providers.core_dashboard import (
+    CORE_DASHBOARD,
+    CoreDashboardSaver,
+    GovernedDashboardProvider,
+)
 from .providers.upstream_dashboard import UPSTREAM_DASHBOARD
 from .providers.upstream_read_gateway import UPSTREAM_READ_GATEWAY
 from .providers.operational_lifecycle import (
@@ -378,7 +382,11 @@ def create_application(
         None,
         UPSTREAM_OPERATIONAL_LIFECYCLE,
         runtime_snapshot=operational_runtime_snapshot,
-        dashboard_provider=GovernedDashboardProvider(UPSTREAM_DASHBOARD, CORE_DASHBOARD),
+        dashboard_provider=GovernedDashboardProvider(
+            CORE_DASHBOARD,
+            CoreDashboardSaver(command=HomeAssistantWebSocketClient(settings).command),
+            CORE_READMISSION,
+        ),
         core_runtime=CORE_READMISSION,
     )
     DEPENDENCY_ANALYSIS.configure(

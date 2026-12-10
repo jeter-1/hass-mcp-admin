@@ -123,8 +123,9 @@ DASHBOARD_URL_PATH = "hamcp-governed"
 NEW_TITLE = "After governed apply"
 GUIDE_TOOL, SETTER_TOOL, SERVICE_TOOL = "ha_get_skill_guide", "ha_config_set_dashboard", "ha_call_service"
 # The exact internal guide read per upstream release: 9.2.0 (HAMCP-371) takes the
-# compiled file-only rewrite
-# (clients/mcp.py BEST_PRACTICES_GUIDE_ARGUMENTS / _BEST_PRACTICES_ARGUMENT_REWRITES).
+# file-only form. HAMCP-641 retired the product's own guide rewrite (the native
+# Core save needs no guide read); this lane still drives the upstream setter as
+# evidence about that peer only.
 GUIDE_ARGUMENTS_BY_VERSION = {
     UPSTREAM_VERSION: {"file": "references/dashboard-guide.md"},
 }

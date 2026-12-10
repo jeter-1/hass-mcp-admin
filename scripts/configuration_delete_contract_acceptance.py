@@ -62,6 +62,8 @@ DORMANT = frozenset({CAPABILITY, "core.entity_registry_availability_operation",
                      "core.typed_input_select_option_operation", "core.script_trace_read",
                      # HAMCP-106 dashboard metadata (seq 15 signing batch).
                      "core.dashboard_metadata_operation",
+                     # HAMCP-641 native dashboard configuration (runtime-only).
+                     "core.dashboard_configuration_operation",
                      # HAMCP-071 scene configuration (seq 16 signing batch).
                      "core.scene_configuration_operation",
                      # HAMCP-311 signed-only helper value (no signing batch yet).

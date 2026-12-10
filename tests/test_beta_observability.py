@@ -990,10 +990,7 @@ class GatewayAndHealthTests(unittest.TestCase):
                 },
                 "governed_dashboard_write_route": {
                     "route_class": "f3_external_approval_only",
-                    "required_tools": [
-                        "ha_get_skill_guide",
-                        "ha_config_set_dashboard",
-                    ],
+                    "required_tools": [],  # HAMCP-641: the native Core save needs no ha-mcp tool
                     "publicly_registered": False,
                     "admission_evaluated_per_operation": True,
                     "exactly_one_dispatch": True,

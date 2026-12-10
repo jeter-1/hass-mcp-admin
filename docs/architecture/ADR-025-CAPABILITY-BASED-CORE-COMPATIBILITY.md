@@ -100,7 +100,8 @@ core.entity_registry_availability_operation,
 core.entity_assistant_exposure_operation, core.label_registry_operation,
 core.configuration_delete_operation, core.config_entry_helper_options_operation,
 core.typed_input_select_option_operation, core.dashboard_metadata_operation,
-core.scene_configuration_operation, core.device_configuration_entity_operation,
+core.dashboard_configuration_operation, core.scene_configuration_operation,
+core.device_configuration_entity_operation,
 core.scene_create_delete_operation, core.created_helper_delete_operation,
 core.storage_collection_helper_configuration_operation.
 

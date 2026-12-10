@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -20,7 +21,6 @@ from ha_mcp_engineering.f3_dashboard.constants import (  # noqa: E402
 from ha_mcp_engineering.f3_dashboard.identity import (  # noqa: E402
     build_operational_identity,
     build_provider_authority,
-    reviewed_tool_contract_hash,
 )
 from ha_mcp_engineering.f3_dashboard.json_codec import (  # noqa: E402
     engineering_sha256,
@@ -32,9 +32,16 @@ from ha_mcp_engineering.f3_dashboard.models import (
     DashboardUpdateProposal,
 )
 from ha_mcp_engineering.f3_dashboard.planning import create_dashboard_update_plan
-from ha_mcp_engineering.f3_dashboard.provider import EXACT_CONTRACTS
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    load_reviewed_upstream_release_registry,
+from ha_mcp_engineering.f3_dashboard.constants import (
+    NATIVE_READ_CONTRACT_MODEL,
+    PROTOCOL_VERSION,
+)
+from ha_mcp_engineering.f3_dashboard.identity import NATIVE_PROVIDER_SLUG
+from ha_mcp_engineering.f3_dashboard.provider import (
+    SETTER_PROFILE_ID,
+    getter_contract_hash,
+    native_runtime_evidence,
+    provider_contract_hash,
 )
 
 
@@ -61,7 +68,7 @@ def make_preread(
     configuration: dict[str, Any] | None = None,
     *,
     url_path: str = "synthetic-dashboard",
-    version: str = "9.2.0",
+    version: str = "2026.12.0",
     mode: str = "storage",
     completeness: str = "complete",
     configuration_returned: bool = True,
@@ -69,43 +76,18 @@ def make_preread(
     truncated: bool = False,
     config_hash: str | None = None,
 ) -> DashboardPreread:
+    """A native (HAMCP-641) preread; ``version`` is the observed Core release."""
+
     config = deepcopy(configuration if configuration is not None else load_dashboard())
-    contract = (
-        "ha_mcp_dashboard_read_v2"
-        if version == "7.14.2"
-        else "ha_mcp_dashboard_read_v3"
-    )
-    compatibility = {
-        "7.14.2": "ha-mcp-v7.14.2-7917b2d3",
-        "8.0.0": "ha-mcp-v8.0.0-d65630f6",
-        "8.1.1": "ha-mcp-v8.1.1-e1d76a6e",
-        "8.2.0": "ha-mcp-v8.2.0-dbcfc0ee",
-        "8.4.1": "ha-mcp-v8.4.1-7823b365",
-        "8.4.3": "ha-mcp-v8.4.3-d5cea47a",
-        "8.5.0": "ha-mcp-v8.5.0-e1538bcd",
-        "9.2.0": "ha-mcp-v9.2.0-9de5bf6c",
-    }[version]
-    release = load_reviewed_upstream_release_registry().by_version[version]
-    getter = release.tool_contracts_by_name["ha_config_get_dashboard"]
-    setter = EXACT_CONTRACTS[version]
+    contract = NATIVE_READ_CONTRACT_MODEL
+    compatibility = SETTER_PROFILE_ID
     authority = build_provider_authority(
-        provider_slug="ha_mcp",
-        server_name="ha-mcp",
+        provider_slug=NATIVE_PROVIDER_SLUG,
         upstream_version=version,
-        protocol_version="2025-03-26",
         compatibility_entry=compatibility,
-        source_commit=release.source_commit,
-        image_index_digest=release.image_index_digest,
         contract_family=contract,
-        dashboard_attestation_fingerprint=(
-            release.dashboard_attestation_fingerprint or "0" * 64
-        ),
-        compiled_constraints_fingerprint=(
-            release.dashboard_compiled_constraints_fingerprint or "0" * 64
-        ),
-        getter_contract_hash=reviewed_tool_contract_hash(getter),
-        setter_contract_hash=engineering_sha256(asdict(setter)),
-        catalog_fingerprint=release.catalog_fingerprint,
+        getter_contract_hash=getter_contract_hash(),
+        setter_contract_hash=provider_contract_hash(),
     )
     upstream_hash = config_hash or upstream_config_hash(config)
     operational_identity = build_operational_identity(
@@ -126,7 +108,7 @@ def make_preread(
         truncated=truncated,
         preread_at="2026-08-04T12:00:00+00:00",
         upstream_version=version,
-        protocol_version="2025-03-26",
+        protocol_version=PROTOCOL_VERSION,
         compatibility_entry=compatibility,
         dashboard_contract_model=contract,
         operational_identity=operational_identity,
@@ -170,8 +152,8 @@ async def make_proposal(
         description="Offline fixture-only plan.",
         expiration_minutes=30,
         requested_by="test.operator",
-        provider_evidence=EXACT_CONTRACTS[exact.upstream_version],
-        authoritative_provider_slug="ha_mcp",
+        provider_evidence=native_runtime_evidence(exact.upstream_version),
+        authoritative_provider_slug=NATIVE_PROVIDER_SLUG,
         artifact_store=artifact_store,
         now=datetime(2026, 8, 4, 12, 5, tzinfo=timezone.utc),
         plan_id=plan_id,
@@ -397,3 +379,120 @@ def compiler_limit_cases() -> tuple[CompilerLimitCase, ...]:
             _growth_operations(16_384),
         ),
     )
+
+
+# HAMCP-641: a governed dashboard provider backed by an in-memory Core store.
+# The real ``CoreDashboardProvider`` read code (hashes, envelope measure) runs;
+# only the Core body fetch and the one ``lovelace/config/save`` send are fakes.
+from types import SimpleNamespace  # noqa: E402
+
+from ha_mcp_engineering.errors import (  # noqa: E402
+    DashboardProviderError,
+    ErrorCode,
+)
+from ha_mcp_engineering.providers.core_dashboard import (  # noqa: E402
+    CoreDashboardProvider,
+    CoreDashboardSaver,
+    GovernedDashboardProvider,
+)
+
+
+class FakeCoreError(Exception):
+    """A Core command error carrying the ``code`` the real handler sends."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class FakeCoreDashboards:
+    """One storage dashboard held as Core would hold it, counting every call."""
+
+    def __init__(
+        self,
+        configuration: dict[str, Any],
+        *,
+        url_path: str = "operations",
+        version: str = "2026.12.0",
+        mode: str = "storage",
+    ) -> None:
+        self.configuration = deepcopy(configuration)
+        self.url_path = url_path
+        self.version = version
+        self.mode = mode
+        self.read_count = 0
+        self.save_count = 0
+        self.saved: list[dict[str, Any]] = []
+        self.read_error: BaseException | None = None
+        self.save_error: BaseException | None = None
+        self.save_changes_configuration = True
+        self.available = True
+        self.on_read: Any = None  # async callable(read_count) run before each read replies
+        self.hang_save = False  # the save command never answers (cancellation tests)
+        self.core_runtime = SimpleNamespace(
+            current_observation=SimpleNamespace(version=version),
+            route_status=lambda ids: {"available": self.available},
+        )
+        outer = self
+
+        class _Native(CoreDashboardProvider):
+            async def _body(self, url_path: str) -> dict[str, Any]:
+                outer.read_count += 1
+                if outer.on_read is not None:
+                    await outer.on_read(outer.read_count)
+                if outer.read_error is not None:
+                    raise outer.read_error
+                if url_path != outer.url_path:
+                    raise DashboardProviderError(
+                        ErrorCode.UPSTREAM_DASHBOARD_NOT_CONFIGURED,
+                        details={"failure_category": "dashboard_not_found"},
+                    )
+                return {
+                    "config": deepcopy(outer.configuration),
+                    "url_path": outer.url_path,
+                    "mode": outer.mode,
+                    "dashboard_id": outer.url_path,
+                    "redacted": 0,
+                    "categories": (),
+                    "partial": False,
+                    "warnings": [],
+                }
+
+        async def _command(payload: dict[str, Any]) -> None:
+            outer.save_count += 1
+            outer.saved.append(deepcopy(payload))
+            if outer.hang_save:
+                await asyncio.Event().wait()
+            if outer.save_changes_configuration:
+                outer.configuration = deepcopy(payload["config"])
+            if outer.save_error is not None:
+                raise outer.save_error
+
+        self.native = _Native()
+        self.saver = CoreDashboardSaver(command=_command)
+        self.provider = GovernedDashboardProvider(self.native, self.saver, self.core_runtime)
+
+    SAVE = "lovelace/config/save"
+
+    def names(self) -> list[str]:
+        """Every command Core received, in kind order: reads, then saves."""
+
+        return ["lovelace/config"] * self.read_count + [self.SAVE] * self.save_count
+
+    def reject_write(self) -> None:
+        """Core answers the save with its ``error`` and keeps the old dashboard."""
+
+        self.save_error = FakeCoreError("error")
+        self.save_changes_configuration = False
+
+    def commit_then_lose_reply(self) -> None:
+        """The save lands, then the connection dies before the reply."""
+
+        self.save_error = ConnectionResetError("synthetic reply loss")
+        self.save_changes_configuration = True
+
+    def commit_then_reject(self) -> None:
+        """The save lands, but the reply reports an error."""
+
+        self.save_error = FakeCoreError("error")
+        self.save_changes_configuration = True

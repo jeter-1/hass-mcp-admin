@@ -11,48 +11,16 @@ from .constants import (
     MAX_JSON_DEPTH,
     MAX_JSON_NODES,
     MAX_RAW_CONFIG_BYTES,
+    NATIVE_READ_CONTRACT_MODEL,
     PROTOCOL_VERSION,
     RAW_EVIDENCE_MODEL,
-    SUPPORTED_UPSTREAM_VERSIONS,
     UPSTREAM_CONFIG_HASH,
 )
 from .errors import RawEvidenceError, json_bound_of
 from .identity import validate_operational_identity
 from .json_codec import clone_json, engineering_sha256, serialized_size, upstream_config_hash
 from .models import DashboardPreread, RawDashboardEvidence
-
-
-EXPECTED_RELEASES: Final = {
-    "9.2.0": ("ha-mcp-v9.2.0-9de5bf6c", "ha_mcp_dashboard_read_v3"),
-    "9.1.2": ("ha-mcp-v9.1.2-381b1e01", "ha_mcp_dashboard_read_v3"),
-    "9.1.0": ("ha-mcp-v9.1.0-4259f247", "ha_mcp_dashboard_read_v3"),
-    "8.6.0": ("ha-mcp-v8.6.0-7426fb16", "ha_mcp_dashboard_read_v3"),
-    "8.5.0": ("ha-mcp-v8.5.0-e1538bcd", "ha_mcp_dashboard_read_v3"),
-    "7.14.2": (
-        "ha-mcp-v7.14.2-7917b2d3",
-        "ha_mcp_dashboard_read_v2",
-    ),
-    "8.0.0": (
-        "ha-mcp-v8.0.0-d65630f6",
-        "ha_mcp_dashboard_read_v3",
-    ),
-    "8.1.1": (
-        "ha-mcp-v8.1.1-e1d76a6e",
-        "ha_mcp_dashboard_read_v3",
-    ),
-    "8.2.0": (
-        "ha-mcp-v8.2.0-dbcfc0ee",
-        "ha_mcp_dashboard_read_v3",
-    ),
-    "8.4.1": (
-        "ha-mcp-v8.4.1-7823b365",
-        "ha_mcp_dashboard_read_v3",
-    ),
-    "8.4.3": (
-        "ha-mcp-v8.4.3-d5cea47a",
-        "ha_mcp_dashboard_read_v3",
-    ),
-}
+from .provider import SETTER_PROFILE_ID
 
 
 # HAMCP-548: the three pre-read bounds a dashboard configuration can exceed,
@@ -152,15 +120,14 @@ def build_raw_dashboard_evidence(
         raise RawEvidenceError("Dashboard url_path is not exact and canonical")
     if preread.canonical_url_path != requested_url_path:
         raise RawEvidenceError("Preread target identity does not match the request")
-    if preread.upstream_version not in SUPPORTED_UPSTREAM_VERSIONS:
-        raise RawEvidenceError("Unsupported exact upstream release")
+    if not isinstance(preread.upstream_version, str) or not preread.upstream_version:
+        raise RawEvidenceError("Core release is unavailable")
     if preread.protocol_version != PROTOCOL_VERSION:
-        raise RawEvidenceError("Unsupported MCP protocol")
-    expected_entry, expected_contract = EXPECTED_RELEASES[preread.upstream_version]
-    if preread.compatibility_entry != expected_entry:
-        raise RawEvidenceError("Compatibility entry does not match the exact release")
-    if preread.dashboard_contract_model != expected_contract:
-        raise RawEvidenceError("Dashboard read contract does not match the release")
+        raise RawEvidenceError("Unsupported dashboard transport")
+    if preread.compatibility_entry != SETTER_PROFILE_ID:
+        raise RawEvidenceError("Compatibility entry does not match the native profile")
+    if preread.dashboard_contract_model != NATIVE_READ_CONTRACT_MODEL:
+        raise RawEvidenceError("Dashboard read contract is not the native read")
     identity = validate_operational_identity(preread.operational_identity)
     if (
         identity.target_url_path != requested_url_path

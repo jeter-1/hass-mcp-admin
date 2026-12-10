@@ -28,10 +28,8 @@ from f3_dashboard_support import (  # noqa: E402
 )
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    DashboardTransportError,
     McpDashboardHandshake,
     McpDashboardRead,
-    validate_dashboard_write_arguments,
 )
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.errors import (  # noqa: E402
@@ -68,13 +66,6 @@ from ha_mcp_engineering.governance.resources import (  # noqa: E402
 from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanRepository,
 )
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UpstreamDashboardProvider,
-)
-from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
-    load_reviewed_upstream_release_registry,
-)
-from support import frozen_signed_reuse  # noqa: E402
 
 
 class _UnusedConfigurationGateway(ConfigurationResourceGateway):
@@ -95,34 +86,11 @@ class _UnusedConfigurationGateway(ConfigurationResourceGateway):
         raise AssertionError("configuration gateway must not be used")
 
 
-# HAMCP-437 I2a-D: the shipped registry holds only 9.2.0. The planning and
-# apply-time provider-drift guards that name an older release run their preread
-# on that release's frozen registry row (byte copies at 0f1adcb5; the 8.1.1 and
-# 8.2.0 dashboard authority fields equal the base rows). Only the test preread
-# builder is patched; the shipped registry is never replaced.
-FROZEN_8_1_X_REGISTRY = (
-    ROOT / "tests/fixtures/ha_mcp_8_1_x_family/upstream_release_registry.json"
-)
-
-
-def _frozen_preread_registry(registry):
-    return patch.object(
-        f3_dashboard_support,
-        "load_reviewed_upstream_release_registry",
-        return_value=registry,
-    )
-
-
-def _frozen_8_1_x_registry():
-    return load_reviewed_upstream_release_registry(FROZEN_8_1_X_REGISTRY)
-
-
 class _DashboardGateway:
-    def __init__(self, *, version: str = "9.2.0") -> None:
+    def __init__(self, *, version: str = "2026.12.0") -> None:
         self.version = version
         self.configuration = {"title": "Before", "views": []}
         self.preread_count = 0
-        self.best_practice_count = 0
         self.write_count = 0
         self.fail_after_write = False
         self.fail_before_write = False
@@ -131,7 +99,7 @@ class _DashboardGateway:
         # from what was sent, so the post-save readback mismatches.
         self.mismatched_write = False
         self.last_write: dict[str, object] | None = None
-        self.best_practice_authority_hash: str | None = None
+        self.authority_hash: str | None = None
 
     async def preread(self, *, url_path: str):
         self.preread_count += 1
@@ -141,18 +109,10 @@ class _DashboardGateway:
             version=self.version,
         )
 
-    async def best_practice_key(
-        self, *, expected_provider_authority_evidence_hash: str
-    ) -> str:
-        self.best_practice_count += 1
-        self.best_practice_authority_hash = (
-            expected_provider_authority_evidence_hash
-        )
-        return "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd"
-
     async def write(self, **arguments):
         self.write_count += 1
         self.last_write = deepcopy(arguments)
+        self.authority_hash = arguments["expected_provider_authority_evidence_hash"]
         if self.structured_rejection:
             raise DashboardProviderError(
                 ErrorCode.UPSTREAM_DASHBOARD_UPSTREAM_ERROR,
@@ -173,18 +133,12 @@ class _DashboardGateway:
             self.configuration["title"] = "Drifted by another writer"
         if self.fail_after_write:
             raise RuntimeError("synthetic lost provider response")
-        return {
-            "provider": "upstream_dashboard",
-            "provider_operation": "ha_config_set_dashboard",
-            "provider_response_received": True,
-            "success_claimed": True,
-            "update_claimed": True,
-            "target": arguments["url_path"],
-            "fallback_occurred": False,
-            "non_atomic": True,
-        }
+        # Core's ``lovelace/config/save`` replies ``None``; that proves nothing.
+        return None
 
 
+# HAMCP-641: the ha-mcp 9.2.0 read peer, kept for the read tests only. The
+# governed write no longer reaches it; ``write_count`` stays 0 on every path.
 # HAMCP-437 I2a-D: the provider tests run on the reviewed 9.2.0 peer, whose
 # ``get`` reply carries the committed 9.2.0 envelope fields (``stored_config``
 # is required from 9.1.0 on, STORED_CONFIG_REQUIRED_RELEASES).
@@ -337,276 +291,6 @@ async def _unrelated_lifecycle_provider_identity():
     )
 
 
-class DashboardWriteArgumentTests(unittest.TestCase):
-    def test_only_exact_full_result_arguments_are_accepted(self):
-        valid = {
-            "url_path": "operations",
-            "config": {"title": "After", "views": []},
-            "config_hash": "0" * 16,
-            "MandatoryBPS": False,
-            "return_screenshot": False,
-            "BestPracticeKey": (
-                "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd"
-            ),
-        }
-        validate_dashboard_write_arguments(valid)
-        invalid = (
-            {**valid, "python_transform": "config.clear()"},
-            {**valid, "return_screenshot": True},
-            {**valid, "MandatoryBPS": True},
-            {**valid, "config_hash": "wrong"},
-            {**valid, "BestPracticeKey": "wrong"},
-            {key: value for key, value in valid.items() if key != "config"},
-        )
-        for candidate in invalid:
-            with self.subTest(candidate=set(candidate)), self.assertRaises(
-                DashboardTransportError
-            ):
-                validate_dashboard_write_arguments(candidate)
-
-
-class DashboardWriteProviderTests(unittest.IsolatedAsyncioTestCase):
-    @staticmethod
-    def _authority_hash(provider, transport) -> str:
-        return provider._dashboard_provider_authority(transport.handshake)[
-            "evidence_hash"
-        ]
-
-    async def test_exact_9_2_0_inventory_configuration_and_authority_succeed(self):
-        transport = _ExactProviderTransport(version="9.2.0")
-        provider = UpstreamDashboardProvider()
-        provider.configure(
-            Settings(
-                ha_url="http://supervisor/core",
-                ha_token="synthetic-dashboard-token",
-                access_secret="synthetic-dashboard-access-secret",
-                port=0,
-                audit_path="synthetic-dashboard-audit.jsonl",
-                rate_limit_per_minute=120,
-                rate_limit_burst=25,
-                destructive_services=frozenset(),
-                upstream_dashboard_mcp_url=(
-                    "http://127.0.0.1:18086/synthetic-upstream-secret/mcp"
-                ),
-            ),
-            transport=transport,
-        )
-        gateway = DashboardExecutionGateway(provider, response_limit=60_000)
-
-        preread = await gateway.preread(url_path="operations")
-
-        self.assertEqual(preread.upstream_version, "9.2.0")
-        self.assertEqual(preread.compatibility_entry, "ha-mcp-v9.2.0-9de5bf6c")
-        self.assertEqual(preread.operational_identity.target_url_path, "operations")
-        self.assertEqual(
-            preread.operational_identity.authority.provider_slug,
-            "ha_mcp",
-        )
-        self.assertEqual(
-            preread.operational_identity.authority.source_commit,
-            "51e3aac788482a081807591cd5d58d07dc4e540b",
-        )
-        self.assertEqual(transport.read_count, 2)
-        self.assertEqual(transport.write_count, 0)
-
-    async def test_getter_without_setter_is_readable_but_not_plannable(self):
-        transport = _ExactProviderTransport(
-            version="9.2.0", omit_tool="ha_config_set_dashboard"
-        )
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-
-        inventory = await provider.list_dashboards(
-            limit=5, response_limit=60_000
-        )
-        self.assertEqual(inventory.completeness, "complete")
-        self.assertIsNone(
-            inventory.provider_authority
-        )
-
-        gateway = DashboardExecutionGateway(provider, response_limit=60_000)
-        with self.assertRaises(RawEvidenceError):
-            await gateway.preread(url_path="operations")
-
-        self.assertEqual(transport.read_count, 3)
-        self.assertEqual(transport.write_count, 0)
-
-    async def test_setter_without_getter_fails_before_provider_call(self):
-        transport = _ExactProviderTransport(
-            version="9.2.0", omit_tool="ha_config_get_dashboard"
-        )
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-
-        with self.assertRaises(DashboardProviderError):
-            await provider.list_dashboards(limit=5, response_limit=60_000)
-
-        self.assertEqual(transport.read_count, 0)
-        self.assertEqual(transport.write_count, 0)
-
-    async def test_exact_8_4_1_setter_is_binary_owned_and_callable_once(self):
-        transport = _ExactProviderTransport(version="9.2.0")
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-
-        key = await provider.best_practices_acknowledgement_key()
-        result = await provider.execute_governed_dashboard_update(
-            url_path="operations",
-            configuration={"title": "After", "views": []},
-            config_hash=upstream_config_hash(transport.configuration),
-            best_practice_key=key,
-            expected_provider_authority_evidence_hash=self._authority_hash(
-                provider, transport
-            ),
-        )
-
-        self.assertEqual(transport.guide_count, 1)
-        self.assertEqual(transport.write_count, 1)
-        self.assertEqual(result["provider_operation"], "ha_config_set_dashboard")
-        self.assertFalse(result["fallback_occurred"])
-    async def test_exact_catalog_guide_and_setter_contract_succeed_once(self):
-        transport = _ExactProviderTransport()
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-
-        key = await provider.best_practices_acknowledgement_key()
-        result = await provider.execute_governed_dashboard_update(
-            url_path="operations",
-            configuration={"title": "After", "views": []},
-            config_hash="0" * 16,
-            best_practice_key=key,
-            expected_provider_authority_evidence_hash=self._authority_hash(
-                provider, transport
-            ),
-        )
-
-        self.assertEqual(transport.guide_count, 1)
-        self.assertEqual(transport.write_count, 1)
-        self.assertEqual(result["provider"], "upstream_dashboard")
-        self.assertEqual(
-            result["provider_operation"], "ha_config_set_dashboard"
-        )
-        self.assertFalse(result["fallback_occurred"])
-        self.assertFalse(transport.arguments["return_screenshot"])
-        self.assertNotIn("python_transform", transport.arguments)
-
-    async def test_catalog_mismatch_fails_before_either_tool_dispatch(self):
-        transport = _ExactProviderTransport(
-            omit_tool="ha_config_set_dashboard"
-        )
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-
-        with self.assertRaises(DashboardProviderError):
-            await provider.best_practices_acknowledgement_key()
-
-        self.assertEqual(transport.guide_count, 0)
-        self.assertEqual(transport.write_count, 0)
-
-    async def test_invalid_setter_response_is_failure_without_retry(self):
-        transport = _ExactProviderTransport()
-        transport.write_payload["config_updated"] = False
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-
-        key = await provider.best_practices_acknowledgement_key()
-        with self.assertRaises(DashboardProviderError):
-            await provider.execute_governed_dashboard_update(
-                url_path="operations",
-                configuration={"title": "After", "views": []},
-                config_hash="0" * 16,
-                best_practice_key=key,
-                expected_provider_authority_evidence_hash=self._authority_hash(
-                    provider, transport
-                ),
-            )
-
-        self.assertEqual(transport.write_count, 1)
-
-    async def test_structured_setter_rejection_preserves_bounded_evidence(self):
-        transport = _ExactProviderTransport()
-        transport.write_is_error = True
-        transport.write_payload = {
-            "success": False,
-            "action": "set",
-            "url_path": "map",
-            "error": {
-                "code": "VALIDATION_INVALID_PARAMETER",
-                "message": "synthetic rejected payload must not be retained",
-            },
-        }
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-
-        with self.assertRaises(DashboardProviderError) as caught:
-            await provider.execute_governed_dashboard_update(
-                url_path="map",
-                configuration={"title": "After", "views": []},
-                config_hash="0" * 16,
-                best_practice_key=(
-                    "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd"
-                ),
-                expected_provider_authority_evidence_hash=self._authority_hash(
-                    provider, transport
-                ),
-            )
-
-        self.assertEqual(transport.write_count, 1)
-        self.assertTrue(caught.exception.details["provider_response_received"])
-        self.assertEqual(
-            caught.exception.details["provider_failure_kind"],
-            "structured_provider_rejection",
-        )
-        self.assertEqual(
-            caught.exception.details["upstream_error_code"],
-            "VALIDATION_INVALID_PARAMETER",
-        )
-        self.assertEqual(caught.exception.details["upstream_action"], "set")
-        self.assertNotIn(
-            "synthetic rejected payload",
-            json.dumps(caught.exception.details),
-        )
-
-    async def test_reviewed_handshake_swap_is_rejected_before_setter_call(self):
-        transport = _ExactProviderTransport(version="9.2.0")
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-        gateway = DashboardExecutionGateway(provider, response_limit=60_000)
-        preflight = await gateway.preread(url_path="operations")
-        authority_hash = preflight.operational_identity.authority.evidence_hash
-        key = await gateway.best_practice_key(
-            expected_provider_authority_evidence_hash=authority_hash
-        )
-
-        # HAMCP-437 I2a-D: the swapped handshake is the reviewed 9.2.0 one
-        # with a drifted setter descriptor (the 8.2.0 row is retired); it
-        # refuses with the same code and details as the former 8.2.0 swap.
-        transport.handshake = replace(
-            transport.handshake,
-            tools=tuple(
-                {**tool, "description": tool.get("description", "") + " (drift)"}
-                if tool["name"] == "ha_config_set_dashboard"
-                else tool
-                for tool in transport.handshake.tools
-            ),
-        )
-        with self.assertRaises(DashboardProviderError) as caught:
-            await gateway.write(
-                url_path="operations",
-                configuration={"title": "After", "views": []},
-                config_hash=preflight.config_hash,
-                best_practice_key=key,
-                expected_provider_authority_evidence_hash=authority_hash,
-            )
-
-        self.assertEqual(transport.write_count, 0)
-        self.assertFalse(caught.exception.details["upstream_dispatch_occurred"])
-        self.assertEqual(
-            caught.exception.code,
-            ErrorCode.UPSTREAM_DASHBOARD_REVIEWED_CONTRACT_MISMATCH,
-        )
-
-
 class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -720,41 +404,18 @@ class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 "url_path",
                 "configuration",
                 "config_hash",
-                "best_practice_key",
                 "expected_provider_authority_evidence_hash",
             },
         )
-        self.assertEqual(
-            self.dashboard.best_practice_authority_hash,
-            self.dashboard.last_write[
-                "expected_provider_authority_evidence_hash"
-            ],
-        )
-        self.assertNotIn(
-            "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd",
-            (self.root / "audit.jsonl").read_text(encoding="utf-8"),
-        )
+        self.assertRegex(self.dashboard.authority_hash, r"^[0-9a-f]{64}$")
         second = await self.service.apply(
             created["plan_id"], created["plan_hash"]
         )
         self.assertEqual(second["task_id"], result["task_id"])
         self.assertEqual(self.dashboard.write_count, 1)
 
-    async def test_exact_8_2_0_plan_uses_dashboard_not_lifecycle_authority(self):
-        self.dashboard.version = "8.2.0"
-
-        with _frozen_preread_registry(frozen_signed_reuse.registry()):
-            created = await self._plan()
-
-        self.assertEqual(created["status"], "awaiting_approval")
-        self.assertEqual(
-            created["approval_lifecycle"], "approval_not_requested"
-        )
-        self.assertEqual(self.dashboard.preread_count, 1)
-        self.assertEqual(self.dashboard.write_count, 0)
-
     async def test_home_fixture_approved_apply_duplicate_and_exact_restoration(self):
-        self.dashboard.version = "9.2.0"
+        self.dashboard.version = "2026.12.0"
         original = load_home_dashboard()
         self.dashboard.configuration = deepcopy(original)
         operations = home_dashboard_patch_operations()
@@ -812,7 +473,7 @@ class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
                          upstream_config_hash(original))
 
     async def test_exact_256_leaf_plan_is_completely_approvable_and_verified(self):
-        self.dashboard.version = "9.2.0"
+        self.dashboard.version = "2026.12.0"
         original = {"values": {f"k{i}": 0 for i in range(256)}}
         after = {f"k{i}": 1 for i in range(256)}
         self.dashboard.configuration = deepcopy(original)
@@ -831,7 +492,7 @@ class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.dashboard.write_count, 1)
 
     async def test_limit_diagnostics_preserve_error_identity_without_creating_work(self):
-        self.dashboard.version = "9.2.0"
+        self.dashboard.version = "2026.12.0"
         for count in (257, 300):
             with self.subTest(count=count):
                 original = {"synthetic_private_path": {
@@ -856,7 +517,6 @@ class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.repository.list(), [])
                 self.assertEqual(self.service.task_repository.list(), [])
                 self.assertEqual(self.dashboard.write_count, 0)
-                self.assertEqual(self.dashboard.best_practice_count, 0)
                 self.assertEqual(self.dashboard.configuration, original)
                 audit = self.root / "audit.jsonl"
                 public = json.dumps(caught.exception.details) + (audit.read_text() if audit.exists() else "")
@@ -908,23 +568,21 @@ class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-143: direct service callers (the MCP input schema already
         # bounds operation count and path length earlier) receive the
         # reviewed constraint, stage and counts under the unchanged codes.
-        self.dashboard.version = "9.2.0"
+        self.dashboard.version = "2026.12.0"
         for case in compiler_limit_cases():
             with self.subTest(constraint=case.constraint):
                 self.assertEqual(self.repository.list(), [])
-                self.assertEqual(self.dashboard.best_practice_count, 0)
                 self.assertEqual(self.dashboard.write_count, 0)
                 details = await self._assert_refused_without_work(
                     case, case.configuration, case.over_operations
                 )
                 self.assertEqual(details, case.expected_details())
                 self.assertNotIn("/", json.dumps(details))
-                self.assertEqual(self.dashboard.best_practice_count, 0)
                 self.assertEqual(self.dashboard.write_count, 0)
                 self.assertIsNone(self.dashboard.last_write)
 
     async def test_every_compiler_limit_boundary_passes_the_compiler(self):
-        self.dashboard.version = "9.2.0"
+        self.dashboard.version = "2026.12.0"
         for case in compiler_limit_cases():
             with self.subTest(constraint=case.constraint):
                 if case.at_limit_refusal is not None:
@@ -1145,132 +803,14 @@ class DashboardUpdateRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_authority_drift_fails_before_dispatch(self):
         created = await self._plan()
         await self._approve(created)
-        self.dashboard.version = "8.2.0"
+        self.dashboard.version = "2027.1.0"
 
-        with _frozen_preread_registry(frozen_signed_reuse.registry()):
-            result = await self.service.apply(
-                created["plan_id"], created["plan_hash"]
-            )
+        result = await self.service.apply(
+            created["plan_id"], created["plan_hash"]
+        )
 
         self.assertEqual(result["task_state"], "failed_pre_dispatch")
         self.assertEqual(self.dashboard.write_count, 0)
-
-    async def test_setter_handshake_drift_is_confirmed_without_dispatch(self):
-        transport = _ExactProviderTransport(version="9.2.0")
-        provider = UpstreamDashboardProvider()
-        provider._transport = transport
-        dashboard_gateway = DashboardExecutionGateway(
-            provider, response_limit=60_000
-        )
-        repository = ChangePlanRepository(self.root / "drift-plans")
-        service = ChangeGovernanceService(
-            repository,
-            _UnusedConfigurationGateway(),
-            AuditLogger(
-                str(self.root / "drift-audit.jsonl"),
-                "test-access-secret",
-            ),
-            dashboard_gateway=dashboard_gateway,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity,
-        )
-        runtime = F3RuntimeIntegration(
-            service=service,
-            storage_root=str(self.root / "drift-plans"),
-            configuration_gateway=_UnusedConfigurationGateway(),
-            backup_gateway=None,
-            lifecycle_gateway=None,
-            dashboard_gateway=dashboard_gateway,
-            provider_identity_reader=_unrelated_lifecycle_provider_identity,
-            retention_days=90,
-        )
-        service.f3_runtime = runtime
-        await runtime.recover_once("startup")
-        created = await service.create_dashboard_update_plan(
-            title="Rename operations dashboard",
-            description="Bounded existing-dashboard update.",
-            url_path="operations",
-            patch_operations=[
-                {
-                    "operation_id": "rename",
-                    "operation": "replace",
-                    "path": "/title",
-                    "value": "After",
-                }
-            ],
-            expiration_minutes=30,
-        )
-        pending = service.approve(created["plan_id"], created["plan_hash"])
-        _review, csrf = await service.issue_external_csrf(
-            created["plan_id"], pending["challenge_id"]
-        )
-        await service.decide_external_approval(
-            plan_id=created["plan_id"],
-            challenge_id=pending["challenge_id"],
-            expected_plan_hash=created["plan_hash"],
-            approval_kind=pending["approval_kind"],
-            approval_action=pending["approval_action"],
-            csrf_nonce=csrf,
-            decision="approve",
-            approver_principal=(
-                "home_assistant_admin_ingress:test-reviewer"
-            ),
-        )
-        transport.handshake_after_guide = _ExactProviderTransport(
-            version="8.2.0"
-        ).handshake
-
-        result = await service.apply(created["plan_id"], created["plan_hash"])
-
-        self.assertEqual(result["task_state"], "failed_post_dispatch")
-        self.assertEqual(transport.write_count, 0)
-        self.assertEqual(transport.configuration["title"], "Before")
-        declarations = runtime.children.declarations_for_task(
-            result["task_id"]
-        )
-        self.assertEqual(len(declarations), 1)
-        child = runtime.children.get(declarations[0]["child_id"]).to_dict()
-        self.assertEqual(
-            child["normalized_outcome"], "dispatch_failed_confirmed"
-        )
-        self.assertTrue(child["terminal"])
-        diagnostics = {
-            code
-            for event in child["events"]
-            for code in event["diagnostic_codes"]
-        }
-        self.assertIn("provider_confirmed_no_mutation", diagnostics)
-        self.assertNotIn("exact_readback_mismatch", diagnostics)
-        with self.assertRaises(GovernanceError):
-            await service.apply(created["plan_id"], created["plan_hash"])
-        self.assertEqual(transport.write_count, 0)
-
-    async def test_ha_mcp_8_1_1_hyphenless_target_fails_during_planning(self):
-        self.dashboard.version = "8.1.1"
-        with self.assertRaises(GovernanceError) as caught, _frozen_preread_registry(
-            _frozen_8_1_x_registry()
-        ):
-            await self.service.create_dashboard_update_plan(
-                title="Rename map dashboard",
-                description="Known 8.1.1 compatibility rejection.",
-                url_path="map",
-                patch_operations=[
-                    {
-                        "operation_id": "rename",
-                        "operation": "replace",
-                        "path": "/title",
-                        "value": "After",
-                    }
-                ],
-                expiration_minutes=30,
-            )
-
-        self.assertEqual(
-            caught.exception.details["reason"],
-            "dashboard_write_existing_hyphenless_path_incompatible",
-        )
-        self.assertEqual(self.dashboard.best_practice_count, 0)
-        self.assertEqual(self.dashboard.write_count, 0)
-        self.assertEqual(self.repository.list(), [])
 
     async def test_lost_response_is_read_back_without_redispatch(self):
         created = await self._plan()

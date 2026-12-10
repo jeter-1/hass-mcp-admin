@@ -799,6 +799,67 @@ CORE_NOVEMBER_BATCH_PROFILES = (
         predispatch=("core_identity", "capability_contract", "target_fingerprint",
                      "session_fingerprint", "generation"),
     ),
+    # HAMCP-641: governed storage-dashboard configuration save.  Admitted by
+    # verified capability checks (ADR-025), never by an exact Core version
+    # pin.  The one write is ``lovelace/config/save`` carrying exactly
+    # ``type``, ``url_path`` and a dict ``config`` for one existing storage
+    # dashboard; Core takes no expected hash, so the exact ``lovelace/config``
+    # read-back and the pre-image rollback are the safeguards.  The default
+    # dashboard, YAML dashboards and every other lovelace command stay
+    # never-sent.
+    _contract(
+        "core.dashboard_configuration_operation",
+        CoreCapabilityClass.DASHBOARD_CONFIGURATION_OPERATION,
+        "compiled-core-dashboard-configuration-operation-v1",
+        (
+            "websocket_lovelace_dashboards_list",
+            "websocket_lovelace_config_read",
+            "websocket_lovelace_config_save_by_url_path",
+            "lovelace_config_readback_exact",
+        ),
+        provider_boundary="direct_ha_api",
+        response_contract={
+            "target": "one_exact_existing_storage_dashboard_by_url_path_not_default",
+            "commands": {
+                "read": "lovelace/config",
+                "inventory": "lovelace/dashboards/list",
+                "write": "lovelace/config/save",
+            },
+            "arguments": {
+                "fields": ["config", "type", "url_path"],
+                "config": "json_object_never_string_exact_approved_result",
+                "url_path": "exact_canonical_url_path_of_one_listed_storage_row",
+                "default_dashboard": "never_updatable_no_url_path_key_sent",
+                "unrequested_fields": "never_sent",
+            },
+            "dispatch": "at_most_once_lovelace_config_save_per_approved_plan_step",
+            "reply": "none_is_not_proof_only_exact_readback_verifies",
+            "errors": [
+                "config_not_found",
+                "error",
+                "invalid_format",
+                "unauthorized",
+            ],
+            "never_sent": [
+                "frontend/set_user_data",
+                "frontend/update_panel",
+                "lovelace/config/delete",
+                "lovelace/dashboards/create",
+                "lovelace/dashboards/delete",
+                "lovelace/dashboards/update",
+                "lovelace/resources/create",
+                "lovelace/resources/delete",
+                "lovelace/resources/update",
+            ],
+            "readback": "lovelace_config_exact_engineering_config_hash_equals_intended",
+            "size_limit": "raw_and_result_55000_bytes_named_refusal",
+            "secret_guards": "layer1_key_shape_and_layer2_known_value_on_raw_preread",
+            "concurrency": "no_core_compare_and_swap_residual_window_disclosed",
+            "recovery": "pre_image_rollback_plan_never_automatic_never_retried",
+        },
+        predispatch=("core_identity", "capability_contract", "target_fingerprint",
+                     "session_fingerprint", "generation"),
+    ),
     # HAMCP-071 Part 2: governed edit of one existing UI-managed scene.  Josh
     # 2026-10-30: Engineering-native direct Core provider, built inactive and
     # signed with the November batch.  The one write is the scene config POST

@@ -211,6 +211,10 @@ DASHBOARD_REGISTRATION = (
     "update_dashboard",
     "dashboard",
 )
+# HAMCP-641: the full-config save of one storage-mode dashboard is Core's own
+# ``lovelace/config/save``, admitted only by the compiled
+# ``core.dashboard_configuration_operation`` capability profile.
+DASHBOARD_PROVIDER_MODEL = "direct-ha-exact-dashboard-config-save-v1"
 
 
 class AdapterRegistryError(RuntimeError):
@@ -561,18 +565,19 @@ class ClosedAdapterRegistry:
                 plan_operation=operation,
                 target_type=target,
                 action="update",
-                provider_model="ha-mcp-dashboard-full-result-update-v1",
+                provider_model=DASHBOARD_PROVIDER_MODEL,
                 resource_lock_model="f3-dashboard-lock-set-v1",
                 provider_dependency_lock_model=(
-                    "authoritative_ha_mcp_addon_shared_dependency"
+                    "home_assistant_core_shared_dependency"
                 ),
-                provider_admission_model="exact_reviewed_release_registry",
+                provider_admission_model="code_owned_closed_contract",
                 verification_model="f3-dashboard-exact-reread-v1",
                 recovery_model="exact_dashboard_readback_only",
                 rollback_declaration="unavailable",
                 runtime_route="apply_change_plan",
                 historical_compatibility="new_plan_required",
-                required_releases=("8.1.1", "8.2.0"),
+                required_releases=(),
+                required_protocol="direct-home-assistant-api-v1",
             )
         )
         adapters[capability] = dashboard_adapter
@@ -615,6 +620,7 @@ class ClosedAdapterRegistry:
                 *(item[0] for item in CONFIGURATION_DELETE_REGISTRATIONS),
                 HELPER_OPTIONS_REGISTRATION[0],
                 DASHBOARD_METADATA_REGISTRATION[0],
+                DASHBOARD_REGISTRATION[0],
                 SCENE_CONFIGURATION_REGISTRATION[0],
                 SCENE_CREATE_REGISTRATION[0],
                 *_CREATED_OBJECT_DELETE_BINDINGS,
@@ -684,6 +690,20 @@ class ClosedAdapterRegistry:
                         or entry.action != "update"
                         or entry.provider_model
                         != DASHBOARD_METADATA_PROVIDER_MODEL
+                    )
+                )
+                or (
+                    # HAMCP-641: the dashboard full save is exactly its own
+                    # (capability, operation, action, compiled provider,
+                    # Core dependency lock) tuple and nothing else.
+                    entry.target_type == "dashboard"
+                    and (
+                        entry.capability_id != DASHBOARD_REGISTRATION[0]
+                        or entry.plan_operation != DASHBOARD_REGISTRATION[1]
+                        or entry.action != "update"
+                        or entry.provider_model != DASHBOARD_PROVIDER_MODEL
+                        or entry.provider_dependency_lock_model
+                        != "home_assistant_core_shared_dependency"
                     )
                 )
                 or (

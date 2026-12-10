@@ -328,7 +328,7 @@ class DashboardStaleVersusProviderDriftTests(t177.Harness):
         return captured
 
     async def refused(self, change, name, seam=None):
-        peer = t177.DashboardPeer(t177.catalog(t177.EXTRAS))
+        peer = t177.peer()
         _p, service, runtime, created = await self.planned(peer, name)
         change(peer)
         captured = self.capture_rejections()
@@ -407,21 +407,24 @@ class DashboardStaleVersusProviderDriftTests(t177.Harness):
         self.assertEqual(reason["error_code"], "dashboard_provider_contract_changed")
         self.assertNotIn("stale_dashboard_state", codes)
 
-    async def test_a_real_version_change_is_still_refused_earlier_unchanged(self):
-        peer = t177.DashboardPeer(t177.catalog(t177.EXTRAS))
+    async def test_a_core_version_change_is_provider_authority_drift_before_any_save(self):
+        peer = t177.peer()
         _p, service, runtime, created = await self.planned(peer, "version")
-        peer.version = "8.6.0"
+        peer.core_runtime.current_observation.version = "2026.12.1"
         result = await service.apply(created["plan_id"], created["plan_hash"])
         self.assertEqual(result["task_state"], "failed_pre_dispatch", result)
         self.assertNotIn(t177.SETTER, peer.names())
         codes = self.diagnostics(self.child(runtime, result["task_id"]))
+        # ADR-025: no exact-version pin; the version is part of the authority
+        # evidence, so a change refuses as provider drift, never as a write.
         self.assertEqual(
-            codes, {"dashboard_provider_unavailable_or_unreviewed", "fallback_none"}
+            codes,
+            {UMBRELLA, "dashboard_provider_contract_changed", "fallback_none"},
         )
         self.balanced()
 
     async def test_an_unchanged_dashboard_still_applies(self):
-        peer = t177.DashboardPeer(t177.catalog(t177.EXTRAS))
+        peer = t177.peer()
         _p, service, _r, created = await self.planned(peer, "fresh")
         result = await service.apply(created["plan_id"], created["plan_hash"])
         self.assertEqual(result["task_state"], "succeeded_verified", result)

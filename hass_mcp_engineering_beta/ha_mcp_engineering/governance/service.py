@@ -80,6 +80,11 @@ from ..f3_dashboard.constants import (
     MAX_JSON_NODES,
     MAX_POINTER_CHARS,
     MAX_TITLE_CHARS,
+    NATIVE_DASHBOARD_ARGUMENT_MODEL,
+    NATIVE_DASHBOARD_PROVIDER,
+    NATIVE_SETTER_COMMAND,
+    PRE_NATIVE_DASHBOARD_PROVIDER,
+    PRE_NATIVE_DASHBOARD_TOOL,
 )
 from ..f3_dashboard.json_codec import canonical_json_bytes, engineering_sha256
 from ..f3_dashboard.serialization import (
@@ -6372,16 +6377,16 @@ class ChangeGovernanceService:
             family="dashboard_update",
             operation=ChangeOperation.UPDATE_DASHBOARD.value,
             requested_name=url_path,
-            provider="upstream_dashboard",
+            provider=NATIVE_DASHBOARD_PROVIDER,
             provider_capability_evidence={
-                "tool": "ha_config_set_dashboard",
+                "tool": NATIVE_SETTER_COMMAND,
                 "compatibility_entry": proposal.provider_admission.compatibility_entry,
                 "provider_contract_hash": proposal.provider_admission.provider_contract_hash,
                 "dashboard_provider_identity_hash": (
                     proposal.raw_evidence.operational_identity.evidence_hash
                 ),
                 "classification": "persistent_write",
-                "argument_model": "exact_full_result_with_config_hash_v1",
+                "argument_model": NATIVE_DASHBOARD_ARGUMENT_MODEL,
                 "fallback": "none",
             },
             expected_effects=[
@@ -6392,7 +6397,7 @@ class ChangeGovernanceService:
             preconditions=[
                 "The target remains one exact storage-mode dashboard.",
                 "The complete preread hashes still match while the dashboard lock is held.",
-                "The exact reviewed upstream release and complete catalog remain admitted.",
+                "The compiled Core dashboard save capability remains admitted.",
                 "The external administrator approval remains bound to this plan hash.",
             ],
             verification_contract={
@@ -16639,13 +16644,13 @@ class ChangeGovernanceService:
                         getattr(operational, "requested_name", None)
                         != plan.target_id,
                         getattr(operational, "provider", None)
-                        != "upstream_dashboard",
+                        != NATIVE_DASHBOARD_PROVIDER,
                         evidence.get("tool")
-                        != "ha_config_set_dashboard",
+                        != NATIVE_SETTER_COMMAND,
                         evidence.get("classification")
                         != "persistent_write",
                         evidence.get("argument_model")
-                        != "exact_full_result_with_config_hash_v1",
+                        != NATIVE_DASHBOARD_ARGUMENT_MODEL,
                         evidence.get("fallback") != "none",
                         baseline.get("operator_policy")
                         != "bounded_dashboard_update_non_atomic_v1",
@@ -16660,6 +16665,21 @@ class ChangeGovernanceService:
                         plan.rollback.available,
                     )
                 )
+                if (
+                    getattr(operational, "provider", None)
+                    == PRE_NATIVE_DASHBOARD_PROVIDER
+                    or evidence.get("tool") == PRE_NATIVE_DASHBOARD_TOOL
+                ):
+                    # HAMCP-641: a dashboard plan written before the native
+                    # save names the ha-mcp setter.  It is refused by name and
+                    # never reaches a write; the owner plans it again.
+                    raise GovernanceError(
+                        ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
+                        details={
+                            "resource_id": plan.plan_id,
+                            "reason": "dashboard_plan_predates_native_save",
+                        },
+                    )
                 if invalid_dashboard:
                     raise GovernanceError(
                         ErrorCode.APPROVAL_HASH_MISMATCH,

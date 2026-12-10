@@ -10,7 +10,6 @@ from typing import Any, ClassVar
 from ..errors import DashboardProviderError
 from ..f3.contracts import (
     F3_ADAPTER_CONTRACT_MODEL,
-    HA_MCP_PROVIDER_LOCK_KEY,
     AdapterCapabilityDescriptor,
     DispatchResult,
     LockMode,
@@ -31,6 +30,7 @@ from .artifact_store import (
     DashboardArtifactStore,
     artifact_resulting_configuration,
 )
+from .constants import NATIVE_SETTER_ARGUMENTS, NATIVE_SETTER_COMMAND
 from .errors import ArtifactStorageError, RawEvidenceError
 from .identity import build_operational_identity, operational_identity_from_mapping
 from .json_codec import canonical_json_bytes, engineering_sha256
@@ -40,8 +40,8 @@ from .raw_evidence import build_raw_dashboard_evidence
 ADAPTER_ID = "dashboard_update"
 CAPABILITY_ID = "update_existing_dashboard"
 VERIFICATION_MODEL = "f3-dashboard-exact-reread-v1"
-PROVIDER_CONTRACT_MODEL = "ha-mcp-dashboard-full-result-update-v1"
-PROVIDER_OPERATION = "ha_config_set_dashboard"
+PROVIDER_CONTRACT_MODEL = "core-dashboard-config-save-v1"
+PROVIDER_OPERATION = "core_dashboard_config_save"
 OPERATOR_POLICY = "bounded_dashboard_update_non_atomic_v1"
 EVIDENCE_DEADLINE_SECONDS = 120
 # HAMCP-104: the precise preflight codes for a changed dashboard versus
@@ -200,7 +200,6 @@ class DashboardUpdateAdapter:
         self.gateway = gateway
         self.artifacts = artifacts
         self.now = now
-        self._ephemeral_bps_keys: dict[str, str] = {}
 
     async def prepare(
         self, request: DashboardPreparationRequest
@@ -276,13 +275,11 @@ class DashboardUpdateAdapter:
         resulting_json = canonical_json_bytes(resulting).decode("utf-8")
         provider_arguments_hash = stable_hash(
             {
-                "tool": "ha_config_set_dashboard",
+                "command": NATIVE_SETTER_COMMAND,
+                "arguments": list(NATIVE_SETTER_ARGUMENTS),
                 "url_path": plan.target_id,
                 "config_sha256": engineering_sha256(resulting),
                 "config_hash": raw.get("upstream_config_hash"),
-                "MandatoryBPS": False,
-                "return_screenshot": False,
-                "ephemeral_best_practice_key": "required_not_persisted",
             }
         )
         values = {
@@ -367,12 +364,6 @@ class DashboardUpdateAdapter:
                         LockMode.SHARED,
                         ("home_assistant_availability_dependency",),
                     ),
-                    LockRequest(
-                        HA_MCP_PROVIDER_LOCK_KEY,
-                        (LockScope.PROVIDER,),
-                        LockMode.SHARED,
-                        ("upstream_provider_dependency",),
-                    ),
                 ),
                 key=lambda item: item.key,
             )
@@ -430,16 +421,10 @@ class DashboardUpdateAdapter:
                     observed=current.engineering_config_sha256,
                     category=STALE_OR_PROVIDER_CONTRACT_MISMATCH,
                 )
-            key = await self.gateway.best_practice_key(
-                expected_provider_authority_evidence_hash=(
-                    operation.provider_authority_evidence_hash
-                )
-            )
         except (RawEvidenceError, DashboardProviderError, ValueError):
             return self._preflight_rejection(
                 operation, "dashboard_provider_unavailable_or_unreviewed"
             )
-        self._ephemeral_bps_keys[operation.prepared_operation_hash] = key
         evidence = stable_hash(
             {
                 "target": operation.target.target_id,
@@ -461,7 +446,7 @@ class DashboardUpdateAdapter:
             evidence_hash=evidence,
             diagnostic_codes=(
                 "exact_storage_target_revalidated",
-                "exact_provider_catalog_admitted",
+                "compiled_core_save_profile_admitted",
                 "operator_accepted_non_atomic",
                 "fallback_none",
             ),
@@ -539,18 +524,6 @@ class DashboardUpdateAdapter:
                 provider_response_received=False,
                 diagnostic_codes=("preflight_not_eligible",),
             )
-        key = self._ephemeral_bps_keys.pop(
-            operation.prepared_operation_hash, None
-        )
-        if key is None:
-            return DispatchResult(
-                outcome=NormalizedOperationOutcome.FAILED_PRE_DISPATCH,
-                dispatch_intent_recorded=False,
-                mutating_invocation_count=0,
-                may_have_dispatched=False,
-                provider_response_received=False,
-                diagnostic_codes=("ephemeral_bps_receipt_missing",),
-            )
         try:
             await before_dispatch()
         except Exception:
@@ -569,11 +542,10 @@ class DashboardUpdateAdapter:
                 ),
             )
         try:
-            response = await self.gateway.write(
+            await self.gateway.write(
                 url_path=operation.target.target_id,
                 configuration=json.loads(operation.resulting_configuration_json),
                 config_hash=operation.current_upstream_config_hash,
-                best_practice_key=key,
                 expected_provider_authority_evidence_hash=(
                     operation.provider_authority_evidence_hash
                 ),
@@ -619,7 +591,13 @@ class DashboardUpdateAdapter:
             mutating_invocation_count=1,
             may_have_dispatched=True,
             provider_response_received=True,
-            response_evidence_hash=stable_hash(response),
+            response_evidence_hash=stable_hash(
+                {
+                    "command": NATIVE_SETTER_COMMAND,
+                    "reply": None,
+                    "none_reply_is_not_proof": True,
+                }
+            ),
             diagnostic_codes=(
                 "provider_update_claimed",
                 "provider_claim_is_not_verification",

@@ -47,10 +47,6 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 from ha_mcp_engineering.clients import ha_mcp_endpoint as endpoint  # noqa: E402
-from ha_mcp_engineering.clients.mcp import (  # noqa: E402
-    DashboardTransportError,
-    McpDashboardHandshake,
-)
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     INTERNAL_ONLY_DELEGATED_READS,
     RETIRED_DELEGATED_READS,
@@ -62,13 +58,11 @@ from ha_mcp_engineering.ha_mcp_readmission.registry import (  # noqa: E402
 )
 from ha_mcp_engineering.history_slices import contracts as history_contracts  # noqa: E402
 from ha_mcp_engineering.history_slices import service as history_service  # noqa: E402
-from ha_mcp_engineering.providers import upstream_dashboard as dashboard_module  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_1 as reads_9_1  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader as yaml_reader  # noqa: E402
 from ha_mcp_engineering.providers.upstream_contracts import load_attestations  # noqa: E402
-from ha_mcp_engineering.providers.upstream_dashboard import UpstreamDashboardProvider  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.signed_registry.models import RegistryValidationError  # noqa: E402
@@ -154,14 +148,11 @@ class RegistryIdentityTests(unittest.TestCase):
 
 
 class DashboardAdmissionTests(unittest.TestCase):
-    """Q8 (07:40, amended 08:05), at SB: the reviewed 9.2.0 attestation admits."""
+    """Q8 (07:40, amended 08:05), at SB: the reviewed 9.2.0 attestation admits.
 
-    @staticmethod
-    def _handshake(version="9.2.0", tools=None):
-        return McpDashboardHandshake(
-            protocol_version="2025-03-26", server_name="ha-mcp", server_version=version,
-            tools=tuple(useful.reviewed_catalog(version) if tools is None else tools),
-            connection_latency_ms=1.0)
+HAMCP-641: the dashboard write no longer takes its authority from an ha-mcp
+handshake, so the four handshake-authority tests were retired with it.
+"""
 
     def test_attestation_is_reviewed_like_912(self):
         # The base is the reviewed 9.1.2 row, frozen at 0f1adcb5.
@@ -180,47 +171,6 @@ class DashboardAdmissionTests(unittest.TestCase):
                          base.dashboard_compiled_constraints_fingerprint)
         self.assertNotEqual(release.dashboard_attestation_fingerprint,
                             base.dashboard_attestation_fingerprint)
-
-    def test_920_dashboard_provider_authority_admits(self):
-        provider = UpstreamDashboardProvider()
-        authority = provider._dashboard_provider_authority(self._handshake())
-        self.assertIn("evidence_hash", authority)
-        self.assertEqual(authority["upstream_version"], "9.2.0")
-        self.assertEqual(authority["compatibility_entry"], ENTRY_920)
-        self.assertEqual(authority["source_commit"], SOURCE_920)
-        self.assertEqual(provider._optional_dashboard_provider_authority(self._handshake()),
-                         authority)
-
-    def test_920_quarantined_attestation_still_refuses(self):
-        release = REGISTRY.by_version["9.2.0"]
-        quarantined = replace(release, dashboard_attestation_status="quarantined")
-        registry = replace(REGISTRY, releases=tuple(
-            quarantined if item.version == "9.2.0" else item for item in REGISTRY.releases))
-        provider = UpstreamDashboardProvider()
-        with patch.object(dashboard_module, "load_reviewed_upstream_release_registry",
-                          return_value=registry):
-            with self.assertRaises(DashboardTransportError) as caught:
-                provider._dashboard_provider_authority(self._handshake())
-            self.assertIsNone(provider._optional_dashboard_provider_authority(self._handshake()))
-        self.assertEqual(caught.exception.category, "upstream_version_mismatch")
-
-    def test_920_changed_setter_descriptor_refuses(self):
-        tools = deepcopy(list(useful.reviewed_catalog("9.2.0")))
-        setter = next(tool for tool in tools if tool["name"] == "ha_config_set_dashboard")
-        setter["description"] += " HAMCP-371 synthetic change."
-        provider = UpstreamDashboardProvider()
-        with self.assertRaises(DashboardTransportError) as caught:
-            provider._dashboard_provider_authority(self._handshake(tools=tools))
-        self.assertEqual(caught.exception.category, "reviewed_contract_mismatch")
-        self.assertIsNone(provider._optional_dashboard_provider_authority(
-            self._handshake(tools=tools)))
-
-    def test_unreviewed_version_refuses(self):
-        provider = UpstreamDashboardProvider()
-        with self.assertRaises(DashboardTransportError) as caught:
-            provider._dashboard_provider_authority(replace(
-                self._handshake(), server_version="9.2.1"))
-        self.assertEqual(caught.exception.category, "upstream_version_mismatch")
 
 
 class ReadAdapterModuleTests(unittest.TestCase):

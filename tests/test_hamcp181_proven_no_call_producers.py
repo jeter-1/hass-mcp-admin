@@ -710,7 +710,7 @@ class EntityMetadataChainTests(_ProofAssertions, LoopbackRegistryTestCase):
 
 class DashboardCallbackFailureTests(_ProofAssertions, dashboard.Harness):
     async def test_callback_failure_after_intent_is_proven_not_sent(self):
-        peer = dashboard.DashboardPeer(dashboard.catalog(dashboard.EXTRAS))
+        peer = dashboard.peer()
         _p, service, runtime, created = await self.planned(peer)
         with at_intent(_raise_callback_failure):
             result = await service.apply(created["plan_id"], created["plan_hash"])

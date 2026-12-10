@@ -159,7 +159,7 @@ class DormantProfileTests(unittest.TestCase):
         # created-object profiles, then HAMCP-231: the dormant
         # Thread/Matter topology read, then HAMCP-346: the dormant
         # storage-helper settings updates.
-        self.assertEqual(CORE_RUNTIME_CAPABILITY_PROFILES[-13].capability_id, DELETE)
+        self.assertEqual(CORE_RUNTIME_CAPABILITY_PROFILES[-14].capability_id, DELETE)
         for version, _commit, _digest in SUPPORTED_CORE_RELEASES:
             with self.subTest(version=version):
                 self.assertNotIn(
