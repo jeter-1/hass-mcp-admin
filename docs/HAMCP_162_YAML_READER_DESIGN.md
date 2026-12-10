@@ -886,7 +886,7 @@ code path that reads `secrets.yaml` and will not gain one.
 |---|---|
 | Upstream never resolves `!secret`/`!env_var`/`!include` | Verified (CC:2361-2392, `yaml_rt.py`) |
 | Root `secrets.yaml` (R7) | Verified for 2.2.1: a **direct root read is allowed and masked**, not refused (values replaced, key names, size and mtime disclosed; CC:1248, §1.3). Nested or resolved `secrets.yaml` paths are denied by the basename deny floor (CONST:95). Engineering refuses root `secrets.yaml` itself before dispatch (L1, L2), with a zero-upstream-call test. |
-| `.storage` is refused by the component | Verified for 2.2.1 (CONST:75, requested and resolved path); Engineering never addresses it (L1) |
+| `.storage` is refused by the component | Verified for 2.2.1 (CONST:75, requested and resolved path); Engineering never addresses it (L1). **Carve-out (HAMCP-643, D29/D31):** the one file `.storage/core.config_entries` is read for config-entry options only, by `native_reads/options_reader.py` on the read-only configuration mount, outside this reader; this reader and every other path still refuse `.storage` |
 | A symlinked `configuration.yaml` that resolves to `secrets.yaml` or into `.storage/` is refused | **Inferred.** Component 2.2.1 checks the resolved path (CC:684-685, :747-749), and 2.2.1 blocks a symlinked `secrets.yaml`. Engineering cannot see the filesystem, so it relies on the component for symlinks and on L4 for content. Disclosed. |
 | A symlinked `configuration.yaml` that resolves to another allowed file is readable | **Inferred** possible. The allow rule is evaluated on the requested path. L4 still applies to whatever is returned. |
 | Inline credentials are returned by upstream | Verified (no redaction in the read path) |
