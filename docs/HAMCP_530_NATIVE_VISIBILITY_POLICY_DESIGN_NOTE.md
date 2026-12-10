@@ -42,7 +42,7 @@ given. Every open choice below is marked [JOSH]: this note recommends, it does n
 - **Assist exposure.** Native never sends `homeassistant/expose_entity/list` (`security_metadata.py:22`,
   `search/core_contracts.py:106-112`). `get_assistant_exposure` reads one entity's registry entry and projects
   the known assistants' stored `should_expose` (`search/core_contracts.py:106-112`,
-  `native_reads/service.py:507-521`). A `list_entity_registry` lookup (1-50 `entity_ids`, or one `unique_id`)
+  `native_reads/service.py:507-521`). A `list_entity_registry` lookup (1-100 `entity_ids`, or one `unique_id`)
   also serves each row's allowlisted `should_expose` options and its `categories`
   (`tools/compatibility.py:2863-2874`, `2973-2994`, `3020-3021`, `3047-3054`). No native read gives the
   exposure of every entity at once.

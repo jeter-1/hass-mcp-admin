@@ -39,7 +39,7 @@ automation not found and native returns the loaded config (``config_source``
 ``loaded``).
 
 HAMCP-582 (2.14.0 B6) closes the gaps HAMCP-541 named, except ``validation``
-(the repairs read stays a named gap). ``get_entity`` takes a list of up to 50
+(the repairs read stays a named gap). ``get_entity`` takes a list of up to 100
 ids and the ``fields`` and ``attribute_keys`` filters. ``get_automation_config``
 serves ``config_hash`` (only over a stored body the reply does not redact),
 the entity registry row, the category in metadata (not in Core's document),

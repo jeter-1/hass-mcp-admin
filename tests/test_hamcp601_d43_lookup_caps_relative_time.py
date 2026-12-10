@@ -12,6 +12,7 @@ Synthetic values only; nothing is contacted.
 from datetime import datetime, timedelta, timezone
 import ast
 import inspect
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -296,6 +297,48 @@ class HundredIdCapTests(unittest.IsolatedAsyncioTestCase):
     def test_the_default_cap_of_the_shared_helper_is_unchanged(self):
         self.assertEqual(inspect.signature(compatibility._string_list).parameters["max_items"].default,
                          compatibility.MAX_STATE_KEYS)
+
+
+class DocumentedCaps(unittest.TestCase):
+    """HAMCP601-R1-01: the matrix and the design note say what the code now does."""
+
+    def row(self, tool):
+        found = []
+
+        def walk(value):
+            if isinstance(value, dict):
+                if value.get("tool") == tool and "detail" in value:
+                    found.append(value["detail"])
+                for item in value.values():
+                    walk(item)
+            elif isinstance(value, list):
+                for item in value:
+                    walk(item)
+        walk(json.loads((ROOT / "docs" / "read_coverage_matrix.json").read_text(encoding="utf-8")))
+        self.assertEqual(len(found), 1, tool)
+        return found[0]
+
+    def test_the_registry_lookup_row_names_the_hundred_id_cap_not_fifty(self):
+        detail = self.row("list_entity_registry")
+        self.assertIn("entity_ids (1-100", detail)
+        self.assertNotIn("1-50", detail)
+        text = (ROOT / "docs" / "READ_COVERAGE_MATRIX.md").read_text(encoding="utf-8")
+        line = next(l for l in text.splitlines() if l.startswith("| `list_entity_registry` |"))
+        self.assertIn("entity_ids (1-100", line)
+        self.assertNotIn("1-50", line)
+
+    def test_the_history_row_names_the_relative_time_forms(self):
+        detail = self.row("get_history")
+        self.assertIn("relative form", detail)
+        self.assertIn("24h", detail)
+        text = (ROOT / "docs" / "READ_COVERAGE_MATRIX.md").read_text(encoding="utf-8")
+        line = next(l for l in text.splitlines() if l.startswith("| `get_history` |"))
+        self.assertIn("relative form", line)
+
+    def test_the_visibility_design_note_names_the_hundred_id_registry_lookup(self):
+        text = (ROOT / "docs" / "HAMCP_530_NATIVE_VISIBILITY_POLICY_DESIGN_NOTE.md").read_text(encoding="utf-8")
+        self.assertIn("1-100 `entity_ids`", text)
+        self.assertNotIn("1-50 `entity_ids`", text)
 
 
 if __name__ == "__main__":
