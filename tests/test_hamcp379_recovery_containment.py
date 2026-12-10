@@ -62,6 +62,10 @@ FAMILIES = ("fan", "power", "helper_value", "device_configuration")
 OPERATIONS = {"fan": FAN_OPERATIONS, "power": POWER_OPERATIONS,
               "helper_value": HELPER_VALUE_OPERATIONS,
               "device_configuration": DEVICE_CONFIGURATION_OPERATIONS}
+# Lock rows one task holds. The native Core families take the entity and the
+# Home Assistant core rows; there is no ha-mcp provider row (HAMCP-638). Device
+# configuration still takes the third row.
+LOCK_ROWS = {"fan": 2, "power": 2, "helper_value": 2, "device_configuration": 3}
 BOOKKEEPING = ("recovery_claimed", "recovery_locks_transferred", "execution_claim_yielded")
 # The ruled bounds, restated here so a changed constant fails a test.
 CLAIM_BOUND = 8
@@ -161,8 +165,8 @@ class Process:
             await asyncio.sleep(self.hang_seconds)
             raise HomeAssistantTimeoutError(details={"method": "GET", "endpoint_category": "synthetic"})
 
-    async def _before_upstream(self, tool):
-        if tool != "ha_call_service":
+    async def _before_upstream(self, operation):
+        if operation != "call_service":
             await self._read_fault()
 
     def _upstream(self, transport):
@@ -179,7 +183,7 @@ class Process:
         self._upstream(transport)
         self.core = CountingCore(fan_fixtures.Core())
         self.service = fan_fixtures.FanService(
-            root, fan_fixtures.FanProvider(transport, lambda *_: transport.authority),
+            root, transport.provider(fan_fixtures.FanProvider),
             fan_fixtures.FanCoreAuthority(self.core), now=self.now, sleep=asyncio.sleep)
         self.binding = "ordinary_fan_binding"
         self.entity = "fan.synthetic"
@@ -188,13 +192,13 @@ class Process:
         self.digest = fan_fixtures.digest
 
     def _build_power(self, root, applied):
-        transport = power_fixtures.PowerTransport("9.2.0")
+        transport = power_fixtures.PowerTransport()
         if applied:
             transport.states["light.synthetic"].update(state="on", last_updated="synthetic-revision-2")
         self._upstream(transport)
         self.core = CountingCore(fan_fixtures.Core())
         self.service = power_fixtures.PowerService(
-            root, power_fixtures.PowerProvider(transport, lambda *args: transport.authority),
+            root, transport.provider(power_fixtures.PowerProvider),
             power_fixtures.PowerCoreAuthority(self.core), now=self.now, sleep=asyncio.sleep)
         self.binding = "ordinary_power_binding"
         self.entity = "light.synthetic"
@@ -203,7 +207,7 @@ class Process:
         self.digest = power_fixtures.digest
 
     def _build_helper_value(self, root, applied):
-        transport = helper_fixtures.HelperTransport("9.2.0")
+        transport = helper_fixtures.HelperTransport()
         if applied:
             transport.states["input_boolean.synthetic"].update(state="on", last_updated="synthetic-revision-2")
         self._upstream(transport)
@@ -213,7 +217,7 @@ class Process:
             return deepcopy(helper_fixtures.OPAQUE_ONLY)
 
         self.service = helper_fixtures.HelperService(
-            root, helper_fixtures.HelperProvider(transport, lambda *args: transport.authority),
+            root, transport.provider(helper_fixtures.HelperProvider),
             helper_fixtures.HelperCoreAuthority(self.core), now=self.now, sleep=asyncio.sleep,
             dependency_reader=dependency_reader)
         self.binding = "ordinary_helper_value_binding"
@@ -283,20 +287,18 @@ class Process:
                 raise ProcessLoss()
             peer.call_service = die
             return
-        transport, original = self.transport, self.transport.execute_read
+        transport = self.transport
+        original = transport.ws.command
 
-        async def execute_read(tool, args, *, catalog_validator, before_dispatch, **kwargs):
-            if tool != "ha_call_service":
-                return await original(tool, args, catalog_validator=catalog_validator,
-                                      before_dispatch=before_dispatch, **kwargs)
-
-            async def die():
-                await before_dispatch()  # the durable dispatch intent is committed here
-                transport.writes += 1
-                raise ProcessLoss()
-            return await original(tool, args, catalog_validator=catalog_validator,
-                                  before_dispatch=die, **kwargs)
-        transport.execute_read = execute_read
+        async def command(payload):
+            if payload.get("type") != "call_service":
+                return await original(payload)
+            # The provider has already committed the durable dispatch intent
+            # (its ``before`` callback ran) and crossed the send boundary.
+            transport.writes += 1
+            transport.sent.append(deepcopy(payload))
+            raise ProcessLoss()
+        transport.ws.command = command
 
     def acknowledge_without_effect(self):
         """The write is acknowledged but the entity never changes."""
@@ -428,7 +430,7 @@ class Scenario(unittest.TestCase):
         self.assertFalse(record.terminal)
         recorded = sorted(token["generation"] for token in record.lock_tokens)
         stored = sorted(row[2] for row in dying.lock_rows(task_id))
-        self.assertEqual(len(stored), 3)
+        self.assertEqual(len(stored), LOCK_ROWS[dying.family])
         self.assertFalse(set(recorded) & set(stored))
         self.assertEqual((dying.writes(), dying.dispatches), (0, 0))
 
@@ -460,7 +462,7 @@ class Scenario(unittest.TestCase):
             self.loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
         self.addCleanup(stop)
 
-    async def sweep(self, process, task_id, *, limit, expect=None, rows=3):
+    async def sweep(self, process, task_id, *, limit, expect=None, rows=None):
         """Run the recovery loop in the foreground until the task is terminal.
 
         After every pass: this process has dispatched nothing beyond ``expect``,
@@ -468,6 +470,7 @@ class Scenario(unittest.TestCase):
         a task that is not terminal still holds all of its locks.
         """
         expect = expect or {"writes": 0, "dispatches": 0}
+        rows = LOCK_ROWS[process.family] if rows is None else rows
         stop = self.loop.time() + limit
         passes = most = 0
         while True:
@@ -947,7 +950,7 @@ class ContainmentContract:
                          ["recovery_claimed", "execution_claim_yielded"])
         self.assertEqual(counted_claims(record.events), 1)
         held = process.lock_rows(task_id)
-        self.assertEqual((len(held), any(row[4] for row in held)), (3, False))
+        self.assertEqual((len(held), any(row[4] for row in held)), (LOCK_ROWS[process.family], False))
         projected = self.projected_claims(process, collector)
         self.assertEqual(sorted({entry["event_sequence"] for entry in projected}),
                          claim_sequences(record))
@@ -980,7 +983,7 @@ class ContainmentContract:
             self.assertEqual((process.writes(), process.dispatches, record.dispatch_count),
                              (0, 0, 1))
             held = process.lock_rows(task_id)
-            self.assertEqual((len(held), any(row[4] for row in held)), (3, False))
+            self.assertEqual((len(held), any(row[4] for row in held)), (LOCK_ROWS[process.family], False))
             await asyncio.sleep(SWEEP_SECONDS)
 
     @virtual
@@ -1094,7 +1097,7 @@ class ContainmentContract:
                          (MAX_EXECUTION_EVENTS, False, 1))
         self.assertNotIn(BOUND_REASON, all_codes(record))
         self.assertFalse([code for code in all_codes(record) if "dropped" in code])
-        self.assertEqual(len(process.lock_rows(task_id)), 3)
+        self.assertEqual(len(process.lock_rows(task_id)), LOCK_ROWS[process.family])
         self.assertEqual((process.writes(), process.dispatches), (0, 0))
 
     async def normal_flows(self, *, containment):
@@ -1210,7 +1213,7 @@ class ContainmentContract:
         other, held = await self.observing_live_task(
             self.process(next(family for family in FAMILIES if family != self.family)))
         theirs = other.lock_rows(held.task_id)
-        self.assertEqual(len(theirs), 3)
+        self.assertEqual(len(theirs), LOCK_ROWS[other.family])
         run = await self.sweep(process, task_id, limit=600, rows=0)
         record = process.record(task_id)
         self.assertEqual((record.terminal, record.normalized_outcome,
@@ -1282,7 +1285,7 @@ class ContainmentContract:
         self.assertEqual((record.terminal, record.task_state, record.dispatch_count,
                           process.writes() if how != "cancelled" else 0),
                          (True,) + expected)
-        self.assertEqual(len(process.lock_rows(task_id)), 3)
+        self.assertEqual(len(process.lock_rows(task_id)), LOCK_ROWS[process.family])
         return process, task_id, failing
 
     async def assert_sweep_frees_leftover_rows(self, how):
@@ -1541,7 +1544,7 @@ class ContainmentContract:
     @virtual
     async def test_expired_rows_of_the_task_do_not_hold_off_the_bound_settlement(self):
         process, task_id = await self.awaiting_recovery()
-        self.assertEqual(len(process.lock_rows(task_id)), 3)
+        self.assertEqual(len(process.lock_rows(task_id)), LOCK_ROWS[process.family])
         await self.settle_without_a_handle(process, task_id)
 
     @virtual
@@ -1550,7 +1553,7 @@ class ContainmentContract:
         self.release_rows(process, task_id)
         other, held = await self.observing_live_task(self.other_family())
         theirs = other.lock_rows(held.task_id)
-        self.assertEqual(len(theirs), 3)
+        self.assertEqual(len(theirs), LOCK_ROWS[other.family])
         await self.settle_without_a_handle(process, task_id)
         self.assertEqual(other.lock_rows(held.task_id), theirs)
 
@@ -2181,7 +2184,7 @@ class ContainmentContract:
         self.assertEqual((record.terminal, record.normalized_outcome),
                          (True, "manual_review_required"))
         rows = process.lock_rows(task_id)
-        self.assertEqual((len(rows), any(row[4] for row in rows)), (3, False))
+        self.assertEqual((len(rows), any(row[4] for row in rows)), (LOCK_ROWS[process.family], False))
         store = tree_digest(self.root)
         await process.service.read_task(task_id)
         out = await self.tool_read(task_id, process)
@@ -2243,13 +2246,13 @@ class ContainmentContract:
         record = dying.record(task_id)
         self.assertFalse(record.terminal)
         self.assertEqual(record.lock_tokens, [])
-        self.assertEqual(len(dying.lock_rows(task_id)), 3)
+        self.assertEqual(len(dying.lock_rows(task_id)), LOCK_ROWS[dying.family])
         process = self.process()
         await asyncio.sleep(205)
         await process.service.recover_once()
         record = process.record(task_id)
         self.assertEqual((record.terminal, record.task_state), (True, "cancelled_pre_dispatch"))
-        self.assertEqual(len(process.lock_rows(task_id)), 3)
+        self.assertEqual(len(process.lock_rows(task_id)), LOCK_ROWS[process.family])
         await asyncio.sleep(SWEEP_SECONDS)
         await process.service.recover_once()
         self.assertEqual(process.lock_rows(task_id), [])

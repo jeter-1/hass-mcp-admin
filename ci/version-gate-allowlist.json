@@ -4,52 +4,6 @@
   "entries": [
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-      "symbol": "CAPABILITY_PROVIDER_MATRIX.typed_fan_execution.core_applicability",
-      "literals": {
-        "2026.9.2": 1
-      },
-      "finding": "label",
-      "reason": "core_applicability label naming the legacy Core 2026.9.2 receipt path",
-      "expiry": "Phase 3 (fan/power/helper native)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-      "symbol": "CAPABILITY_PROVIDER_MATRIX.typed_power_execution.core_applicability",
-      "literals": {
-        "2026.9.2": 1
-      },
-      "finding": "label",
-      "reason": "core_applicability label naming the legacy Core 2026.9.2 receipt path",
-      "expiry": "Phase 3 (fan/power/helper native)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-      "symbol": "CAPABILITY_PROVIDER_MATRIX.yaml_configuration_read.security_justification",
-      "literals": {
-        "8.4.3": 2,
-        "8.5.0": 2,
-        "9.1.0": 2,
-        "9.1.2": 2
-      },
-      "finding": "history",
-      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
-      "expiry": "Phase 6 (ha-mcp removal)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
-      "symbol": "CAPABILITY_PROVIDER_MATRIX.yaml_configuration_read.trust_profile",
-      "literals": {
-        "8.4.3": 1,
-        "8.5.0": 1,
-        "9.1.0": 1,
-        "9.1.2": 1
-      },
-      "finding": "history",
-      "reason": "Retained literal that records, labels or describes history and does not select authority, dispatch or admission (2.15 R1-2 review of this row by name and use)",
-      "expiry": "Phase 6 (ha-mcp removal)"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
       "symbol": "_platform_read_profile",
       "literals": {
         "8.4.3": 1,
@@ -102,6 +56,7 @@
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/configuration_definitions/naming.py",
       "symbol": "SLUGIFY_PIN",
       "literals": {
+        "2026.11.3": 1,
         "9.1.3": 1
       },
       "finding": "pin",
@@ -110,14 +65,26 @@
       "basis": "pin: copied-source version from the Core 2026.11.3 package_constraints.txt; a provenance pin, never compared with a runtime version"
     },
     {
+      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/configuration_definitions/schemas.py",
+      "symbol": "CORE_PIN",
+      "literals": {
+        "2026.11.3": 1
+      },
+      "finding": "pin",
+      "reason": "Exact Core the compiled profile was reviewed against; unchanged by the 2026.12.1 rotation (HAMCP-663), which leaves the 2026.11.3 reference untouched",
+      "expiry": "Next configuration-definitions profile review for a later Core (not part of HAMCP-663)",
+      "basis": "pin: the signed Core registry and capability checks gate which Core runs this reader; core_version(reference, running) only reports the reference beside the running Core (HAMCP-648) and selects nothing by itself"
+    },
+    {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/dashboard_analysis/rules.py",
       "symbol": "FRONTEND_BY_CORE",
       "literals": {
-        "2026.11.0": 1
+        "2026.11.0": 1,
+        "2026.11.3": 1
       },
       "finding": "pin",
-      "reason": "Exact Core to reviewed-frontend map (HAMCP-444): 2026.11.0 stays listed after the 2026.12.0 rotation (HAMCP-656) because it is the reviewed profile pin, not a support-window claim",
-      "expiry": "Next dashboard-analysis frontend review that re-reviews or retires the 2026.11.0 frontend (a 2026.12 frontend row is not part of HAMCP-656)",
+      "reason": "Exact Core to reviewed-frontend map (HAMCP-444): 2026.11.0 and 2026.11.3 stay listed after the 2026.12.0 rotation (HAMCP-656) and the 2026.12.1 rotation (HAMCP-663) because they are reviewed profile pins, not support-window claims",
+      "expiry": "Next dashboard-analysis frontend review that re-reviews or retires the 2026.11.0 and 2026.11.3 frontends (a 2026.12 frontend row is not part of HAMCP-656 or HAMCP-663)",
       "basis": "pin: frontend_profile_basis uses an exact listed Core's own frontend, a newer Core the newest listed release at or below it with the basis reported as newest-at-or-below, and an older or unparseable Core keeps the profile commit with the default rules off; this row selects no other frontend"
     },
     {
@@ -495,6 +462,17 @@
       "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
+      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/history_slices/native.py",
+      "symbol": "CONTRACT",
+      "literals": {
+        "2026.11.3": 1
+      },
+      "finding": "pin",
+      "reason": "Contract label of the reviewed Core read, unchanged by the 2026.12.1 rotation (HAMCP-663)",
+      "expiry": "Next history-slices contract review for a later Core (not part of HAMCP-663)",
+      "basis": "pin: the reviewed Core read contract string is hashed into the page cursor digest (history_slices/service.py) and reported as provenance; the reader runs on any Core the capability checks admit, so this selects no Core"
+    },
+    {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/incident_logs/contracts.py",
       "symbol": "SUPERVISOR_PIN",
       "literals": {
@@ -732,28 +710,6 @@
       "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
     },
     {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_fan.py",
-      "symbol": "ENTRY",
-      "literals": {
-        "8.4.3": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_fan.py",
-      "symbol": "FanProvider._authority",
-      "literals": {
-        "8.4.3": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_history_9_1.py",
       "symbol": "PROJECTION_ID",
       "literals": {
@@ -787,39 +743,6 @@
         "8.6.0": 1,
         "9.1.0": 1,
         "9.1.2": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
-      "symbol": "UpstreamReadGateway.fan_provider_authority_token",
-      "literals": {
-        "8.4.3": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
-      "symbol": "UpstreamReadGateway.helper_value_provider_authority_token",
-      "literals": {
-        "8.4.3": 1
-      },
-      "finding": "pin",
-      "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
-      "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
-      "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
-    },
-    {
-      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
-      "symbol": "UpstreamReadGateway.power_provider_authority_token",
-      "literals": {
-        "8.4.3": 1
       },
       "finding": "pin",
       "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
@@ -933,6 +856,28 @@
       "reason": "Exact-version table that still selects or checks a release (2.15 R1-2): kept with its ha-mcp or legacy contract",
       "expiry": "Phase 6 (ha-mcp removal, 2.16 per D11)",
       "basis": "pin: ha-mcp exact release registry, adapters and contracts are unchanged in 2.15 (D11) and removed with ha-mcp in 2.16; a version outside these tables is refused or has no adapter, so no other ha-mcp is admitted by this row"
+    },
+    {
+      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/recorder_settings/entity_filter.py",
+      "symbol": "CORE_PIN",
+      "literals": {
+        "2026.11.3": 1
+      },
+      "finding": "pin",
+      "reason": "Exact Core the compiled profile was reviewed against; unchanged by the 2026.12.1 rotation (HAMCP-663), which leaves the 2026.11.3 reference untouched",
+      "expiry": "Next recorder-settings profile review for a later Core (not part of HAMCP-663)",
+      "basis": "pin: the signed Core registry and capability checks gate which Core runs this reader; core_version(reference, running) only reports the reference beside the running Core (HAMCP-648) and selects nothing by itself"
+    },
+    {
+      "path": "hass_mcp_engineering_beta/ha_mcp_engineering/statistics_read/native.py",
+      "symbol": "CONTRACT",
+      "literals": {
+        "2026.11.3": 1
+      },
+      "finding": "pin",
+      "reason": "Contract label of the reviewed Core read, unchanged by the 2026.12.1 rotation (HAMCP-663)",
+      "expiry": "Next statistics-read contract review for a later Core (not part of HAMCP-663)",
+      "basis": "pin: the reviewed Core read contract string is exposed as the reader's `contract` attribute and its provenance; the reader runs on any Core the capability checks admit, so this selects no Core"
     },
     {
       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py",

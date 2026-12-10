@@ -1016,7 +1016,7 @@ absence instead of recording A4 reads. Finding 4's coverage limits stay;
 without A3, HA-run OTBRs appear only as A2 border-router neighbours, which
 the existing `coverage.border_routers` statement already covers.
 
-## 14. HAMCP-601 (D32, 2.16.0): `matter/node_diagnostics` as a separate opt-in read
+## 15. HAMCP-601 (D32, 2.16.0): `matter/node_diagnostics` as a separate opt-in read
 
 **Josh's 2026-11-08 exclusion of `matter/node_diagnostics` (item 16, A4) is
 reversed for one purpose only.** On 2026-12-08 Josh answered "a" to D32: admit
@@ -1029,8 +1029,11 @@ loses nothing (HAMCP-601, goal D2).
   `never_sent` stay exactly as they are: they state what *this lane* never
   sends, and that remains true. The signed profile fingerprint and its
   registry, evidence and test pins are therefore untouched.
-- **Opt-in.** Only `get_device include_matter_diagnostics=true` reads it; the
-  default `get_device` never does. One device per call, never in a loop.
+- **Opt-in.** The `get_device include_matter_diagnostics=true` opt-in arrives
+  with the wiring PR; this change adds the read and no caller, and a test pins
+  that nothing in production code calls it. When wired, only that flag may read
+  it and the default `get_device` never does. One device per call, never in a
+  loop.
 - **Fields (HAMCP-319 cuts).** `network_type`, `node_type`, `available`,
   `network_name`, `mac_address`, `active_fabric_index`, `active_fabrics`
   (`fabric_index`, `fabric_id`, `vendor_id`, `vendor_name`, `fabric_label`;

@@ -48,9 +48,9 @@ from .integrity import CONFIGURATION_INTEGRITY_ANALYSIS
 from .incident import INCIDENT_CORRELATION
 from .handoff import HANDOFF_GENERATION
 from .routing import AuthenticatedMcpGateway
+from .providers.core_dashboard import CORE_DASHBOARD, GovernedDashboardProvider
 from .providers.upstream_dashboard import UPSTREAM_DASHBOARD
 from .providers.upstream_read_gateway import UPSTREAM_READ_GATEWAY
-from .providers.operational_backup import UPSTREAM_OPERATIONAL_BACKUP
 from .providers.operational_lifecycle import (
     UPSTREAM_OPERATIONAL_LIFECYCLE,
 )
@@ -226,6 +226,7 @@ def create_application(
     from .history_slices.native import reader_factory as history_reader_factory
     from .search.core_reads import CoreReadSession
     from .tools.search import SEARCH
+    from .search import config_files
     server = get_registered_server()
     audit = AuditLogger(
         settings.audit_path,
@@ -240,11 +241,12 @@ def create_application(
     )
     INTEGRATION_INSPECTION.configure(HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings)
     BACKUP_INVENTORY.configure(HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings)
-    # HAMCP-132: the YAML reader route is captured per request; before
-    # admission the factory returns None and the source is unavailable.
+    # HAMCP-132/642: the native YAML reader (the configuration mount), one
+    # fixed path set per purpose; no upstream route is involved.
     RECORDER_SETTINGS.configure(
         HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings,
-        yaml_reader_factory=lambda: UPSTREAM_READ_GATEWAY.yaml_config_reader(audit=audit),
+        yaml_reader_factory=lambda: config_files.native_yaml_config_reader(
+            audit=audit, purpose="recorder_settings", known_secrets=SEARCH.known_secrets),
     )
     # HAMCP-232/145 §4b: dormant until a signed registry admits the profile.
     SCRIPT_TRACES.configure(HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings)
@@ -258,8 +260,8 @@ def create_application(
                                     CORE_READMISSION, settings)
     CONFIGURATION_DEFINITIONS.configure(
         HomeAssistantRestClient(settings), HomeAssistantWebSocketClient(settings), CORE_READMISSION, settings,
-        yaml_reader_factory=lambda: UPSTREAM_READ_GATEWAY.yaml_config_reader(
-            audit=audit, purpose="configuration_definitions"),
+        yaml_reader_factory=lambda: config_files.native_yaml_config_reader(
+            audit=audit, purpose="configuration_definitions", known_secrets=SEARCH.known_secrets),
     )
     AUTOMATION_BASELINE_CAPTURE.configure(settings, CORE_READMISSION)
     # HAMCP-225: no I/O here; the trace watch poller starts with the listeners
@@ -301,7 +303,6 @@ def create_application(
         ),
         core_runtime=CORE_READMISSION,
     )
-    UPSTREAM_OPERATIONAL_BACKUP.configure(settings)
     UPSTREAM_OPERATIONAL_LIFECYCLE.configure(settings)
 
     def operational_runtime_snapshot():
@@ -359,17 +360,25 @@ def create_application(
         }
 
     UPSTREAM_DASHBOARD.configure(settings)
+    # HAMCP-640: dashboard reads are Core's own, under one CoreReadSession.
+    CORE_DASHBOARD.configure(
+        settings,
+        lambda reads: CoreReadSession(
+            HomeAssistantRestClient(settings), HomeAssistantWebSocketClient(settings),
+            CORE_READMISSION, reads,
+        ),
+    )
     from .dashboard_analysis.runtime import DASHBOARD_ANALYSIS
-    DASHBOARD_ANALYSIS.configure(settings, CORE_READMISSION, UPSTREAM_DASHBOARD)
+    DASHBOARD_ANALYSIS.configure(settings, CORE_READMISSION, CORE_DASHBOARD)
     GOVERNANCE.configure(
         settings,
         audit,
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        UPSTREAM_OPERATIONAL_BACKUP,
+        None,
         UPSTREAM_OPERATIONAL_LIFECYCLE,
         runtime_snapshot=operational_runtime_snapshot,
-        dashboard_provider=UPSTREAM_DASHBOARD,
+        dashboard_provider=GovernedDashboardProvider(UPSTREAM_DASHBOARD, CORE_DASHBOARD),
         core_runtime=CORE_READMISSION,
     )
     DEPENDENCY_ANALYSIS.configure(
@@ -438,11 +447,15 @@ def create_application(
     )
     # HAMCP-264: the reviewed YAML reader under its own dependency_index purpose, diagnostic only.
     DEPENDENCY_ANALYSIS.require().index.provider.yaml_reader_factory = (
-        lambda: UPSTREAM_READ_GATEWAY.yaml_config_reader(audit=audit, purpose="dependency_index")
+        lambda: config_files.native_yaml_config_reader(
+            audit=audit, purpose="dependency_index", known_secrets=SEARCH.known_secrets)
     )
-    FAN_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
-    POWER_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
-    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, UPSTREAM_READ_GATEWAY, audit=audit)
+    FAN_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
+    POWER_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
+    HELPER_VALUE_OPERATIONS.configure(settings, CORE_READMISSION, HomeAssistantRestClient(settings),
+                              HomeAssistantWebSocketClient(settings), audit=audit)
     # HAMCP-297: no safety trigger in production (the empty first-build trigger).
     DEVICE_CONFIGURATION_OPERATIONS.configure(
         settings, CORE_READMISSION, HomeAssistantRestClient(settings),

@@ -31,7 +31,7 @@ from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
 from .projections import (
     calendar_event_identity, project_calendar_event,
-    project_category, project_config_entry, project_config_flow, project_dead_entity, project_group,
+    project_category, project_config_entry, project_config_flow, project_subentries, project_dead_entity, project_group,
     project_helper, project_label, project_person, project_repair, project_resource, project_scene,
     project_todo_item, project_todo_list, project_zone, todo_item_identity,
 )
@@ -973,15 +973,23 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
     """One page of config entries with their state, reason and log level,
     or a closed ``contracts.refusal`` (HAMCP-645).
 
-    Every entry is listed, whatever its state. ``domain`` and ``state``
-    narrow the listing after one ``config_entries/get`` read; an entry's
-    data, options and unique id are never returned. ``log_level`` is the
-    integration domain's effective level from ``logger/log_info``: null
+    Every entry is listed, whatever its state. ``domain``, ``state`` and
+    ``entry_id`` narrow the listing after one ``config_entries/get`` read; an
+    entry's data, options and unique id are never returned. ``log_level`` is
+    the integration domain's effective level from ``logger/log_info``: null
     for a domain Core does not list, and null on every row (with
     ``log_levels_unavailable``) when that read fails.
+
+    ``include_subentries`` (HAMCP-601; requires ``entry_id``, as ha-mcp's
+    ``ha_get_integration``) adds that one entry's subentries from one
+    ``config_entries/subentries/list`` read (admin only in Core). A failed read
+    leaves ``subentries`` null and names ``subentries_unavailable``.
     """
 
     contract = c.CONFIG_ENTRIES
+    wanted_entry, include_subentries = request.get("entry_id"), request.get("include_subentries") == "true"
+    if include_subentries and wanted_entry is None:
+        raise c.refusal("invalid_arguments")
     fingerprint = codec.fingerprint(dict(request.filters))
     position = paging.open_cursor(codec, request.cursor, fingerprint)
     session, entries = await _read(contract, session_factory,
@@ -998,13 +1006,35 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
         reasons |= _source_reasons(levels)
         level_rows = levels.value
     domain, wanted_state = request.get("domain"), request.get("state")
-    rows = ((entry_id, row) for entry_id, row in entries.value.items()
+    rows = [(entry_id, row) for entry_id, row in entries.value.items()
             if (domain is None or row.get("domain") == domain)
-            and (wanted_state is None or row.get("state") == wanted_state))
+            and (wanted_state is None or row.get("state") == wanted_state)
+            and (wanted_entry is None or entry_id == wanted_entry)]
+    subentries = None
+    if include_subentries and rows:
+        try:
+            listed = await session.config_entry_subentries(wanted_entry)
+        except core.CoreReadError:
+            raise c.refusal("authority_unavailable") from None
+        if listed.status == core.UNAVAILABLE:
+            reasons.add("subentries_unavailable")
+        else:
+            reasons |= _source_reasons(listed)
+            fields_, invalid_, own_ = project_subentries(listed.value)
+            # A key outside Core's four on any subentry is drift on this entry.
+            subentries = (fields_, invalid_, own_ | ({"field_drift"} if "field_drift" in listed.partial else set()))
 
     def project(_entry_id, row):
         fields, invalid = project_config_entry(row, level_rows)
-        return fields, invalid, set()
+        own: set[str] = set()
+        if include_subentries:
+            if subentries is None:
+                fields.update(subentry_count=None, subentries=None, subentries_truncated=None)
+            else:
+                extra, extra_invalid, own = subentries
+                fields.update(extra)
+                invalid = sorted({*invalid, *extra_invalid})
+        return fields, invalid, own
 
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,

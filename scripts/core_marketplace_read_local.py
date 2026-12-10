@@ -41,6 +41,7 @@ SOURCE_HASHES = ROOT / "docs/evidence/hamcp290/lane/core-marketplace-source-hash
 ANCHOR_SOURCE_HASHES = {
     "2026.11.3": ROOT / "docs/evidence/hamcp290/lane/core-marketplace-source-hashes-2026.11.3.json",
     "2026.12.0": ROOT / "docs/evidence/hamcp290/lane/core-marketplace-source-hashes-2026.12.0.json",
+    "2026.12.1": ROOT / "docs/evidence/hamcp290/lane/core-marketplace-source-hashes-2026.12.1.json",
 }
 REVIEWED_ANCHORS = frozenset({VERSION, *ANCHOR_SOURCE_HASHES})
 LANE = "ha-2026-11-0-marketplace"

@@ -655,8 +655,18 @@ SANITIZER_SITES = {
     # the same family), and the module's other screens are the delegated
     # configuration read's (providers/upstream_yaml_reader.screen).
     ("search/config_files.py", "_RuleK._identity_kept", "sanitize_untrusted_data"): (1, "delegated"),
+    # HAMCP-642: the raw blueprint source text is sanitized whole, with the
+    # configured secrets, before any caller cut (family "delegated": it is the
+    # replacement of the delegated blueprint source read).
+    ("search/config_files.py", "read_blueprint_source", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/core_logs.py", "CoreLogReader.evidence", "sanitize_log_lines"): (1, "logs"),
     ("providers/operational_lifecycle.py", "_safe_text", "sanitize_untrusted_data"): (1, "governance"),
+    # HAMCP-640: the native dashboard provider sanitizes the same three
+    # outputs (the configuration, the dashboard metadata, a text field) that
+    # the ha-mcp provider's normalizer did.
+    ("providers/core_dashboard.py", "CoreDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
+    ("providers/core_dashboard.py", "CoreDashboardProvider._get_dashboard_config", "sanitize_untrusted_data"): (1, "dashboard"),
+    ("providers/core_dashboard.py", "CoreDashboardProvider._safe_string", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._dashboard_metadata", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider._safe_string", "sanitize_untrusted_data"): (1, "dashboard"),
     ("providers/upstream_dashboard.py", "UpstreamDashboardProvider.get_dashboard_config.normalize", "sanitize_untrusted_data"): (1, "dashboard"),
@@ -664,9 +674,9 @@ SANITIZER_SITES = {
     ("providers/upstream_read_gateway.py", "UpstreamReadGateway._safe_observed_tool_name", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/upstream_read_gateway.py", "UpstreamReadGateway.execute", "sanitize_untrusted_data"): (1, "delegated"),
     ("providers/upstream_read_gateway.py", "UpstreamReadGateway.run_held_read_canary", "sanitize_untrusted_data"): (1, "delegated"),
-    ("providers/upstream_yaml_reader.py", "_sanitizer_rule", "sanitize_untrusted_data"): (1, "delegated"),
-    ("providers/upstream_yaml_reader.py", "project_success", "sanitize_untrusted_data"): (1, "delegated"),
-    ("providers/upstream_yaml_reader.py", "seal", "sanitize_untrusted_data"): (1, "delegated"),
+    ("search/yaml_redaction.py", "_sanitizer_rule", "sanitize_untrusted_data"): (1, "delegated"),
+    ("search/yaml_redaction.py", "project_value", "sanitize_untrusted_data"): (1, "delegated"),
+    ("search/yaml_redaction.py", "seal", "sanitize_untrusted_data"): (1, "delegated"),
     ("recorder_settings/service.py", "RecorderSettingsService._finish", "sanitize_untrusted_data"): (1, "analysis"),
     ("configuration_definitions/service.py", "ConfigurationDefinitionsService._finish", "sanitize_untrusted_data"): (1, "analysis"),
     ("configuration_definitions/credentials.py", "withheld_at_exit", "sanitize_untrusted_data"): (1, "analysis"),
@@ -1288,6 +1298,7 @@ HAMCP191_CHANGED_FILES = (
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_dashboard.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_yaml_reader.py",
+    "hass_mcp_engineering_beta/ha_mcp_engineering/search/yaml_redaction.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/request_context.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/routing.py",
     "hass_mcp_engineering_beta/ha_mcp_engineering/sanitization.py",

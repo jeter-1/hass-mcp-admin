@@ -711,6 +711,34 @@ def project_todo_item_rows(raw: Any) -> ReadResult:
     return _finished(name, tuple(kept), partial)
 
 
+_SUBENTRY_KEYS = frozenset({"subentry_id", "subentry_type", "title", "unique_id"})
+
+
+def project_config_entry_subentries(raw: Any) -> ReadResult:
+    """HAMCP-601: one entry's ``config_entries/subentries/list`` reply as a
+    tuple of rows in Core's order, for ``list_config_entries``. A reply that
+    is not a list is invalid; a key outside Core's four is drift; a row that
+    is not a mapping is kept as ``INVALID`` (a withheld, positioned row) and
+    is drift. The projection layer checks each field it returns."""
+
+    name = "config_entry_subentries"
+    if type(raw) is not list:
+        return _unavailable(name, "invalid_response")
+    if len(raw) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(raw))
+    partial: set[str] = set()
+    kept = []
+    for row in raw:
+        if type(row) is not dict:
+            kept.append(INVALID)
+            partial.add("field_drift")
+            continue
+        if not set(row) <= _SUBENTRY_KEYS:
+            partial.add("field_drift")
+        kept.append(MappingProxyType(dict(row)))
+    return _finished(name, tuple(kept), partial)
+
+
 def _plain_int(value: Any) -> bool:
     return type(value) is int
 
@@ -1085,8 +1113,13 @@ class CoreReadSession:
             reason = "timeout"
         except HomeAssistantUnavailableError:
             reason = "home_assistant_unavailable"
-        except HomeAssistantApiError:
-            reason = "command_failed"
+        except HomeAssistantApiError as exc:
+            details = getattr(exc, "details", None)
+            reason = (
+                "response_too_large"
+                if isinstance(details, dict) and details.get("reason") == "response_too_large"
+                else "command_failed"
+            )
         except Exception:
             # Exception text and provider values never enter a result.
             reason = "source_unavailable"
@@ -1288,6 +1321,16 @@ class CoreReadSession:
         raw, reason = await self._dispatch(lambda: self.client.command(payload))
         return self._record(_unavailable(name, reason) if reason else project_todo_item_rows(raw))
 
+    async def config_entry_subentries(self, entry_id) -> ReadResult:
+        """HAMCP-601: one config entry's subentry list, one
+        ``config_entries/subentries/list`` read with only its ``entry_id``."""
+
+        name = "config_entry_subentries"
+        self._declared(name, "subentry_rows")
+        payload = c.config_entry_subentries_payload(entry_id)
+        raw, reason = await self._dispatch(lambda: self.client.command(payload))
+        return self._record(_unavailable(name, reason) if reason else project_config_entry_subentries(raw))
+
     async def calendar_events(self, entity_id, start, end) -> ReadResult:
         """HAMCP-645: one calendar's events in one window, one GET of the
         calendar events route."""
@@ -1330,9 +1373,10 @@ class CoreReadSession:
 
     async def matter_node_diagnostics(self, device_id) -> ReadResult:
         """HAMCP-601 (D32): one Matter node's diagnostics, one
-        ``matter/node_diagnostics`` read for one device registry id. Only a
-        caller that asked for them (``get_device include_matter_diagnostics``)
-        calls this; there is no loop and no default caller."""
+        ``matter/node_diagnostics`` read for one device registry id. No
+        production code calls this yet. The ``get_device`` opt-in arrives with
+        the wiring PR; then only ``include_matter_diagnostics=true`` may call
+        it, once per device, never in a loop and never by default."""
 
         name = "matter_node_diagnostics"
         self._declared(name, "matter_node_diagnostics")
@@ -1430,6 +1474,60 @@ class CoreReadSession:
             return self._record(_unavailable(name, reasons[0] if reasons else "command_failed"))
         partial = {"item_failures"} if failed else set()
         return self._record(_finished(name, MappingProxyType(scores), partial, items=items))
+
+    async def dashboard_rows(self) -> ReadResult:
+        """HAMCP-640: Core's whole dashboard list, each row as Core sent it.
+
+        ``value`` is the tuple of the mapping rows in Core's order. The
+        default dashboard Core always holds is not listed. A row that is not
+        a mapping is dropped and makes the result partial (``malformed_rows``);
+        the provider decides which fields of a row it reports.
+        """
+
+        name = "dashboards"
+        read = self._declared(name, "rows")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        if reason:
+            return self._record(_unavailable(name, reason))
+        if type(raw) is not list:
+            return self._record(_unavailable(name, "invalid_response"))
+        if len(raw) > c.MAX_ITEMS:
+            # The body is withheld; only its length is reported.
+            return self._record(ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded",
+                                           observed=len(raw)))
+        rows = tuple(row for row in raw if type(row) is dict)
+        partial = {"malformed_rows"} if len(rows) != len(raw) else set()
+        return self._record(_finished(name, rows, partial, len(raw) - len(rows)))
+
+    async def dashboard_body(self, target) -> ReadResult:
+        """HAMCP-640: one ``lovelace/config`` body (``None`` is the default
+        dashboard), kept whole.
+
+        ``items[target]`` is ``read`` with the mapping in ``value``, or
+        ``not_found`` (Core's ``config_not_found``: an unknown dashboard or
+        one with no saved configuration) with no value. Any other outcome is
+        unavailable. No ``force`` is sent.
+        """
+
+        name = "dashboard_config"
+        self._declared(name, "config")
+        payload = c.config_payload(target)
+        raw, reason = await self._dispatch(lambda: self.client.command_batch([payload]))
+        if reason is None and (type(raw) is not list or len(raw) != 1):
+            reason = "invalid_response"
+        if reason:
+            return self._record(_unavailable(name, reason))
+        outcome = raw[0]
+        if type(outcome) is not tuple or len(outcome) != 2:
+            return self._record(_unavailable(name, "invalid_response"))
+        ok, value = outcome
+        if ok is True:
+            if type(value) is not dict:
+                return self._record(_unavailable(name, "invalid_response"))
+            return self._record(_finished(name, value, set(), items={target: "read"}))
+        if ok is False and value == "config_not_found":
+            return self._record(_finished(name, None, set(), items={target: "not_found"}))
+        return self._record(_unavailable(name, "command_failed"))
 
 
 def _config_outcome(outcome: Any, measure: Callable[[dict], int]) -> tuple[str, int | None]:

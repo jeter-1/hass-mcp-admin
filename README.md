@@ -92,8 +92,8 @@ Responses are bounded and paginated. See
 `control_fan` handles one exact `turn_on`, `turn_off` or `set_percentage`
 request for one fan under ordinary authenticated connector authorization. The
 assistant generates and reuses the operation ID; no configuration plan or panel
-approval is involved. It requires an admitted ha-mcp provider and exact Core
-authority, and reports authoritative task state with exact state and
+approval is involved. It reads and writes Core directly (no ha-mcp provider) under signed
+Core authority, and reports authoritative task state with exact state and
 percentage read-back. An uncertain outcome is reconciled read-only, never
 blindly retried, and keeps the fan protected until it is resolved.
 Verification reflects Home Assistant state, not independent physical feedback.
@@ -102,8 +102,8 @@ See [typed fan control](docs/TYPED_FAN_CONTROL.md).
 ## Ordinary light and switch requests
 
 `control_power` handles one exact ON or OFF request for one light or switch
-under ordinary authenticated connector authorization, with the same provider,
-Core authority and read-back requirements. Toggle, brightness, color, bulk
+under ordinary authenticated connector authorization, with the same direct
+Core provider, Core authority and read-back requirements. Toggle, brightness, color, bulk
 targets, other domains and generic service calls are outside this tool. Power
 can affect critical loads, groups and other consumers, and a light turned on
 may restore integration defaults; these consequences are disclosed, not
