@@ -702,6 +702,10 @@ SANITIZER_SITES = {
     # HAMCP-592 PR-6: get_blueprint's parsed fields and, per Q-N 1, its source text.
     ("tools/compatibility.py", "_blueprint_reply", "sanitize_untrusted_data"): (2, "analysis"),
     ("tools/compatibility.py", "get_error_log.action", "sanitize_untrusted_data"): (1, "logs"),
+    # HAMCP-646: render_template redacts Core's rendered text, the echoed template and
+    # the listeners at the one reply exit (same family as get_blueprint's reply: Core
+    # content shown to the caller, not a log line).
+    ("tools/compatibility.py", "_redact_template_reply", "sanitize_untrusted_data"): (1, "analysis"),
     ("tools/governance.py", "_identifier_is_safe", "sanitize_untrusted_data"): (1, "identifier"),
     ("trace_normalization.py", "fetch_normalized_trace_list", "sanitize_untrusted_data"): (1, "analysis"),
     ("trace_normalization.py", "sanitize_trace_detail", "sanitize_untrusted_data"): (1, "analysis"),
