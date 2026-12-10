@@ -317,90 +317,9 @@ class EngineTests(Readers):
     """The W3 engine over the gateway's readers: the scan pages, merges and
     discloses exactly as with injected readers."""
 
-    async def test_the_helper_scan_pages_through_the_gateway(self):
-        # HAMCP-501 W6 S1: a normal install is one call per 150 rows; the
-        # second page's rows rank first.
-        rows = [flow(index, score=95 if index >= PAGE else 90 - index % 5)
-                for index in range(PAGE + 32)]
-        self.serve("helper", pages_of("helper", rows))
-        pages = -(-len(rows) // PAGE)
-        self.assertGreater(pages, 1)
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual(self.sent(), [("ha_search", arguments(page=page)) for page in range(pages)])
-        self.assertEqual(result["config_total_matches"], PAGE + 32)
-        self.assertEqual(len(result["helpers"]), 10)
-        self.assertEqual([row["score"] for row in result["helpers"]], [95] * 10)
-        self.assertEqual(reasons_of(result), {("paged", "config", "more_matches"): PAGE + 22})
-        audits = self.audits()
-        self.assertEqual([record["offset"] for record in audits], [page * PAGE for page in range(pages)])
-        self.assertEqual([record["limit"] for record in audits], [PAGE] * pages)
-        for record in audits:
-            self.assertEqual(set(record), AUDIT_KEYS)
-            self.assertEqual({key: record[key] for key in ("event", "parent_request_id", "provider",
-                                                           "upstream_tool", "search_type", "result_status",
-                                                           "failure_category", "provider_dispatch_count",
-                                                           "fallback_occurred", "upstream_version")},
-                             {"event": "search_subcall_page_read",
-                              "parent_request_id": self.telemetry.request_id, "provider": gw.PROVIDER_ID,
-                              "upstream_tool": "ha_search", "search_type": "helper",
-                              "result_status": "success", "failure_category": None,
-                              "provider_dispatch_count": 1, "fallback_occurred": False,
-                              "upstream_version": "9.2.0"})
-        self.assertEqual(len({record["request_id"] for record in audits} | {self.telemetry.request_id}),
-                         pages + 1)
-        for child in self.children:
-            self.assertIsNot(child, self.telemetry)
-            self.assertEqual(child.tool_name, "search_subcall_page_read")
-            self.assertEqual(child.caller_id, "synthetic_authenticated_caller")
-            self.assertEqual(child.audit_context["parent_request_id"], self.telemetry.request_id)
-            self.assertEqual(child.upstream_active_requests, 0)
-        self.assertIs(current_telemetry(), self.telemetry)
 
-    async def test_storage_rows_are_dropped_and_withheld_names_counted(self):
-        storage = flow(0, entity_id="input_boolean.kitchen_mode", helper_type="input_boolean",
-                       name="Kitchen mode")
-        self.serve("helper", [reply_of(body("helper", [storage, flow(1, entry_id="01JSYNTHETIC",
-                                                                    config="Kitchen body")]))])
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual([row["entity_id"] for row in result["helpers"]], ["sensor.kitchen_flow_1"])
-        # HAMCP-447: the flow helper's entry_id is served; its withheld
-        # configuration is counted, never shown.
-        self.assertEqual(result["helpers"][0]["entry_id"], "01JSYNTHETIC")
-        self.assertEqual(result["fields_withheld"], 1)
-        self.assertNotIn("Kitchen body", json.dumps(result))
 
-    async def test_a_type_not_searched_sends_nothing(self):
-        # HAMCP-501 W6 S1 b+: every configuration type pages through the
-        # gateway, so a page is sent only for a type the call searches. X1: a
-        # domain intent skips configuration search without an explicit
-        # search_types.
-        await self.go(query="kitchen", domain_filter="light")
-        self.assertEqual(self.transport.calls, 0)
-        self.audit.write.assert_not_called()
-        await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual(self.sent(), [("ha_search", arguments())])
-        self.transport.sent.clear()
-        # The default types are automation, script, scene and helper; not
-        # dashboard. HAMCP-537: only the helper type is a sub-call, so a
-        # default search sends one helper page and no probe.
-        await self.go(query="kitchen")
-        self.assertEqual(self.sent(), [("ha_search", arguments())])
 
-    async def test_a_failed_page_is_incomplete_and_native_dashboards_are_served(self):
-        # HAMCP-447: a failed helper page leaves that sub-call incomplete; the
-        # native dashboard search is served.
-        native_dashboards(self.values)
-        self.served[("helper", 0)] = {"isError": True, "content": [{"type": "text", "text": MARKER}]}
-        result = await self.go(query="kitchen", search_types=["dashboard", "helper"])
-        self.assertEqual(reasons_of(result),
-                         {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-        self.assertEqual(result["helpers"], [])
-        self.assertEqual([row["url_path"] for row in result["dashboards"]], ["synthetic-board"])
-        self.assertNotIn(MARKER, json.dumps(result))
-        self.assertNotIn(MARKER, json.dumps(self.audits()))
-        statuses = {record["search_type"]: (record["result_status"], record["failure_category"])
-                    for record in self.audits()}
-        self.assertEqual(statuses, {"helper": ("failed_or_cancelled", "upstream_error")})
 
     async def test_a_page_too_large_is_read_again_in_smaller_pages(self):
         # HAMCP-501 W6 S1 (an architect decision): six rows too large together
@@ -435,23 +354,6 @@ class EngineTests(Readers):
                          [row["entity_id"] for row in outcome.rows])
         self.assertEqual(single.total, outcome.total)
 
-    async def test_a_row_too_large_for_a_page_of_one_is_incomplete(self):
-        first = [flow(index) for index in range(PAGE)]
-        # One row whose name alone, UTF-8 encoded, exceeds the gateway's 52,000
-        # bytes: read once at each ladder size, then incomplete; the rows
-        # before it are kept.
-        large = flow(PAGE, name=w3.PageSizeTests.WIDE * 13_500, score=10)
-        self.table["helper"] = first + [large] + [flow(PAGE + 1 + index) for index in range(10)]
-        result = await self.go(query="kitchen", search_types=["helper"], limit=1)
-        self.assertEqual(reasons_of(result),
-                         {("source_unavailable", "helper", "helper_subcall_incomplete"): None,
-                          ("paged", "config", "more_matches"): PAGE - 1})
-        self.assertEqual(result["config_total_matches"], PAGE)
-        self.assertNotIn(w3.PageSizeTests.WIDE * 10, json.dumps(result))
-        self.assertEqual([(record["offset"], record["limit"], record["failure_category"])
-                          for record in self.audits()],
-                         [(0, PAGE, None)] + [(PAGE, size, "page_too_large") for size in LADDER])
-        self.assertEqual(self.transport.calls, 1 + len(LADDER))
 
     async def test_the_escaped_reply_bound_is_a_page_too_large(self):
         # A row inside the UTF-8 check whose ASCII-escaped reply exceeds the
@@ -547,145 +449,11 @@ class EngineTests(Readers):
                 self.assertEqual(raised.exception.category, "page_too_large")
         self.assertEqual(sizes, {"helper": 1})
 
-    async def test_upstream_partial_is_disclosed(self):
-        self.serve("helper", [reply_of(body("helper", [flow(0)], partial=True))])
-        page = await self.readers["helper"](arguments())
-        self.assertIs(page.partial, True)
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual(reasons_of(result), {("not_searched", "helper", "upstream_partial"): None})
-        self.assertEqual([row["entity_id"] for row in result["helpers"]], ["sensor.kitchen_flow_0"])
 
-    async def test_an_unsearched_custom_helper_is_upstream_partial(self):
-        # 9.2.0 marks a page partial when it skipped a custom helper flow.
-        self.serve("helper", [reply_of(body("helper", [flow(0)], partial=True, partial_reason=UNSEARCHED,
-                                            warnings=[SKIP, f"incomplete results: {UNSEARCHED}"]))])
-        page = await self.readers["helper"](arguments())
-        self.assertEqual((page.partial, page.withheld_names), (True, frozenset()))
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual(reasons_of(result), {("not_searched", "helper", "upstream_partial"): None})
-        self.assertEqual([row["entity_id"] for row in result["helpers"]], ["sensor.kitchen_flow_0"])
-        self.assertNotIn("custom helper integration", json.dumps(result))
 
-    async def test_every_helper_page_failure_is_incomplete_and_never_retried(self):
-        # Design section 8, items 9 and 14: each way the gateway fails a page
-        # leaves that sub-call incomplete. HAMCP-447: dashboards are native, so
-        # the helper sub-call carries the cases; the native dashboards are
-        # served.
-        native_dashboards(self.values)
-        state = {}
-        inner = self.transport.execute_read
 
-        async def failing(tool, value, **kwargs):
-            if state["before"]:
-                raise DashboardTransportError(state["before"])
-            exchange = await inner(tool, value, **kwargs)
-            if state["after"]:
-                raise DashboardTransportError(state["after"])
-            return exchange
 
-        self.transport.execute_read = failing
-        # (category, raised before dispatch, raised after dispatch, reply, dispatched)
-        cases = [
-            ("connection_failed", "connection_failed", None, None, 0),
-            ("connection_failed", None, "connection_failed", None, 1),
-            ("timeout", None, "timeout", None, 1),
-            # HAMCP-501 W6 S1: the transport's raw content bound is not the reply
-            # size bound: the page fails with no step-down.
-            ("response_too_large", None, "response_too_large", None, 1),
-            ("invalid_response", None, None,
-             reply_of({**body("helper", [flow(0)]), "has_more": True, "next_offset": 1}), 1),
-            ("upstream_error", None, None, {"isError": True, "content": [{"type": "text", "text": MARKER}]}, 1),
-            # Enforce mode refuses, or conceals a hidden id as not found: no
-            # reviewed domain outcome maps either code, so both are
-            # ``upstream_error``.
-            ("upstream_error", None, None, refused(ENFORCED), 1),
-            ("upstream_error", None, None, refused(CONCEALED), 1),
-        ]
-        for category, before, after, raw, dispatched in cases:
-            with self.subTest(category=category, before=before, after=after):
-                state.update(before=before, after=after)
-                self.served[("helper", 0)] = raw or reply_of(body("helper", [flow(0)]))
-                self.audit.reset_mock()
-                result = await self.go(query="kitchen", search_types=["dashboard", "helper"])
-                self.assertEqual(reasons_of(result),
-                                 {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-                self.assertEqual(result["helpers"], [])
-                self.assertEqual([row["url_path"] for row in result["dashboards"]], ["synthetic-board"])
-                encoded = json.dumps(result) + json.dumps(self.audits())
-                for withheld in (MARKER, "Kitchen flow", "ENTITY_"):
-                    self.assertNotIn(withheld, encoded)
-                (record,) = self.audits()
-                self.assertEqual({key: record[key] for key in
-                                  ("search_type", "result_status", "failure_category", "provider_dispatch_count")},
-                                 {"search_type": "helper", "result_status": "failed_or_cancelled",
-                                  "failure_category": category, "provider_dispatch_count": dispatched})
-        # One attempt per case: a failed page is never retried.
-        helpers = [value for _, value in self.sent() if value["search_types"] == ["helper"]]
-        self.assertEqual(helpers, [arguments()] * (len(cases) - 1))
-        for child in self.children:
-            self.assertEqual(child.upstream_active_requests, 0)
 
-    async def test_enforce_mode_pages(self):
-        rows = [flow(index) for index in range(8)]
-        # 9.2.0 enforce mode omits a record that references a hidden entity.
-        # The legacy path omits before paging (``smart_search/_deep.py``
-        # ``_scrub_results_for_enforce``, 51e3aac7): the page is consistent and
-        # served without a reason, which is the parity the design defines.
-        self.serve("helper", [reply_of(body("helper", rows))])
-        result = await self.go(query="kitchen", search_types=["helper"], limit=8)
-        self.assertEqual(reasons_of(result), {})
-        self.assertEqual(len(result["helpers"]), 8)
-        # The component path omits after paging (``search/component.py``
-        # ``_scrub_component_config_buckets``): it lowers the totals but keeps
-        # has_more and next_offset, so a page that is not the last is short
-        # and the sub-call fails closed. Whether the component serves this
-        # install is unknown (design section 1).
-        self.serve("helper", [reply_of(body("helper", rows, total=PAGE + 8, config_has_more=True,
-                                            has_more=True, config_next_offset=PAGE, next_offset=PAGE))])
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-        self.assertEqual(self.audits()[-1]["failure_category"], "invalid_response")
-        # Its last page stays consistent and is served.
-        self.served[("helper", PAGE)] = reply_of(body("helper", rows, offset=PAGE, total=PAGE + 8))
-        page = await self.readers["helper"](arguments(page=1))
-        self.assertEqual((len(page.rows), page.has_more, page.config_total_matches), (8, False, PAGE + 8))
-        # A refused or concealed helper page fails that sub-call.
-        for error in (ENFORCED, CONCEALED):
-            with self.subTest(code=error["error"]["code"]):
-                self.served[("helper", 0)] = refused(error)
-                result = await self.go(query="kitchen", search_types=["helper"])
-                self.assertEqual(reasons_of(result),
-                                 {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-                self.assertEqual(result["helpers"], [])
-                self.assertEqual(self.audits()[-1]["failure_category"], "upstream_error")
-                self.assertNotIn(MARKER, json.dumps(result) + json.dumps(self.audits()))
-        self.assertEqual(self.transport.calls, 5)
-
-    async def test_a_moved_total_is_incomplete(self):
-        rows = [flow(index) for index in range(2 * PAGE)]
-        self.serve("helper", [reply_of(body("helper", rows[:PAGE], total=3 * PAGE)),
-                              reply_of(body("helper", rows[PAGE:], offset=PAGE, total=3 * PAGE + 1))])
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertIn(("source_unavailable", "helper", "helper_subcall_incomplete"), reasons_of(result))
-        self.assertEqual(result["config_total_matches"], PAGE)
-        self.assertEqual(self.transport.calls, 2)
-
-    async def test_cancellation_propagates_and_settles(self):
-        self.transport.cancel = True
-        with self.assertRaises(asyncio.CancelledError):
-            await self.readers["helper"](arguments())
-        self.assertEqual(self.children[-1].upstream_active_requests, 0)
-        self.assertEqual(self.audits()[-1]["result_status"], "failed_or_cancelled")
-        with self.assertRaises(asyncio.CancelledError):
-            await self.search({"query": "kitchen", "search_types": ["helper"]})
-        self.assertEqual(self.children[-1].upstream_active_requests, 0)
-        self.assertIs(current_telemetry(), self.telemetry)
-        self.transport.cancel = False
-        self.serve("helper", [reply_of(body("helper", [flow(0)]))])
-        page = await self.readers["helper"](arguments())
-        self.assertEqual(page.rows, (flow(0),))
-        self.assertEqual(self.transport.calls, 3)
-        self.assertEqual(self.children[-1].upstream_active_requests, 0)
 
 
 class RefusalTests(Readers):
@@ -965,39 +733,11 @@ class RefusalTests(Readers):
         self.assertEqual(page.rows, (flow(0),))
         self.assertEqual(self.transport.calls, 1)
 
-    async def test_a_stale_route_refuses_without_dispatch(self):
-        tools = [tool for tool in capture("9.2.0")["tools"] if tool["name"] != "ha_search"]
-        self.transport.catalog = dataclasses.replace(self.transport.catalog, tools=tuple(tools))
-        await self.gateway.initialize(FastMCP("synthetic-hamcp501-reinitialize"))
-        self.assertFalse(self.reader.current())
-        await self.failed("provider_authority_changed")
-        # Refused before any request starts: no child request, no audit.
-        self.assertEqual(self.children, [])
-        self.audit.write.assert_not_called()
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual(reasons_of(result),
-                         {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-        self.assertEqual(self.transport.calls, 0)
-        self.assertIsNone(self.gateway.search_subcall_reader())
 
 
 class AdmissionTests(Readers):
     """Only the admitted 9.2.0 Row 25 route supplies or serves a page."""
 
-    async def test_no_route_supplies_no_reader(self):
-        self.assertIsNone(gw.UpstreamReadGateway().search_subcall_reader())
-        tools = [tool for tool in capture("9.2.0")["tools"] if tool["name"] != "ha_search"]
-        gateway, transport = await gateway_920(tools=tools, url=URL)
-        self.assertIsNone(gateway.search_subcall_reader())
-        self.readers = {}
-        # HAMCP-447: dashboards are native, so only the helper sub-call is
-        # not admitted; Core serves the dashboards.
-        native_dashboards(self.values)
-        result = await self.go(query="kitchen", search_types=["helper", "dashboard"])
-        self.assertEqual(reasons_of(result),
-                         {("source_unavailable", "helper", "subcall_not_admitted"): None})
-        self.assertEqual([row["url_path"] for row in result["dashboards"]], ["synthetic-board"])
-        self.assertEqual(transport.calls, 0)
 
     def swap_entry(self, entry):
         with self.gateway._lock:
@@ -1014,23 +754,6 @@ class AdmissionTests(Readers):
                 self.assertIsNone(self.gateway.search_subcall_reader())
         self.assertEqual(self.transport.calls, 0)
 
-    async def test_a_quarantined_descriptor_supplies_no_reader(self):
-        # An ha_search descriptor that matches neither reviewed 9.2.0 variant
-        # is quarantined, so no route and no reader exist.
-        tools = capture("9.2.0")["tools"]
-        for tool in tools:
-            if tool["name"] == "ha_search":
-                tool["inputSchema"]["properties"]["forged"] = {"type": "boolean"}
-        gateway, transport = await gateway_920(tools=tools, url=URL)
-        self.assertIn("ha_search", {item.get("upstream_name")
-                                    for item in gateway.health_snapshot().get("quarantined_tools", [])})
-        self.assertEqual([route for routes in (gateway._exposed, gateway._internal)
-                          for route in routes.values() if route.entry.upstream_name == "ha_search"], [])
-        self.assertIsNone(gateway.search_subcall_reader())
-        self.readers = {}
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "subcall_not_admitted"): None})
-        self.assertEqual(transport.calls, 0)
 
     async def test_the_reader_requires_the_compiled_adapter(self):
         with patch.object(reads_9_2, "is_adapter", return_value=False):
@@ -1117,8 +840,8 @@ class AdmissionTests(Readers):
 
 
 class ReachabilityTests(Readers):
-    """Nothing outside the gateway reaches the readers except the W6
-    application composition, which builds the native tool's reader factory."""
+    """Nothing outside the gateway names the readers, and nothing calls the
+    gateway's reader factory (HAMCP-643)."""
 
     NAMES = {"search_subcall_reader", "SearchSubcallReader", "SearchSubcallPageFailure",
              "_SearchPageCapture", "bucket_withheld_names", "search_page"}
@@ -1134,22 +857,20 @@ class ReachabilityTests(Readers):
                          else None)
                 if label in self.NAMES:
                     found.append((relative, label))
+        # HAMCP-643: the application no longer builds a reader; the factory
+        # stays in the gateway as dead code until HAMCP-652 deletes it.
         self.assertEqual({path for path, _ in found},
-                         {"providers/upstream_read_gateway.py", "providers/upstream_reads_9_2_keys.py",
-                          "application.py"})
+                         {"providers/upstream_read_gateway.py", "providers/upstream_reads_9_2_keys.py"})
         self.assertEqual({label for path, label in found if path.endswith("_keys.py")},
                          {"bucket_withheld_names"})
-        self.assertEqual([label for path, label in found if path == "application.py"],
-                         ["search_subcall_reader"])
-        # The factory is defined once, in the gateway, and called once: the
-        # application's reader factory for native ha_search (W6).
+        # Nothing calls the factory: no reader is reachable from search.
         calls = []
         for path in sorted(PACKAGE.rglob("*.py")):
             calls += [str(path.relative_to(PACKAGE)) for node in ast.walk(ast.parse(
                 path.read_text(encoding="utf-8")))
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "search_subcall_reader"]
-        self.assertEqual(calls, ["application.py"])
+        self.assertEqual(calls, [])
 
     def test_the_audit_record_holds_no_query_or_row(self):
         source = (PACKAGE / "providers/upstream_read_gateway.py").read_text(encoding="utf-8")

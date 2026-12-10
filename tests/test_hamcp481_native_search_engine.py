@@ -29,6 +29,8 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 from tests.config_files_fixtures import ConfigTree, dump, failed_reader  # noqa: E402
 from tests.test_hamcp481_core_reads import NOW, Base, entity_row  # noqa: E402
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
+from ha_mcp_engineering.native_reads.options_reader import (  # noqa: E402
+    WITHHELD, OptionsRead, StoredOptions)
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2 as u  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2_keys as k  # noqa: E402
@@ -165,6 +167,8 @@ def world():
         "config/device_registry/list": [device("dev1", "kitchen", labels=["night"]),
                                         device("dev2", None, "dev1"), device("dev3", None, "dev4"),
                                         device("dev4", "garden"), device("dev5", None, "dev2")],
+        # HAMCP-643: flow helpers are the config entries of the helper integrations.
+        "config_entries/get": [],
         "input_boolean/list": [{"id": "guest_mode", "name": "Guest mode", "icon": "mdi:account"}],
         **{f"{domain}/list": [] for domain in OTHER_INPUTS},
         "config/entity_registry/get_entries": entries_reply,
@@ -172,9 +176,17 @@ def world():
     }
 
 
+HELPER_SCOPE = ("not_searched", "helper", "helper_domain_scope")
+
+
 def reasons_of(result):
-    return {(entry["reason"], entry["search_type"], entry["code"]): entry["count"]
-            for entry in result["partial_reasons"]}
+    """The reasons other than the fixed flow-helper scope disclosure that every
+    search asking for helpers carries (HAMCP-643; ``ScopeTests`` pins it)."""
+
+    found = {(entry["reason"], entry["search_type"], entry["code"]): entry["count"]
+             for entry in result["partial_reasons"]}
+    found.pop(HELPER_SCOPE, None)
+    return found
 
 
 # HAMCP-501 W6 S1: a scan's first pages are of the ladder's first size.
@@ -212,13 +224,13 @@ class World(Base):
         # HAMCP-537 (D-7): the retired automation, script and scene sub-calls
         # are offered and must never be called; check_calls asserts it.
         self.retired: list = []
-        self.readers = {"automation": self.retired_reader, "script": self.retired_reader,
-                        "scene": self.retired_reader, "helper": self.no_helpers}
         self.secrets: tuple = ()
         self.monotonic = time.monotonic
         self.config_reads = 0
         self.report: dict = {}
         self.files = None
+        # HAMCP-643: the injected stored-options read (None = no reader).
+        self.options_reader = None
 
     async def retired_reader(self, arguments):
         self.retired.append(arguments)
@@ -255,9 +267,9 @@ class World(Base):
 
     def search(self, arguments):
         self.report = {}
-        return engine.search(arguments, session_factory=self.factory, subcall_readers=self.readers,
+        return engine.search(arguments, session_factory=self.factory,
                              known_secrets=self.secrets, config_reader=self.config_reader(),
-                             report=self.report, monotonic=self.monotonic)
+                             options_reader=self.options_reader, report=self.report, monotonic=self.monotonic)
 
     async def go(self, **arguments):
         result = await self.search(arguments)
@@ -700,12 +712,16 @@ class ReachabilityTests(unittest.TestCase):
     the delegated route only through the injected page readers."""
 
     ALLOWED_IMPORTS = {
-        "engine": {".:config_files,configs,entities", ".:core_contracts", ".reply", "__future__", "asyncio",
-                   "dataclasses", "json", "math", "time", "typing"},
+        # HAMCP-643: the engine runs the injected options reader and keeps one
+        # failed-read value, so it imports the reader's result type (not its
+        # reader) and ``MappingProxyType``.
+        "engine": {"..native_reads.options_reader", ".:config_files,configs,entities", ".:core_contracts",
+                   ".reply", "__future__", "asyncio", "dataclasses", "json", "math", "time", "types",
+                   "typing"},
         "entities": {".:core_contracts", ".:scoring", ".core_reads", ".reply", "__future__",
                      "dataclasses", "re", "types", "typing"},
         "configs": {"..entity_ids", ".:config_files", ".:core_contracts", ".:dashboards", ".:scoring",
-                    ".:subcalls", ".core_reads",
+                    ".:flow_helpers", ".core_reads",
                     ".entities", ".reply", "__future__", "asyncio", "dataclasses", "math", "re", "time",
                     "types", "typing"},
         # HAMCP-537: the entity-id probe left with the automation, script and
@@ -809,7 +825,7 @@ class ReachabilityTests(unittest.TestCase):
                     self.assertEqual(bool(names & {"dashboards", "dashboard_config"}), "dashboard" in types)
                     reads |= names
         self.assertEqual(reads, {"states", "entity_registry", "search_related", *configs._HELPER_LISTS,
-                                 "dashboards", "dashboard_config"})
+                                 "dashboards", "dashboard_config", "config_entries"})
 
     # Design section 8.3 (HAMCP-537): the files read is confined to one module.
     FILE_OPENERS = {"open", "scandir", "listdir", "walk", "read_text", "read_bytes", "iterdir",
@@ -875,12 +891,14 @@ class GoldenTests(World):
             "scenes": [{"entity_id": "scene.movie", "scene_id": "movie_uid", "friendly_name": "Movie time",
                         "score": result["scenes"][0]["score"], "match_in_name": False,
                         "match_in_config": True, "match_in_references": True}],
-            "helpers": [], "search_types": defaults, "config_total_matches": 3, "partial": False,
+            "helpers": [], "search_types": defaults, "config_total_matches": 3, "partial": True,
             "errors": [],
             "applied": {"search_types": defaults, "domain_filter": None, "area_filter_set": False,
                         "state_filter_set": False, "exact_match": True, "include_hidden": True,
                         "limit": 10, "offset": 0, "entity_search_ran": True, "config_search_ran": True},
-            "partial_reasons": [], "count": 4, "offset": 0, "limit": 10, "has_more": False,
+            "partial_reasons": [{"reason": "not_searched", "search_type": "helper", "count": None,
+                                 "code": "helper_domain_scope"}],
+            "count": 4, "offset": 0, "limit": 10, "has_more": False,
             "next_offset": None, "entity_has_more": False, "entity_next_offset": None,
             "config_has_more": False, "config_next_offset": None, "search_type": "exact_match",
             "fields_withheld": 0, "fields_dropped_by_policy": 0, "upstream_warnings_replaced": 0,
@@ -896,13 +914,13 @@ class GoldenTests(World):
             "states", "area_registry", "floor_registry", "label_registry", "entity_registry",
             "device_registry", "search_related", "input_boolean_list", "input_number_list",
             "input_select_list", "input_text_list", "input_datetime_list", "input_button_list",
-            "entity_registry_entries")])
+            "entity_registry_entries", "config_entries")])
         self.assertEqual(self.batches("search/related"),
                          [[{"type": "search/related", "item_type": "entity", "item_id": "light.kitchen"}]])
         self.assertEqual([call[2] for call in self.calls if call[0] == "rest"], ["/states"])
-        # HAMCP-537: only the helper scan is a sub-call; the automation,
-        # script and scene sub-calls and their entity-id probe are gone.
-        self.assertEqual(self.pages, [subcalls.page_arguments("helper", "light.kitchen", True, 0, FIRST)])
+        # HAMCP-643: no sub-call is left; the flow helpers come from the
+        # config entries read above.
+        self.assertEqual(self.pages, [])
         self.assertEqual(self.config_reads, 1)
 
     async def test_search_entities_oracle_match_sets(self):
@@ -1375,7 +1393,7 @@ class ConfigTests(World):
         self.assertEqual(result["entity_total_matches"], 0)
         self.assertNotIn("search_type", result)
         self.assertNotIn("entity_has_more", result)
-        self.assertEqual(self.pages, [subcalls.page_arguments("helper", "guest", True, 0, FIRST)])
+        self.assertEqual(self.pages, [])
 
     async def test_include_config_withholds_bodies(self):
         result = await self.go(query="guest", search_types=["helper"], include_config=True)
@@ -1383,7 +1401,131 @@ class ConfigTests(World):
         self.assertEqual(result["fields_withheld"], 1)
         self.assertNotIn("config", result["helpers"][0])
         quiet = await self.go(query="guest", search_types=["helper"])
-        self.assertEqual((quiet["partial_reasons"], quiet["fields_withheld"]), ([], 0))
+        self.assertEqual((reasons_of(quiet), quiet["fields_withheld"]), ({}, 0))
+
+    async def test_a_search_that_asks_for_helpers_always_says_flow_helpers_outside_the_17_are_not_searched(self):
+        # HAMCP-643 check (a): the retired route flagged a custom helper entry as
+        # unsearched; native cannot tell one apart, so the reply says it every time.
+        scope = {"reason": "not_searched", "search_type": "helper", "count": None,
+                 "code": "helper_domain_scope"}
+        for label, arguments in (("helper only", {"query": "guest", "search_types": ["helper"]}),
+                                 ("default types", {"query": "guest"}),
+                                 ("no helper match", {"query": "zzz-no-match", "search_types": ["helper"]})):
+            with self.subTest(label):
+                result = await self.go(**arguments)
+                self.assertIn(scope, result["partial_reasons"])
+                self.assertIs(result["partial"], True)
+
+    async def test_a_search_that_does_not_ask_for_helpers_carries_no_helper_disclosure(self):
+        for types in (["automation"], ["script"], ["scene"], ["dashboard"]):
+            with self.subTest(types):
+                result = await self.go(query="guest", search_types=types)
+                self.assertNotIn(HELPER_SCOPE, {(e["reason"], e["search_type"], e["code"])
+                                                for e in result["partial_reasons"]})
+        # A filter-only search reads no configuration, so no helper type is searched.
+        entities = await self.go(domain_filter="light")
+        self.assertNotIn(HELPER_SCOPE, {(e["reason"], e["search_type"], e["code"])
+                                        for e in entities["partial_reasons"]})
+
+    async def test_flow_helper_rows_come_from_the_config_entries(self):
+        # HAMCP-643: a flow helper is a config entry of a helper integration;
+        # no ha-mcp page is read; the entry's screened stored options are searched (D29 A).
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Guest template", "state": "loaded",
+             "options": {"state": "synthetic-options-needle"}},
+            {"entry_id": "h1", "domain": "hue", "title": "Guest bridge", "state": "loaded"}]
+        result = await self.go(query="guest", search_types=["helper"])
+        self.assertEqual(sorted(record.get("entity_id", record["name"]) for record in result["helpers"]),
+                         ["Guest template", "input_boolean.guest_mode"])
+        flow = next(record for record in result["helpers"] if "entity_id" not in record)
+        self.assertEqual(flow, {"entry_id": "t1", "helper_type": "template", "name": "Guest template",
+                                "score": flow["score"], "match_in_name": True, "match_in_config": False,
+                                "match_in_references": False})
+        self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_not_read"): 1})
+        self.assertEqual((self.pages, self.retired), ([], []))
+        self.assertNotIn("synthetic-options-needle", json.dumps(result))
+
+    def stored_options(self, **by_entry):
+        entries = {key: StoredOptions(key, "template", False, False, options, False, False, 0)
+                   for key, options in by_entry.items()}
+        return OptionsRead("read", None, 5, 0.0, "synthetic", MappingProxyType(entries), 0)
+
+    async def test_flow_helper_options_match_through_the_injected_reader(self):
+        # HAMCP-643, D29: a flow helper matches by its screened stored options;
+        # the row carries no option text, a withheld value never matches.
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Alpha", "state": "loaded"},
+            {"entry_id": "t2", "domain": "template", "title": "Beta", "state": "loaded"}]
+        read = self.stored_options(t1={"state": "synthetic-options-needle"}, t2={"api_key": WITHHELD})
+        calls = []
+        self.options_reader = lambda: calls.append(1) or read
+        result = await self.go(query="synthetic-options-needle", search_types=["helper"])
+        self.assertEqual([(r["entry_id"], r["match_in_config"], r["match_in_name"])
+                          for r in result["helpers"]], [("t1", True, False)])
+        self.assertEqual(reasons_of(result), {})
+        self.assertNotIn("synthetic-options-needle", json.dumps(result["helpers"]))
+        self.assertEqual(calls, [1])
+        self.assertEqual(self.pages, [])
+        quiet = await self.go(query="withheld", search_types=["helper"])
+        self.assertEqual(quiet["helpers"], [])
+
+    async def test_a_kept_flow_helper_row_counts_options_withheld(self):
+        # HAMCP-643 (architect ruling, relayed): the retired route counted
+        # ``options_withheld`` in ``fields_withheld`` for a kept flow row; the
+        # native reply must not report 0 while the options are withheld.
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Alpha", "state": "loaded"},
+            {"entry_id": "t2", "domain": "template", "title": "Beta", "state": "loaded"}]
+        self.options_reader = lambda: self.stored_options(t1={"api_key": WITHHELD}, t2={"state": "x"})
+        kept = await self.go(query="alpha", search_types=["helper"])
+        self.assertEqual([r["entry_id"] for r in kept["helpers"]], ["t1"])
+        self.assertEqual(kept["fields_withheld"], 1)
+        none = await self.go(query="nothing-matches-here", search_types=["helper"])
+        self.assertEqual((none["helpers"], none["fields_withheld"]), ([], 0))
+        # A storage helper row (it has an entity_id) does not count the name.
+        other = await self.go(query="alpha", search_types=["automation"])
+        self.assertEqual(other["fields_withheld"], 0)
+
+    async def test_a_numeric_query_drops_the_options_match_through_the_engine(self):
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Alpha", "state": "loaded"},
+            {"entry_id": "t2", "domain": "template", "title": "Heater 2468", "state": "loaded"}]
+        self.options_reader = lambda: self.stored_options(t1={"threshold": 2468}, t2={"threshold": 1})
+        result = await self.go(query="2468", search_types=["helper"])
+        self.assertEqual([(r["entry_id"], r["match_in_name"], r["match_in_config"])
+                          for r in result["helpers"]], [("t2", True, False)])
+        self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_numeric_query"): None})
+        self.assertNotIn("threshold", json.dumps(result["helpers"]))
+
+    async def test_the_options_reader_runs_only_for_a_helper_search(self):
+        calls = []
+        self.options_reader = lambda: calls.append(1) or self.stored_options()
+        await self.go(query="guest", search_types=["automation"])
+        self.assertEqual(calls, [])
+
+    async def test_a_failed_or_misbehaving_options_reader_is_body_source_failed(self):
+        self.values["config_entries/get"] = [
+            {"entry_id": "t1", "domain": "template", "title": "Guest template", "state": "loaded"}]
+
+        def boom():
+            raise RuntimeError("synthetic-options-reader-failure")
+
+        for reader in (boom, lambda: {"not": "an OptionsRead"},
+                       lambda: OptionsRead("failed", "storage_unreadable", None, None, None,
+                                           MappingProxyType({}), 0)):
+            with self.subTest(reader=reader):
+                self.options_reader = reader
+                result = await self.go(query="guest", search_types=["helper"])
+                self.assertEqual(reasons_of(result), {("not_searched", "helper", "body_source_failed"): None})
+                flow = next(r for r in result["helpers"] if "entity_id" not in r)
+                self.assertEqual((flow["entry_id"], flow["match_in_config"]), ("t1", False))
+                self.assertNotIn("synthetic-options-reader-failure", json.dumps(result))
+
+    async def test_a_failed_config_entries_read_is_disclosed(self):
+        self.values["config_entries/get"] = HomeAssistantApiError()
+        result = await self.go(query="guest", search_types=["helper"])
+        self.assertEqual(reasons_of(result), {("not_searched", "helper", "read_failed"): None})
+        self.assertEqual([record["entity_id"] for record in result["helpers"]], ["input_boolean.guest_mode"])
 
     async def test_helper_lists_that_cannot_be_read(self):
         self.values["input_number/list"] = HomeAssistantApiError()
@@ -1405,124 +1547,8 @@ class ConfigTests(World):
         self.assertEqual(reasons_of(result), {("not_searched", "helper", "read_failed"): 1})
         self.assertEqual([helper["entity_id"] for helper in result["helpers"]], ["input_boolean.guest_mode"])
 
-    async def test_the_helper_sub_call(self):
-        flow = {"entity_id": "sensor.guest_template", "helper_type": "template", "name": "Guest template",
-                "score": 90, "match_in_name": True, "match_in_config": False, "match_in_references": False}
-        storage = {"entity_id": "input_boolean.guest_mode", "helper_type": "input_boolean",
-                   "name": "Guest mode", "score": 100, "match_in_name": True, "match_in_config": False,
-                   "match_in_references": False}
 
-        async def reader(arguments):
-            self.pages.append(arguments)
-            return page([storage, flow], total=2, withheld={"entry_id"})
 
-        self.readers = {"helper": reader}
-        result = await self.go(query="guest", search_types=["helper"])
-        names = [record["entity_id"] for record in result["helpers"]]
-        # Native storage helpers win; the sub-call's storage rows are dropped.
-        self.assertEqual(sorted(names), ["input_boolean.guest_mode", "sensor.guest_template"])
-        self.assertEqual(result["config_total_matches"], 2)
-        self.assertEqual(result["fields_withheld"], 1)  # entry_id
-        self.assertEqual(self.pages, [subcalls.page_arguments("helper", "guest", True, 0, FIRST)])
-        self.assertEqual(self.pages[0]["limit"], FIRST)
-
-    async def test_sub_call_failures_are_partial(self):
-        async def raising(arguments):
-            raise RuntimeError(MARKER)
-
-        async def partial(arguments):
-            return page(partial=True)
-
-        async def oversized(arguments):
-            # HAMCP-501 W6 S1: a failure named for the size bound is not the
-            # step-down signal (``PageTooLarge``): the page fails.
-            if arguments["offset"]:
-                raise RuntimeError("response_too_large")
-            flow = {"helper_type": "template", "name": "Guest flow", "score": 90}
-            others = [{**flow, "name": f"Other {index}", "score": 1} for index in range(FIRST - 1)]
-            return page([flow, *others], has_more=True, total=400)
-
-        for readers, expected in (
-            ({}, {("source_unavailable", "helper", "subcall_not_admitted"): None}),
-            ({"helper": raising}, {("source_unavailable", "helper", "helper_subcall_incomplete"): None}),
-            ({"helper": partial}, {("not_searched", "helper", "upstream_partial"): None}),
-            # The first page's rows and the native guest_mode helper, less the
-            # default limit of 10.
-            ({"helper": oversized}, {("source_unavailable", "helper", "helper_subcall_incomplete"): None,
-                                     ("paged", "config", "more_matches"): FIRST + 1 - 10}),
-        ):
-            with self.subTest(readers=readers):
-                self.readers = readers
-                result = await self.go(query="guest", search_types=["helper"])
-                self.assertEqual(reasons_of(result), expected)
-                self.assertNotIn(MARKER, json.dumps(result))
-                self.assertIn("input_boolean.guest_mode", [r.get("entity_id") for r in result["helpers"]])
-        self.assertIn("Guest flow", [r["name"] for r in result["helpers"]])
-        # HAMCP-537: the helper is the only sub-call left, so a missing
-        # sub-call reader is disclosed for it alone; the automation, script
-        # and scene bodies still come from the configuration files.
-        self.readers = {}
-        result = await self.go(query="light.kitchen")
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "subcall_not_admitted"): None})
-        self.assertEqual([record["entity_id"] for record in result["automations"]], ["automation.morning"])
-
-    async def test_invalid_pages_and_scan_bounds_are_incomplete(self):
-        good = {"helper_type": "template", "name": "Guest flow", "score": 90}
-        bad_pages = (
-            # HAMCP-447: a flow helper's entry_id is admitted, as a string.
-            page([{**good, "entry_id": 7}], total=1),
-            page([{**good, "score": 9.5}], total=1),
-            page([{"name": "no type", "score": 1}], total=1),
-            page([{**good, "name": 7}], total=1),
-            page([good], total=-1),
-            page([good], total=1, withheld={7}),
-            page([], has_more=True, total=1),
-            # HAMCP-501 W6 S1: a page that claims more rows is full.
-            page([good], has_more=True, total=2),
-            page([good] * (FIRST - 1), has_more=True, total=FIRST + 1),
-            page([good] * (FIRST + 1), total=1),
-            # HAMCP-501 W6 S1: a helper row with another type's key.
-            page([{**good, "friendly_name": "Guest"}], total=1),
-            SimpleNamespace(rows=(good,), partial=False, has_more=False, config_total_matches=1,
-                            withheld_names=frozenset()),
-        )
-        for bad in bad_pages:
-            with self.subTest(bad=repr(bad)[:60]):
-                # A good page would follow; the scan stops at the bad one.
-                reader = AsyncMock(side_effect=[bad, page([good], total=1)])
-                self.readers = {"helper": reader}
-                result = await self.go(query="guest", search_types=["helper"])
-                self.assertEqual(reasons_of(result),
-                                 {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-                self.assertEqual(reader.await_count, 1)
-        first = [{**good, "name": f"Guest flow {index}"} for index in range(FIRST)]
-        # Scored above the first page's rows: kept, they would lead the bucket.
-        later = [{**good, "name": f"Guest later {index}", "score": 99} for index in range(FIRST)]
-        moving = iter([page(first, has_more=True, total=FIRST + 3),
-                       page(later, has_more=True, total=FIRST + 4)])
-        self.readers = {"helper": AsyncMock(side_effect=lambda arguments: next(moving))}
-        result = await self.go(query="guest", search_types=["helper"])
-        # The first page's rows are kept, with the native guest_mode helper;
-        # the moved page's are not.
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "helper_subcall_incomplete"): None,
-                                              ("paged", "config", "more_matches"): FIRST + 1 - 10})
-        names = [r.get("name") or "" for r in result["helpers"]]
-        self.assertTrue(any(name.startswith("Guest flow ") for name in names))
-        self.assertFalse(any(name.startswith("Guest later ") for name in names))
-        endless = AsyncMock(return_value=page([good] * FIRST, has_more=True, total=4 * FIRST))
-        self.readers = {"helper": endless}
-        self.monotonic = itertools.chain([0.0, 0.0, 0.0], itertools.repeat(61.0)).__next__
-        result = await self.go(query="guest", search_types=["helper"])
-        # A spent deadline sends no page: the reader is not even called.
-        self.assertEqual((endless.call_count, endless.await_count), (2, 2))
-        # Two full pages are kept, with the native guest_mode helper.
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "helper_subcall_incomplete"): None,
-                                              ("paged", "config", "more_matches"): 2 * FIRST + 1 - 10})
-        self.monotonic = time.monotonic
-        endless.reset_mock()
-        with patch.object(subcalls, "MAX_SCAN_ROWS", 2 * FIRST + 1):
-            await self.go(query="guest", search_types=["helper"])
-        self.assertEqual(endless.await_count, 3)
 
     async def test_dashboards_are_searched_natively(self):
         # HAMCP-447: the engine reads the dashboard list, then each storage
@@ -1540,8 +1566,6 @@ class ConfigTests(World):
              "filename": "synthetic.yaml"}]
         self.values["lovelace/config"] = lambda payloads: [
             (True, copy.deepcopy(bodies[payload.get("url_path")])) for payload in payloads]
-        subcall = AsyncMock(side_effect=AssertionError("no dashboard sub-call"))
-        self.readers = {"dashboard": subcall}
         result = await self.go(query="kitchen", search_types=["dashboard"])
         flags = {"score": 100, "match_in_config": True, "match_in_references": False}
         self.assertEqual(result["dashboards"], [
@@ -1552,7 +1576,6 @@ class ConfigTests(World):
         self.assertEqual(self.batches("lovelace/config"), [[
             {"type": "lovelace/config"}, {"type": "lovelace/config", "url_path": "synthetic-board"},
             {"type": "lovelace/config", "url_path": "other-board"}]])
-        subcall.assert_not_awaited()
         self.assertEqual(self.pages, [])
         self.assertNotIn("Garden", json.dumps(result))
         plain = await self.go(query="kitchen", search_types=["automation"])
@@ -1566,12 +1589,13 @@ class ConfigTests(World):
         self.assertEqual((result["config_has_more"], result["config_next_offset"]), (True, 2))
         self.assertEqual((result["has_more"], result["next_offset"]), (True, 2))
         self.assertEqual(reasons_of(result), {("paged", "config", "more_matches"): 1})
-        rows = [{"entity_id": f"sensor.{name}", "helper_type": "template", "name": f"Zzz {name}",
-                 "score": score} for name, score in (("low", 50), ("high", 90))]
-        self.readers = {"helper": AsyncMock(return_value=page(rows, total=2))}
-        result = await self.go(query="zzz", search_types=["helper"])
-        # Highest score first, whatever order the page held.
-        self.assertEqual([r["entity_id"] for r in result["helpers"]], ["sensor.high", "sensor.low"])
+        # HAMCP-643: flow-helper rows come from the config entries, in entry
+        # id order; the highest score still comes first.
+        self.values["config_entries/get"] = [
+            {"entry_id": "a", "domain": "template", "title": "Kitchn lite", "state": "loaded"},
+            {"entry_id": "b", "domain": "template", "title": "Kitchen light", "state": "loaded"}]
+        result = await self.go(query="kitchen light", search_types=["helper"], exact_match=False)
+        self.assertEqual([r["name"] for r in result["helpers"]], ["Kitchen light", "Kitchn lite"])
 
 
 class NativeBodyTests(World):
@@ -1609,16 +1633,6 @@ class NativeBodyTests(World):
         self.assertIs(self.report["config_bodies"], True)
         self.assertEqual(dict(self.report["config_files"])["mapped"], {"automation": 2})
         self.assertEqual([call[2] for call in self.calls if call[0] == "rest"], ["/states"])
-
-    async def test_no_sub_call_reader_is_needed(self):
-        # D-7: the bodies do not depend on the sub-call route's admission.
-        arguments = {"query": "light.kitchen", "search_types": ["automation", "script", "scene"]}
-        admitted = await self.go(**arguments)
-        for readers in (None, {}, {"helper": self.no_helpers}):
-            with self.subTest(readers=readers):
-                self.readers = readers
-                self.assertEqual(await self.go(**arguments), admitted)
-        self.assertEqual(self.pages, [])
 
     async def test_the_files_match_bodies(self):
         result = await self.go(query="switch.fan", search_types=["script"])
