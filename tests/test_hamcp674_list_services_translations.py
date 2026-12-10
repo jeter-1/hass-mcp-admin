@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
 from dataclasses import replace  # noqa: E402
+import unittest  # noqa: E402
 
 from ha_mcp_engineering.errors import ErrorCode, GovernanceError, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
@@ -35,6 +36,9 @@ from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
 from ha_mcp_engineering.search import core_reads as r  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 from ha_mcp_engineering.tools.search import SEARCH  # noqa: E402
+from ha_mcp_engineering.capabilities import replace_dynamic_upstream_capabilities  # noqa: E402
+import tests.test_ha_core_2026_9_integration as core9  # noqa: E402
+import tests.test_hamcp164_core_gate_fail_closed as hamcp164  # noqa: E402
 from tests.test_hamcp481_core_reads import Base  # noqa: E402
 from tests.test_hamcp601_no_loss_core_reads import translations  # noqa: E402
 
@@ -374,3 +378,83 @@ class RouteAndProjectionTests(Case):
                          (c.COMPLETE, 0, "Advanced"))
         self.assertIn(key, result.value)
         self.assertTrue(hasattr(r, "project_service_translations"))
+
+
+WEBSOCKET_READ = "core.basic_websocket_read"
+SERVICE_DISCOVERY = "core.state_service_discovery"
+
+
+class GatewayRequirementTests(unittest.IsolatedAsyncioTestCase):
+    """The gateway-path pins (architect ruling, 2026-12-10): ``list_services``
+    needs the websocket read profile besides service discovery, and when it is
+    not admitted the call is refused rather than answered untranslated.
+
+    The harness is the one test_hamcp164 uses: the real
+    ``AuthenticatedMcpGateway`` with a recording MCP app, so the tool body does
+    not run here (the session-level tests above cover the degrade). The
+    partial-admission runtime wraps a real ``CoreRuntime``; it refuses the
+    lease when a requested capability is in its unadmitted set."""
+
+    async def asyncTearDown(self):
+        replace_dynamic_upstream_capabilities((), {})
+
+    async def test_the_requirement_that_reaches_acquire_is_both_profiles(self):
+        core = hamcp164.RecordingCore()
+        gateway, app = hamcp164.gateway_for(core)
+        body = await hamcp164.call(gateway, "list_services", {})
+        self.assertEqual(core.acquired, [((routes.static_tool_requirements("list_services", {}),), {})])
+        self.assertEqual(set(core.acquired[0][0][0]), {SERVICE_DISCOVERY, WEBSOCKET_READ})
+        self.assertIn(b"CoreCapabilityUnavailable", body)
+        self.assertEqual(app.calls, [])
+
+    async def test_a_partial_admission_refuses_rather_than_answering_untranslated(self):
+        runtime, _source = await core9.Core20269RuntimeTests()._runtime(core9._core_2026_9_snapshot())
+        partial = PartialAdmission(runtime, {WEBSOCKET_READ})
+        gateway, app = hamcp164.gateway_for(partial)
+        body = await hamcp164.call(gateway, "list_services", {})
+        payload = hamcp164.failure_payload(body)
+        self.assertEqual(payload["error"], "CoreCapabilityUnavailable")
+        self.assertEqual(payload["error_code"], ErrorCode.PROVIDER_UNAVAILABLE.value)
+        self.assertEqual(set(payload["details"]["core_capabilities"]), {SERVICE_DISCOVERY, WEBSOCKET_READ})
+        self.assertEqual(app.calls, [])
+        self.assertEqual(len(partial.requests), 1)
+
+    async def test_with_both_profiles_admitted_the_call_dispatches(self):
+        runtime, _source = await core9.Core20269RuntimeTests()._runtime(core9._core_2026_9_snapshot())
+        partial = PartialAdmission(runtime, set())
+        gateway, app = hamcp164.gateway_for(partial)
+        body = await hamcp164.call(gateway, "list_services", {})
+        self.assertNotIn(b"CoreCapabilityUnavailable", body)
+        self.assertEqual(len(app.calls), 1)
+
+    async def test_the_real_runtime_leases_all_or_nothing(self):
+        runtime, _source = await core9.Core20269RuntimeTests()._runtime(core9._core_2026_9_snapshot())
+        self.assertIsNotNone(runtime.acquire((SERVICE_DISCOVERY, WEBSOCKET_READ)))
+        self.assertIsNone(runtime.acquire((SERVICE_DISCOVERY, "core.not_a_reviewed_capability")))
+
+    async def test_search_services_still_needs_only_service_discovery(self):
+        runtime, _source = await core9.Core20269RuntimeTests()._runtime(core9._core_2026_9_snapshot())
+        partial = PartialAdmission(runtime, {WEBSOCKET_READ})
+        gateway, app = hamcp164.gateway_for(partial)
+        body = await hamcp164.call(gateway, "search_services", {})
+        self.assertNotIn(b"CoreCapabilityUnavailable", body)
+        self.assertEqual(len(app.calls), 1)
+
+
+class PartialAdmission:
+    """A real ``CoreRuntime`` that refuses any lease naming an unadmitted
+    capability; everything else is the real runtime's behavior."""
+
+    def __init__(self, runtime, unadmitted):
+        self._runtime = runtime
+        self._unadmitted = frozenset(unadmitted)
+        self.requests: list[tuple] = []
+
+    def acquire(self, capability_ids, *args, **kwargs):
+        self.requests.append(tuple(capability_ids))
+        if self._unadmitted.intersection(capability_ids):
+            return None
+        return self._runtime.acquire(capability_ids, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._runtime, name)
