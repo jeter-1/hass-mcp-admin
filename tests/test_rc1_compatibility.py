@@ -584,6 +584,12 @@ class RC1PublicContractTests(unittest.TestCase):
                 "Device relationships require bounded read-only device-registry enumeration.",
                 "matter/node_diagnostics WebSocket read",
             ),
+            # HAMCP-646: the render_template justification names the bounded listener read.
+            (
+                "render_template",
+                "Template validation requires bounded server-side rendering without persisting configuration.",
+                "bounded WebSocket listener read that is always unsubscribed",
+            ),
         ):
             policy = baseline_direct_policy["policies"][name]
             self.assertTrue(policy["justification"].startswith(beta26_text[:-1]), name)
