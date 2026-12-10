@@ -845,28 +845,6 @@
    "completeness_reason": "Native list of loaded group entities (list_groups, HAMCP-591). YAML group: readable only if defined directly in configuration.yaml; group helpers and groups in packages/includes are not stored-config readable; no group write path (helper type set is input_boolean/input_number).",
    "read_paths": [
     {
-     "tool": "ha_config_list_groups",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1 (automatic_read)",
-     "admission": "upstream:ha_config_list_groups (automatic_read in stock policies 7.14.2 through 8.6.0); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
-     "completeness": "partial",
-     "detail": "Delegated paged list (limit/offset) of groups. UNCERTAIN: upstream semantics - believed to list service-created groups, not YAML group: definitions or group helper config entries; verify upstream source.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_config_list_groups\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'ha_config_list_groups': '"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_list_groups\""
-      }
-     ]
-    },
-    {
      "tool": "list_groups",
      "provider": "direct_ha_api",
      "purpose_binding": "group_list_read_v1",
@@ -3595,7 +3573,7 @@
    "name": "Entity registry (metadata, availability, exposure)",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-100 ids per call, or unique_id, resolved in full and paged by limit) or ha_get_entity. Mutation profiles are runtime-only and only signed for Core 2026.10.x. HAMCP-645: list_dead_entities reads the restored-unavailable and registered-without-state entities natively.",
+   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-100 ids per call, or unique_id, resolved in full and paged by limit) or get_entity (the delegated ha_get_entity is retired, HAMCP-652). Mutation profiles are runtime-only and only signed for Core 2026.10.x. HAMCP-645: list_dead_entities reads the restored-unavailable and registered-without-state entities natively.",
    "read_paths": [
     {
      "tool": "list_entity_registry",
@@ -3624,24 +3602,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
        "anchor": "elif tool_name == \"list_entity_registry\" and _entity_registry_lookup(arguments):"
-      }
-     ]
-    },
-    {
-     "tool": "ha_get_entity",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1 (automatic_read)",
-     "admission": "upstream:ha_get_entity 9.2.0; signed:core.delegated_device_effective_area compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Exact per-entity registry entry (labels, categories, aliases etc. as upstream returns) through the gateway; sanitization and size bound apply.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_get_entity\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_entity\","
       }
      ]
     },
@@ -3949,24 +3909,6 @@
        "anchor": "def dump(data: Any) -> str:"
       }
      ]
-    },
-    {
-     "tool": "ha_list_floors_areas",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_list_floors_areas 9.2.0; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Floors with their areas via ha-mcp; gateway bounds apply.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_list_floors_areas\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_list_floors_areas\""
-      }
-     ]
     }
    ],
    "write_paths": [],
@@ -3991,7 +3933,7 @@
    "name": "Floor registry",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Read natively by list_areas(view=\"floors\") (HAMCP-592 A7) and by the delegated ha_list_floors_areas; no floor write.",
+   "completeness_reason": "Read natively by list_areas(view=\"floors\") (HAMCP-592 A7); the delegated ha_list_floors_areas is retired (HAMCP-652); no floor write.",
    "read_paths": [
     {
      "tool": "list_areas",
@@ -4008,28 +3950,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
        "anchor": "\"policy_id\": \"complete_area_registry_read\""
-      }
-     ]
-    },
-    {
-     "tool": "ha_list_floors_areas",
-     "provider": "upstream_read_gateway (floor_registry list inside the compiled non_device profile)",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_list_floors_areas 9.2.0; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1) (websocket_floor_registry_list)",
-     "completeness": "partial",
-     "detail": "Delegated floor read; list_areas(view=\"floors\") is the native one (HAMCP-592 A7).",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_list_floors_areas\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_list_floors_areas\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/profiles.py",
-       "anchor": "\"websocket_floor_registry_list\""
       }
      ]
     }
@@ -4056,30 +3976,8 @@
    "name": "Label registry",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Native label list (list_labels, HAMCP-591) and delegated read. Readable and create/update writable only on signed Core 2026.10.1/10.3; delete absent by design.",
+   "completeness_reason": "Native label list (list_labels, HAMCP-591); the delegated ha_config_get_label is retired (HAMCP-652; the native list cuts text at 8192 characters, a disclosed partial). Readable and create/update writable only on signed Core 2026.10.1/10.3; delete absent by design.",
    "read_paths": [
-    {
-     "tool": "ha_config_get_label",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_config_get_label 9.2.0; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Label list or lookup via ha-mcp; planner also reads config/label_registry/list directly (cap 5_000).",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_config_get_label\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_get_label\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/governance/label_registry.py",
-       "anchor": "READ_COMMANDS = (\"config/label_registry/list\",)"
-      }
-     ]
-    },
     {
      "tool": "list_labels",
      "provider": "direct_ha_api",
@@ -4158,30 +4056,8 @@
    "name": "Category registry",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Native category list (list_categories, HAMCP-591) and delegated read; only assignment (not category CRUD) is writable.",
+   "completeness_reason": "Native category list (list_categories, HAMCP-591); the delegated ha_config_get_category is retired (HAMCP-652; the native list cuts text at 8192 characters, a disclosed partial); only assignment (not category CRUD) is writable.",
    "read_paths": [
-    {
-     "tool": "ha_config_get_category",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_config_get_category 9.2.0; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
-     "completeness": "partial",
-     "detail": "Category listing/lookup via ha-mcp. core.non_device_registry_read profile attests area, floor, label and entity lists only (no category_registry command listed in the compiled profile), so category attestation is thin. UNVERIFIED how the gateway handles that mismatch.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_config_get_category\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_config_get_category\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/profiles.py",
-       "anchor": "\"websocket_label_registry_list\"\n\"websocket_entity_registry_list\","
-      }
-     ]
-    },
     {
      "tool": "list_categories",
      "provider": "direct_ha_api",
@@ -4375,7 +4251,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (\"ha_get_hacs_info\",)"
+       "anchor": "RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = ("
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_read_gateway.py",
@@ -4868,30 +4744,8 @@
    "name": "Zones, to-do lists, calendar events",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 1000), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and up to 15 items of each list, fewer when their text is large (summary, status, due, description; no uid). The native lists read Core directly (direct_ha_api); ha_get_zone, ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes. HAMCP-645: get_todo_items and get_calendar_events read one list's items and one calendar's events natively (item and event uids withheld); ha_get_todo and ha_config_get_calendar_events stay until HAMCP-601 retires them.",
+   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 1000), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and up to 15 items of each list, fewer when their text is large (summary, status, due, description; no uid). The native lists read Core directly (direct_ha_api); ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes. HAMCP-652: the delegated ha_get_zone is retired (list_zones caps member ids at 1000, a disclosed partial). HAMCP-645: get_todo_items and get_calendar_events read one list's items and one calendar's events natively (item and event uids withheld); ha_get_todo and ha_config_get_calendar_events stay until HAMCP-601 retires them.",
    "read_paths": [
-    {
-     "tool": "ha_get_zone",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "ha-mcp-9.2.0-public-reads-v1",
-     "admission": "upstream:ha_get_zone 9.2.0; core.basic_rest_read (compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1))",
-     "completeness": "partial",
-     "detail": "Zone read; zone writes (ha_set_zone/ha_remove_zone) are persistent_write and unreachable.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_get_zone\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"ha_get_zone\""
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json",
-       "anchor": "\"ha_set_zone\""
-      }
-     ]
-    },
     {
      "tool": "list_zones",
      "provider": "direct_ha_api",
@@ -5398,24 +5252,6 @@
      ]
     },
     {
-     "tool": "ha_get_automation_traces",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "adapter token ha-mcp-8.6.0-public-reads-v1",
-     "admission": "upstream:ha_get_automation_traces 8.6.0 adapter public-reads-v1",
-     "completeness": "partial",
-     "detail": "Delegated trace read via reviewed adapter; Core requirement automation_trace_read.",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "ha_get_automation_traces"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "def is_adapter"
-      }
-     ]
-    },
-    {
      "tool": "capture_automation_trace",
      "provider": "engineering trace_snapshots",
      "purpose_binding": "automation-trace-snapshot-v1",
@@ -5626,24 +5462,6 @@
      ]
     },
     {
-     "tool": "ha_get_history",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "adapter token ha-mcp-8.6.0-public-reads-v1",
-     "admission": "upstream:ha_get_history 8.6.0 adapter public-reads-v1",
-     "completeness": "partial",
-     "detail": "Delegated history; arguments pass through unchanged (source history|statistics).",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "def read_arguments"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "ha_get_history"
-      }
-     ]
-    },
-    {
      "tool": "get_state_runs",
      "provider": "direct_ha_api",
      "purpose_binding": "state_runs_read_v1",
@@ -5829,7 +5647,7 @@
    "name": "Long-term statistics",
    "group": "History, recorder and statistics",
    "completeness": "partial",
-   "completeness_reason": "Native bounded reader get_statistics (HAMCP-547): metadata, rows and the id inventory through three fixed recorder WebSocket reads; validate_statistics, energy-grade periods and statistics writes have no path. get_history source=\"statistics\" (HAMCP-592 A2) serves the delegated ha_get_history statistics shape through the same reader; the delegated pass-through stays until its retirement decision.",
+   "completeness_reason": "Native bounded reader get_statistics (HAMCP-547): metadata, rows and the id inventory through three fixed recorder WebSocket reads; validate_statistics, energy-grade periods and statistics writes have no path. get_history source=\"statistics\" (HAMCP-592 A2) serves the delegated ha_get_history statistics shape through the same reader; the delegated ha_get_history pass-through is retired (HAMCP-652).",
    "read_paths": [
     {
      "tool": "get_statistics",
@@ -5854,24 +5672,6 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/statistics_read/service.py",
        "anchor": "async def read("
-      }
-     ]
-    },
-    {
-     "tool": "ha_get_history",
-     "provider": "upstream_read_gateway",
-     "purpose_binding": "adapter token ha-mcp-8.6.0-public-reads-v1 (source=statistics)",
-     "admission": "upstream:ha_get_history 8.6.0 adapter public-reads-v1",
-     "completeness": "partial",
-     "detail": "Delegated pass-through, left unchanged by HAMCP-547: source enum includes 'statistics' (needs state_class). Arguments pass through unchanged; no statistics-specific projection or response-shape review exists (unreviewed).",
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "def read_arguments"
-      },
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/upstream_reads_8_6.py",
-       "anchor": "'enum': ['history', 'statistics']"
       }
      ]
     },

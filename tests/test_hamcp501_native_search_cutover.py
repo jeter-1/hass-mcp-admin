@@ -46,7 +46,6 @@ from ha_mcp_engineering.native_reads.options_reader import OptionsRead  # noqa: 
 from ha_mcp_engineering.mcp_sdk_compatibility import McpSdkToolRegistry  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa: E402
-from ha_mcp_engineering.providers import upstream_yaml_reader as yaml_reader  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c, reply as reply_module, scoring  # noqa: E402
@@ -776,11 +775,11 @@ class InternalReaderSchemaSweepTests(unittest.IsolatedAsyncioTestCase):
     schema (script) or a superset whose extra keys the reader never sends and
     the dispatch shape pins (YAML: ``yaml_reader.validate_arguments`` and
     ``upstream_arguments``). The arguments each reader really sends validate
-    the same under both. HAMCP-511 retired the third, the history-slices
-    reader: get_history_slices reads Core natively."""
+    the same under both. HAMCP-511 retired the history-slices reader:
+    get_history_slices reads Core natively. HAMCP-652 retired the delegated
+    YAML read: its reader is withheld for every purpose."""
 
-    RAW_ONLY = {"ha_config_get_script": set(),
-                yaml_reader.TOOL_NAME: {"include_content", "include_parsed"}}
+    RAW_ONLY = {"ha_config_get_script": set()}
 
     async def test_each_internal_reader_validates_the_same_under_both_schemas(self):
         gateway, _ = await captures.gateway_920(tools=yaml_admission.captured("9.2.0"))
@@ -790,9 +789,8 @@ class InternalReaderSchemaSweepTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(routes), set(self.RAW_ONLY))
         self.assertFalse(hasattr(gateway, "history_reader"))
         readers = {"ha_config_get_script": (gateway.script_dependency_reader(), [("script.synthetic",)])}
-        for purpose, (paths, _event) in gw.YAML_READER_PURPOSES.items():
-            readers[f"{yaml_reader.TOOL_NAME}:{purpose}"] = (
-                gateway.yaml_config_reader(purpose=purpose), [(path,) for path in sorted(paths)])
+        for purpose in gw.YAML_READER_PURPOSES:
+            self.assertIsNone(gateway.yaml_config_reader(purpose=purpose), purpose)
         sent = []
 
         async def execute(**kwargs):

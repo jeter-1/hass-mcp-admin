@@ -205,44 +205,6 @@ class Parity92Tests(_Base):
         ):
             await self.assert_invalid_response(CALENDAR, arguments, broken)
 
-    async def test_92_parity_row_3_category(self):
-        for key in ("row_3_category_list", "row_3_category_get"):
-            arguments, payload = self.fixture(key)
-            data = self.succeeded(await self.call(CATEGORY, arguments, ok(payload)))
-            self.assertEqual(data, payload)
-            self.assertEqual(self.last_sent(CATEGORY), arguments)
-        await self.assert_refused_unsent(CATEGORY, {})
-        await self.assert_refused_unsent(CATEGORY, {"scope": "automation", "name": "x"})
-        list_arguments, listed = self.fixture("row_3_category_list")
-        get_arguments, got = self.fixture("row_3_category_get")
-        for arguments, broken in (
-            (list_arguments, listed | {"scope": "script"}),
-            (list_arguments, listed | {"count": 0}),
-            (list_arguments, got),
-            (get_arguments, got | {"category_id": "other"}),
-            (get_arguments, listed),
-            (get_arguments, got | {"category": None}),
-        ):
-            await self.assert_invalid_response(CATEGORY, arguments, broken)
-
-    async def test_92_parity_row_4_label(self):
-        for key in ("row_4_label_list", "row_4_label_get"):
-            arguments, payload = self.fixture(key)
-            data = self.succeeded(await self.call(LABEL, arguments, ok(payload)))
-            self.assertEqual(data, payload)
-            self.assertEqual(self.last_sent(LABEL), arguments)
-        await self.assert_refused_unsent(LABEL, {"name": "x"})
-        list_arguments, listed = self.fixture("row_4_label_list")
-        get_arguments, got = self.fixture("row_4_label_get")
-        for arguments, broken in (
-            (list_arguments, listed | {"count": 3}),
-            (list_arguments, got),
-            (get_arguments, got | {"label_id": "other"}),
-            (get_arguments, listed),
-            (get_arguments, {key: value for key, value in got.items() if key != "message"}),
-        ):
-            await self.assert_invalid_response(LABEL, arguments, broken)
-
     async def test_92_parity_row_5_scene(self):
         arguments, payload = self.fixture("row_5_scene")
         data = self.succeeded(await self.call(SCENE, arguments, ok(payload)))
@@ -305,29 +267,6 @@ class Parity92Tests(_Base):
         ):
             await self.assert_invalid_response(RESOURCES, arguments, broken)
 
-    async def test_92_parity_row_8_groups(self):
-        arguments, payload = self.fixture("row_8_groups")
-        result = await self.call(GROUPS, arguments, ok(payload))
-        # The second record's reported all field is withheld (KeySet92Tests row 8).
-        data = self.succeeded(result, complete=False, counts=WITHHELD_ONE)
-        self.assertEqual(result["warnings"], [keys.TEXTS[config.GROUP_FIELDS_UNAVAILABLE_WARNING]])
-        first, _ = data["groups"]
-        self.assertEqual(first["unavailable_fields"], ["all"])
-        self.assertNotIn("all", first)
-        self.assertEqual(self.last_sent(GROUPS), arguments)
-        await self.assert_refused_unsent(GROUPS, {"group_id": "x"})
-        await self.assert_refused_unsent(GROUPS, arguments | {"group_id": "x"})
-        record = payload["groups"][0]
-        # The upstream unavailable_fields case is KeySet92Tests row 8.
-        for broken in (
-            payload | {"groups": [record | {"entity_id": "light.x"}, payload["groups"][1]]},
-            payload | {"groups": [record | {"object_id": "other"}, payload["groups"][1]]},
-            payload | {"groups": [{k: v for k, v in record.items() if k != "entity_ids"}, payload["groups"][1]]},
-            payload | {"count": 1},
-            payload | {"total_count": 9},
-        ):
-            await self.assert_invalid_response(GROUPS, arguments, broken)
-
     async def test_92_parity_row_9_helpers(self):
         arguments, payload = self.fixture("row_9_helpers")
         data = self.succeeded(await self.call(HELPERS, arguments, ok(payload)))
@@ -380,30 +319,6 @@ class Parity92Tests(_Base):
         ):
             await self.assert_invalid_response(TEMPLATE, arguments, broken)
 
-    async def test_92_parity_row_11_automation_traces(self):
-        for key in ("row_11_traces_list", "row_11_traces_detail"):
-            arguments, payload = self.fixture(key)
-            # The withheld record keys are KeySet92Tests row 11.
-            self.succeeded(await self.call(TRACES, arguments, ok(payload)), counts=WITHHELD_ONE)
-            self.assertEqual(self.last_sent(TRACES), arguments)
-        await self.assert_refused_unsent(TRACES, {"automation_id": "automation.x", "order": "random"})
-        await self.assert_refused_unsent(TRACES, {"automation_id": "automation.x", "limit": 51})
-        list_arguments, listed = self.fixture("row_11_traces_list")
-        detail_arguments, detail = self.fixture("row_11_traces_detail")
-        for arguments, broken in (
-            (list_arguments, listed | {"automation_id": "automation.other"}),
-            (list_arguments, listed | {"order": "oldest"}),
-            (list_arguments, listed | {"offset": 1}),
-            (list_arguments, listed | {"trace_count": 0}),
-            (list_arguments, listed | {"has_more": True}),
-            (list_arguments | {"limit": 1}, listed | {"traces": listed["traces"] * 2, "trace_count": 2, "total_available": 2}),
-            (list_arguments, detail),
-            (detail_arguments, detail | {"run_id": "other"}),
-            (detail_arguments, listed),
-            (detail_arguments, {key: value for key, value in detail.items() if key != "state"}),
-        ):
-            await self.assert_invalid_response(TRACES, arguments, broken)
-
     async def test_92_parity_rows_1_11_bounded_output(self):
         arguments, payload = self.fixture("row_9_helpers")
         # 20 records of 4000 characters exceed the 60000-byte policy limit for
@@ -424,7 +339,7 @@ class Parity92Tests(_Base):
         result = await self.call(SCENE, arguments, error({
             "success": False, "error": {"code": "ENTITY_NOT_FOUND", "message": CANARY}}))
         self.refused(result, dispatched=True, category="entity_not_found")
-        for tool, key in ((CALENDAR, "row_2_calendar"), (GROUPS, "row_8_groups"), (TRACES, "row_11_traces_list")):
+        for tool, key in ((CALENDAR, "row_2_calendar"),):  # HAMCP-652: the groups and traces reads are retired
             arguments, _ = self.fixture(key)
             result = await self.call(tool, arguments, error({
                 "success": False, "error": {"code": "INTERNAL_ERROR", "message": CANARY}}))
@@ -499,48 +414,7 @@ class KeySet92Tests(_Base):
         self.assertEqual(data["resources"], [row])
         self.assertNotIn("abc", json.dumps(result))
 
-    async def test_92_keyset_row_8_group_all_withheld_and_listed_unavailable(self):
-        """Known gap HAMCP-450 (2.9.1 K1, list_groups `all`).
-
-        The second record reports all=true; 9.2.0 withholds it and lists it
-        unavailable although upstream sent it. HAMCP-450 flips this assertion.
-        """
-        arguments, payload = self.fixture("row_8_groups")
-        self.assertIs(payload["groups"][1]["all"], True)
-        result = await self.call(GROUPS, arguments, ok(payload))
-        data = self.succeeded(result, complete=False, counts=WITHHELD_ONE)
-        self.assertEqual(result["warnings"], [keys.TEXTS[config.GROUP_FIELDS_UNAVAILABLE_WARNING]])
-        for record in data["groups"]:
-            self.assertEqual(record["unavailable_fields"], ["all"])
-            self.assertNotIn("all", record)
         # 9.1.0: the second record kept all=true and no unavailable_fields.
-
-    async def test_92_keyset_row_8_full_records_partial(self):
-        """Known gap HAMCP-450 (2.9.1 K1, list_groups `all`).
-
-        Both records report all; 9.1.0 was complete and undisclosed. 9.2.0
-        withholds all on both and lists it unavailable. HAMCP-450 flips this.
-        """
-        arguments, payload = self.fixture("row_8_groups")
-        full = deepcopy(payload)
-        full["groups"][0]["all"] = False
-        result = await self.call(GROUPS, arguments, ok(full))
-        data = self.succeeded(result, complete=False, counts=WITHHELD_ONE)
-        self.assertEqual(result["warnings"], [keys.TEXTS[config.GROUP_FIELDS_UNAVAILABLE_WARNING]])
-        self.assertEqual([record["unavailable_fields"] for record in data["groups"]], [["all"], ["all"]])
-
-    async def test_92_keyset_row_8_upstream_unavailable_fields_withheld(self):
-        arguments, payload = self.fixture("row_8_groups")
-        record = payload["groups"][0]
-        # 9.1.0: invalid_response.
-        result = await self.call(GROUPS, arguments, ok(payload | {
-            "groups": [record | {"unavailable_fields": []}, payload["groups"][1]]}))
-        # Two distinct unadmitted names: unavailable_fields (first record) and
-        # all (second record); _names counts distinct names, not occurrences.
-        data = self.succeeded(result, complete=False, counts=NONE_WITHHELD | {"fields_withheld": 2})
-        self.assertEqual(result["warnings"], [keys.TEXTS[config.GROUP_FIELDS_UNAVAILABLE_WARNING]])
-        # The gateway's own list replaces the upstream one.
-        self.assertEqual([r["unavailable_fields"] for r in data["groups"]], [["all"], ["all"]])
 
     async def test_92_keyset_row_10_upstream_template_fields_withheld(self):
         """Known gap HAMCP-450 (template row).
@@ -566,22 +440,6 @@ class KeySet92Tests(_Base):
                 data = self.succeeded(result, counts=WITHHELD_ONE, warnings=TEMPLATE_WARNINGS)
                 self.assertEqual(data, payload | {"unavailable_fields": ["evaluation_time", "request_id"]})
 
-    async def test_92_keyset_row_11_trace_record_keys_withheld(self):
-        """Known gap HAMCP-446 (traces: list trigger, detail script_execution).
-
-        Withheld and counted, the read still complete. HAMCP-446 flips this.
-        """
-        for key, withheld in (("row_11_traces_list", "trigger"), ("row_11_traces_detail", "script_execution")):
-            with self.subTest(key=key):
-                arguments, payload = self.fixture(key)
-                data = self.succeeded(await self.call(TRACES, arguments, ok(payload)), counts=WITHHELD_ONE)
-                expected = deepcopy(payload)
-                if key == "row_11_traces_list":
-                    for trace in expected["traces"]:
-                        del trace[withheld]
-                else:
-                    del expected[withheld]
-                self.assertEqual(data, expected)
                 # 9.1.0: data equalled the payload.
 
 

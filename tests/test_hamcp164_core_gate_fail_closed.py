@@ -400,22 +400,24 @@ class StaticCoreTableTests(unittest.TestCase):
     def test_every_delegated_route_maps_a_non_empty_requirement_set(self):
         # HAMCP-162 maps ha_config_get_yaml (30 -> 31); HAMCP-290 retired
         # the delegated ha_get_hacs_info from the mapping (31 -> 30).
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 30)
+        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 20)  # HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17)
         self.assertNotIn("ha_get_hacs_info", DELEGATED_CORE_REQUIREMENTS)
         # HAMCP-501 W6 (G1/G2, as relayed by the architect): the only name both
         # static and delegated is an internal-only route a native tool replaces;
         # each keeps its own requirement set.
         overlap = set(DELEGATED_CORE_REQUIREMENTS) & set(ENGINEERING_STATIC_TOOL_NAMES)
-        # HAMCP-642: ha_config_get_yaml is now a Core-independent native static
-        # tool (the mount reader); its delegated optional route keeps its own
-        # requirement set until HAMCP-652 retires it. HAMCP-640 (D28): the same
-        # holds for ha_get_skill_guide, the native skill-library tool.
-        native_and_delegated = {"ha_config_get_yaml", "ha_get_skill_guide"}
-        self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS) | native_and_delegated)
-        for name in native_and_delegated:
+        # HAMCP-642: ha_config_get_yaml is a Core-independent native static
+        # tool (the mount reader); HAMCP-640 (D28): so is ha_get_skill_guide.
+        # HAMCP-652 retired both delegated routes, so neither name overlaps the
+        # delegated table any more and the overlap is only the internal-only
+        # routes a native tool replaces.
+        native_and_retired = {"ha_config_get_yaml", "ha_get_skill_guide"}
+        self.assertEqual(overlap, set(INTERNAL_ONLY_DELEGATED_READS))
+        for name in native_and_retired:
             self.assertIn(name, CORE_INDEPENDENT_STATIC_TOOLS)
             self.assertNotIn(name, STATIC_TOOL_CORE_REQUIREMENTS)
-        for name in overlap - native_and_delegated:
+            self.assertNotIn(name, DELEGATED_CORE_REQUIREMENTS)
+        for name in overlap:
             self.assertNotEqual(DELEGATED_CORE_REQUIREMENTS[name], STATIC_TOOL_CORE_REQUIREMENTS[name])
         for name, values in DELEGATED_CORE_REQUIREMENTS.items():
             with self.subTest(tool=name):

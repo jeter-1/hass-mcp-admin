@@ -171,22 +171,32 @@ class Scope(unittest.TestCase):
 
     def test_used_tool_inventory(self):
         """The complete used set per release (listed in the PR body)."""
+        # HAMCP-652: the nine matched reads whose native twin is equal or better
+        # are retired and no longer used; the Group-3 reads, and
+        # ha_config_get_script (ruling A, HAMCP-687), stay until 2.17.
         expected_reads = {
             'ha_config_get_automation', 'ha_config_get_calendar_events',
-            'ha_config_get_category', 'ha_config_get_label', 'ha_config_get_scene',
-            'ha_config_get_script', 'ha_config_list_dashboard_resources',
-            'ha_config_list_groups', 'ha_config_list_helpers', 'ha_eval_template',
-            'ha_get_app', 'ha_get_automation_traces', 'ha_get_device', 'ha_get_entity',
-            'ha_get_entity_exposure', 'ha_get_history', 'ha_get_integration',
-            'ha_get_overview', 'ha_get_skill_guide', 'ha_get_state',
-            'ha_get_system_health', 'ha_get_todo', 'ha_get_zone', 'ha_list_floors_areas',
+            'ha_config_get_scene', 'ha_config_get_script',
+            'ha_config_list_dashboard_resources',
+            'ha_config_list_helpers', 'ha_eval_template',
+            'ha_get_app', 'ha_get_device',
+            'ha_get_entity_exposure', 'ha_get_integration',
+            'ha_get_overview', 'ha_get_state',
+            'ha_get_system_health', 'ha_get_todo',
             'ha_list_services', 'ha_manage_blueprints', 'ha_search',
         }
         self.assertEqual(set(used_reads('9.2.0')), expected_reads)
         # HAMCP-290: ha_get_hacs_info is retired (never exposed or
         # dispatched); 9.2.0 classifies it unsupported.
-        self.assertEqual(RETIRED_DELEGATED_READS, frozenset({'ha_get_hacs_info'}))
-        self.assertEqual(set(policy_read_routes('9.2.0')), expected_reads)
+        self.assertEqual(RETIRED_DELEGATED_READS, frozenset({
+            'ha_get_hacs_info', 'ha_config_get_category', 'ha_config_get_label',
+            'ha_config_get_yaml', 'ha_config_list_groups',
+            'ha_get_automation_traces', 'ha_get_entity', 'ha_get_history',
+            'ha_get_skill_guide', 'ha_get_zone',
+            'ha_list_floors_areas'}))  # HAMCP-652
+        # HAMCP-652: the policy still lists the retired reads as routes.
+        self.assertEqual(set(policy_read_routes('9.2.0')) - RETIRED_DELEGATED_READS, expected_reads)
+        self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 9)
         self.assertEqual((GETTER, GUIDE, SETTER), (
             'ha_config_get_dashboard', 'ha_get_skill_guide', 'ha_config_set_dashboard'))
         self.assertEqual(YAML_TOOL, 'ha_config_get_yaml')
@@ -296,14 +306,14 @@ class ReadGatewayExactAdmission(adm.Harness):
     def assert_exact_exposure(self, version, exposed, base):
         self.assertEqual(exposed, base)
         self.assertEqual(exposed - {YAML_TOOL}, self.stock_reads(version))
-        self.assertEqual(len(exposed - {YAML_TOOL}), 27)
+        self.assertEqual(len(exposed - {YAML_TOOL}), 18)  # HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17)
         self.assertNotIn(EXTRA, exposed)
 
     async def test_reordered_catalog_is_admitted(self):
         for version in VERSIONS:
             base = await self.baseline(version)
-            self.assertEqual(len(base), 28)
-            self.assertIn(YAML_TOOL, base)
+            self.assertEqual(len(base), 18)  # HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17)
+            self.assertNotIn(YAML_TOOL, base)  # HAMCP-652: the delegated YAML reader is retired
             tools = gateway_catalog(version)
             variants = {
                 'reversed': list(reversed(tools)),
@@ -490,8 +500,9 @@ class YamlReaderExactAdmission(adm.Harness):
         for version in VERSIONS:
             with self.subTest(version=version):
                 gateway, transport = await self.gateway(version, gateway_catalog(version))
-                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'admitted')
-                self.assertIn(YAML_TOOL, self.exposed(gateway))
+                # HAMCP-652: the retired optional reader is never published.
+                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'withheld:delegated_read_retired')
+                self.assertNotIn(YAML_TOOL, self.exposed(gateway))
                 self.assertEqual(transport.sent, [])
 
     async def test_each_field_class_change_fails_closed(self):
@@ -524,7 +535,7 @@ class YamlReaderExactAdmission(adm.Harness):
             with self.subTest(version=version):
                 gateway, _transport = await self.gateway(
                     version, with_extra(gateway_catalog(version), template=YAML_TOOL))
-                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'admitted')
+                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'withheld:delegated_read_retired')  # HAMCP-652
                 self.assertNotIn(EXTRA, self.exposed(gateway))
 
 

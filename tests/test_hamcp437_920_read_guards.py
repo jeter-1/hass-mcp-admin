@@ -82,20 +82,12 @@ class ReadGuards920Tests(unittest.IsolatedAsyncioTestCase):
                     "template": template, "timeout": timeout, "report_errors": True,
                     "condition": None, "variables": None, "strict": False}))
 
-    async def test_skill_selector_and_traversal_are_zero_io(self):
+    async def test_retired_skill_guide_route_is_not_registered_and_never_dispatches(self):
+        # HAMCP-652 (D63): the delegated ha_get_skill_guide read is retired; the
+        # native ha_get_skill_guide serves it, so the delegated one has no route.
         g, t = await gateway_920()
-        skill = arguments_920("ha_get_skill_guide")["skill"]
-        for args in ({}, {"skill": "automation"}, *({"skill": skill, "file": p} for p in (
-                "../x.md", "/SKILL.md", "references/../x.md", "https://example.invalid/x.md",
-                "x%2fy.md", "a\\b.md", "", "x" * 513 + ".md"))):
-            with self.subTest(args=str(args)[:60]):
-                result, _ = await call(g, "ha_get_skill_guide", args)
-                self.assertFalse(result["success"], result)
-                self.assertFalse(result["metadata"]["upstream_dispatch_occurred"])
+        self.assertNotIn("ha_get_skill_guide", g._registered_tool_registry.snapshot())
         self.assertEqual(t.sent, [])
-        result, _ = await call(g, "ha_get_skill_guide", arguments_920("ha_get_skill_guide"))
-        self.assertTrue(result["success"], result)
-        self.assertEqual(t.sent, [("ha_get_skill_guide", {"file": "SKILL.md"})])
 
     async def test_every_descriptor_component_drift_withholds_target_keeps_sibling(self):
         mutations = {
@@ -144,7 +136,7 @@ class ReadGuards920Tests(unittest.IsolatedAsyncioTestCase):
         for raw in raws:
             with self.subTest(raw=str(raw)[:40]):
                 t.override = raw
-                result, _ = await call(g, "ha_get_skill_guide", arguments_920("ha_get_skill_guide"))
+                result, _ = await call(g, "ha_get_state", arguments_920("ha_get_state"))
                 self.assertFalse(result["success"], result)
                 self.assertLessEqual(len(json.dumps(result).encode()), BOUND)
                 self.assertFalse(result["metadata"]["fallback_occurred"])

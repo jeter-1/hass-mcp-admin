@@ -1491,46 +1491,10 @@ class YamlConfigReaderTests(yaml920.Harness):
         self.assertFalse(any(e["fallback_occurred"] for e in events))
         self.assertEqual({e["provider_dispatch_count"] for e in events}, {0})
 
-    async def test_reader_propagates_caller_and_restores_parent_context(self):
-        gateway, transport = await self.gateway()
-        audit = Mock()
-        telemetry, token = begin_request()
-        telemetry.caller_id = "synthetic_authenticated_caller"
-        telemetry.core_dispatch_authorizer = lambda: True
-        try:
-            result = await gateway.yaml_config_reader(audit=audit).read("recorder")
-            self.assertTrue(result["success"])
-            self.assertIs(current_telemetry(), telemetry)
-        finally:
-            end_request(token)
-        self.assertEqual(audit.write.call_args.args[0]["parent_request_id"], telemetry.request_id)
-
-    async def test_parent_authority_refusal_dispatches_nothing(self):
-        gateway, transport = await self.gateway()
-        reader = gateway.yaml_config_reader()
-        telemetry, token = begin_request()
-        telemetry.core_dispatch_authorizer = lambda: False
-        try:
-            result = await reader.read("recorder")
-        finally:
-            end_request(token)
-        self.assertFalse(result["success"])
-        self.assertEqual(transport.sent, [])
-
     async def test_no_reader_route_supplies_no_reader(self):
         self.assertIsNone(UpstreamReadGateway().yaml_config_reader())
         gateway, transport = await self.gateway(tools=yaml920.stock_catalog())
         self.assertIsNone(gateway.yaml_config_reader())
-        self.assertEqual(transport.sent, [])
-
-    async def test_catalog_drift_retires_a_captured_reader(self):
-        gateway, transport = await self.gateway()
-        reader = gateway.yaml_config_reader()
-        transport.set_tools(yaml920.stock_catalog())
-        await self.reinitialize(gateway, transport)
-        self.assertFalse(reader.current())
-        result = await reader.read("recorder")
-        self.assertFalse(result["success"])
         self.assertEqual(transport.sent, [])
 
     @staticmethod
@@ -1540,7 +1504,8 @@ class YamlConfigReaderTests(yaml920.Harness):
 
     async def test_script_dependency_reader_is_unchanged_beside_it(self):
         gateway, transport = await self.gateway()
-        self.assertIsNotNone(gateway.yaml_config_reader())
+        # HAMCP-652: the delegated YAML reader is retired; the script reader stays.
+        self.assertIsNone(gateway.yaml_config_reader())
         script_reader = gateway.script_dependency_reader()
         self.assertIsNotNone(script_reader)
         self.assertTrue(script_reader.current())

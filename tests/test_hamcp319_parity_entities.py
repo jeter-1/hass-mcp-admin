@@ -38,7 +38,7 @@ from ha_mcp_engineering.providers import upstream_reads_9_2_keys as keys
 from ha_mcp_engineering.providers.upstream_read_gateway import (
     REDACTION_WARNING, UpstreamReadGateway,
 )
-from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS
+from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS, RETIRED_DELEGATED_READS  # HAMCP-652
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway_module
 from ha_mcp_engineering.search import subcalls
 from ha_mcp_engineering.tools import search as native_search
@@ -276,6 +276,8 @@ class ParityBase(unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 # 9.2.0
 # ---------------------------------------------------------------------------
+
+
 class Parity92Tests(ParityBase):
     """Rows 13-24 on 9.2.0. A key outside a read's reviewed key set is withheld
     and counted (upstream_reads_9_2_keys.py); each success asserts the counts."""
@@ -283,43 +285,6 @@ class Parity92Tests(ParityBase):
     version = '9.2.0'
 
     # Row 13 ha_get_entity -----------------------------------------------------
-    async def test_92_parity_row_13_entity(self):
-        args = {'entity_id': 'light.synthetic_lamp'}
-        template = V92['ha_get_entity']['single']
-        result = await self.call('ha_get_entity', args, wrap(template))
-        self.assert_success(result, 'ha_get_entity')
-        self.assert_sent('ha_get_entity', args)  # registry read only; no mutation sent
-        self.assertEqual(result['data'], template)
-        entry = result['data']['entity_entry']
-        self.assertIs(entry['uses_device_name'], False)  # additive
-        self.assertLessEqual(set(V85['ha_get_entity']['single']['entity_entry']), set(entry))
-        self.assertEqual(result['warnings'], [])
-
-    async def test_92_parity_row_13_entity_partial_disclosed(self):
-        args = {'entity_id': ['light.synthetic_lamp', 'light.synthetic_absent']}
-        template = V92['ha_get_entity']['bulk_partial']
-        result = await self.call('ha_get_entity', args, wrap(template))
-        # count, suggestions and the per-error text are outside the key set.
-        self.assert_success(result, 'ha_get_entity', partial=True,
-                            counts=NONE_WITHHELD | {'fields_withheld': 3})
-        self.assert_sent('ha_get_entity', args)
-        expected = {key: deepcopy(template[key]) for key in ('success', 'entity_entries')}
-        expected['errors'] = [{'entity_id': 'light.synthetic_absent'}]
-        self.assertEqual(result['data'], expected)
-        self.assertEqual(result['warnings'], [ent.ENTITY_INCOMPLETE])
-
-    async def test_92_parity_row_13_entity_refusals(self):
-        await self.assert_unknown_key_refused('ha_get_entity', {'entity_id': 'light.synthetic_lamp'})
-        # Rule 9 error contract: a not-found or failed lookup is a bounded failure.
-        result = await self.assert_upstream_error_fails('ha_get_entity', {'entity_id': 'light.synthetic_absent'})
-        self.assertEqual(self.transport.sent, [('ha_get_entity', {'entity_id': 'light.synthetic_absent'})])
-        self.assertNotIn('synthetic_absent', result['message'])
-        await self.assert_invalid_response('ha_get_entity', {'entity_id': 'light.synthetic_lamp'}, {'success': True})
-        await self.assert_invalid_response('ha_get_entity', {'entity_id': 'light.synthetic_lamp'},
-                                           {'success': False, 'entity_entry': {}})
-        await self.assert_invalid_response('ha_get_entity', {'entity_id': 'light.synthetic_lamp'},
-                                           {'success': True, 'entity_entry': []})
-
     # Row 14 ha_get_entity_exposure --------------------------------------------
     async def test_92_parity_row_14_exposure(self):
         args = {'entity_id': 'light.synthetic_lamp'}
@@ -369,70 +334,6 @@ class Parity92Tests(ParityBase):
         await self.assert_invalid_response('ha_get_overview', {}, {'success': False})
 
     # Row 18 ha_get_skill_guide -------------------------------------------------
-    async def test_92_skill_guide_positive(self):
-        args = {'skill': BP, 'file': 'SKILL.md'}
-        template = V92['ha_get_skill_guide']['file_skill_md']
-        result = await self.call('ha_get_skill_guide', args, wrap(template))
-        self.assertTrue(result['success'], result)
-        self.assert_sent('ha_get_skill_guide', {'file': 'SKILL.md'})
-        self.assert_counts(result, NONE_WITHHELD | {'fields_dropped_by_policy': 1})  # how_to_use
-        data = result['data']
-        self.assertEqual(set(data), {'success', 'skill', 'file', 'uri', 'content'})
-        self.assertEqual(data['skill'], BP)
-        self.assertEqual(data['file'], 'SKILL.md')
-        self.assertEqual(data['uri'], f'skill://{BP}/SKILL.md')
-        self.assertNotIn('how_to_use', data)  # file-only call form
-        self.assertNotIn('skill_content_hint', data)  # never fabricated
-        # Strict-BPS acknowledgement passes; the shared sanitizer redaction
-        # is disclosed.
-        self.assertTrue(data['content'].startswith(f'Acknowledgment key: {ACK_KEY} '))
-        self.assertTrue(data['content'].endswith('# Synthetic best practices\n'))
-        self.assertEqual(result['warnings'], [REDACTION_WARNING])
-        self.assertEqual(result['metadata']['completeness'], 'partial')
-        self.assert_fixed_warnings(result)
-
-    async def test_92_parity_row_18_skill_guide_reference_file(self):
-        args = {'skill': BP, 'file': 'references/synthetic.md'}
-        template = V92['ha_get_skill_guide']['file_reference']
-        result = await self.call('ha_get_skill_guide', args, wrap(template))
-        self.assertTrue(result['success'], result)
-        self.assert_sent('ha_get_skill_guide', {'file': 'references/synthetic.md'})
-        self.assert_counts(result)
-        self.assertEqual(result['data']['skill_content_hint'], template['skill_content_hint'])
-        self.assertEqual(result['data']['uri'], template['uri'])
-        self.assert_fixed_warnings(result)
-
-    async def test_92_parity_row_18_skill_guide_unavailable_tiers(self):
-        for args in ({}, {'skill': BP}):
-            result = await self.call('ha_get_skill_guide', args, wrap(V85['ha_get_skill_guide']['tier1']))
-            self.assert_refused_unsent(result, 'capability_unavailable')
-            self.assertEqual(result['error_code'], 'unsupported_operation')
-            self.assertEqual(result['message'], 'This skill guide request is unavailable on this upstream version.')
-            # Never synthesized; no refusal text names the skill.
-            self.assertNotIn(BP, json.dumps(result))
-            self.assertNotIn('SKILL.md', json.dumps(result))
-
-    async def test_92_parity_row_18_skill_guide_refusals(self):
-        template = V92['ha_get_skill_guide']['file_skill_md']
-        for args in ({'skill': 'synthetic-other-skill', 'file': 'SKILL.md'},
-                     {'skill': 'synthetic-other-skill'},
-                     {'file': 'SKILL.md'},
-                     {'skill': BP, 'file': '../synthetic.md'},
-                     {'skill': BP, 'file': '/etc/synthetic'},
-                     {'skill': BP, 'file': 'SKILL.md', 'synthetic_unreviewed': 1}):
-            result = await self.call('ha_get_skill_guide', args, wrap(template))
-            self.assertFalse(result['success'], (args, result))
-            self.assertFalse(result['metadata']['upstream_dispatch_occurred'], args)
-            self.assertEqual(self.transport.sent, [], args)
-            self.assertNotIn(BP, result['message'])
-        args = {'skill': BP, 'file': 'SKILL.md'}
-        for bad in ({**template, 'uri': f'skill://{BP}/references/other.md'},
-                    {**template, 'file': 'references/other.md'},
-                    {**template, 'content': None},
-                    {**template, 'success': False}):
-            await self.assert_invalid_response('ha_get_skill_guide', args, bad)
-        await self.assert_upstream_error_fails('ha_get_skill_guide', args, 'RESOURCE_NOT_FOUND')
-
     # Row 19 ha_get_state -------------------------------------------------------
     async def test_92_parity_row_19_state(self):
         args = {'entity_id': 'light.synthetic_lamp'}
@@ -502,50 +403,7 @@ class Parity92Tests(ParityBase):
                                            {'success': True, 'entity_id': 'todo.synthetic_list', 'items': {}})
 
     # Row 21 ha_get_zone --------------------------------------------------------
-    async def test_92_parity_row_21_zone(self):
-        notes = [ent_92.ZONE_LOCATION_NOTE, ent_92.ZONE_ICON_NOTE]
-        template = V92['ha_get_zone']['list_with_extra_rows']
-        result = await self.call('ha_get_zone', {}, wrap(template))
-        self.assert_success(result, 'ha_get_zone')
-        self.assert_sent('ha_get_zone', {})
-        zones = result['data']['zones']
-        # Extra home/YAML rows kept; friendly_name restored from name.
-        self.assertEqual(zones, [{**row, 'friendly_name': row['name']} for row in template['zones']])
-        self.assertEqual(result['data'][ent_92.NOTES], notes)
-        legacy = V85['ha_get_zone']['list']['zones'][0]
-        matching = [z for z in zones if z['id'] == legacy['id']]
-        self.assertEqual(len(matching), 1)
-        self.assertEqual({k: matching[0][k] for k in legacy}, legacy)  # 8.5 row not dropped
-        self.assertEqual(matching[0]['entity_id'], 'zone.synthetic_office')  # additive
-        args = {'zone_id': 'synthetic_office'}
-        template = V92['ha_get_zone']['single']
-        result = await self.call('ha_get_zone', args, wrap(template))
-        self.assert_success(result, 'ha_get_zone')
-        self.assert_sent('ha_get_zone', args)
-        zone = template['zone']
-        self.assertEqual(result['data'], {**template, 'zone': {**zone, 'friendly_name': zone['name']},
-                                          ent_92.NOTES: notes})
-
-    async def test_92_parity_row_21_zone_refusals(self):
-        await self.assert_unknown_key_refused('ha_get_zone', {})
-        await self.assert_upstream_error_fails('ha_get_zone', {'zone_id': 'synthetic_absent'}, 'RESOURCE_NOT_FOUND')
-        await self.assert_invalid_response('ha_get_zone', {}, {'success': True, 'zones': ['x']})
-        await self.assert_invalid_response('ha_get_zone', {}, {'success': True})
-
     # Row 22 ha_list_floors_areas -----------------------------------------------
-    async def test_92_parity_row_22_floors_areas(self):
-        template = V92['ha_list_floors_areas']['all']
-        result = await self.call('ha_list_floors_areas', {}, wrap(template))
-        self.assert_success(result, 'ha_list_floors_areas')
-        self.assert_sent('ha_list_floors_areas', {})
-        self.assertEqual(result['data'], template)
-        self.assertEqual(result['warnings'], [])
-
-    async def test_92_parity_row_22_floors_areas_refusals(self):
-        await self.assert_unknown_key_refused('ha_list_floors_areas', {})
-        await self.assert_upstream_error_fails('ha_list_floors_areas', {})
-        await self.assert_invalid_response('ha_list_floors_areas', {}, {'success': True, 'floors': {}})
-
     # Row 23 ha_list_services ---------------------------------------------------
     async def test_92_parity_row_23_services(self):
         args = {'domain': 'light'}
@@ -685,30 +543,6 @@ class Parity92Tests(ParityBase):
         self.assertIn('unavailable', guide)
         self.assertIn('SKILL.md', guide)
 
-    async def test_92_skill_guide_description_states_file_only(self):
-        """Architect ruling 2026-11-07 item 3: the skill-guide description
-        states that the upstream is file-only, with the inventory and
-        file-list tiers unavailable. Pinned exactly, both in the reviewed 9.2.0
-        policy and on the exposed MCP tool."""
-
-        expected = (
-            "Read a bundled Home Assistant skill document: supply skill and a file "
-            "path relative to that skill (start with SKILL.md). On this upstream "
-            "version the skill inventory (no arguments) and file-list (skill only) "
-            "modes are unavailable and return an unavailable refusal.")
-        policy = json.loads((ROOT / 'hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy_9_2_0.json')
-                            .read_text(encoding='utf-8'))
-        rows = {e['upstream_name']: e for e in policy['tools']}
-        self.assertEqual(rows['ha_get_skill_guide']['description'], expected)
-        exposed = {t.name: t for t in await self.server.list_tools()}
-        guide = exposed['ha_get_skill_guide'].description
-        self.assertEqual(guide, expected)
-        # File-only: the one served mode names both required arguments ...
-        self.assertIn('supply skill and a file path', guide)
-        # ... and both other tiers are named as unavailable.
-        for tier in ('skill inventory (no arguments)', 'file-list (skill only)'):
-            self.assertIn(tier, guide)
-        self.assertIn('modes are unavailable', guide)
         # HAMCP-437 I2a-D: the "8.5 description is not reused" comparison read
         # the retired 8.5.0 policy; the exact pin above covers the 9.2.0 text.
 
@@ -726,7 +560,7 @@ class Parity92Tests(ParityBase):
         theirs = {t['name']: t for t in SURFACE_85['tools']}
         # HAMCP-501 W6 (G1): the gateway no longer publishes ha_search; the
         # public ha_search is the native tool, compared below.
-        self.assertEqual(set(ours), set(ENT_TOOLS) - INTERNAL_ONLY_DELEGATED_READS)
+        self.assertEqual(set(ours), set(ENT_TOOLS) - INTERNAL_ONLY_DELEGATED_READS - RETIRED_DELEGATED_READS)  # HAMCP-652
         self.assertEqual(set(theirs), set(ENT_TOOLS))
         native = native_search.registered_tool()
         # Kept: the 8.5 schema with one appended search_types sentence, and
@@ -759,6 +593,8 @@ class Parity92Tests(ParityBase):
 # ---------------------------------------------------------------------------
 # 9.2.0 upstream warnings, HAMCP-464 (ruling 0132-01)
 # ---------------------------------------------------------------------------
+
+
 class EntitiesUpstreamWarnings92Tests(ParityBase):
     """The four retired 9.1.0 pending outcomes restated on 9.2.0, plus
     single-read state and a warnings-only overview. These rows admit a
@@ -824,32 +660,11 @@ class EntitiesUpstreamWarnings92Tests(ParityBase):
         self.assertEqual(result['data'], {**template, 'warnings': [keys.REPLACED_WARNING]})
         self.assert_replaced(result, 'is unavailable')
 
-    async def test_row21_zone_gaps_warning_reports_partial(self):
-        template = V92['ha_get_zone']['list_with_gaps']
-        result = await self.call('ha_get_zone', {}, wrap(template))
-        self.assert_success(result, 'ha_get_zone', partial=True, counts=self.REPLACED)
-        self.assert_sent('ha_get_zone', {})
-        self.assertEqual(result['warnings'], [ent.UPSTREAM_WARNINGS, keys.REPLACED_PARTIAL])
-        self.assertEqual(result['data']['zones'],
-                         [{**row, 'friendly_name': row['name']} for row in template['zones']])
-        # No occupancy rows came back, so only the icon note applies.
-        self.assertEqual(result['data'][ent_92.NOTES], [ent_92.ZONE_ICON_NOTE])
-        self.assert_replaced(result, 'persons) is missing')
-
-    async def test_row22_floors_area_fields_warning_reports_partial(self):
-        args = {'area_fields': ['synthetic_typo']}
-        template = V92['ha_list_floors_areas']['area_fields_unmatched']
-        result = await self.call('ha_list_floors_areas', args, wrap(template))
-        self.assert_success(result, 'ha_list_floors_areas', partial=True, counts=self.REPLACED)
-        self.assert_sent('ha_list_floors_areas', args)
-        self.assertEqual(result['warnings'], [ent.UPSTREAM_WARNINGS, keys.REPLACED_PARTIAL])
-        self.assertEqual(result['data'], {**template, 'warnings': [keys.REPLACED_WARNING]})
-        self.assert_replaced(result, 'matched no record keys')
-
-
 # ---------------------------------------------------------------------------
 # Section 8.3 F3 replays of Phase 1 receipts (class C)
 # ---------------------------------------------------------------------------
+
+
 class F3ReplayTests(ParityBase):
     """FROZEN_LABEL: each case replays a committed 9.1.0 receipt through the
     9.2.0 binding with the same outcome and reason code it had on 9.1.0
@@ -914,18 +729,7 @@ class F3ReplayTests(ParityBase):
         self.assertNotIn('python-httpx', json.dumps(result))
         self.assertEqual(result['data']['domain_stats'], record['structuredContent']['domain_stats'])
         self.assertIn(ent.VISIBLE_SCOPE, result['warnings'])
-        self.assert_no_hidden_value(result)
-        for name, pointer in (('visibility.json', '/guide_exemption'),
-                              ('more-edges.json', '/registry_unavailable_guide')):
-            record = receipt(name, pointer)
-            args = {'skill': BP, 'file': 'SKILL.md'}
-            result = await self.call('ha_get_skill_guide', args, record)
-            self.assert_sent('ha_get_skill_guide', {'file': 'SKILL.md'})
-            self.assertTrue(result['success'], (pointer, result))
-            self.assertEqual(result['data']['skill'], BP)
-            self.assertNotIn('how_to_use', result['data'])
-            self.assertIn('name: home-assistant-best-practices', result['data']['content'])
-            self.assert_fixed_warnings(result)
+        self.assert_no_hidden_value(result)  # HAMCP-652: ha_get_skill_guide is retired; no delegated guide read
 
 
 class F3NestedOmission92Tests(ParityBase):

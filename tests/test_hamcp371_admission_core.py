@@ -421,19 +421,6 @@ class GatewaySurfaceTests(unittest.TestCase):
         self.assertEqual(result["data"]["config"], case.structured["config"])
         self.assertEqual(peer.calls, [case.upstream])
 
-    def test_920_offset_free_history_refuses_with_no_upstream_call(self):
-        def handler(name, arguments):  # pragma: no cover - must never run
-            raise AssertionError(f"unexpected upstream call {name}")
-
-        _health, _exposed, result, peer = asyncio.run(_gateway(
-            "9.2.0", useful.reviewed_catalog("9.2.0"), handler,
-            call=(HISTORY, {"entity_ids": "sensor.synthetic_temperature",
-                            "start_time": "2026-11-01T00:00:00"})))
-        self.assertIs(result.get("success"), False, result)
-        self.assertEqual(result["error_code"], "invalid_request")
-        self.assertEqual(result["details"]["failure_category"], "history_time_offset_required")
-        self.assertEqual(peer.calls, [])
-
     def test_921_peer_is_refused_with_no_delegated_exposure(self):
         health, exposed, _result, peer = asyncio.run(_gateway("9.2.1", useful.reviewed_catalog("9.2.0")))
         self.assertNotEqual(health["admission_status"], "admitted_exact")
