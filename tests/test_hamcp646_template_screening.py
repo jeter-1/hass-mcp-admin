@@ -23,7 +23,10 @@ from unittest.mock import AsyncMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
-from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
+from ha_mcp_engineering.errors import (  # noqa: E402
+    AuthorizationError, ErrorCode, HomeAssistantApiError, HomeAssistantTimeoutError,
+    HomeAssistantUnavailableError,
+)
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
 
@@ -51,6 +54,7 @@ class Screening(unittest.IsolatedAsyncioTestCase):
         read = AsyncMock(return_value={"result": core_text, "listeners": LISTENERS},
                          side_effect=listeners_error)
         telemetry, token = begin_request("synthetic-hamcp646")
+        self.telemetry = telemetry
         telemetry.caller_id = "synthetic_authenticated_caller"
         telemetry.core_dispatch_authorizer = lambda: True
         try:
@@ -136,6 +140,35 @@ class Screening(unittest.IsolatedAsyncioTestCase):
         reply, _text, _rest, read = await self.render("{{ ", rest_error=rejection("TemplateSyntaxError"))
         self.assertIs(reply["success"], False)
         read.assert_not_awaited()
+
+    async def test_every_listener_failure_class_keeps_the_text_and_names_its_code(self):
+        for error, code in ((HomeAssistantApiError(), ErrorCode.HA_API_ERROR.value),
+                            (HomeAssistantTimeoutError(), ErrorCode.HA_TIMEOUT.value),
+                            (HomeAssistantUnavailableError(), ErrorCode.HA_UNAVAILABLE.value)):
+            with self.subTest(code=code):
+                reply, _text, _rest, _read = await self.render(
+                    "{{ 1 + 1 }}", core_text="2", listeners_error=error)
+                self.assertEqual(reply["data"]["result"], "2")
+                self.assertIsNone(reply["data"]["listeners"])
+                self.assertEqual(reply["data"]["listeners_unavailable"], code)
+
+    async def test_a_listener_failure_leaves_the_request_error_code_as_it_was(self):
+        async def failing(*_args, **_kwargs):
+            # The real client records its own failure on the request; the text read succeeded.
+            self.telemetry.error_code = ErrorCode.HA_TIMEOUT.value
+            raise HomeAssistantTimeoutError()
+
+        reply, _text, _rest, _read = await self.render(
+            "{{ 1 + 1 }}", core_text="2", listeners_error=failing)
+        self.assertIs(reply["data"]["success"], True)
+        self.assertIsNone(self.telemetry.error_code)
+
+    async def test_an_authorization_failure_on_the_listener_read_is_not_swallowed(self):
+        reply, text, _rest, _read = await self.render(
+            "{{ 1 + 1 }}", core_text="2", listeners_error=AuthorizationError())
+        self.assertIs(reply["success"], False)
+        self.assertEqual(reply["error_code"], ErrorCode.AUTHORIZATION_FAILURE.value)
+        self.assertNotIn("listeners_unavailable", text)
 
 
 if __name__ == "__main__":
