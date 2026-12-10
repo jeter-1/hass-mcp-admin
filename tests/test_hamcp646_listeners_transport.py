@@ -684,6 +684,8 @@ class CorePeer(Peer):
     preflight = 0.0
     warnings = 0
     refuse = False
+    greeting_delay = 0.0  # held back before the greeting, and again before ``auth_ok``
+    delivery = 0.0  # between the command's arrival and the start of its preflight
 
     def __init__(self):
         super().__init__()
@@ -699,6 +701,7 @@ class CorePeer(Peer):
         return False
 
     async def render(self, socket):
+        await asyncio.sleep(self.delivery)
         step = self.preflight / (self.warnings + 1)
         for _ in range(self.warnings):
             await asyncio.sleep(step)
@@ -721,9 +724,11 @@ class CorePeer(Peer):
         await socket.prepare(request)
         tasks = []
         try:
+            await asyncio.sleep(self.greeting_delay)
             await socket.send_str(GREETING)
             await socket.receive_json()
             self.authenticated = True
+            await asyncio.sleep(self.greeting_delay)
             await socket.send_json({"type": "auth_ok", "ha_version": "2026.11.3"})
             while True:
                 message = await socket.receive()
@@ -1014,6 +1019,80 @@ class InterruptedRead(Harness):
         await self.assertClosed()
         self.assertFalse(self.peer.subscribed, "a subscription is still registered after the close")
         self.assertEqual(self.peer.registrations, self.peer.removals)
+
+
+class InterruptedAfterSlowAuth(Harness):
+    """An early exit with the outer bound still armed (Codex r3 R683-02).
+
+    Codex's case: seconds 3.0, grace 1.0, so the outer bound is 5.0 s. A greeting and an ``auth_ok``
+    held back 1.75 s each end the auth at 3.5 s, so the command asks Core for the 1.5 s the bound
+    leaves. It reaches the preflight 0.3 s later, which lasts 1.35 s, so Core registers at about
+    5.15 s: after the outer bound, inside the command's deadline plus the grace. The read is
+    interrupted at 3.5 s, before the outer bound fires, so only the cleanup's own bounds may end
+    the late-result read.
+    """
+
+    def make_peer(self):
+        peer = CorePeer()
+        peer.greeting_delay, peer.delivery, peer.preflight = 1.75, 0.3, 1.35
+        return peer
+
+    async def settled(self):
+        await self.assertClosed()
+        self.assertFalse(self.peer.subscribed, "a subscription is still registered after the close")
+        self.assertEqual((self.peer.registrations, self.peer.removals), (1, 1))
+        asked = self.peer.received[0]["timeout"]
+        self.assertGreater(asked, 1.3)
+        self.assertLess(asked, 1.5)
+        self.assertEqual(self.peer.received, [{**COMMAND, "timeout": asked}, UNSUBSCRIBE])
+
+    async def test_a_cancel_before_the_outer_bound_still_waits_for_the_registration_then_releases_it(self):
+        task = asyncio.ensure_future(self.read(3.0))
+        while not self.peer.received:
+            await asyncio.sleep(0.01)
+        started = time.monotonic()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await self.settled()
+        self.assertLess(time.monotonic() - started, 3.0 + 5 * 1.0)
+
+    async def test_an_unexpected_frame_before_the_outer_bound_still_waits_for_the_registration(self):
+        async def render(socket):
+            await asyncio.sleep(self.peer.delivery)
+            await socket.send_json(VERDICT)  # a verdict before the result: refused at once
+            await CorePeer.render(self.peer, socket)
+        self.peer.render = render
+        started = time.monotonic()
+        with self.assertRaises(HomeAssistantApiError):
+            await self.read(3.0)
+        await self.settled()
+        self.assertLess(time.monotonic() - started, 3.0 + 5 * 1.0)
+
+    async def test_an_unsubscribe_still_in_flight_when_the_outer_bound_would_fire_is_not_cut(self):
+        # Core accepted the command (the result is read) and the verdict never comes. The read is
+        # cancelled at 4.7 s; the unsubscribe write is slow (0.5 s), so the outer bound (5.0 s) would
+        # fire inside it. The unsubscribe must still reach Core before the close.
+        async def render(socket):
+            self.peer.subscribed = True
+            self.peer.registrations += 1
+            await socket.send_json(RESULT)
+        self.peer.render = render
+        original = aiohttp.ClientWebSocketResponse.send_json
+
+        async def send_json(connection, data, *args, **kwargs):
+            if type(data) is dict and data.get("type") == "unsubscribe_events":
+                await asyncio.sleep(0.5)
+            return await original(connection, data, *args, **kwargs)
+        with mock.patch.object(aiohttp.ClientWebSocketResponse, "send_json", send_json):
+            task = asyncio.ensure_future(self.read(3.0))
+            while not self.peer.received:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(1.2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await self.settled()
 
 
 class CloseBounds(Harness):

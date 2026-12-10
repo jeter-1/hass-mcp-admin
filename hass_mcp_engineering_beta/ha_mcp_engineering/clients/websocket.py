@@ -559,9 +559,11 @@ class HomeAssistantWebSocketClient:
         left. Each cleanup step (the late-result read, the unsubscribe, the
         close with its frame write) has its own grace. Worst case is
         ``seconds + 5 * grace``: the ``seconds + 2 * grace`` bound, then the
-        three steps. A preflight that outlasts the command's own ``timeout``
-        (a stalled Core event loop) can still register after the close;
-        nothing here can release it.
+        three steps. The cleanup starts by disarming that bound when an early
+        exit left it armed, so it cannot cut the late-result read short; the
+        steps' own graces bound it from there. A preflight that outlasts the
+        command's own ``timeout`` (a stalled Core event loop) can still
+        register after the close; nothing here can release it.
 
         Dispatch authority is checked before the connection, after auth and
         after the close; a lost authority is a ``HomeAssistantUnavailableError``
@@ -647,7 +649,7 @@ class HomeAssistantWebSocketClient:
             # send has no timeout of its own). The cleanup in the ``finally`` below runs after
             # it has fired, each step on its own grace: the late-result read, the unsubscribe
             # and the close.
-            async with asyncio.timeout(seconds + 2 * grace):
+            async with asyncio.timeout(seconds + 2 * grace) as outer:
                 async with aiohttp.ClientSession(
                     timeout=aiohttp.ClientTimeout(total=seconds + grace), trust_env=False,
                     auto_decompress=False, middlewares=(no_retry,), trace_configs=[trace],
@@ -765,6 +767,13 @@ class HomeAssistantWebSocketClient:
                                     raise malformed()
                         finally:
                             if sent and not websocket.closed:
+                                # An exit before the bound fired (a cancel, an unexpected frame)
+                                # leaves it armed: it would cut the late-result read short and
+                                # close before Core registers. The cleanup below has its own
+                                # bounds, so the bound is done once it starts. When it has fired
+                                # already, nothing is left to disarm.
+                                if not outer.expired():
+                                    outer.reschedule(None)
                                 if not resolved:
                                     subscribed = await settle()
                                 if subscribed:
