@@ -3381,11 +3381,117 @@ SERVICES_SUMMARY_FIELDS = ("name", "description")
 SERVICES_REPLY_FIELDS = (
     "domains", "domain_filter", "query", "detail_level", "returned_service_count",
     "total_service_count", "maximum_service_count", "truncated", "limit", "offset",
-    "has_more", "next_offset",
+    "has_more", "next_offset", "translations",
 )
 # Room the envelope and the paging keys keep inside the response limit.
 SERVICES_ENVELOPE_RESERVE = 4096
 MAX_SERVICES_QUERY_LENGTH = 200
+# HAMCP-674 (D74): Core's ``{placeholder}`` names, as ha-mcp 9.2.0 reads them.
+SERVICE_PLACEHOLDER = re.compile(r"\{([A-Za-z0-9_]+)\}")
+SERVICE_TRANSLATIONS_READS = ("core_config", "service_translations")
+SERVICE_TRANSLATIONS_FALLBACK_LANGUAGE = "en"
+
+
+def _fill_placeholders(text: str, placeholders: Any) -> str:
+    """Replace only the keys Core supplied, as ha-mcp 9.2.0 does: an unknown
+    placeholder, a ``None`` value and a literal brace stay as written."""
+    if not text or not isinstance(placeholders, Mapping):
+        return text
+
+    def replace(match: re.Match) -> str:
+        value = placeholders.get(match.group(1))
+        return str(value) if value is not None else match.group(0)
+
+    return SERVICE_PLACEHOLDER.sub(replace, text)
+
+
+def _service_text(translations: Mapping, key: str, own: Any, name: str,
+                  placeholders: Any, *, titled: bool) -> str:
+    """Translated text, then Core's own text, then the title-cased name (or
+    ``""`` for a description), with Core's placeholders applied."""
+    text = translations.get(key)
+    if not (isinstance(text, str) and text):
+        text = own if isinstance(own, str) and own else (
+            name.replace("_", " ").title() if titled else "")
+    return _fill_placeholders(text, placeholders)
+
+
+def _translate_service_fields(fields: Mapping, translations: Mapping, prefix: str,
+                              placeholders: Any) -> dict:
+    """Field and section texts. An entry holding a ``fields`` mapping is a
+    section (``sections.<name>``); its fields use the service's flat
+    ``fields.<name>`` keys. Every other key Core sent is kept as it was, and
+    an entry that is not a mapping is kept untouched."""
+    translated: dict = {}
+    for field_name, info in fields.items():
+        if not isinstance(info, Mapping):
+            translated[field_name] = info
+            continue
+        nested = info.get("fields")
+        is_section = isinstance(nested, Mapping)
+        base = f"{prefix}.{'sections' if is_section else 'fields'}.{field_name}"
+        entry = {key: value for key, value in info.items() if not (is_section and key == "fields")}
+        entry["name"] = _service_text(translations, f"{base}.name", info.get("name"),
+                                      str(field_name), placeholders, titled=True)
+        entry["description"] = _service_text(translations, f"{base}.description",
+                                             info.get("description"), str(field_name),
+                                             placeholders, titled=False)
+        example = translations.get(f"{base}.example")
+        if isinstance(example, str) and example:
+            entry["example"] = _fill_placeholders(example, placeholders)
+        elif entry.get("example") is None:
+            entry.pop("example", None)
+        if is_section:
+            entry["fields"] = _translate_service_fields(nested, translations, prefix, placeholders)
+        translated[field_name] = entry
+    return translated
+
+
+def _translate_service(domain: str, key: str, service: Mapping, translations: Mapping) -> dict:
+    prefix = f"component.{domain}.services.{key}"
+    placeholders = service.get("description_placeholders")
+    translated = dict(service)
+    translated["name"] = _service_text(translations, f"{prefix}.name", service.get("name"),
+                                       key, placeholders, titled=True)
+    translated["description"] = _service_text(translations, f"{prefix}.description",
+                                              service.get("description"), key, placeholders,
+                                              titled=False)
+    fields = service.get("fields")
+    if isinstance(fields, Mapping):
+        translated["fields"] = _translate_service_fields(fields, translations, prefix, placeholders)
+    return translated
+
+
+async def _service_translations_overlay() -> tuple[str | None, str, Mapping | None]:
+    """Core's configured language, then that language's service texts: two
+    reads over one session. Returns ``(language, status, translations)``;
+    ``translations`` is ``None`` when the services stay as Core returned them.
+
+    ``language`` is ``None`` when none was determined or no read was made. An
+    unusable language or an unreadable configuration reads ``en`` and is
+    ``partial``; a failed translation read is ``unavailable``. No error text
+    is kept."""
+    # Lazy: tools/search.py imports this module.
+    from .search import SEARCH
+
+    factory = SEARCH.session_factory
+    if factory is None:
+        return None, "unavailable", None
+    language: str | None = None
+    try:
+        session = factory(SERVICE_TRANSLATIONS_READS)
+        configured = await session.info("core_config")
+        value = configured.value if configured.status != core_contracts.UNAVAILABLE else None
+        tag = value.get("language") if isinstance(value, Mapping) else None
+        degraded = not (isinstance(tag, str) and core_contracts.LANGUAGE_TAG.fullmatch(tag))
+        language = SERVICE_TRANSLATIONS_FALLBACK_LANGUAGE if degraded else tag
+        result = await session.service_translations(language)
+    except core_contracts.CoreReadError:
+        return language, "unavailable", None
+    if result.status == core_contracts.UNAVAILABLE or not isinstance(result.value, Mapping):
+        return language, "unavailable", None
+    status = "partial" if degraded or result.status == core_contracts.PARTIAL else "ok"
+    return language, status, result.value
 
 
 @mcp.tool()
@@ -3402,7 +3508,10 @@ async def list_services(
     discovery, use search_services first; only call this (with a domain
     filter) when you need complete field metadata.
     query keeps services whose id, name or description contains it (case
-    insensitive). detail_level="summary" keeps only each service's name and
+    insensitive); name and description are Core's translations in its
+    configured language where it has them. translations reports that
+    language and whether the translations were applied (ok, partial or
+    unavailable). detail_level="summary" keeps only each service's name and
     description; service_fields keeps the named keys of each service; fields
     keeps the named top-level keys. limit (1-200, default 50) and offset
     page the services in Core's order; has_more and next_offset say where to
@@ -3438,17 +3547,28 @@ async def list_services(
             details={"endpoint_category": "services", "status": "malformed_response"})
     if domain:
         services = [s for s in services if s.get("domain") == domain]
+    language, translation_status, translations = await _service_translations_overlay()
+    if translations is not None:
+        services = [
+            {**item, "services": {
+                name: (_translate_service(item["domain"], name, service, translations)
+                       if isinstance(service, dict) and isinstance(item.get("domain"), str)
+                       else service)
+                for name, service in (item.get("services") or {}).items()}}
+            for item in services]
 
-    def matches(name, service) -> bool:
+    def matches(item, name, service) -> bool:
         if needle is None:
             return True
         service = service if isinstance(service, dict) else {}
-        texts = (name, service.get("name"), service.get("description"))
+        texts = (name, f"{item.get('domain')}.{name}", service.get("name"),
+                 service.get("description"))
         return any(isinstance(text, str) and needle in text.casefold() for text in texts)
 
     # One flat list in Core's order, so offset and limit count services.
     flat = [(item, name, service) for item in services
-            for name, service in (item.get("services") or {}).items() if matches(name, service)]
+            for name, service in (item.get("services") or {}).items()
+            if matches(item, name, service)]
     total_services = len(flat)
     budget = min(MAX_CHARS, SETTINGS.response_size_limit) - SERVICES_ENVELOPE_RESERVE
 
@@ -3483,6 +3603,7 @@ async def list_services(
             "offset": offset,
             "has_more": has_more,
             "next_offset": end if has_more else None,
+            "translations": {"language": language, "status": translation_status},
         }
         if reply_fields is not None:
             reply = {key: value for key, value in reply.items() if key in reply_fields}

@@ -253,11 +253,23 @@ class ServiceTranslationsTests(Base):
             self.assertNotIn(key, result.value)
             self.assertEqual(dict(result.value), translations()["resources"])
 
-    async def test_a_sections_key_is_valid_and_not_kept_or_counted(self):
-        key = "component.light.services.turn_on.sections.advanced.name"
-        result = await self.read(translations(**{key: "Advanced"}))
-        self.assertEqual((result.status, result.dropped), (c.COMPLETE, 0))
-        self.assertNotIn(key, result.value)
+    async def test_a_sections_key_is_kept_on_the_same_terms(self):
+        # HAMCP-674: list_services reads the section name and description.
+        for field in ("name", "description"):
+            key = f"component.light.services.turn_on.sections.advanced.{field}"
+            result = await self.read(translations(**{key: "Advanced"}))
+            self.assertEqual((result.status, result.dropped, result.value[key]),
+                             (c.COMPLETE, 0, "Advanced"), field)
+            for value in (None, 7, ["x"], "x" * (c.MAX_TRANSLATION_TEXT + 1)):
+                result = await self.read(translations(**{key: value}))
+                self.assertEqual((result.partial, result.dropped), (("malformed_rows",), 1), field)
+                self.assertNotIn(key, result.value)
+        for key in ("component.light.services.turn_on.sections..name",
+                    "component.light.services.turn_on.sections.advanced.title",
+                    "component.light.services.turn_on.sections.a.b.name"):
+            result = await self.read(translations(**{key: "x"}))
+            self.assertEqual((result.partial, result.dropped), (("malformed_rows",), 1), key)
+            self.assertNotIn(key, result.value)
 
     async def test_a_value_that_is_not_text_or_is_over_long_is_dropped_and_counted(self):
         for value in (None, 7, True, ["x"], {"a": 1}, "x" * (c.MAX_TRANSLATION_TEXT + 1)):

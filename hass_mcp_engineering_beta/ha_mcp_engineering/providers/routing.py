@@ -696,7 +696,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_service_schema_read",
         "capability": ProviderCapability.SERVICE_DISCOVERY.value,
         "access": "read",
-        "justification": "Full service schemas require a bounded read of the service catalog.",
+        "justification": "Full service schemas require a bounded read of the service catalog and two read-only Core reads for translations.",
     },
 }
 

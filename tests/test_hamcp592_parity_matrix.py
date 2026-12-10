@@ -397,8 +397,10 @@ SERVICES = {
     **envelope("success", "engineering_notes"),
 }
 SERVICES_NATIVE_MAPS = {"data.domains[].services"}
+# HAMCP-674: translations are applied and reported in ``translations``.
 SERVICES_NATIVE_ONLY = {"data.domains[].services{*}", "data.maximum_service_count",
-                        "data.truncated"}
+                        "data.truncated", "data.translations.language",
+                        "data.translations.status"}
 SERVICES_INPUTS = {
     (name, "any"): (name, PARITY)
     for name in ("domain", "query", "detail_level", "fields", "service_fields", "limit", "offset")

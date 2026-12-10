@@ -330,7 +330,7 @@ class StatusTests(Case):
 
     async def test_the_status_key_is_a_selectable_reply_field(self):
         data = await self.data(fields=["translations"])
-        self.assertEqual(set(data), {"translations", "omitted_services"})
+        self.assertEqual(set(data), {"translations"})
         data = await self.data(fields=["returned_service_count"])
         self.assertNotIn("translations", data)
 
@@ -351,7 +351,7 @@ class PagingTests(Case):
             "turn_on": {"name": "A", "description": "short", "fields": {}},
             "turn_off": {"name": "B", "description": "short", "fields": {}}}}]
         self.values["frontend/get_translations"] = {"resources": {
-            "component.light.services.turn_on.description": "x" * 20_000}}
+            "component.light.services.turn_on.description": "x" * 8_000}}
         self.limited(12_000)
         data = await self.data()
         self.assertEqual(list(data["domains"][0]["services"]), ["turn_off"])

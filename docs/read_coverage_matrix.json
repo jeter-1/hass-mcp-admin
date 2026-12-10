@@ -4785,7 +4785,7 @@
      "purpose_binding": "bounded_service_schema_read",
      "admission": "transitional_direct exception; signed:core.state_service_discovery compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Full field schemas, optional domain filter. HAMCP-592 A9: query (id, name or description, case insensitive), detail_level summary|full (default full), service_fields and fields closed projections, limit 1-200 (default 50) and offset paging in Core's order with has_more and next_offset; a page that would exceed the response size limit ends early with has_more set, and a service too large for any page is skipped and named in omitted_services. Translations are an accepted difference from ha_list_services.",
+     "detail": "Full field schemas, optional domain filter. HAMCP-592 A9: query (id, name or description, case insensitive), detail_level summary|full (default full), service_fields and fields closed projections, limit 1-200 (default 50) and offset paging in Core's order with has_more and next_offset; a page that would exceed the response size limit ends early with has_more set, and a service too large for any page is skipped and named in omitted_services. HAMCP-674: name and description (also of fields and sections) are Core's translations in its configured language (get_config, then frontend/get_translations, two read-only reads per call) with Core's placeholders applied, then the service's own text, then the title-cased name; query matches the translated text and the service key; the translations reply key reports the language and ok|partial|unavailable, and an unavailable read leaves the services as Core returned them.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -7919,7 +7919,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "a442190c813e9efd790caaaafcd271f5fb63e3ea9c7414e8a9e280589ce55aa5",
+   "fingerprint": "c9fa324c451ced7e3f22e368273dfa39956d55673f89cdc3ba3d82c51945c9d6",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7984,7 +7984,7 @@
     "direct_read_policy:list_blueprints": "b908baa40baf004e",
     "direct_read_policy:list_devices": "97868b10dd7dbef1",
     "direct_read_policy:list_entity_registry": "cc054827732343f7",
-    "direct_read_policy:list_services": "0bb08dee45984e63",
+    "direct_read_policy:list_services": "f23eb3daad9bd582",
     "direct_read_policy:render_template": "84abf64e0a8ccab6",
     "direct_read_policy:search_entities": "1d828d597f373992",
     "direct_read_policy:search_services": "dfacecc9e8bc2fcb",
@@ -8042,7 +8042,7 @@
     "provider_matrix:list_persons": "4104bbd520add0f5",
     "provider_matrix:list_repairs": "23a118590075b37e",
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
-    "provider_matrix:list_services": "ccad9f364543778c",
+    "provider_matrix:list_services": "920301bdfe62fcd2",
     "provider_matrix:list_todo_lists": "2cf3fd7fc512e4dc",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
     "provider_matrix:list_zones": "fb74c67e3c291118",
