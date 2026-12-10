@@ -600,7 +600,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_template_render_read",
         "capability": ProviderCapability.TEMPLATE_RENDER.value,
         "access": "read",
-        "justification": "Template validation requires bounded server-side rendering without persisting configuration.",
+        "justification": "Template validation requires bounded server-side rendering without persisting configuration, plus a bounded WebSocket listener read that is always unsubscribed.",
     },
     "list_automation_traces": {
         "policy_id": "bounded_automation_trace_list_read",
