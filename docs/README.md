@@ -150,6 +150,7 @@ the time; current behavior is in source and the reference documents above.
 - [HAMCP-575: caller_id behind the Nabu Casa path — design note](HAMCP_575_CALLER_ID_DESIGN_NOTE.md)
 - [HAMCP-649 native add-on inventory and management — design](HAMCP_649_ADDON_INVENTORY_MANAGEMENT_DESIGN.md)
 - [HAMCP-650 (E054) governed YAML configuration write — design](HAMCP_650_YAML_WRITE_DESIGN.md)
+- [HAMCP-651 Z-Wave and Zigbee radio health — design](HAMCP_651_ZWAVE_ZIGBEE_HEALTH_DESIGN.md)
 
 ## Evidence
 
