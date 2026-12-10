@@ -720,6 +720,10 @@ class ToolParityTests(unittest.TestCase):
         # floors-view inputs to list_areas (asserted by the helper); undone first.
         # HAMCP-582 widens get_entity's entity_id to a list and adds fields and
         # attribute_keys (asserted by the helper).
+        # HAMCP-673 adds the optional include_matter_diagnostics input to list_devices
+        # (asserted by the helper); it is the newest change to that tool, undone first.
+        from tests.hamcp673_descriptor_changes import without_hamcp673_schema_changes
+        beta_schemas = without_hamcp673_schema_changes(self, beta_schemas)
         from tests.hamcp582_descriptor_changes import without_hamcp582_schema_changes
         beta_schemas = without_hamcp582_schema_changes(self, beta_schemas)
         from tests.hamcp592_descriptor_changes import without_hamcp592_schema_changes
