@@ -2624,3 +2624,31 @@ the transitive graph from those pins. This assurance applies only to the HA MCP
 Engineering dependency set. Stable v1.1.2 is operationally retired historical
 source, is not covered by the Engineering audit, and is not a supported
 rollback target.
+
+## Native dashboard save (HAMCP-641)
+
+- **New write path.** Core's `lovelace/config/save` carrying exactly `type`,
+  `url_path` and a `config` dict, for one existing storage dashboard, under the
+  runtime capability profile `core.dashboard_configuration_operation`. It
+  replaces the delegated `ha_config_set_dashboard` setter; there is no
+  fallback to any other write route and no retry of a failed or unknown send.
+- **Reachability.** The only sender is `CoreDashboardSaver`, constructed by the
+  application and called from one place, the governed dashboard gateway write,
+  which only the F3 dashboard adapter calls for an externally approved plan.
+  The gateway sends only when Core currently admits both dashboard profiles
+  and the Core dispatch authority is installed and current, checked before and
+  again after its own re-read of the dashboard. The metadata profile still
+  lists `lovelace/config/save` as never-sent, and no other profile can send it.
+- **Admission.** By verified capability checks (ADR-025), with no Core
+  version pin. The profile is never excluded from them and is never
+  auto-applied outside a plan.
+- **Target and guards.** The default dashboard, YAML dashboards and
+  `lovelace/config/delete` are not reachable. Both secret guards (key/shape and
+  known-value) run on the raw pre-read configuration; the 55,000-byte limit and
+  the 65,536-byte reconciliation fingerprint input bound fail closed.
+- **Verification.** Core takes no expected hash and replies `None`, so a save
+  is unverified until the exact read-back of the raw configuration matches.
+  Rollback is unavailable.
+- **Pre-change plans.** A dashboard plan made through the ha-mcp setter is
+  refused by name (`dashboard_plan_predates_native_save`) at approval and
+  apply, before any read or send.

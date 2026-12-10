@@ -21,11 +21,24 @@ CANONICAL_PLAN_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{7,127}$")
 UPSTREAM_CONFIG_HASH = re.compile(r"^[0-9a-f]{16}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
-PROTOCOL_VERSION = "2025-03-26"
-SUPPORTED_UPSTREAM_VERSIONS = frozenset(
-    {"7.14.2", "8.0.0", "8.1.1", "8.2.0", "8.4.1", "8.4.3", "8.5.0", "8.6.0",
-     "9.1.0", "9.1.2", "9.2.0"}
-)
+# HAMCP-641: the governed dashboard write is native.  Core's own
+# ``lovelace/config/save`` is the only setter; the read evidence comes from the
+# native raw read (HAMCP-640).  No ha-mcp release, MCP protocol or catalog
+# identity is part of this path, and the ha-mcp tables that named them are gone.
+PROTOCOL_VERSION = "direct-home-assistant-api-v1"
+NATIVE_READ_CONTRACT_MODEL = "core_dashboard_native_read_v1"
+NATIVE_SETTER_COMMAND = "lovelace/config/save"
+# The exact Core websocket arguments of the one setter.  Anything else is
+# refused before a send.
+NATIVE_SETTER_ARGUMENTS = ("type", "url_path", "config")
+# The plan-visible names of the native route, shared by planning, policy and
+# the apply re-check so none of them hard-codes a provider or a tool.
+NATIVE_DASHBOARD_PROVIDER = "core_dashboard"
+NATIVE_DASHBOARD_ARGUMENT_MODEL = "exact_type_url_path_config_v1"
+# Plans written before the native save named the ha-mcp provider and tool.
+# They are refused by name at apply and never dispatched.
+PRE_NATIVE_DASHBOARD_PROVIDER = "upstream_dashboard"
+PRE_NATIVE_DASHBOARD_TOOL = "ha_config_set_dashboard"
 
 # HAMCP-548: the current Engineering dashboard provider defaults to a
 # 60,000-byte MCP response.  A configuration at 55,000 bytes reads back under

@@ -34,6 +34,11 @@ from .single_read import SINGLE_READ, MAX_READ_BYTES, session_options
 # never admitted. Core loads a storage dashboard from its store on the first
 # read, and native search never sends one for a YAML dashboard
 # (``search/dashboards.py``). Anything else is refused before dispatch.
+# HAMCP-641: the governed dashboard save is the only command whose frame is
+# re-authorized after authentication and whose Core error code is preserved.
+# Every other command keeps its frame sequence and its error mapping.
+GOVERNED_SAVE_COMMAND = "lovelace/config/save"
+GOVERNED_SAVE_ERROR_CODES = frozenset({"config_not_found", "invalid_format", "error"})
 BATCH_WINDOW = 16
 # Two commands per source, bounded by the 1,000 automation and 1,000 script
 # candidate limits of the dependency provider.
@@ -858,6 +863,20 @@ class HomeAssistantWebSocketClient:
                             details=self._error_details(category),
                             call_not_sent=True,
                         )
+                    if (
+                        payload.get("type") == GOVERNED_SAVE_COMMAND
+                        and telemetry is not None
+                        and not telemetry.authorize_core_dispatch()
+                    ):
+                        # HAMCP-641 R1: the bound authority is checked again
+                        # after authentication; a retired generation sends
+                        # no save frame.
+                        record()
+                        self._set_error(ErrorCode.PROVIDER_UNAVAILABLE)
+                        raise AuthorizationError(
+                            details=self._error_details(category),
+                            call_not_sent=True,
+                        )
                     await websocket.send_json({"id": 1, **payload})
                     mark_provider_frame_written()  # HAMCP-644 D27
                     while True:
@@ -879,13 +898,18 @@ class HomeAssistantWebSocketClient:
                             )
                         status = 404 if error_code in {"404", "not_found"} else None
                         self._set_error(ErrorCode.HA_API_ERROR)
-                        raise HomeAssistantApiError(
-                            details=self._error_details(
-                                category,
-                                status=status,
-                                provider_response_received=True,
-                            )
+                        details = self._error_details(
+                            category,
+                            status=status,
+                            provider_response_received=True,
                         )
+                        if (
+                            payload.get("type") == GOVERNED_SAVE_COMMAND
+                            and error_code in GOVERNED_SAVE_ERROR_CODES
+                        ):
+                            # HAMCP-641 R4: a bounded Core code, never a message.
+                            details["provider_error_code"] = error_code
+                        raise HomeAssistantApiError(details=details)
         except (asyncio.TimeoutError, TimeoutError) as exc:
             record(timeout=True)
             self._set_error(ErrorCode.HA_TIMEOUT)

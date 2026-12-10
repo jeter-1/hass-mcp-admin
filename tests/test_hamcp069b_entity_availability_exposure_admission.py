@@ -138,7 +138,7 @@ class DormantProfileTests(unittest.TestCase):
         self.assertEqual(ids(CORE_ENTITY_AVAILABILITY_EXPOSURE_PROFILES), {AVAILABILITY, EXPOSURE})
         self.assertEqual(len(CORE_CAPABILITY_PROFILES), 17)
         # HAMCP-165 and HAMCP-155 add the dormant label and configuration delete profiles.
-        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 39)  # + HAMCP-232/145 November batch, + HAMCP-106, + HAMCP-071, + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings
+        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 40)  # + HAMCP-232/145 November batch, + HAMCP-106, + HAMCP-071, + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation
         for capability_id in (AVAILABILITY, EXPOSURE):
             with self.subTest(capability_id=capability_id):
                 self.assertIn(capability_id, ids(CORE_RUNTIME_CAPABILITY_PROFILES))

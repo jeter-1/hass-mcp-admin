@@ -146,6 +146,12 @@ _F3_HELPER_OPTIONS_OPERATIONS = frozenset(
 # HAMCP-106: the dashboard metadata update binds only its own dormant
 # runtime profile; its content fingerprint uses the signed dashboard read.
 DASHBOARD_METADATA_PROFILE = "core.dashboard_metadata_operation"
+# HAMCP-641: the governed dashboard configuration save binds its own
+# capability-checked profile in addition to the signed dashboard read it
+# already used; the read profile alone never admits a save.
+DASHBOARD_CONFIGURATION_OPERATION_PROFILE = (
+    "core.dashboard_configuration_operation"
+)
 DASHBOARD_METADATA_TOOL = "create_dashboard_metadata_plan"
 DASHBOARD_METADATA_RESOURCE_TYPE = "dashboard_metadata"
 _F3_DASHBOARD_METADATA_OPERATIONS = frozenset(
@@ -1331,6 +1337,7 @@ def f3_requirements(prepared: Any) -> tuple[str, ...]:
     identity = (capability_id, operation)
     if identity in _F3_DASHBOARD_OPERATIONS:
         values.add("core.dashboard_configuration_read")
+        values.add(DASHBOARD_CONFIGURATION_OPERATION_PROFILE)
     elif identity in _F3_TYPED_HELPER_OPERATIONS:
         values.add("core.typed_helper_operation")
     elif identity in _F3_GOVERNED_CONFIGURATION_OPERATIONS:
@@ -1393,6 +1400,9 @@ F3_ENTRY_ADMISSION_PROFILES = frozenset(
         HELPER_OPTIONS_PROFILE,
         INPUT_SELECT_PROFILE,
         DASHBOARD_METADATA_PROFILE,
+        # HAMCP-641: the governed dashboard save; refused on entry when Core
+        # does not currently admit it, before any execution state is stored.
+        DASHBOARD_CONFIGURATION_OPERATION_PROFILE,
         SCENE_CONFIGURATION_PROFILE,
         # HAMCP-329/298: dormant until the combined 2.6 signing.
         SCENE_CREATE_DELETE_PROFILE,
@@ -1493,6 +1503,7 @@ __all__ = [
     "INPUT_SELECT_TARGET_TYPE",
     "INPUT_SELECT_TOOL",
     "input_select_target",
+    "DASHBOARD_CONFIGURATION_OPERATION_PROFILE",
     "DASHBOARD_METADATA_PROFILE",
     "DASHBOARD_METADATA_RESOURCE_TYPE",
     "DASHBOARD_METADATA_TOOL",

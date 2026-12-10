@@ -437,6 +437,11 @@ def _exact_existing_dashboard_update(plan: ChangePlan) -> bool:
         from ..f3_dashboard.approval_projection import (
             validate_dashboard_approval_projection,
         )
+        from ..f3_dashboard.constants import (
+            NATIVE_DASHBOARD_ARGUMENT_MODEL,
+            NATIVE_DASHBOARD_PROVIDER,
+            NATIVE_SETTER_COMMAND,
+        )
         from ..f3_dashboard.identity import operational_identity_from_mapping
 
         identity = operational_identity_from_mapping(identity_value)
@@ -468,8 +473,9 @@ def _exact_existing_dashboard_update(plan: ChangePlan) -> bool:
         and operational.family == "dashboard_update"
         and operational.operation == ChangeOperation.UPDATE_DASHBOARD.value
         and operational.requested_name == plan.target.target_id
-        and operational.provider == "upstream_dashboard"
-        and capability.get("tool") == "ha_config_set_dashboard"
+        and operational.provider == NATIVE_DASHBOARD_PROVIDER
+        and capability.get("tool") == NATIVE_SETTER_COMMAND
+        and capability.get("argument_model") == NATIVE_DASHBOARD_ARGUMENT_MODEL
         and baseline.get("storage_mode_confirmed") is True
         and baseline.get("non_atomic") is True
         and identity.target_url_path == plan.target.target_id

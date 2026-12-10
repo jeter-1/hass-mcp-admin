@@ -818,6 +818,7 @@ async def _run_disposable(configured, existing_core, *, fixture_receipt, expecte
                                        "core.typed_input_select_option_operation",
                                        "core.script_trace_read",
                                        "core.dashboard_metadata_operation",
+                                       "core.dashboard_configuration_operation",
                                        "core.scene_configuration_operation",
                                        "core.typed_helper_value_operation",
                                        # HAMCP-290 dormant Marketplace read (signed after 2.5).

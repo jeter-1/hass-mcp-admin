@@ -6,21 +6,25 @@ from dataclasses import asdict
 import re
 from typing import Any, Mapping
 
-from .constants import CANONICAL_URL_PATH, SHA256, UPSTREAM_CONFIG_HASH
+from .constants import (
+    CANONICAL_URL_PATH,
+    PROTOCOL_VERSION,
+    SHA256,
+    UPSTREAM_CONFIG_HASH,
+)
 from .errors import RawEvidenceError
 from .json_codec import engineering_sha256
 from .models import DashboardOperationalIdentity, DashboardProviderAuthority
 
 
-PROVIDER_AUTHORITY_MODEL = "f3-dashboard-provider-authority-v1"
+PROVIDER_AUTHORITY_MODEL = "f3-dashboard-provider-authority-v2"
+# The model of the ha-mcp-backed authority a plan made before HAMCP-641 holds.
+LEGACY_PROVIDER_AUTHORITY_MODEL = "f3-dashboard-provider-authority-v1"
 OPERATIONAL_IDENTITY_MODEL = "f3-dashboard-operational-identity-v1"
 SESSION_BINDING_MODEL = "fresh-session-exact-catalog-before-each-call-v1"
-_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
+NATIVE_PROVIDER_SLUG = "core_dashboard"
 _VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-_PROTOCOL = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 _ENTRY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _FAMILY = re.compile(r"^[a-z][a-z0-9_-]{0,95}$")
 
 
@@ -60,36 +64,23 @@ def reviewed_tool_contract_hash(contract: Any) -> str:
 def build_provider_authority(
     *,
     provider_slug: str,
-    server_name: str,
     upstream_version: str,
-    protocol_version: str,
     compatibility_entry: str,
-    source_commit: str,
-    image_index_digest: str,
     contract_family: str,
-    dashboard_attestation_fingerprint: str,
-    compiled_constraints_fingerprint: str,
     getter_contract_hash: str,
     setter_contract_hash: str,
-    catalog_fingerprint: str,
 ) -> DashboardProviderAuthority:
     """Construct one strict bounded authority; live data never selects logic."""
 
     base = {
         "model": PROVIDER_AUTHORITY_MODEL,
         "provider_slug": provider_slug,
-        "server_name": server_name,
         "upstream_version": upstream_version,
-        "protocol_version": protocol_version,
+        "protocol_version": PROTOCOL_VERSION,
         "compatibility_entry": compatibility_entry,
-        "source_commit": source_commit,
-        "image_index_digest": image_index_digest,
         "contract_family": contract_family,
-        "dashboard_attestation_fingerprint": dashboard_attestation_fingerprint,
-        "compiled_constraints_fingerprint": compiled_constraints_fingerprint,
         "getter_contract_hash": getter_contract_hash,
         "setter_contract_hash": setter_contract_hash,
-        "catalog_fingerprint": catalog_fingerprint,
         "session_binding_model": SESSION_BINDING_MODEL,
     }
     generation = engineering_sha256(
@@ -112,23 +103,17 @@ def validate_provider_authority(authority: Any) -> DashboardProviderAuthority:
         raise RawEvidenceError("Dashboard provider authority is unavailable")
     checks = (
         authority.model == PROVIDER_AUTHORITY_MODEL,
-        bool(_SLUG.fullmatch(authority.provider_slug)),
-        authority.server_name == "ha-mcp",
+        authority.provider_slug == NATIVE_PROVIDER_SLUG,
         bool(_VERSION.fullmatch(authority.upstream_version)),
-        bool(_PROTOCOL.fullmatch(authority.protocol_version)),
+        authority.protocol_version == PROTOCOL_VERSION,
         bool(_ENTRY.fullmatch(authority.compatibility_entry)),
-        bool(_COMMIT.fullmatch(authority.source_commit)),
-        bool(_DIGEST.fullmatch(authority.image_index_digest)),
         bool(_FAMILY.fullmatch(authority.contract_family)),
         authority.session_binding_model == SESSION_BINDING_MODEL,
         all(
             SHA256.fullmatch(value)
             for value in (
-                authority.dashboard_attestation_fingerprint,
-                authority.compiled_constraints_fingerprint,
                 authority.getter_contract_hash,
                 authority.setter_contract_hash,
-                authority.catalog_fingerprint,
                 authority.provider_generation,
                 authority.evidence_hash,
             )
@@ -230,6 +215,8 @@ def operational_identity_from_mapping(
 
 
 __all__ = [
+    "LEGACY_PROVIDER_AUTHORITY_MODEL",
+    "NATIVE_PROVIDER_SLUG",
     "OPERATIONAL_IDENTITY_MODEL",
     "PROVIDER_AUTHORITY_MODEL",
     "SESSION_BINDING_MODEL",

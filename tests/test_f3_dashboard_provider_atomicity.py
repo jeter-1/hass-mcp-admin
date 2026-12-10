@@ -1,11 +1,9 @@
-"""Exact-release provider admission and mandatory atomicity-gate tests."""
+"""Native dashboard setter admission and mandatory atomicity-gate tests (HAMCP-641)."""
 
 from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
-import hashlib
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -20,15 +18,17 @@ from ha_mcp_engineering.f3_dashboard.atomicity import (  # noqa: E402
     require_executable_atomicity,
     simulate_non_atomic_interleaving,
 )
-from ha_mcp_engineering.f3_dashboard.errors import ProviderAdmissionError  # noqa: E402
+from ha_mcp_engineering.f3_dashboard.errors import (  # noqa: E402
+    AtomicityGateError,
+    ProviderAdmissionError,
+)
 from ha_mcp_engineering.f3_dashboard.models import AtomicityStatus  # noqa: E402
 from ha_mcp_engineering.f3_dashboard.patch import compile_dashboard_patch  # noqa: E402
 from ha_mcp_engineering.f3_dashboard.provider import (  # noqa: E402
-    COMMON_INPUT_SCHEMA_FINGERPRINT,
-    EXACT_CONTRACTS,
     PROHIBITED_ARGUMENT_NAMES,
     admit_provider_contract,
     build_provider_projection,
+    native_runtime_evidence,
     project_provider_response,
     require_executable_projection,
 )
@@ -36,56 +36,37 @@ from f3_dashboard_support import load_dashboard  # noqa: E402
 
 
 class DashboardProviderAdmissionTests(unittest.TestCase):
-    def test_repo_captures_independently_verify_the_common_schema_fingerprint(self):
-        fingerprints = []
-        for version in ("7.14.2", "8.0.0"):
-            path = (
-                ROOT
-                / "docs"
-                / "evidence"
-                / "upstream-read-compatibility"
-                / f"ha-mcp-{version}.json"
-            )
-            capture = json.loads(path.read_text(encoding="utf-8"))
-            tool = next(
-                item for item in capture["tools"] if item["name"] == "ha_config_set_dashboard"
-            )
-            encoded = json.dumps(
-                tool["inputSchema"],
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-            ).encode("utf-8")
-            fingerprints.append(hashlib.sha256(encoded).hexdigest())
-        self.assertEqual(
-            fingerprints,
-            [COMMON_INPUT_SCHEMA_FINGERPRINT, COMMON_INPUT_SCHEMA_FINGERPRINT],
-        )
+    RELEASE = "2026.12.0"
 
-    def test_exact_reviewed_contracts_are_executable_under_operator_policy(self):
-        for version, evidence in EXACT_CONTRACTS.items():
-            with self.subTest(version=version):
-                admission = admit_provider_contract(evidence)
+    def test_native_contract_is_admitted_for_any_observed_core_release(self):
+        for release in (self.RELEASE, "2027.1.0"):
+            with self.subTest(release=release):
+                admission = admit_provider_contract(native_runtime_evidence(release))
                 self.assertTrue(admission.admitted_for_planning)
                 self.assertTrue(admission.executable)
-                self.assertEqual(admission.exact_release, version)
+                self.assertEqual(admission.exact_release, release)
+        self.assertEqual(
+            admit_provider_contract(native_runtime_evidence("2026.12.0")).provider_contract_hash,
+            admit_provider_contract(native_runtime_evidence("2027.1.0")).provider_contract_hash,
+        )
 
-    def test_unknown_release_protocol_schema_security_output_and_runtime_fail_closed(self):
-        exact = EXACT_CONTRACTS["8.0.0"]
+    def test_unknown_release_protocol_entry_tool_fingerprint_or_class_fail_closed(self):
+        exact = native_runtime_evidence(self.RELEASE)
         mutations = (
-            replace(exact, upstream_version="8.0.1"),
+            replace(exact, upstream_version=""),
             replace(exact, protocol_version="2026-01-01"),
-            replace(exact, input_schema_fingerprint="0" * 64),
-            replace(exact, annotation_fingerprint="0" * 64),
-            replace(exact, output_contract_fingerprint="0" * 64),
-            replace(exact, runtime_contract_fingerprint="0" * 64),
+            replace(exact, compatibility_entry="core.dashboard_configuration_read"),
+            replace(exact, tool_name="ha_config_set_dashboard"),
+            replace(exact, contract_fingerprint="0" * 64),
             replace(exact, policy_classification="read_only"),
         )
         for mutation in mutations:
             with self.subTest(mutation=mutation), self.assertRaises(ProviderAdmissionError):
                 admit_provider_contract(mutation)
+        with self.assertRaises(ProviderAdmissionError):
+            native_runtime_evidence("")
 
-    def test_projection_binds_result_without_a_mutating_argument_realization(self):
+    def test_projection_binds_result_and_carries_no_ephemeral_argument(self):
         config = load_dashboard()
         compilation = compile_dashboard_patch(
             config,
@@ -98,13 +79,13 @@ class DashboardProviderAdmissionTests(unittest.TestCase):
                 }
             ],
         )
-        admission = admit_provider_contract(EXACT_CONTRACTS["8.1.1"])
+        admission = admit_provider_contract(native_runtime_evidence(self.RELEASE))
         projection = build_provider_projection(
             admission=admission,
             compilation=compilation,
             url_path="synthetic-dashboard",
             current_config_hash=compilation.resulting_upstream_config_hash,
-            atomicity=assess_atomicity("8.1.1"),
+            atomicity=assess_atomicity(self.RELEASE),
         )
         self.assertEqual(projection.target_url_path, "synthetic-dashboard")
         self.assertEqual(
@@ -116,12 +97,12 @@ class DashboardProviderAdmissionTests(unittest.TestCase):
         )
         self.assertTrue(projection.executable)
         self.assertEqual(projection.blocked_reason, "")
-        self.assertIn("BestPracticeKey", projection.potential_ephemeral_argument_names)
+        self.assertEqual(projection.potential_ephemeral_argument_names, ())
+        self.assertNotIn("BestPracticeKey", projection.potential_ephemeral_argument_names)
         self.assertEqual(projection.prohibited_argument_names, PROHIBITED_ARGUMENT_NAMES)
         self.assertEqual(
             set(PROHIBITED_ARGUMENT_NAMES),
             {
-                "config",
                 "python_transform",
                 "title",
                 "icon",
@@ -131,6 +112,7 @@ class DashboardProviderAdmissionTests(unittest.TestCase):
                 "return_screenshot",
                 "resources",
                 "preferences",
+                "BestPracticeKey",
             },
         )
         require_executable_projection(projection)
@@ -147,53 +129,40 @@ class DashboardProviderAdmissionTests(unittest.TestCase):
         self.assertNotIn("def create_dashboard", source)
         self.assertNotIn("def delete_dashboard", source)
         self.assertNotIn("**kwargs", source)
-        self.assertNotIn('"python_transform": compilation', source)
-        self.assertNotIn('"config": compilation', source)
         self.assertNotIn("return_screenshot\": True", source)
 
-    def test_provider_response_is_bounded_evidence_not_verification(self):
-        payload = {
-            "success": True,
-            "action": "update",
-            "url_path": "synthetic-dashboard",
-            "dashboard_created": False,
-            "config_updated": True,
-            "metadata_updated": False,
-            "warnings": ["raw upstream content"],
-        }
-        evidence = project_provider_response(
-            payload, expected_url_path="synthetic-dashboard"
-        )
+    def test_none_reply_is_bounded_evidence_not_verification(self):
+        evidence = project_provider_response(None, expected_url_path="synthetic-dashboard")
         self.assertTrue(evidence.success_claimed)
+        self.assertFalse(evidence.post_write_verified_claimed)
         self.assertIn("provider_response_is_not_verification", evidence.diagnostic_codes)
+        self.assertIn("readback_required", evidence.diagnostic_codes)
         self.assertFalse(hasattr(evidence, "python_expression"))
         for malformed in (
-            None,
             {},
-            {**payload, "url_path": "other-dashboard"},
-            {**payload, "dashboard_created": True},
-            {**payload, "config_updated": False},
-            {**payload, "metadata_updated": True},
+            {"success": True},
+            "ok",
+            [],
+            0,
+            {"success": True, "action": "update", "url_path": "synthetic-dashboard"},
         ):
             with self.subTest(malformed=malformed), self.assertRaises(ProviderAdmissionError):
                 project_provider_response(malformed, expected_url_path="synthetic-dashboard")
 
 
 class DashboardAtomicityGateTests(unittest.TestCase):
+    def test_unknown_release_cannot_satisfy_atomicity(self):
+        for release in ("", None, 8):
+            with self.subTest(release=release), self.assertRaises(AtomicityGateError):
+                assess_atomicity(release)
+
     def setUp(self) -> None:
         self.before = {"title": "approved preread"}
         self.approved = {"title": "approved result"}
         self.external = {"title": "external writer result"}
 
     def test_exact_reviewed_releases_use_explicit_operator_policy(self):
-        for version in (
-            "7.14.2",
-            "8.0.0",
-            "8.1.1",
-            "8.2.0",
-            "8.4.1",
-            "8.4.3",
-        ):
+        for version in ("2026.12.0", "2027.1.0"):
             with self.subTest(version=version):
                 decision = assess_atomicity(version)
                 self.assertEqual(
@@ -204,10 +173,12 @@ class DashboardAtomicityGateTests(unittest.TestCase):
                     decision.mechanism,
                     "explicit_home_operator_policy_with_immediate_conflict_check",
                 )
-                self.assertIn(
-                    "upstream_hash_check_and_save_are_separate_awaited_calls",
-                    decision.reason_codes,
-                )
+                for code in (
+                    "engineering_hash_check_and_save_are_separate_awaited_calls",
+                    "home_assistant_lovelace_save_accepts_no_expected_hash",
+                    "residual_concurrent_editor_risk_explicitly_accepted",
+                ):
+                    self.assertIn(code, decision.reason_codes)
                 require_executable_atomicity(decision)
 
     def test_unchanged_dashboard_models_save_without_fixture_mutation(self):
@@ -287,7 +258,7 @@ class DashboardAtomicityGateTests(unittest.TestCase):
                 self.assertEqual(result.fixture_mutation_count, 0)
 
     def test_strict_bps_receipts_are_not_modeled_as_cas_or_writer_exclusion(self):
-        decision = assess_atomicity("8.1.1")
+        decision = assess_atomicity("2026.12.0")
         self.assertNotIn("strict_bps", decision.reason_codes)
         self.assertEqual(
             decision.status, AtomicityStatus.OPERATOR_ACCEPTED_NON_ATOMIC

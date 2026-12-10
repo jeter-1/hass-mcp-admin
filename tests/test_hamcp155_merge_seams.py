@@ -44,6 +44,7 @@ from ha_mcp_engineering.governance import (  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     AVAILABILITY_PROFILE,
     CONFIGURATION_DELETE_PROFILE,
+    DASHBOARD_CONFIGURATION_OPERATION_PROFILE,
     DASHBOARD_METADATA_PROFILE,
     DEVICE_CONFIGURATION_PROFILE,
     EXPOSURE_PROFILE,
@@ -278,6 +279,8 @@ class Seam3AdmissionCoverageTests(unittest.TestCase):
              HELPER_OPTIONS_PROFILE, INPUT_SELECT_PROFILE, SCRIPT_TRACE_PROFILE,
              # HAMCP-106.
              DASHBOARD_METADATA_PROFILE,
+             # HAMCP-641: the governed dashboard save.
+             DASHBOARD_CONFIGURATION_OPERATION_PROFILE,
              # HAMCP-071 seq 16.
              SCENE_CONFIGURATION_PROFILE,
              # HAMCP-311: direct typed tool, never an F3 identity.
@@ -306,6 +309,11 @@ class Seam3AdmissionCoverageTests(unittest.TestCase):
             "update_config_entry_helper_options_configuration": (HELPER_OPTIONS_PROFILE,),
             "set_exact_input_select_option": (INPUT_SELECT_PROFILE,),
             "update_dashboard_metadata_configuration": (DASHBOARD_METADATA_PROFILE,),
+            # HAMCP-641: this helper pairs an identity with an equal operation, so
+            # the real pair ("update_existing_dashboard", "update_dashboard") does
+            # not match here; that pair's requirement on the save profile is
+            # pinned in test_hamcp164_core_gate_fail_closed.
+            "update_existing_dashboard": (),
             "update_scene_configuration_configuration": (SCENE_CONFIGURATION_PROFILE,),
             "set_exact_input_boolean_state": (),
             # HAMCP-346: each new update identity names only its own profile;

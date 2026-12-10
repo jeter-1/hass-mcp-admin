@@ -661,7 +661,11 @@ class F3UnmappedIdentityTests(unittest.IsolatedAsyncioTestCase):
 
     def test_every_reviewed_f3_identity_maps_a_profiled_requirement(self):
         identities = {
-            ("update_existing_dashboard", "update_dashboard"): "core.dashboard_configuration_read",
+            # HAMCP-641: the save also binds its capability-checked profile.
+            ("update_existing_dashboard", "update_dashboard"): (
+                "core.dashboard_configuration_read",
+                "core.dashboard_configuration_operation",
+            ),
             ("set_exact_input_boolean_state", "set_input_boolean_state"): "core.typed_helper_operation",
             ("update_entity_registry_metadata_configuration",
              "update_entity_registry_metadata_configuration"): "core.entity_registry_metadata_operation",
@@ -697,8 +701,9 @@ class F3UnmappedIdentityTests(unittest.IsolatedAsyncioTestCase):
                 values = f3_requirements(
                     SimpleNamespace(capability_id=capability_id, operation=operation)
                 )
+                required = {requirement} if isinstance(requirement, str) else set(requirement)
                 self.assertEqual(
-                    values, tuple(sorted({"core.f3_mutation_verification", requirement}))
+                    values, tuple(sorted({"core.f3_mutation_verification", *required}))
                 )
                 self.assertTrue(set(values) <= profiled)
 

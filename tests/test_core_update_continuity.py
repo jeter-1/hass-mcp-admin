@@ -52,8 +52,14 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.registry = CoreReleaseRegistry(enabled=True, public_key=self.signer.public_key_base64,
                                             cache_path=self.cache, fetcher=fetch, now=lambda: self.clock)
 
-    async def runtime(self, version="2026.9.2"):
-        source = ProjectedCoreSource(self.registry, version)
+    async def runtime(self, version="2026.9.2", *, dashboard_save=False):
+        if dashboard_save:
+            # HAMCP-641: the runtime-only dashboard save profile needs its own
+            # signed reference, like the typed-operation profiles.
+            self.raw = self.signer.journal_raw(
+                entries=[core_entry(version, dashboard_save=True)])
+        source = ProjectedCoreSource(
+            self.registry, version, dashboard_save=dashboard_save)
         runtime = CoreRuntime()
         runtime.configure(object(), source=source, release_registry=self.registry)
         await runtime.reconcile_once("startup")
@@ -223,7 +229,7 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         from tests.test_ha_core_2026_9_integration import _CoreBoundDashboardOperation
         from ha_mcp_engineering.f3_runtime.runtime import _CoreDispatchAuthorityGuard, _CoreVerificationAdapter
         from ha_mcp_engineering.request_context import current_telemetry
-        runtime, source = await self.runtime()
+        runtime, source = await self.runtime(dashboard_save=True)
         prepared = _CoreBoundDashboardOperation()
         guard = _CoreDispatchAuthorityGuard(runtime, datetime.now(timezone.utc).isoformat())
         authority = await guard.acquire(prepared, object())

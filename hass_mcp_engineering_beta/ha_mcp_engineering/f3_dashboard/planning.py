@@ -19,7 +19,6 @@ from .constants import (
     PROPOSAL_MODEL,
 )
 from .errors import (
-    KnownUpstreamCompatibilityError,
     PatchCompilationError,
     PatchValidationError,
     PlanningError,
@@ -33,7 +32,11 @@ from .models import (
 )
 from .observability import DashboardWriteObservability
 from .patch import compile_dashboard_patch
-from .provider import EXACT_CONTRACTS, admit_provider_contract, build_provider_projection
+from .provider import (
+    admit_provider_contract,
+    build_provider_projection,
+    native_runtime_evidence,
+)
 from .raw_evidence import build_raw_dashboard_evidence
 from .risk import analyze_dashboard_risk
 from .semantic_diff import build_semantic_diff
@@ -42,9 +45,6 @@ from .serialization import proposal_hash, public_proposal_projection
 
 _CANONICAL_ADDON_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,127}$")
 _CANONICAL_CALLER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}$")
-KNOWN_HYPHENLESS_EXISTING_UPDATE_INCOMPATIBLE_RELEASES = frozenset(
-    {"8.1.1"}
-)
 
 
 class ExactDashboardReader(Protocol):
@@ -123,22 +123,6 @@ async def create_dashboard_update_plan(
     ):
         raise PlanningError("Dashboard provider identity differs from preread")
 
-    if (
-        raw.upstream_version
-        in KNOWN_HYPHENLESS_EXISTING_UPDATE_INCOMPATIBLE_RELEASES
-        and "-" not in raw.canonical_url_path
-        and raw.canonical_url_path != "lovelace"
-    ):
-        metrics.record(
-            "planning.known_upstream_compatibility_rejections",
-            target=url_path,
-            codes=("existing_hyphenless_path", "ha_mcp_8_1_1"),
-        )
-        raise KnownUpstreamCompatibilityError(
-            "ha-mcp 8.1.1 rejects updates to an existing hyphenless "
-            "dashboard path before its setter runs"
-        )
-
     try:
         compilation = compile_dashboard_patch(raw.configuration, operations)
     except (PatchValidationError, PatchCompilationError) as exc:
@@ -155,11 +139,9 @@ async def create_dashboard_update_plan(
     if risk.manual_review_required:
         metrics.record("planning.risk_review_flags", target=url_path)
 
-    provider_evidence = provider_evidence or EXACT_CONTRACTS.get(
+    provider_evidence = provider_evidence or native_runtime_evidence(
         raw.upstream_version
     )
-    if provider_evidence is None:
-        raise ProviderAdmissionError("Provider release is not reviewed")
     if provider_evidence.upstream_version != raw.upstream_version:
         raise ProviderAdmissionError("Provider release differs from preread release")
     metrics.record("provider.admission_attempts", target=url_path)
@@ -172,8 +154,7 @@ async def create_dashboard_update_plan(
         raise
     authority = raw.operational_identity.authority
     if (
-        authority.source_commit != provider_evidence.source_commit
-        or authority.compatibility_entry != admission.compatibility_entry
+        authority.compatibility_entry != admission.compatibility_entry
         or authority.setter_contract_hash != admission.provider_contract_hash
         or authority.contract_family != raw.dashboard_contract_model
     ):
@@ -219,7 +200,6 @@ async def create_dashboard_update_plan(
                 {
                     f"dashboard:{url_path}",
                     "home_assistant:core",
-                    f"addon:{provider_slug}",
                 }
             )
         ),

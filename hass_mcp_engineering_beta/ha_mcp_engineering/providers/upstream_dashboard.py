@@ -26,10 +26,7 @@ from ..clients.mcp import (
     McpDashboardRead,
     McpDashboardTransport,
     REQUIRED_DASHBOARD_TOOL,
-    REQUIRED_DASHBOARD_WRITE_TOOL,
-    REQUIRED_BEST_PRACTICES_TOOL,
     validate_dashboard_read_arguments,
-    validate_dashboard_write_arguments,
 )
 from ..clients.ha_mcp_endpoint import (
     ENDPOINT_REFUSAL_CODES as HA_MCP_ENDPOINT_REFUSAL_CODES,
@@ -48,7 +45,6 @@ from ..observability import METRICS
 from ..request_context import (
     current_request_id,
     current_telemetry,
-    mark_provider_send,
 )
 from ..sanitization import (
     RedactionTally,
@@ -61,7 +57,6 @@ from ..upstream_tool_policy import (
     runtime_contract_fingerprint,
     runtime_contract_mismatch_fields,
     runtime_policy_state_fingerprint_projection,
-    validate_reviewed_release_dependencies,
 )
 from .upstream_contracts import (
     COMPILED_CONTRACT_FAMILIES,
@@ -112,15 +107,6 @@ REVIEWED_SAFETY_ANNOTATIONS = {
     "openWorldHint": False,
 }
 ALLOWED_UPSTREAM_TOOLS = frozenset({REQUIRED_DASHBOARD_TOOL})
-# The only upstream tools the governed write path ever names: the getter for
-# preread and readback, the strict-BPS guide, and the fixed setter. Write
-# authority is admitted against exactly these; other advertised tools are
-# neither inspected for that admission nor reachable from it.
-DASHBOARD_WRITE_DEPENDENCIES = (
-    REQUIRED_DASHBOARD_TOOL,
-    REQUIRED_BEST_PRACTICES_TOOL,
-    REQUIRED_DASHBOARD_WRITE_TOOL,
-)
 # HAMCP-319: releases on which the getter read path also requires the getter's
 # whole descriptor to equal its reviewed release runtime contract. Older
 # releases keep their previously reviewed read-path admission.
@@ -614,9 +600,7 @@ class UpstreamDashboardProvider:
                 warnings=warnings[:20],
                 metadata=metadata,
                 completeness=completeness,
-                provider_authority=self._optional_dashboard_provider_authority(
-                    exchange.handshake
-                ),
+                provider_authority=None,
             )
 
         return await self._execute(
@@ -698,9 +682,7 @@ class UpstreamDashboardProvider:
             )
             return DashboardProviderResult(
                 data={}, warnings=[], metadata={}, completeness=completeness,
-                provider_authority=self._optional_dashboard_provider_authority(
-                    exchange.handshake
-                ),
+                provider_authority=None,
             )
 
         base = await self._execute(
@@ -991,9 +973,7 @@ class UpstreamDashboardProvider:
                 warnings=warnings,
                 metadata=metadata,
                 completeness=completeness,
-                provider_authority=self._optional_dashboard_provider_authority(
-                    exchange.handshake
-                ),
+                provider_authority=None,
             )
 
         arguments: dict[str, Any] = {
@@ -1087,327 +1067,6 @@ class UpstreamDashboardProvider:
                 reason,
                 operator_remediation=HA_MCP_ENDPOINT_OPERATOR_MESSAGES.get(error.category),
             ) from None
-
-    def _validate_write_handshake(
-        self,
-        handshake: McpDashboardHandshake,
-        *,
-        expected_provider_authority_evidence_hash: str | None = None,
-    ) -> None:
-        """Require exact read admission and every write-path dependency."""
-
-        self._validate_handshake(handshake)
-        authority = self._dashboard_provider_authority(handshake)
-        if expected_provider_authority_evidence_hash is not None and not hmac.compare_digest(
-            authority["evidence_hash"],
-            expected_provider_authority_evidence_hash,
-        ):
-            raise DashboardTransportError("reviewed_contract_mismatch")
-
-    def _dashboard_provider_authority(
-        self, handshake: McpDashboardHandshake
-    ) -> dict[str, Any]:
-        """Return exact binary-owned provider authority for this catalog.
-
-        Admission covers DASHBOARD_WRITE_DEPENDENCIES, each against every
-        reviewed contract component of the exact release. The authority's
-        catalog fingerprint names that reviewed release, not the observed
-        catalog, so unrelated advertised tools neither grant nor change it.
-        """
-
-        release = load_reviewed_upstream_release_registry().by_version.get(
-            handshake.server_version
-        )
-        if (
-            release is None
-            or release.provider_disposition("dashboard") != "admitted"
-            or release.dashboard_attestation_status != "reviewed"
-            or not release.dashboard_attestation_entry_id
-            or not release.dashboard_attestation_fingerprint
-            or not release.dashboard_compiled_constraints_fingerprint
-        ):
-            raise DashboardTransportError("upstream_version_mismatch")
-        admitted = validate_reviewed_release_dependencies(
-            release,
-            observed_server_name=handshake.server_name,
-            observed_upstream_version=handshake.server_version,
-            observed_protocol_version=handshake.protocol_version,
-            tools=handshake.tools,
-            required_tools=DASHBOARD_WRITE_DEPENDENCIES,
-        )
-        contracts = release.tool_contracts_by_name
-        getter = contracts.get(REQUIRED_DASHBOARD_TOOL)
-        setter = contracts.get(REQUIRED_DASHBOARD_WRITE_TOOL)
-        if (
-            not admitted
-            or getter is None
-            or setter is None
-            or setter.policy_classification != "persistent_write"
-            or contracts.get(REQUIRED_BEST_PRACTICES_TOOL) is None
-            or contracts[REQUIRED_BEST_PRACTICES_TOOL].policy_classification
-            != "automatic_read"
-        ):
-            raise DashboardTransportError("reviewed_contract_mismatch")
-        from ..f3_dashboard.identity import (
-            build_provider_authority,
-            reviewed_tool_contract_hash,
-        )
-        from ..f3_dashboard.provider import EXACT_CONTRACTS, admit_provider_contract
-
-        exact_setter = EXACT_CONTRACTS.get(handshake.server_version)
-        selected_attestation = _matching_release_attestation(
-            self._registry.effective_attestations(),
-            server_name=handshake.server_name,
-            server_version=handshake.server_version,
-        )
-        if (
-            exact_setter is None
-            or selected_attestation is None
-            or selected_attestation.entry_id
-            != release.dashboard_attestation_entry_id
-        ):
-            raise DashboardTransportError("reviewed_contract_mismatch")
-        expected_setter = {
-            "input_schema_fingerprint": exact_setter.input_schema_fingerprint,
-            "annotation_fingerprint": exact_setter.annotation_fingerprint,
-            "description_fingerprint": exact_setter.description_fingerprint,
-            "output_contract_fingerprint": exact_setter.output_contract_fingerprint,
-            "runtime_contract_fingerprint": exact_setter.runtime_contract_fingerprint,
-            "policy_classification": exact_setter.policy_classification,
-        }
-        if any(
-            getattr(setter, field) != expected
-            for field, expected in expected_setter.items()
-        ):
-            raise DashboardTransportError("reviewed_contract_mismatch")
-        setter_admission = admit_provider_contract(exact_setter)
-        authority = build_provider_authority(
-            # This is the binary-owned logical provider identity used by the
-            # shared F3 lock graph.  Endpoint hosts may be IP literals, local
-            # test names, or Supervisor DNS aliases; none is authority for an
-            # add-on identity and none may select a different lock domain.
-            provider_slug=HA_MCP_PROVIDER_LOCK_SLUG,
-            server_name=handshake.server_name,
-            upstream_version=handshake.server_version,
-            protocol_version=handshake.protocol_version,
-            compatibility_entry=release.entry_id,
-            source_commit=release.source_commit,
-            image_index_digest=release.image_index_digest,
-            contract_family=selected_attestation.contract_family,
-            dashboard_attestation_fingerprint=(
-                release.dashboard_attestation_fingerprint
-            ),
-            compiled_constraints_fingerprint=(
-                release.dashboard_compiled_constraints_fingerprint
-            ),
-            getter_contract_hash=reviewed_tool_contract_hash(getter),
-            setter_contract_hash=setter_admission.provider_contract_hash,
-            catalog_fingerprint=release.catalog_fingerprint,
-        )
-        return asdict(authority)
-
-    def _optional_dashboard_provider_authority(
-        self, handshake: McpDashboardHandshake
-    ) -> dict[str, Any] | None:
-        """Return internal write authority without changing read availability."""
-
-        try:
-            return self._dashboard_provider_authority(handshake)
-        except (DashboardTransportError, ValueError, TypeError):
-            return None
-
-    async def best_practices_acknowledgement_key(
-        self,
-        *,
-        expected_provider_authority_evidence_hash: str | None = None,
-    ) -> str:
-        """Read the public rotating strict-BPS receipt before write intent."""
-
-        if not self._transport:
-            self._raise("not_configured", dispatched=False)
-        if (
-            expected_provider_authority_evidence_hash is not None
-            and not PROVIDER_AUTHORITY_EVIDENCE_HASH.fullmatch(
-                expected_provider_authority_evidence_hash
-            )
-        ):
-            self._raise("reviewed_contract_mismatch", dispatched=False)
-        started = self._begin_request()
-        try:
-            exchange = await self._transport.execute_best_practices_read(
-                lambda handshake: self._validate_write_handshake(
-                    handshake,
-                    expected_provider_authority_evidence_hash=(
-                        expected_provider_authority_evidence_hash
-                    ),
-                )
-            )
-            content = exchange.call_result.get("content")
-            if (
-                exchange.call_result.get("isError")
-                or not isinstance(content, list)
-            ):
-                raise DashboardTransportError(
-                    "upstream_error",
-                    provider_response_received=True,
-                    failure_kind="protocol_or_transport_failure",
-                )
-            guide_text = "\n".join(
-                item.get("text", "")
-                for item in content
-                if isinstance(item, dict)
-                and item.get("type") == "text"
-                and isinstance(item.get("text"), str)
-            )
-            match = re.search(
-                r"I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-[0-9a-f]{8}",
-                guide_text,
-            )
-            if match is None:
-                raise DashboardTransportError(
-                    "invalid_response",
-                    provider_response_received=True,
-                    failure_kind="protocol_or_transport_failure",
-                )
-            self._record_success(
-                tool_call_latency_ms=exchange.tool_call_latency_ms,
-                dashboard_call=True,
-            )
-            METRICS.record_provider_result(
-                PROVIDER_ID, "complete", dispatched=True
-            )
-            return match.group(0)
-        except DashboardProviderError as exc:
-            category = _category_for_code(exc.code)
-            self._record_failure(category, dispatched=True)
-            METRICS.record_provider_result(
-                PROVIDER_ID, "failed", dispatched=True
-            )
-            raise
-        except DashboardTransportError as exc:
-            category = _normalized_category(exc.category)
-            self._record_failure(category, dispatched=True)
-            METRICS.record_provider_result(
-                PROVIDER_ID, "failed", dispatched=True
-            )
-            self._raise(
-                category,
-                dispatched=True,
-                details=exc.evidence_details(),
-            )
-        finally:
-            self._finish_telemetry(started)
-
-    async def execute_governed_dashboard_update(
-        self,
-        *,
-        url_path: str,
-        configuration: dict[str, Any],
-        config_hash: str,
-        best_practice_key: str,
-        expected_provider_authority_evidence_hash: str,
-    ) -> dict[str, Any]:
-        """Make one exact, non-retrying setter call for an approved result."""
-
-        if not self._transport:
-            self._raise("not_configured", dispatched=False)
-        if not isinstance(
-            expected_provider_authority_evidence_hash, str
-        ) or not PROVIDER_AUTHORITY_EVIDENCE_HASH.fullmatch(
-            expected_provider_authority_evidence_hash
-        ):
-            self._raise("reviewed_contract_mismatch", dispatched=False)
-        arguments = {
-            "url_path": url_path,
-            "config": configuration,
-            "config_hash": config_hash,
-            "MandatoryBPS": False,
-            "return_screenshot": False,
-            "BestPracticeKey": best_practice_key,
-        }
-        try:
-            validate_dashboard_write_arguments(arguments)
-        except DashboardTransportError:
-            self._raise("prohibited_argument", dispatched=False)
-        started = self._begin_request()
-        setter_admitted = False
-
-        def validate_bound_write_handshake(
-            handshake: McpDashboardHandshake,
-        ) -> None:
-            nonlocal setter_admitted
-            self._validate_write_handshake(
-                handshake,
-                expected_provider_authority_evidence_hash=(
-                    expected_provider_authority_evidence_hash
-                ),
-            )
-            setter_admitted = True
-            # OD-6(ii): the exact send boundary.  The transport runs only the
-            # synchronous Core authority check between this validator and its
-            # setter tools/call; a Core refusal there proves no send.
-            mark_provider_send()
-
-        try:
-            exchange = await self._transport.execute_dashboard_write(
-                arguments, validate_bound_write_handshake
-            )
-            payload = self._decode_call_result(
-                exchange.call_result, expected_url_path=url_path
-            )
-            if (
-                payload.get("success") is not True
-                or payload.get("action") != "update"
-                or payload.get("url_path") != url_path
-                or payload.get("dashboard_created") is not False
-                or payload.get("config_updated") is not True
-                or payload.get("metadata_updated") is not False
-            ):
-                raise DashboardTransportError(
-                    "invalid_response",
-                    provider_response_received=True,
-                    failure_kind="protocol_or_transport_failure",
-                )
-            self._record_success(
-                tool_call_latency_ms=exchange.tool_call_latency_ms,
-                dashboard_call=True,
-            )
-            METRICS.record_provider_result(
-                PROVIDER_ID, "complete", dispatched=True
-            )
-            return {
-                "provider": PROVIDER_ID,
-                "provider_operation": REQUIRED_DASHBOARD_WRITE_TOOL,
-                "provider_response_received": True,
-                "success_claimed": True,
-                "update_claimed": True,
-                "target": url_path,
-                "fallback_occurred": False,
-                "non_atomic": True,
-            }
-        except DashboardProviderError as exc:
-            category = _category_for_code(exc.code)
-            self._record_failure(category, dispatched=setter_admitted)
-            METRICS.record_provider_result(
-                PROVIDER_ID, "failed", dispatched=setter_admitted
-            )
-            raise
-        except DashboardTransportError as exc:
-            category = _normalized_category(exc.category)
-            # Core authority is committed after admission and immediately
-            # before the setter call; its refusal proves the call was not sent.
-            dispatched = setter_admitted and exc.tool_call_attempted
-            self._record_failure(category, dispatched=dispatched)
-            METRICS.record_provider_result(
-                PROVIDER_ID, "failed", dispatched=dispatched
-            )
-            self._raise(
-                category,
-                dispatched=dispatched,
-                details=exc.evidence_details(),
-            )
-        finally:
-            self._finish_telemetry(started)
 
     async def _execute(
         self,
@@ -2371,10 +2030,7 @@ class UpstreamDashboardProvider:
                 },
                 "governed_dashboard_write_route": {
                     "route_class": "f3_external_approval_only",
-                    "required_tools": [
-                        REQUIRED_BEST_PRACTICES_TOOL,
-                        REQUIRED_DASHBOARD_WRITE_TOOL,
-                    ],
+                    "required_tools": [],
                     "publicly_registered": False,
                     "admission_evaluated_per_operation": True,
                     "exactly_one_dispatch": True,

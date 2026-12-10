@@ -43,7 +43,10 @@ from ha_mcp_engineering.clients.mcp import (  # noqa: E402
     McpDashboardHandshake,
     McpDashboardRead,
 )
-from ha_mcp_engineering.f3_dashboard.provider import EXACT_CONTRACTS  # noqa: E402
+from ha_mcp_engineering.f3_dashboard.provider import (  # noqa: E402
+    SETTER_PROFILE_ID,
+    provider_contract_hash,
+)
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     INTERNAL_ONLY_DELEGATED_READS,
     RETIRED_DELEGATED_READS,
@@ -396,7 +399,7 @@ class Beta58HaMcp843ContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot["fallback_count"], 0)
         self.assertEqual(transport.calls, 0)
 
-    async def test_exact_dashboard_read_and_setter_authority_are_separate(self) -> None:
+    async def test_ha_mcp_dashboard_read_carries_no_setter_authority(self) -> None:
         transport = _DashboardTransport(shipped_capture(SHIPPED)["tools"])
         provider = UpstreamDashboardProvider()
         provider.configure(
@@ -405,19 +408,12 @@ class Beta58HaMcp843ContinuityTests(unittest.IsolatedAsyncioTestCase):
         result = await provider.list_dashboards(limit=5, response_limit=60_000)
         self.assertEqual(result.completeness, "complete")
         self.assertEqual(transport.calls, 1)
-        authority = result.provider_authority
-        self.assertEqual(authority["upstream_version"], SHIPPED)
-        self.assertEqual(
-            authority["compatibility_entry"],
-            EXACT_CONTRACTS[SHIPPED].compatibility_entry,
-        )
-        self.assertEqual(
-            EXACT_CONTRACTS[SHIPPED].compatibility_entry,
-            "ha-mcp-v9.2.0-9de5bf6c",
-        )
-        self.assertNotEqual(
-            authority["getter_contract_hash"], authority["setter_contract_hash"]
-        )
+        # HAMCP-641: the ha-mcp getter read carries no setter authority.  The
+        # setter is Core's own save, admitted by the compiled native profile
+        # (ADR-025), so ha-mcp can no longer supply or imply write authority.
+        self.assertIsNone(result.provider_authority)
+        self.assertEqual(SETTER_PROFILE_ID, "core.dashboard_configuration_operation")
+        self.assertRegex(provider_contract_hash(), r"^[0-9a-f]{64}$")
 
     def test_signed_dashboard_data_selects_only_one_compiled_family(self) -> None:
         current = next(
