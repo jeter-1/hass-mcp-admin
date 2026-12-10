@@ -60,7 +60,7 @@ from typing import Any
 
 from ..entity_ids import STRICT_ENTITY_ID
 from ..entity_reconciliation.contracts import DOMAIN
-from ..providers.upstream_yaml_reader import canonical, is_connection_key, is_credential_key
+from ..search.yaml_redaction import canonical, is_connection_key, is_credential_key
 from ..recorder_settings.projection import _is_include, _is_reference, _truncated, yaml11_readings
 from . import contracts as c
 from . import schemas as s

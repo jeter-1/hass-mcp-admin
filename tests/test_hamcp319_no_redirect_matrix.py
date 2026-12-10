@@ -707,7 +707,8 @@ class NoRedirectLatch(part1._NoRedirectAssertions, unittest.TestCase):
                 elapsed = time.monotonic() - started
             return peer, bindings, error, elapsed
 
-        for client in ("gateway_isolated", "gateway_retained", "dashboard", "fan"):
+        # HAMCP-638: fan, power and helper have no ha-mcp transport (native Core provider); no such client remains.
+        for client in ("gateway_isolated", "gateway_retained", "dashboard"):
             for status in (307, 308):
                 for version, form in peer_configurations():
                     with self.subTest(client=client, status=status, version=version, form=form):

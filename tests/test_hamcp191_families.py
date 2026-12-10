@@ -423,17 +423,14 @@ class AnalysisFamilyTests(FamilyAssertions, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(copied.value["evidence"], COLLISION)
 
 
-DASHBOARD_VERSION = "9.2.0"
-REPLACED_WARNING = "upstream_warning_replaced"
-REVIEWED_GET_WARNING = (
-    "Strategy dashboard views are generated at runtime; only the dashboard base render path is available.")
-REVIEWED_GET_HINT = (
-    "Large config (12,345 bytes). Pass view_path=... to fetch a single view, or use "
-    "ha_config_get_dashboard(entity_id=...) to find card positions, then "
-    "ha_config_set_dashboard(python_transform=...) instead of full config replacement.")
-
-
 class DashboardFamilyTests(FamilyAssertions, unittest.IsolatedAsyncioTestCase):
+    """HAMCP-640: the dashboard family reads Core natively.
+
+    Core returns no warnings or hints, so the upstream warning and hint
+    replacement tests of the ha-mcp 9.2.0 path no longer apply; the marker
+    collision handling of the shared sanitizer is proven on the native body.
+    """
+
     FAMILY = "dashboard"
 
     async def asyncSetUp(self):
@@ -441,150 +438,72 @@ class DashboardFamilyTests(FamilyAssertions, unittest.IsolatedAsyncioTestCase):
 
         METRICS.reset()
 
-    async def asyncTearDown(self):
-        from ha_mcp_engineering.providers.upstream_dashboard import UPSTREAM_DASHBOARD
-        from tests.test_rc3a_dashboard_provider import settings
-
-        UPSTREAM_DASHBOARD.configure(settings(""))
-
-    async def configure(self, payload):
-        from ha_mcp_engineering.providers.upstream_dashboard import UPSTREAM_DASHBOARD
-        from tests.test_hamcp319_dashboard import catalog
-        from tests.test_rc3a_dashboard_provider import FakeTransport, handshake, settings
-
-        # HAMCP-437: the peer is the reviewed ha-mcp 9.2.0 dashboard catalog.
-        UPSTREAM_DASHBOARD.configure(settings(), transport=FakeTransport(
-            handshake_value=handshake(tools=catalog(DASHBOARD_VERSION), version=DASHBOARD_VERSION),
-            payload=payload))
-
     @staticmethod
     def entry(identifier, title):
-        return {
-            "id": identifier + "_id",
-            "url_path": identifier,
-            "title": title,
-            "show_in_sidebar": False,
-            "require_admin": True,
-        }
+        from hamcp640_support import row
+
+        return row(identifier, require_admin=True, show_in_sidebar=False, title=title)
+
+    async def call(self, listing=None, bodies=None, *, action="list"):
+        from ha_mcp_engineering.tools import dashboard as tools
+        from hamcp640_support import Socket, begin_core_request, native_dashboard
+
+        socket = Socket()
+        socket.listing = listing if listing is not None else []
+        socket.bodies = bodies if bodies is not None else {}
+        _telemetry, token = begin_core_request()
+        try:
+            with native_dashboard(socket):
+                if action == "list":
+                    return json.loads(await tools.list_dashboards(limit=10))
+                return json.loads(await tools.get_dashboard_config("inj-dash"))
+        finally:
+            end_request(token)
 
     async def test_list_metadata(self):
-        from ha_mcp_engineering.tools import dashboard as tools
-        from tests.test_rc3a_dashboard_provider import HA_TOKEN
+        from hamcp640_support import TOKEN
 
         needle = syn.needle("hamcp191 dashboard list")
         dashboards = [
-            self.entry("a-dash", p1(HA_TOKEN)),
+            self.entry("a-dash", p1(TOKEN)),
             self.entry("b-dash", p2(needle)),
             self.entry("c-dash", ORDINARY),
         ]
-        await self.configure({"success": True, "action": "list", "dashboards": dashboards, "count": 3})
         before = self.collisions()
-        result = json.loads(await tools.list_dashboards(limit=10))
-        self.assert_injected(result, secrets=(HA_TOKEN, needle), before=before)
+        result = await self.call(dashboards)
+        self.assert_injected(result, secrets=(TOKEN, needle), before=before)
         titles = {item["url_path"]: item["title"] for item in result["data"]["dashboards"]}
         self.assertEqual(titles["c-dash"], ORDINARY)
         self.assertEqual(result["metadata"]["completeness"], "partial")
         self.assertGreaterEqual(result["metadata"]["redaction"]["marker_collision_count"], 2)
 
     async def test_ordinary_list_is_complete(self):
-        from ha_mcp_engineering.tools import dashboard as tools
-
-        await self.configure({
-            "success": True, "action": "list", "dashboards": [self.entry("c-dash", ORDINARY)], "count": 1,
-        })
-        result = json.loads(await tools.list_dashboards(limit=10))
+        result = await self.call([self.entry("c-dash", ORDINARY)])
         self.assertEqual(result["metadata"]["completeness"], "complete")
         self.assertNotIn("redaction", result["metadata"])
 
     async def test_get_configuration(self):
-        from ha_mcp_engineering.tools import dashboard as tools
-        from tests.test_rc3a_dashboard_provider import HA_TOKEN
+        from hamcp640_support import TOKEN
 
         needle = syn.needle("hamcp191 dashboard config")
         config = {
             "title": ORDINARY,
-            "views": [{"cards": [{"content": p1(HA_TOKEN)}, {"content": p2(needle)}]}],
+            "views": [{"cards": [{"content": p1(TOKEN)}, {"content": p2(needle)}]}],
         }
-        await self.configure(self.get_payload(config))
         before = self.collisions()
-        result = json.loads(await tools.get_dashboard_config("inj-dash"))
-        self.assert_injected(result, secrets=(HA_TOKEN, needle), before=before)
+        result = await self.call([self.entry("inj-dash", "Injected")], {"inj-dash": config}, action="get")
+        self.assert_injected(result, secrets=(TOKEN, needle), before=before)
         self.assertEqual(result["data"]["configuration"]["title"], ORDINARY)
         self.assertEqual(result["metadata"]["completeness"], "partial")
         self.assertIn("redaction", result["metadata"])
 
-    def payload(self, action, **extra):
-        if action == "list":
-            return {"success": True, "action": "list", "dashboards": [self.entry("safe-dashboard", "Kitchen")],
-                    "count": 1, **extra}
-        return {**self.get_payload({"title": ORDINARY}), **extra}
-
-    @staticmethod
-    def get_payload(config):
-        # The reviewed ha-mcp 9.1/9.2 stored-config get envelope (HAMCP-371:
-        # same source at 9.2.0 as at 9.1.0).
-        from tests.test_hamcp319_dashboard import ENVELOPES, compute_config_hash_91, fill
-
-        return fill(ENVELOPES["get_stored_config"], config=config,
-                    config_hash=compute_config_hash_91(config),
-                    config_size_bytes=len(json.dumps(config))) | {"url_path": "inj-dash"}
-
-    async def call(self, action):
-        from ha_mcp_engineering.tools import dashboard as tools
-
-        if action == "list":
-            return json.loads(await tools.list_dashboards(limit=10))
-        return json.loads(await tools.get_dashboard_config("inj-dash"))
-
-    async def test_warning_or_hint_redaction_makes_the_response_partial(self):
-        # Codex M1 reproduction: redaction only in an upstream warning or
-        # hint still makes the response partial with the bounded summary.
-        for action in ("list", "get"):
-            for source in ("warnings", "hint"):
-                with self.subTest(action=action, source=source):
-                    needle = syn.needle("hamcp191 dashboard " + source)
-                    value = marker(needle)
-                    await self.configure(self.payload(action, **{source: [value] if source == "warnings" else value}))
-                    result = await self.call(action)
-                    self.assertTrue(result["success"], result)
-                    self.assertNotIn(needle, json.dumps(result))
-                    # HAMCP-437: the ha-mcp 9.2.0 get keeps only reviewed
-                    # warning texts; any other is replaced, never passed on.
-                    self.assertIn(COLLISION if action == "list" else REPLACED_WARNING, result["warnings"])
-                    self.assertEqual(result["metadata"]["completeness"], "partial")
-                    if action == "list":
-                        self.assertGreaterEqual(result["metadata"]["redaction"]["marker_collision_count"], 1)
-                    else:
-                        self.assertEqual(result["data"]["upstream_warnings_replaced"], 1)
-
-    async def test_ordinary_warning_and_hint_stay_complete(self):
-        # List passes ordinary texts on; the 9.2.0 get passes only the
-        # reviewed texts (upstream_reads_9_2_dashboard.REVIEWED_WARNINGS).
-        cases = {
-            "list": ("Ordinary note", "Ordinary hint"),
-            "get": (REVIEWED_GET_WARNING, REVIEWED_GET_HINT),
-        }
-        for action, (warning, hint) in cases.items():
-            with self.subTest(action=action):
-                await self.configure(self.payload(action, warnings=[warning], hint=hint))
-                result = await self.call(action)
-                self.assertEqual(result["metadata"]["completeness"], "complete")
-                self.assertNotIn("redaction", result["metadata"])
-                self.assertIn(warning, result["warnings"])
-                self.assertIn(hint, result["warnings"])
-                self.assertNotIn(REPLACED_WARNING, result["warnings"])
-
-    async def test_unreviewed_get_warning_and_hint_are_replaced(self):
-        # HAMCP-437 (9.2.0): an ordinary but unreviewed get warning or hint is
-        # replaced by the bounded marker and the read is partial.
-        await self.configure(self.payload("get", warnings=["Ordinary note"], hint="Ordinary hint"))
-        result = await self.call("get")
-        self.assertTrue(result["success"], result)
-        self.assertNotIn("Ordinary note", json.dumps(result))
-        self.assertNotIn("Ordinary hint", json.dumps(result))
-        self.assertIn(REPLACED_WARNING, result["warnings"])
-        self.assertEqual(result["data"]["upstream_warnings_replaced"], 2)
-        self.assertEqual(result["metadata"]["completeness"], "partial")
+    async def test_ordinary_get_stays_complete_with_no_warning(self):
+        result = await self.call([self.entry("inj-dash", "Plain")], {"inj-dash": {"title": ORDINARY, "views": []}},
+                                 action="get")
+        self.assertEqual(result["metadata"]["completeness"], "complete")
+        self.assertNotIn("redaction", result["metadata"])
+        self.assertEqual(result["warnings"], [])
+        self.assertNotIn("upstream_warnings_replaced", result["data"])
 
 
 # ---------------------------------------------------------------------------

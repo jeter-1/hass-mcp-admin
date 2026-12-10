@@ -32,6 +32,7 @@ import time
 from typing import Any, Callable
 
 from ..recorder_settings.projection import gateway_envelope, packages_status
+from ..search.config_files import NATIVE_YAML_PROVIDER
 from ..untrusted_text import screen
 from .extraction import (
     MAX_SERVICE_REFERENCES,
@@ -41,7 +42,7 @@ from .extraction import (
 from .models import DependencyFinding, ServiceReference, ServiceReferences, SourceCoverageItem
 
 READER_PURPOSE = "dependency_index"
-YAML_PROVIDER = "upstream_read_gateway"
+YAML_PROVIDER = NATIVE_YAML_PROVIDER
 TEMPLATE_PATH = "template"
 SCRIPT_PATH = "script"
 PACKAGES_PATH = "homeassistant.packages"
@@ -152,7 +153,7 @@ def _envelope_gaps(envelope: dict, path: str, gaps: Counter) -> None:
     for item in envelope["limitations"]:
         if not isinstance(item, str):
             continue
-        if item.startswith("include_not_followed"):
+        if item.startswith(("include_not_followed", "include_not_read")):
             gaps[f"{path}_include_not_followed"] += 1
         elif item.startswith(("value_truncated:", "value_depth_limited:", "strings_truncated:")):
             gaps[f"{path}_value_truncated"] += 1

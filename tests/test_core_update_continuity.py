@@ -59,6 +59,21 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         await runtime.reconcile_once("startup")
         return runtime, source
 
+    async def typed_runtime(self, version="2026.9.3"):
+        """A signed runtime whose entry carries the typed-operation capabilities.
+
+        The plain ``runtime()`` admits the 17 base profiles only; a new fan or
+        power request needs the signed ``core.typed_*_operation`` reference
+        (HAMCP-638, S2 A) and never takes the unsigned 2026.9.2 branch.
+        """
+        self.raw = self.signer.journal_raw(
+            entries=[core_entry(version, typed_operations=True)])
+        source = ProjectedCoreSource(self.registry, version, typed_operations=True)
+        runtime = CoreRuntime()
+        runtime.configure(object(), source=source, release_registry=self.registry)
+        await runtime.reconcile_once("startup")
+        return runtime, source
+
     def assert_admitted(self, runtime, count=17):
         health = runtime.health_snapshot()
         self.assertEqual(sum(p["disposition"].startswith("admitted_")
@@ -476,7 +491,7 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ha_get_hacs_info", tools)
         self.assertNotIn("ha_search", tools)
         self.assertIn("ha_search", gateway._internal)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 138)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 141)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertNotIn("ha_get_operation_status", tools)
         result = json.loads(await tools["ha_get_state"].run(dict(STATE_ARGUMENTS)))
         self.assertTrue(result["success"])

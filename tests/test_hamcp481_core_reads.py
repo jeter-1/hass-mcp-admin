@@ -109,7 +109,18 @@ EXPECTED_TABLE = {
     "todo_item_rows": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_item_rows"),
     "calendar_events": ("rest", "GET /calendars/{entity_id}?start&end", "core.basic_rest_read", False,
                         "calendar_events"),
+    "config_entry_subentries": ("websocket", "config_entries/subentries/list", "core.basic_websocket_read",
+                                False, "subentry_rows"),
     "scene_config": ("rest", "GET /config/scene/config/{id}", "core.basic_rest_read", False, "scene_config"),
+    # HAMCP-601 (D30; ``get_device``'s no-loss fields).
+    "zha_devices": ("websocket", "zha/devices", "core.basic_websocket_read", False, "zha_devices"),
+    "zwave_node_status": ("websocket", "zwave_js/node_status", "core.basic_websocket_read", False,
+                          "zwave_node_status"),
+    "service_translations": ("websocket", "frontend/get_translations", "core.basic_websocket_read", False,
+                             "service_translations"),
+    # HAMCP-601 (D32): opt-in only; HAMCP-231's never-sent list is unchanged.
+    "matter_node_diagnostics": ("websocket", "matter/node_diagnostics", "core.basic_websocket_read",
+                                False, "matter_node_diagnostics"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -335,9 +346,12 @@ class ContractTableTests(unittest.TestCase):
             # HAMCP-645: ``config_entries/get``, ``logger/log_info`` and
             # ``config_entries/flow/progress`` only read (Core 2026.12.0);
             # the two REST commands are GET routes with a placeholder tail.
+            # HAMCP-601 (D30): ``zha/devices``, ``zwave_js/node_status`` and
+            # ``frontend/get_translations`` only read (Core 2026.12.0).
             self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
                                  "get_config", "list_issues", "get", "log_info", "progress",
-                                 "{entity_id}?start&end", "{id}"},
+                                 "{entity_id}?start&end", "{id}", "devices", "node_status",
+                                 "get_translations", "node_diagnostics"},
                           read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -400,7 +414,9 @@ class ContractTableTests(unittest.TestCase):
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
                           "exposure_entries", "todo_items", "subscription", "issues", "persons",
-                          "todo_item_rows", "calendar_events", "scene_config"})
+                          "todo_item_rows", "calendar_events", "scene_config", "subentry_rows",
+                          "zha_devices", "zwave_node_status", "service_translations",
+                          "matter_node_diagnostics"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config"})
 
@@ -917,6 +933,7 @@ class ReachabilityTests(unittest.TestCase):
 
     def test_no_runtime_module_outside_search_imports_it(self):
         importers = []
+        yr = "ha_mcp_engineering.search.yaml_redaction"
         for path in PACKAGE.rglob("*.py"):
             relative = path.relative_to(PACKAGE.parent)
             if relative.parts[1] == "search":
@@ -932,8 +949,12 @@ class ReachabilityTests(unittest.TestCase):
                     names = [module] + [f"{module}.{alias.name}" for alias in node.names]
                 hits = [n for n in names
                         if n == "ha_mcp_engineering.search" or n.startswith("ha_mcp_engineering.search.")]
+                # HAMCP-642: yaml_redaction is pinned at module level (the
+                # bridge re-exports its names); every other search module stays
+                # pinned name by name.
+                hits = sorted({yr if n.startswith(f"{yr}.") else n for n in hits})
                 if hits:
-                    importers.append((str(relative), tuple(sorted(hits))))
+                    importers.append((str(relative), tuple(hits)))
         # HAMCP-501 W4: the gateway's sub-call page readers take the fixed W3
         # page contract. W6: the application composes CoreReadSession with no
         # I/O, and the native tool reaches only the engine, SearchError and
@@ -941,11 +962,24 @@ class ReachabilityTests(unittest.TestCase):
         # Nothing else outside search imports the package.
         subcalls = "ha_mcp_engineering.search.subcalls"
         self.assertEqual(sorted(importers), [
+            # HAMCP-642: the application composes the native YAML reader
+            # (config_files.native_yaml_config_reader) over the config mount;
+            # the dependency index and the recorder projection name its
+            # provider id. No upstream dispatch.
+            ("ha_mcp_engineering/application.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files")),
             ("ha_mcp_engineering/application.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.CoreReadSession")),
             # HAMCP-447: the Core route's static requirements take the reads
             # the engine itself would issue (no I/O).
+            # HAMCP-642: the shared YAML redaction layer lives in the neutral
+            # search/yaml_redaction.py; its consumers outside search import it
+            # (pure functions, no I/O).
+            ("ha_mcp_engineering/configuration_definitions/credentials.py", (yr,)),
+            ("ha_mcp_engineering/configuration_definitions/projection.py", (yr,)),
+            ("ha_mcp_engineering/dependency/yaml_sources.py", (
+                "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             ("ha_mcp_engineering/ha_core_readmission/routes.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts",
                 "ha_mcp_engineering.search.engine")),
@@ -985,10 +1019,19 @@ class ReachabilityTests(unittest.TestCase):
                 "ha_mcp_engineering.search.entities",
                 "ha_mcp_engineering.search.entities.effective_device_area_id",
                 "ha_mcp_engineering.search.entities.effective_entity_area_id")),
+            # HAMCP-640: the native dashboard provider reads through the fixed
+            # Core read contracts and the one YAML reader (config_files) for
+            # YAML-mode dashboards. No upstream.
+            ("ha_mcp_engineering/providers/core_dashboard.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
+                "ha_mcp_engineering.search.core_contracts")),
             ("ha_mcp_engineering/providers/upstream_read_gateway.py", (
                 subcalls, f"{subcalls}.BUCKETS", f"{subcalls}.MAX_SCAN_ROWS",
                 f"{subcalls}.PAGE_SIZE_LADDER", f"{subcalls}.PageResult",
                 f"{subcalls}.PageTooLarge", f"{subcalls}.page_arguments")),
+            ("ha_mcp_engineering/providers/upstream_yaml_reader.py", (yr,)),
+            ("ha_mcp_engineering/recorder_settings/projection.py", (
+                "ha_mcp_engineering.search.config_files", "ha_mcp_engineering.search.config_files.NATIVE_YAML_PROVIDER")),
             # HAMCP-582: get_automation_config keeps only search/related's
             # modelled item types and row ids (RELATED_TYPES, ROW_ID; no I/O).
             ("ha_mcp_engineering/tools/compatibility.py", (
@@ -1007,6 +1050,12 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/tools/search.py", (
                 "ha_mcp_engineering.search.reply", "ha_mcp_engineering.search.reply.SearchError",
                 "ha_mcp_engineering.search.reply.warning_codes")),
+            # HAMCP-642: the public native ha_config_get_yaml reads one path
+            # through the one YAML reader (config_files) and names the
+            # credential-key rule of the neutral redaction layer. No upstream.
+            ("ha_mcp_engineering/tools/yaml_config.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files")),
+            ("ha_mcp_engineering/tools/yaml_config.py", (yr,)),
         ])
 
 

@@ -99,11 +99,7 @@ def validate_projection(header, items, *, known_secrets=()):
                     or value["native_auth_requests"] > 1 or value["native_auth_frames"] > 2):
                 raise c.AnalysisError("malformed_response")
         elif key == "authority":
-            patterns = {"core_authority_hash": _HASH, "upstream_authority_hash": _HASH,
-                        "upstream_contract": _HASH, "upstream_image_digest": _HASH,
-                        "upstream_source_commit": re.compile(r"[0-9a-f]{40}\Z"),
-                        "upstream_version": re.compile(r"[0-9]+\.[0-9]+\.[0-9]+\Z"),
-                        "upstream_protocol": re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")}
+            patterns = {"core_authority_hash": _HASH}
             if type(value) is not dict or set(value) != {*patterns, "core_generation"}:
                 raise c.AnalysisError("malformed_response")
             for k, v in value.items():

@@ -110,8 +110,11 @@ def window_commands(events, *, retry_allowed=False):
     return commands, retryable
 
 
-# Each scenario case's (expected success, native reads, upstream read), in order;
-# "continuation-N" pages run between "mixed" and the refusals.
+# Each scenario case's (expected success, inventory reads, dashboard read), in
+# order; "continuation-N" pages run between "mixed" and the refusals. The
+# dashboard read is Core's own since HAMCP-640 (two Engineering requests: the
+# dashboard list, then ``lovelace/config``); the ha-mcp container is up but is
+# never dispatched to, so a case never has upstream traffic.
 CASES = {"mixed": (True, 2, 1), "invalid": (False, 0, 0), "invalid-cursor": (False, 0, 0),
          "provider-refusal": (False, 0, 1), "retired-new": (False, 0, 0), "retired-continuation": (False, 0, 0)}
 MAX_CONTINUATIONS = 20
@@ -124,7 +127,7 @@ def case_expectation(name):
     return CASES[name]
 
 
-def verify_case_window(events, observed, retry_allowed, native_reads, upstream_read, *, observer_sha256):
+def verify_case_window(events, observed, retry_allowed, native_reads, dashboard_read, *, observer_sha256):
     """One dashboard window's observation and wire trace, online and offline alike.
 
     Raises ``RetryableObservation`` only when the caller allows a rerun, every
@@ -136,19 +139,16 @@ def verify_case_window(events, observed, retry_allowed, native_reads, upstream_r
     require(observed["observer_sha256"] == observer_sha256, "observer identity drift")
     require(observed["baseline_store_hashes"] == observed["final_store_hashes"], "persisted fixture drift")
     commands, retryable = window_commands(observed["events"], retry_allowed=retry_allowed)
-    require(commands == (["lovelace/config"] if upstream_read else []) +
+    require(commands == (["lovelace/dashboards/list", "lovelace/config"] if dashboard_read else []) +
             (["config/entity_registry/list"] if native_reads else []), "unexpected Core dispatch or retry")
-    if upstream_read:
-        from ha_mcp_engineering.clients.mcp import MAX_TOOL_CATALOG_PAGES
-        counts = Counter(events["mcp"])
-        require(counts["tools/call"] == counts["initialize"] == counts["notifications/initialized"] == 1,
-                "upstream dispatch or initialization count mismatch")
-        require(1 <= counts["tools/list"] <= MAX_TOOL_CATALOG_PAGES and counts["session_cleanup"] <= 1
-                and set(counts) <= {"tools/call", "initialize", "notifications/initialized", "tools/list", "session_cleanup"},
-                "unexpected upstream protocol dispatch")
-    else: require(not events["mcp"], "unexpected upstream I/O")
-    require(events["native_http"] == (["GET /api/states", "GET /api/websocket"] if native_reads else []), "native HTTP mismatch")
-    require(events["native_ws"] == (["auth", "config/entity_registry/list"] if native_reads else []), "native WS mismatch")
+    require(not events["mcp"], "unexpected upstream I/O")
+    # One authenticated connection per Core request: the dashboard list and
+    # ``lovelace/config`` (HAMCP-640), then the inventories' states and registry.
+    require(events["native_http"] == (["GET /api/websocket"] * 2 if dashboard_read else []) +
+            (["GET /api/states", "GET /api/websocket"] if native_reads else []), "native HTTP mismatch")
+    require(events["native_ws"] == (["auth", "lovelace/dashboards/list", "auth", "lovelace/config"]
+                                    if dashboard_read else []) +
+            (["auth", "config/entity_registry/list"] if native_reads else []), "native WS mismatch")
     if retryable:
         raise RetryableObservation("Dashboard window must be rerun once",
             {"condition": "retryable_delayed_save", "retryable_event_count": retryable})
@@ -182,12 +182,12 @@ def verify_retained_windows(out, observer_sha256):
     discarded, wires, identities = [], {}, set()
     for receipt in receipts:
         name = receipt["case"]
-        success, native_reads, upstream_read = case_expectation(name)
+        success, native_reads, dashboard_read = case_expectation(name)
         require(receipt["success"] is success, "case outcome mismatch")
         observation = load_retained(out / (name + "-observation.json"), receipt["observation_sha256"])
         wire = load_retained(out / (name + "-wire.json"), receipt["wire_sha256"])
         require(wire == receipt["wire"], "case receipt wire mismatch")
-        verify_case_window(wire, observation, False, native_reads, upstream_read, observer_sha256=observer_sha256)
+        verify_case_window(wire, observation, False, native_reads, dashboard_read, observer_sha256=observer_sha256)
         identities.add(observation["interval_id"])
         paths = out / (name + "-discarded-observation.json"), out / (name + "-discarded-wire.json")
         if receipt["discarded_window"] is None:
@@ -209,9 +209,9 @@ def verify_retained_windows(out, observer_sha256):
                for suffix in ("-discarded-observation.json", "-discarded-wire.json")}, "unreceipted retained window")
 
     def replay(window, observation, retry_allowed):
-        _success, native_reads, upstream_read = case_expectation(window)
+        _success, native_reads, dashboard_read = case_expectation(window)
         try:
-            verify_case_window(wires[window], observation, retry_allowed, native_reads, upstream_read,
+            verify_case_window(wires[window], observation, retry_allowed, native_reads, dashboard_read,
                                observer_sha256=observer_sha256)
         except RuntimeError:
             raise ObservationError("Discarded dashboard window refused", {"condition": "window_refused"}) from None
@@ -433,14 +433,11 @@ def observe_wire(events, core_url, mcp_url):
     old_native = aiohttp.ClientRequest.send
     old_ws = aiohttp.ClientWebSocketResponse.send_json
     async def http(self, request):
+        # Any dispatch to the ha-mcp container is recorded; the window refuses it.
         require(str(request.url) == mcp_url, "unexpected MCP endpoint")
         operation = "session_cleanup" if request.method == "DELETE" else "unexpected"
         if request.method == "POST":
-            body = json.loads(request.content); operation = body.get("method")
-            if operation == "tools/call":
-                require(body["params"] == {"name": "ha_config_get_dashboard", "arguments": {
-                    "url_path": events["path"], "force_reload": True, "list_only": False,
-                    "include_screenshot": False}}, "selector drift")
+            operation = json.loads(request.content).get("method")
         events["mcp"].append(operation)
         return await old_http(self, request)
     async def native(self, connection):
@@ -473,7 +470,9 @@ async def scenario(lane, core_url):
     from ha_mcp_engineering.clients import HomeAssistantWebSocketClient
     from ha_mcp_engineering.configuration import Settings
     from ha_mcp_engineering.ha_core_readmission import CoreRuntime
-    from ha_mcp_engineering.providers.upstream_dashboard import UpstreamDashboardProvider
+    from ha_mcp_engineering.clients import HomeAssistantRestClient
+    from ha_mcp_engineering.providers.core_dashboard import CoreDashboardProvider
+    from ha_mcp_engineering.search.core_reads import CoreReadSession
     from ha_mcp_engineering.dashboard_analysis.runtime import DASHBOARD_ANALYSIS
     from ha_mcp_engineering.dashboard_analysis import contracts as c
     from ha_mcp_engineering.request_context import begin_request, end_request
@@ -505,7 +504,11 @@ async def scenario(lane, core_url):
     try:
         await configure_with_test_authority(core, configured, cache_path=lane.out / "test-authority.json",
                                             expected_image=CORE, core_version="2026.11.3")
-        upstream = UpstreamDashboardProvider(); upstream.configure(configured)
+        # HAMCP-640: Core's own dashboard reads, configured as application.py does.
+        # The ha-mcp container below stays in the lane to prove it is never dispatched to.
+        dashboards = CoreDashboardProvider()
+        dashboards.configure(configured, lambda reads: CoreReadSession(
+            HomeAssistantRestClient(configured), HomeAssistantWebSocketClient(configured), core, reads))
         # Readiness is setup only, not repeated admission or an analysis retry.
         from urllib.parse import urlsplit
         endpoint = urlsplit(harness_url(mcp_url))
@@ -515,10 +518,8 @@ async def scenario(lane, core_url):
                 writer.close(); await writer.wait_closed(); break
             except (OSError, TimeoutError): await asyncio.sleep(1)
         else: raise RuntimeError("upstream startup timeout")
-        await upstream.refresh_capabilities()
-        require(upstream.analysis_authority(), "exact admission unavailable")
         public.SETTINGS = configured
-        DASHBOARD_ANALYSIS.configure(configured, core, upstream)
+        DASHBOARD_ANALYSIS.configure(configured, core, dashboards)
         service = DASHBOARD_ANALYSIS.require(); tool = public.registered_analysis_tool()
         # Same reviewed settle logic, fixed observer namespace supplied by a tiny delegate.
         class ObserverSetup:
@@ -529,7 +530,7 @@ async def scenario(lane, core_url):
 
         discarded = []
 
-        async def run_case(name, arguments, expected, native_reads, upstream_read):
+        async def run_case(name, arguments, expected, native_reads, dashboard_read):
             interval = (await ws.command({"type": OBSERVER + "/start", "kind": "inspection"}))["interval_id"]
             events = {"path": arguments.get("url_path", PATH), "mcp": [], "native_http": [], "native_ws": []}
             telemetry, context = begin_request(); telemetry.caller_id = "disposable-dashboard-owner"
@@ -542,12 +543,12 @@ async def scenario(lane, core_url):
                 require(value["success"] is expected, "unexpected analyzer outcome")
                 require(len(raw.encode()) <= c.PAGE_BYTES and SENTINEL not in raw and token not in raw,
                         "output privacy or bound violation")
-                require(value["timing"]["upstream_request_count"] == upstream_read, "upstream count mismatch")
-                require(value["timing"]["home_assistant_request_count"] == native_reads, "native count mismatch")
+                require(value["timing"]["upstream_request_count"] == 0, "upstream count mismatch")
+                require(value["timing"]["home_assistant_request_count"] == native_reads + 2 * dashboard_read,
+                        "native count mismatch")
                 require(telemetry.upstream_active_requests == 0, "unbalanced upstream attempt")
                 for field in ("upstream_ms", "upstream_wall_clock_span_ms"):
-                    require(value["timing"][field] > 0 if upstream_read else value["timing"][field] == 0,
-                            "upstream timing mismatch")
+                    require(value["timing"][field] == 0, "upstream timing mismatch")
             finally:
                 core.finish(commits); end_request(context)
                 observed = await ws.command({"type": OBSERVER + "/finish", "interval_id": interval})
@@ -555,11 +556,11 @@ async def scenario(lane, core_url):
                 save(lane.out / (name + "-wire.json"), events)
             return (value, raw, events), observed
 
-        def verify_case(outcome, observed, retry_allowed, native_reads, upstream_read):
-            verify_case_window(outcome[2], observed, retry_allowed, native_reads, upstream_read,
+        def verify_case(outcome, observed, retry_allowed, native_reads, dashboard_read):
+            verify_case_window(outcome[2], observed, retry_allowed, native_reads, dashboard_read,
                                observer_sha256=digest((lane.fixture / "__init__.py").read_bytes()))
 
-        async def call(name, arguments, expected, native_reads=0, upstream_read=0):
+        async def call(name, arguments, expected, native_reads=0, dashboard_read=0):
             # HAMCP-219 review 1: rerun once only for a repairs delayed save;
             # the discarded window's observation and wire stay beside the rerun's.
             # Review 2: the receipt binds every retained window's digest, taken
@@ -573,8 +574,8 @@ async def scenario(lane, core_url):
                 wire.replace(lane.out / (name + "-discarded-wire.json"))
                 discarded.append(name)
             (value, raw, events), observed, _, discard_item = await observe_retry_once_clean(
-                lambda: run_case(name, arguments, expected, native_reads, upstream_read),
-                lambda outcome, observed, retry: verify_case(outcome, observed, retry, native_reads, upstream_read),
+                lambda: run_case(name, arguments, expected, native_reads, dashboard_read),
+                lambda outcome, observed, retry: verify_case(outcome, observed, retry, native_reads, dashboard_read),
                 on_discard=discard)
             receipts.append({"case": name, "success": value["success"], "wire": events,
                 "timing": value["timing"], "response_sha256": digest(raw.encode()), "bytes": len(raw.encode()),

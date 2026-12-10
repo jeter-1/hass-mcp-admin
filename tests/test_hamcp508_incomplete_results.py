@@ -41,6 +41,7 @@ from ha_mcp_engineering.reliability.models import (  # noqa: E402
     ReliabilitySourceCoverage,
 )
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
+from tests.support.trace_registry_lease import trace_request  # noqa: E402
 from ha_mcp_engineering.trace_normalization import normalize_trace_list  # noqa: E402
 
 
@@ -123,13 +124,32 @@ def _trace_rows(count, *, not_triggered=0, start=0):
     return rows
 
 
+def trace_core(rows):
+    """A fake Core for list_automation_traces: an empty entity registry (HAMCP-632) and the headers."""
+
+    async def answer(message):
+        return [] if message["type"] == "config/entity_registry/list" else rows
+
+    return AsyncMock(side_effect=answer)
+
+
+def assert_trace_reads(test, command, item_id):
+    """The reads of one list: the registry list that names the automation, then trace/list.
+
+    No automation config read for stored_traces, no trace/get.
+    """
+
+    test.assertEqual([call.args[0] for call in command.await_args_list], [
+        {"type": "config/entity_registry/list"},
+        {"type": "trace/list", "domain": "automation", "item_id": item_id}])
+
+
 class TraceListShape(unittest.IsolatedAsyncioTestCase):
     async def call(self, rows):
-        command = AsyncMock(return_value=rows)
-        with patch.object(compatibility, "ws_command", new=command):
+        command = trace_core(rows)
+        with trace_request(), patch.object(compatibility, "ws_command", new=command):
             payload = json.loads(await compatibility.list_automation_traces(automation_id="a1"))
-        # The one trace/list read; no automation config read for stored_traces.
-        command.assert_awaited_once_with({"type": "trace/list", "domain": "automation", "item_id": "a1"})
+        assert_trace_reads(self, command, "a1")
         # SI-5 changes only ``data``: it was the bare header list.
         self.assertEqual(payload["operation"], "list_automation_traces")
         return payload["data"]
@@ -138,10 +158,11 @@ class TraceListShape(unittest.IsolatedAsyncioTestCase):
         rows = _trace_rows(2)
         payload = await self.call(rows)
         # HAMCP-592 B5 adds the paging keys; with no paging input the page is
-        # every header, as before.
+        # every header, as before. HAMCP-632 adds the reason a config id names
+        # no automation entity.
         self.assertEqual(set(payload), {"traces", "returned", "source_truncated", "retention",
                                         "automation_id", "total_available", "offset", "order",
-                                        "has_more"})
+                                        "has_more", "automation_id_unresolved_reason"})
         self.assertEqual({key: payload[key] for key in (
             "automation_id", "total_available", "offset", "order", "has_more")},
             {"automation_id": None, "total_available": 2, "offset": 0, "order": "newest",

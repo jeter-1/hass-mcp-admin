@@ -130,7 +130,7 @@ class RoutingPolicy:
             return RoutingDecision(
                 capability,
                 CapabilityRoute.UPSTREAM_DASHBOARD,
-                "upstream_dashboard",
+                "direct_ha_api",
             )
         if capability in _PROHIBITED:
             return RoutingDecision(capability, CapabilityRoute.PROHIBITED, None)
@@ -177,6 +177,10 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     # HAMCP-592 PR-5: a script's stored or loaded configuration is a
     # configuration definition; the existing capability is reused.
     "get_script_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-642 (D25): the public YAML fragment read is the native mount reader.
+    "ha_config_get_yaml": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    # HAMCP-640 (D28): the best-practices guide is a native read of the shipped skill library.
+    "ha_get_skill_guide": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "capture_automation_baseline": ProviderCapability.AUTOMATION_BASELINE_CAPTURE,
     "capture_automation_trace": ProviderCapability.TRACE_SNAPSHOTS,
     "list_trace_snapshots": ProviderCapability.TRACE_SNAPSHOTS,
@@ -228,6 +232,9 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "create_dashboard_update_plan": ProviderCapability.RISK_ASSESSMENT,
     "create_backup_plan": ProviderCapability.OPERATIONAL_ADMINISTRATION,
     "create_reload_plan": ProviderCapability.OPERATIONAL_ADMINISTRATION,
+    "create_config_entry_reload_plan": (
+        ProviderCapability.OPERATIONAL_ADMINISTRATION
+    ),
     "create_addon_restart_plan": (
         ProviderCapability.OPERATIONAL_ADMINISTRATION
     ),
@@ -433,7 +440,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "list_zones": {
         "policy_id": "zone_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "GET /api/states (zone rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; latitude, longitude and person and device tracker ids returned (first 200 each, HAMCP-599, marked personal_data), zone state never read, shared sanitizer, PC-1 cursor paging",
+        "scope": "GET /api/states (zone rows) and config/entity_registry/list in search.core_contracts.READS only, under the request's Core lease; latitude, longitude and person and device tracker ids returned (first 1000 each, HAMCP-599, marked personal_data), zone state never read, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_todo_lists": {
@@ -443,7 +450,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "list_config_entries": {
         "policy_id": "config_entry_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "config_entries/get and logger/log_info in search.core_contracts.READS only, under the request's Core lease; every entry's state, reason and log level, no entry data, options or unique_id, shared sanitizer, PC-1 cursor paging",
+        "scope": "config_entries/get and logger/log_info in search.core_contracts.READS, plus config_entries/subentries/list for include_subentries with one entry_id (admin token), under the request's Core lease; every entry's state, reason and log level, no entry data, options or unique_id, no subentry data or unique_id, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_repairs": {
@@ -494,6 +501,16 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "get_script_config": {
         "policy_id": "script_config_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "GET /api/config/script/config/<key>, then script/config for script.<key> only when nothing is stored (404); config/entity_registry/get_entries for that one entity id under the tool's own Core lease (storage key and category only); config hash only over a stored body the reply does not redact",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "ha_config_get_yaml": {
+        "policy_id": "yaml_config_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "one dotted mapping-key path of the read-only configuration mount's configuration.yaml, with includes and packages followed inside the mount as Home Assistant loads them; !secret and !env_var named and never resolved, secrets.yaml never opened; shared redaction; no Home Assistant call and no upstream dispatch (HAMCP-642)",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "ha_get_skill_guide": {
+        "policy_id": "skill_guide_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "the digest-pinned best-practices skill library shipped inside Engineering (skill list, file list or one shipped file by exact name); no path is built from an argument; no Home Assistant call, network read or upstream dispatch (HAMCP-640, D28)",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "automation_reliability_analysis": {

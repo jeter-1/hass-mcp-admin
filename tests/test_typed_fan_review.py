@@ -21,12 +21,34 @@ from ha_mcp_engineering.f3.models import LockOwner, LockTiming
 from ha_mcp_engineering.f3.locks import LockConflict
 
 
+def pause_before_intent(transport, entered, resume):
+    """Hold the control at its last read, just before the intent is recorded.
+
+    A control reads get_services, get_state, get_services, get_state, get_state
+    and only then records the intent and sends.  The third get_state is the
+    read that precedes the intent callback, so nothing has been dispatched.
+    """
+    async def block(operation):
+        if operation == 'get_state' and len(transport.reads) == 3:
+            entered.set()
+            await resume.wait()
+    transport.before = block
+
+
+def change_before_intent(transport, change):
+    """Run ``change`` as the last pre-intent read begins (HAMCP-638)."""
+    async def hook(operation):
+        if operation == 'get_state' and len(transport.reads) == 3:
+            change()
+    transport.before = hook
+
+
 class RecoveryFixture:
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.clock, self.core, self.transport = Clock(), Core(), Transport()
-        self.service = FanService(self.tmp.name, FanProvider(self.transport, lambda *_: self.transport.authority), FanCoreAuthority(self.core), now=self.clock, sleep=self.clock.sleep)
+        self.service = FanService(self.tmp.name, self.transport.provider(FanProvider), FanCoreAuthority(self.core), now=self.clock, sleep=self.clock.sleep)
         self.addAsyncCleanup(self.service.close)
         self.telemetry, token = begin_request('independent-synthetic-request')
         self.addCleanup(end_request, token)
@@ -60,10 +82,9 @@ class RecoveryProbes(RecoveryFixture, unittest.IsolatedAsyncioTestCase):
     async def test_other_fan_still_runs_after_unresolved_target(self):
         await self.unresolved()
         self.transport.mode = 'success'
-        self.transport.state['entity_id'] = 'fan.independent'
-        # Extend only the synthetic network target; all candidate lock/executor
-        # code is unchanged and uses the new request's exact target.
-        self.transport.assert_fixed = lambda args: self.assertEqual(args['entity_id'], 'fan.independent')
+        # Extend only the synthetic Home Assistant with a second fan; all
+        # candidate lock/executor code is unchanged and uses the new request's exact target.
+        self.transport.add_fan('fan.independent')
         result = await self.call(self.request('fan.independent'))
         self.assertEqual(result['state'], 'succeeded_verified')
 
@@ -93,11 +114,7 @@ class RecoveryProbes(RecoveryFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_before_intent_never_dispatches(self):
         entered, resume = asyncio.Event(), asyncio.Event()
-        async def block(tool):
-            if tool == 'ha_call_service':
-                entered.set()
-                await resume.wait()
-        self.transport.before = block
+        pause_before_intent(self.transport, entered, resume)
         pending = asyncio.create_task(self.call(self.request()))
         await entered.wait()
         pending.cancel()
@@ -123,7 +140,7 @@ class AuditProbe(unittest.TestCase):
             settings = settings_for(directory)
             clock, core, transport = Clock(), Core(), Transport()
             audit = AuditLogger(settings.audit_path, SECRET)
-            service = FanService(directory, FanProvider(transport, lambda *_: transport.authority), FanCoreAuthority(core), now=clock, sleep=clock.sleep, audit=audit)
+            service = FanService(directory, transport.provider(FanProvider), FanCoreAuthority(core), now=clock, sleep=clock.sleep, audit=audit)
             server = create_mcp_server(settings)
             server.tool()(control_fan)
             inner = server.streamable_http_app()
@@ -266,8 +283,8 @@ class HoldRecoveryTests(RecoveryFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_dependencies_remain_locked_during_active_dispatch(self):
         entered, resume = asyncio.Event(), asyncio.Event()
-        async def block(tool):
-            if tool == 'ha_call_service':
+        async def block(operation):
+            if operation == 'call_service':
                 entered.set()
                 await resume.wait()
         self.transport.before = block
@@ -275,13 +292,18 @@ class HoldRecoveryTests(RecoveryFixture, unittest.IsolatedAsyncioTestCase):
         await entered.wait()
         try:
             keys = {x.key for x in self.service.locks.records()}
-            self.assertEqual(keys, {'entity:fan.synthetic', 'home_assistant:core', HA_MCP_PROVIDER_LOCK_KEY})
-            for key in ('home_assistant:core', HA_MCP_PROVIDER_LOCK_KEY):
-                with self.assertRaises(LockConflict):
-                    self.service.locks.acquire_once(
-                        (LockRequest(key, (LockScope.RESOURCE,), LockMode.EXCLUSIVE, ('restart',)),),
-                        owner=LockOwner('other', 'other-task', None, 'restart', 'other-attempt'),
-                        timing=LockTiming(120, 10, 0), now=self.clock())
+            # HAMCP-638: Core is the only dependency; no ha-mcp provider key is held.
+            self.assertEqual(keys, {'entity:fan.synthetic', 'home_assistant:core'})
+            restart = LockRequest('home_assistant:core', (LockScope.RESOURCE,), LockMode.EXCLUSIVE, ('restart',))
+            with self.assertRaises(LockConflict):
+                self.service.locks.acquire_once(
+                    (restart,), owner=LockOwner('other', 'other-task', None, 'restart', 'other-attempt'),
+                    timing=LockTiming(120, 10, 0), now=self.clock())
+            handle = self.service.locks.acquire_once(
+                (LockRequest(HA_MCP_PROVIDER_LOCK_KEY, (LockScope.PROVIDER,), LockMode.EXCLUSIVE, ('restart',)),),
+                owner=LockOwner('other', 'other-task', None, 'restart', 'other-attempt-2'),
+                timing=LockTiming(120, 10, 0), now=self.clock())
+            self.service.locks.release(handle)
         finally:
             resume.set()
             await pending
@@ -296,7 +318,7 @@ class LifecycleAuditTests(unittest.IsolatedAsyncioTestCase):
         self.audit_path = Path(self.tmp.name) / 'audit.jsonl'
         self.audit = AuditLogger(str(self.audit_path), 'synthetic-secret-never-export')
         self.clock, self.core, self.transport = Clock(), Core(), Transport()
-        self.provider = FanProvider(self.transport, lambda *_: self.transport.authority)
+        self.provider = self.transport.provider(FanProvider)
         self.service = FanService(self.tmp.name, self.provider, FanCoreAuthority(self.core), now=self.clock, sleep=self.clock.sleep, audit=self.audit)
         self.addAsyncCleanup(self.service.close)
         self.telemetry, self.token = begin_request('synthetic-original-request')
@@ -392,10 +414,8 @@ class LifecycleAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rebuilt.locks.records(), ())
 
     async def test_predispatch_refusal_is_not_delivery_or_approval(self):
-        async def change(tool):
-            if tool == 'ha_call_service':
-                self.transport.state['last_updated'] = 'synthetic-external-change'
-        self.transport.before = change
+        change_before_intent(self.transport, lambda: self.transport.state.update(
+            last_updated='synthetic-external-change'))
         request = self.request()
         result = await self.call(request)
         self.assertEqual(result['state'], 'failed_pre_dispatch')
@@ -421,11 +441,7 @@ class LifecycleAuditTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancellation_before_intent_is_audited_without_delivery(self):
         entered, resume = asyncio.Event(), asyncio.Event()
-        async def block(tool):
-            if tool == 'ha_call_service':
-                entered.set()
-                await resume.wait()
-        self.transport.before = block
+        pause_before_intent(self.transport, entered, resume)
         request = self.request()
         pending = asyncio.create_task(self.call(request))
         await entered.wait()
@@ -476,5 +492,5 @@ class AuditProjectionTests(unittest.TestCase):
             audit = AuditLogger(settings.audit_path, SECRET)
             runtime = FanRuntime()
             with patch.object(FanProvider, 'configured', return_value=None):
-                runtime.configure(settings, Core(), None, audit=audit)
+                runtime.configure(settings, Core(), None, None, audit=audit)
             self.assertIs(runtime.require().executions.audit, audit)

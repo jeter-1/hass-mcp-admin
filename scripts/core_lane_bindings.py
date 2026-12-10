@@ -71,6 +71,12 @@ REVIEWED_CORE_BINDINGS = {
     # are covered only by the Cursor C2 command-level diff cited in that README.
     "2026.12.0": CoreBinding("sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6",
                              CHILD_DEVICE_NAME_PARTS, True, "9.2.0", http_storage_version=3),
+    # HAMCP-663: the production Core after 2026.12.0. O3 against 2026.12.0 differs in four
+    # contract-read files (light/services.yaml, template/cover.py, const.py, helpers/json.py),
+    # none of them a device or entity registry, the HTTP config store or storage module, so the
+    # 2026.12.0 semantics carry over (docs/evidence/hamcp663).
+    "2026.12.1": CoreBinding("sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630",
+                             CHILD_DEVICE_NAME_PARTS, True, "9.2.0", http_storage_version=3),
 }
 
 

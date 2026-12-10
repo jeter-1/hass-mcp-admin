@@ -62,6 +62,8 @@ PROVENANCE_91 = json.loads((FIXTURES_91 / "provenance.json").read_text(encoding=
 S6_RUN = "docs/evidence/hamcp371/s6/run-b-9.2.0-2"
 S8_CAPTURE = "docs/evidence/hamcp371/s8/profiles-2/out/standalone-9.2.0-fs-on/capture.json"
 TOOL = y.TOOL_NAME
+# HAMCP-642: the audit record carries the alias the gateway gives the delegated reader.
+AUDITED_NAME = yaml_reader_tests.AUDITED_NAME
 # The 9.1 file siblings; 9.2.0 advertises the same four.
 SIBLINGS_91 = ("ha_delete_file", "ha_list_files", "ha_read_file", "ha_write_file")
 OPTIONAL_91 = (TOOL,) + SIBLINGS_91
@@ -623,9 +625,15 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual((row["writes"], row["fallback_policy"]), ("none", "none"))
-        for version in ("8.4.3", "8.5.0", "9.1.0", "9.2.0"):
-            self.assertIn(f"ha-mcp-{version}-yaml-fragment-read-v1", row["trust_profile"])
-            self.assertIn(version, row["security_justification"])
+        # HAMCP-642: the public row is the native tool's; the delegated reader
+        # keeps its per-version bindings (alias route) until the gateway retires it.
+        self.assertEqual(row["selected_provider"], "engineering")
+        self.assertEqual(row["trust_profile"], "yaml-config-read-v1")
+        bound = sorted(version for version, tool in y.OPTIONAL_TOOL_BINDINGS if tool == TOOL)
+        self.assertEqual(bound, ["9.2.0"])
+        for version in bound:
+            binding = y.OPTIONAL_TOOL_BINDINGS[(version, TOOL)]
+            self.assertEqual(binding.adapter_token, f"ha-mcp-{version}-yaml-fragment-read-v1")
 
 
 # ---------------------------------------------------------------------------
@@ -985,7 +993,7 @@ class GatewayTests(adm.Harness):
                     result = await call(gateway, TOOL, {"yaml_path": "lamp"})
                     serialized, record = await yaml_reader_tests.AuditTests.audited(self, gateway, {"yaml_path": "lamp"})
                 self.assertEqual(result.get("success"), success, result)
-                self.assertEqual(record["tool_name"], TOOL)
+                self.assertEqual(record["tool_name"], AUDITED_NAME)
                 for sink in (json.dumps(result), serialized, "\n".join(logs)):
                     assert_clean(self, sink, *raw_yaml_needles(content))
                 if not success:
