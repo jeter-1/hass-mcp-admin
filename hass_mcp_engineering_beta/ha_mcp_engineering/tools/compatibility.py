@@ -64,7 +64,6 @@ from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
 from ..sanitization import sanitize_untrusted_data
 from ..search import core_contracts
-from ..search.core_reads import CoreReadSession
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..statistics_read import contracts as STATISTICS
 from ..trace_normalization import (
@@ -2838,8 +2837,9 @@ async def _matter_diagnostics(target: dict | None) -> dict:
     """HAMCP-673 (D32): the opt-in Matter node diagnostics for one device.
 
     One ``matter/node_diagnostics`` read through the reviewed
-    ``CoreReadSession`` (HAMCP-601), only for a device whose identifiers name
-    the ``matter`` domain, once, never retried. A node Core cannot serve is a
+    ``CoreReadSession`` (HAMCP-601; reached through ``SEARCH.session_factory``,
+    not imported), only for a device whose identifiers name the ``matter``
+    domain, once, never retried. A node Core cannot serve is a
     typed ``unavailable`` outcome with the session's closed reason, never
     ``complete``; the registry row is served either way.
     """
@@ -2848,10 +2848,14 @@ async def _matter_diagnostics(target: dict | None) -> dict:
         return {"status": "not_applicable", "reason": "device_not_found"}
     if "matter" not in _device_integration(target)[1]:
         return {"status": "not_applicable", "reason": "not_a_matter_node"}
+    # The session comes from the lazy factory ``application.py`` configures, as
+    # the native reads do; ``tools.search`` imports this module, so import late.
+    from .search import SEARCH
+
     try:
-        session = CoreReadSession(
-            REST_CLIENT, WEBSOCKET_CLIENT, CORE_READMISSION, ("matter_node_diagnostics",)
-        )
+        if SEARCH.session_factory is None:
+            raise core_contracts.CoreReadError("authority_unavailable")
+        session = SEARCH.session_factory(("matter_node_diagnostics",))
         result = await session.matter_node_diagnostics(target["id"])
     except core_contracts.CoreReadError as error:
         return {"status": "unavailable", "reason": error.reason}
@@ -2994,7 +2998,7 @@ async def list_devices(
     integration: str = "",
     manufacturer: str = "",
     detail_level: Literal["summary", "full"] = "summary",
-    include_matter_diagnostics: bool = False,
+    include_matter_diagnostics: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
 ) -> str:
     """The device registry (manufacturer, model, area, connections), with
     optional substring filter on name/manufacturer/model. Use this to find

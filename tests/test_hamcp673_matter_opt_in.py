@@ -41,7 +41,9 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantUnavailableError,
 )
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
+from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
+from ha_mcp_engineering.tools.search import SEARCH  # noqa: E402
 
 DEVICE_LIST = "config/device_registry/list"
 ENTITY_LIST = "config/entity_registry/list"
@@ -98,6 +100,13 @@ class SyntheticSocket:
         return [item for item in self.sent if item["type"] == MATTER]
 
 
+class _NoRest:
+    """The REST client the diagnostics read never uses."""
+
+    async def request(self, *args, **kwargs):
+        raise AssertionError("the Matter read must not use REST")
+
+
 class OptInCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.socket = SyntheticSocket(DIAGNOSTICS)
@@ -108,10 +117,25 @@ class OptInCase(unittest.IsolatedAsyncioTestCase):
         telemetry.core_dispatch_authorizer = lambda: self.authorized
         self.addCleanup(end_request, token)
 
+    def session_factory(self, reads):
+        """The factory ``application.py`` configures, over the synthetic clients."""
+        return CoreReadSession(_NoRest(), self.socket, self.core, reads)
+
+    def session_factory_patch(self):
+        return patch.object(SEARCH, "session_factory", new=self.session_factory)
+
     async def call(self, **arguments):
         with patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.socket), \
-                patch.object(compatibility, "CORE_READMISSION", new=self.core):
+                self.session_factory_patch():
             return json.loads(await compatibility.list_devices(**arguments))
+
+    async def call_registered(self, **arguments):
+        """The registered tool on the SDK's own argument validation."""
+        tool = compatibility.mcp._tool_manager.get_tool("list_devices")
+        with patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.socket), \
+                self.session_factory_patch():
+            return json.loads(await tool.fn_metadata.call_fn_with_arg_validation(
+                tool.fn, tool.is_async, arguments, None))
 
     async def refused(self, field, reason, **arguments):
         reply = await self.call(**arguments)
@@ -190,6 +214,21 @@ class OptInReadTests(OptInCase):
                          [MATTER_ID, MATTER_ID, OTHER_MATTER_ID])
 
 
+class DriftTests(OptInCase):
+    async def test_a_drifted_field_is_partial_with_field_drift_never_complete(self):
+        # HAMCP673-R1-02: the projection's drift report must reach the reply.
+        self.socket.matter = dict(DIAGNOSTICS, mac_address="not-a-mac")
+        reply = await self.call(device_id=MATTER_ID, include_matter_diagnostics=True)
+        self.assertIs(reply["success"], True, reply)
+        block = reply["data"]["matter_diagnostics"]
+        self.assertEqual(block["status"], "partial")
+        self.assertNotEqual(block["status"], "complete")
+        self.assertEqual(block["partial"], ["field_drift"])
+        self.assertIn("dropped", block)
+        self.assertNotIn("not-a-mac", json.dumps(block["value"]))
+        self.assertEqual(len(self.socket.matter_calls), 1)
+
+
 class NotApplicableTests(OptInCase):
     async def test_a_device_that_is_not_a_matter_node_sends_no_matter_command(self):
         reply = await self.call(device_id="synthetic-zha", include_matter_diagnostics=True)
@@ -224,6 +263,19 @@ class RefusalTests(OptInCase):
                 await self.refused("include_matter_diagnostics", "requires_exact_lookup",
                                    include_matter_diagnostics=True, **change)
 
+    async def test_the_opt_in_with_an_exact_lookup_and_a_filter_is_refused_before_any_read(self):
+        # HAMCP673-R1-03: the lookup-exclusivity refusal comes first; the opt-in
+        # never turns a lookup plus a filter into a Matter read.
+        for lookup in ({"device_id": MATTER_ID}, {"entity_id": MATTER_ENTITY}):
+            for change in ({"query": "synthetic"}, {"area_id": "synthetic_kitchen"},
+                           {"integration": "matter"}, {"manufacturer": "SyntheticCo"}):
+                with self.subTest(lookup=lookup, change=change):
+                    self.socket.sent.clear()
+                    (field,) = change
+                    await self.refused(field, "not_allowed_with_lookup",
+                                       include_matter_diagnostics=True, **lookup, **change)
+                    self.assertEqual(self.socket.matter_calls, [])
+
     async def test_the_opt_in_with_a_cursor_is_refused_before_any_read(self):
         await self.refused("include_matter_diagnostics", "requires_exact_lookup",
                            include_matter_diagnostics=True, cursor="synthetic-cursor")
@@ -242,6 +294,51 @@ class RefusalTests(OptInCase):
                 self.socket.sent.clear()
                 await self.refused("include_matter_diagnostics", "invalid",
                                    device_id=MATTER_ID, include_matter_diagnostics=value)
+
+
+class CoercedFormTests(OptInCase):
+    """HAMCP673-R1-01: the SDK coerces a declared bool, so the flag arrives raw."""
+
+    COERCED = ("true", "True", "TRUE", "yes", "on", "1", 1)
+
+    async def test_the_schema_type_stays_boolean(self):
+        tool = compatibility.mcp._tool_manager.get_tool("list_devices")
+        self.assertEqual(tool.parameters["properties"]["include_matter_diagnostics"],
+                         {"default": False, "title": "Include Matter Diagnostics",
+                          "type": "boolean"})
+
+    async def test_a_coerced_form_is_refused_as_invalid_and_sends_no_command(self):
+        for lookup in ({"device_id": MATTER_ID}, {"entity_id": MATTER_ENTITY}):
+            for value in self.COERCED:
+                with self.subTest(lookup=lookup, value=value):
+                    self.socket.sent.clear()
+                    reply = await self.call_registered(include_matter_diagnostics=value, **lookup)
+                    self.assertIs(reply["success"], False, reply)
+                    self.assertEqual(reply["details"],
+                                     {"field": "include_matter_diagnostics", "reason": "invalid"})
+                    self.assertEqual(self.socket.sent, [])
+
+    async def test_the_lease_predicate_stays_raw_so_a_coerced_form_leases_nothing_extra(self):
+        from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements
+        for lookup in ({"device_id": MATTER_ID}, {"entity_id": MATTER_ENTITY}):
+            plain = set(static_tool_requirements("list_devices", dict(lookup)))
+            for value in self.COERCED:
+                with self.subTest(lookup=lookup, value=value):
+                    self.assertEqual(
+                        set(static_tool_requirements(
+                            "list_devices", {**lookup, "include_matter_diagnostics": value})),
+                        plain)
+            self.assertIn("core.basic_websocket_read", set(static_tool_requirements(
+                "list_devices", {**lookup, "include_matter_diagnostics": True})))
+
+    async def test_json_true_on_the_registered_tool_still_reads_once(self):
+        for lookup in ({"device_id": MATTER_ID}, {"entity_id": MATTER_ENTITY}):
+            with self.subTest(lookup=lookup):
+                self.socket.sent.clear()
+                reply = await self.call_registered(include_matter_diagnostics=True, **lookup)
+                self.assertIs(reply["success"], True, reply)
+                self.assertEqual(reply["data"]["matter_diagnostics"]["status"], "complete")
+                self.assertEqual(len(self.socket.matter_calls), 1)
 
 
 class TypedOutcomeTests(OptInCase):
@@ -313,6 +410,16 @@ class AuthorityTests(OptInCase):
             await self.assertAuthorityRefused()
         finally:
             end_request(token)
+
+    async def test_an_unconfigured_session_factory_gives_a_typed_outcome_and_no_read(self):
+        with patch.object(SEARCH, "session_factory", new=None), \
+                patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.socket):
+            reply = json.loads(await compatibility.list_devices(
+                device_id=MATTER_ID, include_matter_diagnostics=True))
+        self.assertEqual(self.socket.matter_calls, [])
+        self.assertIs(reply["success"], True, reply)
+        self.assertEqual(reply["data"]["matter_diagnostics"],
+                         {"status": "unavailable", "reason": "authority_unavailable"})
 
     async def test_the_session_declares_only_the_one_diagnostics_read(self):
         reply = await self.call(device_id=MATTER_ID, include_matter_diagnostics=True)
