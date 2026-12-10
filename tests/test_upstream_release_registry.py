@@ -1119,4 +1119,3 @@ class DualVersionGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transport.attempts, [])
         self.assertEqual(transport.calls, [])
         self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)
-
