@@ -363,12 +363,38 @@ class PagingTests(Case):
                           data["omitted_services"]), (1, 2, ["light.turn_on"]))
 
 
+def _walk(node):
+    """Yield every ``read_paths`` list found anywhere in the matrix document."""
+    if isinstance(node, dict):
+        if isinstance(node.get("read_paths"), list):
+            yield node["read_paths"]
+        for value in node.values():
+            yield from _walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk(value)
+
+
 class RouteAndProjectionTests(Case):
     def test_list_services_needs_the_websocket_read_profile_and_search_services_is_unchanged(self):
         table = routes.STATIC_TOOL_CORE_REQUIREMENTS
         self.assertEqual(set(table["list_services"]),
                          {"core.state_service_discovery", "core.basic_websocket_read"})
         self.assertEqual(table["search_services"], ("core.state_service_discovery",))
+
+    def test_the_matrix_admission_text_names_both_profiles_and_the_refusal(self):
+        # HAMCP674-R1-01: the documented admission must match the route table above.
+        matrix = json.loads((ROOT / "docs" / "read_coverage_matrix.json").read_text(encoding="utf-8"))
+        rows = [path for section in _walk(matrix) for path in section
+                if path.get("tool") == "list_services"]
+        self.assertEqual(len(rows), 1)
+        markdown = next(line for line in (ROOT / "docs" / "READ_COVERAGE_MATRIX.md").read_text(
+            encoding="utf-8").splitlines() if line.startswith("| `list_services` |"))
+        for text in (rows[0]["admission"], markdown):
+            for capability in routes.STATIC_TOOL_CORE_REQUIREMENTS["list_services"]:
+                self.assertIn(capability, text)
+            self.assertIn("PROVIDER_UNAVAILABLE", text)
+            self.assertIn("not admitted", text)
 
     async def test_the_translation_projection_keeps_section_keys(self):
         key = "component.light.services.turn_on.sections.advanced.name"
