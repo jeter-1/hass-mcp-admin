@@ -578,6 +578,12 @@ class RC1PublicContractTests(unittest.TestCase):
                 "Bounded exact entity history requires the Home Assistant history API.",
                 "native get_statistics policy admits them",
             ),
+            # HAMCP-674: the translation reads; the Beta 26 text is restored here.
+            (
+                "list_services",
+                "Full service schemas require a bounded read of the service catalog.",
+                "two read-only Core reads for translations",
+            ),
             # HAMCP-673 (D32): the exact-lookup Matter opt-in's bounded read.
             (
                 "list_devices",

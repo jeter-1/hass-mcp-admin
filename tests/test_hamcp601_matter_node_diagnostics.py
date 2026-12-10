@@ -308,10 +308,12 @@ class TableTests(unittest.TestCase):
         # exact caller file to the allowance below, so a call from search()
         # or any default path fails here first. HAMCP-673 (D32) wires the one
         # Matter caller: list_devices' include_matter_diagnostics opt-in.
+        # HAMCP-674 wires service_translations into list_services only.
         methods = ("matter_node_diagnostics", "zha_device_rows", "zwave_node_status",
                    "service_translations")
         allowed: dict[str, frozenset[str]] = {name: frozenset() for name in methods}
         allowed["matter_node_diagnostics"] = frozenset({"tools/compatibility.py"})
+        allowed["service_translations"] = frozenset({"tools/compatibility.py"})
         package = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
         found: dict[str, set[str]] = {name: set() for name in methods}
         for path in sorted(package.rglob("*.py")):
