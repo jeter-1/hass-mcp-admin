@@ -63,7 +63,12 @@ def rows(entries, query="synthetic", exact=False, options=None, **kwargs):
 
 
 def codes(reasons):
-    return {(r["reason"], r["search_type"], r["code"]): r["count"] for r in reasons}
+    """The reasons other than the fixed scope disclosure, which every helper
+    search carries (``ScopeDisclosure`` pins it)."""
+
+    found = {(r["reason"], r["search_type"], r["code"]): r["count"] for r in reasons}
+    found.pop(flow_helpers.SCOPE_DISCLOSURE, None)
+    return found
 
 
 def request(*types):
@@ -202,21 +207,21 @@ class SearchRows(unittest.TestCase):
 
     def test_no_flow_helper_entry_discloses_nothing(self):
         found, reasons = rows({"a": entry("hue", "Synthetic")})
-        self.assertEqual((found, reasons), ([], []))
+        self.assertEqual((found, codes(reasons)), ([], {}))
 
     def test_an_options_match_is_a_row_with_the_body_read_and_no_disclosure(self):
         found, reasons = rows({"a": entry(title="Kitchen")}, query=OPTIONS_NEEDLE,
                               options=options_read(stored("a", options={"x": OPTIONS_NEEDLE})))
         self.assertEqual([(r["entry_id"], r["match_in_config"], body) for r, body in found],
                          [("a", True, True)])
-        self.assertEqual(reasons, [])
+        self.assertEqual(codes(reasons), {})
         self.assertNotIn(OPTIONS_NEEDLE, repr(found))
 
     def test_a_withheld_option_value_is_not_a_match(self):
         found, reasons = rows({"a": entry(title="Kitchen")}, query="secret-ish",
                               options=options_read(stored("a", options={"password": WITHHELD})))
         self.assertEqual(found, [])
-        self.assertEqual(reasons, [])
+        self.assertEqual(codes(reasons), {})
 
     def test_an_entry_without_usable_options_is_counted_body_not_read_per_entry(self):
         found, reasons = rows(
@@ -230,6 +235,23 @@ class SearchRows(unittest.TestCase):
         self.assertEqual(codes(reasons), {("not_searched", "helper", "body_not_read"): 4})
         self.assertEqual({r["entry_id"]: body for r, body in found},
                          {"a": True, "b": False, "c": False, "d": False, "e": False})
+
+    def test_an_unusable_options_tree_is_never_scored_for_a_match(self):
+        # Cursor r1 HAMCP643-R1-02: the title misses the query, so a match could
+        # only come from the options tree. A truncated tree and one stored for
+        # another domain are counted body_not_read and are not scored.
+        for name, item in (("truncated", stored("a", options={"x": OPTIONS_NEEDLE}, truncated=True)),
+                           ("other domain", stored("a", "group", options={"x": OPTIONS_NEEDLE}))):
+            with self.subTest(name):
+                found, reasons = rows({"a": entry(title="Kitchen")}, query=OPTIONS_NEEDLE,
+                                      options=options_read(item))
+                self.assertEqual(found, [])
+                self.assertEqual(codes(reasons), {("not_searched", "helper", "body_not_read"): 1})
+        # A title match under a truncated tree keeps its row with no config match.
+        found, _ = rows({"a": entry(title="Synthetic helper")}, query="synthetic",
+                        options=options_read(stored("a", options={"x": "synthetic"}, truncated=True)))
+        self.assertEqual([(r["match_in_name"], r["match_in_config"], body) for r, body in found],
+                         [(True, False, False)])
 
     def test_a_failed_options_read_keeps_name_rows_and_is_body_source_failed(self):
         found, reasons = rows({"a": entry(title="Synthetic")},
@@ -318,6 +340,46 @@ class SearchRows(unittest.TestCase):
         self.assertNotIn(ENTRY_SECRET, repr(found))
 
 
+class ScopeDisclosure(unittest.TestCase):
+    """A flow helper of an integration outside the 17 domains is not searched, and
+    the reply says so every time it asks for helpers (HAMCP-643 check (a))."""
+
+    EXPECTED = {("not_searched", "helper", "upstream_partial"): None}
+
+    def scope(self, reasons):
+        return {(r["reason"], r["search_type"], r["code"]): r["count"] for r in reasons
+                if (r["reason"], r["search_type"], r["code"]) == flow_helpers.SCOPE_DISCLOSURE}
+
+    def test_every_helper_search_carries_it_with_a_null_count(self):
+        cases = (
+            ("no helper entries", {}, {}),
+            ("only other domains", {"z": entry("hue", "Synthetic")}, {}),
+            ("a matching helper", {"a": entry(title="Synthetic")}, {}),
+            ("a numeric query", {"a": entry(title="Synthetic")}, {"query": "2468"}),
+            ("options read", {"a": entry(title="Kitchen")},
+             {"query": OPTIONS_NEEDLE, "options": options_read(stored("a", options={"x": OPTIONS_NEEDLE}))}),
+            ("failed options read", {"a": entry(title="Synthetic")},
+             {"options": options_read(status="failed")}),
+            ("config_entries read failed", {}, {"status": c.UNAVAILABLE}),
+        )
+        for label, entries, kwargs in cases:
+            with self.subTest(label):
+                _, reasons = rows(entries, **kwargs)
+                self.assertEqual(self.scope(reasons), self.EXPECTED)
+
+    def test_it_is_not_the_name_of_a_domain_or_a_count(self):
+        _, reasons = rows({"a": entry(title="Synthetic")})
+        entry_ = [r for r in reasons if r["code"] == "upstream_partial"]
+        self.assertEqual(entry_, [{"reason": "not_searched", "search_type": "helper",
+                                   "count": None, "code": "upstream_partial"}])
+
+    def test_a_search_that_does_not_ask_for_helpers_has_none(self):
+        text = source("search/configs.py")
+        self.assertEqual(text.count("flow_helpers.search_rows"), 1)
+        guard = text[:text.index("flow_helpers.search_rows")].rsplit("\n", 6)
+        self.assertTrue(any('if "helper" in types:' in line for line in guard))
+
+
 class NumericQueryGuard(unittest.TestCase):
     """The retired route's A'+ trigger (``subcalls.body_match_unsafe``): a query
     that could confirm a numeric secret matches the name tier only, and the
@@ -380,7 +442,7 @@ class NumericQueryGuard(unittest.TestCase):
             self.entries(), query="unlock 10", exact=True,
             options=options_read(stored("a", options={"label": "unlock 10"})))
         self.assertEqual([(r["entry_id"], r["match_in_config"]) for r, _ in found], [("a", True)])
-        self.assertEqual(reasons, [])
+        self.assertEqual(codes(reasons), {})
 
     def test_a_numeric_query_does_not_count_body_not_read(self):
         _, reasons = rows(self.entries(), query="2468",

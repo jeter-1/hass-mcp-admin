@@ -1617,8 +1617,9 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn('"internal_only_not_listed"', source)
         self.assertIn("if name == native_search.NAME:", source)
         self.assertIn('metadata.get("provider") == "engineering"', source)
-        # HAMCP-643: no delegated sub-call route exists for native search.
-        self.assertIn('metadata.get("subcall_route") != "admitted"', source)
+        # HAMCP-643: no delegated sub-call route exists for native search; the
+        # constant is exactly "not_admitted" (Cursor r1 HAMCP643-R1-03).
+        self.assertIn('metadata.get("subcall_route") == "not_admitted"', source)
         # HAMCP-537 D-5: the domain-filtered search discloses no bodies.
         self.assertIn('and "config_bodies" not in metadata', source)
         self.assertIn('"child_effective_area"', source)

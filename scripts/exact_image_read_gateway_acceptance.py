@@ -1575,7 +1575,7 @@ async def inspect_native_search(
         require(
             # HAMCP-643: flow-helper rows are native; no sub-call route is
             # admitted (the key stays until tools/search.py drops it).
-            metadata.get("subcall_route") != "admitted",
+            metadata.get("subcall_route") == "not_admitted",
             f"native ha_search {label} sub-call route mismatch",
         )
         require(
