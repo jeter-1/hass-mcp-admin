@@ -2541,8 +2541,11 @@ class SourceGuardTests(unittest.TestCase):
         # application root and consumed by the two reader-input modules
         # that name its provider id (reader factories only; read_bodies
         # stays search-only).
+        # HAMCP-643: native_reads/options_reader.py borrows the bases and the
+        # string screen only; it never calls read_bodies.
         self.assertEqual(importers, {
             "application.py", "dependency/yaml_sources.py",
+            "native_reads/options_reader.py",
             "recorder_settings/projection.py",
             "search/configs.py", "search/engine.py", "tools/search.py",
             # HAMCP-642: the public ha_config_get_yaml tool reads one path
