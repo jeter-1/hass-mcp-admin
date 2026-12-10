@@ -1036,6 +1036,12 @@ class ReachabilityTests(unittest.TestCase):
             # modelled item types and row ids (RELATED_TYPES, ROW_ID; no I/O).
             ("ha_mcp_engineering/tools/compatibility.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            # HAMCP-673 (D32): list_devices' opt-in builds one CoreReadSession
+            # for one exact Matter node (matter/node_diagnostics, once, never
+            # by default).
+            ("ha_mcp_engineering/tools/compatibility.py", (
+                "ha_mcp_engineering.search.core_reads",
+                "ha_mcp_engineering.search.core_reads.CoreReadSession")),
             # HAMCP-592 (A1/A7): the native registry reads take the effective
             # device and entity area rules, pure functions with no I/O.
             ("ha_mcp_engineering/tools/compatibility.py", (

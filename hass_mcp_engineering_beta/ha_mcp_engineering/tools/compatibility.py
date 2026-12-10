@@ -64,6 +64,7 @@ from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
 from ..sanitization import sanitize_untrusted_data
 from ..search import core_contracts
+from ..search.core_reads import CoreReadSession
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..statistics_read import contracts as STATISTICS
 from ..trace_normalization import (
@@ -2791,7 +2792,7 @@ def _device_registry_malformed() -> HomeAssistantApiError:
 
 
 def _device_arguments(query, device_id, entity_id, area_id, integration, manufacturer,
-                      detail_level) -> str:
+                      detail_level, include_matter_diagnostics=False, cursor="") -> str:
     """Refuse a bad shape or combination before any Core read; the integration."""
 
     def text(value: Any) -> bool:
@@ -2809,6 +2810,8 @@ def _device_arguments(query, device_id, entity_id, area_id, integration, manufac
         raise _refuse("integration", "invalid")
     if detail_level not in ("summary", "full"):
         raise _refuse("detail_level", "not_a_detail_level")
+    if type(include_matter_diagnostics) is not bool:
+        raise _refuse("include_matter_diagnostics", "invalid")
     if device_id and entity_id:
         raise _refuse("entity_id", "exclusive_with_device_id")
     if device_id or entity_id:
@@ -2816,7 +2819,49 @@ def _device_arguments(query, device_id, entity_id, area_id, integration, manufac
                              ("integration", normalized), ("manufacturer", manufacturer)):
             if value:
                 raise _refuse(field, "not_allowed_with_lookup")
+    if include_matter_diagnostics and (not (device_id or entity_id) or cursor):
+        # HAMCP-673 (D32): one node per call, named exactly; never a page or a list.
+        raise _refuse("include_matter_diagnostics", "requires_exact_lookup")
     return normalized
+
+
+def _plain_value(value: Any) -> Any:
+    """A projected read value as plain JSON types."""
+    if isinstance(value, Mapping):
+        return {key: _plain_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_value(item) for item in value]
+    return value
+
+
+async def _matter_diagnostics(target: dict | None) -> dict:
+    """HAMCP-673 (D32): the opt-in Matter node diagnostics for one device.
+
+    One ``matter/node_diagnostics`` read through the reviewed
+    ``CoreReadSession`` (HAMCP-601), only for a device whose identifiers name
+    the ``matter`` domain, once, never retried. A node Core cannot serve is a
+    typed ``unavailable`` outcome with the session's closed reason, never
+    ``complete``; the registry row is served either way.
+    """
+
+    if target is None:
+        return {"status": "not_applicable", "reason": "device_not_found"}
+    if "matter" not in _device_integration(target)[1]:
+        return {"status": "not_applicable", "reason": "not_a_matter_node"}
+    try:
+        session = CoreReadSession(
+            REST_CLIENT, WEBSOCKET_CLIENT, CORE_READMISSION, ("matter_node_diagnostics",)
+        )
+        result = await session.matter_node_diagnostics(target["id"])
+    except core_contracts.CoreReadError as error:
+        return {"status": "unavailable", "reason": error.reason}
+    if result.status == core_contracts.UNAVAILABLE:
+        return {"status": "unavailable", "reason": result.reason}
+    block = {"status": result.status, "value": _plain_value(result.value)}
+    if result.status == core_contracts.PARTIAL:
+        block["partial"] = list(result.partial)
+        block["dropped"] = result.dropped
+    return block
 
 
 def _device_integration(device: dict) -> tuple[str, list[str]]:
@@ -2949,6 +2994,7 @@ async def list_devices(
     integration: str = "",
     manufacturer: str = "",
     detail_level: Literal["summary", "full"] = "summary",
+    include_matter_diagnostics: bool = False,
 ) -> str:
     """The device registry (manufacturer, model, area, connections), with
     optional substring filter on name/manufacturer/model. Use this to find
@@ -2969,6 +3015,11 @@ async def list_devices(
     (its device). It serves the full row, errors naming a miss, queried_by
     and queried_entity_id. A cursor needs the same filters, detail_level
     and lookup.
+    include_matter_diagnostics=true (an exact lookup only; never by default,
+    refused with query, filters or cursor) adds matter_diagnostics for that
+    one Matter node: status complete, partial, unavailable (with reason) or
+    not_applicable (not a Matter node or no such device), read once from
+    Home Assistant's matter/node_diagnostics; Thread addresses are withheld.
     Returns at most limit rows; total counts every match and truncated is
     true when more matched than were returned.
     Pages in device id order: pass next_cursor back as cursor, with the same
@@ -2976,7 +3027,8 @@ async def list_devices(
     match set or a server restart refuses the cursor, so start again without
     one. A row too large for any page is named in omitted_ids."""
     integration = _device_arguments(
-        query, device_id, entity_id, area_id, integration, manufacturer, detail_level
+        query, device_id, entity_id, area_id, integration, manufacturer, detail_level,
+        include_matter_diagnostics, cursor,
     )
     q = query.lower()
     lookup = bool(device_id or entity_id)
@@ -3008,6 +3060,8 @@ async def list_devices(
             "queried_by": "entity_id" if entity_id else "device_id",
             "queried_entity_id": entity_id or None,
         }
+        if include_matter_diagnostics:
+            extra["matter_diagnostics"] = await _matter_diagnostics(target)
         return _list_page(
             codec, fingerprint, position, out, limit=limit,
             row_key="devices", identity="id", category="device_registry", extra=extra,

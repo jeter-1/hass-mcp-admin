@@ -289,23 +289,30 @@ class TypedOutcomeTests(OptInCase):
 class AuthorityTests(OptInCase):
     """The read runs under the call's own Core authority, and fails closed."""
 
-    async def test_an_unavailable_websocket_capability_gives_a_typed_outcome_and_no_read(self):
-        self.core.unavailable = {"core.basic_websocket_read"}
+    async def assertAuthorityRefused(self):
         reply = await self.call(device_id=MATTER_ID, include_matter_diagnostics=True)
         self.assertEqual(self.socket.matter_calls, [])
-        block = reply["data"]["matter_diagnostics"] if reply.get("success") else None
-        if block is not None:
-            self.assertEqual((block["status"], block.get("reason")),
-                             ("unavailable", "authority_unavailable"))
-        else:
-            self.assertIs(reply["success"], False)
+        # The registry row is still served; the diagnostics outcome is its own block.
+        self.assertIs(reply["success"], True, reply)
+        self.assertEqual([row["id"] for row in reply["data"]["devices"]], [MATTER_ID])
+        self.assertEqual(reply["data"]["matter_diagnostics"],
+                         {"status": "unavailable", "reason": "authority_unavailable"})
+
+    async def test_an_unavailable_websocket_capability_gives_a_typed_outcome_and_no_read(self):
+        self.core.unavailable = {"core.basic_websocket_read"}
+        await self.assertAuthorityRefused()
 
     async def test_a_retired_dispatch_lease_gives_a_typed_outcome_never_complete(self):
         self.authorized = False
-        reply = await self.call(device_id=MATTER_ID, include_matter_diagnostics=True)
-        self.assertEqual(self.socket.matter_calls, [])
-        if reply.get("success"):
-            self.assertNotEqual(reply["data"].get("matter_diagnostics", {}).get("status"), "complete")
+        await self.assertAuthorityRefused()
+
+    async def test_no_authority_context_gives_a_typed_outcome_and_no_read(self):
+        telemetry, token = begin_request("synthetic-hamcp673-anonymous")
+        telemetry.caller_id = None
+        try:
+            await self.assertAuthorityRefused()
+        finally:
+            end_request(token)
 
     async def test_the_session_declares_only_the_one_diagnostics_read(self):
         reply = await self.call(device_id=MATTER_ID, include_matter_diagnostics=True)
