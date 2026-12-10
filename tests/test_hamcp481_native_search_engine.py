@@ -176,9 +176,17 @@ def world():
     }
 
 
+HELPER_SCOPE = ("not_searched", "helper", "helper_domain_scope")
+
+
 def reasons_of(result):
-    return {(entry["reason"], entry["search_type"], entry["code"]): entry["count"]
-            for entry in result["partial_reasons"]}
+    """The reasons other than the fixed flow-helper scope disclosure that every
+    search asking for helpers carries (HAMCP-643; ``ScopeTests`` pins it)."""
+
+    found = {(entry["reason"], entry["search_type"], entry["code"]): entry["count"]
+             for entry in result["partial_reasons"]}
+    found.pop(HELPER_SCOPE, None)
+    return found
 
 
 # HAMCP-501 W6 S1: a scan's first pages are of the ladder's first size.
@@ -883,12 +891,14 @@ class GoldenTests(World):
             "scenes": [{"entity_id": "scene.movie", "scene_id": "movie_uid", "friendly_name": "Movie time",
                         "score": result["scenes"][0]["score"], "match_in_name": False,
                         "match_in_config": True, "match_in_references": True}],
-            "helpers": [], "search_types": defaults, "config_total_matches": 3, "partial": False,
+            "helpers": [], "search_types": defaults, "config_total_matches": 3, "partial": True,
             "errors": [],
             "applied": {"search_types": defaults, "domain_filter": None, "area_filter_set": False,
                         "state_filter_set": False, "exact_match": True, "include_hidden": True,
                         "limit": 10, "offset": 0, "entity_search_ran": True, "config_search_ran": True},
-            "partial_reasons": [], "count": 4, "offset": 0, "limit": 10, "has_more": False,
+            "partial_reasons": [{"reason": "not_searched", "search_type": "helper", "count": None,
+                                 "code": "helper_domain_scope"}],
+            "count": 4, "offset": 0, "limit": 10, "has_more": False,
             "next_offset": None, "entity_has_more": False, "entity_next_offset": None,
             "config_has_more": False, "config_next_offset": None, "search_type": "exact_match",
             "fields_withheld": 0, "fields_dropped_by_policy": 0, "upstream_warnings_replaced": 0,
@@ -1391,11 +1401,35 @@ class ConfigTests(World):
         self.assertEqual(result["fields_withheld"], 1)
         self.assertNotIn("config", result["helpers"][0])
         quiet = await self.go(query="guest", search_types=["helper"])
-        self.assertEqual((quiet["partial_reasons"], quiet["fields_withheld"]), ([], 0))
+        self.assertEqual((reasons_of(quiet), quiet["fields_withheld"]), ({}, 0))
+
+    async def test_a_search_that_asks_for_helpers_always_says_flow_helpers_outside_the_17_are_not_searched(self):
+        # HAMCP-643 check (a): the retired route flagged a custom helper entry as
+        # unsearched; native cannot tell one apart, so the reply says it every time.
+        scope = {"reason": "not_searched", "search_type": "helper", "count": None,
+                 "code": "helper_domain_scope"}
+        for label, arguments in (("helper only", {"query": "guest", "search_types": ["helper"]}),
+                                 ("default types", {"query": "guest"}),
+                                 ("no helper match", {"query": "zzz-no-match", "search_types": ["helper"]})):
+            with self.subTest(label):
+                result = await self.go(**arguments)
+                self.assertIn(scope, result["partial_reasons"])
+                self.assertIs(result["partial"], True)
+
+    async def test_a_search_that_does_not_ask_for_helpers_carries_no_helper_disclosure(self):
+        for types in (["automation"], ["script"], ["scene"], ["dashboard"]):
+            with self.subTest(types):
+                result = await self.go(query="guest", search_types=types)
+                self.assertNotIn(HELPER_SCOPE, {(e["reason"], e["search_type"], e["code"])
+                                                for e in result["partial_reasons"]})
+        # A filter-only search reads no configuration, so no helper type is searched.
+        entities = await self.go(domain_filter="light")
+        self.assertNotIn(HELPER_SCOPE, {(e["reason"], e["search_type"], e["code"])
+                                        for e in entities["partial_reasons"]})
 
     async def test_flow_helper_rows_come_from_the_config_entries(self):
         # HAMCP-643: a flow helper is a config entry of a helper integration;
-        # no ha-mcp page is read, and the options body is not (a disclosed gap).
+        # no ha-mcp page is read; the entry's screened stored options are searched (D29 A).
         self.values["config_entries/get"] = [
             {"entry_id": "t1", "domain": "template", "title": "Guest template", "state": "loaded",
              "options": {"state": "synthetic-options-needle"}},

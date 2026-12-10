@@ -4148,7 +4148,7 @@ async def _run_core_2026_9_child_contract(
                 and (
                     metadata.get("provider") == "engineering"
                     and metadata.get("fallback_occurred") is False
-                    and metadata.get("subcall_route") != "admitted"
+                    and metadata.get("subcall_route") == "not_admitted"
                     # HAMCP-537 D-5: a domain-filtered search reads no
                     # configuration body, so it discloses none.
                     and "config_bodies" not in metadata

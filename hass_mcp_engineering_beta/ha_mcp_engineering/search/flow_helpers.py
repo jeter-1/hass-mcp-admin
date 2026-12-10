@@ -50,6 +50,12 @@ from .subcalls import body_match_unsafe
 # the retired page scan did.
 WITHHELD_NAMES = frozenset({"options_withheld"})
 
+# The fixed disclosure that flow helpers outside FLOW_HELPER_DOMAINS are not
+# searched. ``helper_domain_scope`` is its own code in the closed vocabulary
+# (HAMCP-643, D66); the retired route's ``upstream_partial`` meant a page of a
+# delegated sub-call was partial and is not reused for it.
+SCOPE_DISCLOSURE = ("not_searched", "helper", "helper_domain_scope")
+
 FLOW_HELPER_DOMAINS = frozenset({
     "derivative", "filter", "generic_hygrostat", "generic_thermostat", "group",
     "history_stats", "integration", "min_max", "mold_indicator", "random", "statistics",
@@ -129,6 +135,12 @@ def search_rows(result: ReadResult, options: OptionsRead | None, *, query: str,
     ``body_read`` and ``body_not_read`` is not counted.
     """
 
+    # A flow helper of a custom integration, or of a Core integration outside the
+    # 17 domains, is not searched. The retired route flagged such entries
+    # ``helper_unsearched`` (page partial, ``upstream_partial``); native cannot
+    # tell them apart without reading them, so every reply that asks for helpers
+    # says so, with a null count, and is never complete.
+    reasons.add(*SCOPE_DISCLOSURE, None)
     unsafe = body_match_unsafe(query, exact_match)
     if unsafe:
         reasons.add("not_searched", "helper", "body_numeric_query", None)
@@ -159,7 +171,8 @@ def search_rows(result: ReadResult, options: OptionsRead | None, *, query: str,
                   and found.domain == domain)
         if not usable:
             not_read += 1
-        record = project_entry({**entry, "entry_id": entry_id}, found if not failed else None,
+        # Only a usable tree is scored; a truncated or mismatched one is counted above.
+        record = project_entry({**entry, "entry_id": entry_id}, found if usable and not failed else None,
                                query=query, exact_match=exact_match, body_unsafe=unsafe)
         if record is not None:
             records.append((record, usable))

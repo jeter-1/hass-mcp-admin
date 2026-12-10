@@ -169,11 +169,16 @@ class NativeTests(NativeBase):
 
     async def test_each_warning_carries_its_closed_code(self):
         # HAMCP-523: the texts stay in data.warnings; the codes are in
-        # metadata.warning_codes, and partial does not change.
+        # metadata.warning_codes, and a warning does not change partial. A search
+        # that asks for helpers is partial on its own: HAMCP-643 adds the fixed
+        # helper-scope disclosure (flow helpers outside the 17 searched domains
+        # are not searched), so it is partial with that one entry (null count).
         data = await self.ok(query="kitchen", search_types=["helper"])
         self.assertEqual(data["warnings"], [reply_module.WARNING_ENTITY_SKIPPED])
         self.assertEqual(self.metadata["warning_codes"], ["entity_search_skipped"])
-        self.assertEqual((data["partial"], data["partial_reasons"]), (False, []))
+        self.assertEqual((data["partial"], data["partial_reasons"]),
+                         (True, [{"reason": "not_searched", "search_type": "helper",
+                                  "count": None, "code": "helper_domain_scope"}]))
         data = await self.ok(query="kitchen", domain_filter="light")
         self.assertEqual(data["warnings"], [reply_module.WARNING_CONFIG_SKIPPED])
         self.assertEqual(self.metadata["warning_codes"], ["config_search_skipped"])
@@ -469,21 +474,27 @@ class RoutedTests(NativeBase):
     async def test_a_flow_helper_search_is_audited_by_its_completeness(self):
         # HAMCP-643 (architect ruling, relayed): the native helper path keeps the
         # delegated route's audit rule: complete is "success", a reply with partial
-        # reasons is "partial". (A failure keeps the existing failure rule, pinned
-        # by the refusal tests below.)
+        # reasons is "partial". Every reply that asks for helpers carries the fixed
+        # helper-scope disclosure, so it is never complete and audits "partial", with
+        # or without a failed options read (a ruling accepted for the release notes).
+        # (A failure keeps the existing failure rule, pinned by the refusal tests below.)
+        scope = {"reason": "not_searched", "search_type": "helper", "count": None,
+                 "code": "helper_domain_scope"}
         ok = OptionsRead("read", None, 5, 0.0, "synthetic", MappingProxyType({}), 0)
         failed = OptionsRead("failed", "storage_unreadable", None, None, None, MappingProxyType({}), 0)
         arguments = {"query": "kitchen", "search_types": ["helper"]}
         with patch.object(search_module.SEARCH, "options_reader", lambda: (lambda: ok)):
             result, _, record, _ = await self.post(arguments)
         self.assertIs(result["success"], True, result)
-        self.assertEqual(result["data"]["partial_reasons"], [])
-        self.assertEqual(result["metadata"]["completeness"], "complete")
-        self.assertEqual(record["result_status"], "success")
+        self.assertEqual(result["data"]["partial_reasons"], [scope])
+        self.assertIs(result["data"]["partial"], True)
+        self.assertEqual(result["metadata"]["completeness"], "partial")
+        self.assertEqual(record["result_status"], "partial")
         with patch.object(search_module.SEARCH, "options_reader", lambda: (lambda: failed)):
             result, _, record, _ = await self.post(arguments)
         self.assertIs(result["success"], True, result)
         self.assertIn("body_source_failed", json.dumps(result["data"]["partial_reasons"]))
+        self.assertIn(scope, result["data"]["partial_reasons"])
         self.assertIs(result["data"]["partial"], True)
         self.assertEqual(result["metadata"]["completeness"], "partial")
         self.assertEqual(record["result_status"], "partial")

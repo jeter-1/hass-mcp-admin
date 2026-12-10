@@ -46,13 +46,20 @@ SEARCH_ROWS = (
     "device_registry", *(f"input_{domain}_list" for domain in (
         "boolean", "number", "select", "text", "datetime", "button")),
 )
-# Taken at a1d317cb (before the HAMCP-591 Q-A rows) and re-recorded for HAMCP-643,
-# the one intended difference: a search that includes the helper type declares
-# and sends one more read, ``config_entries`` (``config_entries/get``), for its
-# native flow-helper rows. No reply changes, and the searches that do not reach
-# helpers (the domain, state and area filters) are unchanged.
-# Previous value: 5276ac03899ff82c0d3575fedf88e6f7656c69017435cafcf1654c44f19ef6c7
-SEARCH_DIGEST = "41ff314354f44a658c299d1fcd186e0558c69978d911c370afe72696d03e2e25"
+# Taken at a1d317cb (before the HAMCP-591 Q-A rows) and re-recorded for HAMCP-643.
+# Two intended differences, both for a search that includes the helper type:
+# (a) it declares and sends one more read, ``config_entries``
+#     (``config_entries/get``), for its native flow-helper rows;
+# (b) its reply carries the fixed disclosure that flow helpers outside the 17
+#     searched domains are not searched: one ``not_searched`` / ``helper`` /
+#     ``helper_domain_scope`` entry with a null count, so ``partial`` is true.
+# The searches that never reach helpers (the domain, state and area filters) and
+# every reply field other than ``partial`` and ``partial_reasons`` are unchanged.
+# Previous values: 5276ac03899ff82c0d3575fedf88e6f7656c69017435cafcf1654c44f19ef6c7
+# (the original) and 41ff314354f44a658c299d1fcd186e0558c69978d911c370afe72696d03e2e25
+# (after (a) alone) and f303a8e64f59dec01482232eb322524a0037dc233f9cc706d33b22ee6f7ad428
+# (the scope entry coded ``upstream_partial``, before the D66 code ``helper_domain_scope``).
+SEARCH_DIGEST = "0579ce963a481944546b40b2280468351b70b6bf844a7c683735e5fa9a0cc7ae"
 ROWS_DIGEST = "f4b123614426cde1c5a6e10ba8849de480b97252b75d94cf2946ac10826d10a2"
 
 
