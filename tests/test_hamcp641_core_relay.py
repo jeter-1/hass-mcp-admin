@@ -16,6 +16,7 @@ import os
 import struct
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -222,6 +223,48 @@ class LaneWiringTests(unittest.TestCase):
         self.assertIn("CoreRelay(RELAY_PORT, CORE_PORT)", source)
         self.assertIn("relay=relay", source)
         self.assertIn("lane.relay", inspect.getsource(governed.run_stage))
+
+
+class RecordingWriter:
+    """An upstream stream writer that notes what the relay had recorded when each write reached it."""
+
+    def __init__(self, relay, upstream_reader=None):
+        self.relay, self.upstream_reader, self.writes = relay, upstream_reader, []
+
+    def write(self, data):
+        self.writes.append((bytes(data), list(self.relay.commands)))
+
+    async def drain(self):
+        return None
+
+    def can_write_eof(self):
+        return True
+
+    def write_eof(self):
+        if self.upstream_reader is not None:
+            self.upstream_reader.feed_eof()
+
+    def close(self):
+        return None
+
+
+class RelayOrderingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_save_is_recorded_before_its_bytes_reach_core(self):
+        relay = governed.CoreRelay(0, 1)
+        upstream_reader, client_reader = asyncio.StreamReader(), asyncio.StreamReader()
+        upstream = RecordingWriter(relay, upstream_reader)
+        client_reader.feed_data(UPGRADE + frame(save("lane")))
+        client_reader.feed_eof()
+
+        async def connect(host, port):
+            return upstream_reader, upstream
+
+        with unittest.mock.patch.object(governed.asyncio, "open_connection", connect):
+            await relay.serve(client_reader, RecordingWriter(relay))
+        carrying = [snapshot for data, snapshot in upstream.writes if b"\x81" in data]
+        self.assertTrue(carrying, "the save frame never reached the upstream writer")
+        self.assertTrue(all(snapshot == ["lane"] for snapshot in carrying), upstream.writes)
+        self.assertFalse(relay.failed)
 
 
 class FakeCore:

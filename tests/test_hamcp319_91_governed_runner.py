@@ -1136,7 +1136,7 @@ class FlowHarness(Harness):
         return plan, evidence
 
     def run_dashboard(self, stage, bad="none", accepted=False, envelope="mcp_error", save_fault=None,
-                      events="live", relay="live"):
+                      events="live", relay="live", earlier=False):
         plan, evidence = self.flow_plan(stage, stage.dashboard_case)
         proxy = FakeProxy()
         feed = {"live": lambda: FakeCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
@@ -1145,6 +1145,9 @@ class FlowHarness(Harness):
         carrier = None if relay == "missing" else FakeCoreRelay(live=relay != "dead")
         if relay == "broken":
             carrier.broken = True
+        if earlier:  # an earlier stage already saved this dashboard: outside this case's window
+            carrier.emit_command(governed.DASHBOARD_URL_PATH)
+            feed.emit_save(governed.DASHBOARD_URL_PATH)
         session = FakeDashboardSession(proxy, stage, bad, accepted, envelope, feed or FakeCoreEvents(), save_fault,
                                        carrier)
 
@@ -1267,6 +1270,14 @@ class EnvelopeFlowTests(FlowHarness):
                           applied["save_feed_live"]), (1, 1, 1, True))
         self.assertEqual((applied["native_save_commands"], applied["native_save_commands_any"],
                           applied["native_save_commands_since_plan"], applied["save_relay_live"]), (1, 1, 1, True))
+
+    def test_control_saves_an_earlier_stage_made_are_outside_the_case_window(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, earlier=True)
+        self.assert_accepted(result, DASH)
+        records = {r["id"]: r["readback"] for r in evidence[DASH]["operations"]}
+        refused, applied = records["dashboard_apply_before_approval_refused"], records["dashboard_apply"]
+        self.assertEqual((refused["native_saves_any"], refused["native_save_commands_any"]), (0, 0))
+        self.assertEqual((applied["native_saves_since_plan"], applied["native_save_commands_since_plan"]), (1, 1))
 
     def test_an_unauthorized_native_save_before_approval_fails_the_case_and_the_manifest_gate(self):
         result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="unauthorized")
