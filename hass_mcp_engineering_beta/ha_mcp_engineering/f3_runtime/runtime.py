@@ -113,7 +113,14 @@ from ..f3_dashboard.adapter import (
     DashboardPreparationRequest,
     DashboardUpdateAdapter,
 )
-from ..f3_dashboard.identity import operational_identity_from_mapping
+from ..f3_dashboard.identity import (
+    LEGACY_PROVIDER_AUTHORITY_MODEL,
+    operational_identity_from_mapping,
+)
+from ..f3_dashboard.constants import (
+    PRE_NATIVE_DASHBOARD_PROVIDER,
+    PRE_NATIVE_DASHBOARD_TOOL,
+)
 from ..f3_dashboard.errors import DashboardFoundationError
 from ..governance.models import (
     ApprovalPolicyClass,
@@ -1564,21 +1571,11 @@ class _AuditedDashboardGateway:
         self.send_recorder = send_recorder
 
     async def preread(self, *, url_path: str):
-        self.auditor("provider_ha_config_get_dashboard")
+        self.auditor("provider_core_lovelace_config_read")
         return await self.delegate.preread(url_path=url_path)
 
-    async def best_practice_key(
-        self, *, expected_provider_authority_evidence_hash: str
-    ):
-        self.auditor("provider_ha_get_skill_guide")
-        return await self.delegate.best_practice_key(
-            expected_provider_authority_evidence_hash=(
-                expected_provider_authority_evidence_hash
-            )
-        )
-
     async def write(self, **arguments):
-        self.auditor("provider_ha_config_set_dashboard")
+        self.auditor("provider_core_lovelace_config_save")
         # OD-6(ii): the provider marks the exact send, after its handshake.
         with observe_provider_send(self.send_recorder):
             return await self.delegate.write(**arguments)
@@ -3019,6 +3016,26 @@ class F3RuntimeIntegration:
         value = baseline.get("dashboard_operational_identity")
         if not isinstance(value, dict):
             raise GovernanceError(ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE)
+        authority = value.get("authority")
+        evidence = getattr(operational, "provider_capability_evidence", None)
+        if (
+            isinstance(authority, dict)
+            and authority.get("model") == LEGACY_PROVIDER_AUTHORITY_MODEL
+        ) or (
+            getattr(operational, "provider", None)
+            == PRE_NATIVE_DASHBOARD_PROVIDER
+            or (
+                isinstance(evidence, dict)
+                and evidence.get("tool") == PRE_NATIVE_DASHBOARD_TOOL
+            )
+        ):
+            # HAMCP-641: a plan made when the save went through ha-mcp holds a
+            # v1 authority.  It can never reach the native save: refuse it by
+            # name, before any read or send.
+            raise GovernanceError(
+                ErrorCode.OPERATIONAL_PROVIDER_UNAVAILABLE,
+                details={"reason": "dashboard_plan_predates_native_save"},
+            )
         try:
             identity = operational_identity_from_mapping(value)
         except ValueError:
@@ -3297,6 +3314,7 @@ class F3RuntimeIntegration:
                         (
                             "home_assistant:core"
                             if plan.operation in _DIRECT_HELPER_OPERATIONS
+                            or plan.operation is ChangeOperation.UPDATE_DASHBOARD
                             or _native_operational_identity(plan) is not None
                             else f"addon:{operation.authoritative_provider_slug}"
                         )

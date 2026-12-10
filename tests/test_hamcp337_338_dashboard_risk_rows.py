@@ -195,7 +195,6 @@ class _PlanOnlyHarness(unittest.IsolatedAsyncioTestCase):
     async def plan(self, configuration: dict, operations: list[dict]):
         created = await self.create(configuration, operations)
         self.assertEqual(self.dashboard.write_count, 0)
-        self.assertEqual(self.dashboard.best_practice_count, 0)
         stored = self.repository.get(created["plan_id"])
         self.assertIsNotNone(stored)
         return created, stored, stored.proposed_config["dashboard_update"]
@@ -240,7 +239,6 @@ class _PlanOnlyHarness(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.repository.list(), [])
         self.assertEqual(self.service.task_repository.list(), [])
         self.assertEqual(self.dashboard.write_count, 0)
-        self.assertEqual(self.dashboard.best_practice_count, 0)
 
 
 class EntitiesRowLockProbeTests(_PlanOnlyHarness):

@@ -324,6 +324,18 @@ def capability_evidence_for_probes(
                 "core.storage_collection_helper_configuration_operation",
             ):
                 add(capability_id, rest_ok and websocket_ok, semantic=True)
+            # HAMCP-641: the dashboard save needs the same dashboard probe
+            # shape the signed read profile checks, not transport readiness
+            # alone; it is admitted by these checks and never by a version pin.
+            add(
+                "core.dashboard_configuration_operation",
+                websocket_ok
+                and _registry_sequence(
+                    websocket_results.get("dashboards"), "url_path"
+                )
+                and _bounded_mapping(websocket_results.get("dashboard")),
+                semantic=True,
+            )
     return evidence
 
 

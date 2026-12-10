@@ -74,9 +74,12 @@ NEW = (SCENE_CREATE_DELETE_PROFILE, CREATED_HELPER_DELETE_PROFILE)
 # (ContractTests.test_profile_is_runtime_only_semantic_read_without_fallback).
 # HAMCP-346: the storage-helper settings profile likewise; PINNED_FINGERPRINT
 # in tests/test_hamcp346_storage_helper_edits.py pins it in full.
+# HAMCP-641: the native dashboard configuration profile likewise; its contract
+# is pinned in tests/test_hamcp641_native_dashboard_save.py.
 ADDED_AFTER_PIN = (
     "core.thread_matter_topology_read",
     "core.storage_collection_helper_configuration_operation",
+    "core.dashboard_configuration_operation",
 )
 SIGNED_REGISTRY = ROOT / "upstream-trust" / "ha-core-release-registry.json"
 TARGET_CORE = "2026.11.0"

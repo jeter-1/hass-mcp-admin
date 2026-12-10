@@ -31,6 +31,14 @@ TASK_ID = "b" * 32
 PLAN_HASH = "c" * 64
 RECEIPT = "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd"
 RECEIPT_SHA256 = hashlib.sha256(RECEIPT.encode()).hexdigest()
+# HAMCP-641 R3: Core's lovelace_updated count of native saves, from a live feed.
+NO_SAVES = {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True,
+            "native_save_commands": 0, "native_save_commands_any": 0, "save_relay_live": True}
+ONE_SAVE = {"native_saves": 1, "native_saves_any": 1, "native_saves_since_plan": 1, "save_feed_live": True,
+            "native_save_commands": 1, "native_save_commands_any": 1, "native_save_commands_since_plan": 1,
+            "save_relay_live": True}
+# The one observation window's final count, taken after the last readback: exactly the one approved save.
+FINAL_SAVES = {key: value for key, value in ONE_SAVE.items() if not key.endswith("_since_plan")}
 
 
 def version_of(case: str) -> str:
@@ -61,11 +69,12 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
         "dashboard_get": {"readback": copy.deepcopy(governed.SEED_CONFIG),
                           "facts": {"success": True, "config_hash": "0123456789abcdef",
                                     "expected": copy.deepcopy(governed.SEED_CONFIG)}},
-        "dashboard_plan": {"readback": dict(awaiting),
+        "dashboard_plan": {"readback": dict(awaiting, **NO_SAVES),
                            "facts": {"success": True, "status": "awaiting_approval", "plan_id": PLAN_ID,
                                      "plan_hash": PLAN_HASH}},
         "dashboard_apply_before_approval_refused": {
-            "readback": {"plan_status": "awaiting_approval", "plan_read_ok": True, "setter_calls": 0},
+            "readback": {"plan_status": "awaiting_approval", "plan_read_ok": True, "setter_calls": 0,
+                         **NO_SAVES},
             "facts": {"success": False, "error_code": "approval_required"}},
         "dashboard_approval_request": {
             "readback": dict(awaiting),
@@ -77,17 +86,19 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
             "facts": {"peer": governed.INGRESS_PEER,
                       "rounds": [{"get_status": 200, "post_status": 200, "decision": "approved"}]}},
         "dashboard_apply": {
-            "readback": {"setter_calls": 1},
+            "readback": {"setter_calls": 0, **ONE_SAVE},
             "facts": {"success": True, "status": "applied", "task_state": "succeeded_verified",
                       "provider_dispatch_occurred": True, "redispatch_performed": False, "task_id": TASK_ID,
                       "poll_reads_ok": True}},
-        "dashboard_bps_guide_read": {"readback": bps_log(version=version), "facts": {}},
+        "dashboard_peer_unused_for_write": {"readback": [{"tool": "ha_get_dashboard_config", "status": 200}],
+                                            "facts": {}},
         "dashboard_verify": {"readback": copy.deepcopy(governed.PATCHED_CONFIG),
                              "facts": {"task_state": "succeeded_verified", "terminal": True,
                                        "expected": copy.deepcopy(governed.PATCHED_CONFIG),
                                        "task_read_ok": True, "config_read_ok": True}},
         "dashboard_core_readback": {"readback": copy.deepcopy(governed.PATCHED_CONFIG),
-                                    "facts": {"expected": copy.deepcopy(governed.PATCHED_CONFIG)}},
+                                    "facts": {"expected": copy.deepcopy(governed.PATCHED_CONFIG),
+                                              **FINAL_SAVES}},
     }
 
 

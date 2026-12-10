@@ -1,151 +1,158 @@
-"""Closed bridge from governed dashboard operations to the exact provider."""
+"""Closed bridge from governed dashboard operations to Core's own save.
+
+HAMCP-641: reads come from the native raw read (HAMCP-640) and the one write is
+Core's ``lovelace/config/save``.  There is no delegated provider, no
+best-practice receipt and no other write route: a failed or unknown send is
+never retried and nothing falls back.
+"""
 
 from __future__ import annotations
 
+import hmac
 from typing import Any
 
-from ..models.responses import _compact_json
-from ..providers.upstream_dashboard import UpstreamDashboardProvider
+from ..errors import DashboardProviderError, ErrorCode
+from ..providers.core_dashboard import DashboardSaveError, GovernedDashboardProvider
+from ..request_context import current_telemetry, mark_provider_send
+from .constants import CANONICAL_URL_PATH, NATIVE_READ_CONTRACT_MODEL
 from .errors import ProviderAuthorityUnavailableError, RawEvidenceError
-from .identity import (
-    build_operational_identity,
-    provider_authority_from_mapping,
-)
+from .identity import build_operational_identity, build_provider_authority
 from .models import DashboardInventoryRow, DashboardPreread
+from .provider import (
+    SETTER_PROFILE_ID,
+    getter_contract_hash,
+    provider_contract_hash,
+)
+
+READ_PROFILE_ID = "core.dashboard_configuration_read"
+# Closed names for a write refused before any send.
+CORE_ADMISSION_UNAVAILABLE = "dashboard_save_profile_not_admitted"
+F3_DISPATCH_CONTEXT_REQUIRED = "dashboard_save_requires_governed_dispatch"
+AUTHORITY_CHANGED = "dashboard_provider_authority_changed"
+DASHBOARD_CHANGED = "dashboard_changed_before_save"
+DEFAULT_DASHBOARD_REFUSED = "dashboard_default_not_updatable"
+NOT_STORAGE_MODE = "dashboard_not_storage_mode"
+URL_PATH_INVALID = "url_path_invalid"
+
+
+def _not_sent(reason: str, *, url_path: str | None) -> DashboardProviderError:
+    return DashboardProviderError(
+        ErrorCode.UPSTREAM_DASHBOARD_PROHIBITED_ARGUMENT
+        if reason in {DEFAULT_DASHBOARD_REFUSED, NOT_STORAGE_MODE, URL_PATH_INVALID}
+        else ErrorCode.UPSTREAM_DASHBOARD_NOT_CONFIGURED,
+        details={
+            "provider_failure_kind": "setter_not_sent",
+            "provider_response_received": False,
+            "upstream_dispatch_occurred": False,
+            "reason": reason,
+            "resource_id": url_path,
+        },
+    )
 
 
 class DashboardExecutionGateway:
-    """Expose exact reads and one fixed setter without broad forwarding."""
+    """Expose exact native reads and one fixed setter without forwarding."""
 
-    def __init__(self, provider: UpstreamDashboardProvider, *, response_limit: int):
+    def __init__(self, provider: GovernedDashboardProvider, *, response_limit: int):
         self.provider = provider
         self.response_limit = response_limit
 
-    async def preread(self, *, url_path: str) -> DashboardPreread:
-        inventory = await self.provider.list_dashboards(
-            limit=200, response_limit=self.response_limit
-        )
-        configuration = await self.provider.get_dashboard_config(
-            url_path=url_path,
-            force_reload=True,
-            response_limit=self.response_limit,
-        )
-        if inventory.completeness != "complete":
-            raise RawEvidenceError("Dashboard inventory is incomplete")
-        if configuration.completeness != "complete":
-            raise RawEvidenceError("Dashboard configuration is incomplete")
-        rows = inventory.data.get("dashboards")
-        config = configuration.data.get("configuration")
-        if not isinstance(rows, list) or not isinstance(config, dict):
-            raise RawEvidenceError("Dashboard provider response is malformed")
-        metadata = configuration.metadata
-        inventory_authority_value = inventory.provider_authority
-        configuration_authority_value = configuration.provider_authority
-        if not isinstance(inventory_authority_value, dict) or not isinstance(
-            configuration_authority_value, dict
-        ):
+    # ------------------------------------------------------------- authority
+
+    def _core_release(self) -> str:
+        observation = getattr(self.provider.core_runtime, "current_observation", None)
+        version = getattr(observation, "version", None)
+        if not isinstance(version, str) or not version:
             raise ProviderAuthorityUnavailableError(
-                "Dashboard getter and setter authority is unavailable or changed"
+                "Dashboard provider authority is unavailable"
             )
-        if inventory_authority_value != configuration_authority_value:
-            raise RawEvidenceError(
-                "Dashboard getter and setter authority is unavailable or changed"
-            )
-        provider_authority = provider_authority_from_mapping(
-            configuration_authority_value
+        return version
+
+    def _authority(self) -> Any:
+        return build_provider_authority(
+            provider_slug="core_dashboard",
+            upstream_version=self._core_release(),
+            compatibility_entry=SETTER_PROFILE_ID,
+            contract_family=NATIVE_READ_CONTRACT_MODEL,
+            getter_contract_hash=getter_contract_hash(),
+            setter_contract_hash=provider_contract_hash(),
         )
-        server = metadata.get("upstream_server")
-        if not isinstance(server, dict):
-            raise RawEvidenceError("Dashboard provider identity is unavailable")
-        compatibility_entry = metadata.get("attestation_entry_id")
-        protocol = metadata.get("mcp_protocol_version")
-        version = server.get("version")
-        contract_model = metadata.get("contract_family")
-        if not all(
-            isinstance(value, str) and value
-            for value in (
-                compatibility_entry,
-                protocol,
-                version,
-                contract_model,
-            )
-        ):
-            raise RawEvidenceError("Dashboard provider contract evidence is incomplete")
-        inventory_rows: list[DashboardInventoryRow] = []
-        for row in rows:
-            if not isinstance(row, dict):
-                raise RawEvidenceError("Dashboard inventory row is malformed")
-            path = row.get("url_path")
-            mode = row.get("mode")
-            dashboard_id = row.get("id") or row.get("dashboard_id")
-            if not isinstance(path, str) or not isinstance(mode, str):
-                raise RawEvidenceError("Dashboard inventory identity is malformed")
-            if dashboard_id is not None and not isinstance(dashboard_id, str):
-                raise RawEvidenceError("Dashboard inventory ID is malformed")
-            inventory_rows.append(
-                DashboardInventoryRow(
-                    url_path=path,
-                    mode=mode,
-                    dashboard_id=dashboard_id,
-                )
-            )
-        # HAMCP-273: keep the reply's envelope, so plan creation can size the
-        # read-back of the resulting configuration in the same measure.
-        estimated_size = configuration.data.get("estimated_serialized_size")
-        if type(estimated_size) is not int:
+
+    # ----------------------------------------------------------------- reads
+
+    async def preread(self, *, url_path: str) -> DashboardPreread:
+        raw = await self.provider.native.read_raw(url_path=url_path)
+        if not isinstance(raw.config, dict):
+            raise RawEvidenceError("Dashboard provider response is malformed")
+        # HAMCP-273: without its envelope a pre-read would skip the read-back
+        # bound, so a missing or malformed size is invalid raw evidence.
+        if type(raw.envelope_size) is not int:
             raise RawEvidenceError("Dashboard configuration size is unavailable")
-        envelope_size = (
-            estimated_size - len(_compact_json(config)) - len(str(estimated_size))
-        )
-        if envelope_size < 0:
+        if raw.envelope_size < 0:
             raise RawEvidenceError("Dashboard configuration size is malformed")
-        canonical_path = configuration.data.get("url_path")
-        config_hash = configuration.data.get("config_hash")
-        engineering_hash = configuration.data.get("engineering_config_hash")
-        if (
-            not isinstance(canonical_path, str)
-            or not isinstance(config_hash, str)
-            or not isinstance(engineering_hash, str)
-        ):
-            raise RawEvidenceError("Dashboard configuration identity is malformed")
-        matching_rows = [
-            row for row in inventory_rows if row.url_path == canonical_path
-        ]
-        if len(matching_rows) != 1:
-            raise RawEvidenceError("Dashboard inventory identity is absent or ambiguous")
-        operational_identity = build_operational_identity(
-            provider_authority,
-            target_url_path=canonical_path,
-            storage_mode=matching_rows[0].mode,
-            baseline_upstream_config_hash=config_hash,
-            baseline_engineering_sha256=engineering_hash,
+        authority = self._authority()
+        identity = build_operational_identity(
+            authority,
+            target_url_path=raw.url_path,
+            storage_mode=raw.mode,
+            baseline_upstream_config_hash=raw.config_hash,
+            baseline_engineering_sha256=raw.engineering_hash,
         )
         return DashboardPreread(
-            inventory=tuple(inventory_rows),
-            canonical_url_path=canonical_path,
-            configuration=config,
-            config_hash=config_hash,
+            inventory=(
+                DashboardInventoryRow(
+                    url_path=raw.url_path,
+                    mode=raw.mode,
+                    dashboard_id=raw.dashboard_id,
+                ),
+            ),
+            canonical_url_path=raw.url_path,
+            configuration=raw.config,
+            config_hash=raw.config_hash,
             completeness="complete",
             configuration_returned=True,
             sanitized=False,
             truncated=False,
-            preread_at=str(metadata.get("source_timestamp") or ""),
-            upstream_version=version,
-            protocol_version=protocol,
-            compatibility_entry=compatibility_entry,
-            dashboard_contract_model=contract_model,
-            operational_identity=operational_identity,
-            response_envelope_size=envelope_size,
+            preread_at=raw.read_at,
+            upstream_version=authority.upstream_version,
+            protocol_version=authority.protocol_version,
+            compatibility_entry=authority.compatibility_entry,
+            dashboard_contract_model=NATIVE_READ_CONTRACT_MODEL,
+            operational_identity=identity,
+            response_envelope_size=raw.envelope_size,
         )
 
-    async def best_practice_key(
-        self, *, expected_provider_authority_evidence_hash: str
-    ) -> str:
-        return await self.provider.best_practices_acknowledgement_key(
-            expected_provider_authority_evidence_hash=(
-                expected_provider_authority_evidence_hash
+    # ----------------------------------------------------------------- write
+
+    def write_refusal(self) -> str | None:
+        """Why the save may not be sent now, or ``None`` when it may.
+
+        A closed, valid command is not authority.  The save needs current Core
+        admission of both the read and the save profile, and the
+        request-bound dispatch authority only the F3 dispatch window installs.
+        """
+
+        core = self.provider.core_runtime
+        try:
+            admitted = (
+                core is not None
+                and core.route_status((READ_PROFILE_ID, SETTER_PROFILE_ID)).get(
+                    "available"
+                )
+                is True
             )
-        )
+        except Exception:
+            admitted = False
+        if not admitted:
+            return CORE_ADMISSION_UNAVAILABLE
+        telemetry = current_telemetry()
+        if (
+            telemetry is None
+            or telemetry.core_dispatch_authorizer is None
+            or not telemetry.authorize_core_dispatch()
+        ):
+            return F3_DISPATCH_CONTEXT_REQUIRED
+        return None
 
     async def write(
         self,
@@ -153,18 +160,96 @@ class DashboardExecutionGateway:
         url_path: str,
         configuration: dict[str, Any],
         config_hash: str,
-        best_practice_key: str,
         expected_provider_authority_evidence_hash: str,
-    ) -> dict[str, Any]:
-        return await self.provider.execute_governed_dashboard_update(
-            url_path=url_path,
-            configuration=configuration,
-            config_hash=config_hash,
-            best_practice_key=best_practice_key,
-            expected_provider_authority_evidence_hash=(
-                expected_provider_authority_evidence_hash
-            ),
-        )
+    ) -> None:
+        """Send the one ``lovelace/config/save`` once; never retry, never fall back.
+
+        Every refusal before the send raises with ``upstream_dispatch_occurred``
+        false.  The reply is ``None`` and proves nothing: the caller's exact
+        read-back decides.
+        """
+
+        if (
+            not isinstance(url_path, str)
+            or not CANONICAL_URL_PATH.fullmatch(url_path)
+        ):
+            raise _not_sent(URL_PATH_INVALID, url_path=None)
+        if url_path == "default":
+            raise _not_sent(DEFAULT_DASHBOARD_REFUSED, url_path=url_path)
+        if type(configuration) is not dict:
+            raise _not_sent(URL_PATH_INVALID, url_path=url_path)
+        refusal = self.write_refusal()
+        if refusal is not None:
+            raise _not_sent(refusal, url_path=url_path)
+        try:
+            authority = self._authority()
+        except Exception:
+            raise _not_sent(AUTHORITY_CHANGED, url_path=url_path) from None
+        if not hmac.compare_digest(
+            authority.evidence_hash, expected_provider_authority_evidence_hash
+        ):
+            raise _not_sent(AUTHORITY_CHANGED, url_path=url_path)
+        # The save takes no expected hash, so the check Core cannot make is
+        # made here, as close to the send as the transport allows.
+        try:
+            current = await self.provider.native.read_raw(url_path=url_path)
+        except Exception:
+            raise _not_sent(DASHBOARD_CHANGED, url_path=url_path) from None
+        if current.mode != "storage":
+            raise _not_sent(NOT_STORAGE_MODE, url_path=url_path)
+        if not hmac.compare_digest(current.config_hash, config_hash):
+            raise _not_sent(DASHBOARD_CHANGED, url_path=url_path)
+        # The re-read took time; a Core generation retired meanwhile must not
+        # authorize the send (the request-bound authority is re-validated).
+        refusal = self.write_refusal()
+        if refusal is not None:
+            raise _not_sent(refusal, url_path=url_path)
+        try:
+            mark_provider_send()  # the exact send boundary
+            await self.provider.saver.save(
+                url_path=url_path, config=configuration, mode=current.mode
+            )
+        except DashboardSaveError as exc:
+            raise DashboardProviderError(
+                ErrorCode.UPSTREAM_DASHBOARD_UPSTREAM_ERROR
+                if exc.response_received
+                else ErrorCode.UPSTREAM_DASHBOARD_PROTOCOL_ERROR,
+                details=_save_error_details(exc, url_path),
+            ) from None
+        except Exception:
+            raise DashboardProviderError(
+                ErrorCode.UPSTREAM_DASHBOARD_PROTOCOL_ERROR,
+                details={
+                    "provider_failure_kind": "transport_silence_or_response_loss",
+                    "provider_response_received": False,
+                    "resource_id": url_path,
+                },
+            ) from None
+        return None
+
+
+def _save_error_details(exc: DashboardSaveError, url_path: str) -> dict[str, Any]:
+    if not exc.dispatched:
+        return {
+            "provider_failure_kind": "setter_not_sent",
+            "provider_response_received": False,
+            "upstream_dispatch_occurred": False,
+            "reason": exc.code,
+            "resource_id": url_path,
+        }
+    details: dict[str, Any] = {
+        "provider_failure_kind": (
+            "structured_provider_rejection"
+            if exc.response_received
+            else "transport_silence_or_response_loss"
+        ),
+        "provider_response_received": exc.response_received,
+        "upstream_dispatch_occurred": True,
+        "resource_id": url_path,
+    }
+    if exc.response_received:
+        details["upstream_error_code"] = exc.code.upper()
+    return details
 
 
 __all__ = ["DashboardExecutionGateway"]

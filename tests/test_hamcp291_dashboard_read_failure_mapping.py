@@ -47,13 +47,17 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
 from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanRepository,
 )
+from ha_mcp_engineering.providers.core_dashboard import (  # noqa: E402
+    CoreDashboardProvider,
+    GovernedDashboardProvider,
+)
 from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
     FAILURE_CATEGORIES,
     UpstreamDashboardProvider,
 )
+from f3_dashboard_support import FakeCoreDashboards  # noqa: E402
 from test_dashboard_update_mvp import (  # noqa: E402
     _DashboardGateway,
-    _ExactProviderTransport,
     _UnusedConfigurationGateway,
     _unrelated_lifecycle_provider_identity,
 )
@@ -264,25 +268,24 @@ class PrereadFailureMappingTests(_ServiceHarness):
 
 
 class ReadBackBoundTests(_ServiceHarness):
-    """HAMCP-273, through the real provider and execution gateway."""
+    """HAMCP-273, through the real native read and execution gateway (HAMCP-641)."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.transport = _ExactProviderTransport(version="9.2.0")
-        self.provider = UpstreamDashboardProvider()
-        self.provider._transport = self.transport
+        self.core = FakeCoreDashboards(notes_dashboard(3), url_path="operations")
+        self.provider = self.core.provider
 
     async def read_measure(self, configuration: dict) -> int:
-        """The provider's own HAMCP-306 measure of a read of ``configuration``."""
+        """The native read's own HAMCP-306 measure of a read of ``configuration``."""
 
-        saved = self.transport.configuration
-        self.transport.configuration = deepcopy(configuration)
+        saved = self.core.configuration
+        self.core.configuration = deepcopy(configuration)
         try:
-            result = await self.provider.get_dashboard_config(
+            result = await self.core.native.get_dashboard_config(
                 url_path="operations", force_reload=True, response_limit=1_000_000
             )
         finally:
-            self.transport.configuration = saved
+            self.core.configuration = saved
         self.assertEqual(result.completeness, "complete")
         return result.data["estimated_serialized_size"]
 
@@ -297,16 +300,15 @@ class ReadBackBoundTests(_ServiceHarness):
         return resulting
 
     async def plan_at(self, limit: int, current: dict, operations: list[dict]):
-        self.transport.configuration = deepcopy(current)
-        reads = self.transport.read_count
+        self.core.configuration = deepcopy(current)
+        reads = self.core.read_count
         service = self.service_for(DashboardExecutionGateway(self.provider, response_limit=limit))
         try:
             return await self.create(service, operations)
         finally:
-            # One inventory read and one configuration read, never a write.
-            self.assertEqual(self.transport.read_count - reads, 2)
-            self.assertEqual(self.transport.write_count, 0)
-            self.assertEqual(self.transport.guide_count, 0)
+            # One raw read of the one dashboard, never a save.
+            self.assertEqual(self.core.read_count - reads, 1)
+            self.assertEqual(self.core.save_count, 0)
 
     async def test_the_preread_envelope_reproduces_the_provider_measure(self):
         cases = {
@@ -319,7 +321,7 @@ class ReadBackBoundTests(_ServiceHarness):
         }
         for label, configuration in cases.items():
             with self.subTest(case=label):
-                self.transport.configuration = deepcopy(configuration)
+                self.core.configuration = deepcopy(configuration)
                 preread = await DashboardExecutionGateway(
                     self.provider, response_limit=1_000_000
                 ).preread(url_path="operations")
@@ -336,7 +338,7 @@ class ReadBackBoundTests(_ServiceHarness):
 
     async def test_the_envelope_predicts_a_different_configurations_read_back(self):
         current = notes_dashboard(20)
-        self.transport.configuration = deepcopy(current)
+        self.core.configuration = deepcopy(current)
         preread = await DashboardExecutionGateway(
             self.provider, response_limit=1_000_000
         ).preread(url_path="operations")
@@ -407,27 +409,22 @@ class ReadBackBoundTests(_ServiceHarness):
         self.assertEqual(gateway.write_count, 0)
 
 
-_MISSING = object()
 _KEEP = object()
 
 
-class _SizeOverrideProvider(UpstreamDashboardProvider):
-    """The real provider, with one reply's reported size replaced."""
+class _SizeOverrideNative(CoreDashboardProvider):
+    """The real native read, with the envelope size it reports replaced."""
 
-    def __init__(self, size) -> None:
-        super().__init__()
+    def __init__(self, inner, size) -> None:
+        self.__dict__.update(inner.__dict__)
+        self._inner = inner
         self.size = size
 
-    async def get_dashboard_config(self, **kwargs):
-        result = await super().get_dashboard_config(**kwargs)
+    async def read_raw(self, **kwargs):
+        raw = await self._inner.read_raw(**kwargs)
         if self.size is _KEEP:
-            return result
-        data = dict(result.data)
-        if self.size is _MISSING:
-            del data["estimated_serialized_size"]
-        else:
-            data["estimated_serialized_size"] = self.size
-        return replace(result, data=data)
+            return raw
+        return replace(raw, envelope_size=self.size)
 
 
 class PrereadSizeFailClosedTests(_ServiceHarness):
@@ -437,25 +434,27 @@ class PrereadSizeFailClosedTests(_ServiceHarness):
     gateway refuses it as invalid raw evidence instead.
     """
 
-    # Missing, a bool, a string, and an int that makes the envelope negative.
-    UNAVAILABLE = {"missing": _MISSING, "bool": True, "string": "4096"}
-    MALFORMED = {"negative envelope": 1}
+    # A missing size, a bool, a string, and a negative int.
+    UNAVAILABLE = {"missing": None, "bool": True, "string": "4096"}
+    MALFORMED = {"negative envelope": -1}
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.transport = _ExactProviderTransport(version="9.2.0")
-        self.transport.configuration = notes_dashboard(3)
+        self.core = FakeCoreDashboards(notes_dashboard(3), url_path="operations")
 
     def gateway(self, size) -> DashboardExecutionGateway:
-        provider = _SizeOverrideProvider(size)
-        provider._transport = self.transport
+        provider = GovernedDashboardProvider(
+            _SizeOverrideNative(self.core.native, size),
+            self.core.saver,
+            self.core.core_runtime,
+        )
         return DashboardExecutionGateway(provider, response_limit=60_000)
 
     async def test_the_unchanged_size_plans(self):
         # Control: the same wrapper, keeping the real size, plans normally.
         created = await self.create(self.service_for(self.gateway(_KEEP)), RETITLE)
         self.assertIsNotNone(self.repository.get(created["plan_id"]))
-        self.assertEqual(self.transport.write_count, 0)
+        self.assertEqual(self.core.save_count, 0)
 
     async def test_the_gateway_refuses_a_preread_without_a_usable_size(self):
         cases = [
@@ -470,13 +469,12 @@ class PrereadSizeFailClosedTests(_ServiceHarness):
                     await self.gateway(size).preread(url_path="operations")
                 self.assertEqual(caught.exception.code, "invalid_raw_dashboard_evidence")
                 self.assertEqual(str(caught.exception), message)
-        self.assertEqual(self.transport.write_count, 0)
-        self.assertEqual(self.transport.guide_count, 0)
+        self.assertEqual(self.core.save_count, 0)
 
     async def test_plan_creation_refuses_a_preread_without_a_usable_size(self):
         for label, size in {**self.UNAVAILABLE, **self.MALFORMED}.items():
             with self.subTest(size=label):
-                reads = self.transport.read_count
+                reads = self.core.read_count
                 service = self.service_for(self.gateway(size))
                 with self.assertRaises(GovernanceError) as caught:
                     await self.create(service, RETITLE)
@@ -487,10 +485,9 @@ class PrereadSizeFailClosedTests(_ServiceHarness):
                     refusal.details, {"reason": "invalid_raw_dashboard_evidence"}
                 )
                 self.assert_no_plan()
-                # One inventory read and one configuration read, never a write.
-                self.assertEqual(self.transport.read_count - reads, 2)
-                self.assertEqual(self.transport.write_count, 0)
-                self.assertEqual(self.transport.guide_count, 0)
+                # One raw read of the one dashboard, never a save.
+                self.assertEqual(self.core.read_count - reads, 1)
+                self.assertEqual(self.core.save_count, 0)
 
 
 if __name__ == "__main__":

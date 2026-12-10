@@ -422,20 +422,10 @@ class DashboardExactAdmission(DashboardHarness):
         self.assertIsNotNone(result)
         self.assertEqual(peer.names(), [GETTER])
 
-    async def assert_guide_refused(self, peer):
-        provider = self.provider(peer)
-        with self.assertRaises(DashboardProviderError):
-            await provider.best_practices_acknowledgement_key()
-        self.assertNotIn(GUIDE, peer.names())
-        self.assertNotIn(SETTER, peer.names())
-
-    async def test_exact_catalog_admits_read_and_guide(self):
+    async def test_exact_catalog_admits_read(self):
         for version in VERSIONS:
             with self.subTest(version=version):
                 await self.assert_read_admitted(DashboardPeer(version))
-                peer = DashboardPeer(version)
-                key = await self.provider(peer).best_practices_acknowledgement_key()
-                self.assertEqual(key, peer.key)
 
     async def test_each_field_class_change_of_the_getter_fails_closed(self):
         for version in VERSIONS:
@@ -445,14 +435,19 @@ class DashboardExactAdmission(DashboardHarness):
                     peer.tools = changed(peer.tools, GETTER, change)
                     await self.assert_read_refused(peer)
 
-    async def test_each_field_class_change_of_guide_or_setter_refuses_writes(self):
+    async def test_each_field_class_change_of_guide_or_setter_no_longer_matters(self):
+        # HAMCP-641: the dashboard write is the native Core save, so the
+        # ha-mcp guide and setter descriptors are no longer used tools. A
+        # change to either neither refuses the read nor reaches either tool.
         for version in VERSIONS:
-            for name in (GETTER, GUIDE, SETTER):
+            for name in (GUIDE, SETTER):
                 for field, change in FIELD_CHANGES.items():
                     with self.subTest(version=version, tool=name, field=field):
                         peer = DashboardPeer(version)
                         peer.tools = changed(peer.tools, name, change)
-                        await self.assert_guide_refused(peer)
+                        await self.assert_read_admitted(peer)
+                        self.assertNotIn(GUIDE, peer.names())
+                        self.assertNotIn(SETTER, peer.names())
 
     async def test_missing_or_duplicate_getter_fails_closed(self):
         for version in VERSIONS:
@@ -462,14 +457,15 @@ class DashboardExactAdmission(DashboardHarness):
                     peer.tools = edit(peer.tools, GETTER)
                     await self.assert_read_refused(peer)
 
-    async def test_missing_or_duplicate_guide_or_setter_refuses_writes(self):
+    async def test_missing_or_duplicate_guide_or_setter_no_longer_matters(self):
         for version in VERSIONS:
             for name in (GUIDE, SETTER):
                 for label, edit in (('missing', without), ('duplicate', duplicated)):
                     with self.subTest(version=version, tool=name, case=label):
                         peer = DashboardPeer(version)
                         peer.tools = edit(peer.tools, name)
-                        await self.assert_guide_refused(peer)
+                        await self.assert_read_admitted(peer)
+                        self.assertNotIn(SETTER, peer.names())
 
     async def test_extra_or_changed_unused_tool_is_tolerated(self):
         for version in VERSIONS:

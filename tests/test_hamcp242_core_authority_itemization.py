@@ -80,6 +80,7 @@ INPUT_SELECT = "core.typed_input_select_option_operation"
 SCRIPT_TRACE = "core.script_trace_read"
 HELPER_OPTIONS = "core.config_entry_helper_options_operation"
 DASHBOARD_METADATA = "core.dashboard_metadata_operation"  # HAMCP-106
+DASHBOARD_CONFIGURATION = "core.dashboard_configuration_operation"  # HAMCP-641
 SCENE_CONFIGURATION = "core.scene_configuration_operation"  # HAMCP-071 seq 16
 HELPER_VALUE = "core.typed_helper_value_operation"  # HAMCP-311 (signed-only)
 MARKETPLACE = "core.marketplace_read"  # HAMCP-290 (dormant, no sequence names it)
@@ -171,6 +172,13 @@ EXPECTED_LIVE_WITHHELD = [
     # HAMCP-329/298: dormant created-helper delete; no static tool maps it.
     {
         "capability_id": CREATED_HELPER_DELETE,
+        "disposition": "unavailable",
+        "reason_code": MISSING,
+        "affected_tools": [],
+    },
+    # HAMCP-641: dormant native dashboard configuration save; no static tool maps it.
+    {
+        "capability_id": DASHBOARD_CONFIGURATION,
         "disposition": "unavailable",
         "reason_code": MISSING,
         "affected_tools": [],
@@ -562,8 +570,9 @@ class LiveCaseTests(_LiveCase):
                 # +1 HAMCP-231 dormant Thread/Matter topology read (likewise)
                 # +2 HAMCP-329/298 dormant created-object profiles
                 # +1 HAMCP-346 dormant storage-collection helper settings updates
-                "unavailable_count": 13,
-                "withheld_count": 13,
+                # +1 HAMCP-641 native dashboard configuration save (no sequence names it)
+                "unavailable_count": 14,
+                "withheld_count": 14,
             },
         )
         self.assertEqual(projection["withheld_capabilities"], EXPECTED_LIVE_WITHHELD)
@@ -581,7 +590,8 @@ class LiveCaseTests(_LiveCase):
         # These eleven withheld profiles are still refused (HAMCP-290: + Marketplace;
         # HAMCP-297: + device configuration; HAMCP-231: + Thread/Matter topology).
         for capability in (
-            INPUT_SELECT, SCRIPT_TRACE, HELPER_OPTIONS, DASHBOARD_METADATA, SCENE_CONFIGURATION,
+            INPUT_SELECT, SCRIPT_TRACE, HELPER_OPTIONS, DASHBOARD_METADATA, DASHBOARD_CONFIGURATION,
+            SCENE_CONFIGURATION,
             HELPER_VALUE, MARKETPLACE, DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY,
             STORAGE_HELPER,  # HAMCP-346
         ):
@@ -597,7 +607,9 @@ class LiveCaseTests(_LiveCase):
         # HAMCP-134: nor the dormant security metadata read.
         # HAMCP-297: nor the dormant device configuration profile.
         # HAMCP-231: nor the dormant Thread/Matter topology read.
-        self.assertEqual(projection["compatible_count"], 30)
+        # HAMCP-641: the native dashboard configuration profile is admitted by
+        # capability checks here, so it is the 31st compatible profile.
+        self.assertEqual(projection["compatible_count"], 31)
         # HAMCP-329/298: + 2 dormant created-object profiles.
         # HAMCP-346: + the dormant storage-collection helper profile.
         self.assertEqual(projection["withheld_count"], 9)  # HAMCP-231: + thread/matter topology
@@ -632,7 +644,8 @@ class LiveCaseTests(_LiveCase):
         # HAMCP-134: and the dormant security metadata read.
         # HAMCP-297: and the dormant device configuration profile.
         # HAMCP-231: and the dormant Thread/Matter topology read.
-        self.assertEqual(projection["compatible_count"], 31)
+        # HAMCP-641: + the native dashboard configuration profile (32nd).
+        self.assertEqual(projection["compatible_count"], 32)
         # HAMCP-329/298: + 2 dormant created-object profiles.
         # HAMCP-346: + the dormant storage-collection helper profile.
         self.assertEqual(projection["compatible_count"] + 8, len(CORE_RUNTIME_CAPABILITY_PROFILES))  # HAMCP-231: + thread/matter topology

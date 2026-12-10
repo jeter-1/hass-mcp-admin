@@ -864,6 +864,7 @@ CLIENT_ERROR_NAMES = frozenset({
     "DashboardFoundationError",
     "DashboardMetadataContractError",
     "DashboardMetadataRefusal",
+    "DashboardSaveError",
     "DashboardTransportError",
     "Deferred",
     "DependencyFenceError",

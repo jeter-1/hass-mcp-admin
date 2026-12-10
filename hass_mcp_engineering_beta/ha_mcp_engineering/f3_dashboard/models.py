@@ -57,22 +57,23 @@ class DashboardInventoryRow:
 
 @dataclass(frozen=True)
 class DashboardProviderAuthority:
-    """Exact binary-owned dashboard provider authority for one catalog."""
+    """Exact binary-owned native Core dashboard authority (HAMCP-641).
+
+    The ha-mcp server, source commit, image digest, attestation, constraint and
+    catalog fingerprints of the earlier model are gone: the governed path no
+    longer touches ha-mcp.  ``compatibility_entry`` names the compiled Core
+    capability profile; ``getter_contract_hash`` and ``setter_contract_hash``
+    are that read profile's and the save profile's contract fingerprints.
+    """
 
     model: str
     provider_slug: str
-    server_name: str
     upstream_version: str
     protocol_version: str
     compatibility_entry: str
-    source_commit: str
-    image_index_digest: str
     contract_family: str
-    dashboard_attestation_fingerprint: str
-    compiled_constraints_fingerprint: str
     getter_contract_hash: str
     setter_contract_hash: str
-    catalog_fingerprint: str
     provider_generation: str
     session_binding_model: str
     evidence_hash: str
@@ -245,16 +246,18 @@ class AtomicityDecision:
 
 @dataclass(frozen=True)
 class ProviderRuntimeEvidence:
+    """What the native save admission compares (HAMCP-641).
+
+    ``upstream_version`` is the observed Core release; ``compatibility_entry``
+    the compiled capability profile; ``contract_fingerprint`` that profile's
+    contract fingerprint.  The setter is Core's own ``lovelace/config/save``.
+    """
+
     upstream_version: str
     protocol_version: str
     compatibility_entry: str
-    source_commit: str
     tool_name: str
-    input_schema_fingerprint: str
-    annotation_fingerprint: str
-    description_fingerprint: str
-    output_contract_fingerprint: str
-    runtime_contract_fingerprint: str
+    contract_fingerprint: str
     policy_classification: str
 
 

@@ -230,8 +230,6 @@ def check(hits, entries, window):
 # each must be a gate or pin with a basis, never history.
 SELECTORS = (
     ("fan/contracts.py", "CORE_VERSION"),
-    ("f3_dashboard/constants.py", "SUPPORTED_UPSTREAM_VERSIONS"),
-    ("f3_dashboard/provider.py", "EXACT_CONTRACTS"),
     ("providers/ha_2026_8_device_compatibility.py", "ADAPTER_IDS_BY_HA_VERSION"),
     ("providers/ha_2026_8_device_compatibility.py", "REVIEWED_UPSTREAM_VERSIONS"),
 )
@@ -239,8 +237,6 @@ SELECTORS = (
 HISTORY_ROWS = frozenset({
     ("capabilities.py", "_platform_read_profile"),
     ("clients/ha_mcp_endpoint.py", "UPSTREAM_CATALOG_MODE_OPERATOR_MESSAGE"),
-    ("f3_dashboard/atomicity.py", "HOME_ASSISTANT_RELEASE"),
-    ("f3_dashboard/atomicity.py", "UPSTREAM_SOURCE_COMMITS"),
     ("providers/upstream_history_9_1.py", "PROJECTION_ID"),
     ("providers/upstream_reads_9_1_config.py", "GROUP_FIELDS_UNAVAILABLE_WARNING"),
     ("providers/upstream_reads_9_1_config.py", "TEMPLATE_FIELDS_UNAVAILABLE_WARNING"),

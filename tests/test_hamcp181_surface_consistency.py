@@ -33,6 +33,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 import tests.test_f3_runtime_integration as integration  # noqa: E402
 import tests.test_hamcp177_dashboard_write_admission as dashboard  # noqa: E402
+from tests.test_hamcp181_proven_no_call_producers import at_intent  # noqa: E402
 from tests.hamcp069a_entity_fixtures import EntityMetadataServiceTestCase  # noqa: E402
 import tests.test_beta37_exact_helper_state as helper_state  # noqa: E402
 from tests.test_hamcp181_dispatch_facts import (  # noqa: E402
@@ -169,23 +170,26 @@ class DashboardNotSentSurfaceTests(_CounterBasisMixin, dashboard.Harness):
     """The Codex R2 probe and the late-drift variant on every public reader."""
 
     async def core_retirement(self, name="plans"):
-        peer = dashboard.DashboardPeer(dashboard.catalog(dashboard.EXTRAS))
+        peer = dashboard.peer()
         _p, service, runtime, created = await self.planned(peer, name)
-        self.telemetry.core_dispatch_authorizer = self.authorizer
 
-        async def retire(count):
+        def retire():
             self.core_ok = False
-        peer.hooks[dashboard.GUIDE] = retire
-        result = await service.apply(created["plan_id"], created["plan_hash"])
+        # The retirement lands after the intent is recorded, before the send.
+        with at_intent(retire):
+            result = await service.apply(created["plan_id"], created["plan_hash"])
         self.assertNotIn(dashboard.SETTER, peer.names())
         return peer, service, runtime, created, result
 
     async def late_drift(self, name):
-        peer = dashboard.DashboardPeer(dashboard.catalog(dashboard.EXTRAS))
+        peer = dashboard.peer()
         _p, service, runtime, created = await self.planned(peer, name)
-        peer.tools_after_guide = dashboard.drifted(
-            dashboard.catalog(dashboard.EXTRAS), dashboard.SETTER, "inputSchema")
-        result = await service.apply(created["plan_id"], created["plan_hash"])
+
+        def drift():
+            # Core's version moves under the planned authority evidence.
+            peer.core_runtime.current_observation.version = "2026.12.1"
+        with at_intent(drift):
+            result = await service.apply(created["plan_id"], created["plan_hash"])
         self.assertNotIn(dashboard.SETTER, peer.names())
         return peer, service, runtime, created, result
 
