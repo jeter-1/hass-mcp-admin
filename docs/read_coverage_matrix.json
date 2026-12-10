@@ -3595,7 +3595,7 @@
    "name": "Entity registry (metadata, availability, exposure)",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-50 ids per call, or unique_id, resolved in full and paged by limit) or ha_get_entity. Mutation profiles are runtime-only and only signed for Core 2026.10.x. HAMCP-645: list_dead_entities reads the restored-unavailable and registered-without-state entities natively.",
+   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-100 ids per call, or unique_id, resolved in full and paged by limit) or ha_get_entity. Mutation profiles are runtime-only and only signed for Core 2026.10.x. HAMCP-645: list_dead_entities reads the restored-unavailable and registered-without-state entities natively.",
    "read_paths": [
     {
      "tool": "list_entity_registry",
@@ -3603,7 +3603,7 @@
      "purpose_binding": "DIRECT_HA_READ_POLICIES bounded_entity_registry_read",
      "admission": "transitional_direct exception; signed:core.non_device_registry_read compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1); an exact lookup also requires core.basic_websocket_read and core.direct_device_registry_read (static_tool_requirements, HAMCP-592)",
      "completeness": "partial",
-     "detail": "Slim projection only: entity_id, name, platform, device_id, area_id, disabled_by, hidden_by, entity_category (HAMCP-578); substring filter and caller limit (default 100, no validated maximum in the function). List mode omits labels, categories, aliases, icon, config_entry_id, unique_id. Not listed in CAPABILITY_PROVIDER_MATRIX. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508). HAMCP-592 A1 exact lookup: entity_ids (1-50) or unique_id (domain and platform narrow it), not combined with query, returns the full registry row (registry_name, aliases, categories, device_class, labels, unique_id, config_entry_id, effective area and floor, label_names) with options limited to a closed display/unit/assistant-exposure allowlist (options_withheld counts the rest); errors names the ids with no entry.",
+     "detail": "Slim projection only: entity_id, name, platform, device_id, area_id, disabled_by, hidden_by, entity_category (HAMCP-578); substring filter and caller limit (default 100, no validated maximum in the function). List mode omits labels, categories, aliases, icon, config_entry_id, unique_id. Not listed in CAPABILITY_PROVIDER_MATRIX. Returns `returned`, `total` (every match) and `truncated` (HAMCP-508). HAMCP-592 A1 exact lookup: entity_ids (1-100, HAMCP-601 D43) or unique_id (domain and platform narrow it), not combined with query, returns the full registry row (registry_name, aliases, categories, device_class, labels, unique_id, config_entry_id, effective area and floor, label_names) with options limited to a closed display/unit/assistant-exposure allowlist (options_withheld counts the rest); errors names the ids with no entry.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -3791,7 +3791,7 @@
      "id": "RCG-053",
      "missing": "Entity registry list richness (labels/categories/aliases) in bulk",
      "requirement_type": "feature_work",
-     "requirement": "list_entity_registry list mode projects only 8 fields (entity_category added by HAMCP-578). HAMCP-592 A1 returns the full row by exact lookup (entity_ids, 1-50 ids per call, or unique_id, resolved in full and paged by limit); a bulk label/category/alias inventory across the whole registry still needs a wider bounded list projection or a delegated paged read.",
+     "requirement": "list_entity_registry list mode projects only 8 fields (entity_category added by HAMCP-578). HAMCP-592 A1 returns the full row by exact lookup (entity_ids, 1-100 ids per call, or unique_id, resolved in full and paged by limit); a bulk label/category/alias inventory across the whole registry still needs a wider bounded list projection or a delegated paged read.",
      "register": [],
      "refs": [
       {
@@ -5587,7 +5587,7 @@
      "purpose_binding": "bounded_entity_history_read",
      "admission": "native; core.basic_rest_read compiled-active; source=\"statistics\" also requires core.basic_websocket_read (static_tool_requirements, HAMCP-592)",
      "completeness": "partial",
-     "detail": "REST /history/period; hours<=168; minimal flag; bounded entities and size. HAMCP-592 A2: entity_ids (1-8), start_time/end_time (at most 168 hours), significant_changes_only, limit/offset per entity, order and fields return the structured reply (entities with states and paging; Core's UTC times with a local copy; metadata.home_assistant_timezone, null when the zone cannot be read). source=\"statistics\" reads the recorder's long-term statistics through the get_statistics reader, refused before any read while the statistics policy does not admit it, 1-8 ids, at most 168 hours and 10,000 planned rows. A row too large for any page is skipped and its offset named in the entity's omitted_offsets.",
+     "detail": "REST /history/period; hours<=168; minimal flag; bounded entities and size. HAMCP-592 A2: entity_ids (1-8), start_time/end_time (at most 168 hours; each also takes a relative form such as 24h, 7d or 2w, HAMCP-601 D43), significant_changes_only, limit/offset per entity, order and fields return the structured reply (entities with states and paging; Core's UTC times with a local copy; metadata.home_assistant_timezone, null when the zone cannot be read). source=\"statistics\" reads the recorder's long-term statistics through the get_statistics reader, refused before any read while the statistics policy does not admit it, 1-8 ids, at most 168 hours and 10,000 planned rows. A row too large for any page is skipped and its offset named in the entity's omitted_offsets.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",

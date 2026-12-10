@@ -39,7 +39,7 @@ automation not found and native returns the loaded config (``config_source``
 ``loaded``).
 
 HAMCP-582 (2.14.0 B6) closes the gaps HAMCP-541 named, except ``validation``
-(the repairs read stays a named gap). ``get_entity`` takes a list of up to 50
+(the repairs read stays a named gap). ``get_entity`` takes a list of up to 100
 ids and the ``fields`` and ``attribute_keys`` filters. ``get_automation_config``
 serves ``config_hash`` (only over a stored body the reply does not redact),
 the entity registry row, the category in metadata (not in Core's document),
@@ -114,7 +114,7 @@ STATE_SINGLE = {
     "metadata.timestamp_format": ("metadata.timestamp_format", EQUIVALENT),
     **{count: (None, ACCEPTED) for count in COUNTS},
 }
-# Pair 1, a list of entities (HAMCP-582: up to 50 ids). ``data.states`` is
+# Pair 1, a list of entities (HAMCP-582: up to 50 ids, D43: up to 100). ``data.states`` is
 # compared per record, the way the single rows map the timestamps.
 STATE_BULK = {
     "data.count": ("data.count", PARITY),
@@ -182,7 +182,7 @@ GAP_ROWS = {
 # HAMCP-582 (2.14.0 B6): how each gap HAMCP-541 named was closed. Each is
 # pinned below. Where native differs by Josh's B6 decision the entry says so.
 CLOSED = {
-    "bulk_read": "parity for a list of up to 50 ids (ha-mcp takes 100; B6: up to 50)",
+    "bulk_read": "parity for a list of up to 100 ids (ha-mcp takes 100; D43: up to 100)",
     "fields_filter": "parity",
     "attribute_keys_filter": "parity",
     "timezone_metadata": "equivalent",
@@ -498,12 +498,12 @@ class Pair1StateTests(ent.ParityBase):
 
     async def test_native_refuses_before_any_core_call(self):
         # HAMCP-582: invalid ids, non-string ids, an empty list and more than
-        # 50 ids are refused before any read.
+        # 100 ids are refused before any read.
         cases = {
             "invalid_id": (["light.synthetic_lamp", "not an entity"], "invalid_request", "invalid_identifier"),
             "non_string_id": (["light.synthetic_lamp", 7], "validation_failure", "not_a_string_list"),
             "empty_list": ([], "validation_failure", "count_out_of_range"),
-            "over_50": ([f"light.synthetic_{n}" for n in range(51)], "validation_failure", "count_out_of_range"),
+            "over_100": ([f"light.synthetic_{n}" for n in range(101)], "validation_failure", "count_out_of_range"),
             "invalid_json": ('["light.synthetic_lamp"', "validation_failure", "invalid_json"),
         }
         for name, (entity_ids, code, reason) in cases.items():
@@ -514,12 +514,12 @@ class Pair1StateTests(ent.ParityBase):
                 self.assertEqual(reply["error_code"], code)
                 self.assertEqual(reply["details"]["reason"], reason)
                 rest.assert_not_awaited()
-        # Fifty ids are read.
+        # One hundred ids are read.
         reply, rest = await native(
-            lambda: compatibility.get_entity([f"light.synthetic_{n}" for n in range(50)]),
-            states={f"light.synthetic_{n}": self.SINGLE["data"] for n in range(50)})
+            lambda: compatibility.get_entity([f"light.synthetic_{n}" for n in range(100)]),
+            states={f"light.synthetic_{n}": self.SINGLE["data"] for n in range(100)})
         self.assertTrue(reply["success"], reply)
-        self.assertEqual(reply["data"]["count"], 50)
+        self.assertEqual(reply["data"]["count"], 100)
 
     async def test_missing_entity_error_is_parity(self):
         delegated = await self.call("ha_get_state", {"entity_id": "light.synthetic_absent"},
