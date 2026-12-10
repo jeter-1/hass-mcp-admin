@@ -580,6 +580,8 @@ class Beta26PublicCompatibilityTests(unittest.TestCase):
         schemas["get_logbook"] = without_hamcp294_inputs(self, schemas["get_logbook"])
         from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs  # + HAMCP-475, HAMCP-518
         schemas["get_audit_log"] = without_hamcp518_and_475_inputs(self, schemas["get_audit_log"])
+        from hamcp673_descriptor_changes import without_hamcp673_schema_changes  # + HAMCP-673
+        schemas = without_hamcp673_schema_changes(self, schemas)
         from hamcp582_descriptor_changes import without_hamcp582_schema_changes  # + HAMCP-582
         schemas = without_hamcp582_schema_changes(self, schemas)
         from hamcp592_descriptor_changes import without_hamcp592_schema_changes  # + HAMCP-592

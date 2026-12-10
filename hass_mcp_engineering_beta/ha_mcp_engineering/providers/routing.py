@@ -672,7 +672,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_device_registry_read",
         "capability": ProviderCapability.DEVICE_REGISTRY_READ.value,
         "access": "read",
-        "justification": "Device relationships require bounded read-only device-registry enumeration.",
+        "justification": "Device relationships require bounded read-only device-registry enumeration; an exact lookup that opts in (include_matter_diagnostics=true) adds one bounded read-only matter/node_diagnostics WebSocket read for that Matter node.",
     },
     "list_entity_registry": {
         "policy_id": "bounded_entity_registry_read",

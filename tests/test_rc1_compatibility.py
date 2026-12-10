@@ -176,6 +176,8 @@ class RC1PublicContractTests(unittest.TestCase):
         schemas["get_logbook"] = without_hamcp294_inputs(self, schemas["get_logbook"])
         from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs  # + HAMCP-475, HAMCP-518
         schemas["get_audit_log"] = without_hamcp518_and_475_inputs(self, schemas["get_audit_log"])
+        from hamcp673_descriptor_changes import without_hamcp673_schema_changes  # + HAMCP-673
+        schemas = without_hamcp673_schema_changes(self, schemas)
         from hamcp582_descriptor_changes import without_hamcp582_schema_changes  # + HAMCP-582
         schemas = without_hamcp582_schema_changes(self, schemas)
         from hamcp592_descriptor_changes import without_hamcp592_schema_changes  # + HAMCP-592
@@ -576,6 +578,12 @@ class RC1PublicContractTests(unittest.TestCase):
                 "get_history",
                 "Bounded exact entity history requires the Home Assistant history API.",
                 "native get_statistics policy admits them",
+            ),
+            # HAMCP-673 (D32): the exact-lookup Matter opt-in's bounded read.
+            (
+                "list_devices",
+                "Device relationships require bounded read-only device-registry enumeration.",
+                "matter/node_diagnostics WebSocket read",
             ),
             # HAMCP-646: the render_template justification names the bounded listener read.
             (

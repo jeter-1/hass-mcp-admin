@@ -927,6 +927,14 @@ def static_tool_requirements(
         # entity registry. A malformed value keeps the full set; the call
         # itself is refused.
         requirements = (*requirements, "core.non_device_registry_read")
+        if (arguments.get("include_matter_diagnostics") is True
+                and (arguments.get("device_id") or arguments.get("entity_id"))):
+            # HAMCP-673 (D32): the opt-in reads one node over the WebSocket
+            # (matter/node_diagnostics). The per-call authorizer commits and
+            # revalidates the leases named here and never checks which command
+            # is dispatched, so the call holds the capability it uses. An
+            # opt-in without an exact lookup is refused and reads nothing.
+            requirements = (*requirements, "core.basic_websocket_read")
 
     elif (tool_name in ("list_automation_traces", "get_automation_trace")
           and _automation_entity_form(arguments)):
