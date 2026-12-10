@@ -32,8 +32,11 @@ PLAN_HASH = "c" * 64
 RECEIPT = "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd"
 RECEIPT_SHA256 = hashlib.sha256(RECEIPT.encode()).hexdigest()
 # HAMCP-641 R3: Core's lovelace_updated count of native saves, from a live feed.
-NO_SAVES = {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True}
-ONE_SAVE = {"native_saves": 1, "native_saves_any": 1, "native_saves_since_plan": 1, "save_feed_live": True}
+NO_SAVES = {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True,
+            "native_save_commands": 0, "native_save_commands_any": 0, "save_relay_live": True}
+ONE_SAVE = {"native_saves": 1, "native_saves_any": 1, "native_saves_since_plan": 1, "save_feed_live": True,
+            "native_save_commands": 1, "native_save_commands_any": 1, "native_save_commands_since_plan": 1,
+            "save_relay_live": True}
 
 
 def version_of(case: str) -> str:
