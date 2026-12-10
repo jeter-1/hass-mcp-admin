@@ -1565,6 +1565,48 @@ class ContradictoryEnvelopeFlowTests(FlowHarness):
                                                                           field: "synthetic"}))))
 
 
+class NativeSavePolicyTests(unittest.TestCase):
+    """HAMCP-641 R3: ``_native_save_problem`` judged on its own, one condition at a time."""
+
+    def readback(self, **overrides):
+        base = {"native_saves": 1, "native_saves_any": 1, "save_feed_live": True}
+        base.update(overrides)
+        return base
+
+    def test_control_exactly_the_expected_count_with_a_live_feed_passes(self):
+        self.assertIsNone(governed._native_save_problem(self.readback(), 1))
+        self.assertIsNone(governed._native_save_problem(
+            self.readback(native_saves=0, native_saves_any=0), 0))
+
+    def test_a_dead_feed_fails_even_when_the_counts_look_right(self):
+        for live in (False, None, "yes", 1):
+            with self.subTest(live=live):
+                self.assertIn("not live", governed._native_save_problem(self.readback(save_feed_live=live), 1))
+                self.assertIn("not live", governed._native_save_problem(
+                    self.readback(native_saves=0, native_saves_any=0, save_feed_live=live), 0))
+
+    def test_a_save_to_any_other_dashboard_fails_even_when_the_governed_count_is_right(self):
+        self.assertIsNotNone(governed._native_save_problem(
+            self.readback(native_saves=0, native_saves_any=1), 0))
+        self.assertIsNotNone(governed._native_save_problem(
+            self.readback(native_saves=1, native_saves_any=2), 1))
+
+    def test_a_count_that_is_missing_wrong_or_not_an_int_fails(self):
+        for key in ("native_saves", "native_saves_any"):
+            for value in (None, 0, 2, True, 1.0, "1"):
+                if value == 1 and type(value) is int:
+                    continue
+                with self.subTest(key=key, value=value):
+                    self.assertIsNotNone(governed._native_save_problem(self.readback(**{key: value}), 1))
+
+    def test_the_count_since_the_plan_must_match_when_reported(self):
+        self.assertIsNone(governed._native_save_problem(self.readback(native_saves_since_plan=1), 1))
+        for value in (0, 2, None):
+            with self.subTest(since_plan=value):
+                self.assertIsNotNone(governed._native_save_problem(
+                    self.readback(native_saves_since_plan=value), 1))
+
+
 class StageProxy(FakeProxy):
     def __init__(self):
         super().__init__()
