@@ -963,10 +963,16 @@ class FakeDashboardSession:
             err = self.bad == "list"
         elif name == "get_dashboard_config":
             self.gets += 1
+            if self.gets > 1 and self.save_fault == "rejected_verify_config":
+                self.save(governed.DASHBOARD_URL_PATH, rejected=True)
             data = {"configuration": governed.SEED_CONFIG if self.gets == 1 else governed.PATCHED_CONFIG,
                     "config_hash": "0" * 16}
             err = (self.gets == 1 and self.bad == "seed_config") or (self.gets > 1 and self.bad in ("config", "both"))
         elif name == "create_dashboard_update_plan":
+            if self.save_fault == "rejected_planning":
+                self.save(governed.DASHBOARD_URL_PATH, rejected=True)
+            if self.save_fault == "planning":
+                self.save(governed.DASHBOARD_URL_PATH)
             data = {"plan_id": ev.PLAN_ID, "plan_hash": ev.PLAN_HASH, "status": "awaiting_approval"}
         elif name == "get_change_plan":
             self.plan_reads += 1
@@ -1002,6 +1008,8 @@ class FakeDashboardSession:
             self.task_reads += 1
             data = {"state": "succeeded_verified", "terminal": True}
             polled = self.accepted and self.task_reads == 1
+            if not polled and self.save_fault == "rejected_verify_task":
+                self.save(governed.DASHBOARD_URL_PATH, rejected=True)
             err = (self.bad == "poll" and polled) or (not polled and self.bad in ("task", "both"))
         else:
             raise AssertionError(name)
@@ -1012,7 +1020,14 @@ class FakeDashboardSession:
 
 
 class FakeCoreSocket:
+    """The lane's direct Core socket; ``during`` runs inside the Core readback (a save sent while it is read)."""
+
+    def __init__(self, during=None):
+        self.during = during
+
     async def command(self, request):
+        if self.during is not None:
+            self.during()
         return copy.deepcopy(governed.PATCHED_CONFIG)
 
 
@@ -1158,8 +1173,10 @@ class FlowHarness(Harness):
         async def host_probe(_plan_id):
             return 403
 
-        flow = governed.dashboard_flow(plan, stage, session, proxy, FakeCoreSocket(), ingress, host_probe, feed,
-                                       carrier)
+        during = (lambda: session.save(governed.DASHBOARD_URL_PATH, rejected=True)) \
+            if save_fault == "rejected_verify_core" else None
+        flow = governed.dashboard_flow(plan, stage, session, proxy, FakeCoreSocket(during), ingress, host_probe,
+                                       feed, carrier)
         with unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
             asyncio.run(governed.guarded(plan, stage.dashboard_case, flow))
         return self.pipeline(evidence, configuration=stage.configuration), evidence, session
@@ -1324,16 +1341,67 @@ class EnvelopeFlowTests(FlowHarness):
         applied = evidence[DASH]["operations"][-1]["readback"]
         self.assertEqual((applied["native_save_commands"], applied["native_save_commands_any"]), (1, 2))
 
+    def test_a_rejected_save_during_planning_then_the_authorized_save_fails_the_case_and_the_manifest_gate(self):
+        # Codex r3 probe 1: before the window moved, one rejected save sent while the plan was created fell
+        # before the first mark, and the later authorized save made the apply read exactly one.
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="rejected_planning")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_plan")
+        planned = evidence[DASH]["operations"][-1]["readback"]
+        self.assertEqual((planned["native_saves_any"], planned["native_save_commands_any"]), (0, 1))
+        self.assertEqual(result["gate_code"], 1)
+
+    def test_an_accepted_save_during_planning_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="planning")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_plan")
+        self.assertEqual(result["gate_code"], 1)
+
+    def test_an_authorized_save_then_a_rejected_extra_during_verification_fails_the_case_and_the_gate(self):
+        # Codex r3 probe 2: the final count used to be taken before the task read and both readbacks.
+        for fault, accepted in (("rejected_verify_task", False), ("rejected_verify_task", True),
+                                ("rejected_verify_config", False), ("rejected_verify_core", False)):
+            with self.subTest(fault=fault, accepted=accepted):
+                self.setUp()
+                result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault=fault,
+                                                                accepted=accepted)
+                self.assert_failed_at(result, evidence, DASH, "dashboard_core_readback")
+                applied = next(r for r in evidence[DASH]["operations"] if r["id"] == "dashboard_apply")["readback"]
+                self.assertEqual((applied["native_saves_any"], applied["native_save_commands_any"]), (1, 1))
+                final = evidence[DASH]["operations"][-1]["facts"]
+                self.assertEqual((final["native_saves_any"], final["native_save_commands_any"]), (1, 2))
+                self.assertEqual(result["gate_code"], 1)
+
+    def test_the_final_count_follows_the_core_readback_and_equals_the_one_approved_save(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE)
+        self.assert_accepted(result, DASH)
+        operations = evidence[DASH]["operations"]
+        self.assertEqual(operations[-1]["id"], "dashboard_core_readback")
+        final = operations[-1]["facts"]
+        self.assertEqual((final["native_saves"], final["native_saves_any"], final["native_save_commands"],
+                          final["native_save_commands_any"]), (1, 1, 1, 1))
+        planned = next(r for r in operations if r["id"] == "dashboard_plan")["readback"]
+        self.assertEqual((planned["native_saves_any"], planned["native_save_commands_any"]), (0, 0))
+
+    def test_a_final_count_that_is_missing_wrong_or_unobserved_fails_the_core_readback(self):
+        good = dict(ev.FINAL_SAVES)
+        self.assertIsNone(governed._native_save_problem(good, 1))
+        for label, change in (("no count", {"native_save_commands_any": None}),
+                              ("extra command", {"native_save_commands_any": 2}),
+                              ("extra event", {"native_saves_any": 2}), ("zero", {"native_save_commands": 0}),
+                              ("relay dead", {"save_relay_live": False}), ("feed dead", {"save_feed_live": False}),
+                              ("bool", {"native_saves": True})):
+            with self.subTest(label=label):
+                self.assertIsNotNone(governed._native_save_problem(dict(good, **change), 1))
+
     def test_an_unobserved_relay_fails_closed_never_reads_as_zero_save_commands(self):
         for relay in ("dead", "broken", "missing"):
             with self.subTest(relay=relay):
                 self.setUp()
                 result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, relay=relay)
-                self.assert_failed_at(result, evidence, DASH, "dashboard_apply_before_approval_refused")
-                refused = next(r for r in evidence[DASH]["operations"]
-                               if r["id"] == "dashboard_apply_before_approval_refused")["readback"]
-                self.assertIsNone(refused["native_save_commands"])
-                self.assertIs(refused["save_relay_live"], False)
+                # The window opens before planning, so the first count-bearing operation is the plan.
+                self.assert_failed_at(result, evidence, DASH, "dashboard_plan")
+                planned = next(r for r in evidence[DASH]["operations"] if r["id"] == "dashboard_plan")["readback"]
+                self.assertIsNone(planned["native_save_commands"])
+                self.assertIs(planned["save_relay_live"], False)
                 self.assertEqual(result["gate_code"], 1)
 
     def test_an_unobserved_save_window_fails_closed_never_reads_as_zero_saves(self):
@@ -1341,11 +1409,10 @@ class EnvelopeFlowTests(FlowHarness):
             with self.subTest(events=events):
                 self.setUp()
                 result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, events=events)
-                self.assert_failed_at(result, evidence, DASH, "dashboard_apply_before_approval_refused")
-                refused = next(r for r in evidence[DASH]["operations"]
-                               if r["id"] == "dashboard_apply_before_approval_refused")
-                self.assertIsNone(refused["readback"]["native_saves"])
-                self.assertIs(refused["readback"]["save_feed_live"], False)
+                self.assert_failed_at(result, evidence, DASH, "dashboard_plan")
+                planned = next(r for r in evidence[DASH]["operations"] if r["id"] == "dashboard_plan")
+                self.assertIsNone(planned["readback"]["native_saves"])
+                self.assertIs(planned["readback"]["save_feed_live"], False)
 
     # -- Codex's typed demonstration: duplicate_MCP_error
     def test_codex_typed_duplicate_error_91_only_not_accepted(self):

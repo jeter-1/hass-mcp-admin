@@ -251,7 +251,7 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
             return "plan identity is not bound"
         if _plan_status(readback) != "awaiting_approval":
             return "readback: get_change_plan is not awaiting_approval"
-        return None
+        return _native_save_problem(readback, 0)
     if op == "dashboard_apply_before_approval_refused":
         if facts.get("success") is not False or not facts.get("error_code"):
             return "apply before approval was not refused"
@@ -311,7 +311,7 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
     if op == "dashboard_core_readback":
         if facts.get("expected") != context.get("patched_config") or readback != facts.get("expected"):
             return "readback mismatch: Core lovelace/config is not the patched configuration"
-        return None
+        return _native_save_problem(facts, 1)
     return "unknown operation"
 
 
@@ -1536,6 +1536,26 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
                                            if isinstance(response, dict) and "success" in response else None})
             raise LaneFailure(op + "_not_verified")
 
+    # One observation window for the whole case (HAMCP-641 R3): it opens here, after the fixture setup and
+    # before the first Engineering call, and its final count is taken after the last readback.  Saves an earlier
+    # stage made are before this mark and stay outside it.
+    def save_marks() -> tuple[int, int]:
+        return (events.mark_saves() if events is not None else 0, relay.mark_commands() if relay is not None else 0)
+
+    async def saves(since: tuple[int, int]) -> dict[str, Any]:
+        # An absent or dead feed or relay leaves its counts None; the checker refuses that as unobserved.
+        counts = {"native_saves": None, "native_saves_any": None, "save_feed_live": False}
+        if events is not None:
+            await events.settle()
+            counts = events.save_counts(since[0], DASHBOARD_URL_PATH)
+        return dict(counts, **(relay.command_counts(since[1], DASHBOARD_URL_PATH) if relay is not None else
+                               {"native_save_commands": None, "native_save_commands_any": None,
+                                "save_relay_live": False}))
+
+    if events is not None:
+        await events.settle()
+    flow_saves = save_marks()
+
     request, response = await mcp_call(session, "list_dashboards", {"limit": 100})
     listed = sorted({str(item.get("url_path")) for item in (find_key(data_of(response), "dashboards") or [])
                      if isinstance(item, dict) and item.get("url_path")})
@@ -1553,30 +1573,16 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
     data = data_of(response)
     plan_id, plan_hash = str(data.get("plan_id") or ""), str(data.get("plan_hash") or "")
     context["plan_hash"] = plan_hash
-    record("dashboard_plan", request, response, await plan_status(session, plan_id),
+    record("dashboard_plan", request, response, dict(await plan_status(session, plan_id), **await saves(flow_saves)),
            {"success": envelope_ok(response), "status": data.get("status"), "plan_id": plan_id,
             "plan_hash": plan_hash, "next_required_operation": data.get("next_required_operation")})
 
-    def save_marks() -> tuple[int, int]:
-        return (events.mark_saves() if events is not None else 0, relay.mark_commands() if relay is not None else 0)
-
-    async def saves(since: tuple[int, int]) -> dict[str, Any]:
-        # An absent or dead feed or relay leaves its counts None; the checker refuses that as unobserved.
-        counts = {"native_saves": None, "native_saves_any": None, "save_feed_live": False}
-        if events is not None:
-            await events.settle()
-            counts = events.save_counts(since[0], DASHBOARD_URL_PATH)
-        return dict(counts, **(relay.command_counts(since[1], DASHBOARD_URL_PATH) if relay is not None else
-                               {"native_save_commands": None, "native_save_commands_any": None,
-                                "save_relay_live": False}))
-
-    plan_saves = save_marks()
     mark = proxy.mark()
     request, response = await mcp_call(session, "apply_change_plan",
                                        {"plan_id": plan_id, "expected_plan_hash": plan_hash})
     record("dashboard_apply_before_approval_refused", request, response,
            dict(await plan_status(session, plan_id), setter_calls=calls(proxy.since(mark), SETTER_TOOL),
-                **await saves(plan_saves)),
+                **await saves(flow_saves)),
            {"success": response.get("success"), "error_code": response.get("error_code")})
 
     request, response = await mcp_call(session, "approve_change_plan",
@@ -1617,11 +1623,11 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
         if state in ("succeeded_verified", "failed", "verification_failed"):
             data = dict(data, status="applied" if state == "succeeded_verified" else state, task_state=state)
     window = proxy.since(mark)
-    # The window opens at the approved apply; ``since_plan`` also covers the approval steps, so a save
-    # sent between the refused and the approved apply is counted, never missed.
+    # The dedicated apply window opens at the approved apply; ``since_plan`` runs from the case's first call
+    # (planning and the approval steps included), so a save sent before the approved apply is never missed.
     record("dashboard_apply", request, response,
            dict({"setter_calls": calls(window, SETTER_TOOL)}, **await saves(apply_saves),
-                native_saves_since_plan=(since_plan := await saves(plan_saves))["native_saves_any"],
+                native_saves_since_plan=(since_plan := await saves(flow_saves))["native_saves_any"],
                 native_save_commands_since_plan=since_plan["native_save_commands_any"]),
            {"success": envelope_ok(response), "status": data.get("status"), "task_state": data.get("task_state"),
             "provider_dispatch_occurred": data.get("provider_dispatch_occurred"),
@@ -1642,7 +1648,9 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
 
     core_request = {"type": "lovelace/config", "url_path": DASHBOARD_URL_PATH, "force": True}
     config = await socket.command(core_request)
-    record("dashboard_core_readback", core_request, config, config, {"expected": PATCHED_CONFIG})
+    # The final count of the one window, after the task read, the Engineering readback and the Core readback.
+    record("dashboard_core_readback", core_request, config, config,
+           dict({"expected": PATCHED_CONFIG}, **await saves(flow_saves)))
 
 
 async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, core_url: str, token: str,

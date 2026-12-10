@@ -37,6 +37,8 @@ NO_SAVES = {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True,
 ONE_SAVE = {"native_saves": 1, "native_saves_any": 1, "native_saves_since_plan": 1, "save_feed_live": True,
             "native_save_commands": 1, "native_save_commands_any": 1, "native_save_commands_since_plan": 1,
             "save_relay_live": True}
+# The one observation window's final count, taken after the last readback: exactly the one approved save.
+FINAL_SAVES = {key: value for key, value in ONE_SAVE.items() if not key.endswith("_since_plan")}
 
 
 def version_of(case: str) -> str:
@@ -67,7 +69,7 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
         "dashboard_get": {"readback": copy.deepcopy(governed.SEED_CONFIG),
                           "facts": {"success": True, "config_hash": "0123456789abcdef",
                                     "expected": copy.deepcopy(governed.SEED_CONFIG)}},
-        "dashboard_plan": {"readback": dict(awaiting),
+        "dashboard_plan": {"readback": dict(awaiting, **NO_SAVES),
                            "facts": {"success": True, "status": "awaiting_approval", "plan_id": PLAN_ID,
                                      "plan_hash": PLAN_HASH}},
         "dashboard_apply_before_approval_refused": {
@@ -95,7 +97,8 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
                                        "expected": copy.deepcopy(governed.PATCHED_CONFIG),
                                        "task_read_ok": True, "config_read_ok": True}},
         "dashboard_core_readback": {"readback": copy.deepcopy(governed.PATCHED_CONFIG),
-                                    "facts": {"expected": copy.deepcopy(governed.PATCHED_CONFIG)}},
+                                    "facts": {"expected": copy.deepcopy(governed.PATCHED_CONFIG),
+                                              **FINAL_SAVES}},
     }
 
 
