@@ -1263,6 +1263,6 @@ Completeness: **partial**. Planned restarts/reloads only on admitted upstream; l
 | tool_catalog | 218 | `405f1c3862406004` |
 | reader_purposes | 6 | `227ac2c142a77006` |
 | core_profiles | 40 | `4d54ed5a32e45b98` |
-| provider_registry | 303 | `dcfaab593be58213` |
+| provider_registry | 303 | `a442190c813e9efd` |
 
 <!-- END GENERATED -->
