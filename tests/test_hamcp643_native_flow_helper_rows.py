@@ -531,6 +531,13 @@ class NoDelegatedDispatch(unittest.TestCase):
         self.assertEqual(text.count('metadata["subcall_route"] = "not_admitted"'), 1)
         self.assertNotIn('"admitted"', text.replace('"not_admitted"', ""))
 
+    def test_the_exact_image_acceptance_script_requires_the_not_admitted_route(self):
+        # The acceptance script's native ha_search check must demand exactly
+        # ``not_admitted`` (the constant above), not merely "anything but admitted".
+        text = (ROOT / "scripts" / "exact_image_read_gateway_acceptance.py").read_text(encoding="utf-8")
+        self.assertEqual(text.count('metadata.get("subcall_route") == "not_admitted"'), 1)
+        self.assertNotIn('metadata.get("subcall_route") !=', text)
+
     def test_the_runtime_binds_its_secrets_into_the_options_reader(self):
         # D37: ``tools/search.py`` hands the engine ``read_entry_options`` with
         # the runtime's known secrets bound; nothing else about the read is
