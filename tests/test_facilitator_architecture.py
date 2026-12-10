@@ -105,7 +105,7 @@ class RoutingPolicyTests(unittest.TestCase):
 
     def test_all_52_tools_have_a_deterministic_routing_policy(self):
         names = {item["tool"] for item in (*CAPABILITIES, *BETA_NATIVE_CAPABILITIES)}
-        self.assertEqual(len(names), 113)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
+        self.assertEqual(len(names), 115)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(set(TOOL_CAPABILITY_POLICY), names)
         self.assertNotIn(
             CapabilityRoute.UNSUPPORTED,
@@ -119,7 +119,7 @@ class RoutingPolicyTests(unittest.TestCase):
         ):
             decision = self.policy.resolve(capability)
             self.assertEqual(decision.route, CapabilityRoute.UPSTREAM_DASHBOARD)
-            self.assertEqual(decision.preferred_provider, "upstream_dashboard")
+            self.assertEqual(decision.preferred_provider, "direct_ha_api")
             self.assertEqual(decision.fallback_providers, ())
         self.assertFalse(StandardHaMcpGateway().available)
 

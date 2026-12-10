@@ -64,6 +64,11 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
 from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     RESERVED_TASK_STATES,
 )
+from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeOperationalProvider,
+    is_config_entry_id,
+    native_provider_evidence,
+)
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     APP_ACTION_TOOL,
     APP_READ_TOOL,
@@ -123,6 +128,10 @@ class LegacyGateway:
 
 
 def provider_evidence(operation: str) -> dict:
+    # HAMCP-644: reload and Home Assistant restart carry the code-owned native
+    # evidence; only the add-on restart still names ha-mcp.
+    if operation in ("controlled_reload", "restart_home_assistant"):
+        return native_provider_evidence(operation)
     constraints = {
         "controlled_reload": {
             "target_allowlist": [
@@ -218,6 +227,9 @@ def lifecycle_settings(endpoint: str) -> Settings:
 
 class FakeLifecycleGateway:
     def __init__(self) -> None:
+        # The code-owned native reload/restart provider (HAMCP-644); health
+        # only, since this fake dispatches without a WebSocket.
+        self.native = NativeOperationalProvider(None)
         self.dispatch_count = 0
         self.planning_count = 0
         self.verification_count = 0
@@ -280,6 +292,16 @@ class FakeLifecycleGateway:
                     "matching_entity_count": 1,
                 },
             }
+            if is_config_entry_id(target):
+                baseline["service"] = "homeassistant.reload_config_entry"
+                baseline["domain_evidence"] = {
+                    "kind": "config_entry",
+                    "entry_id": target,
+                    "integration_domain": "hue",
+                    "source": "user",
+                    "state_inventory_readable": True,
+                }
+                baseline["entry_state"] = "loaded"
         elif operation == "restart_addon":
             if target == "missing_addon":
                 raise LifecycleGatewayError("addon_not_found")
@@ -665,6 +687,74 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     self.service.plan_hash(persisted),
                     plan["plan_hash"],
                 )
+
+    async def test_config_entry_reload_plan_is_proposal_only_and_hash_bound(
+        self,
+    ):
+        entry_id = "01jabcdefghjkmnpqrstvwxyz0"
+        created = await self.service.create_config_entry_reload_plan(
+            entry_id=entry_id
+        )
+        plan = created["plan"]
+        self.assertTrue(created["proposal_only"])
+        self.assertFalse(created["provider_dispatch_occurred"])
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+        self.assertEqual(plan["approval_lifecycle"], "approval_not_requested")
+        persisted = self.repository.get(plan["plan_id"])
+        self.assertEqual(
+            self.service.plan_hash(persisted), plan["plan_hash"]
+        )
+        self.assertIn(entry_id, json.dumps(plan))
+        self.assertIn("reload_config_entry", json.dumps(plan))
+        self.assertNotIn("Living room", json.dumps(plan))
+        with self.assertRaises(GovernanceError) as raised:
+            await self.service.apply(plan["plan_id"], plan["plan_hash"])
+        self.assertEqual(
+            raised.exception.code, ErrorCode.EXTERNAL_APPROVAL_REQUIRED
+        )
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+
+    async def test_config_entry_reload_plan_refuses_malformed_entry_ids(self):
+        for value in ("automation", "short", "a" * 19, "A" * 25 + "_", "x" * 41, ""):
+            with self.subTest(value=value):
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service.create_config_entry_reload_plan(
+                        entry_id=value
+                    )
+                self.assertEqual(
+                    raised.exception.code, ErrorCode.INVALID_REQUEST
+                )
+        self.assertEqual(self.lifecycle.planning_count, 0)
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+
+    async def test_config_entry_reload_plan_surfaces_gateway_refusal(self):
+        self.lifecycle.mode = "unavailable"
+        with self.assertRaises(GovernanceError):
+            await self.service.create_config_entry_reload_plan(
+                entry_id="01jabcdefghjkmnpqrstvwxyz0"
+            )
+        self.assertEqual(self.lifecycle.dispatch_count, 0)
+
+    async def test_planning_refusals_name_their_reason_and_stage(self):
+        # E022: a planning refusal used to carry details {} and no reason.
+        cases = (
+            ("unavailable", "provider_unavailable"),
+            ("permission_failure", "permission_failure"),
+            ("service_unavailable", "service_unavailable"),
+        )
+        for mode, category in cases:
+            with self.subTest(mode=mode):
+                self.lifecycle.mode = mode
+                with self.assertRaises(GovernanceError) as raised:
+                    await self.service.create_reload_plan(
+                        reload_target="automation"
+                    )
+                details = raised.exception.details
+                self.assertEqual(details["failure_category"], category)
+                self.assertEqual(details["failure_stage"], "planning")
+                self.assertIs(details["provider_dispatch_occurred"], False)
+                self.assertIs(details["fallback_occurred"], False)
+                self.assertEqual(self.lifecycle.dispatch_count, 0)
 
     async def test_unapproved_restarts_never_attempt_apply_or_dispatch(self):
         for operation, target in (
@@ -2803,7 +2893,7 @@ class GovernedOperationalLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metrics["verified_successes"], 1)
         self.assertEqual(
             metrics["provider_identity"],
-            "upstream_operational_lifecycle",
+            "direct_home_assistant_operational",
         )
         self.assertEqual(metrics["provider_availability"], "available")
         self.assertEqual(metrics["provider_contract_status"], "exact")
@@ -4464,9 +4554,24 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 self.available = True
                 self.successful_reads = []
 
-            async def request(self, _method, _path):
+            async def request(self, _method, path, **kwargs):
                 if not self.available:
                     raise HomeAssistantUnavailableError()
+                if str(path).startswith("/logbook/"):
+                    # HAMCP-644 / D24: Core's own start entry, after the send,
+                    # read through the bounded raw logbook transport.
+                    return json.dumps(
+                        [
+                            {
+                                "domain": "homeassistant",
+                                "message": "started",
+                                "name": "Home Assistant",
+                                "when": (
+                                    started_at + timedelta(seconds=75)
+                                ).isoformat(),
+                            }
+                        ]
+                    )
                 self.successful_reads.append(
                     DeterministicDateTime.now(timezone.utc)
                 )
@@ -4591,8 +4696,13 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 authoritative_outage_observed=True,
                 outage_observation_window_open=False,
                 outage_observation_deadline=deadline.isoformat(),
+                restart_window_start=started_at.isoformat(),
             )
             self.assertEqual(recovered["status"], "verified")
+            self.assertEqual(
+                recovered["evidence"]["restart_start_evidence"]["status"],
+                "found",
+            )
             self.assertEqual(
                 recovered["evidence"]["reconnected_at"],
                 DeterministicDateTime.value.isoformat(),
@@ -4673,8 +4783,27 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                 self.operation = operation
                 return ProviderEvidence()
 
+        sent_at = datetime.now(timezone.utc) - timedelta(seconds=120)
+        window = {
+            "restart_window_start": sent_at.isoformat(),
+            "outage_observation_deadline": (
+                sent_at + timedelta(seconds=240)
+            ).isoformat(),
+        }
+
         class Rest:
-            async def request(self, _method, _path):
+            started = [
+                {
+                    "domain": "homeassistant",
+                    "message": "started",
+                    "name": "Home Assistant",
+                    "when": (sent_at + timedelta(seconds=60)).isoformat(),
+                }
+            ]
+
+            async def request(self, _method, path, **kwargs):
+                if str(path).startswith("/logbook/"):
+                    return json.dumps(list(self.started))
                 return {
                     "location_name": "Test Home",
                     "version": "2026.7.4",
@@ -4722,9 +4851,16 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             restart_dispatch_confirmed=True,
             authoritative_outage_observed=True,
             outage_observation_window_open=False,
-            outage_observation_deadline=None,
+            **window,
         )
         self.assertEqual(verified["status"], "verified")
+        self.assertEqual(
+            verified["evidence"]["restart_start_evidence"]["status"], "found"
+        )
+        self.assertIn(
+            "home_assistant_start_logbook_entry",
+            verified["evidence"]["restart_evidence_sources"],
+        )
 
         runtime["dependency_prewarm_state"] = "building"
         pending = await gateway.verify_home_assistant_restart(
@@ -4732,7 +4868,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             restart_dispatch_confirmed=True,
             authoritative_outage_observed=True,
             outage_observation_window_open=False,
-            outage_observation_deadline=None,
+            **window,
         )
         self.assertEqual(pending["status"], "pending")
         self.assertIn(
@@ -4746,7 +4882,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             restart_dispatch_confirmed=True,
             authoritative_outage_observed=True,
             outage_observation_window_open=False,
-            outage_observation_deadline=None,
+            **window,
         )
         self.assertEqual(pending["status"], "pending")
         self.assertIn("engineering_runtime", pending["mismatch_fields"])
@@ -4816,7 +4952,9 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             ).tzinfo
         )
 
-    async def test_only_constructed_reload_restart_arguments_are_dispatched(self):
+    async def test_only_constructed_addon_restart_arguments_are_dispatched(self):
+        # HAMCP-644: reload and Home Assistant restart are native and have no
+        # ha-mcp method any more; the add-on restart is the only dispatch left.
         provider = ReviewedOperationalLifecycleProvider()
         transport = transport_920()
         provider._transport = transport
@@ -4826,19 +4964,18 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         async def before_dispatch():
             dispatched.append(True)
 
-        await provider.reload(
-            "automation", before_dispatch=before_dispatch
-        )
+        self.assertFalse(hasattr(provider, "reload"))
+        self.assertFalse(hasattr(provider, "restart_home_assistant"))
+        for removed in ("controlled_reload", "restart_home_assistant"):
+            with self.assertRaises(OperationalLifecycleProviderError) as raised:
+                await provider.probe(removed)
+            self.assertEqual(raised.exception.category, "invalid_request")
         await provider.restart_addon(
             "local_test_addon", before_dispatch=before_dispatch
-        )
-        await provider.restart_home_assistant(
-            before_dispatch=before_dispatch
         )
         self.assertEqual(
             transport.calls,
             [
-                ("ha_reload_core", {"target": "automations"}),
                 (
                     APP_ACTION_TOOL,
                     {
@@ -4846,19 +4983,15 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                         "action": "restart",
                     },
                 ),
-                ("ha_restart", {"confirm": True}),
             ],
         )
-        self.assertEqual(len(dispatched), 3)
+        self.assertEqual(len(dispatched), 1)
         self.assertEqual(provider.health_snapshot()["fallback_count"], 0)
 
-    async def test_unknown_targets_and_catalog_drift_fail_before_dispatch(self):
+    async def test_catalog_drift_fails_before_dispatch(self):
         provider = ReviewedOperationalLifecycleProvider()
         transport = transport_920()
         provider._transport = transport
-        with self.assertRaises(OperationalLifecycleProviderError) as raised:
-            await provider.reload("all", before_dispatch=lambda: None)
-        self.assertEqual(raised.exception.category, "invalid_request")
         exact = transport.catalog
         # HAMCP-436: structural catalog drift (an unreviewed tool name) and
         # drift on the dispatched tool both refuse before dispatch.
@@ -4866,7 +4999,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
         extra.append({**extra[0], "name": "ha_unreviewed_extra"})
         dispatched_drift = [
             {**item, "description": "drift"}
-            if item.get("name") == "ha_restart"
+            if item.get("name") == APP_ACTION_TOOL
             else item
             for item in exact.tools
         ]
@@ -4882,8 +5015,8 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(
                 OperationalLifecycleProviderError
             ) as raised:
-                await provider.restart_home_assistant(
-                    before_dispatch=lambda: None
+                await provider.restart_addon(
+                    "local_test_addon", before_dispatch=lambda: None
                 )
             self.assertEqual(raised.exception.category, "catalog_mismatch")
             self.assertEqual(transport.calls, [])
@@ -4902,11 +5035,12 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
                     "isError": False,
                 }
                 provider._transport = transport
+                await provider.probe("restart_addon")
                 with self.assertRaises(
                     OperationalLifecycleProviderError
                 ) as raised:
-                    await provider.reload(
-                        "automation",
+                    await provider.restart_addon(
+                        "local_test_addon",
                         before_dispatch=lambda: None,
                     )
                 self.assertTrue(raised.exception.dispatched)
@@ -5005,7 +5139,7 @@ class ExactOperationalProviderTests(unittest.IsolatedAsyncioTestCase):
 
     def test_public_tool_schemas_are_bounded_and_catalog_is_51(self):
         tools = registered_tools(get_registered_server())
-        self.assertEqual(len(tools), 113)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
+        self.assertEqual(len(tools), 115)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         reload_schema = tools["create_reload_plan"].parameters
         self.assertEqual(
             reload_schema["properties"]["reload_target"]["enum"],

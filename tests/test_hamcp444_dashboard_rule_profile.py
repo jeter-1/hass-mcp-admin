@@ -157,9 +157,6 @@ class FrontendMapTests(unittest.TestCase):
 
 
 class ReportHeaderTests(unittest.TestCase):
-    UPSTREAM = {"upstream_authority_hash": "sha256:" + "2" * 64, "upstream_contract": "sha256:" + "3" * 64,
-                "upstream_image_digest": "sha256:" + "4" * 64, "upstream_source_commit": "5" * 40,
-                "upstream_version": "9.9.9", "upstream_protocol": "2099-01-01"}
     TRANSPORT = {"requests": 1, "bytes": 1, "logical_reads": 3, "retries": 0,
                  "native_auth_requests": 1, "native_auth_frames": 2}
 
@@ -168,7 +165,7 @@ class ReportHeaderTests(unittest.TestCase):
                      "config_hash": "0" * 16, "engineering_config_hash": "sha256:" + "a" * 64}
         inventories = {"states": project_inventory("states", []), "registry": project_inventory("registry", [])}
         report = _freeze("home", dashboard, inventories, [], (1, version, "sha256:" + "1" * 64, "synthetic"),
-                         self.UPSTREAM, "2099-01-01T00:00:00Z", "2099-01-01T00:00:01Z", self.TRANSPORT, ())
+                         "2099-01-01T00:00:00Z", "2099-01-01T00:00:01Z", self.TRANSPORT, ())
         header = json.loads(report.header)
         validate_projection(header, [json.loads(item) for item in report.items])
         return header

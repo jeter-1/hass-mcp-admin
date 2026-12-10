@@ -271,6 +271,9 @@ SOURCE_CAUSES = FILE_CAUSES + (
     "deadline",
     "package_merge",
     "internal",
+    # HAMCP-640: read_native_yaml_file refuses a file name that is not a
+    # relative name inside the mount.
+    "argument_validation",
 )
 ITEM_CAUSES = ("skipped_include", "item_nodes", "blueprint_refused")
 
@@ -2458,6 +2461,30 @@ def read_yaml_path(
             context={"error_type": type(exc).__name__},
         )
         outcome, cause = "source_failed", "internal"
+    return _yaml_result(
+        ctx, clock, yaml_path, known_secrets, max_string,
+        outcome=outcome, cause=cause, found=found, value=value,
+        limitations=limitations, merged=merged, plain=plain,
+    )
+
+
+def _yaml_result(
+    ctx: _Context,
+    clock: Callable[[], float],
+    label: str,
+    known_secrets: tuple[str, ...],
+    max_string: int | None,
+    *,
+    outcome: str,
+    cause: str | None,
+    found: bool,
+    value: Any,
+    limitations: list[str],
+    merged: list[str],
+    plain: "_Plain | None",
+) -> YamlPathResult:
+    """One read's value through the shared redaction pipeline (HAMCP-642)."""
+
     redacted, categories, failed, partial = 0, (), False, False
     if outcome == "source_failed":
         found, value, limitations, merged = False, None, [], []
@@ -2466,7 +2493,7 @@ def read_yaml_path(
         files_read = tuple(ctx.read_paths)
         if found:
             projected = project_value(
-                value, yaml_path, known_secrets=known_secrets, max_string=max_string
+                value, label, known_secrets=known_secrets, max_string=max_string
             )
             value = projected.value
             redacted = projected.redacted_field_count
@@ -2512,6 +2539,73 @@ def read_yaml_path(
         packages_merged=tuple(merged),
         not_read=tuple(name for name in NOT_READ_NAMES if name in names),
         audit=audit,
+    )
+
+
+
+
+def read_native_yaml_file(
+    *,
+    filename: str,
+    known_secrets: tuple[str, ...] = (),
+    bases: tuple[tuple[str, str], ...] = DEFAULT_BASES,
+    max_string: int | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    proc_dir: str = "/proc/self/fd",
+    loader_base: type | None = None,
+) -> YamlPathResult:
+    """Read one YAML file of the mount by its configured name (HAMCP-640).
+
+    For a dashboard Home Assistant loads from a file (``mode: yaml``): the
+    file is read as written, includes followed inside the mount, ``!secret``
+    and ``!env_var`` named and never resolved, ``secrets.yaml`` never opened.
+    The same confined open and deny floor as every other read of this module;
+    the value goes through the shared redaction pipeline, labelled by the
+    file name.
+    """
+
+    ctx = _Context(clock, proc_dir, _loader_class(loader_base or _DEFAULT_LOADER_BASE))
+    found, value, limitations, merged = False, None, [], []
+    plain: _Plain | None = None
+    outcome, cause = "read", None
+    try:
+        if (
+            type(filename) is not str
+            or not filename
+            or len(filename) > 255
+            or "\x00" in filename
+            or filename.startswith("/")
+        ):
+            raise _SourceFailed("argument_validation")
+        _probe_root(ctx, tuple(bases))
+        try:
+            loaded = _load_file(
+                ctx, os.path.join(ctx.base, filename), filename, (), "config",
+                ctx.real_root, _INCLUDE_EXTS,
+            )
+        except _Skip as skip:
+            raise _SourceFailed(skip.cause) from None
+        loaded = _shallow(ctx, loaded)
+        if type(loaded) is SkippedRef:
+            raise _SourceFailed(loaded.cause)
+        plain = _Plain(ctx)
+        value = plain.build(_resolve_deep(ctx, loaded, None))
+        found = True
+    except _SourceFailed as exc:
+        outcome, cause = "source_failed", exc.cause
+    except Exception as exc:  # noqa: BLE001 - fail closed; type name only.
+        log_event(
+            _LOGGER,
+            logging.WARNING,
+            "config_yaml_file_read_failed",
+            "Configuration YAML file read failed unexpectedly.",
+            context={"error_type": type(exc).__name__},
+        )
+        outcome, cause = "source_failed", "internal"
+    return _yaml_result(
+        ctx, clock, filename, known_secrets, max_string,
+        outcome=outcome, cause=cause, found=found, value=value,
+        limitations=limitations, merged=merged, plain=plain,
     )
 
 

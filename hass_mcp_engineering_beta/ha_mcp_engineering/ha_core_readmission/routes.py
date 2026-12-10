@@ -478,6 +478,12 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
         "core.configuration_validation",
         "core.state_service_discovery",
     ),
+    # HAMCP-644 / D22: the planning reads are the reload plan's two profiles
+    # plus one ``config_entries/get_single`` on the exact entry.
+    "create_config_entry_reload_plan": (
+        "core.configuration_validation",
+        "core.state_service_discovery",
+    ),
     "create_addon_restart_plan": ("core.basic_websocket_read",),
     "create_home_assistant_restart_plan": (
         "core.basic_rest_read",
@@ -566,6 +572,12 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             "packages, from the read-only mounted homeassistant_config "
             "directory through the one confined YAML reader; it makes no Core "
             "API call and no upstream dispatch (HAMCP-642).",
+        ),
+        "ha_get_skill_guide": CoreIndependence(
+            CORE_INDEPENDENT_LOCAL_STATE,
+            "Returns text from the digest-pinned skill library shipped inside "
+            "Engineering; it makes no Core API call, reads no other path and "
+            "makes no upstream dispatch (HAMCP-640, D28).",
         ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,

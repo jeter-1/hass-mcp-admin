@@ -99,16 +99,28 @@ class DisposableWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(httpx.AsyncHTTPTransport.handle_async_request, original)
         self.assertFalse(events["mcp"])
 
-    async def test_changed_tool_selector_refuses_before_transport(self):
+    async def test_any_dispatch_to_the_ha_mcp_container_is_recorded_for_the_window_to_refuse(self):
+        # HAMCP-640: the analyzer reads dashboards from Core; the ha-mcp
+        # container stays up but is never dispatched to, so one request fails the window.
         import httpx
         events = {"path": "dashboard-gate", "mcp": [], "native_http": [], "native_ws": []}
         endpoint = "http://127.0.0.1:1235/mcp"
         request = httpx.Request("POST", endpoint, json={"method": "tools/call", "params": {
-            "name": "ha_call_service", "arguments": {}}})
-        with driver.observe_wire(events, "http://127.0.0.1:1234", endpoint):
-            with self.assertRaisesRegex(RuntimeError, "selector drift"):
+            "name": "ha_config_get_dashboard", "arguments": {}}})
+        reached = []
+
+        async def transport(self, request):
+            reached.append(request)
+            return httpx.Response(200)
+
+        with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", transport):
+            with driver.observe_wire(events, "http://127.0.0.1:1234", endpoint):
                 await httpx.AsyncHTTPTransport.handle_async_request(None, request)
-        self.assertFalse(events["mcp"])
+        self.assertEqual(events["mcp"], ["tools/call"])
+        observed = DisposableRetainedWindowReplayTests.observation(
+            SimpleNamespace(observer_sha256="x"), 2, 1)
+        with self.assertRaisesRegex(RuntimeError, "unexpected upstream I/O"):
+            driver.verify_case_window(events, observed, False, 2, 1, observer_sha256="x")
 
 
 class DisposableNetworkTests(unittest.TestCase):
@@ -395,7 +407,7 @@ class DisposableRetryOnceCleanTests(unittest.TestCase):
         [delegate] = functions["verify_case"].body
         self.assertEqual(delegate.value.func.id, "verify_case_window")
         self.assertEqual([ast.unparse(x) for x in delegate.value.args],
-                         ["outcome[2]", "observed", "retry_allowed", "native_reads", "upstream_read"])
+                         ["outcome[2]", "observed", "retry_allowed", "native_reads", "dashboard_read"])
         verify = functions["verify_case_window"]
         last = verify.body[-1]
         self.assertEqual(ast.unparse(last.test), "retryable")
@@ -413,6 +425,68 @@ class DisposableRetryOnceCleanTests(unittest.TestCase):
         source = (ROOT / "scripts/dashboard_analysis_disposable_acceptance.py").read_text()
         self.assertEqual(source.count("retry_allowed=True"), 0)
         self.assertEqual(source.count("observe_retry_once_clean("), 1)
+
+
+class NativeDashboardReadWindowTests(unittest.TestCase):
+    """HAMCP-640: the analyzer's dashboard read is Core's own, never ha-mcp's."""
+
+    @staticmethod
+    def window(native_reads, dashboard_read, **changes):
+        observer = driver.digest(b"# synthetic observer\n")
+        replay = DisposableRetainedWindowReplayTests
+        holder = SimpleNamespace(observer_sha256=observer)
+        observed = replay.observation(holder, native_reads, dashboard_read)
+        wire = replay.wire("case", native_reads, dashboard_read)
+        wire.update(changes)
+        return wire, observed, observer
+
+    def test_each_case_shape_verifies_and_the_dashboard_read_is_two_core_requests(self):
+        for name, (_success, native_reads, dashboard_read) in driver.CASES.items():
+            with self.subTest(name):
+                wire, observed, observer = self.window(native_reads, dashboard_read)
+                driver.verify_case_window(wire, observed, False, native_reads, dashboard_read,
+                                          observer_sha256=observer)
+        wire, _observed, _observer = self.window(2, 1)
+        self.assertEqual(wire["native_ws"], ["auth", "lovelace/dashboards/list", "auth", "lovelace/config",
+                                             "auth", "config/entity_registry/list"])
+        self.assertEqual(wire["mcp"], [])
+
+    def test_the_old_upstream_shaped_window_refuses(self):
+        # The pre-640 mixed window: one ha-mcp dispatch and a bare lovelace/config.
+        wire, observed, observer = self.window(2, 1)
+        old_wire = {**wire, "native_http": ["GET /api/states", "GET /api/websocket"],
+                    "native_ws": ["auth", "config/entity_registry/list"],
+                    "mcp": ["initialize", "notifications/initialized", "tools/list", "tools/call"]}
+        old_observed = {**observed, "events": [
+            {"kind": "command", "origin": "command", "command": x}
+            for x in ("lovelace/config", "config/entity_registry/list")]}
+        for case in ({"wire": old_wire, "observed": observed}, {"wire": wire, "observed": old_observed},
+                     {"wire": {**wire, "mcp": ["tools/call"]}, "observed": observed}):
+            with self.subTest(sorted(case)), self.assertRaises(RuntimeError):
+                driver.verify_case_window(case["wire"], case["observed"], False, 2, 1, observer_sha256=observer)
+
+    def test_a_missing_or_extra_dashboard_request_refuses(self):
+        wire, observed, observer = self.window(2, 1)
+        dropped = {**wire, "native_ws": wire["native_ws"][2:], "native_http": wire["native_http"][1:]}
+        extra = {**wire, "native_ws": ["auth", "lovelace/config"] + wire["native_ws"],
+                 "native_http": ["GET /api/websocket"] + wire["native_http"]}
+        for changed in (dropped, extra):
+            with self.assertRaises(RuntimeError):
+                driver.verify_case_window(changed, observed, False, 2, 1, observer_sha256=observer)
+
+    def test_the_observer_names_the_dashboard_list_command(self):
+        # An unnamed command is recorded as "other" and would fail the window's command list.
+        source = (ROOT / "tests/fixtures/dashboard_interval_observer/custom_components/"
+                  "dashboard_interval_observer/__init__.py").read_text()
+        self.assertIn('"lovelace/dashboards/list"', source.split("CONTROL_COMMANDS")[0])
+
+    def test_the_scenario_builds_core_dashboard_reads_and_no_upstream_provider(self):
+        source = (ROOT / "scripts/dashboard_analysis_disposable_acceptance.py").read_text()
+        for needed in ("CoreDashboardProvider()", "DASHBOARD_ANALYSIS.configure(configured, core, dashboards)",
+                       "CoreReadSession(", 'value["timing"]["upstream_request_count"] == 0'):
+            self.assertIn(needed, source)
+        for gone in ("UpstreamDashboardProvider", "refresh_capabilities", "analysis_authority"):
+            self.assertNotIn(gone, source)
 
 
 class DisposableRetainedWindowReplayTests(unittest.IsolatedAsyncioTestCase):
@@ -441,8 +515,8 @@ class DisposableRetainedWindowReplayTests(unittest.IsolatedAsyncioTestCase):
         self.lane = SimpleNamespace(out=self.out, fixture=fixture)
         self.observer_sha256 = driver.digest(b"# synthetic observer\n")
 
-    def observation(self, native_reads, upstream_read, extra=()):
-        commands = (["lovelace/config"] if upstream_read else []) + (
+    def observation(self, native_reads, dashboard_read, extra=()):
+        commands = (["lovelace/dashboards/list", "lovelace/config"] if dashboard_read else []) + (
             ["config/entity_registry/list"] if native_reads else [])
         hashes = {"core.entity_registry": "a" * 64}
         return {"interval_id": uuid.uuid4().hex, "overflow": False, "expired": False, "core_version": "2026.11.3",
@@ -451,11 +525,14 @@ class DisposableRetainedWindowReplayTests(unittest.IsolatedAsyncioTestCase):
                 "events": [{"kind": "command", "origin": "command", "command": x} for x in commands] + list(extra)}
 
     @staticmethod
-    def wire(name, native_reads, upstream_read):
-        return {"path": name, "mcp": ["initialize", "notifications/initialized", "tools/list", "tools/call"]
-                if upstream_read else [],
-                "native_http": ["GET /api/states", "GET /api/websocket"] if native_reads else [],
-                "native_ws": ["auth", "config/entity_registry/list"] if native_reads else []}
+    def wire(name, native_reads, dashboard_read):
+        # HAMCP-640: the dashboard read is Core's own (one connection per request); no MCP traffic.
+        return {"path": name, "mcp": [],
+                "native_http": (["GET /api/websocket"] * 2 if dashboard_read else []) +
+                (["GET /api/states", "GET /api/websocket"] if native_reads else []),
+                "native_ws": (["auth", "lovelace/dashboards/list", "auth", "lovelace/config"]
+                              if dashboard_read else []) +
+                (["auth", "config/entity_registry/list"] if native_reads else [])}
 
     async def run_lane(self, retry=("mixed",), *, before_receipt=None):
         """Each case once, or twice when its first window holds a repairs delayed save.
@@ -467,11 +544,11 @@ class DisposableRetainedWindowReplayTests(unittest.IsolatedAsyncioTestCase):
             path.unlink()
         runs = Counter()
 
-        async def run_case(name, arguments, expected, native_reads, upstream_read):
+        async def run_case(name, arguments, expected, native_reads, dashboard_read):
             runs[name] += 1
-            observed = self.observation(native_reads, upstream_read,
+            observed = self.observation(native_reads, dashboard_read,
                                         [self.DELAYED] if name in retry and runs[name] == 1 else [])
-            events = self.wire(name, native_reads, upstream_read)
+            events = self.wire(name, native_reads, dashboard_read)
             if runs[name] == 2 and before_receipt is not None:
                 before_receipt(name)
             driver.save(self.out / (name + "-observation.json"), observed)

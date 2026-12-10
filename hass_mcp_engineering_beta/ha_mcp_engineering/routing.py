@@ -274,7 +274,7 @@ def _dashboard_config_audit_parameters(parameters):
     or an absent one, is recorded as ``None`` and never copied.
     """
 
-    from .providers.upstream_dashboard import (
+    from .providers.core_dashboard import (
         _parse_selection_card_path, _validate_selection_view,
     )
 
@@ -292,7 +292,7 @@ def _dashboard_config_audit_parameters(parameters):
         "force_reload": bool(parameters.get("force_reload", True)),
         "view": view,
         "card_path": card_path,
-        "provider": "upstream_dashboard",
+        "provider": "direct_ha_api",
     }
 
 
@@ -303,7 +303,7 @@ def _dashboard_refusal_url_path(url_path):
     rejected text is never copied.
     """
 
-    from .providers.upstream_dashboard import _validate_dashboard_url_path
+    from .providers.core_dashboard import _validate_dashboard_url_path
 
     try:
         _validate_dashboard_url_path(url_path)
@@ -1812,7 +1812,7 @@ class AuthenticatedMcpGateway:
                     audit_parameters = {
                         "limit": parameters.get("limit", 100),
                         "cursor_present": bool(parameters.get("cursor")),
-                        "provider": "upstream_dashboard",
+                        "provider": "direct_ha_api",
                     }
                 elif tool_name == "get_dashboard_config":
                     audit_parameters = _dashboard_config_audit_parameters(parameters)
@@ -2000,6 +2000,12 @@ class AuthenticatedMcpGateway:
                     # a path holding a configured secret are never copied.
                     from .tools.yaml_config import audit_parameters as native_yaml_audit
                     audit_parameters = native_yaml_audit(parameters, self._known_secrets)
+                    resource_ids = {}
+                elif tool_name == "ha_get_skill_guide":
+                    # HAMCP-640 (D28): shipped skill and file names only; a
+                    # name outside the shipped set is never copied.
+                    from .tools.skill_guide import audit_parameters as native_skill_audit
+                    audit_parameters = native_skill_audit(parameters)
                     resource_ids = {}
                 elif tool_name == "run_held_read_canary":
                     # Canary arguments and upstream result content are

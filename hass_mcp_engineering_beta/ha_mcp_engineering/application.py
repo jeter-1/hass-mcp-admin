@@ -48,9 +48,9 @@ from .integrity import CONFIGURATION_INTEGRITY_ANALYSIS
 from .incident import INCIDENT_CORRELATION
 from .handoff import HANDOFF_GENERATION
 from .routing import AuthenticatedMcpGateway
+from .providers.core_dashboard import CORE_DASHBOARD, GovernedDashboardProvider
 from .providers.upstream_dashboard import UPSTREAM_DASHBOARD
 from .providers.upstream_read_gateway import UPSTREAM_READ_GATEWAY
-from .providers.operational_backup import UPSTREAM_OPERATIONAL_BACKUP
 from .providers.operational_lifecycle import (
     UPSTREAM_OPERATIONAL_LIFECYCLE,
 )
@@ -303,7 +303,6 @@ def create_application(
         ),
         core_runtime=CORE_READMISSION,
     )
-    UPSTREAM_OPERATIONAL_BACKUP.configure(settings)
     UPSTREAM_OPERATIONAL_LIFECYCLE.configure(settings)
 
     def operational_runtime_snapshot():
@@ -361,17 +360,25 @@ def create_application(
         }
 
     UPSTREAM_DASHBOARD.configure(settings)
+    # HAMCP-640: dashboard reads are Core's own, under one CoreReadSession.
+    CORE_DASHBOARD.configure(
+        settings,
+        lambda reads: CoreReadSession(
+            HomeAssistantRestClient(settings), HomeAssistantWebSocketClient(settings),
+            CORE_READMISSION, reads,
+        ),
+    )
     from .dashboard_analysis.runtime import DASHBOARD_ANALYSIS
-    DASHBOARD_ANALYSIS.configure(settings, CORE_READMISSION, UPSTREAM_DASHBOARD)
+    DASHBOARD_ANALYSIS.configure(settings, CORE_READMISSION, CORE_DASHBOARD)
     GOVERNANCE.configure(
         settings,
         audit,
         HomeAssistantRestClient(settings),
         HomeAssistantWebSocketClient(settings),
-        UPSTREAM_OPERATIONAL_BACKUP,
+        None,
         UPSTREAM_OPERATIONAL_LIFECYCLE,
         runtime_snapshot=operational_runtime_snapshot,
-        dashboard_provider=UPSTREAM_DASHBOARD,
+        dashboard_provider=GovernedDashboardProvider(UPSTREAM_DASHBOARD, CORE_DASHBOARD),
         core_runtime=CORE_READMISSION,
     )
     DEPENDENCY_ANALYSIS.configure(

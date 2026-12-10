@@ -38,6 +38,7 @@ from ha_mcp_engineering.f3.operational_observability import (  # noqa: E402
     OperationalMetrics,
 )
 from ha_mcp_engineering.governance.models import ChangeOperation  # noqa: E402
+from ha_mcp_engineering.providers.native_operational import NATIVE_OPERATIONS  # noqa: E402
 from ha_mcp_engineering.governance.task_models import TASK_SCHEMA_VERSION  # noqa: E402
 from ha_mcp_engineering.tools import registered_tools  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
@@ -76,6 +77,7 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
             {
                 "create_backup_plan",
                 "create_reload_plan",
+                "create_config_entry_reload_plan",
                 "create_addon_restart_plan",
                 "create_home_assistant_restart_plan",
                 "create_helper_state_plan",
@@ -92,7 +94,7 @@ class RuntimeInertAndSchemaTests(unittest.TestCase):
         # HAMCP-155: +1 inactive create_configuration_delete_plan (after HAMCP-165).
         # HAMCP-232/145: +4 inactive (create_helper_options_plan,
         # create_input_select_option_plan, list_script_traces, get_script_trace).
-        self.assertEqual(len(registered_tools(get_registered_server())), 113)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
+        self.assertEqual(len(registered_tools(get_registered_server())), 115)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(TASK_SCHEMA_VERSION, 1)
         service_tree = ast.parse(
             (BETA / "ha_mcp_engineering/governance/service.py").read_text(
@@ -198,6 +200,15 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                         )
                         self.assertEqual(evidence["fallback"], "none")
                         continue
+                    if operation in NATIVE_OPERATIONS:
+                        # HAMCP-644: code-owned, no ha-mcp version binds it.
+                        self.assertEqual(
+                            evidence["provider_contract_model"],
+                            "direct-ha-operational-v1",
+                        )
+                        self.assertEqual(evidence["fallback"], "none")
+                        self.assertNotIn("server_version", evidence)
+                        continue
                     self.assertEqual(evidence["server_version"], version)
                     self.assertEqual(evidence["protocol_version"], "2025-03-26")
                     self.assertEqual(
@@ -275,10 +286,10 @@ class ExactReleaseAndMigrationEquivalenceTests(unittest.IsolatedAsyncioTestCase)
                 stable_hash(prepared.provider_arguments_json),
             )
             self.assertEqual(prepared.provider_operation, {
-                CREATE_FULL_BACKUP: "ha_manage_backup",
-                CONTROLLED_RELOAD: "ha_reload_core",
+                CREATE_FULL_BACKUP: "ha_ws_backup_generate",
+                CONTROLLED_RELOAD: "ha_ws_call_service_reload",
                 RESTART_ADDON: "ha_manage_addon",
-                RESTART_HOME_ASSISTANT: "ha_restart",
+                RESTART_HOME_ASSISTANT: "ha_ws_call_service_restart",
                 SET_INPUT_BOOLEAN_STATE: "set_exact_input_boolean_state",
                 SET_INPUT_SELECT_OPTION: "set_exact_input_select_option",
             }[operation])
