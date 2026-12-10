@@ -2,9 +2,10 @@
 
 Seen in the beta.19 installed acceptance (3a, HAMCP-600): 100 rows cost 101 Home
 Assistant requests, one ``config/entity_registry/get_entries`` per entity.
-``get_entries`` takes a list of entity ids (``MAX_ENTITY_LOOKUP_IDS`` = 50 per
-request elsewhere), so the number of requests is bounded by the page size over
-the chunk size, not by the row count. Contract drafted here:
+``get_entries`` takes a list of entity ids (``EXPOSURE_CHUNK`` = 50 per request
+here; ``MAX_ENTITY_LOOKUP_IDS`` is 100 since HAMCP-601 D43), so the number of
+requests is bounded by the page size over the chunk size, not by the row
+count. Contract drafted here:
 
 * a page's exposure comes from ``ceil(rows / 50)`` ``get_entries`` requests,
   each id sent once, never more than 50 ids per request;
