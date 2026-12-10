@@ -176,7 +176,7 @@ def world():
     }
 
 
-HELPER_SCOPE = ("not_searched", "helper", "upstream_partial")
+HELPER_SCOPE = ("not_searched", "helper", "helper_domain_scope")
 
 
 def reasons_of(result):
@@ -897,7 +897,7 @@ class GoldenTests(World):
                         "state_filter_set": False, "exact_match": True, "include_hidden": True,
                         "limit": 10, "offset": 0, "entity_search_ran": True, "config_search_ran": True},
             "partial_reasons": [{"reason": "not_searched", "search_type": "helper", "count": None,
-                                 "code": "upstream_partial"}],
+                                 "code": "helper_domain_scope"}],
             "count": 4, "offset": 0, "limit": 10, "has_more": False,
             "next_offset": None, "entity_has_more": False, "entity_next_offset": None,
             "config_has_more": False, "config_next_offset": None, "search_type": "exact_match",
@@ -1407,7 +1407,7 @@ class ConfigTests(World):
         # HAMCP-643 check (a): the retired route flagged a custom helper entry as
         # unsearched; native cannot tell one apart, so the reply says it every time.
         scope = {"reason": "not_searched", "search_type": "helper", "count": None,
-                 "code": "upstream_partial"}
+                 "code": "helper_domain_scope"}
         for label, arguments in (("helper only", {"query": "guest", "search_types": ["helper"]}),
                                  ("default types", {"query": "guest"}),
                                  ("no helper match", {"query": "zzz-no-match", "search_types": ["helper"]})):

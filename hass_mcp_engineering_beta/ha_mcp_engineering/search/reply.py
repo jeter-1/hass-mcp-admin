@@ -140,7 +140,7 @@ REASON_CODES = {
     "truncated": frozenset({"record_strings", "record_lists", "query_echo", "domain_filter_echo"}),
     "filtered": frozenset({"sanitizer_redaction", "config_bodies_withheld"}),
     "not_searched": frozenset({
-        "read_failed", "upstream_partial", "graph_unavailable",
+        "read_failed", "upstream_partial", "graph_unavailable", "helper_domain_scope",
         # HAMCP-447: a YAML dashboard is never read.
         "yaml_dashboards_skipped",
         # HAMCP-501 W6 F1: the helper sub-call's route body match withheld.

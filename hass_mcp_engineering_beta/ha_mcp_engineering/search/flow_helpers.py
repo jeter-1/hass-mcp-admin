@@ -50,10 +50,11 @@ from .subcalls import body_match_unsafe
 # the retired page scan did.
 WITHHELD_NAMES = frozenset({"options_withheld"})
 
-# ``upstream_partial`` is the retired route's code for this case and is still in
-# the closed vocabulary; it now means "flow helpers outside FLOW_HELPER_DOMAINS
-# are not searched" (a new code would need a ``search/reply.py`` edit).
-SCOPE_DISCLOSURE = ("not_searched", "helper", "upstream_partial")
+# The fixed disclosure that flow helpers outside FLOW_HELPER_DOMAINS are not
+# searched. ``helper_domain_scope`` is its own code in the closed vocabulary
+# (HAMCP-643, D66); the retired route's ``upstream_partial`` meant a page of a
+# delegated sub-call was partial and is not reused for it.
+SCOPE_DISCLOSURE = ("not_searched", "helper", "helper_domain_scope")
 
 FLOW_HELPER_DOMAINS = frozenset({
     "derivative", "filter", "generic_hygrostat", "generic_thermostat", "group",

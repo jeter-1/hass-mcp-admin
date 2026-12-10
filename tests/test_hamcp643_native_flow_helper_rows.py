@@ -344,7 +344,7 @@ class ScopeDisclosure(unittest.TestCase):
     """A flow helper of an integration outside the 17 domains is not searched, and
     the reply says so every time it asks for helpers (HAMCP-643 check (a))."""
 
-    EXPECTED = {("not_searched", "helper", "upstream_partial"): None}
+    EXPECTED = {("not_searched", "helper", "helper_domain_scope"): None}
 
     def scope(self, reasons):
         return {(r["reason"], r["search_type"], r["code"]): r["count"] for r in reasons
@@ -369,9 +369,9 @@ class ScopeDisclosure(unittest.TestCase):
 
     def test_it_is_not_the_name_of_a_domain_or_a_count(self):
         _, reasons = rows({"a": entry(title="Synthetic")})
-        entry_ = [r for r in reasons if r["code"] == "upstream_partial"]
+        entry_ = [r for r in reasons if r["code"] == "helper_domain_scope"]
         self.assertEqual(entry_, [{"reason": "not_searched", "search_type": "helper",
-                                   "count": None, "code": "upstream_partial"}])
+                                   "count": None, "code": "helper_domain_scope"}])
 
     def test_a_search_that_does_not_ask_for_helpers_has_none(self):
         text = source("search/configs.py")
