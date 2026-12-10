@@ -940,7 +940,8 @@ class FakeDashboardSession:
         self.relay = relay
         # ``events`` is the synthetic Core feed; each approved apply makes the native save Core would fire.
         # ``save_fault``: unauthorized (a save during the refused apply), between (a save between the refused
-        # and the approved apply), duplicate (two saves), other (also a save to another dashboard), missing.
+        # and the approved apply), duplicate (two saves), other (also a save to another dashboard), missing,
+        # approval_no_apply (one save during the approval request and NONE during the approved apply).
         # ``rejected_*``: Core REJECTS the save command (config_not_found), so it fires no lovelace_updated
         # event and only the relay sees it: rejected_unauthorized (during the refused apply), rejected_extra
         # (beside the one successful apply), rejected_other (a rejected save to another dashboard).
@@ -979,7 +980,7 @@ class FakeDashboardSession:
             data = {"status": self.state}
             err = self.bad == "plan_status" or (self.bad == "refused_plan_status" and self.plan_reads == 2)
         elif name == "approve_change_plan":
-            if self.save_fault == "between":
+            if self.save_fault in ("between", "approval_no_apply"):
                 self.save(governed.DASHBOARD_URL_PATH)
             data = {"status": "approval_pending", "approval_action": "plan_approval", "challenge_id": "synthetic",
                     "bound_plan_hash": ev.PLAN_HASH}
@@ -991,7 +992,7 @@ class FakeDashboardSession:
                 if self.save_fault == "rejected_unauthorized":
                     self.save(governed.DASHBOARD_URL_PATH, rejected=True)
                 return mcp_result({"success": False, "error_code": "approval_required"}, False)
-            if self.events is not None and self.save_fault != "missing":
+            if self.events is not None and self.save_fault not in ("missing", "approval_no_apply"):
                 for _ in range(2 if self.save_fault == "duplicate" else 1):
                     self.save(governed.DASHBOARD_URL_PATH)
                 if self.save_fault == "other":
@@ -1384,6 +1385,25 @@ class EnvelopeFlowTests(FlowHarness):
                 self.assertEqual((applied["native_saves_any"], applied["native_save_commands_any"]), (1, 1))
                 final = evidence[DASH]["operations"][-1]["facts"]
                 self.assertEqual((final["native_saves_any"], final["native_save_commands_any"]), (1, 2))
+                self.assertEqual(result["gate_code"], 1)
+
+    def test_a_save_during_approval_with_no_save_during_the_apply_fails_at_the_apply(self):
+        # Codex r4 R3-M1: the whole-case window reads exactly one for this run (the save made during the
+        # approval request), so only the dedicated apply window (0 events / 0 commands) shows the approved
+        # apply sent no save.  The same single save before the apply plus the legitimate apply save is
+        # ``test_a_native_save_between_the_refused_and_the_approved_apply_fails_the_case_and_the_gate``.
+        for accepted in (False, True):
+            with self.subTest(accepted=accepted):
+                self.setUp()
+                result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="approval_no_apply",
+                                                                accepted=accepted)
+                self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+                applied = evidence[DASH]["operations"][-1]["readback"]
+                self.assertEqual((applied["native_saves"], applied["native_saves_any"],
+                                  applied["native_save_commands"], applied["native_save_commands_any"]),
+                                 (0, 0, 0, 0))
+                self.assertEqual((applied["native_saves_since_plan"], applied["native_save_commands_since_plan"]),
+                                 (1, 1))
                 self.assertEqual(result["gate_code"], 1)
 
     def test_the_case_window_opens_only_after_earlier_stage_events_are_drained(self):
