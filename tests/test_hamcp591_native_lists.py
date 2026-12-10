@@ -763,7 +763,8 @@ class RegistrationTests(unittest.TestCase):
                      "get_entries", "related"}
         paths = [*sorted((PACKAGE / "native_reads").glob("*.py")), PACKAGE / "tools/native_reads.py"]
         self.assertEqual({path.name for path in paths},
-                         {"__init__.py", "contracts.py", "projections.py", "service.py", "native_reads.py"})
+                         {"__init__.py", "contracts.py", "options_reader.py", "projections.py", "service.py",
+                          "native_reads.py"})
         for path in paths:
             tree = ast.parse(path.read_text(encoding="utf-8"))
             called = {node.func.attr for node in ast.walk(tree)
