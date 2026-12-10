@@ -1292,7 +1292,7 @@
      "purpose_binding": "bounded_template_render_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native; core.template_semantics (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
      "completeness": "partial",
-     "detail": "Renders a caller-supplied Jinja template against live state; evaluates but does not read stored template: YAML/helper configuration.",
+     "detail": "Renders a caller-supplied Jinja template against live state; evaluates but does not read stored template: YAML/helper configuration. HAMCP-646: also reads Core's listeners over one bounded, always-unsubscribed WebSocket render_template subscription.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4617,7 +4617,7 @@
      "purpose_binding": "bounded_template_render_read",
      "admission": "transitional_direct exception; signed:core.template_semantics compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Renders an arbitrary Jinja template against live state (read-only semantics); output is bounded by the provider policy. Template side effects are none in HA's template API. HAMCP-592 A3: replies {success, result, template}; result is Core's rendered text, never parsed (before 2.14 the reply was the raw text). Core's REST render reports no listeners and takes no timeout or error-report options; those stay accepted differences from ha_eval_template.",
+     "detail": "Renders an arbitrary Jinja template against live state (read-only semantics); output is bounded by the provider policy. Template side effects are none in HA's template API. HAMCP-592 A3: replies {success, result, template}; result is Core's rendered text, never parsed (before 2.14 the reply was the raw text). HAMCP-646: replies {success, result, template, listeners}; listeners come from one bounded WebSocket render_template subscription that is always unsubscribed and is best-effort (listeners null with listeners_unavailable when it fails). A template carrying a secret class is not refused; it reaches Core and the reply is redacted with the class named (redaction), never the value. REST and WebSocket render the template separately, so a non-deterministic template can differ between result and listeners. Core's REST render takes no timeout or error-report options; those stay accepted differences from ha_eval_template.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -7919,7 +7919,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "c9fa324c451ced7e3f22e368273dfa39956d55673f89cdc3ba3d82c51945c9d6",
+   "fingerprint": "189d6408faec321655ccab0caf4a2d2ceb12763d4c880e5f22ec7b9a93a30ce6",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7985,7 +7985,7 @@
     "direct_read_policy:list_devices": "97868b10dd7dbef1",
     "direct_read_policy:list_entity_registry": "cc054827732343f7",
     "direct_read_policy:list_services": "f23eb3daad9bd582",
-    "direct_read_policy:render_template": "84abf64e0a8ccab6",
+    "direct_read_policy:render_template": "266b0ae80def967e",
     "direct_read_policy:search_entities": "1d828d597f373992",
     "direct_read_policy:search_services": "dfacecc9e8bc2fcb",
     "provider_matrix:capture_automation_baseline": "f5518459589346ed",
@@ -8042,7 +8042,7 @@
     "provider_matrix:list_persons": "4104bbd520add0f5",
     "provider_matrix:list_repairs": "23a118590075b37e",
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
-    "provider_matrix:list_services": "920301bdfe62fcd2",
+    "provider_matrix:list_services": "ccad9f364543778c",
     "provider_matrix:list_todo_lists": "2cf3fd7fc512e4dc",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
     "provider_matrix:list_zones": "fb74c67e3c291118",

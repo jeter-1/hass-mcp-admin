@@ -660,7 +660,8 @@ class SiteClassTests(unittest.TestCase):
                     users.add(path.relative_to(package).as_posix())
         self.assertEqual(users, {"clients/rest.py"})
 
-    def test_the_adopting_sites_are_the_automation_and_script_writes(self):
+    def test_the_adopting_sites_are_the_governed_writes_and_the_template_read(self):
+        # HAMCP-646 (Codex r1 R683-05): ``render_template`` adopts the reason to screen Core's rejection.
         package = BETA_DIR / "ha_mcp_engineering"
         adopters = {
             path.relative_to(package).as_posix()
@@ -668,7 +669,8 @@ class SiteClassTests(unittest.TestCase):
             if "carried_provider_reason(" in path.read_text(encoding="utf-8")
             and path.name != "rest.py"
         }
-        self.assertEqual(adopters, {"governance/service.py", "governance/resources.py"})
+        self.assertEqual(adopters, {
+            "governance/service.py", "governance/resources.py", "tools/compatibility.py"})
 
 
 if __name__ == "__main__":

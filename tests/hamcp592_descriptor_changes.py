@@ -193,7 +193,11 @@ HAMCP592_INSERTED_TEXT = {
     ),
     "render_template": (
         " Returns success,\n"
-        "    result (Core's rendered text, never parsed) and template."
+        "    result (Core's rendered text, never parsed), template and listeners\n"
+        "    (the entities, domains, all and time the template tracks; null with\n"
+        "    listeners_unavailable when Core's subscription could not be read). A\n"
+        "    template that carries a secret is rendered, and the reply redacts every\n"
+        "    secret value and names its class under redaction."
     ),
 }
 # The text each insertion follows; it stays in place.
