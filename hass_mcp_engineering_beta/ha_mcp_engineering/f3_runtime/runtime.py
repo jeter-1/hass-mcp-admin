@@ -17,7 +17,7 @@ from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 
 from ..errors import ErrorCode, GovernanceError
-from ..request_context import observe_provider_send
+from ..request_context import observe_provider_frame, observe_provider_send
 from .health_scan import HealthScanFence
 from ..governance.task_storage import TaskHealthSnapshotSuperseded
 from ..governance.operational_lifecycle import LifecycleGatewayError
@@ -134,6 +134,11 @@ from ..governance.helper_state import (
     helper_state_provider_evidence,
 )
 from ..governance.normalize import stable_hash
+from ..providers.native_operational import (
+    NATIVE_PROVIDER,
+    NATIVE_PROVIDER_SLUG,
+    native_provider_evidence,
+)
 from ..governance import configuration_rollback_eligibility as inverse_eligibility
 from ..governance.policy import POLICY_VERSION
 from ..governance.entity_metadata import (
@@ -1065,6 +1070,36 @@ def _direct_helper_identity(operation: Any) -> dict[str, str]:
     }
 
 
+_NATIVE_OPERATIONAL_OPERATIONS = frozenset(
+    {
+        ChangeOperation.CREATE_FULL_BACKUP,
+        ChangeOperation.CONTROLLED_RELOAD,
+        ChangeOperation.RESTART_HOME_ASSISTANT,
+    }
+)
+
+
+def _native_operational_identity(plan: Any) -> dict[str, str] | None:
+    """The code-owned identity of a plan bound to the native provider.
+
+    HAMCP-644: reload, Home Assistant restart and backup create no longer read
+    the ``ha_get_app`` add-on identity.  A plan persisted by an earlier build
+    still names the ha-mcp provider and keeps the add-on identity path.
+    """
+
+    if plan.operation not in _NATIVE_OPERATIONAL_OPERATIONS:
+        return None
+    operational = getattr(plan, "operational", None)
+    if getattr(operational, "provider", None) != NATIVE_PROVIDER:
+        return None
+    return {
+        "slug": NATIVE_PROVIDER_SLUG,
+        "evidence_hash": stable_hash(
+            native_provider_evidence(plan.operation.value)
+        ),
+    }
+
+
 class _UnsignedProfileAdmissionAdapter:
     """No provider read or write unless the plan's dormant profiles are admitted.
 
@@ -1598,7 +1633,25 @@ class _OperationalEvidenceReader:
             manual_review_reason_code=reason,
             selective_hold_keys=holds,
             jsonl_authoritative=False,
+            provider_send_at=self._provider_send_at(operation),
         )
+
+    def _provider_send_at(self, operation: Any) -> str | None:
+        """The recorded send time of this child, in memory else persisted."""
+
+        child_id = operation.child_execution_id
+        observed = self.runtime._provider_call_started_at.get(child_id)
+        if isinstance(observed, str):
+            return observed
+        try:
+            task = self.runtime.service._load_task(operation.public_task_id)
+        except Exception:
+            return None
+        stored = task.verification_summary.get(
+            dispatch_projection.SEND_TIME_SUMMARY_KEY
+        )
+        value = stored.get(child_id) if isinstance(stored, dict) else None
+        return value if isinstance(value, str) else None
 
 
 class _AuditedConfigurationGateway:
@@ -1902,6 +1955,21 @@ class _AuditedInputSelectGateway:
         return result
 
 
+# A dispatched operational failure whose category says Core or the provider
+# answered with an error is a received response, not a lost one (R5).
+_OPERATIONAL_REJECTION_CATEGORIES = frozenset(
+    {"operation_rejected", "operation_failed", "backup_rejected", "backup_failed"}
+)
+
+
+def _operational_failure_audit(exc: Exception) -> str:
+    if not getattr(exc, "dispatched", False):
+        return "provider_invocation_refused"
+    if getattr(exc, "category", None) in _OPERATIONAL_REJECTION_CATEGORIES:
+        return "provider_response_received"
+    return "provider_response_lost"
+
+
 class _EvidenceCapturingBackupGateway:
     """Persist only C2's bounded backup identity evidence."""
 
@@ -1932,11 +2000,7 @@ class _EvidenceCapturingBackupGateway:
                 name, before_dispatch=boundary
             )
         except Exception as exc:
-            self.auditor(
-                "provider_response_lost"
-                if getattr(exc, "dispatched", False)
-                else "provider_invocation_refused"
-            )
+            self.auditor(_operational_failure_audit(exc))
             raise
         self.auditor("provider_response_received")
         self.recorder(
@@ -1964,21 +2028,25 @@ class _EvidenceCapturingLifecycleGateway:
         self.auditor = auditor
         self.send_recorder = send_recorder
 
-    async def _dispatch(self, call, *, before_dispatch):
+    async def _dispatch(self, call, *, before_dispatch, frame_written=False):
         async def boundary():
             await before_dispatch()
             self.auditor("provider_invocation_started")
-            # OD-6(ii): the provider sends immediately after this callback.
-            self.send_recorder()
+            if not frame_written:
+                # OD-6(ii): the provider sends immediately after this callback.
+                self.send_recorder()
 
         try:
-            result = await call(boundary)
+            if frame_written:
+                # HAMCP-644 (D27): the send time is the instant the command
+                # frame was written, not the instant a connection was begun;
+                # a call that never wrote its frame records no send time.
+                with observe_provider_frame(self.send_recorder):
+                    result = await call(boundary)
+            else:
+                result = await call(boundary)
         except Exception as exc:
-            self.auditor(
-                "provider_response_lost"
-                if getattr(exc, "dispatched", False)
-                else "provider_invocation_refused"
-            )
+            self.auditor(_operational_failure_audit(exc))
             raise
         self.auditor("provider_response_received")
         return result
@@ -2008,6 +2076,7 @@ class _EvidenceCapturingLifecycleGateway:
                 before_dispatch=boundary
             ),
             before_dispatch=before_dispatch,
+            frame_written=True,
         )
 
     async def verify_reload(self, target):
@@ -3061,6 +3130,8 @@ class F3RuntimeIntegration:
 
         if plan.operation in _DIRECT_HELPER_OPERATIONS:
             identity = _direct_helper_identity(plan.operation)
+        elif _native_operational_identity(plan) is not None:
+            identity = _native_operational_identity(plan)
         elif plan.operation is ChangeOperation.UPDATE_DASHBOARD:
             identity = provider_identity or self._dashboard_provider_identity(
                 plan
@@ -3226,6 +3297,7 @@ class F3RuntimeIntegration:
                         (
                             "home_assistant:core"
                             if plan.operation in _DIRECT_HELPER_OPERATIONS
+                            or _native_operational_identity(plan) is not None
                             else f"addon:{operation.authoritative_provider_slug}"
                         )
                         if plan.contract_version == 3
@@ -3292,6 +3364,8 @@ class F3RuntimeIntegration:
             provider_identity = (
                 _direct_helper_identity(plan.operation)
                 if plan.operation in _DIRECT_HELPER_OPERATIONS
+                else _native_operational_identity(plan)
+                if _native_operational_identity(plan) is not None
                 else self._dashboard_provider_identity(plan)
                 if plan.operation is ChangeOperation.UPDATE_DASHBOARD
                 else {
@@ -3320,6 +3394,7 @@ class F3RuntimeIntegration:
                         ChangeOperation.SET_INPUT_SELECT_OPTION,
                         ChangeOperation.UPDATE_DASHBOARD,
                     }
+                    or _native_operational_identity(plan) is not None
                     else await self._provider_identity()
                 )
                 if current_identity != provider_identity:

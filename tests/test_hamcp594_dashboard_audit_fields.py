@@ -32,6 +32,7 @@ from ha_mcp_engineering.tools import dashboard as dashboard_tools  # noqa: E402
 
 # A module import, so its test classes are not collected again here.
 from tests import test_beta_v2 as beta  # noqa: E402
+from tests.hamcp640_support import native_dashboard  # noqa: E402
 from tests.test_hamcp164_core_gate_fail_closed import (  # noqa: E402
     RecordingCore,
     call,
@@ -95,7 +96,7 @@ class AuditFieldClassTests(unittest.TestCase):
         self.assertEqual(
             _dashboard_config_audit_parameters({"url_path": URL_PATH}),
             {"url_path": URL_PATH, "force_reload": True, "view": None,
-             "card_path": None, "provider": "upstream_dashboard"},
+             "card_path": None, "provider": "direct_ha_api"},
         )
         audit = _dashboard_config_audit_parameters({"url_path": "u" * 300, "force_reload": False})
         self.assertEqual(audit["url_path"], "u" * 256)
@@ -160,21 +161,19 @@ class RealToolGatewayAuditTests(unittest.TestCase):
 
     def read(self, arguments, request_id):
         self.assertEqual(self.initialize(f"/{beta.SECRET}/mcp").status_code, 200)
-        transport = beta.FakeDashboardMcpTransport()
         audit_path = Path(self.tempdir.name) / "audit.jsonl"
-        configured = replace(
-            beta.beta_settings(str(audit_path)),
-            upstream_dashboard_mcp_url="http://ha-mcp:9583/synthetic-594-dashboard-secret/mcp",
-        )
-        beta.UPSTREAM_DASHBOARD.configure(configured, transport=transport)
-        try:
-            _response, body = self.rpc(
-                "tools/call",
-                {"name": "get_dashboard_config", "arguments": arguments},
-                request_id=request_id,
-            )
-        finally:
-            beta.UPSTREAM_DASHBOARD.configure(beta.beta_settings("audit.jsonl"))
+        configured = beta.beta_settings(str(audit_path))
+        beta.UPSTREAM_DASHBOARD.configure(configured)
+        with native_dashboard() as socket:
+            try:
+                _response, body = self.rpc(
+                    "tools/call",
+                    {"name": "get_dashboard_config", "arguments": arguments},
+                    request_id=request_id,
+                )
+            finally:
+                beta.UPSTREAM_DASHBOARD.configure(beta.beta_settings("audit.jsonl"))
+        dispatched = [call for call in socket.calls if call[0] == "batch"]
         text = audit_path.read_text(encoding="utf-8")
         tool_calls = [
             record for record in map(json.loads, filter(str.strip, text.splitlines()))
@@ -182,7 +181,7 @@ class RealToolGatewayAuditTests(unittest.TestCase):
         ]
         self.assertEqual(len(tool_calls), 1, tool_calls)
         payload = json.loads(body["result"]["content"][0]["text"])
-        return payload, len(transport.calls), tool_calls[0], text
+        return payload, len(dispatched), tool_calls[0], text
 
     def test_a_valid_slice_is_recorded(self):
         payload, dispatched, record, _text = self.read(

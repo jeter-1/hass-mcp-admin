@@ -126,6 +126,38 @@ class ArgumentAndDecodeTests(unittest.TestCase):
             with self.assertRaises(c.AnalysisError):
                 validate_projection(header, [item])
 
+    def test_authority_header_is_core_only_and_refuses_upstream_keys_or_missing_keys(self):
+        # HAMCP-640: the header authority is exactly core_generation and
+        # core_authority_hash; any upstream_* key or a missing key is refused.
+        base = {"model": c.MODEL, "requested_path": "home", "canonical_path": "home"}
+        authority = {"core_generation": 1, "core_authority_hash": "a" * 64}
+        validate_projection({**base, "authority": authority}, [])
+        upstream_keys = {
+            "upstream_authority_hash": "b" * 64,
+            "upstream_contract": "c" * 64,
+            "upstream_image_digest": "d" * 64,
+            "upstream_source_commit": "e" * 40,
+            "upstream_version": "9.2.0",
+            "upstream_protocol": "2025-06-18",
+        }
+        for key, value in upstream_keys.items():
+            with self.subTest(extra=key), self.assertRaises(c.AnalysisError) as error:
+                validate_projection({**base, "authority": {**authority, key: value}}, [])
+            self.assertEqual(error.exception.reason, "malformed_response")
+        with self.subTest(extra="all upstream keys"), self.assertRaises(c.AnalysisError) as error:
+            validate_projection({**base, "authority": {**authority, **upstream_keys}}, [])
+        self.assertEqual(error.exception.reason, "malformed_response")
+        for missing in authority:
+            partial = {k: v for k, v in authority.items() if k != missing}
+            with self.subTest(missing=missing), self.assertRaises(c.AnalysisError) as error:
+                validate_projection({**base, "authority": partial}, [])
+            self.assertEqual(error.exception.reason, "malformed_response")
+        for bad in ({"core_generation": -1, "core_authority_hash": "a" * 64},
+                    {"core_generation": 1, "core_authority_hash": "not-a-hash"}):
+            with self.subTest(bad=bad), self.assertRaises(c.AnalysisError) as error:
+                validate_projection({**base, "authority": bad}, [])
+            self.assertEqual(error.exception.reason, "malformed_response")
+
     def test_error_text_never_reflects_input(self):
         error = c.AnalysisError("synthetic-secret")
         self.assertNotIn("synthetic-secret", str(error))

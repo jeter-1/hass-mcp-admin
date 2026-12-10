@@ -1,34 +1,23 @@
-"""One light/switch target, fixed ON/OFF arguments, reviewed upstream only."""
-from .upstream_fan import FanProvider
-from ..power.contracts import POWER_RELEASES, POWER_SEMANTIC_CONTRACTS, PROVIDER, PowerRequest, PowerRefusal, checked_state
+"""One light/switch target over Core directly (HAMCP-638); fixed ON/OFF arguments."""
+from __future__ import annotations
+
+from ..power.contracts import (POWER_CONTRACTS, POWER_NATIVE_CONTRACT, POWER_SEMANTIC_CONTRACTS, PROVIDER,
+                               PowerRefusal, PowerRequest, checked_state)
+from .native_control import NativeControlProvider
 
 
-class PowerProvider(FanProvider):
-    releases = POWER_RELEASES
-    semantic_contracts = POWER_SEMANTIC_CONTRACTS
+class PowerProvider(NativeControlProvider):
     provider_name = PROVIDER
-    authority_method = "power_provider_authority_token"
     request_type = PowerRequest
     refusal = PowerRefusal
+    native_contract = POWER_NATIVE_CONTRACT
+    legacy_contracts = (*POWER_CONTRACTS, *POWER_SEMANTIC_CONTRACTS.values())
+    service_table = {"light": ("turn_on", "turn_off"), "switch": ("turn_on", "turn_off")}
 
-    async def state(self, entity_id, authorize, *, contract=None):
-        async def before():
-            authorize()
-        value, _ = await self._call("ha_get_state", {
-            "entity_id": entity_id,
-            "fields": ["entity_id", "state", "last_updated"],
-        }, before, expected_contract=contract)
-        return checked_state(value.get("data"), entity_id)
+    @staticmethod
+    def state_keys(entity_id):
+        return ()
 
-    async def services(self, request, authorize, *, contract=None, signed_core=False):
-        request = PowerRequest.model_validate(request.model_dump()).checked()
-        async def before():
-            authorize()
-        value, selected = await self._call("ha_list_services", {
-            "domain": request.domain, "limit": 50, "offset": 0, "detail_level": "summary",
-        }, before, expected_contract=contract, signed_core=signed_core)
-        services = value.get("services")
-        if (value.get("success") is not True or not isinstance(services, dict)
-                or request.domain + "." + request.action not in services):
-            raise PowerRefusal("power_service_unavailable")
-        return selected
+    @staticmethod
+    def checked_state(raw, entity_id):
+        return checked_state(raw, entity_id)

@@ -35,7 +35,6 @@ from ha_mcp_engineering.clients.mcp import (  # noqa: E402
 )
 from ha_mcp_engineering.errors import ErrorCode  # noqa: E402
 from ha_mcp_engineering.ha_mcp_readmission import ha_mcp as readmission  # noqa: E402
-from ha_mcp_engineering.providers import operational_backup  # noqa: E402
 from ha_mcp_engineering.providers import operational_lifecycle  # noqa: E402
 from ha_mcp_engineering.providers import upstream_dashboard  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
@@ -253,15 +252,6 @@ class DashboardDecoderTests(unittest.TestCase):
 
 
 class OperationalDecoderTests(unittest.TestCase):
-    def test_validation_body_is_backup_rejected(self):
-        provider = operational_backup.ReviewedOperationalBackupProvider()
-        with self.assertRaises(
-            operational_backup.OperationalBackupProviderError
-        ) as raised:
-            provider._decode_result(error_result(VALIDATION_BODY))
-        self.assertEqual(raised.exception.category, "backup_rejected")
-        self.assertIs(raised.exception.dispatched, True)
-
     def test_validation_body_is_operation_rejected(self):
         provider = operational_lifecycle.ReviewedOperationalLifecycleProvider()
         with self.assertRaises(
@@ -280,10 +270,6 @@ class OperationalDecoderTests(unittest.TestCase):
             with self.subTest(code=code):
                 category = _classified_transport_error(client_exception(code)).category
                 self.assertEqual(
-                    operational_backup._transport_category(category),
-                    "protocol_error",
-                )
-                self.assertEqual(
                     operational_lifecycle._transport_category(category),
                     "protocol_error",
                 )
@@ -291,10 +277,6 @@ class OperationalDecoderTests(unittest.TestCase):
     def test_an_unreviewed_code_is_the_generic_provider_error(self):
         for code in ("SYNTHETIC_UNREVIEWED", INVALID_PARAMS, None):
             with self.subTest(code=code):
-                self.assertEqual(
-                    operational_backup._upstream_error_category(code),
-                    "provider_error",
-                )
                 self.assertEqual(
                     operational_lifecycle._upstream_error_category(code),
                     "provider_error",

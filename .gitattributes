@@ -223,3 +223,8 @@ docs/evidence/hamcp371/sr/run-b-2/9.2.0/out/proxy/000112.response -text -whitesp
 docs/evidence/hamcp371/sr/run-b-2/9.2.0/out/proxy/000114.response -text -whitespace
 docs/evidence/hamcp371/sr/run-b-2/9.2.0/out/proxy/000115.response -text -whitespace
 docs/evidence/hamcp371/sr/run-b-2/9.2.0/peer.log -text -whitespace
+# HAMCP-640 D28: the shipped best-practices skill library is a verbatim upstream
+# copy, digest-pinned in skill_library/MANIFEST.json (whose own sha256 is pinned
+# in skill_library/__init__.py); end-of-line translation or whitespace fixes
+# would make the loader fail closed.
+hass_mcp_engineering_beta/ha_mcp_engineering/skill_library/** -text -whitespace

@@ -23,6 +23,8 @@ POWER_RELEASES = {
     "9.2.0": ("ha-mcp-v9.2.0-9de5bf6c", "51e3aac788482a081807591cd5d58d07dc4e540b",
               "core-2026.9.2-ha-mcp-9.2.0-single-power-v1"),
 }
+# HAMCP-638: Core-native contract; the ha-mcp contracts above stay recoverable only.
+POWER_NATIVE_CONTRACT = "core-native-single-power-v1"
 POWER_CONTRACTS = tuple(item[2] for item in POWER_RELEASES.values())
 POWER_SEMANTIC_CONTRACTS = {version: "ha-mcp-" + version + "-single-power-v2"
                             for version in POWER_RELEASES}

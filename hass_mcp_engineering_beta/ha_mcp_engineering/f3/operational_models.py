@@ -25,6 +25,15 @@ from ..governance.helper_state import (
     validate_input_boolean_entity_id,
 )
 from ..f3_configuration.locks import resource_lock_key
+from ..providers.native_operational import (
+    is_config_entry_id,
+    NATIVE_OPERATIONS,
+    NATIVE_PROVIDER,
+    NATIVE_PROVIDER_CONTRACT,
+    NATIVE_PROVIDER_OPERATIONS,
+    NATIVE_PROVIDER_SLUG,
+    native_provider_evidence,
+)
 from ..governance import input_select_option as input_select_contract
 
 from ha_mcp_engineering.f3.contracts import (
@@ -106,32 +115,68 @@ TARGET_CLASSES = {
     SET_INPUT_SELECT_OPTION: "exact_input_select_entity",
 }
 
-PROVIDER_OPERATIONS = {
+# HAMCP-644: backup create, reload and Home Assistant restart dispatch through
+# the code-owned native provider.  The ha-mcp values stay below only so a plan
+# persisted by an earlier build still validates; no new plan carries them.
+# The add-on restart stays on the reviewed ha-mcp provider until 2.17.
+LEGACY_PROVIDER_OPERATIONS = {
     CREATE_FULL_BACKUP: "ha_manage_backup",
     CONTROLLED_RELOAD: "ha_reload_core",
     RESTART_ADDON: "ha_manage_addon",
     RESTART_HOME_ASSISTANT: "ha_restart",
+}
+
+LEGACY_PROVIDER_IDENTITIES = {
+    CREATE_FULL_BACKUP: "upstream_operational_backup",
+    CONTROLLED_RELOAD: "upstream_operational_lifecycle",
+    RESTART_ADDON: "upstream_operational_lifecycle",
+    RESTART_HOME_ASSISTANT: "upstream_operational_lifecycle",
+}
+
+PROVIDER_OPERATIONS = {
+    **LEGACY_PROVIDER_OPERATIONS,
+    **{
+        operation: NATIVE_PROVIDER_OPERATIONS[operation]
+        for operation in NATIVE_OPERATIONS
+    },
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER_OPERATION,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER_OPERATION,
 }
 
 PROVIDER_IDENTITIES = {
-    CREATE_FULL_BACKUP: "upstream_operational_backup",
-    CONTROLLED_RELOAD: "upstream_operational_lifecycle",
-    RESTART_ADDON: "upstream_operational_lifecycle",
-    RESTART_HOME_ASSISTANT: "upstream_operational_lifecycle",
+    **LEGACY_PROVIDER_IDENTITIES,
+    **{operation: NATIVE_PROVIDER for operation in NATIVE_OPERATIONS},
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER,
 }
 
 PROVIDER_CONTRACT_MODELS = {
-    CREATE_FULL_BACKUP: OPERATIONAL_PROVIDER_CONTRACT_MODEL,
-    CONTROLLED_RELOAD: OPERATIONAL_PROVIDER_CONTRACT_MODEL,
+    CREATE_FULL_BACKUP: NATIVE_PROVIDER_CONTRACT,
+    CONTROLLED_RELOAD: NATIVE_PROVIDER_CONTRACT,
     RESTART_ADDON: OPERATIONAL_PROVIDER_CONTRACT_MODEL,
-    RESTART_HOME_ASSISTANT: OPERATIONAL_PROVIDER_CONTRACT_MODEL,
+    RESTART_HOME_ASSISTANT: NATIVE_PROVIDER_CONTRACT,
     SET_INPUT_BOOLEAN_STATE: HELPER_STATE_PROVIDER_CONTRACT,
     SET_INPUT_SELECT_OPTION: input_select_contract.PROVIDER_CONTRACT,
 }
+
+
+def provider_binding(
+    operation: str, provider_id: str
+) -> tuple[str, str] | None:
+    """The (contract model, provider operation) one provider id binds, or None.
+
+    The current provider of the operation, or for a plan persisted before
+    HAMCP-644 the exact ha-mcp one.  Anything else is not a provider of it.
+    """
+
+    if provider_id == PROVIDER_IDENTITIES.get(operation):
+        return PROVIDER_CONTRACT_MODELS[operation], PROVIDER_OPERATIONS[operation]
+    if provider_id == LEGACY_PROVIDER_IDENTITIES.get(operation):
+        return (
+            OPERATIONAL_PROVIDER_CONTRACT_MODEL,
+            LEGACY_PROVIDER_OPERATIONS[operation],
+        )
+    return None
 
 VERIFICATION_MODELS = {
     CREATE_FULL_BACKUP: "f3-full-backup-exact-readback-v1",
@@ -454,6 +499,10 @@ class OperationalEvidenceProjection:
     manual_review_reason_code: str | None = None
     selective_hold_keys: tuple[str, ...] = ()
     jsonl_authoritative: bool = False
+    # The exact send time the runtime recorded at the send boundary (HAMCP-644
+    # R1).  ``None`` when no send was observed; the restart verification then
+    # proves nothing.  This is the ONE send-time input the strategy uses.
+    provider_send_at: str | None = None
 
     def validate(self, operation: PreparedOperationalOperation) -> None:
         validate_prepared_operational_authority(operation)
@@ -525,6 +574,8 @@ def provider_arguments(
     if operation == CREATE_FULL_BACKUP:
         return {"scope": "snapshot", "action": "create", "name": requested_name}
     if operation == CONTROLLED_RELOAD:
+        if is_config_entry_id(target_id):
+            return {"entry_id": target_id}
         try:
             target = RELOAD_PROVIDER_TARGETS[target_id]
         except KeyError as exc:
@@ -569,7 +620,10 @@ def operational_escalation_policy(
             raise ValueError("backup target is invalid")
         keys = ("backup:local_full_backup",)
     elif operation == CONTROLLED_RELOAD:
-        if target_id not in RELOAD_PROVIDER_TARGETS:
+        if (
+            target_id not in RELOAD_PROVIDER_TARGETS
+            and not is_config_entry_id(target_id)
+        ):
             raise ValueError("reload target is invalid")
         keys = (f"reload:{target_id}",)
     elif operation == RESTART_ADDON:
@@ -748,13 +802,12 @@ def validate_prepared_operational_authority(
     ):
         raise ValueError("prepared policy expectation is invalid")
 
-    if operation.provider_id != PROVIDER_IDENTITIES[expected_operation]:
+    binding = provider_binding(expected_operation, operation.provider_id)
+    if binding is None:
         raise ValueError("prepared provider identity is invalid")
-    if operation.provider_contract_model != PROVIDER_CONTRACT_MODELS[
-        expected_operation
-    ]:
+    if operation.provider_contract_model != binding[0]:
         raise ValueError("prepared provider contract is invalid")
-    if operation.provider_operation != PROVIDER_OPERATIONS[expected_operation]:
+    if operation.provider_operation != binding[1]:
         raise ValueError("prepared provider operation is invalid")
     if not _SLUG.fullmatch(operation.authoritative_provider_slug):
         raise ValueError("prepared provider slug is invalid")
@@ -789,6 +842,18 @@ def validate_prepared_operational_authority(
         or provider_evidence != helper_state_provider_evidence()
         or operation.provider_identity_evidence_hash
         != stable_hash(provider_evidence)
+    ):
+        raise ValueError("prepared direct provider evidence is invalid")
+    if (
+        expected_operation in NATIVE_OPERATIONS
+        and operation.provider_id == NATIVE_PROVIDER
+        and (
+            operation.authoritative_provider_slug != NATIVE_PROVIDER_SLUG
+            or provider_evidence
+            != native_provider_evidence(expected_operation)
+            or operation.provider_identity_evidence_hash
+            != stable_hash(provider_evidence)
+        )
     ):
         raise ValueError("prepared direct provider evidence is invalid")
     if expected_operation == SET_INPUT_SELECT_OPTION and (

@@ -4,9 +4,12 @@ Proves, against the exact digest-pinned ha-mcp 9.2.0 image (HAMCP-371; 9.1.2 and
 before it) named by the lane's
 reviewed registry row and an exact digest-pinned disposable Home Assistant Core
 from the reviewed support window, that Engineering's typed power, fan and helper
-controls each go plan/dispatch -> apply -> verified independent readback through
-the ha-mcp 9.2.0 provider on the strict full-catalog endpoint
-``/synthetic-upstream-secret/mcp/catalog/full``.
+controls each go plan/dispatch -> apply -> verified independent readback.  Since
+HAMCP-638 the controls reach Core directly (one REST state read, one WebSocket
+service-table check and one ``call_service``); the ha-mcp 9.2.0 peer is still
+started and admitted on the strict full-catalog endpoint
+``/synthetic-upstream-secret/mcp/catalog/full``, and its negotiated protocol is
+still the evidence the lane reports, but no control writes through it.
 
 Everything is disposable and loopback-only: the Core container is published on
 127.0.0.1 only, the peer listens on 127.0.0.1 only, every credential is a
@@ -348,43 +351,36 @@ def operation_id() -> str:
 
 
 class Observer:
-    """Counts each provider's real exchanges and records the peer's protocol."""
+    """Counts each native provider's real Core commands."""
 
     def __init__(self, evidence: dict[str, Any]):
         self.evidence = evidence
         self.exchanges: list[dict[str, Any]] = []
 
-    def wrap(self, provider, name: str) -> None:
-        transport = provider.transport
-        require(transport is not None, name + "_provider_transport_unconfigured")
-        original = transport.execute_read
+    def wrap_command(self, client, name: str) -> None:
+        """Record every WebSocket command the provider's own client issues.
+
+        ``sent`` is an upper bound: a command that was issued counts, whether
+        or not Core answered it.
+        """
+        original = client.command
         observer = self
 
-        async def observed(tool, args, **kwargs):
-            sent = {"value": False}
-            before = kwargs.get("before_dispatch")
-            if before is not None:
-                async def counted():
-                    await before()
-                    sent["value"] = True
-                kwargs["before_dispatch"] = counted
+        async def observed(payload):
+            tool = payload.get("type") if isinstance(payload, dict) else None
             try:
-                value = await original(tool, args, **kwargs)
+                value = await original(payload)
             except BaseException:
-                observer.exchanges.append({"provider": name, "tool": tool, "sent": sent["value"],
-                                           "complete": False})
+                observer.exchanges.append({"provider": name, "tool": tool, "sent": True, "complete": False})
                 raise
-            observer.exchanges.append({"provider": name, "tool": tool, "sent": sent["value"],
-                                       "complete": True})
-            observer.evidence["protocols"].append(value.protocol_version)
-            observer.evidence["upstream_server"] = {"name": value.server_name, "version": value.server_version}
+            observer.exchanges.append({"provider": name, "tool": tool, "sent": True, "complete": True})
             return value
 
-        transport.execute_read = observed
+        client.command = observed
 
     def writes(self, name: str) -> int:
         return sum(1 for item in self.exchanges
-                   if item["provider"] == name and item["tool"] == "ha_call_service" and item["sent"])
+                   if item["provider"] == name and item["tool"] == "call_service" and item["sent"])
 
 
 async def settle(service, request, *, status_key: str = "state"):
@@ -402,7 +398,7 @@ def core_binding_version(receipt: dict[str, Any]) -> Any:
 
 
 async def fan_control(plan: Plan, service, rest, telemetry, observer: Observer) -> None:
-    from ha_mcp_engineering.fan.contracts import FAN_SEMANTIC_CONTRACTS, FanRequest, digest
+    from ha_mcp_engineering.fan.contracts import FAN_NATIVE_CONTRACT, FanRequest, digest
     record = plan.evidence["controls"]["fan"] = {"executed": False, "verified": False, "operations": []}
     for action, percentage in (("turn_on", 50), ("set_percentage", 75), ("turn_off", None)):
         request = FanRequest(entity_id=FAN, action=action, percentage=percentage, operation_id=operation_id())
@@ -418,7 +414,7 @@ async def fan_control(plan: Plan, service, rest, telemetry, observer: Observer) 
         ok = (receipt.get("state") == "succeeded_verified" and receipt.get("provider_attempt_count") == 1
               and receipt.get("dispatch_intent_recorded") is True
               and receipt.get("provider") == "upstream_typed_fan"
-              and receipt.get("provider_contract") == FAN_SEMANTIC_CONTRACTS[UPSTREAM_VERSION]
+              and receipt.get("provider_contract") == FAN_NATIVE_CONTRACT
               and core_binding_version(receipt) == plan.core["version"]
               and duplicate == receipt and first == 1 and repeated == 0
               and readback["state"] == ("off" if action == "turn_off" else "on")
@@ -432,7 +428,7 @@ async def fan_control(plan: Plan, service, rest, telemetry, observer: Observer) 
 
 
 async def power_control(plan: Plan, service, rest, telemetry, observer: Observer) -> None:
-    from ha_mcp_engineering.power.contracts import POWER_SEMANTIC_CONTRACTS, PowerRequest, digest
+    from ha_mcp_engineering.power.contracts import POWER_NATIVE_CONTRACT, PowerRequest, digest
     record = plan.evidence["controls"]["power"] = {"executed": False, "verified": False, "operations": []}
     for entity in POWER_TARGETS:
         initial = await rest.request("GET", state_path(entity))
@@ -454,7 +450,7 @@ async def power_control(plan: Plan, service, rest, telemetry, observer: Observer
             ok = (receipt.get("state") == "succeeded_verified" and receipt.get("provider_attempt_count") == 1
                   and receipt.get("dispatch_intent_recorded") is True
                   and receipt.get("provider") == "upstream_typed_power"
-                  and receipt.get("provider_contract") == POWER_SEMANTIC_CONTRACTS[UPSTREAM_VERSION]
+                  and receipt.get("provider_contract") == POWER_NATIVE_CONTRACT
                   and core_binding_version(receipt) == plan.core["version"]
                   and duplicate == receipt and first == 1 and repeated == 0
                   and readback["state"] == ("on" if action == "turn_on" else "off")
@@ -473,7 +469,7 @@ def durable(receipt: dict[str, Any]) -> dict[str, Any]:
 
 
 async def helper_control(plan: Plan, service, rest, observer: Observer) -> None:
-    from ha_mcp_engineering.helper_value.contracts import HELPER_SEMANTIC_CONTRACTS, HelperRequest, digest
+    from ha_mcp_engineering.helper_value.contracts import HELPER_NATIVE_CONTRACT, HelperRequest, digest
     from ha_mcp_engineering.request_context import begin_request, end_request
     record = plan.evidence["controls"]["helper"] = {"executed": False, "verified": False, "operations": []}
 
@@ -517,7 +513,7 @@ async def helper_control(plan: Plan, service, rest, observer: Observer) -> None:
         ok = (receipt.get("status") == "succeeded_verified" and receipt.get("provider_attempt_count") == 1
               and receipt.get("dispatch_intent_recorded") is True
               and receipt.get("provider") == "upstream_typed_helper_value"
-              and receipt.get("provider_contract") == HELPER_SEMANTIC_CONTRACTS[UPSTREAM_VERSION]
+              and receipt.get("provider_contract") == HELPER_NATIVE_CONTRACT
               and core_binding_version(receipt) == plan.core["version"]
               and durable(duplicate) == durable(receipt) and first == 1 and repeated == 0
               and readback["state"] == expected)
@@ -537,7 +533,7 @@ def operation_evidence(entity, action, receipt, first, repeated, readback, ok) -
             "provider": receipt.get("provider"), "provider_contract": receipt.get("provider_contract"),
             "provider_attempt_count": receipt.get("provider_attempt_count"),
             "core_binding_version": core_binding_version(receipt),
-            "upstream_dispatches": first, "duplicate_dispatches": repeated,
+            "core_service_commands": first, "duplicate_core_service_commands": repeated,
             "independent_readback": readback, "verified": ok}
 
 
@@ -624,6 +620,7 @@ async def run_lane(plan: Plan) -> None:
     from core_registry_contract_lane import configure_with_test_authority
     from ha_mcp_engineering.audit import AuditLogger
     from ha_mcp_engineering.clients import HomeAssistantRestClient
+    from ha_mcp_engineering.clients.websocket import HomeAssistantWebSocketClient
     from ha_mcp_engineering.ha_core_readmission import CoreRuntime
     from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
     from ha_mcp_engineering.providers.upstream_fan import FanProvider
@@ -721,13 +718,22 @@ async def run_lane(plan: Plan) -> None:
         health = await gateway.initialize(FastMCP("typed91-disposable"))
         plan.evidence["read_admission"] = health.get("admission_status")
         require(health.get("admission_status") == "admitted_exact", "read_gateway_not_admitted_exact")
+        # The peer's negotiated protocol and identity come from its admission;
+        # the controls below no longer go through it (HAMCP-638).
+        protocol = health.get("observed_protocol_version")
+        require(isinstance(protocol, str) and protocol, "peer_protocol_not_observed")
+        plan.evidence["protocols"].append(protocol)
+        plan.evidence["upstream_server"] = {"name": health.get("observed_upstream_server_name"),
+                                            "version": health.get("observed_upstream_server_version")}
         observer = Observer(plan.evidence)
         audit = AuditLogger(configured.audit_path, "synthetic-typed91-access")
-        power_provider = PowerProvider.configured(configured, gateway)
-        fan_provider = FanProvider.configured(configured, gateway)
-        helper_provider = HelperProvider.configured(configured, gateway)
-        for provider, name in ((power_provider, "power"), (fan_provider, "fan"), (helper_provider, "helper")):
-            observer.wrap(provider, name)
+        # One WebSocket client per family so each family's commands are counted alone.
+        providers = {}
+        for cls, name in ((PowerProvider, "power"), (FanProvider, "fan"), (HelperProvider, "helper")):
+            websocket = HomeAssistantWebSocketClient(configured)
+            observer.wrap_command(websocket, name)
+            providers[name] = cls.configured(configured, rest, websocket)
+        power_provider, fan_provider, helper_provider = providers["power"], providers["fan"], providers["helper"]
         power = PowerService(str(work / "power"), power_provider, PowerCoreAuthority(core), audit=audit)
         fan = FanService(str(work / "fan"), fan_provider, FanCoreAuthority(core), audit=audit)
         helper = HelperService(str(work / "helper"), helper_provider, HelperCoreAuthority(core), audit=audit)
@@ -735,8 +741,8 @@ async def run_lane(plan: Plan) -> None:
         await guarded("power", plan, power_control(plan, power, rest, telemetry, observer))
         await guarded("fan", plan, fan_control(plan, fan, rest, telemetry, observer))
         await guarded("helper", plan, helper_control(plan, helper, rest, observer))
-        plan.evidence["upstream_exchanges"] = len(observer.exchanges)
-        require(all(item["complete"] for item in observer.exchanges), "upstream_exchange_incomplete")
+        plan.evidence["core_exchanges"] = len(observer.exchanges)
+        require(all(item["complete"] for item in observer.exchanges), "core_exchange_incomplete")
     finally:
         if context is not None:
             from ha_mcp_engineering.request_context import end_request as _end

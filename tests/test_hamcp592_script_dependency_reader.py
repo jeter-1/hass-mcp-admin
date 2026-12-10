@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
 
 from ha_mcp_engineering.dependency import script_sources  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
 from ha_mcp_engineering import secret_paths as _hamcp288_secret_paths  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError, HomeAssistantUnavailableError  # noqa: E402
 from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
@@ -627,7 +628,7 @@ class WiringTests(unittest.TestCase):
                           side_effect=lambda **kw: native.append(kw)), \
                 patch.object(application.UPSTREAM_READ_GATEWAY, "script_dependency_reader",
                              side_effect=lambda **kw: delegated.append(kw)), \
-                patch.object(application.UPSTREAM_READ_GATEWAY, "yaml_config_reader",
+                patch.object(config_files, "native_yaml_config_reader",
                              side_effect=lambda **kw: yaml.append(kw)):
             provider.script_reader_factory()
             provider.yaml_reader_factory()

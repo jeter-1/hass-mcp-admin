@@ -108,7 +108,6 @@ def preserve_create_application_state(test):
         application.CORE_READMISSION,
         application.UPSTREAM_READ_GATEWAY,
         application.UPSTREAM_DASHBOARD,
-        application.UPSTREAM_OPERATIONAL_BACKUP,
         application.UPSTREAM_OPERATIONAL_LIFECYCLE,
         application.DEPENDENCY_ANALYSIS,
         application.RELIABILITY_ANALYSIS,
@@ -406,6 +405,7 @@ class ErrorTaxonomyTests(unittest.TestCase):
             "upstream_dashboard_prohibited_argument",
             "upstream_dashboard_hash_contract_mismatch",
             "upstream_dashboard_upstream_error",
+            "upstream_dashboard_no_saved_configuration",
             "upstream_dashboard_response_too_large",
             "upstream_dashboard_internal_error",
         }
@@ -874,7 +874,7 @@ class GatewayAndHealthTests(unittest.TestCase):
         self.assertTrue(payload["success"])
         health = payload["data"]
         self.assertEqual(health["server"]["version"], SERVER_VERSION)
-        self.assertEqual(health["registered_tool_count"], 112)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events)
+        self.assertEqual(health["registered_tool_count"], 115)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         helper_provider = health["governance"][
             "operational_administration"
         ]["helper_state_provider"]
