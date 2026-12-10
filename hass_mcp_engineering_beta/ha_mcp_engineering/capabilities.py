@@ -1403,7 +1403,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_log_levels_unavailable",
-        "security_justification": "Fixed reads in search.core_contracts.READS: config_entries/get, logger/log_info (HAMCP-645) and, only for include_subentries with an entry_id, config_entries/subentries/list (admin token; HAMCP-601); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
+        "security_justification": "Fixed reads in search.core_contracts.READS: config_entries/get, logger/log_info and, only for include_subentries with an entry_id, config_entries/subentries/list (admin token; HAMCP-601); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "config-entry-list-read-v1",
     },
     {
@@ -1412,7 +1412,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts",
-        "security_justification": "One fixed non-admin read in search.core_contracts.READS: repairs/list_issues (HAMCP-645); placeholders and learn-more URLs not read out; shared sanitizer; no fix, dismissal, service call or fallback.",
+        "security_justification": "One fixed non-admin read in search.core_contracts.READS: repairs/list_issues; placeholders and learn-more URLs not read out; shared sanitizer; no fix, dismissal, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "repair-list-read-v1",
     },
     {
@@ -1421,7 +1421,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
-        "security_justification": "Two fixed reads in search.core_contracts.READS: GET /api/states, config/entity_registry/list (HAMCP-645); state values and attributes never read out; shared sanitizer; no removal, service call or fallback.",
+        "security_justification": "Two fixed reads in search.core_contracts.READS: GET /api/states, config/entity_registry/list; state values and attributes never read out; shared sanitizer; no removal, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "dead-entity-list-read-v1",
     },
     {
@@ -1430,7 +1430,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts",
-        "security_justification": "One fixed read in search.core_contracts.READS: config_entries/flow/progress, admin only in Core (HAMCP-645); context, placeholders and discovery details not read out; shared sanitizer; no flow start, abort, service call or fallback.",
+        "security_justification": "One fixed read in search.core_contracts.READS: config_entries/flow/progress, admin only in Core; context, placeholders and discovery details not read out; shared sanitizer; no flow start, abort, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "config-flow-list-read-v1",
     },
     {
@@ -1439,7 +1439,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_rows_dropped",
-        "security_justification": "One fixed non-admin read in search.core_contracts.READS: person/list (HAMCP-645); user id and picture path never read out; shared sanitizer; no change, service call or fallback.",
+        "security_justification": "One fixed non-admin read in search.core_contracts.READS: person/list; user id and picture path never read out; shared sanitizer; no change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "person-list-read-v1",
     },
     {
@@ -1448,7 +1448,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons",
-        "security_justification": "One fixed read, frontend/get_themes (HAMCP-621); no CSS body read out; no fallback.",
+        "security_justification": "One fixed read, frontend/get_themes; no CSS body read out; no fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "theme-list-read-v1",
     },
     {
@@ -1457,7 +1457,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts",
-        "security_justification": "One fixed non-admin read in search.core_contracts.READS: todo/item/list for one todo.* id (HAMCP-645); item uid never read out; shared sanitizer; no item change, service call or fallback.",
+        "security_justification": "One fixed non-admin read in search.core_contracts.READS: todo/item/list for one todo.* id; item uid never read out; shared sanitizer; no item change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "todo-item-list-read-v1",
     },
     {
@@ -1466,7 +1466,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts",
-        "security_justification": "One fixed GET of the calendar events route in search.core_contracts.READS (HAMCP-645), one calendar.* id and one bounded window; event uid never read out; shared sanitizer; no event change, service call or fallback.",
+        "security_justification": "One fixed GET of the calendar events route in search.core_contracts.READS, one calendar.* id and one bounded window; event uid never read out; shared sanitizer; no event change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "calendar-event-list-read-v1",
     },
     {
@@ -1475,7 +1475,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts",
-        "security_justification": "One fixed GET of the scene configuration route in search.core_contracts.READS, admin only in Core (HAMCP-645), one id in the scene id grammar; the route's POST and DELETE are unreachable; shared sanitizer; no save, activation, deletion, service call or fallback.",
+        "security_justification": "One fixed GET of the scene configuration route in search.core_contracts.READS, admin only in Core, one id in the scene id grammar; the route's POST and DELETE are unreachable; shared sanitizer; no save, activation, deletion, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "scene-config-read-v1",
     },
     {
@@ -1484,7 +1484,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_item_counts_unavailable",
-        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states (todo rows only) and todo/item/list for at most one page's lists, reduced to item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599: item text returned to the owner's own AI client; secret-bearing text redacted by the shared sanitizer; the item uid is not read out); shared sanitizer; no item change, service call or fallback.",
+        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states (todo rows only) and todo/item/list for at most one page's lists, reduced to item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599: item text returned to the owner's own AI client; secret-bearing text redacted; item uid not read out); shared sanitizer; no item change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "todo-list-read-v2",
     },
     {
@@ -1493,12 +1493,12 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_unfinished_pending_failed_or_field_drifts",
-        "security_justification": "One fixed non-admin read from search.core_contracts.READS: one system_health/info subscription bounded in time, frames and bytes and always closed (clients/websocket.py read_system_health); SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info read out; shared sanitizer; no other command, service call or fallback. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed).",
+        "security_justification": "One fixed non-admin read from search.core_contracts.READS: one system_health/info subscription bounded in time, frames and bytes and always closed; SYSTEM_HEALTH_KEYS values only, no URL, date, error text or other domain's info read out; shared sanitizer; no other command, service call or fallback. Like ha_get_system_health, the read starts Core's cloud and version server reachability checks (open world, disclosed).",
         "trust_mode": "reviewed_native_read", "trust_profile": "system-health-read-v1",
     },
     {
         "tool": "get_overview", "capability": "configuration_definitions",
-        "required_semantics": "The Core version, entity counts by domain with unavailable and unknown counts, entity counts by registry area, active repair issues with the dismissed count and the update entities that are on, as ha_get_overview summarizes them, with the location name, time zone and language (HAMCP-599) and without the base URL, entity names, state text or attributes (sheet C8); partial when a read is unavailable, a field drifts or a list is capped.",
+        "required_semantics": "The Core version, entity counts by domain with unavailable and unknown counts, entity counts by registry area, active repair issues with the dismissed count and the update entities that are on, with the location name, time zone and language and without the base URL, entity names, state text or attributes; partial when a read is unavailable, a field drifts or a list is capped.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_read_unavailable_field_drifts_or_capped",
@@ -1532,7 +1532,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "direct_ha_coverage": "not_used",
         "selected_provider": "supervisor_incident_logs", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_any_source_unavailable_gapped_or_limited",
-        "security_justification": "Fixed Supervisor GET /core/logs and /addons/self/logs only, admitted for role homeassistant; supervisor, host, host:<category> and addon:<slug> are read from the host journal the Supervisor mounts read-only with journald: true, through fixed libsystemd symbol and field allowlists, never a Supervisor route that needs role manager; journald off or unreadable is reported unavailable with its reason; a credential-looking journal message is withheld whole; strict sanitizer at one exit.",
+        "security_justification": "Fixed Supervisor GET /core/logs and /addons/self/logs only, admitted for role homeassistant; supervisor, host, host:<category> and addon:<slug> come from the host journal the Supervisor mounts read-only with journald: true, through fixed libsystemd symbol and field allowlists, never a route needing role manager; journald off or unreadable is reported unavailable with its reason; a credential-looking journal message is withheld whole; strict sanitizer at one exit.",
         "trust_mode": "reviewed_native_read",
         "trust_profile": "incident_window_journal_read_v1",
     },
@@ -1547,7 +1547,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "get_statistics", "capability": "history_slices",
-        "required_semantics": "Long-term recorder statistics for 1-8 statistic ids over a half-open window in one of six periods (mean, min, max, sum, state, change in each id's display unit), at most 10,000 planned rows, PC-1 cursor pages of at most 1,000 rows; without ids, the statistic id inventory; partial with reasons for missing ids, types or rows; ha_get_history stays the raw state history read.",
+        "required_semantics": "Long-term recorder statistics for 1-8 statistic ids over a half-open window in one of six periods (mean, min, max, sum, state, change in each id's display unit), at most 10,000 planned rows, PC-1 cursor pages of at most 1,000 rows; without ids, the statistic id inventory; partial with reasons for missing ids, types or rows.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_ids_types_or_rows_missing_or_text_redacted",
@@ -1560,7 +1560,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_history_gaps_rows_missing_or_read_budget_spent",
-        "security_justification": "The reviewed get_history_slices history request (one entity, Engineering-built bounds, one attempt, 1 MiB body) or the reviewed get_statistics metadata and hourly row commands, under the tool's own Core leases; at most 24 Core reads; a slice halves only on the bare single-read refusal while the lease and route generation are unchanged; states never leave the server (the reply holds times and durations); shared sanitizer on the unit plus one exit pass; read slots shared with get_statistics; no delegated route, write or fallback.",
+        "security_justification": "The reviewed get_history_slices history request (same limits) or the reviewed get_statistics metadata and hourly row commands, under the tool's own Core leases; at most 24 Core reads; a slice halves only on the bare single-read refusal while the lease and route generation are unchanged; states never leave the server; shared sanitizer on the unit plus one exit pass; read slots shared with get_statistics; no delegated route, write or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "state-runs-v1",
     },
     {
@@ -1574,11 +1574,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "ha_search", "capability": "native_search",
-        "required_semantics": "The 9.2.0 ha_search arguments and reply keys, answered from fixed Core reads and the read-only configuration mount: entity matching, area and state filters, configuration and reference matching, ordering and paging, with partial and its reasons whenever a source, a sub-call page or a budget cannot cover the request.",
+        "required_semantics": "The 9.2.0 ha_search arguments and reply keys, answered from fixed Core reads and the read-only configuration mount: entity matching, area and state filters, configuration and reference matching, ordering and paging, partial with reasons when a source, sub-call page or budget cannot cover the request.",
         "standard_ha_mcp_coverage": "reviewed_argument_constrained", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_source_unavailable_subcall_incomplete_or_budget_spent",
-        "security_justification": "Fixed Core REST and WebSocket reads under the native request's Core lease, the dashboard list and storage dashboard configurations among them when dashboards are searched (a YAML dashboard is never read; a configuration is scored, then dropped); automation and script bodies from the read-only configuration mount as saved (configuration.yaml and its includes, packages and blueprints; secrets.yaml never opened, !secret and !env_var never resolved; each body scored, then dropped; no Core API call); scene matches from Core state attributes; flow-helper matches (the route scrubs or withholds secret-bearing bodies) only through fixed internal ha_search sub-call pages on the 9.2.0 Row 25 route, which is never listed or aliased and is checked against the same lease at each page; known secrets withheld and the strict sanitizer at one exit; no write, service call or fallback.",
+        "security_justification": "Fixed Core REST and WebSocket reads under the native request's Core lease, the dashboard list and storage dashboard configurations when dashboards are searched (a YAML dashboard is never read; a configuration is scored, then dropped); automation and script bodies as saved on the read-only configuration mount (configuration.yaml and its includes, packages and blueprints; secrets.yaml never opened, !secret and !env_var unresolved; bodies scored, then dropped; no Core API call); scene matches from Core state attributes; flow-helper matches (the route scrubs or withholds secret-bearing bodies) only through fixed internal ha_search sub-call pages on the 9.2.0 Row 25 route, never listed or aliased and checked against the same lease at each page; known secrets withheld, strict sanitizer at one exit; no write, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "native-search-read-v1",
     },
     {
@@ -1624,12 +1624,12 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "completeness": "reported_state_only_physical_feedback_not_verified",
         "fallback_policy": "none",
         "security_justification": (
-            "The signed Core operation applicability and the compiled native fan contract fix "
-            "target, service and arguments: one Core state read, the Core service table, and one "
-            "closed call_service payload with the entity as target. No ha-mcp tool is called. "
-            "The execution receipt identifies the selected exact contract. Generic services "
-            "remain closed and uncertain dispatch is reconciled without replay. Receipts "
-            "written by the earlier ha-mcp path stay readable for recovery only."
+            "The signed Core applicability and the compiled native fan contract fix target, "
+            "service and arguments: one Core state read, the service table and one closed "
+            "call_service payload targeting the entity. No ha-mcp tool is called. The "
+            "receipt names the exact contract. Generic services stay closed; uncertain dispatch "
+            "is reconciled without replay. Receipts from the earlier ha-mcp path stay readable "
+            "for recovery only."
         ),
         "trust_mode": "reviewed_argument_constrained",
         "trust_profile": ", ".join((FAN_NATIVE_CONTRACT, *FAN_CONTRACTS, *FAN_SEMANTIC_CONTRACTS.values())),
@@ -1658,7 +1658,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "selected_provider": "upstream_platform_reads",
         "completeness": "projected_allowlist_partial_disclosed",
         "fallback_policy": "none",
-        "security_justification": "Engineering sends only source=installed and include_stats; slug is never sent, so add-on info and options are never requested. A stats-free pre-check refuses stats for more than 32 started add-ons; it is a sampled bound, because upstream re-lists before its stats fan-out. Supervisor is not attested by any Core profile.",
+        "security_justification": "Engineering sends only source=installed and include_stats; slug is never sent, so add-on info and options are never requested. A stats-free pre-check refuses stats for more than 32 started add-ons; sampled, as upstream re-lists before its stats fan-out. Supervisor is not attested by any Core profile.",
         "trust_mode": "reviewed_argument_constrained",
         "trust_profile": _platform_read_profile("apps"),
         "core_applicability": "basic_websocket_profile_command_and_supervisor_unattested",
@@ -1686,7 +1686,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "selected_provider": "engineering",
         "completeness": "partial_when_a_value_is_redacted_or_a_package_merge_or_unread_file_is_disclosed",
         "fallback_policy": "none",
-        "security_justification": "The one native YAML reader of search/config_files.py: the confined open of the read-only configuration mount (realpath inside the mount, no symlink at the last component, regular files only, bounded bytes, depth, alias and file counts), the deny floor, a constructor-free loader that never builds an object and never resolves !secret or !env_var, secrets.yaml never opened, the shared redaction layer and a failed-closed seal. Arguments are closed to yaml_path and file=configuration.yaml before any read. Engineering makes no write, service call, Home Assistant call or upstream dispatch.",
+        "security_justification": "The one native YAML reader of search/config_files.py: the confined open of the read-only configuration mount (realpath inside the mount, no symlink at the last component, regular files only, bounded bytes, depth, alias and file counts), the deny floor, a constructor-free loader that builds no object and never resolves !secret or !env_var, secrets.yaml never opened, the shared redaction layer and a failed-closed seal. Arguments are closed to yaml_path and file=configuration.yaml before any read. No write, service call, Home Assistant call or upstream dispatch.",
         "trust_mode": "reviewed_native_read",
         "trust_profile": "yaml-config-read-v1",
         "writes": "none",
