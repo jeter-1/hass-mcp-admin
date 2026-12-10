@@ -167,6 +167,7 @@ class MatchesAreScreenedValuesOnly(StoredFileWorld):
         found = await self.search_helpers("alpha")
         row = self.helpers(found)[0]
         self.assertEqual((row["entry_id"], row["match_in_config"]), ("t1", False))
+        self.assert_not_echoed(found, CUT_TAIL)
         # A cut tree is not a read body: the entry is disclosed, not silently searched.
         self.assertEqual(reasons_of(found), {("not_searched", "helper", "body_not_read"): 1})
 
@@ -192,6 +193,7 @@ class MatchesAreScreenedValuesOnly(StoredFileWorld):
         self.assertEqual([(r["entry_id"], r["match_in_config"]) for r in self.helpers(named)],
                          [("t1", False)])
         self.assertEqual(reasons_of(named), {("not_searched", "helper", "body_not_read"): 1})
+        self.assert_not_echoed(named, OMITTED_VALUE)
         # The unaffected entry is still searched.
         other = await self.search_helpers(NEEDLE)
         self.assertEqual([r["entry_id"] for r in self.helpers(other)], ["t2"])
@@ -271,6 +273,7 @@ class NumericQueriesNeverConfirmStoredOptions(StoredFileWorld):
         result = await self.search_helpers(f"offset {NUMBER}", exact=False)
         self.assertEqual(self.helpers(result), [])
         self.assertEqual(reasons_of(result), {self.NUMERIC_CODE: None})
+        self.assert_not_echoed(result, f"v{NUMBER}", NUMBER)
 
     async def test_a_numeric_query_still_matches_a_name_and_counts_no_unread_bodies(self):
         self.set_entries(core_entry("t1", title=f"Pump {NUMBER}"))
@@ -335,7 +338,8 @@ class TheStoredFileIsReadOncePerHelperSearch(StoredFileWorld):
     async def test_the_default_search_types_read_once(self):
         self.many(3)
         await self.go(query="alpha")
-        self.assertLessEqual(len(self.reader_calls), 1)
+        # Exactly one: a default search asks for helpers, so it must still read options.
+        self.assertEqual(len(self.reader_calls), 1)
 
     async def test_the_read_runs_off_the_event_loop_thread(self):
         self.many(1)
