@@ -934,8 +934,13 @@ class FakeDashboardSession:
     how an errored read looks (see ``errored_result``).
     """
 
-    def __init__(self, proxy, stage, bad="none", accepted=False, envelope="mcp_error"):
+    def __init__(self, proxy, stage, bad="none", accepted=False, envelope="mcp_error", events=None,
+                 save_fault=None):
         self.proxy, self.stage, self.bad, self.accepted, self.envelope = proxy, stage, bad, accepted, envelope
+        # ``events`` is the synthetic Core feed; each approved apply makes the native save Core would fire.
+        # ``save_fault``: unauthorized (a save during the refused apply), between (a save between the refused
+        # and the approved apply), duplicate (two saves), other (also a save to another dashboard), missing.
+        self.events, self.save_fault = events, save_fault
         self.state, self.gets, self.applies, self.plan_reads, self.task_reads = "awaiting_approval", 0, 0, 0, 0
         self.errors = []
 
@@ -956,12 +961,21 @@ class FakeDashboardSession:
             data = {"status": self.state}
             err = self.bad == "plan_status" or (self.bad == "refused_plan_status" and self.plan_reads == 2)
         elif name == "approve_change_plan":
+            if self.save_fault == "between":
+                self.events.emit_save(governed.DASHBOARD_URL_PATH)
             data = {"status": "approval_pending", "approval_action": "plan_approval", "challenge_id": "synthetic",
                     "bound_plan_hash": ev.PLAN_HASH}
         elif name == "apply_change_plan":
             self.applies += 1
             if self.applies == 1:
+                if self.save_fault == "unauthorized":
+                    self.events.emit_save(governed.DASHBOARD_URL_PATH)
                 return mcp_result({"success": False, "error_code": "approval_required"}, False)
+            if self.events is not None and self.save_fault != "missing":
+                for _ in range(2 if self.save_fault == "duplicate" else 1):
+                    self.events.emit_save(governed.DASHBOARD_URL_PATH)
+                if self.save_fault == "other":
+                    self.events.emit_save("energy")
             data = {"status": "accepted", "task_id": ev.TASK_ID, "provider_dispatch_occurred": True,
                     "redispatch_performed": False} if self.accepted else \
                 {"status": "applied", "task_state": "succeeded_verified", "provider_dispatch_occurred": True,
@@ -993,6 +1007,12 @@ class FakeCoreEvents(governed.CoreEvents):
 
     async def settle(self):
         return None
+
+    def emit_save(self, url_path):
+        """Core's own lovelace_updated event: one per lovelace/config/save (HAMCP-641 R3)."""
+
+        self.ingest({"id": 2, "type": "event", "event": {"event_type": "lovelace_updated",
+                                                           "data": {"url_path": url_path}}})
 
     def emit(self, domain, service, entity, *, listed=False):
         self.ingest({"id": 1, "type": "event", "event": {"event_type": "call_service", "data": {
@@ -1082,10 +1102,13 @@ class FlowHarness(Harness):
                              ev.ENGINEERING_VERSION, self.base / "work", "synthetic", evidence, stage.configuration)
         return plan, evidence
 
-    def run_dashboard(self, stage, bad="none", accepted=False, envelope="mcp_error"):
+    def run_dashboard(self, stage, bad="none", accepted=False, envelope="mcp_error", save_fault=None,
+                      events="live"):
         plan, evidence = self.flow_plan(stage, stage.dashboard_case)
         proxy = FakeProxy()
-        session = FakeDashboardSession(proxy, stage, bad, accepted, envelope)
+        feed = {"live": lambda: FakeCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
+                "dead": self.dead_feed, "missing": lambda: None}[events]()
+        session = FakeDashboardSession(proxy, stage, bad, accepted, envelope, feed or FakeCoreEvents(), save_fault)
 
         async def ingress(_plan_id):
             session.state = "approved"
@@ -1094,10 +1117,18 @@ class FlowHarness(Harness):
         async def host_probe(_plan_id):
             return 403
 
-        flow = governed.dashboard_flow(plan, stage, session, proxy, FakeCoreSocket(), ingress, host_probe)
+        flow = governed.dashboard_flow(plan, stage, session, proxy, FakeCoreSocket(), ingress, host_probe, feed)
         with unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
             asyncio.run(governed.guarded(plan, stage.dashboard_case, flow))
         return self.pipeline(evidence, configuration=stage.configuration), evidence, session
+
+    @staticmethod
+    def dead_feed():
+        """A feed that was live and whose reader then died: fail closed, never read as zero saves."""
+
+        feed = FakeCoreEvents()
+        feed.failed = True
+        return feed
 
     @staticmethod
     def stale_feed():
@@ -1128,6 +1159,13 @@ class FlowHarness(Harness):
         self.assertEqual(len(file["observed"]["operations"]), 11)
         self.assertEqual(result["gate"]["acceptance"][result["configuration"]], "ACCEPTED")
         self.assertEqual(result["gate_code"], 0)
+
+    def assert_failed_at(self, result, evidence, case, op, fragment="was not verified"):
+        """The case failed, and ``op`` is the operation whose evidence the checker refused."""
+
+        records = evidence[case]["operations"]
+        self.assertEqual((records[-1]["id"], records[-1]["verified"]), (op, False))
+        self.assert_rejected(result, case, "operation ")
 
     def assert_error_refused(self, result, evidence, session, case, op, flag, *, where="facts", fragment=""):
         self.assertTrue(session.errors, "the synthetic session injected no MCP error")
@@ -1174,6 +1212,49 @@ class EnvelopeFlowTests(FlowHarness):
         result, evidence, session = self.run_dashboard(NINETY_ONE_STAGE, "plan_status")
         self.assert_error_refused(result, evidence, session, DASH, "dashboard_plan", "plan_read_ok",
                                   where="readback", fragment="get_change_plan")
+
+    # -- HAMCP-641 R3: the lane counts native lovelace/config/save calls (Core's lovelace_updated events)
+    def test_control_the_approved_apply_makes_exactly_one_native_save_and_the_refused_one_none(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE)
+        self.assert_accepted(result, DASH)
+        records = {r["id"]: r["readback"] for r in evidence[DASH]["operations"]}
+        refused = records["dashboard_apply_before_approval_refused"]
+        self.assertEqual((refused["native_saves"], refused["native_saves_any"], refused["save_feed_live"]),
+                         (0, 0, True))
+        applied = records["dashboard_apply"]
+        self.assertEqual((applied["native_saves"], applied["native_saves_any"], applied["native_saves_since_plan"],
+                          applied["save_feed_live"]), (1, 1, 1, True))
+
+    def test_an_unauthorized_native_save_before_approval_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="unauthorized")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply_before_approval_refused")
+
+    def test_a_native_save_between_the_refused_and_the_approved_apply_fails_the_case_and_the_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="between")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+
+    def test_a_duplicate_native_save_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="duplicate")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+
+    def test_a_native_save_to_another_dashboard_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="other")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+
+    def test_an_approved_apply_with_no_native_save_event_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="missing")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+
+    def test_an_unobserved_save_window_fails_closed_never_reads_as_zero_saves(self):
+        for events in ("unsubscribed", "dead", "missing"):
+            with self.subTest(events=events):
+                self.setUp()
+                result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, events=events)
+                self.assert_failed_at(result, evidence, DASH, "dashboard_apply_before_approval_refused")
+                refused = next(r for r in evidence[DASH]["operations"]
+                               if r["id"] == "dashboard_apply_before_approval_refused")
+                self.assertIsNone(refused["readback"]["native_saves"])
+                self.assertIs(refused["readback"]["save_feed_live"], False)
 
     # -- Codex's typed demonstration: duplicate_MCP_error
     def test_codex_typed_duplicate_error_91_only_not_accepted(self):
@@ -1553,7 +1634,7 @@ class StageHealthTests(Harness):
             stage = order.pop(0)
             session = FakeStageSession(proxy, stage, self.core_version, ev.ENGINEERING_VERSION,
                                        health if stage.key == bad_stage else "ok")
-            session.typed.events = events
+            session.typed.events = session.dashboard.events = events
             sessions.append(session)
             return session
 
@@ -1849,6 +1930,12 @@ def event_frame(domain, service, entity, ident=1, event_type="call_service"):
 
 
 HANDSHAKE = ({"type": "auth_required"}, {"type": "auth_ok"})
+SUBSCRIBED = ({"id": 1, "type": "result", "success": True, "result": None},
+              {"id": 2, "type": "result", "success": True, "result": None})
+
+
+def save_frame(url_path, ident=2, event_type="lovelace_updated"):
+    return {"id": ident, "type": "event", "event": {"event_type": event_type, "data": {"url_path": url_path}}}
 
 
 class CoreEventsSubscriptionTests(unittest.TestCase):
@@ -1868,15 +1955,41 @@ class CoreEventsSubscriptionTests(unittest.TestCase):
         return events, ws, run
 
     def test_it_authenticates_then_subscribes_to_call_service_only_after_auth_ok(self):
-        events, ws, run = self.attach(*HANDSHAKE, {"id": 1, "type": "result", "success": True, "result": None})
+        events, ws, run = self.attach(*HANDSHAKE, *SUBSCRIBED)
         asyncio.run(run())
         self.assertEqual(ws.sent, [{"type": "auth", "access_token": "synthetic-token"},
-                                   {"id": 1, "type": "subscribe_events", "event_type": "call_service"}])
+                                   {"id": 1, "type": "subscribe_events", "event_type": "call_service"},
+                                   {"id": 2, "type": "subscribe_events", "event_type": "lovelace_updated"}])
         self.assertTrue(events.subscribed)
+
+    def test_a_refused_save_subscription_is_not_active_and_stops_the_lane(self):
+        events, ws, run = self.attach(*HANDSHAKE, {"id": 1, "type": "result", "success": True, "result": None},
+                                      {"id": 2, "type": "result", "success": False, "error": {"code": "unauthorized"}})
+        with self.assertRaises(governed.LaneFailure):
+            asyncio.run(run())
+        self.assertFalse(events.active)
+
+    def test_save_events_are_counted_per_dashboard_only_from_the_save_subscription(self):
+        events, ws, run = self.attach(
+            *HANDSHAKE, *SUBSCRIBED,
+            save_frame("lane-dashboard"), save_frame("lane-dashboard"), save_frame("energy"),
+            save_frame("lane-dashboard", ident=1), save_frame("lane-dashboard", event_type="state_changed"),
+            {"id": 2, "type": "event", "event": []}, {"id": 2, "type": "event", "event": {
+                "event_type": "lovelace_updated", "data": None}})
+        asyncio.run(run())
+        # ``run`` ends with the synthetic close, so the feed is read as dead: counts are withheld (None).
+        self.assertTrue(events.failed)
+        self.assertEqual(events.save_counts(0, "lane-dashboard"),
+                         {"native_saves": None, "native_saves_any": None, "save_feed_live": False})
+        events.failed = False
+        self.assertEqual(events.save_counts(0, "lane-dashboard"),
+                         {"native_saves": 2, "native_saves_any": 4, "save_feed_live": True})
+        self.assertEqual(events.save_counts(events.mark_saves(), "lane-dashboard"),
+                         {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True})
 
     def test_a_refused_subscription_is_not_active_and_stops_the_lane(self):
         events, ws, run = self.attach(*HANDSHAKE, {"id": 1, "type": "result", "success": False,
-                                                   "error": {"code": "unauthorized"}})
+                                                   "error": {"code": "unauthorized"}}, SUBSCRIBED[1])
         with self.assertRaises(governed.LaneFailure):
             asyncio.run(run())
         self.assertFalse(events.active)
@@ -1890,7 +2003,7 @@ class CoreEventsSubscriptionTests(unittest.TestCase):
 
     def test_the_reader_records_events_and_a_dead_socket_deactivates_the_feed(self):
         events, ws, run = self.attach(
-            *HANDSHAKE, {"id": 1, "type": "result", "success": True, "result": None},
+            *HANDSHAKE, *SUBSCRIBED,
             event_frame("fan", "turn_on", "fan.hamcp_contract_fan"),
             event_frame("fan", "turn_on", ["fan.hamcp_contract_fan"]),
             event_frame("fan", "turn_on", "fan.hamcp_contract_fan", ident=7),

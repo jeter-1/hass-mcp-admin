@@ -257,7 +257,7 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
         if not isinstance(readback, dict) or readback.get("setter_calls") != 0 \
                 or _plan_status(readback) != "awaiting_approval":
             return "readback: refused apply reached the setter or moved the plan"
-        return None
+        return _native_save_problem(readback, 0)
     if op == "dashboard_approval_request":
         if facts.get("success") is not True or facts.get("status") != "approval_pending" \
                 or facts.get("approval_action") != "plan_approval" or not facts.get("challenge_id"):
@@ -296,7 +296,7 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
             return "apply did not succeed verified with exactly one dispatch"
         if not isinstance(readback, dict) or readback.get("setter_calls") != 0:
             return "readback: peer request log shows a setter call; the native Core save sends none"
-        return None
+        return _native_save_problem(readback, 1)
     if op == "dashboard_peer_unused_for_write":
         return peer_unused_problem(readback)
     if op == "dashboard_verify":
@@ -312,6 +312,23 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
             return "readback mismatch: Core lovelace/config is not the patched configuration"
         return None
     return "unknown operation"
+
+
+def _native_save_problem(readback: dict[str, Any], expected: int) -> str | None:
+    """HAMCP-641 R3: native ``lovelace/config/save`` calls, counted by Core's own ``lovelace_updated`` events.
+
+    Zero before approval, exactly one for the approved apply; a dead or absent feed, a save to any other
+    dashboard, a duplicate, or a save outside the apply window is a failure, never a pass.
+    """
+
+    if readback.get("save_feed_live") is not True:
+        return "readback: the Core save feed was not live, so native saves were not observed"
+    counts = [readback.get("native_saves"), readback.get("native_saves_any")]
+    if "native_saves_since_plan" in readback:
+        counts.append(readback["native_saves_since_plan"])
+    if any(type(count) is not int or count != expected for count in counts):
+        return f"readback: native dashboard saves are not exactly {expected} (unauthorized, duplicate or missing)"
+    return None
 
 
 def peer_unused_problem(log: Any) -> str | None:
@@ -1082,10 +1099,14 @@ class CoreEvents:
     """
 
     SUBSCRIPTION_ID = 1
+    # HAMCP-641 R3: Core fires ``lovelace_updated`` once per ``lovelace/config/save``, so this second
+    # subscription is the lane's own count of native dashboard saves (the peer log cannot see them).
+    SAVE_SUBSCRIPTION_ID = 2
 
     def __init__(self, url: str, token: str):
         self.url, self.token = url, token
         self.events: list[tuple[str, str, tuple[str, ...]]] = []
+        self.saves: list[str] = []
         self.subscribed, self.failed, self.reader, self.ws, self.client = False, False, None, None, None
 
     @property
@@ -1118,11 +1139,15 @@ class CoreEvents:
         await ws.send_json({"type": "auth", "access_token": self.token})
         require((await ws.receive_json()).get("type") == "auth_ok", "core_events_auth_failed")
         await ws.send_json({"id": self.SUBSCRIPTION_ID, "type": "subscribe_events", "event_type": "call_service"})
-        while True:
+        await ws.send_json({"id": self.SAVE_SUBSCRIPTION_ID, "type": "subscribe_events",
+                            "event_type": "lovelace_updated"})
+        pending = {self.SUBSCRIPTION_ID, self.SAVE_SUBSCRIPTION_ID}
+        while pending:
             frame = await ws.receive_json()
-            if frame.get("id") == self.SUBSCRIPTION_ID and frame.get("type") == "result":
+            if frame.get("id") in pending and frame.get("type") == "result":
                 require(frame.get("success") is True, "core_events_subscribe_refused")
-                break
+                pending.discard(frame["id"])
+                continue
             self.ingest(frame)
         self.subscribed = True
         self.reader = asyncio.ensure_future(self.read())
@@ -1135,13 +1160,18 @@ class CoreEvents:
             self.failed = True
 
     def ingest(self, frame: Any) -> None:
-        if not isinstance(frame, dict) or frame.get("id") != self.SUBSCRIPTION_ID or frame.get("type") != "event":
+        if not isinstance(frame, dict) or frame.get("type") != "event":
             return
         event = frame.get("event")
-        if not isinstance(event, dict) or event.get("event_type") != "call_service":
+        if not isinstance(event, dict):
             return
         data = event.get("data")
         data = data if isinstance(data, dict) else {}
+        if frame.get("id") == self.SAVE_SUBSCRIPTION_ID and event.get("event_type") == "lovelace_updated":
+            self.saves.append(str(data.get("url_path")))
+            return
+        if frame.get("id") != self.SUBSCRIPTION_ID or event.get("event_type") != "call_service":
+            return
         service_data = data.get("service_data")
         entity = service_data.get("entity_id") if isinstance(service_data, dict) else None
         entities = (entity,) if isinstance(entity, str) else tuple(entity) if isinstance(entity, list) else ()
@@ -1157,6 +1187,20 @@ class CoreEvents:
 
     def count(self, since: int, domain: str, service: str, entity: str) -> int:
         return sum(1 for d, s, entities in self.events[since:] if (d, s) == (domain, service) and entity in entities)
+
+    def mark_saves(self) -> int:
+        return len(self.saves)
+
+    def save_counts(self, since: int, url_path: str) -> dict[str, Any]:
+        """Native dashboard saves since ``since``: the governed dashboard, and any dashboard at all.
+
+        ``None`` counts when the feed is not live: an unobserved window is never read as zero saves.
+        """
+
+        if not self.active:
+            return {"native_saves": None, "native_saves_any": None, "save_feed_live": False}
+        window = self.saves[since:]
+        return {"native_saves": window.count(url_path), "native_saves_any": len(window), "save_feed_live": True}
 
 
 async def core_state(client, core_url: str, token: str, entity: str) -> dict[str, Any]:
@@ -1184,7 +1228,8 @@ async def plan_status(session, plan_id: str) -> dict[str, Any]:
 
 async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, socket: CoreSocket,
                          ingress: Callable[[str], Awaitable[dict[str, Any]]],
-                         host_probe: Callable[[str], Awaitable[int]]) -> None:
+                         host_probe: Callable[[str], Awaitable[int]],
+                         events: CoreEvents | None = None) -> None:
     case = stage.dashboard_case
     section = plan.evidence[case]
     context = section["binding"]
@@ -1220,11 +1265,20 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
            {"success": envelope_ok(response), "status": data.get("status"), "plan_id": plan_id,
             "plan_hash": plan_hash, "next_required_operation": data.get("next_required_operation")})
 
+    async def saves(since: int) -> dict[str, Any]:
+        # An absent or dead feed leaves the counts None; the checker refuses that as unobserved.
+        if events is None:
+            return {"native_saves": None, "native_saves_any": None, "save_feed_live": False}
+        await events.settle()
+        return events.save_counts(since, DASHBOARD_URL_PATH)
+
+    plan_saves = events.mark_saves() if events is not None else 0
     mark = proxy.mark()
     request, response = await mcp_call(session, "apply_change_plan",
                                        {"plan_id": plan_id, "expected_plan_hash": plan_hash})
     record("dashboard_apply_before_approval_refused", request, response,
-           dict(await plan_status(session, plan_id), setter_calls=calls(proxy.since(mark), SETTER_TOOL)),
+           dict(await plan_status(session, plan_id), setter_calls=calls(proxy.since(mark), SETTER_TOOL),
+                **await saves(plan_saves)),
            {"success": response.get("success"), "error_code": response.get("error_code")})
 
     request, response = await mcp_call(session, "approve_change_plan",
@@ -1246,6 +1300,7 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
            {"peer": INGRESS_PEER, "rounds": outcome.get("rounds")})
 
     mark = proxy.mark()
+    apply_saves = events.mark_saves() if events is not None else 0
     request, response = await mcp_call(session, "apply_change_plan",
                                        {"plan_id": plan_id, "expected_plan_hash": plan_hash})
     data = data_of(response)
@@ -1264,7 +1319,11 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
         if state in ("succeeded_verified", "failed", "verification_failed"):
             data = dict(data, status="applied" if state == "succeeded_verified" else state, task_state=state)
     window = proxy.since(mark)
-    record("dashboard_apply", request, response, {"setter_calls": calls(window, SETTER_TOOL)},
+    # The window opens at the approved apply; ``since_plan`` also covers the approval steps, so a save
+    # sent between the refused and the approved apply is counted, never missed.
+    record("dashboard_apply", request, response,
+           dict({"setter_calls": calls(window, SETTER_TOOL)}, **await saves(apply_saves),
+                native_saves_since_plan=(await saves(plan_saves))["native_saves_any"]),
            {"success": envelope_ok(response), "status": data.get("status"), "task_state": data.get("task_state"),
             "provider_dispatch_occurred": data.get("provider_dispatch_occurred"),
             "redispatch_performed": data.get("redispatch_performed"), "task_id": task_id,
@@ -1510,7 +1569,7 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
                 identity["engineering_version"] = observed
                 await guarded(plan, stage.dashboard_case,
                               dashboard_flow(plan, stage, session, lane.proxy, lane.socket,
-                                             lane.ingress, lane.host_probe))
+                                             lane.ingress, lane.host_probe, lane.events))
                 await guarded(plan, stage.typed_case,
                               typed_flow(plan, stage, session, lane.proxy, lane.core_url, lane.token, lane.events))
     finally:

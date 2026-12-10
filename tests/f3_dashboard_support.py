@@ -451,6 +451,7 @@ class FakeCoreDashboards:
                     "config": deepcopy(outer.configuration),
                     "url_path": outer.url_path,
                     "mode": outer.mode,
+                    "row_mode": outer.mode,
                     "dashboard_id": outer.url_path,
                     "redacted": 0,
                     "categories": (),

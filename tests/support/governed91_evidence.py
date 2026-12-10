@@ -31,6 +31,9 @@ TASK_ID = "b" * 32
 PLAN_HASH = "c" * 64
 RECEIPT = "I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-0123abcd"
 RECEIPT_SHA256 = hashlib.sha256(RECEIPT.encode()).hexdigest()
+# HAMCP-641 R3: Core's lovelace_updated count of native saves, from a live feed.
+NO_SAVES = {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True}
+ONE_SAVE = {"native_saves": 1, "native_saves_any": 1, "native_saves_since_plan": 1, "save_feed_live": True}
 
 
 def version_of(case: str) -> str:
@@ -65,7 +68,8 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
                            "facts": {"success": True, "status": "awaiting_approval", "plan_id": PLAN_ID,
                                      "plan_hash": PLAN_HASH}},
         "dashboard_apply_before_approval_refused": {
-            "readback": {"plan_status": "awaiting_approval", "plan_read_ok": True, "setter_calls": 0},
+            "readback": {"plan_status": "awaiting_approval", "plan_read_ok": True, "setter_calls": 0,
+                         **NO_SAVES},
             "facts": {"success": False, "error_code": "approval_required"}},
         "dashboard_approval_request": {
             "readback": dict(awaiting),
@@ -77,7 +81,7 @@ def dashboard_specs(version: str = governed.UPSTREAM_VERSION) -> dict[str, dict[
             "facts": {"peer": governed.INGRESS_PEER,
                       "rounds": [{"get_status": 200, "post_status": 200, "decision": "approved"}]}},
         "dashboard_apply": {
-            "readback": {"setter_calls": 0},
+            "readback": {"setter_calls": 0, **ONE_SAVE},
             "facts": {"success": True, "status": "applied", "task_state": "succeeded_verified",
                       "provider_dispatch_occurred": True, "redispatch_performed": False, "task_id": TASK_ID,
                       "poll_reads_ok": True}},

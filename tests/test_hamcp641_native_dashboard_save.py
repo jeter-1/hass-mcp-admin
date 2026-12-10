@@ -119,6 +119,7 @@ class OnlyTheNewProfileNamesSave(unittest.TestCase):
             "governance/dashboard_metadata.py",  # never-sent list of the metadata profile
             "f3_dashboard/constants.py",  # NATIVE_SETTER_COMMAND, compared by the gateway
             "providers/core_dashboard.py",  # the one sender
+            "clients/websocket.py",  # R1: the authority recheck is scoped to this command only
         }
         found = set()
         for path in PACKAGE.rglob("*.py"):

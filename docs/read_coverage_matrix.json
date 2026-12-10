@@ -7830,7 +7830,7 @@
    }
   },
   "core_profiles": {
-   "fingerprint": "4d54ed5a32e45b98ebc1ade64333fc466188670783d7d59f45e518fa52b30357",
+   "fingerprint": "5c88a59db5074800f381156bbfd7b99b399ad4bf8d89954f9bc55415a3c1ad00",
    "items": {
     "core.automation_baseline_metadata_read": "f8c04b01aba5e280",
     "core.automation_configuration_read": "3125b3bdc771fcf3",
@@ -7841,7 +7841,7 @@
     "core.configuration_delete_operation": "3de5308dccc42c70",
     "core.configuration_validation": "2bf58e3f4f990f6f",
     "core.created_helper_delete_operation": "01397d6c0e4071a1",
-    "core.dashboard_configuration_operation": "2e715151b0838763",
+    "core.dashboard_configuration_operation": "5c2fa778c9f0fe7d",
     "core.dashboard_configuration_read": "3ded6be3d3e57d74",
     "core.dashboard_metadata_operation": "02e0672c5bb4968f",
     "core.delegated_device_effective_area": "d2f837685afdd394",

@@ -148,6 +148,22 @@ def _analysis_decode(configuration: Any) -> dict[str, Any]:
         raise ac.AnalysisError("malformed_response") from None
 
 
+def _governed_mode(body: dict[str, Any]) -> str:
+    """The mode the governed path may rely on (HAMCP-641 R2).
+
+    ``yaml`` is the file read. ``storage`` needs the listing to have stated
+    ``storage`` for this dashboard; an absent, malformed or unknown mode is
+    ``unknown`` and every consumer refuses it (``Only an explicit
+    storage-mode dashboard is eligible``).
+    """
+
+    if body.get("mode") == "yaml":
+        return "yaml"
+    if body.get("row_mode") == "storage":
+        return "storage"
+    return "unknown"
+
+
 @dataclass(frozen=True)
 class RawDashboardRead:
     """The raw read the governed update plans and verifies against (HAMCP-641)."""
@@ -495,6 +511,9 @@ class CoreDashboardProvider:
                 ErrorCode.UPSTREAM_DASHBOARD_NO_SAVED_CONFIGURATION, details=safe)
         return {
             "config": result.value, "url_path": path, "mode": "storage",
+            # The mode the listing states, for the governed raw read: the
+            # public read's "storage" is a default, not evidence.
+            "row_mode": row.get("mode") if row is not None else None,
             "dashboard_id": row.get("id") if row is not None else None,
             "redacted": 0, "categories": (), "partial": False, "warnings": [],
         }
@@ -625,7 +644,7 @@ class CoreDashboardProvider:
             )
         return RawDashboardRead(
             url_path=canonical,
-            mode=body["mode"],
+            mode=_governed_mode(body),
             dashboard_id=body.get("dashboard_id"),
             config=config,
             config_hash=config_hash,
@@ -858,7 +877,11 @@ class CoreDashboardSaver:
         except HomeAssistantApiError as exc:
             details = exc.details if isinstance(exc.details, dict) else {}
             if details.get("provider_response_received") is True:
-                code = "config_not_found" if details.get("status") == 404 else "error"
+                carried = details.get("provider_error_code")
+                if type(carried) is str and carried in SAVE_ERROR_CODES:
+                    code = carried
+                else:
+                    code = "config_not_found" if details.get("status") == 404 else "error"
                 raise DashboardSaveError(
                     code, dispatched=True, response_received=True
                 ) from exc

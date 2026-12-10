@@ -804,7 +804,8 @@ CORE_NOVEMBER_BATCH_PROFILES = (
     # pin.  The one write is ``lovelace/config/save`` carrying exactly
     # ``type``, ``url_path`` and a dict ``config`` for one existing storage
     # dashboard; Core takes no expected hash, so the exact ``lovelace/config``
-    # read-back and the pre-image rollback are the safeguards.  The default
+    # read-back is the safeguard; rollback is unavailable (the adapter
+    # prepares none), so recovery is exact read-back only.  The default
     # dashboard, YAML dashboards and every other lovelace command stay
     # never-sent.
     _contract(
@@ -855,7 +856,7 @@ CORE_NOVEMBER_BATCH_PROFILES = (
             "size_limit": "raw_and_result_55000_bytes_named_refusal",
             "secret_guards": "layer1_key_shape_and_layer2_known_value_on_raw_preread",
             "concurrency": "no_core_compare_and_swap_residual_window_disclosed",
-            "recovery": "pre_image_rollback_plan_never_automatic_never_retried",
+            "recovery": "exact_readback_only_rollback_unavailable_never_retried",
         },
         predispatch=("core_identity", "capability_contract", "target_fingerprint",
                      "session_fingerprint", "generation"),
