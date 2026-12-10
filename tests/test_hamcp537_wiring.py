@@ -122,8 +122,7 @@ class RuntimeSecretsTests(unittest.TestCase):
 
     def runtime(self, **values):
         runtime = search_module.SearchRuntime()
-        runtime.configure(gateway_settings(**values), session_factory=lambda reads: None,
-                          reader_factory=lambda: None)
+        runtime.configure(gateway_settings(**values), session_factory=lambda reads: None)
         return runtime
 
     def test_the_known_secrets_are_the_gateway_redaction_set(self):
