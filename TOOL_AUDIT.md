@@ -145,7 +145,7 @@ zone.
 page's lists only, `todo/item/list` once per list. Each list returns
 `entity_id`, `name`, `icon`, `supported_features` and `item_counts`
 (`total`, `needs_action`, `completed`, `no_status`, `unrecognized`).
-HAMCP-599 (2.15, D19: "599 a") also returns the first 15 items of each list
+HAMCP-599 (2.15, D19: "599 a") also returns up to 15 items of each list
 in Core's order as `items` (`summary`, `status`, `due`, `description`; the
 item `uid` is not read out), with `items_truncated` and the partial reason
 `todo_items_truncated` when more exist (the counts stay the full totals).

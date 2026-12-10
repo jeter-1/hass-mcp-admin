@@ -445,7 +445,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "list_todo_lists": {
         "policy_id": "todo_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status and each list's first 15 items' summary, status, due date and description (HAMCP-599), item uid not read out, shared sanitizer, PC-1 cursor paging",
+        "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599), item uid not read out, shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_config_entries": {
