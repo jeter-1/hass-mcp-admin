@@ -257,5 +257,5 @@ cb8e6d9f4a542cbdc5f8abf73627b2fe7a3adb0c, image
 OCI manifest digest
 `sha256:661f3f4fea51cdc3f62abdcd31155f4d93e145425972cb3dd95ed4636dcda519`.
 Restoring removes the stored plans and the audit log written since the
-backup. The final release pull request confirms this from the storage,
+backup. The release notes ("Rollback") state this from the storage,
 provider and option changes that landed.
