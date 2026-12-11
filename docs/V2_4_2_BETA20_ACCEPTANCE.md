@@ -135,7 +135,7 @@ the closures are in the exceptions below.
 | #662 | Cursor | r1 RWFU | `c1fa5f19` | docs and test only (f556ddfc), base merge auto-clean | architect, self-family; not re-reviewed |
 | #663 | Cursor | r1 CR, r2 READY | `c6262d55` | none | n/a |
 | #664 | Cursor | r1 CR, r2 READY | `7918b6a6` | none | n/a |
-| #665 | Codex (Cursor mutation-only passes) | r1 CR, r2 CR, r3 BLOCKED on independent mutation evidence | `0a783649` | tests only (5cd7f6c2, D41, nine mutants) and two tip merges (one hand-resolved in matrix docs, `errors.py` name union and four test files) | architect, self-family; merges recomputed; the Cursor mutation re-run on c6d233dc reports all nine mutants killed |
+| #665 | Codex (Cursor mutation-only passes) | r1 CR, r2 CR, r3 BLOCKED on independent mutation evidence | `0a783649` | tests only (5cd7f6c2, D41, nine mutants) and two tip merges (one hand-resolved: 39 files differ from the automatic merge of its two parents, namely the two matrix docs, the `errors.py` name union of `NativeOperationalError` with the tip's `NativeEnvelopeFailed` and `SealFailed`, and about 36 test files of registered-count literals; no other source file differs) | architect, self-family; merges recomputed; the Cursor mutation re-run on c6d233dc reports all nine mutants killed |
 | #666 | Cursor | r1 CR, r2 READY | `240f2fe7` | base merge only (auto-clean) | architect, checked |
 | #667 | Cursor | r1 CR, r2 CR, r3 READY (owner-authorized extra round, D34) | `2bac67f7` | none | n/a |
 | #668 | Cursor | r1 CR, r2 READY | `f678a614` | base merge only, hand-resolved in the two matrix docs | architect: no source change beyond the automatic merge |
@@ -153,7 +153,7 @@ the closures are in the exceptions below.
 | #680 | Cursor | r1 READY | `b09c2a6d` | base merge only (auto-clean) | architect, self-family: recomputed the tip merge 5885d8cc, identical to the automatic merge |
 | #681 | Cursor | r1 RWFU | `3d1b6ab6` | docs and tests, plus a comment-only source edit (7b9f923b) | architect, self-family: verified 7b9f923b (docs fix b8d1d1a1 with a pin test, automatic tip merge a485387c, D35 comment-only commit) |
 | #682 | Cursor | r1 CR, r2 RWFU | `67614c8f` | docs and tests only (89a94714) | architect, self-family: verified 89a94714 (matrix phrase on four lines plus one pin test); the orchestrator reproduced the `:1578` mutant |
-| #683 | Codex (Cursor mutation-only pass) | r1 CR, r2 CR, r3 CR, r4 BLOCKED on mutation evidence | `96585159` | base merges only (one hand-resolved in `docs/READ_COVERAGE_MATRIX.md`) | architect recomputed the merge: identical to the automatic merge |
+| #683 | Codex (Cursor mutation-only pass) | r1 CR, r2 CR, r3 CR, r4 BLOCKED on mutation evidence | `96585159` | base merges only (one hand-resolved in `docs/READ_COVERAGE_MATRIX.md`) | architect recomputed the merge: the one hand-resolved hunk is in `docs/READ_COVERAGE_MATRIX.md` and no source file differs from the automatic merge |
 | #684 | Codex | r1 CR, r2 CR, r3 CR, r4 CR (test-coverage High R3-M1 open) | `00b55233` | tests only (93c77fa1, D71) and an auto-clean tip merge | architect and orchestrator, self-family; D71 |
 | #685 | Cursor | r1 RWFU | `d080ff6b` | tests only (374bdb27) | architect, self-family: verified the 374bdb27 diff (one test file); the orchestrator reproduced Builder D's four mutants, all killed (`:342`, `:276`, `:170`, `:196`) |
 | #686 | Cursor | r1 CR, r2 RWFU | `a19db435` | none | n/a |
@@ -180,7 +180,8 @@ the closures are in the exceptions below.
 - **Evidence Core (D83).** The Evidence tier runs on the CI-bound Core
   2026.12.1, not on the production Core 2026.12.2; the release notes disclose
   this. Binding 2026.12.2 in CI is a 2.17 row.
-- **Real-Core coverage (D82, HAMCP-697).** Six native twins have unit and
+- **Real-Core coverage (D82, HAMCP-697).** Eight native reads (D82's list: six twins plus native `ha_config_get_yaml`
+  and `ha_get_skill_guide`) have unit and
   fixture evidence only, and 2.17 adds the real-Core checks.
 - **Reads kept delegated (D74, D77, D81).** See the release notes.
 

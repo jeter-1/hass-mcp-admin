@@ -14,8 +14,7 @@ Parity for a retirement is judged on DATA: fields, caps, filters, timestamps and
 shape and its prose hints (`guidance_text`) are "ha-mcp presentation, not carried" and do not block a retirement. A hint that
 carries real information (for example "results truncated, use offset") must survive as a native field, and each such hint is
 named below. This replaces the 2.14 open question on envelope and `guidance_text`; no `[JOSH]` marker remains for it. A twin may
-retire on data parity alone. The 2.16.0 release notes have to disclose this rule; no release note in this tree states it yet (the 2.14 notes still leave the
-envelope and `guidance_text` question open for Josh).
+retire on data parity alone. The 2.16.0 release notes disclose this rule (data parity; envelope and prose hints are not carried).
 
 ## Final dispositions at the release head (HAMCP-696; b66e63aa)
 
@@ -48,7 +47,7 @@ delegated in 2.16. `DELEGATED_CORE_REQUIREMENTS` has 20 keys (was 30).
 | 21 | `ha_get_overview` | kept delegated | native twin withholds 14 fields |
 | 22 | `ha_get_skill_guide` | retired | native `ha_get_skill_guide`, full library (D28, #677) |
 | 23 | `ha_get_state` | kept delegated (D81) | `get_entity` is the native twin; fallback until the post-release live check |
-| 24 | `ha_get_system_health` | kept delegated | radio health and theme names are not native yet |
+| 24 | `ha_get_system_health` | kept delegated | radio health is not native yet; theme names are native in `list_themes` (#688) |
 | 25 | `ha_get_todo` | kept delegated | `get_todo_items` omits the item uid |
 | 26 | `ha_get_zone` | retired | `list_zones` (member cap 1000, #667) |
 | 27 | `ha_list_floors_areas` | retired | `list_areas` |

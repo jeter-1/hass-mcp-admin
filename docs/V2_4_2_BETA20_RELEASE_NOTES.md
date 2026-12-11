@@ -19,8 +19,10 @@ branch is merged and none is open. `release/2.16.0` is not on `main`, no tag
 or image exists for it, and Josh has not deployed it.
 
 This release does not remove ha-mcp. ha-mcp 9.2.0 stays installed and
-delegated reads stay behind the Engineering endpoint. The ha-mcp uninstall was
-always a 2.17 step (D3, D7). In 2.16 the read retirement was narrowed to reads
+delegated reads stay behind the Engineering endpoint. The ha-mcp uninstall is a
+2.17 step: D4 made add-on management design-only in 2.16, and under D3 the
+uninstall waits for native add-on management (D7 adds the Z-Wave health
+gate). In 2.16 the read retirement was narrowed to reads
 whose native twin is equal or better (D74, D81); the add-on build and the
 remaining reads move to 2.17. ha-mcp 9.4.0 and the `ha_mcp_tools` component
 stay held.
@@ -86,7 +88,8 @@ stay held.
   and Known limitations).
 - **Options come from the stored file.** Config-entry options are read from
   the stored file, not live Core. They can lag live state by about a second
-  and carry `options_source: "stored_file"` (#671).
+  (#671). No public reply, including `ha_search`, carries `options_source`
+  or the file mtime (see Known limitations).
 
 ## Items
 
@@ -185,7 +188,8 @@ Not in this build (planned for 2.17 unless stated):
   and the native `domain.service` key (under a non-English language the
   English Core text no longer matches), a service gains `description: ""`
   when nothing else supplies one, and the reply carries
-  `translations: {language, status}`. It costs exactly two Core reads. The
+  `translations: {language, status}`. It reads `GET /api/services` and, for the translation overlay, two more Core
+  reads (`get_config`, then `frontend/get_translations`). The
   facilitator's `source_coverage` stays `complete` while
   `translations.status` is `partial` or `unavailable` (#687).
   `render_template` worst case is `seconds + 5 * grace`. A residual remains:
@@ -283,7 +287,7 @@ native twin still differs (HAMCP-652; D74, D77, D81):
 | --- | --- |
 | `ha_get_system_health` | radio health is not native yet (2.17 radio-health build; D7, D57); theme names are native in `list_themes` (#688) |
 | `ha_config_list_helpers` | person and config-flow helpers (template, group, utility_meter, "all") are not listed natively |
-| `ha_get_device` | Matter node diagnostics and ieee/mqtt/bridge fields have no native device read |
+| `ha_get_device` | Matter node diagnostics are native on `list_devices` (opt-in); ieee, mqtt and bridge fields have no native device read |
 | `ha_config_get_calendar_events` | native twin omits uid, rrule, recurrence_id, status |
 | `ha_get_todo` | native twin omits item uid |
 | `ha_config_get_automation` | native twin omits registry fields and validation; hash is null when the body is redacted or not stored |
@@ -348,7 +352,7 @@ Josh's words and are labelled where this document mentions them.
 - D57, "As recommended", D58 "Option", D59 "Yes", D60 "Gap", D61 "As planned",
   D62 "Keep": radio health and the 2.18 tool-sprawl row.
 - D63, "Q-AK yes": native dashboard save files. D64, "No, they should stay how
-  they were in ha-mcp", then "Q-AL A" and "Qam yes": the options reader stays
+  they were in ha-mcp", then "Q-AL A": the options reader stays
   as built, with the disclosure above. D66, "Qan a": `helper_domain_scope`.
 - D74, "QAu (a) plus the three small ones: also build the theme list and
   connect Matter diagnostics and service translations in 2.16.", and D75,
@@ -369,10 +373,11 @@ Josh's words and are labelled where this document mentions them.
 ## Known limitations
 
 - **Native twins with unit and fixture evidence only.** `render_template`,
-  `list_services`, `get_entity` (bulk), `get_history`, `list_themes` and the
-  `list_devices` Matter opt-in have unit and fixture evidence only; no
-  real-Core run in CI or Evidence covers them. HAMCP-697 (2.17, D82) adds the
-  real-Core checks. The `ha_get_history` delegated-offset guard is not
+  `list_services`, `get_entity` (bulk), `get_history`, `list_themes`, the
+  `list_devices` Matter opt-in, native `ha_config_get_yaml` and native
+  `ha_get_skill_guide` (the eight tools D82 names) have unit and fixture
+  evidence only; no real-Core run in CI or Evidence covers them. HAMCP-697
+  (2.17, D82) adds the real-Core checks. The `ha_get_history` delegated-offset guard is not
   exercised on ha-mcp 9.2.0 (the read is retired); it is not coverage.
 - **Lease finding (HAMCP-689).** Defect class: a read dispatched by a tool body
   whose own `STATIC_TOOL_CORE_REQUIREMENTS` row (plus the argument additions
@@ -417,18 +422,21 @@ Josh's words and are labelled where this document mentions them.
   fields are in the replies.
 - **CI acceptance script (HAMCP-652, #689).**
   `scripts/exact_image_read_gateway_acceptance.py` leaves `diagnostics`
-  unredacted and `error_code` uncapped, and holds strings to 4096 characters
-  (no current call site). The real-image lanes verify retired-read counts (17
+  unredacted and `error_code` uncapped, and holds the `message`, `observed` and
+  `expected` strings of `AcceptanceFailure` to 4096 characters. The real-image lanes verify retired-read counts (17
   exposed, 9 retired read routes withheld); the exact names are pinned by unit
   and acceptance tests. Four CI-only lane failures were fixed across pushes
   before #689 merged.
+- **Oversize websocket frames (D42).** A websocket frame over 4 MiB reports
+  `response_too_large` (`clients/websocket.py`). This applies to the #645 batch
+  reads as well as the dashboard reads.
 - **Core evidence workflow.** The `handoff` job's reduced permission (no
   `actions: write`) is not exercised in CI, because that job is skipped on
   pull requests. Its first real exercise is the first scheduled run on `main`
   that accepts a Core.
 - **Test-count and capability-matrix pins.** The `provider_matrix` section of
-  `list_capabilities` measures 55,995 of its 56,000-character bound; the next
-  matrix row needs a budget decision (HAMCP-621, D76).
+  `list_capabilities` measures 55,967 of its 56,000-character bound (33 characters of headroom); the
+  next matrix row needs a budget decision (HAMCP-621, D76).
 
 ## Core 2026.12.0, 2026.12.1 and 2026.12.2 changes to disclose
 
