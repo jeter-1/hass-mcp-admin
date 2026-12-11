@@ -331,6 +331,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "list_helpers",  # HAMCP-591
         "list_persons",  # HAMCP-645
         "list_repairs",  # HAMCP-645
+        "list_services",  # HAMCP-674
         "list_themes",  # HAMCP-621
         "list_todo_lists",  # HAMCP-591
     ],

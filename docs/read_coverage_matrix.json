@@ -4805,9 +4805,9 @@
      "tool": "list_services",
      "provider": "direct_ha_api (GET /api/services)",
      "purpose_binding": "bounded_service_schema_read",
-     "admission": "transitional_direct exception; signed:core.state_service_discovery compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
+     "admission": "transitional_direct exception; signed:core.state_service_discovery and core.basic_websocket_read, both required (HAMCP-674; STATIC_TOOL_CORE_REQUIREMENTS) and compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1); the call is refused with PROVIDER_UNAVAILABLE, naming the profiles, when either profile is not admitted, so a missing websocket profile does not fall back to an untranslated list",
      "completeness": "partial",
-     "detail": "Full field schemas, optional domain filter. HAMCP-592 A9: query (id, name or description, case insensitive), detail_level summary|full (default full), service_fields and fields closed projections, limit 1-200 (default 50) and offset paging in Core's order with has_more and next_offset; a page that would exceed the response size limit ends early with has_more set, and a service too large for any page is skipped and named in omitted_services. Translations are an accepted difference from ha_list_services.",
+     "detail": "Full field schemas, optional domain filter. HAMCP-592 A9: query (id, name or description, case insensitive), detail_level summary|full (default full), service_fields and fields closed projections, limit 1-200 (default 50) and offset paging in Core's order with has_more and next_offset; a page that would exceed the response size limit ends early with has_more set, and a service too large for any page is skipped and named in omitted_services. HAMCP-674: name and description (also of fields and sections) are Core's translations in its configured language (get_config, then frontend/get_translations, two read-only reads per call) with Core's placeholders applied, then the service's own text, then the title-cased name; query matches the translated text and the service key; the translations reply key reports the language and ok|partial|unavailable, and an unavailable read leaves the services as Core returned them.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -7942,7 +7942,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "d97fd1d03f1253d37beb549c9ea9f795e0a3d29c0915bb3de03d2231ab53e82f",
+   "fingerprint": "5ef5a0f4b8d6b55bea84bd0d783cd4983d7410c3372bb063a96c92fa1cee0ab7",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -8008,7 +8008,7 @@
     "direct_read_policy:list_blueprints": "b908baa40baf004e",
     "direct_read_policy:list_devices": "0abf1ffcdd360d94",
     "direct_read_policy:list_entity_registry": "cc054827732343f7",
-    "direct_read_policy:list_services": "0bb08dee45984e63",
+    "direct_read_policy:list_services": "f23eb3daad9bd582",
     "direct_read_policy:render_template": "266b0ae80def967e",
     "direct_read_policy:search_entities": "1d828d597f373992",
     "direct_read_policy:search_services": "dfacecc9e8bc2fcb",

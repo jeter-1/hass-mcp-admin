@@ -200,8 +200,8 @@ ZHA_IEEE = re.compile(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){7}\Z")
 # language is a BCP 47 tag as Core configures it (``en``, ``pt-BR``, ``zh-Hans``).
 LANGUAGE_TAG = re.compile(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}\Z")
 # The flat keys of Core's service translations (``component.<domain>.services.
-# <service>.<leaf>`` and ``...fields.<field>.<leaf>``); a ``sections`` key is
-# valid but not read.
+# <service>.<leaf>`` and ``...fields.<field>.<leaf>``); a ``sections`` key has
+# its own pattern, ``SERVICE_SECTION_KEY``, below (HAMCP-674).
 _SERVICE_PART = r"[a-z0-9_]{1,64}"
 SERVICE_TRANSLATION_KEY = re.compile(
     rf"component\.{_SERVICE_PART}\.services\.{_SERVICE_PART}"
