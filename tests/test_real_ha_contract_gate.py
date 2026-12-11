@@ -1604,17 +1604,27 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             "ha_get_device",
             "ha_get_overview",
             "ha_search",
-            "ha_get_entity",
             "ha_get_entity_exposure",
         ):
             self.assertIn(f'"{tool_name}"', source)
+        # HAMCP-652: the retired delegated ha_get_entity is no consumer.
+        self.assertNotIn('"ha_get_entity"', source)
+        self.assertNotIn('"child_consumer_ha_get_entity"', source)
         self.assertIn('"config/device_registry/update"', source)
         self.assertIn('"config/area_registry/delete"', source)
         # HAMCP-501 W6: the count comes from Engineering source, and the
         # internal-only name is never listed by the delegated catalog.
-        self.assertIn("len(tools) == 27 - len(INTERNAL_ONLY_DELEGATED_READS),", source)
+        # HAMCP-652: the count is derived from the reviewed policy of the release
+        # under test (9.2.0: 27 reads - 1 internal-only - 9 retired = 17), never
+        # from a literal or a hard-coded exclusion list.
+        self.assertIn("== len(reviewed_reads)\n            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)", source)
+        self.assertIn("- len(reviewed_reads & RETIRED_DELEGATED_READS),", source)
+        self.assertIn(".by_version[UPSTREAM_VERSION]", source)
+        self.assertNotIn("== 27\n", source)
+        self.assertNotIn('RETIRED_DELEGATED_READS - {"ha_get_hacs_info"', source)
         self.assertIn("not INTERNAL_ONLY_DELEGATED_READS & set(tools),", source)
         self.assertIn('"internal_only_not_listed"', source)
+        self.assertIn('"retired_not_listed"', source)
         self.assertIn("if name == native_search.NAME:", source)
         self.assertIn('metadata.get("provider") == "engineering"', source)
         # HAMCP-643: no delegated sub-call route exists for native search; the

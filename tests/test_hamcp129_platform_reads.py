@@ -602,7 +602,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 # published.
                 self.assertEqual(set(tools), EXACT_READS - RETIRED_DELEGATED_READS - INTERNAL_ONLY_DELEGATED_READS,
                                  g.health_snapshot())
-                self.assertEqual(len(tools), EXACT_READ_COUNT - len(INTERNAL_ONLY_DELEGATED_READS))
+                self.assertEqual(len(tools), len(EXACT_READS - RETIRED_DELEGATED_READS - INTERNAL_ONLY_DELEGATED_READS))  # HAMCP-652: the matched retired reads are not published
                 self.assertEqual(set(g._internal), set(INTERNAL_ONLY_DELEGATED_READS))
                 upstream = {item["name"]: item for item in capture(version)["tools"]}
                 for name in TOOLS:
@@ -1369,7 +1369,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
                 reads = {e.exposed_name for e in release.policy.tools if e.is_read_route}
                 # HAMCP-437: 9.2.0 classifies the retired ha_get_hacs_info
                 # unsupported, so it is no read route at all.
-                self.assertEqual(reads, EXACT_READS - RETIRED_DELEGATED_READS)
+                self.assertEqual(reads, EXACT_READS - {"ha_get_hacs_info"})  # HAMCP-652: the policy keeps the other retired reads as routes; the gateway withholds them
                 self.assertEqual(release.policy.classification_counts["automatic_read"], EXACT_READ_COUNT)
                 result = validate_reviewed_release_catalog(
                     release, observed_server_name="ha-mcp", observed_upstream_version=version,
@@ -1530,7 +1530,8 @@ class CoreRouteTests(unittest.IsolatedAsyncioTestCase):
         g, t = await make_gateway("9.2.0", core_runtime=core)
         exposed = set(g._registered_tool_registry.snapshot())
         self.assertFalse(set(TOOLS) & exposed, g.health_snapshot())
-        self.assertIn("ha_get_skill_guide", exposed)
+        self.assertNotIn("ha_get_skill_guide", exposed)  # HAMCP-652: retired delegated read
+        self.assertIn("ha_get_overview", exposed)  # HAMCP-652: a non-consumer read stays published
         self.assertEqual(t.sent, [])
 
     async def test_admitted_core_leases_each_dispatch_and_releases(self):

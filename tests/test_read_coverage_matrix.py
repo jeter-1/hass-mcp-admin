@@ -22,6 +22,7 @@ import read_coverage_inventory as inventory  # noqa: E402
 
 from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import profiles  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gateway  # noqa: E402
 
@@ -56,7 +57,8 @@ def _delegated_read_names():
             for tool in policy["tools"]
             if tool["classification"] in {"automatic_read", "held_for_canary"}
         )
-    return names
+    # HAMCP-652: a retired delegated read is never exposed, so it has no matrix row.
+    return names - RETIRED_DELEGATED_READS
 
 
 class ReadCoverageMatrixGuardTests(unittest.TestCase):

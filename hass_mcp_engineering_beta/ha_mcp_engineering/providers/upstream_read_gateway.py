@@ -1940,7 +1940,14 @@ class UpstreamReadGateway:
                 optional_requirements = delegated_requirements(
                     optional_entry.upstream_name
                 )
-                if optional_requirements != yaml_reader.CORE_REQUIREMENTS:
+                if optional_entry.upstream_name in RETIRED_DELEGATED_READS:
+                    # HAMCP-652: ha_config_get_yaml is a retired delegated
+                    # read (the native mount reader replaces it), so the
+                    # optional reader is never published or dispatched.
+                    optional = _optional_state(
+                        optional, "withheld:delegated_read_retired"
+                    )
+                elif optional_requirements != yaml_reader.CORE_REQUIREMENTS:
                     # HAMCP-164: never publish a delegated read without its
                     # exact reviewed Core mapping.
                     optional = _optional_state(

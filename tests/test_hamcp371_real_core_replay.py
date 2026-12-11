@@ -33,6 +33,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'hass_mcp_engineering_beta'), str(ROOT / 'tests')]
 from mcp.server.fastmcp import FastMCP
+from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
 from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
 from ha_mcp_engineering.providers.upstream_reads_9_2_entities import (
     SERVICES_TYPE_NOTE, ZONE_ICON_NOTE, ZONE_LOCATION_NOTE,
@@ -96,7 +97,8 @@ def public_calls(set_name, sub='calls', kinds=('public',)):
     base = CONTRACT['receipt_sets'][set_name] + f'/{sub}'
     index = receipt(f'{base}/_index.json')
     for call in index['calls']:
-        if call['kind'] in kinds:
+        # HAMCP-652: a retired delegated read has no gateway route to replay.
+        if call['kind'] in kinds and call['public_tool'] not in RETIRED_DELEGATED_READS:
             yield call, receipt(f'{base}/{call["file"]}')
 
 
@@ -321,6 +323,7 @@ class OutputKeyContract(unittest.TestCase):
 
 # --- 9.2.0: fails by design until S8 (capture, admission) and S10 (key sets) ---
 
+
 def _withheld_names(row, upstream):
     if row['projection'] == 'rebuild':
         return set(row['withheld_by_rebuild']) & upstream
@@ -437,7 +440,7 @@ class RealCoreReplay920(unittest.TestCase):
 
     def test_every_profile_b_read_has_a_receipt(self):
         tools = {c['public_tool'] for c, _ in public_calls('B/9.2.0')}
-        self.assertEqual(tools & set(READS), set(READS))
+        self.assertEqual(tools & set(READS), set(READS) - RETIRED_DELEGATED_READS)
 
     def test_admitted_keys_and_withheld_counts(self):
         cases = list(_cases_920())
@@ -555,40 +558,15 @@ class RealCoreReplay920(unittest.TestCase):
                 self.assertIn(REPLACED, data['warnings'])
                 self.assertGreaterEqual(out['data']['upstream_warnings_replaced'], 1)
 
-    def test_history_withholds_an_unknown_key_instead_of_refusing(self):
-        cases = []
-        for set_name, call, result in _cases_920(('B/9.2.0',)):
-            if call['public_tool'] == 'ha_get_history':
-                injected = deepcopy(result['structuredContent'])
-                injected[INJECTED] = 'x'
-                cases.append((call, _with(result, injected)))
-        self.assertTrue(cases)
-        for (call, _), (out, _sent) in zip(cases, replay('9.2.0', [
-                (c['public_tool'], _arguments(c), r) for c, r in cases])):
-            with self.subTest(call=call['id']):
-                self.assertIs(out['success'], True)
-                self.assertGreaterEqual(out['data']['fields_withheld'], 1)
-                self.assertNotIn(INJECTED, json.dumps(out))
-
     def test_zone_and_services_changes(self):
         cases = [(c, r) for s, c, r in _cases_920(('B/9.2.0',))
-                 if c['public_tool'] in ('ha_get_zone', 'ha_list_services', 'ha_search')]
+                 if c['public_tool'] in ('ha_list_services', 'ha_search')]
         outputs = replay('9.2.0', [(c['public_tool'], _arguments(c), r) for c, r in cases])
         for (call, result), (out, _sent) in zip(cases, outputs):
             text = json.dumps(out['data'])
             upstream = generator.names(result['structuredContent'], call['public_tool'])
             with self.subTest(call=call['id']):
-                if call['public_tool'] == 'ha_get_zone':
-                    zones = out['data'].get('zones') or [out['data'].get('zone')]
-                    for zone in zones:
-                        self.assertEqual(zone.get('friendly_name'), zone.get('name'))
-                    for name in ('persons', 'device_trackers') if 'persons' in upstream else ():
-                        self.assertIn(f'"{name}"', text)
-                    if 'persons' in upstream or 'device_trackers' in upstream:
-                        self.assertIn(ZONE_LOCATION_NOTE, out['data']['engineering_notes'])
-                    if 'icon' in upstream or 'entity_icon' in upstream:
-                        self.assertIn(ZONE_ICON_NOTE, out['data']['engineering_notes'])
-                elif call['public_tool'] == 'ha_list_services':
+                if call['public_tool'] == 'ha_list_services':
                     self.assertNotIn('type', generator.names(out['data'], 'ha_list_services'))
                     client = generator.names(out['data'], 'ha_list_services') - ADDED
                     for name in ('response', 'optional'):
@@ -600,48 +578,6 @@ class RealCoreReplay920(unittest.TestCase):
                     self.assertEqual(out['data']['engineering_notes'], [SERVICES_TYPE_NOTE])
                 elif 'name' in upstream:
                     self.assertIn('name', generator.names(out['data'], 'ha_search'))
-
-
-class YamlReadN29(unittest.TestCase):
-    """N29 conditions (a) and (b) on the 9.2.0 YAML read (profile B receipts)."""
-
-    def _catalog(self):
-        # The stock capture does not advertise the optional YAML read, so the
-        # replay serves the exact filesystem-on 9.2.0 catalog the YAML reader
-        # binds (upstream_yaml_reader._CAPTURES), after its sha256 is checked.
-        from ha_mcp_engineering.providers import upstream_yaml_reader
-        _source, path, digest = upstream_yaml_reader._CAPTURES['9.2.0']
-        self.assertEqual(sha(ROOT / path), digest)
-        return json.loads((ROOT / path).read_text(encoding='utf-8'))['tools']
-
-    def _yaml(self, sub):
-        calls = list(public_calls('B/9.2.0', sub, kinds=('yaml',)))
-        return calls, replay('9.2.0', [
-            (c['public_tool'], c['public_arguments'], r['exchange']['response']['result'])
-            for c, r in calls
-        ], self._catalog())
-
-    def test_administrator_read_succeeds_with_non_ascii_content(self):
-        calls, outputs = self._yaml('calls')
-        by_id = {c['id']: (c, out, sent) for (c, _r), (out, sent) in zip(calls, outputs)}
-        call, out, sent = by_id['y-group']
-        self.assertEqual(sent, [(call['upstream_tool'], call['wire_arguments'])])
-        self.assertIs(out['success'], True)
-        self.assertIn(NON_ASCII, json.dumps(out, ensure_ascii=False))
-
-    def test_ordinary_user_is_refused_with_no_partial_content(self):
-        calls, outputs = self._yaml('yaml-ordinary-user')
-        self.assertEqual({c['id'] for c, _ in calls}, {'y-group', 'y-absent-key'})
-        for (call, rec), (out, _sent) in zip(calls, outputs):
-            with self.subTest(call=call['id']):
-                upstream_text = rec['exchange']['response']['result']['content'][0]['text']
-                self.assertIn('admin-only', upstream_text)
-                self.assertIs(out['success'], False)
-                self.assertIsInstance(out['details']['failure_category'], str)
-                rendered = json.dumps(out, ensure_ascii=False)
-                self.assertNotIn('admin-only', rendered)
-                self.assertNotIn('get_caller_token', rendered)
-                self.assertNotIn(NON_ASCII, rendered)
 
 
 if __name__ == '__main__':

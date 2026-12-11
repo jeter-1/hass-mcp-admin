@@ -266,19 +266,18 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         # is never listed either; its route stays in gateway._internal.
         from ha_mcp_engineering.ha_core_readmission.routes import INTERNAL_ONLY_DELEGATED_READS
         withheld = RETIRED_DELEGATED_READS | INTERNAL_ONLY_DELEGATED_READS
-        self.assertTrue(withheld <= set(baseline["descriptors"]))
+        # HAMCP-652: the retired set also names reads the c82 baseline never held.
+        withheld_in_baseline = withheld & set(baseline["descriptors"])
+        self.assertTrue(INTERNAL_ONLY_DELEGATED_READS <= set(baseline["descriptors"]))
         self.assertFalse(withheld & set(descriptors))
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
-        self.assertEqual(len(descriptors), 28 - len(withheld))
+        self.assertEqual(len(descriptors), 28 - len(withheld_in_baseline))
+        self.assertEqual(len(descriptors), 17)
         kept = {name: value for name, value in baseline["descriptors"].items() if name not in withheld}
-        # HAMCP-437: on 9.2.0 the R4 file-only skill guide publishes its
-        # reviewed 9.2.0 policy description; every other part of it, and
-        # every other descriptor, is still the c82 baseline.
-        policy = json.loads((ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering" / release.policy_resource).read_text())
-        guide = next(x for x in policy["tools"] if x["exposed_name"] == "ha_get_skill_guide")
-        self.assertEqual(descriptors["ha_get_skill_guide"]["description"], guide["description"])
-        self.assertNotEqual(guide["description"], kept["ha_get_skill_guide"]["description"])
-        kept["ha_get_skill_guide"] = dict(kept["ha_get_skill_guide"], description=guide["description"])
+        # Every kept descriptor is still the c82 baseline (the HAMCP-437 skill
+        # guide description change no longer applies: its delegated read is
+        # retired, HAMCP-652).
+        self.assertNotIn("ha_get_skill_guide", kept)
         self.assertEqual({name: descriptors[name] for name in kept}, kept)
         self.assertEqual(set(descriptors) - set(baseline["descriptors"]),
                          {"ha_get_app", "ha_get_integration", "ha_get_system_health"})

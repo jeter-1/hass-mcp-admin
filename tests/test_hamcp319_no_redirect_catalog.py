@@ -59,6 +59,7 @@ from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
 )
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_DELEGATED_READS,
 )
 from support.ha_mcp_redirect_peer import RedirectPeer  # noqa: E402
 from test_hamcp319_endpoint_selector import (  # noqa: E402
@@ -362,7 +363,9 @@ class OrderAcrossPagesTests(unittest.TestCase):
             self.assertEqual(exposed, baseline)
             # HAMCP-501 W6 (G1, as relayed by the architect): the delegated
             # ha_search is admitted internal-only, never exposed (27 -> 26).
-            self.assertEqual(len(exposed - {OPTIONAL_READER}), 26)
+            # HAMCP-652: nine more delegated reads are retired (26 -> 17).
+            self.assertEqual(len(exposed - {OPTIONAL_READER}), 17)
+            self.assertFalse(RETIRED_DELEGATED_READS & exposed)
             self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & exposed)
             self.assertGreaterEqual(counters.origin["tools/list:cursor"], 1)
             self.assertEqual(counters.origin["tools/call"], 0)

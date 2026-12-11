@@ -72,13 +72,6 @@ OFFSET_REQUIRED = (
 UNPARSEABLE = ("yesterday-ish", "", "now", "2026-13-40T99:00:00Z", "24 hours", "99999999999999999999w")
 
 
-def _call(arguments, version="9.2.0", result=None):
-    """One public ha_get_history call through the real gateway -> (output, sent)."""
-    payload = result if result is not None else {"isError": False, "structuredContent": {}}
-    [(out, sent)] = real.replay(version, [(TOOL, arguments, payload)])
-    return out, sent
-
-
 def _structured(content):
     return {"isError": False, "content": [{"type": "text", "text": json.dumps(content)}],
             "structuredContent": content}
@@ -130,41 +123,6 @@ class TimeClassification(unittest.TestCase):
 
 
 class GatewayTimeRefusal(unittest.TestCase):
-    def test_offset_free_time_refuses_before_dispatch_with_the_fixed_category(self):
-        for value in ("2026-11-10T08:00:00", "2026-11-10"):
-            for key in ("start_time", "end_time"):
-                with self.subTest(value=value, key=key):
-                    out, sent = _call({"entity_ids": ENTITY, "start_time": "24h", key: value})
-                    self.assertIs(out["success"], False)
-                    self.assertEqual(sent, [])
-                    self.assertEqual(out["error_code"], "invalid_request")
-                    self.assertEqual(out["details"]["failure_category"], CATEGORY)
-                    self.assertEqual(out["message"], MESSAGE)
-                    self.assertIs(out["retryable"], False)
-                    self.assertIs(out["metadata"]["upstream_dispatch_occurred"], False)
-                    # The fixed message (asserted above) carries its own example
-                    # date; nothing else may echo the refused value.
-                    rest = {k: v for k, v in out.items() if k != "message"}
-                    self.assertNotIn(value, json.dumps(rest))
-
-    def test_unparseable_time_keeps_argument_validation(self):
-        for value in ("yesterday-ish", "now"):
-            with self.subTest(value=value):
-                out, sent = _call({"entity_ids": ENTITY, "start_time": value})
-                self.assertEqual(sent, [])
-                self.assertEqual(out["error_code"], "invalid_request")
-                self.assertEqual(out["details"]["failure_category"], "argument_validation")
-                self.assertNotEqual(out["message"], MESSAGE)
-
-    def test_accepted_times_reach_the_wire_unchanged(self):
-        receipt = next(r for _s, c, r in real._cases_920(("A/9.2.0",)) if c["id"] == "r16-history")
-        for value in ("2026-11-10T08:00:00-06:00", "2026-11-10T14:00:00Z", "24h"):
-            with self.subTest(value=value):
-                _out, sent = _call({"entity_ids": ENTITY, "start_time": value}, result=receipt)
-                self.assertEqual(len(sent), 1)
-                self.assertEqual(sent[0][0], TOOL)
-                self.assertEqual(sent[0][1]["start_time"], value)
-
     def test_the_category_is_registered_only_for_the_9_2_module(self):
         self.assertIn(CATEGORY, gateway_module._FAILURE_CATEGORIES)
         self.assertEqual(gateway_module._public_failure(CATEGORY), ("invalid_request", False))
@@ -325,19 +283,6 @@ class EchoedBounds(unittest.TestCase):
         injected["data"]["time_range"]["end"] = "2026-10-19T12:00:00"
         with self.assertRaises(ValueError):
             history_9_2.project(injected, arguments)
-
-    def test_real_920_receipts_project_with_local_offsets(self):
-        cases = [(c, r) for _s, c, r in real._cases_920(("A/9.2.0", "B/9.2.0"))
-                 if c["public_tool"] == TOOL and c["id"] != "v16-history-offset-free"]
-        self.assertTrue(cases)
-        outputs = real.replay("9.2.0", [(TOOL, c["public_arguments"], r) for c, r in cases])
-        for (call, _r), (out, sent) in zip(cases, outputs):
-            with self.subTest(call=call["id"]):
-                self.assertIs(out["success"], True, out.get("details"))
-                self.assertEqual(sent, [(call["upstream_tool"], call["wire_arguments"])])
-                self.assertEqual(out["data"]["fields_withheld"], 0)
-                self.assertEqual(out["data"]["upstream_warnings_replaced"], 0)
-
 
 if __name__ == "__main__":
     unittest.main()

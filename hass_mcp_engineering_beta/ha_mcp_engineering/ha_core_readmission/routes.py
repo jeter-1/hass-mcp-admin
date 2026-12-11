@@ -260,7 +260,25 @@ THREAD_MATTER_TOPOLOGY_RESOURCE_TYPE = "thread_matter_topology"
 # read gateway never exposes or dispatches these on any reviewed ha-mcp release,
 # whether or not a native route is registered, and nothing aliases or falls
 # back to them.  A literal tuple so scripts/codex-context.py can read it.
-RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = ("ha_get_hacs_info",)
+RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
+    "ha_get_hacs_info",
+    # HAMCP-652 (D74, 2.16): delegated reads whose native twin is equal or
+    # better.  The gateway never lists, aliases or dispatches them.  The
+    # same-named native ha_config_get_yaml and ha_get_skill_guide stay.
+    # ha_config_get_script is not retired (kept until 2.17, HAMCP-687).
+    # ha_get_operation_status is not retired: the held-read canary dispatches
+    # it (D77); it leaves with the canary in HAMCP-690.
+    "ha_config_get_category",
+    "ha_config_get_label",
+    "ha_config_get_yaml",
+    "ha_config_list_groups",
+    "ha_get_automation_traces",
+    "ha_get_entity",
+    "ha_get_history",
+    "ha_get_skill_guide",
+    "ha_get_zone",
+    "ha_list_floors_areas",
+)
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
 # replaces.  The read gateway still admits each one (with its own Core gate
@@ -279,27 +297,19 @@ DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_config_get_automation": ("core.automation_configuration_read",),
     "ha_config_get_calendar_events": ("core.basic_websocket_read",),
-    "ha_config_get_category": ("core.non_device_registry_read",),
-    "ha_config_get_label": ("core.non_device_registry_read",),
     "ha_config_get_scene": ("core.basic_websocket_read",),
+    # Kept delegated until 2.17 (HAMCP-687): script dependency analysis reads
+    # this route through UpstreamReadGateway.script_dependency_reader.
     "ha_config_get_script": ("core.basic_websocket_read",),
-    # HAMCP-162 optional reviewed reader. The ha_mcp_tools component service
-    # routes it reaches are unattested by the basic profiles (disclosed).
-    "ha_config_get_yaml": ("core.basic_rest_read", "core.basic_websocket_read"),
     "ha_config_list_dashboard_resources": ("core.dashboard_configuration_read",),
-    "ha_config_list_groups": ("core.basic_websocket_read",),
     "ha_config_list_helpers": ("core.basic_websocket_read",),
     "ha_eval_template": ("core.template_semantics",),
-    "ha_get_automation_traces": ("core.automation_trace_read",),
     "ha_get_blueprint": ("core.basic_websocket_read",),
     "ha_manage_blueprints": ("core.basic_websocket_read",),
     "ha_get_device": ("core.delegated_device_effective_area",),
-    "ha_get_entity": ("core.delegated_device_effective_area",),
     "ha_get_entity_exposure": ("core.delegated_device_effective_area",),
-    "ha_get_history": ("core.basic_rest_read",),
     "ha_get_operation_status": ("core.basic_websocket_read",),
     "ha_get_overview": ("core.delegated_device_effective_area",),
-    "ha_get_skill_guide": ("core.basic_rest_read",),
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
@@ -307,8 +317,6 @@ DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_get_integration": ("core.basic_websocket_read", "core.basic_rest_read"),
     "ha_get_state": ("core.direct_entity_state_read",),
     "ha_get_todo": ("core.basic_websocket_read",),
-    "ha_get_zone": ("core.basic_rest_read",),
-    "ha_list_floors_areas": ("core.non_device_registry_read",),
     "ha_list_services": ("core.state_service_discovery",),
     "ha_search": ("core.delegated_device_effective_area",),
 }

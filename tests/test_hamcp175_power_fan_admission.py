@@ -273,7 +273,12 @@ class DependencyScopedAdmission(Harness):
         await gateway.initialize(FastMCP('synthetic-investigation'))
         tools = gateway._registered_tool_registry.snapshot()
         # 25 base reads plus the three exact-bound platform reads (HAMCP-129).
-        self.assertEqual(len(tools), 28 - RETIRED_COUNT - INTERNAL_COUNT)  # HAMCP-290; HAMCP-501 W6
+        # HAMCP-290; HAMCP-501 W6; HAMCP-652: the yaml read is not among the
+        # 28, the other retired reads are.
+        retired_in_base = RETIRED_DELEGATED_READS - {'ha_config_get_yaml'}
+        self.assertEqual(len(tools), 28 - len(retired_in_base) - INTERNAL_COUNT)
+        self.assertEqual(len(tools), 17)
+        self.assertFalse(RETIRED_DELEGATED_READS & set(tools))
         self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & set(tools))
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertLessEqual({'ha_get_system_health', 'ha_get_app', 'ha_get_integration'}, set(tools))
