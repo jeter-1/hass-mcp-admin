@@ -20,12 +20,12 @@ is a protected-file edit. The owner named it: decision D21 (Josh, 2026-12-08,
 "QJ - yes"), recorded in the owner decision record kept outside this
 repository. "2.16.0" names the build, not the version string.
 
-**Why the version is materialized now.** `main` carries 2.4.2-beta.19 (#652),
-and CI validates every pull request against `origin/main` with a
-materialized, unstaged release whatever its base
+**Why the version was materialized early.** When `release/2.16.0` was cut,
+`main` carried 2.4.2-beta.19 (#652), and CI validates every pull request
+against `origin/main` with a materialized, unstaged release whatever its base
 (`scripts/validate_addon_metadata.py`, `.github/workflows/ci.yml`). So
-2.4.2-beta.20 is materialized once on `release/2.16.0`, created from `main`
-at d2f636bc, and item pull requests carry no version change of their own
+2.4.2-beta.20 was materialized once on `release/2.16.0`, created from `main`
+at d2f636bc, and item pull requests carried no version change of their own
 (#663 declared it).
 
 The release is materialized in all three version authorities, with no staged
@@ -210,8 +210,9 @@ Head 240108c2 (the `release/2.16.0` tip). Every row below is for that head.
   support window and the contract matrix are ready; Core evidence reports
   "fixture 2026.12.1: absent" because the checker expects the fixture named
   for the current Core while the workflow names it for the newest signed
-  entry (2026.11.3). All 21 Core evidence jobs succeeded. Josh accepted 2 of 3
-  for this release (D87); the checker fix is HAMCP-701.
+  entry (2026.11.3). In Core evidence run 48831777669, 19 jobs succeeded and 3
+  were skipped (none failed). Josh accepted 2 of 3 for this release (D87); the
+  checker fix is HAMCP-701.
 
 ## 2. Release CI
 
