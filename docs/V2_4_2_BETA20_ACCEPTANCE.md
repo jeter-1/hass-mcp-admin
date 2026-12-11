@@ -1,7 +1,8 @@
 # Engineering 2.4.2-beta.20 acceptance
 
-**Status: in progress.** This contract covers the 2.16.0 build, released as
-2.4.2-beta.20. It follows 2.4.2-beta.19 (the 2.15.0 build, HAMCP-608, #652).
+**Status: released and accepted with notes (D88, Josh, 2026-12-11).** This
+contract covers the 2.16.0 build, released as 2.4.2-beta.20. It follows
+2.4.2-beta.19 (the 2.15.0 build, HAMCP-608, #652).
 Its content landed through item pull requests #654-#689 into the
 `release/2.16.0` integration branch (#654, #655 and #656 had base `main` and
 merged there first; `release/2.16.0` contains them through a merge of `main`).
@@ -26,7 +27,8 @@ at d2f636bc, and item pull requests carry no version change of their own
 (#663 declared it).
 
 The release is materialized in all three version authorities, with no staged
-declaration left. Nothing is published or deployed.
+declaration left. It is published (tag `v2.4.2-beta.20`, release pull request
+#691, `main` 487a5de1) and Josh accepted it with notes (D88).
 
 The contract has four stages:
 1. source and offline acceptance;

@@ -1,22 +1,26 @@
 # Engineering 2.4.2-beta.20 release notes
 
-**Status: in progress.** Engineering 2.4.2-beta.20 is the 2.16.0 build. It
-builds on 2.4.2-beta.19 (the 2.15.0 build, HAMCP-608, #652). Its content
-landed through item pull requests #654-#689 into the `release/2.16.0`
-integration branch. The final release pull request carries it to `main`.
-Nothing is published or deployed. The final head's integration review,
-Evidence tier and release CI are pending (see Evidence).
+**Status: released and accepted with notes.** Engineering 2.4.2-beta.20 is
+the 2.16.0 build. It builds on 2.4.2-beta.19 (the 2.15.0 build, HAMCP-608,
+#652). Its content landed through item pull requests #654-#689 into the
+`release/2.16.0` integration branch, and release pull request #691 merged it
+to `main` as 487a5de1 on 2026-12-11. It is published as tag `v2.4.2-beta.20`
+(a prerelease) and image
+`sha256:275512915e52307450e41b56134160777d0fd5b04969605adf021f7b962171e6`.
+Josh accepted it with notes on 2026-12-11 (decision D88); the notes are
+2.17 register rows (HAMCP-697 to HAMCP-708).
 
 Acceptance: [`V2_4_2_BETA20_ACCEPTANCE.md`](V2_4_2_BETA20_ACCEPTANCE.md).
 Per-release records: [release index](RELEASES.md).
 
 ## Current state
 
-In progress. The repository tracker for this build is HAMCP-637; the version
-declaration is HAMCP-659 (#663, owner decision D21). On `release/2.16.0` at
-b66e63aa0b432f4c54a00d212b6a023b2513f61f, every item pull request into the
-branch is merged and none is open. `release/2.16.0` is not on `main`, no tag
-or image exists for it, and Josh has not deployed it.
+Released and accepted with notes. The repository tracker for this build is
+HAMCP-637 (closed); the version declaration is HAMCP-659 (#663, owner decision
+D21). Release pull request #691 merged `release/2.16.0` (head 240108c2) to
+`main` as 487a5de1a617506ac9e79a91322b0ac366741fe3. The tag
+`v2.4.2-beta.20` points at that commit. Josh installed it and accepted it
+with notes (D88).
 
 This release does not remove ha-mcp. ha-mcp 9.2.0 stays installed and
 delegated reads stay behind the Engineering endpoint. The ha-mcp uninstall is a
