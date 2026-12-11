@@ -105,6 +105,7 @@ from ha_mcp_engineering.trace_normalization import fetch_normalized_trace_list  
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_DELEGATED_READS,
     static_tool_requirements,
 )
 from ha_mcp_engineering.ha_core_readmission.device_registry import (  # noqa: E402
@@ -112,6 +113,7 @@ from ha_mcp_engineering.ha_core_readmission.device_registry import (  # noqa: E4
     assess_device_registry,
 )
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
+    ALIAS_PREFIX,
     UpstreamReadGateway,
 )
 from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
@@ -2796,7 +2798,6 @@ _DEVICE_CONTRACT_SCENARIOS = frozenset(
         "composite_core_authority",
         "child_consumer_catalog",
         "child_consumer_ha_get_device",
-        "child_consumer_ha_get_entity",
         "child_consumer_ha_get_entity_exposure",
         "child_consumer_ha_get_overview",
         "child_consumer_ha_search",
@@ -4055,8 +4056,15 @@ async def _run_core_2026_9_child_contract(
         # the retired delegated ha_get_hacs_info (HAMCP-290) is unsupported on
         # 9.2.0 and never matched. HAMCP-501 W6: the internal-only reads are
         # matched but not exposed; Engineering's native tool owns each name.
+        # HAMCP-652: the retired delegated reads are matched but never
+        # exposed either.  ha_get_hacs_info is never matched and
+        # ha_config_get_yaml is the optional reader, not an automatic read,
+        # so neither is among the 27.
         _assert_device_contract(
-            len(tools) == 27 - len(INTERNAL_ONLY_DELEGATED_READS),
+            len(tools)
+            == 27
+            - len(INTERNAL_ONLY_DELEGATED_READS)
+            - len(RETIRED_DELEGATED_READS - {"ha_get_hacs_info", "ha_config_get_yaml"}),
             "child_consumer_catalog",
             missing_key="delegated_tool_count",
             diagnostic={
@@ -4098,6 +4106,17 @@ async def _run_core_2026_9_child_contract(
             "child_consumer_catalog",
             missing_key="internal_only_not_listed",
         )
+        # HAMCP-652: no retired delegated read is listed, under its own name
+        # or under the alias.
+        _assert_device_contract(
+            not (
+                RETIRED_DELEGATED_READS
+                | {f"{ALIAS_PREFIX}{name}" for name in RETIRED_DELEGATED_READS}
+            )
+            & set(tools),
+            "child_consumer_catalog",
+            missing_key="retired_not_listed",
+        )
         calls = {
             "ha_get_device": {"device_id": child_id},
             "ha_get_overview": {
@@ -4113,7 +4132,6 @@ async def _run_core_2026_9_child_contract(
                 "result_fields": ["entity_id", "area"],
                 "limit": 20,
             },
-            "ha_get_entity": {"entity_id": child_entity_id},
             "ha_get_entity_exposure": {"entity_id": child_entity_id},
         }
         results: dict[str, dict[str, Any]] = {}
@@ -4219,7 +4237,7 @@ async def _run_core_2026_9_child_contract(
             _contains_exact_projection(device_result, child_id),
             "child_device_registry",
         )
-        for name in ("ha_get_device", "ha_get_overview", "ha_search", "ha_get_entity"):
+        for name in ("ha_get_device", "ha_get_overview", "ha_search"):
             _assert_device_contract(
                 _contains_exact_projection(results[name], created_area_id)
                 or _contains_exact_projection(results[name], area_name),

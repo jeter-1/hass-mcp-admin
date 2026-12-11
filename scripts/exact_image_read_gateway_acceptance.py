@@ -2039,7 +2039,27 @@ async def inspect_engineering(
                 not prohibited_optional & names,
                 "a prohibited optional file sibling became callable",
             )
-            require(not retired & names, "a retired delegated read is advertised")
+            # HAMCP-652: a retired read whose public name an Engineering-native
+            # tool owns (ha_get_skill_guide, ha_config_get_yaml) stays listed as
+            # that native tool; what must be absent is the delegated route,
+            # under its own name or its ha_mcp__ alias.
+            require(
+                not (retired - base_names) & names,
+                "a retired delegated read is advertised",
+            )
+            require(
+                not {f"{ALIAS_PREFIX}{name}" for name in retired}
+                & names,
+                "a retired delegated read is advertised under its alias",
+            )
+            require(
+                not {
+                    f"{ALIAS_PREFIX}{name}"
+                    for name in expectation.retired_upstream
+                }
+                & names,
+                "a retired optional or unmatched delegated read is aliased",
+            )
             require(
                 len(names) == len(base_names | automatic_wire | optional_wire),
                 "unexpected tool exposed",
@@ -2131,10 +2151,16 @@ async def inspect_engineering(
             # HAMCP-640: where a native tool owns the public name, that name
             # is served by Engineering from the pinned shipped library and the
             # gateway sees no dispatch for it.
+            # HAMCP-652: ha_get_skill_guide is a retired delegated read, so no
+            # alias exists to key this on; the plain name is the native tool.
             native_served: dict[str, Any] = {}
-            for read_name, wire_name in wire_names.items():
-                if wire_name == read_name or read_name != native_skill_guide.NAME:
-                    continue
+            for read_name in (native_skill_guide.NAME,):
+                wire_name = wire_names.get(read_name)
+                require(
+                    wire_name is None,
+                    "the retired ha_get_skill_guide is still a delegated read",
+                )
+                require(read_name in names, "native ha_get_skill_guide is not advertised")
                 native_tool = advertised_by_name.get(read_name) or {}
                 native_tool_annotations = native_tool.get("annotations") or {}
                 require(
@@ -2196,7 +2222,7 @@ async def inspect_engineering(
                     "tool": read_name,
                     "request_id": native_value.get("request_id"),
                     "provider": (native_value.get("metadata") or {}).get("provider"),
-                    "alias": wire_name,
+                    "alias": None,
                 }
 
             stats_before_invalid = fixture_stats(fixture_stats_url)
@@ -2641,6 +2667,8 @@ async def inspect_engineering(
                 is stock_wire,
                 "exact image was not recognized as the stock reviewed fixture",
             )
+            # HAMCP-652: ha_get_history is retired (the native read owns it), so
+            # "in automatic" is false and this delegated-offset check is skipped.
             if (
                 expected_upstream_version in upstream_reads_9_2.RELEASES
                 and "ha_get_history" in automatic
@@ -3374,7 +3402,10 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     optional_exposed = frozenset(
         name
         for name in optional_on_wire
+        # HAMCP-652: a retired delegated read is never exposed; the native
+        # ha_config_get_yaml owns it, so the reader is withheld on the wire.
         if name == upstream_yaml_reader.TOOL_NAME
+        and name not in RETIRED_DELEGATED_READS
         and upstream_yaml_reader.OPTIONAL_TOOL_DISPOSITIONS.get(
             args.expected_upstream_version
         )

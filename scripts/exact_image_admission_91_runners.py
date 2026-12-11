@@ -86,6 +86,13 @@ LANE_ENGINEERING_IMAGE = "engineering-admission-lane:test"
 ROUTES_SOURCE = (Path(__file__).resolve().parent.parent / "hass_mcp_engineering_beta"
                  / "ha_mcp_engineering" / "ha_core_readmission" / "routes.py")
 INTERNAL_ONLY_NAME = "INTERNAL_ONLY_DELEGATED_READ_TOOLS"
+# HAMCP-652 (D74): delegated reads retired in 2.16. The gateway never lists,
+# aliases or dispatches them; it reports each matched one as core-withheld and
+# the optional YAML reader as withheld. Read from source, like the internal-only set.
+RETIRED_NAME = "RETIRED_DELEGATED_READ_TOOLS"
+RETIRED_DISPOSITION = "retired_delegated_read"
+YAML_READER_RETIRED_STATE = "withheld:delegated_read_retired"
+ALIAS_PREFIX = "ha_mcp__"
 ENGINEERING_IMAGES = frozenset({LANE_ENGINEERING_IMAGE})
 PEER_CONTAINER = "exact-admission-upstream"
 PEER_PORT = 18086
@@ -109,7 +116,7 @@ EXPECTATIONS = {
     "catalog_mode_unadmitted_at_startup": ("91_only", "91_legacy_form_refused_before_list"),
 }
 GATEWAY_CASES = {
-    ("91_only", "91_parity_read_gateway_acceptance"): (CANDIDATE_VERSION, "admitted"),
+    ("91_only", "91_parity_read_gateway_acceptance"): (CANDIDATE_VERSION, "retired_reader"),
     ("91_only", "91_filesystem_disabled_variant"): (CANDIDATE_VERSION, "absent"),
 }
 
@@ -390,10 +397,10 @@ def evaluate_health_case(expect: str, *, configured_url: str, engineering_versio
                     "unreviewed_tool_observed")
             require(view.get("catalog_diff_field_counts") == {}, "catalog_diff_observed")
             # The optional filesystem tools are on the wire (enabled toggle):
-            # the reader is admitted on its reviewed descriptor and every
-            # sibling is withheld with no drift from its reviewed binding.
+            # the YAML reader is retired (HAMCP-652; the native tool owns it)
+            # and every sibling is withheld with no drift from its reviewed binding.
             states = view.get("optional_tools")
-            require(isinstance(states, dict) and states.get(YAML_READER) == "admitted"
+            require(isinstance(states, dict) and states.get(YAML_READER) == YAML_READER_RETIRED_STATE
                     and all(states.get(key) == "prohibited_withheld" for key in YAML_SIBLINGS)
                     and view.get("optional_sibling_drift") == []
                     and view.get("optional_reviewed_accounting_valid") is True, "optional_tools_not_reviewed_exact")
@@ -421,14 +428,30 @@ def evaluate_health_case(expect: str, *, configured_url: str, engineering_versio
                 "reviewed_capture_fingerprint_matches_runtime":
                     canonical_fingerprint({"tools": reviewed_tools}) == fingerprint,
             }
-            # One optional exposure: the admitted reader. HAMCP-501 W6: the
+            # No optional exposure: the YAML reader is retired. HAMCP-501 W6: the
             # internal-only reads are matched but not exposed, and each
-            # name is listed as Engineering's own native tool.
+            # name is listed as Engineering's own native tool. HAMCP-652: each
+            # retired read the peer served is matched, reported core-withheld
+            # and never listed, whatever its name or alias.
             internal = internal_only_delegated_reads()
+            retired = retired_delegated_reads()
+            withheld = view.get("core_withheld_tools")
+            require(isinstance(withheld, list) and all(isinstance(row, dict) for row in withheld),
+                    "retired_reads_not_accounted")
+            retired_rows = [row.get("tool") for row in withheld if row.get("disposition") == RETIRED_DISPOSITION]
+            require(len(set(retired_rows)) == len(retired_rows) and set(retired_rows) <= retired
+                    and len(withheld) == len(retired_rows)
+                    and {row.get("tool") for row in withheld} <= {tool["name"] for tool in peer_tools},
+                    "retired_reads_not_accounted")
             require(view.get("exact_matched_automatic_read_count") is not None
-                    and view.get("dynamically_exposed_count") == reads + 1 - len(internal)
-                    and view.get("core_withheld_read_count") == 0, "no_delegated_reads_exposed")
+                    and view.get("dynamically_exposed_count") == reads - len(internal) - len(retired_rows)
+                    and view.get("core_withheld_read_count") == len(retired_rows), "no_delegated_reads_exposed")
+            # A retired read whose public name a native tool owns is listed as that
+            # native tool, so only the delegated alias is checked here; the
+            # acceptance script compares the full list against the reviewed policy.
+            require(not {f"{ALIAS_PREFIX}{name}" for name in retired} & names, "retired_read_listed")
             observed["internal_only_delegated_reads"] = sorted(internal)
+            observed["retired_delegated_reads_withheld"] = sorted(retired_rows)
             require(PROBE_TOOL in names, "probe_tool_not_listed")
             require(internal <= names, "native_owner_not_listed")
             require(result["success"], "probe_read_not_useful")
@@ -507,10 +530,10 @@ def evaluate_gateway_case(configuration: str, name: str, *, source: dict[str, An
                     "optional_accounting_missing")
             observed.update(observed_optional_tools=sorted(on_wire), optional_exposed_tools=sorted(exposed),
                             optional_tools={key: states.get(key) for key in OPTIONAL_NAMES})
-            if optional == "admitted":
+            if optional == "retired_reader":
                 require(sorted(on_wire) == sorted(OPTIONAL_NAMES), "filesystem_tools_not_on_wire")
-                require(exposed == [YAML_READER], "yaml_reader_not_admitted_alone")
-                require(states.get(YAML_READER) == "admitted", "yaml_reader_state_not_admitted")
+                require(exposed == [], "yaml_reader_exposed_though_retired")
+                require(states.get(YAML_READER) == YAML_READER_RETIRED_STATE, "yaml_reader_state_not_retired")
                 require(all(states.get(key) == "prohibited_withheld" for key in YAML_SIBLINGS),
                         "filesystem_sibling_not_withheld")
             else:
@@ -631,6 +654,27 @@ async def engineering_session(endpoint: str, *, probe: bool) -> tuple[dict[str, 
             return health, names, probe_result
 
 
+def _source_name_tuple(name: str, code: str, path: Path | None) -> frozenset[str]:
+    path = ROUTES_SOURCE if path is None else path
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, SyntaxError) as error:
+        raise LaneFailure(code) from error
+    values = []
+    for node in tree.body:
+        targets = node.targets if isinstance(node, ast.Assign) else (
+            [node.target] if isinstance(node, ast.AnnAssign) else [])
+        if any(isinstance(target, ast.Name) and target.id == name for target in targets):
+            try:
+                values.append(ast.literal_eval(node.value))
+            except (TypeError, ValueError) as error:
+                raise LaneFailure(code) from error
+    require(len(values) == 1 and isinstance(values[0], tuple)
+            and all(isinstance(item, str) and item for item in values[0])
+            and len(set(values[0])) == len(values[0]), code)
+    return frozenset(values[0])
+
+
 def internal_only_delegated_reads(path: Path | None = None) -> frozenset[str]:
     """Return the internal-only delegated read names from Engineering source.
 
@@ -638,24 +682,16 @@ def internal_only_delegated_reads(path: Path | None = None) -> frozenset[str]:
     readable tuple of tool names.
     """
 
-    path = ROUTES_SOURCE if path is None else path
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, SyntaxError) as error:
-        raise LaneFailure("internal_only_reads_unreadable") from error
-    values = []
-    for node in tree.body:
-        targets = node.targets if isinstance(node, ast.Assign) else (
-            [node.target] if isinstance(node, ast.AnnAssign) else [])
-        if any(isinstance(target, ast.Name) and target.id == INTERNAL_ONLY_NAME for target in targets):
-            try:
-                values.append(ast.literal_eval(node.value))
-            except (TypeError, ValueError) as error:
-                raise LaneFailure("internal_only_reads_unreadable") from error
-    require(len(values) == 1 and isinstance(values[0], tuple)
-            and all(isinstance(name, str) and name for name in values[0])
-            and len(set(values[0])) == len(values[0]), "internal_only_reads_unreadable")
-    return frozenset(values[0])
+    return _source_name_tuple(INTERNAL_ONLY_NAME, "internal_only_reads_unreadable", path)
+
+
+def retired_delegated_reads(path: Path | None = None) -> frozenset[str]:
+    """Return the retired delegated read names (HAMCP-652) from Engineering source.
+
+    Fails closed on the same terms as ``internal_only_delegated_reads``.
+    """
+
+    return _source_name_tuple(RETIRED_NAME, "retired_reads_unreadable", path)
 
 
 Session = Callable[..., Any]
