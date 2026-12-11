@@ -1,22 +1,26 @@
 # Engineering 2.4.2-beta.20 release notes
 
-**Status: in progress.** Engineering 2.4.2-beta.20 is the 2.16.0 build. It
-builds on 2.4.2-beta.19 (the 2.15.0 build, HAMCP-608, #652). Its content
-landed through item pull requests #654-#689 into the `release/2.16.0`
-integration branch. The final release pull request carries it to `main`.
-Nothing is published or deployed. The final head's integration review,
-Evidence tier and release CI are pending (see Evidence).
+**Status: released and accepted with notes.** Engineering 2.4.2-beta.20 is
+the 2.16.0 build. It builds on 2.4.2-beta.19 (the 2.15.0 build, HAMCP-608,
+#652). Its content landed through item pull requests #654-#689 into the
+`release/2.16.0` integration branch, and release pull request #691 merged it
+to `main` as 487a5de1 on 2026-12-11. It is published as tag `v2.4.2-beta.20`
+(a prerelease) and image
+`sha256:275512915e52307450e41b56134160777d0fd5b04969605adf021f7b962171e6`.
+Josh accepted it with notes on 2026-12-11 (decision D88); the notes are
+2.17 register rows (HAMCP-697 to HAMCP-708).
 
 Acceptance: [`V2_4_2_BETA20_ACCEPTANCE.md`](V2_4_2_BETA20_ACCEPTANCE.md).
 Per-release records: [release index](RELEASES.md).
 
 ## Current state
 
-In progress. The repository tracker for this build is HAMCP-637; the version
-declaration is HAMCP-659 (#663, owner decision D21). On `release/2.16.0` at
-b66e63aa0b432f4c54a00d212b6a023b2513f61f, every item pull request into the
-branch is merged and none is open. `release/2.16.0` is not on `main`, no tag
-or image exists for it, and Josh has not deployed it.
+Released and accepted with notes. The repository tracker for this build is
+HAMCP-637 (closed); the version declaration is HAMCP-659 (#663, owner decision
+D21). Release pull request #691 merged `release/2.16.0` (head 240108c2) to
+`main` as 487a5de1a617506ac9e79a91322b0ac366741fe3. The tag
+`v2.4.2-beta.20` points at that commit. Josh installed it and accepted it
+with notes (D88).
 
 This release does not remove ha-mcp. ha-mcp 9.2.0 stays installed and
 delegated reads stay behind the Engineering endpoint. The ha-mcp uninstall is a
@@ -478,15 +482,26 @@ beta.19 (not this build) admitted on 2026.12.2: `admitted_compatible`, 39
 compatible, 0 withheld, with no read refused. That check recorded a 44 s
 `core_probe_connection_failed` window with no Home Assistant restart and no
 explained cause; the architect treats it as a watch item, not a release
-blocker. No 2026.12.2 check has run on 2.4.2-beta.20.
+blocker. On 2026-12-11, after Josh installed 2.4.2-beta.20 on 2026.12.2, the
+post-release verify passed (admission 40 compatible, 0 withheld) and a 61-read
+sweep gave 59 PASS, 0 FAIL, 1 REFUSED and 1 SKIPPED (acceptance, section 4).
 
 ## Evidence
 
-**Pending.** The acceptance, section 1, binds each item pull request's merged
-head, merge commit, `validate` run and review record. The final release
-head's integration review, Evidence tier and readiness sweep are not run yet;
-the Evidence tier runs once, on the final release head, on Core 2026.12.1.
-No installed acceptance exists (acceptance, section 4).
+The acceptance, section 1, binds each item pull request's merged head, merge
+commit, `validate` run and review record. On the final head (240108c2):
+- integration review: Cursor READY_WITH_FOLLOW_UP (three Low findings and one
+  Medium, all non-blocking; HAMCP-699 and HAMCP-700);
+- Evidence tier on Core 2026.12.1: 18/18 steps, 18,638 tests, 21 skipped;
+- full-tier `ci.yml` dispatch 48833924103: 22 of 22 jobs;
+- release pull request CI 48831777507 attempt 2: 21 of 21 jobs;
+- Core evidence 48831777669: success;
+- readiness sweep 2 of 3, accepted by Josh (D87); the Core evidence fixture
+  name gap is HAMCP-701.
+
+Installed acceptance: Josh installed it on Core 2026.12.2 and accepted it with
+notes (D88); see the acceptance, section 4. The notes are HAMCP-697 to
+HAMCP-708 (2.17).
 
 ## Tool catalog
 
