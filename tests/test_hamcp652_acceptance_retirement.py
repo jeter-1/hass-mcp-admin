@@ -72,25 +72,14 @@ class RetiredReadsOnTheReviewedPolicy(unittest.TestCase):
         self.assertIn(acceptance.upstream_yaml_reader.TOOL_NAME, RETIRED_DELEGATED_READS)
 
 
+# The advertised-name, optional-reader and count checks are driven on the real
+# 9.2.0 shapes in test_hamcp652_acceptance_real_shapes.
 class AcceptanceSourceFollowsTheRetirement(unittest.TestCase):
-    def test_the_advertised_check_exempts_native_twins_and_refuses_the_aliases(self):
-        self.assertIn("not (retired - base_names) & names", SOURCE)
-        self.assertNotIn("require(not retired & names", SOURCE)
-        self.assertIn('f"{ALIAS_PREFIX}{name}" for name in retired}', SOURCE)
-        self.assertIn("a retired delegated read is advertised under its alias", SOURCE)
-
-    def test_the_optional_reader_is_not_exposed_when_retired(self):
-        self.assertIn("and name not in RETIRED_DELEGATED_READS", SOURCE)
-
     def test_the_native_skill_guide_check_no_longer_depends_on_an_alias(self):
         self.assertIn("for read_name in (native_skill_guide.NAME,):", SOURCE)
         self.assertIn("the retired ha_get_skill_guide is still a delegated read", SOURCE)
         self.assertIn('"alias": None,', SOURCE)
         self.assertNotIn("if wire_name == read_name or read_name != native_skill_guide.NAME", SOURCE)
-
-    def test_the_counts_follow_the_retired_set(self):
-        self.assertIn("== len(automatic | optional_wire)", SOURCE)
-        self.assertIn('gateway_state.get("core_withheld_read_count") == len(retired)', SOURCE)
 
 
 class RealHealthProjectionMatchesTheLaneExpectations(adm.Harness):

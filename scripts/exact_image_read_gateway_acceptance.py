@@ -17,6 +17,7 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
+import traceback
 from types import MappingProxyType
 from typing import Any, NamedTuple
 from urllib.error import HTTPError
@@ -238,6 +239,73 @@ def retired_exposed_names(policy: Any, retired_upstream: frozenset[str]) -> set[
         for entry in policy.tools
         if entry.is_read_route and entry.upstream_name in retired_upstream
     }
+
+
+def optional_reader_split(
+    expected_upstream_version: str, optional_on_wire: frozenset[str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """``(optional_exposed, prohibited_optional)`` for the optional names on the wire.
+
+    HAMCP-652: the optional ``ha_config_get_yaml`` reader is a retired delegated
+    read, so it is never exposed, and it is not "prohibited" either: its public
+    name is the Engineering-native tool, which is advertised. What must be absent
+    is its delegated route under the ``ha_mcp__`` alias, which
+    ``check_advertised_names`` requires for every retired upstream name. The
+    prohibited set is the file siblings (never callable under any name).
+    """
+
+    exposed = frozenset(
+        name
+        for name in optional_on_wire
+        if name == upstream_yaml_reader.TOOL_NAME
+        and name not in RETIRED_DELEGATED_READS
+        and upstream_yaml_reader.OPTIONAL_TOOL_DISPOSITIONS.get(
+            expected_upstream_version
+        )
+        == "admitted"
+    )
+    return exposed, frozenset(optional_on_wire - exposed - RETIRED_DELEGATED_READS)
+
+
+def check_advertised_names(
+    names: set[str],
+    *,
+    base_names: set[str] | frozenset[str],
+    automatic_wire: frozenset[str],
+    optional_wire: frozenset[str],
+    prohibited_optional: frozenset[str],
+    retired: set[str],
+    retired_upstream: frozenset[str],
+) -> None:
+    """The catalog Engineering advertises is exactly the reviewed one (HAMCP-652)."""
+
+    require(optional_wire <= names, "admitted optional reader is not advertised")
+    require_absent(
+        prohibited_optional & names,
+        "a prohibited optional file sibling became callable",
+    )
+    # A retired read whose public name an Engineering-native tool owns
+    # (ha_get_skill_guide, ha_config_get_yaml) stays listed as that native tool;
+    # what must be absent is the delegated route, under its own name or alias.
+    require_absent(
+        (retired - set(base_names)) & names,
+        "a retired delegated read is advertised",
+    )
+    require_absent(
+        {f"{ALIAS_PREFIX}{name}" for name in retired} & names,
+        "a retired delegated read is advertised under its alias",
+    )
+    require_absent(
+        {f"{ALIAS_PREFIX}{name}" for name in retired_upstream} & names,
+        "a retired optional or unmatched delegated read is aliased",
+    )
+    expected_names = set(base_names) | automatic_wire | optional_wire
+    if names != expected_names:
+        raise AcceptanceFailure(
+            "unexpected tool exposed",
+            observed={"unexpected": names - expected_names},
+            expected={"missing": expected_names - names},
+        )
 
 
 def internal_only_exposed_names(
@@ -867,20 +935,134 @@ def expected_successful_delegated_calls(
     return total_calls - operational_error_calls
 
 
+MAX_OBSERVED_CHARS = 600
+MAX_OBSERVED_ITEMS = 24
+
+
+def _bounded_value(value: Any, *, depth: int = 0) -> Any:
+    """A bounded, secret-free rendering of an observed or expected value.
+
+    Only names, counts, booleans and short strings the script itself derives are
+    passed here; anything else is reduced to its type name.
+    """
+
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return value[:96]
+    if isinstance(value, (set, frozenset)):
+        return sorted(_bounded_value(item, depth=depth + 1) for item in value)[
+            :MAX_OBSERVED_ITEMS
+        ]
+    if isinstance(value, (list, tuple)):
+        return [
+            _bounded_value(item, depth=depth + 1)
+            for item in value[:MAX_OBSERVED_ITEMS]
+        ]
+    if isinstance(value, dict) and depth < 2:
+        return {
+            str(key)[:96]: _bounded_value(item, depth=depth + 1)
+            for key, item in sorted(value.items(), key=lambda row: str(row[0]))[
+                :MAX_OBSERVED_ITEMS
+            ]
+        }
+    return type(value).__name__
+
+
 class AcceptanceFailure(RuntimeError):
     def __init__(
         self,
         message: str,
         *,
         diagnostics: dict[str, Any] | None = None,
+        observed: Any = None,
+        expected: Any = None,
     ) -> None:
         super().__init__(message[:MAX_FAILURE_MESSAGE_CHARS])
         self.diagnostics = diagnostics or {}
+        self.observed = _bounded_value(observed)
+        self.expected = _bounded_value(expected)
 
 
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise AcceptanceFailure(message)
+
+
+def require_equal(observed: Any, expected: Any, message: str) -> None:
+    """``require(observed == expected)`` that reports both sides on failure."""
+
+    if observed != expected:
+        raise AcceptanceFailure(message, observed=observed, expected=expected)
+
+
+def require_absent(observed: Any, message: str) -> None:
+    """Require an empty collection; the failure names what was present."""
+
+    if observed:
+        raise AcceptanceFailure(message, observed=observed, expected=[])
+
+
+def failure_location(exc: BaseException) -> str | None:
+    """``file:line`` of the innermost frame in this script, or ``None``."""
+
+    here = Path(__file__).name
+    location = None
+    for frame in traceback.extract_tb(exc.__traceback__):
+        if Path(frame.filename).name == here:
+            location = f"{here}:{frame.lineno}"
+    return location
+
+
+def endpoint_secrets(*endpoints: str) -> tuple[str, ...]:
+    """Every endpoint and each of its path segments, longest first.
+
+    The access secret rides in an endpoint's path, so none of these may print.
+    """
+
+    values: set[str] = set()
+    for endpoint in endpoints:
+        values.add(endpoint)
+        values.update(
+            segment
+            for segment in urlsplit(endpoint).path.split("/")
+            if len(segment) >= 8
+        )
+    return tuple(sorted(values, key=len, reverse=True))
+
+
+def failure_line(
+    exc: BaseException,
+    *,
+    secrets: tuple[str, ...] = (),
+) -> str:
+    """One bounded line naming the failing check, safe for a public job log."""
+
+    leaves = _exception_leaves(exc)
+    acceptance = next(
+        (item for item in leaves if isinstance(item, AcceptanceFailure)), None
+    )
+    leaf = acceptance if acceptance is not None else (leaves[0] if leaves else exc)
+    parts = [f"acceptance check failed at {failure_location(leaf) or 'unknown'}"]
+    if acceptance is not None:
+        parts.append(str(acceptance)[:MAX_FAILURE_MESSAGE_CHARS])
+        if acceptance.observed is not None or acceptance.expected is not None:
+            for label, value in (
+                ("observed", acceptance.observed),
+                ("expected", acceptance.expected),
+            ):
+                rendered = json.dumps(value, sort_keys=True, default=str)
+                parts.append(f"{label}={rendered[:MAX_OBSERVED_CHARS]}")
+    else:
+        parts.append(
+            "execution failure: "
+            + ",".join(sorted({type(item).__name__[:64] for item in leaves})[:8])
+        )
+    line = " | ".join(parts)
+    for secret in secrets:
+        if secret:
+            line = line.replace(secret, "[redacted]")
+    return line[: MAX_FAILURE_MESSAGE_CHARS + 2 * MAX_OBSERVED_CHARS]
 
 
 def upstream_wire_arguments(
@@ -963,6 +1145,14 @@ def _bounded_failure_result(exc: BaseException) -> dict[str, Any]:
     }
     if governance is not None:
         failure["error_code"] = governance.code.value
+    location = failure_location(acceptance or (leaves[0] if leaves else exc))
+    if location is not None:
+        failure["check_location"] = location
+    if acceptance is not None and (
+        acceptance.observed is not None or acceptance.expected is not None
+    ):
+        failure["observed"] = acceptance.observed
+        failure["expected"] = acceptance.expected
     return {
         "result": "FAIL",
         "failure": failure,
@@ -1992,8 +2182,9 @@ async def inspect_engineering(
             expected_error_tools = {
                 expected["tool"] for expected in error_call_contracts.values()
             }
-            require(
-                set(delegated_read_calls) | expected_error_tools == automatic,
+            require_equal(
+                set(delegated_read_calls) | expected_error_tools,
+                automatic,
                 "the exact-image harness does not exercise every admitted read",
             )
             expected_operational_error_calls = sum(
@@ -2034,35 +2225,14 @@ async def inspect_engineering(
             # the delegated route is retired, so the admitted upstream reader is
             # exposed under the alias.
             optional_wire = optional_wire_names(optional_exposed, base_names)
-            require(optional_wire <= names, "admitted optional reader is not advertised")
-            require(
-                not prohibited_optional & names,
-                "a prohibited optional file sibling became callable",
-            )
-            # HAMCP-652: a retired read whose public name an Engineering-native
-            # tool owns (ha_get_skill_guide, ha_config_get_yaml) stays listed as
-            # that native tool; what must be absent is the delegated route,
-            # under its own name or its ha_mcp__ alias.
-            require(
-                not (retired - base_names) & names,
-                "a retired delegated read is advertised",
-            )
-            require(
-                not {f"{ALIAS_PREFIX}{name}" for name in retired}
-                & names,
-                "a retired delegated read is advertised under its alias",
-            )
-            require(
-                not {
-                    f"{ALIAS_PREFIX}{name}"
-                    for name in expectation.retired_upstream
-                }
-                & names,
-                "a retired optional or unmatched delegated read is aliased",
-            )
-            require(
-                len(names) == len(base_names | automatic_wire | optional_wire),
-                "unexpected tool exposed",
+            check_advertised_names(
+                names,
+                base_names=base_names,
+                automatic_wire=automatic_wire,
+                optional_wire=optional_wire,
+                prohibited_optional=prohibited_optional,
+                retired=retired,
+                retired_upstream=expectation.retired_upstream,
             )
             # HAMCP-501 W6: the native tool's own schema and annotations.
             native_search_tool = advertised_by_name.get("ha_search") or {}
@@ -2156,11 +2326,16 @@ async def inspect_engineering(
             native_served: dict[str, Any] = {}
             for read_name in (native_skill_guide.NAME,):
                 wire_name = wire_names.get(read_name)
-                require(
-                    wire_name is None,
+                require_equal(
+                    wire_name,
+                    None,
                     "the retired ha_get_skill_guide is still a delegated read",
                 )
-                require(read_name in names, "native ha_get_skill_guide is not advertised")
+                require_equal(
+                    read_name in names,
+                    True,
+                    "native ha_get_skill_guide is not advertised",
+                )
                 native_tool = advertised_by_name.get(read_name) or {}
                 native_tool_annotations = native_tool.get("annotations") or {}
                 require(
@@ -2475,24 +2650,25 @@ async def inspect_engineering(
             after_failures = routing_after["failures_by_provider"].get(
                 "upstream_read_gateway", 0
             )
-            require(
-                after_requests - before_requests == expected_delegated_calls,
+            require_equal(
+                after_requests - before_requests,
+                expected_delegated_calls,
                 "upstream read-gateway request accounting mismatch",
             )
-            require(
-                after_successes - before_successes
-                == expected_successful_calls,
+            require_equal(
+                after_successes - before_successes,
+                expected_successful_calls,
                 "successful upstream read-gateway accounting mismatch",
             )
-            require(
-                after_failures - before_failures
-                == expected_operational_error_calls,
+            require_equal(
+                after_failures - before_failures,
+                expected_operational_error_calls,
                 "actual provider failure accounting mismatch",
             )
-            require(
+            require_equal(
                 routing_after.get("partial_results", 0)
-                - routing_before.get("partial_results", 0)
-                == (
+                - routing_before.get("partial_results", 0),
+                (
                     sum(
                         1
                         for item in calls.values()
@@ -2526,37 +2702,34 @@ async def inspect_engineering(
                     ),
                     f"error-path metric missing before calls: {metric_name}",
                 )
-            require(
+            require_equal(
                 routing_after["requests_by_provider"].get(
                     "upstream_read_gateway", 0
                 )
                 - routing_before_errors["requests_by_provider"].get(
                     "upstream_read_gateway", 0
-                )
-                == len(error_call_contracts),
+                ),
+                len(error_call_contracts),
                 "error-path provider request accounting mismatch",
             )
-            require(
+            require_equal(
                 routing_after["successful_requests_by_provider"].get(
                     "upstream_read_gateway", 0
                 )
                 - routing_before_errors[
                     "successful_requests_by_provider"
-                ].get("upstream_read_gateway", 0)
-                == (
-                    len(error_call_contracts)
-                    - expected_operational_error_calls
-                ),
+                ].get("upstream_read_gateway", 0),
+                len(error_call_contracts) - expected_operational_error_calls,
                 "domain outcomes changed provider success accounting",
             )
-            require(
+            require_equal(
                 routing_after["failures_by_provider"].get(
                     "upstream_read_gateway", 0
                 )
                 - routing_before_errors["failures_by_provider"].get(
                     "upstream_read_gateway", 0
-                )
-                == expected_operational_error_calls,
+                ),
+                expected_operational_error_calls,
                 "domain outcomes inflated operational provider failures",
             )
             gateway_failure_before = (
@@ -2566,30 +2739,31 @@ async def inspect_engineering(
             for category, expected_delta in (
                 expected_outcome_category_counts.items()
             ):
-                require(
+                require_equal(
                     gateway_failure_after.get(category, 0)
-                    - gateway_failure_before.get(category, 0)
-                    == expected_delta,
+                    - gateway_failure_before.get(category, 0),
+                    expected_delta,
                     f"gateway outcome accounting mismatch: {category}",
                 )
-            require(
-                gateway_state.get("last_call_failure_category")
-                == expected_last_call_failure_category,
+            require_equal(
+                gateway_state.get("last_call_failure_category"),
+                expected_last_call_failure_category,
                 "last operational gateway failure category mismatch",
             )
             require(fallback_before == fallback_after, "fallback counters changed")
             require(gateway_state.get("fallback_count") == 0, "gateway fallback occurred")
-            require(
-                gateway_state.get("dynamically_exposed_count")
-                == len(automatic | optional_wire),
+            require_equal(
+                gateway_state.get("dynamically_exposed_count"),
+                len(automatic | optional_wire),
                 "dynamic exposure count mismatch",
             )
             # HAMCP-290: public health keeps counts, not per-tool rows
             # (health_projection empties core_withheld_tools). Nothing else is
             # Core-withheld on this lane (dynamic exposure equals every other
             # automatic read), so the count must be exactly the retired set.
-            require(
-                gateway_state.get("core_withheld_read_count") == len(retired),
+            require_equal(
+                gateway_state.get("core_withheld_read_count"),
+                len(retired),
                 "a retired delegated read was not withheld",
             )
             # HAMCP-437 I2a-D: the diagnostics equal the shipped registry.
@@ -3399,17 +3573,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             tool for tool in upstream_tools if tool["name"] not in optional_on_wire
         ]
         observed_fingerprint = catalog_fingerprint(upstream_tools)
-    optional_exposed = frozenset(
-        name
-        for name in optional_on_wire
-        # HAMCP-652: a retired delegated read is never exposed; the native
-        # ha_config_get_yaml owns it, so the reader is withheld on the wire.
-        if name == upstream_yaml_reader.TOOL_NAME
-        and name not in RETIRED_DELEGATED_READS
-        and upstream_yaml_reader.OPTIONAL_TOOL_DISPOSITIONS.get(
-            args.expected_upstream_version
-        )
-        == "admitted"
+    optional_exposed, prohibited_optional = optional_reader_split(
+        args.expected_upstream_version, optional_on_wire
     )
     require(len(upstream_tools) == policy.reviewed_stock_catalog_tool_count, "stock catalog count mismatch")
     observed_by_name = {tool["name"]: tool for tool in upstream_tools}
@@ -3500,7 +3665,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         release=release,
         reviewed_supported_versions=frozenset(registry.supported_versions),
         optional_exposed=optional_exposed,
-        prohibited_optional=optional_on_wire - optional_exposed,
+        prohibited_optional=prohibited_optional,
         stock_wire=not optional_on_wire,
     )
     operational_backup = await inspect_operational_backup(
@@ -3591,6 +3756,23 @@ def main() -> None:
         )
     except Exception as exc:
         failure = _bounded_failure_result(exc)
+        # The step ignores this script's exit code, so the line reaches the job
+        # log without uploading the result file. Endpoints carry the access
+        # secret in their path; the token and those paths never print.
+        print(
+            failure_line(
+                exc,
+                secrets=(
+                    *endpoint_secrets(
+                        args.upstream_endpoint,
+                        args.configured_upstream_endpoint,
+                        args.engineering_endpoint,
+                    ),
+                    args.ha_token,
+                ),
+            ),
+            file=sys.stderr,
+        )
         args.output.write_text(
             json.dumps(failure, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
