@@ -20,6 +20,7 @@ import importlib.util
 import io
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -783,6 +784,29 @@ class StrictCatalogExactnessTests(unittest.TestCase):
 
         self.assertEqual(INTERNAL, INTERNAL_ONLY_DELEGATED_READS)
         self.assertIn("ha_search", INTERNAL)
+
+    def test_retired_matched_reads_resolve_with_only_the_scripts_directory_on_the_path(self) -> None:
+        # HAMCP-652: the lane starts with a clean sys.path (scripts directory only), so the
+        # runner must find the Engineering package itself. In-process tests put the beta
+        # directory on sys.path first and cannot see a wrong path; a fresh interpreter can.
+        program = (
+            "import sys; sys.path.insert(0, sys.argv[1]);"
+            "assert not any(p.endswith('hass_mcp_engineering_beta') for p in sys.path), sys.path;"
+            "import exact_image_admission_91_runners as r;"
+            "print('\\n'.join(sorted(r.retired_matched_reads(r.retired_delegated_reads()))))"
+        )
+        done = subprocess.run([sys.executable, "-I", "-c", program, str(ROOT / "scripts")],
+                              capture_output=True, text=True, cwd=str(ROOT / "docs"), timeout=120, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        # The 9 are the registry's 9.2.0 read routes, minus the internal-only route (ha_search),
+        # intersected with the 11 retired names. ha_config_get_yaml (an optional reader) and
+        # ha_get_hacs_info (unsupported) are retired but are not read routes. Written out on
+        # purpose, not computed in-process, so a wrong derivation cannot agree with itself.
+        self.assertEqual(done.stdout.split(), [
+            "ha_config_get_category", "ha_config_get_label", "ha_config_list_groups",
+            "ha_get_automation_traces", "ha_get_entity", "ha_get_history",
+            "ha_get_skill_guide", "ha_get_zone", "ha_list_floors_areas",
+        ])
 
     def test_retired_reads_come_from_engineering_source(self) -> None:
         # HAMCP-652: the runner's parse equals the Engineering import, and the set is the 11 names.

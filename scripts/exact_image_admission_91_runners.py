@@ -708,7 +708,9 @@ def retired_matched_reads(retired: frozenset[str]) -> frozenset[str]:
     when the registry or the candidate release cannot be read.
     """
 
-    beta = str(ROUTES_SOURCE.parents[1])
+    # routes.py -> ha_core_readmission -> ha_mcp_engineering -> hass_mcp_engineering_beta:
+    # parents[2] is the directory that holds the package, not the package itself.
+    beta = str(ROUTES_SOURCE.parents[2])
     if beta not in sys.path:
         sys.path.insert(0, beta)
     try:
