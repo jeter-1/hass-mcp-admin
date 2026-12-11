@@ -1,11 +1,12 @@
 # HAMCP-601 / HAMCP-621: parity table for retiring the delegated `ha_*` reads (2.16.0)
 
-Status: draft, docs only. No runtime file changes here. Branch base: `release/2.16.0` at `7884d777`; the twin check and the "not re-measured" statements below stay pinned to `acb43b4f` (the runtime files cited here are the same bytes at both).
+Status: draft record, docs only, updated for the 2.16.0 release head `b66e63aa` (HAMCP-696). The per-row text in "The table" is the plan as of `7884d777`; "Final dispositions at the release head" below is the record of what landed and supersedes any row text that disagrees. The twin check and the "not re-measured" statements below stay pinned to `acb43b4f`.
 
 Decision record: Josh answered the 2.16.0 build sheet (rev 8, sha `de6d331662ce`) with P1 "Yes" and S1-S11 as recorded in
 `architect-outbox/release-2160-named-oks.md` (D20). The goal (D2) is to remove ha-mcp with nothing lost.
-S5 scope (ship only `SKILL.md` and `references/dashboard-guide.md`; no new skill tool) is the architect's ruling relayed by the
-orchestrator, not Josh's own words; it is disclosed here and in the PR body.
+S5 scope as built: Josh's D28 ("QQ 1 yes") applies, so the native `ha_get_skill_guide` serves the full ha-mcp skill library
+verbatim at commit 166defa51c606b3c77d45a9b29a459d1f993f357 (`SKILL.md` plus 15 reference files, with `MANIFEST.json`,
+`LICENSE` and `ATTRIBUTION.md`; HAMCP-640, #677). The earlier draft limit to two files, and the 13-file loss it named, no longer apply.
 
 ## Parity rule (architect ruling, relayed by the orchestrator 2026-12-08; not Josh's words)
 
@@ -13,8 +14,49 @@ Parity for a retirement is judged on DATA: fields, caps, filters, timestamps and
 shape and its prose hints (`guidance_text`) are "ha-mcp presentation, not carried" and do not block a retirement. A hint that
 carries real information (for example "results truncated, use offset") must survive as a native field, and each such hint is
 named below. This replaces the 2.14 open question on envelope and `guidance_text`; no `[JOSH]` marker remains for it. A twin may
-retire on data parity alone. The 2.16.0 release notes have to disclose this rule; no release note in this tree states it yet (the 2.14 notes still leave the
-envelope and `guidance_text` question open for Josh).
+retire on data parity alone. The 2.16.0 release notes disclose this rule (data parity; envelope and prose hints are not carried).
+
+## Final dispositions at the release head (HAMCP-696; b66e63aa)
+
+Derived from #689 (HAMCP-652; D74, D77, D81) and the item pull requests. Ten delegated reads are retired. `ha_get_hacs_info`
+was retired earlier (HAMCP-290), so the `RETIRED_DELEGATED_READ_TOOLS` set has eleven names. Everything else is still
+delegated in 2.16. `DELEGATED_CORE_REQUIREMENTS` has 20 keys (was 30).
+
+| # | Delegated tool | Disposition | Native twin / reason |
+|---|---|---|---|
+| 1 | `ha_config_get_automation` | kept delegated | `get_automation_config` omits registry fields and validation (2.17) |
+| 2 | `ha_config_get_calendar_events` | kept delegated | `get_calendar_events` omits uid, rrule, recurrence_id, status |
+| 3 | `ha_config_get_category` | retired | `list_categories` (text 8192, #667) |
+| 4 | `ha_config_get_label` | retired | `list_labels` (text 8192, #667) |
+| 5 | `ha_config_get_scene` | kept delegated | `get_scene_config` lacks the config body and `config_hash` |
+| 6 | `ha_config_get_script` | kept delegated | dependency analysis still reads it (HAMCP-687) |
+| 7 | `ha_config_get_yaml` | retired | native `ha_config_get_yaml` (#668) |
+| 8 | `ha_config_list_dashboard_resources` | kept delegated | native twin lacks by_type, content_truncated, inline_count, migration_hint, note |
+| 9 | `ha_config_list_groups` | retired | `list_groups` (member cap 1000, #667) |
+| 10 | `ha_config_list_helpers` | kept delegated | person and config-flow helpers are not listed natively |
+| 11 | `ha_eval_template` | kept delegated (D81) | `render_template` (#683) is the native twin; fallback until the post-release live check |
+| 12 | `ha_get_app` | kept delegated (D4) | add-on paths move to 2.17 |
+| 13 | `ha_get_automation_traces` | retired | `list_automation_traces`, `get_automation_trace` (#672) |
+| 14 | `ha_get_blueprint` | kept delegated | native twin lacks used_by, file_stem_name, yaml_source, list_count, request_echoes |
+| 15 | `ha_get_device` | kept delegated | Matter diagnostics are native on `list_devices` (HAMCP-673, #686); ieee, mqtt and bridge fields are not |
+| 16 | `ha_get_entity` | retired | `list_entity_registry` (100 ids, D43, #681) |
+| 17 | `ha_get_entity_exposure` | kept delegated | native twin lacks legacy YAML exposure and enrichment |
+| 18 | `ha_get_history` | retired | `get_history` (relative times, #681) |
+| 19 | `ha_get_integration` | kept delegated | native twin has no substring filter |
+| 20 | `ha_get_operation_status` | kept delegated | the canary's held route; leaves with the canary (HAMCP-690, D77) |
+| 21 | `ha_get_overview` | kept delegated | native twin withholds 14 fields |
+| 22 | `ha_get_skill_guide` | retired | native `ha_get_skill_guide`, full library (D28, #677) |
+| 23 | `ha_get_state` | kept delegated (D81) | `get_entity` is the native twin; fallback until the post-release live check |
+| 24 | `ha_get_system_health` | kept delegated | radio health is not native yet; theme names are native in `list_themes` (#688) |
+| 25 | `ha_get_todo` | kept delegated | `get_todo_items` omits the item uid |
+| 26 | `ha_get_zone` | retired | `list_zones` (member cap 1000, #667) |
+| 27 | `ha_list_floors_areas` | retired | `list_areas` |
+| 28 | `ha_list_services` | kept delegated (D81) | `list_services` with translations (#687) is the native twin; fallback until the post-release live check |
+| 29 | `ha_search` (internal) | native | flow-helper rows are native (#682); the ha-mcp sub-call route is retired |
+| - | themes | native, new | `list_themes` (#688) |
+
+Retiring rows 11, 23 and 28 is a 2.17 decision after the live check (D81). Real-Core coverage of the native reads that have unit
+and fixture evidence only is HAMCP-697 (D82).
 
 ## How to read this table
 
@@ -23,8 +65,8 @@ envelope and `guidance_text` question open for Josh).
   the `HAMCP-` prefix. Do not read a task id here as the GitHub pull request of the same number: #601, #621, #641 (HAMCP-599,
   personal-data reads), #642, #643, #645, #646 and #652 are earlier merged pull requests (see `V2_4_2_BETA18_RELEASE_NOTES.md` and
   `V2_4_2_BETA19_RELEASE_NOTES.md`), and none of them did this work.
-- **Delegated tool** is the key in `ha_core_readmission/routes.py` `DELEGATED_CORE_REQUIREMENTS` (30 keys; `ha_search` is
-  internal-only, so 29 public candidates). The upstream and exposed names differ for one pair (below).
+- **Delegated tool** is the key in `ha_core_readmission/routes.py` `DELEGATED_CORE_REQUIREMENTS` (30 keys at the draft base, 20 at the release head; `ha_search` is
+  internal-only, so 29 public candidates then). The upstream and exposed names differ for one pair (below).
 - **Native twin** is the Engineering tool that answers the same question, checked against `providers/routing.py`
   `TOOL_CAPABILITY_POLICY` and the tool modules at `acb43b4f`.
 - **Known differences** come from the 2.14.0 measurement on `a6ad5740`
@@ -41,7 +83,7 @@ envelope and `guidance_text` question open for Josh).
 - `ha_get_operation_status` is `held_for_canary` in the policy JSON and is absent from the live listing. The public
   catalog does not list it. `providers/upstream_read_gateway.py` `run_held_read_canary` dispatches it while the policy entry is
   `held_for_canary`; it also appears in `routes.py`, the policy and registry JSON, tests, fixtures, two scripts and docs.
-  `providers/operational_lifecycle.py` uses only `ha_manage_app` / `ha_get_app`. It retires with the canary in HAMCP-652.
+  `providers/operational_lifecycle.py` uses only `ha_manage_app` / `ha_get_app`. It stays with the canary until HAMCP-690 (2.17; D77).
 - `ha_config_get_yaml` has a `routes.py` key and no policy JSON entry (optional reader, HAMCP-162). Live: present.
 - Live count: 27 of the 29 candidates (26 policy-JSON tools plus `ha_config_get_yaml`). The C5 triage counted 26 passthroughs;
   that figure is the orchestrator's and I did not reconcile it line by line against this table.
@@ -84,8 +126,8 @@ envelope and `guidance_text` question open for Josh).
 ## Gaps this table cannot yet close
 
 - Row 14: raw YAML source is a named gap since 2.14.
-- Row 22: the loss of 13 reference files is a disclosed loss; D2 says nothing lost, so Josh should see it named in the release notes.
-  The acknowledgement key is ha-mcp's own precondition: HAMCP-641's native save removes the step and the key retires with the upstream call (row 22, HAMCP601-R2).
+- Row 22: closed. The native skill guide serves the full library (D28), so no reference file is lost. The acknowledgement key was
+  ha-mcp's own precondition: HAMCP-641's native save removed the step (row 22, HAMCP601-R2).
 - Every "known difference" must be re-measured on the retirement head; this draft does not claim parity for any row.
 
 ## ha-mcp presentation not carried, and the hints to name
@@ -113,13 +155,16 @@ should have a row here (HAMCP601-R3).
 
 ## Notes for the release docs
 
-- `ha_get_operation_status` and the skill-guide reference files go away; the first was never listed live. The skill-guide upstream call
-  and its acknowledgement key retire together with the ha-mcp write path, in HAMCP-652 after HAMCP-641 lands.
+- `ha_get_operation_status` stays with the canary until HAMCP-690 (2.17); it was never listed live. The skill-guide upstream call
+  is retired (#689) and the native skill guide carries the full library.
 - Parity is judged on data (fields, caps, filters, timestamps, completeness). ha-mcp's envelope and prose hints are
   "presentation, not carried"; hints that carried real information are named in this table and kept as native fields.
-- Counts in docs must use this table, not remembered values.
+- Counts in docs derive from `python scripts/codex-context.py --format json` at the release head (133 = 116 registered + 17
+  delegated reads), not from this table or remembered values.
 
 ## Not checked
 
+- The per-row differences above are the draft record. The final dispositions come from #689 and the item pull requests, and a
+  retirement's data parity is stated there, not re-measured here.
 - No re-measurement of any row at `acb43b4f`; no live Home Assistant; ha-mcp source and runtime caps not read; the C5 count of 26
   is unreconciled; row 17, 21 and 26 statuses come from release notes, not a fresh read.

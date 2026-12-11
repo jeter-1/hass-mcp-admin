@@ -16,9 +16,11 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current source version is **2.4.2-beta.20**, the 2.16.0 build. It is in
-progress: its items land through reviewed pull requests into the
-`release/2.16.0` integration branch (HAMCP-637). Read the
+The current source version is **2.4.2-beta.20**, the 2.16.0 build. Every item
+pull request into the `release/2.16.0` integration branch has merged
+(HAMCP-637); it is not on `main`, and nothing is published or deployed. Its
+catalog is 133 tools (116 registered by Engineering and 17 delegated reads;
+source expectation, not installed proof). Read the
 [2.4.2-beta.20 release notes](docs/V2_4_2_BETA20_RELEASE_NOTES.md) and the
 [2.4.2-beta.20 acceptance contract](docs/V2_4_2_BETA20_ACCEPTANCE.md).
 
@@ -28,7 +30,7 @@ pull request #652 merged it to `main` as cb8e6d9f, and it was published on
 [release notes](docs/V2_4_2_BETA19_RELEASE_NOTES.md) and
 [acceptance contract](docs/V2_4_2_BETA19_ACCEPTANCE.md) for its catalog
 (130 tools), installed acceptance and rollback. The final 2.4.2-beta.20
-release pull request states this version's catalog and rollback.
+release pull request completes its evidence and rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on
@@ -113,9 +115,9 @@ hidden. See [typed power control](docs/TYPED_POWER_CONTROL.md).
 
 The source baseline of expected connector tools, native/static plus
 automatic delegated reads, is what `python scripts/codex-context.py --format json`
-counts; the current figures are under **Current release**. The optional
-`ha_config_get_yaml` reader is admitted per exact ha-mcp version and adds one
-tool when admitted. Source counts are expectations, not installed proof.
+counts; the current figures are under **Current release**. The YAML reader
+`ha_config_get_yaml` is native and counted; the optional delegated one is
+retired (HAMCP-652). Source counts are expectations, not installed proof.
 
 Delegated eligibility is decided per tool and per exact upstream contract;
 see `hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py`,
