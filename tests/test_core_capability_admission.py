@@ -39,7 +39,7 @@ from ha_mcp_engineering.ha_core_readmission.registry import (
     CORE_REGISTRY_URL, CoreReleaseRegistry)
 from ha_mcp_engineering.ha_core_readmission.registry_models import CoreRegistryEnvelope
 from ha_mcp_engineering.ha_core_readmission.routes import (
-    DEVICE_DEPENDENT_DELEGATED_TOOLS, delegated_provider_compatibility,
+    DEVICE_DEPENDENT_DELEGATED_TOOLS, RETIRED_DELEGATED_READS, delegated_provider_compatibility,
     delegated_requirements)
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.source import (
@@ -198,7 +198,8 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
         route = self.device_route("9.2.0")
         self.assertTrue(route["available"], route)
         self.assertEqual(route["disposition"], "admitted")
-        for tool in sorted(DEVICE_DEPENDENT_DELEGATED_TOOLS):
+        # HAMCP-652: ha_get_entity is retired, so it has no route to admit.
+        for tool in sorted(DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS):
             with self.subTest(tool=tool):
                 self.assertTrue(self.core.route_status(
                     delegated_requirements(tool), delegated_tool=tool,

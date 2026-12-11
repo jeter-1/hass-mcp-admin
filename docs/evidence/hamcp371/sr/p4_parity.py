@@ -338,9 +338,23 @@ def fingerprint_check(root: Path, receipt: dict, sums: dict) -> dict:
         # no longer published. Admission is unchanged; the recovered names are
         # the admitted set (published plus internal-only), as the lane
         # recorded them before the cutover.
-        admitted = sorted(set(exposed) | set(peer.internal_routes))
+        # HAMCP-652: the head retires delegated reads whose native twins
+        # replace them; it reports each admitted-but-retired read in
+        # core_withheld_tools (disposition retired_delegated_read) and never
+        # publishes it. The lane recorded those reads as exposed, so they are
+        # added back to the recovered names and dropped from the withheld
+        # list, from the head's own health, to compare like with like.
+        withheld = health.get("core_withheld_tools", [])
+        retired = {row["tool"] for row in withheld if row.get("disposition") == "retired_delegated_read"}
+        # The optional YAML reader reports the same retirement as its state.
+        retired |= {name for name, state in health.get("optional_tools", {}).items()
+                    if state == "withheld:delegated_read_retired"}
+        admitted = sorted(set(exposed) | set(peer.internal_routes) | retired)
         projection = {name: health.get(name, []) for name in PROJECTION_FIELDS}
-        projection["exposed_tools"] = sorted(set(projection["exposed_tools"]) | set(peer.internal_routes))
+        projection["core_withheld_tools"] = [
+            row for row in withheld if row.get("disposition") != "retired_delegated_read"]
+        projection["exposed_tools"] = sorted(
+            set(projection["exposed_tools"]) | set(peer.internal_routes) | retired)
         fingerprint = schema_fingerprint(projection)
         recorded = lane_fingerprint(root, sums, setup)
         out[setup] = {"catalog": f"{RUN}/{rel}", "catalog_tools": len(tools),

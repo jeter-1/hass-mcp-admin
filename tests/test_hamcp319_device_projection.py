@@ -34,6 +34,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     CHILD_DEVICE_PROBE_PROFILE,
     DEVICE_DEPENDENT_DELEGATED_TOOLS,
     INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_DELEGATED_READS,
     delegated_provider_compatibility,
 )
 from ha_mcp_engineering.providers import upstream_device_projection as projection  # noqa: E402
@@ -1038,7 +1039,8 @@ class CoreChildDeviceBindingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await case.publish())["compatible_count"], 22)
         h = await Harness(self, version, core_runtime=case.core).start()
         # HAMCP-501 W6: the delegated ha_search is admitted internal-only.
-        self.assertTrue(DEVICE_DEPENDENT_DELEGATED_TOOLS - INTERNAL_ONLY_DELEGATED_READS
+        # HAMCP-652: the retired ha_get_entity is never published.
+        self.assertTrue(DEVICE_DEPENDENT_DELEGATED_TOOLS - INTERNAL_ONLY_DELEGATED_READS - RETIRED_DELEGATED_READS
                         <= h.snapshot().keys())
         self.assertFalse(INTERNAL_ONLY_DELEGATED_READS & h.snapshot().keys())
         self.assertTrue(INTERNAL_ONLY_DELEGATED_READS & DEVICE_DEPENDENT_DELEGATED_TOOLS
