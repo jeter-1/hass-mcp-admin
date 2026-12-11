@@ -117,8 +117,8 @@ CR is CHANGES_REQUIRED and RWFU is READY_WITH_FOLLOW_UP. "Change after the last
 review" lists what the merged head holds beyond the last reviewed head, apart
 from the tip of `release/2.16.0` merged in. A check by the architect or the
 orchestrator is a self-family check, not independent review. The source is the
-review copies and ready notes in the owner's handoff store; "not recorded"
-means those files say nothing, not that no one looked. Nothing here records a
+review copies and the architect's ready notes and handoff entries in the
+owner's handoff store. Nothing here records a
 READY from the reviewer of record for #659, #661, #665, #671, #683 or #684;
 the closures are in the exceptions below.
 
@@ -141,7 +141,7 @@ the closures are in the exceptions below.
 | #668 | Cursor | r1 CR, r2 READY | `f678a614` | base merge only, hand-resolved in the two matrix docs | architect: no source change beyond the automatic merge |
 | #669 | Cursor | r1 READY | `391ab460` | none | n/a |
 | #670 | Cursor | r1 CR, r2 CR, r3 READY (owner-authorized extra round, D39/D40) | `005b8cf1` | base merge only, hand-resolved in `ci/version-gate-allowlist.json` and the two matrix docs | architect: no source change |
-| #671 | Codex (Cursor mutation-only passes) | r1 CR, r2 BLOCKED on mutation verification | `05893bf4` | tests only (445a0c2a, 98ecabc9; D36, D44, D48) and one tip merge hand-resolved in `tests/test_hamcp537_config_files.py` | not recorded |
+| #671 | Codex (Cursor mutation-only passes) | r1 CR, r2 BLOCKED on mutation verification | `05893bf4` | tests only (445a0c2a, 98ecabc9; D36, D44, D48) and one tip merge hand-resolved in `tests/test_hamcp537_config_files.py` | architect, self-family: recomputed the tip merge 6a87bbba (only `tests/test_hamcp537_config_files.py` hand-resolved; `options_reader.py` byte-identical to the Codex-reviewed 05893bf4). Cursor mutation-only pass r4 (D48): the nine survivors killed |
 | #672 | Cursor | r1 CR, r2 RWFU | `5829b35a` | tool-description text and two tests (4a295d0f), tip merge hand-resolved in a test file | architect, self-family (D45); no Cursor round |
 | #673 | Cursor | r1 READY | `605bb997` | none | n/a |
 | #674 | Cursor | r1 CR, r2 READY | `6c845668` | base merge only, hand-resolved in the two matrix docs | architect: no source change |
@@ -149,13 +149,13 @@ the closures are in the exceptions below.
 | #676 | Cursor | r1 READY | `7910a877` | none | n/a |
 | #677 | Cursor | r1 CR, r2 RWFU | `385a94be` | one docstring (68694b3f) and a tip merge hand-resolved in matrix docs, `capabilities.py` (4 lines in its own rows) and test count literals | architect, verified |
 | #678 | Cursor | r1 READY | `8b7dbb9b` | none | n/a |
-| #679 | Cursor | r1 CR, r2 READY | `e714bbfa` | base merge only (auto-clean) | not recorded |
-| #680 | Cursor | r1 READY | `b09c2a6d` | base merge only (auto-clean) | not recorded |
-| #681 | Cursor | r1 RWFU | `3d1b6ab6` | docs and tests, plus a comment-only source edit (7b9f923b) | not recorded |
-| #682 | Cursor | r1 CR, r2 RWFU | `67614c8f` | docs and tests only (89a94714) | not recorded |
+| #679 | Cursor | r1 CR, r2 READY | `e714bbfa` | base merge only (auto-clean) | architect, self-family: recomputed the tip merge 991ab90e, identical to the automatic merge |
+| #680 | Cursor | r1 READY | `b09c2a6d` | base merge only (auto-clean) | architect, self-family: recomputed the tip merge 5885d8cc, identical to the automatic merge |
+| #681 | Cursor | r1 RWFU | `3d1b6ab6` | docs and tests, plus a comment-only source edit (7b9f923b) | architect, self-family: verified 7b9f923b (docs fix b8d1d1a1 with a pin test, automatic tip merge a485387c, D35 comment-only commit) |
+| #682 | Cursor | r1 CR, r2 RWFU | `67614c8f` | docs and tests only (89a94714) | architect, self-family: verified 89a94714 (matrix phrase on four lines plus one pin test); the orchestrator reproduced the `:1578` mutant |
 | #683 | Codex (Cursor mutation-only pass) | r1 CR, r2 CR, r3 CR, r4 BLOCKED on mutation evidence | `96585159` | base merges only (one hand-resolved in `docs/READ_COVERAGE_MATRIX.md`) | architect recomputed the merge: identical to the automatic merge |
 | #684 | Codex | r1 CR, r2 CR, r3 CR, r4 CR (test-coverage High R3-M1 open) | `00b55233` | tests only (93c77fa1, D71) and an auto-clean tip merge | architect and orchestrator, self-family; D71 |
-| #685 | Cursor | r1 RWFU | `d080ff6b` | tests only (374bdb27) | not recorded |
+| #685 | Cursor | r1 RWFU | `d080ff6b` | tests only (374bdb27) | architect, self-family: verified the 374bdb27 diff (one test file); the orchestrator reproduced Builder D's four mutants, all killed (`:342`, `:276`, `:170`, `:196`) |
 | #686 | Cursor | r1 CR, r2 RWFU | `a19db435` | none | n/a |
 | #687 | Cursor | r1 RWFU | `47c250b4` | docs and one test (97128590), comment-only source edits (25cf557c, D78), tip merge hand-resolved in matrix docs and two tests | architect, verified; orchestrator AST check: comment-only |
 | #688 | Cursor | r1 CR, r2 READY | `3106bd24` | none | n/a |
