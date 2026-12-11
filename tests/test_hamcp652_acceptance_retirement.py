@@ -25,6 +25,11 @@ acceptance = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(acceptance)
 
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import exact_image_admission_91_runners as runners  # noqa: E402
+import test_hamcp162_yaml_admission as adm  # noqa: E402
+
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     INTERNAL_ONLY_DELEGATED_READS,
     RETIRED_DELEGATED_READS,
@@ -86,6 +91,42 @@ class AcceptanceSourceFollowsTheRetirement(unittest.TestCase):
     def test_the_counts_follow_the_retired_set(self):
         self.assertIn("== len(automatic | optional_wire)", SOURCE)
         self.assertIn('gateway_state.get("core_withheld_read_count") == len(retired)', SOURCE)
+
+
+class RealHealthProjectionMatchesTheLaneExpectations(adm.Harness):
+    """The strict-full lane reads the PUBLIC health view, which carries counts only.
+
+    The CI failure on 350fd157 came from expecting per-tool rows the public
+    projection always empties. This feeds the lane's expectations from the real
+    ``health_projection()`` of the real 82-tool 9.2.0 gateway.
+    """
+
+    async def test_the_public_projection_carries_counts_not_rows_and_they_match(self):
+        # The real 82-tool 9.2.0 catalog: 77 reviewed plus the 5 optional filesystem tools.
+        gateway, transport = await self.gateway("9.2.0")
+        view = gateway.health_projection()
+        self.assertEqual(view["upstream_advertised_tool_count"], 82)
+        internal = runners.internal_only_delegated_reads()
+        retired = runners.retired_delegated_reads()
+        matched = runners.retired_matched_reads(retired)
+        # The public view never lists the withheld tools: only counts can be compared.
+        self.assertEqual(view["core_withheld_tools"], [])
+        self.assertEqual(view["exposed_tools"], [])
+        reads = view["reviewed_automatic_read_count"]
+        # 27 policy reads - 1 internal-only (ha_search) - 9 retired = 17 exposed; 9 withheld.
+        self.assertEqual((reads, len(internal), len(matched)), (27, 1, 9))
+        self.assertEqual(view["exact_matched_automatic_read_count"], reads)
+        self.assertEqual(view["dynamically_exposed_count"], reads - len(internal) - len(matched))
+        self.assertEqual(view["dynamically_exposed_count"], 17)
+        self.assertEqual(view["core_withheld_read_count"], len(matched))
+        # The acceptance script derives the same exposed count from the policy.
+        self.assertEqual(view["dynamically_exposed_count"], len(automatic()))
+        self.assertEqual(matched | {"ha_config_get_yaml", "ha_get_hacs_info"}, set(RETIRED_DELEGATED_READS))
+        # The optional reader is withheld as retired, not counted as exposed or core-withheld.
+        self.assertEqual(view["optional_tools"][runners.YAML_READER], runners.YAML_READER_RETIRED_STATE)
+        for name in runners.YAML_SIBLINGS:
+            self.assertEqual(view["optional_tools"].get(name), "prohibited_withheld")
+        self.assertEqual(transport.sent, [])
 
 
 if __name__ == "__main__":

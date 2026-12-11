@@ -4060,11 +4060,23 @@ async def _run_core_2026_9_child_contract(
         # exposed either.  ha_get_hacs_info is never matched and
         # ha_config_get_yaml is the optional reader, not an automatic read,
         # so neither is among the 27.
+        # Derived from the reviewed policy of the release under test, not
+        # from a literal.  9.2.0: 27 policy read routes - 1 internal-only
+        # (ha_search) - 9 retired reads that are policy read routes = 17 listed.
+        # ha_get_hacs_info (unsupported) and ha_config_get_yaml (the optional
+        # reader) are retired but are not read routes, so they do not count.
+        reviewed_reads = {
+            entry.upstream_name
+            for entry in load_reviewed_upstream_release_registry()
+            .by_version[UPSTREAM_VERSION]
+            .policy.tools
+            if entry.is_read_route
+        }
         _assert_device_contract(
             len(tools)
-            == 27
-            - len(INTERNAL_ONLY_DELEGATED_READS)
-            - len(RETIRED_DELEGATED_READS - {"ha_get_hacs_info", "ha_config_get_yaml"}),
+            == len(reviewed_reads)
+            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)
+            - len(reviewed_reads & RETIRED_DELEGATED_READS),
             "child_consumer_catalog",
             missing_key="delegated_tool_count",
             diagnostic={

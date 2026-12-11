@@ -107,11 +107,12 @@ AUTOMATIC_READS = 27
 INTERNAL = runners.internal_only_delegated_reads()
 # HAMCP-652 (D74): retired delegated reads, read from source by the runner. On
 # the 9.2.0 catalog ha_get_hacs_info is not an automatic read and the YAML
-# reader is the optional reader, so the matched, core-withheld ones are the rest.
+# reader is the optional reader, so the matched, core-withheld ones are the
+# policy read routes among them. The public health view reports counts only
+# (core_withheld_tools is always []), so the fixtures carry no rows.
 RETIRED = runners.retired_delegated_reads()
-RETIRED_MATCHED = sorted(RETIRED - {runners.YAML_READER, "ha_get_hacs_info"})
-RETIRED_ROWS = [{"tool": name, "disposition": runners.RETIRED_DISPOSITION,
-                 "reason_codes": ["delegated_read_retired"]} for name in RETIRED_MATCHED]
+RETIRED_MATCHED = sorted(runners.retired_matched_reads(RETIRED))
+# 27 policy reads - 1 internal-only - 9 retired = 17 exposed; 9 withheld.
 EXPOSED = AUTOMATIC_READS - len(INTERNAL) - len(RETIRED_MATCHED)
 
 
@@ -143,8 +144,8 @@ def strict_91_view(**overrides) -> dict:
         "optional_sibling_drift": [], "optional_reviewed_accounting_valid": True,
         "writes_allowed": False, "direct_ha_fallback_allowed": False, "stock_catalog_match_is_informational": True,
         "reviewed_accounted_tool_count": 77, "reviewed_policy_entry_count": 77, "upstream_advertised_tool_count": 82,
-        "dynamically_exposed_count": EXPOSED, "core_withheld_read_count": len(RETIRED_ROWS),
-        "core_withheld_tools": [dict(row) for row in RETIRED_ROWS],
+        "dynamically_exposed_count": EXPOSED, "core_withheld_read_count": len(RETIRED_MATCHED),
+        "core_withheld_tools": [],
         "observed_protocol_version": PROTOCOL,
     }
     view.update(overrides)
@@ -760,22 +761,13 @@ class StrictCatalogExactnessTests(unittest.TestCase):
             "catalog_size_not_reviewed": [dict(upstream_advertised_tool_count=83), dict(reviewed_accounted_tool_count=76),
                                           dict(reviewed_policy_entry_count=78)],
             # HAMCP-501 W6 and HAMCP-652: EXPOSED + 1 is one more read exposed (an internal-only
-            # or retired read); EXPOSED - 1 is one fewer; the withheld count follows the rows.
+            # or retired read); EXPOSED - 1 is one fewer; the withheld count is the retired matched count.
             "no_delegated_reads_exposed": [dict(dynamically_exposed_count=EXPOSED + 1),
                                            dict(dynamically_exposed_count=EXPOSED - 1),
                                            dict(dynamically_exposed_count=AUTOMATIC_READS - len(INTERNAL)),
-                                           dict(core_withheld_read_count=len(RETIRED_ROWS) + 1),
-                                           dict(core_withheld_read_count=0),
-                                           # Rows that no longer account for the counts.
-                                           dict(core_withheld_tools=[]),
-                                           dict(core_withheld_tools=RETIRED_ROWS[:-1])],
-            # HAMCP-652: each core-withheld row is a retired read the peer served.
-            "retired_reads_not_accounted": [
-                dict(core_withheld_tools="none"),
-                dict(core_withheld_tools=[*RETIRED_ROWS, RETIRED_ROWS[0]]),
-                dict(core_withheld_tools=[*RETIRED_ROWS[:-1], {**RETIRED_ROWS[-1], "tool": "ha_get_state"}]),
-                dict(core_withheld_tools=[*RETIRED_ROWS[:-1], {**RETIRED_ROWS[-1], "disposition": "held"}]),
-                dict(core_withheld_tools=[*RETIRED_ROWS, {"tool": "ha_get_state", "disposition": "held"}])],
+                                           dict(core_withheld_read_count=len(RETIRED_MATCHED) + 1),
+                                           dict(core_withheld_read_count=len(RETIRED_MATCHED) - 1),
+                                           dict(core_withheld_read_count=0)],
         }
         for category, changes in negatives.items():
             for change in changes:
@@ -802,6 +794,8 @@ class StrictCatalogExactnessTests(unittest.TestCase):
         self.assertEqual(RETIRED, RETIRED_DELEGATED_READS)
         self.assertEqual(len(RETIRED), 11)
         self.assertEqual(len(RETIRED_MATCHED), 9)
+        self.assertEqual(set(RETIRED) - set(RETIRED_MATCHED), {runners.YAML_READER, "ha_get_hacs_info"})
+        self.assertEqual(EXPOSED, 17)
         self.assertIn(runners.YAML_READER, RETIRED)
 
     def test_retired_reads_source_fails_closed(self) -> None:

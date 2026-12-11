@@ -435,23 +435,29 @@ def evaluate_health_case(expect: str, *, configured_url: str, engineering_versio
             # and never listed, whatever its name or alias.
             internal = internal_only_delegated_reads()
             retired = retired_delegated_reads()
-            withheld = view.get("core_withheld_tools")
-            require(isinstance(withheld, list) and all(isinstance(row, dict) for row in withheld),
-                    "retired_reads_not_accounted")
-            retired_rows = [row.get("tool") for row in withheld if row.get("disposition") == RETIRED_DISPOSITION]
-            require(len(set(retired_rows)) == len(retired_rows) and set(retired_rows) <= retired
-                    and len(withheld) == len(retired_rows)
-                    and {row.get("tool") for row in withheld} <= {tool["name"] for tool in peer_tools},
-                    "retired_reads_not_accounted")
-            require(view.get("exact_matched_automatic_read_count") is not None
-                    and view.get("dynamically_exposed_count") == reads - len(internal) - len(retired_rows)
-                    and view.get("core_withheld_read_count") == len(retired_rows), "no_delegated_reads_exposed")
+            # The public health view reports counts, never the per-tool rows
+            # (core_withheld_tools is always []), so the retired matched set is
+            # derived from the reviewed 9.2.0 policy and only counts are compared.
+            # Real 9.2.0 arithmetic: 27 policy reads - 1 internal-only (ha_search)
+            # - 9 retired reads = 17 exposed; 9 core-withheld. The other two retired
+            # names (ha_config_get_yaml, ha_get_hacs_info) are not policy read
+            # routes: the YAML reader is the optional tool checked above, and the
+            # HACS read is classified unsupported.
+            retired_matched = retired_matched_reads(retired)
+            exposed = reads - len(internal) - len(retired_matched)
+            observed["retired_delegated_read_counts"] = {
+                "policy_reads": reads, "internal_only": len(internal),
+                "retired_matched": len(retired_matched), "expected_exposed": exposed}
+            require(retired_matched <= {tool["name"] for tool in peer_tools}
+                    and view.get("exact_matched_automatic_read_count") == reads
+                    and view.get("dynamically_exposed_count") == exposed
+                    and view.get("core_withheld_read_count") == len(retired_matched), "no_delegated_reads_exposed")
             # A retired read whose public name a native tool owns is listed as that
             # native tool, so only the delegated alias is checked here; the
             # acceptance script compares the full list against the reviewed policy.
             require(not {f"{ALIAS_PREFIX}{name}" for name in retired} & names, "retired_read_listed")
             observed["internal_only_delegated_reads"] = sorted(internal)
-            observed["retired_delegated_reads_withheld"] = sorted(retired_rows)
+            observed["retired_delegated_reads_withheld"] = sorted(retired_matched)
             require(PROBE_TOOL in names, "probe_tool_not_listed")
             require(internal <= names, "native_owner_not_listed")
             require(result["success"], "probe_read_not_useful")
@@ -692,6 +698,28 @@ def retired_delegated_reads(path: Path | None = None) -> frozenset[str]:
     """
 
     return _source_name_tuple(RETIRED_NAME, "retired_reads_unreadable", path)
+
+
+def retired_matched_reads(retired: frozenset[str]) -> frozenset[str]:
+    """Return the retired reads that are reviewed 9.2.0 policy read routes.
+
+    These are the reads the gateway matches on the wire and then withholds.
+    Read from the reviewed registry, not from a lane literal; fails closed
+    when the registry or the candidate release cannot be read.
+    """
+
+    beta = str(ROUTES_SOURCE.parents[1])
+    if beta not in sys.path:
+        sys.path.insert(0, beta)
+    try:
+        from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
+        policy = load_reviewed_upstream_release_registry().by_version[CANDIDATE_VERSION].policy
+        matched = frozenset(entry.upstream_name for entry in policy.tools
+                            if entry.is_read_route and entry.upstream_name in retired)
+    except Exception as error:  # noqa: BLE001 - an unreadable registry fails the lane closed
+        raise LaneFailure("retired_reads_unreadable") from error
+    require(matched, "retired_reads_unreadable")
+    return matched
 
 
 Session = Callable[..., Any]

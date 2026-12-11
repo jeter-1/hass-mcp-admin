@@ -1614,16 +1614,14 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn('"config/area_registry/delete"', source)
         # HAMCP-501 W6: the count comes from Engineering source, and the
         # internal-only name is never listed by the delegated catalog.
-        # HAMCP-652: and from the retired set, which is matched but never
-        # exposed (hacs_info is never matched, the YAML reader is optional).
-        self.assertIn(
-            "len(tools)\n            == 27\n            - len(INTERNAL_ONLY_DELEGATED_READS)",
-            source,
-        )
-        self.assertIn(
-            '- len(RETIRED_DELEGATED_READS - {"ha_get_hacs_info", "ha_config_get_yaml"})',
-            source,
-        )
+        # HAMCP-652: the count is derived from the reviewed policy of the release
+        # under test (9.2.0: 27 reads - 1 internal-only - 9 retired = 17), never
+        # from a literal or a hard-coded exclusion list.
+        self.assertIn("== len(reviewed_reads)\n            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)", source)
+        self.assertIn("- len(reviewed_reads & RETIRED_DELEGATED_READS),", source)
+        self.assertIn(".by_version[UPSTREAM_VERSION]", source)
+        self.assertNotIn("== 27\n", source)
+        self.assertNotIn('RETIRED_DELEGATED_READS - {"ha_get_hacs_info"', source)
         self.assertIn("not INTERNAL_ONLY_DELEGATED_READS & set(tools),", source)
         self.assertIn('"internal_only_not_listed"', source)
         self.assertIn('"retired_not_listed"', source)
