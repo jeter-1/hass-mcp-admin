@@ -6,8 +6,10 @@ contract covers the 2.16.0 build, released as 2.4.2-beta.20. It follows
 Its content landed through item pull requests #654-#689 into the
 `release/2.16.0` integration branch (#654, #655 and #656 had base `main` and
 merged there first; `release/2.16.0` contains them through a merge of `main`).
-Section 1 records the item pull requests. The final release pull request
-completes every section marked **pending** before it is offered for review.
+Section 1 records the item pull requests. The release pull request (#691)
+completed the final-head records before it was offered for review; the
+publication and installed-acceptance records below were filled in after
+release (post-release documentation pull request).
 
 See also the release notes:
 [`V2_4_2_BETA20_RELEASE_NOTES.md`](V2_4_2_BETA20_RELEASE_NOTES.md).
@@ -61,7 +63,7 @@ this build".
 
 ## 1. Source and offline acceptance
 
-**Partly recorded; the final-head rows are pending.**
+**Recorded.** The final-head rows are under "Final release head" below.
 
 ### Item pull requests
 
@@ -189,29 +191,61 @@ the closures are in the exceptions below.
 
 ### Final release head
 
-**Pending.**
-- Integration review over `main..release/2.16.0`: not run.
-- Evidence tier: runs once, on the final release head, on Core 2026.12.1
-  (Josh dispatches the full-tier `ci.yml` run in the Actions web UI). Not run.
-- Readiness sweep (`release-planning`): not run.
+Head 240108c2 (the `release/2.16.0` tip). Every row below is for that head.
+- Integration review over `main..release/2.16.0`: Cursor (grok-4.7-xhigh-fast, hardened launcher), READY_WITH_FOLLOW_UP, round
+  1. Findings R2160-01 (Medium) to R2160-04 (Low), all non-blocking; the
+  architect accepted R2160-01 as a 2.17 follow-up with the head unchanged, and
+  R2160-01 to R2160-04 are in HAMCP-699 and HAMCP-700. Copy:
+  `cursor-hass-mcp-admin-release-2160-integration-r1.md` in the architect
+  review store.
+- Evidence tier, on Core 2026.12.1 (D83): local Evidence passed 18/18 steps,
+  18,638 tests, 21 skipped (validation.json sha256 prefix abea4bb4). Josh
+  dispatched the full-tier `ci.yml` run 48833924103 on the head: 22 of 22
+  jobs succeeded. Core evidence run 48831777669 and Policy locks run
+  48831777603 succeeded.
+- Release pull request CI, run 48831777507 attempt 2 (Josh's full rerun, D86):
+  21 of 21 jobs succeeded. Attempt 1 had cancelled unit shard 9 at its
+  30-minute limit (HAMCP-702).
+- Readiness sweep (`release-planning`, `release_readiness.py`): 2 of 3. The
+  support window and the contract matrix are ready; Core evidence reports
+  "fixture 2026.12.1: absent" because the checker expects the fixture named
+  for the current Core while the workflow names it for the newest signed
+  entry (2026.11.3). All 21 Core evidence jobs succeeded. Josh accepted 2 of 3
+  for this release (D87); the checker fix is HAMCP-701.
 
 ## 2. Release CI
 
 The exact materialized final head's `validate` check passes, including the
-release transition. **Pending.**
+release transition. **Met.** Release pull request #691 (head 240108c2) ran CI
+run 48831777507 attempt 2 (21 of 21 jobs) and the dispatched full-tier run
+48833924103 (22 of 22); it merged to `main` as 487a5de1 on 2026-12-11.
 
 ## 3. Publication
 
 Publication happens only through Josh's Ready action and the repository's
-head-bound workflow. **Pending.**
+head-bound workflow. **Done.** Publish run 48858372560 attempt 2 succeeded
+(attempt 1 was cancelled at unit shard 8, HAMCP-702). It published tag `v2.4.2-beta.20` on
+487a5de1, the prerelease "HA MCP Engineering Server 2.4.2-beta.20" and image
+`ghcr.io/jeter-1/hass-mcp-engineering-beta` digest
+`sha256:275512915e52307450e41b56134160777d0fd5b04969605adf021f7b962171e6`.
+The post-publication watchdog run 48872616340 succeeded.
 
 ## 4. Installed read-only acceptance (separately authorized, after deploy)
 
-This stage runs only after Josh separately authorizes deploying this
-release. **Pending.** The final release pull request names each read. The
-post-release Home Assistant admin live check confirms the native twins that
-D81 keeps a delegated fallback for (`render_template`, `list_services`,
-`get_entity`).
+Josh installed 2.4.2-beta.20 on Core 2026.12.2 (a VM 400 snapshot and a cloud
+backup were taken first). CI evidence is on Core 2026.12.1; production runs
+2026.12.2 (D83). Josh accepted the release with notes on 2026-12-11 (D88). The
+results below come from the architect's record and Home Assistant admin's
+reports; this document does not re-observe them.
+- Post-release verify: PASS. The catalog is 133 tools (116 Engineering and 17
+  delegated) and admission was 40 compatible and 0 withheld on Core 2026.12.2.
+  The wording of item 10's refusal is a 2.17 polish; D43 is met.
+- Read sweep of 61 reads: 59 PASS, 0 FAIL, 1 REFUSED, 1 SKIPPED.
+- Dashboard follow-up: the startup dependency prewarm cannot list Core
+  dashboards, so analyses omit dashboard evidence until the first
+  user-triggered build after a restart (HAMCP-703; workaround: one analysis
+  with `refresh_index=true` after a restart). The effect is confirmed live;
+  the cause is inferred from source.
 
 ## Rollback
 

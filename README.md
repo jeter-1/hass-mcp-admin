@@ -16,21 +16,20 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current source version is **2.4.2-beta.20**, the 2.16.0 build. Every item
-pull request into the `release/2.16.0` integration branch has merged
-(HAMCP-637); it is not on `main`, and nothing is published or deployed. Its
-catalog is 133 tools (116 registered by Engineering and 17 delegated reads;
-source expectation, not installed proof). Read the
+The current release is **2.4.2-beta.20**, the 2.16.0 build. Release pull
+request #691 merged it to `main` as 487a5de1, and it was published on
+2026-12-11 with tag `v2.4.2-beta.20`; it was accepted with notes after an
+installed check (HAMCP-637). Its catalog is 133 tools (116 registered by
+Engineering and 17 delegated reads). Read the
 [2.4.2-beta.20 release notes](docs/V2_4_2_BETA20_RELEASE_NOTES.md) and the
 [2.4.2-beta.20 acceptance contract](docs/V2_4_2_BETA20_ACCEPTANCE.md).
 
-The most recent merged release is 2.4.2-beta.19, the 2.15.0 build. Release
-pull request #652 merged it to `main` as cb8e6d9f, and it was published on
+The previous release is 2.4.2-beta.19, the 2.15.0 build. Release pull
+request #652 merged it to `main` as cb8e6d9f, and it was published on
 2026-12-06 with tag `v2.4.2-beta.19`; read its
 [release notes](docs/V2_4_2_BETA19_RELEASE_NOTES.md) and
 [acceptance contract](docs/V2_4_2_BETA19_ACCEPTANCE.md) for its catalog
-(130 tools), installed acceptance and rollback. The final 2.4.2-beta.20
-release pull request completes its evidence and rollback.
+(130 tools), installed acceptance and rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on

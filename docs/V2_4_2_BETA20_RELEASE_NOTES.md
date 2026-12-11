@@ -482,15 +482,26 @@ beta.19 (not this build) admitted on 2026.12.2: `admitted_compatible`, 39
 compatible, 0 withheld, with no read refused. That check recorded a 44 s
 `core_probe_connection_failed` window with no Home Assistant restart and no
 explained cause; the architect treats it as a watch item, not a release
-blocker. No 2026.12.2 check has run on 2.4.2-beta.20.
+blocker. On 2026-12-11, after Josh installed 2.4.2-beta.20 on 2026.12.2, the
+post-release verify passed (admission 40 compatible, 0 withheld) and a 61-read
+sweep gave 59 PASS, 0 FAIL, 1 REFUSED and 1 SKIPPED (acceptance, section 4).
 
 ## Evidence
 
-**Pending.** The acceptance, section 1, binds each item pull request's merged
-head, merge commit, `validate` run and review record. The final release
-head's integration review, Evidence tier and readiness sweep are not run yet;
-the Evidence tier runs once, on the final release head, on Core 2026.12.1.
-No installed acceptance exists (acceptance, section 4).
+The acceptance, section 1, binds each item pull request's merged head, merge
+commit, `validate` run and review record. On the final head (240108c2):
+- integration review: Cursor READY_WITH_FOLLOW_UP (three Low findings and one
+  Medium, all non-blocking; HAMCP-699 and HAMCP-700);
+- Evidence tier on Core 2026.12.1: 18/18 steps, 18,638 tests, 21 skipped;
+- full-tier `ci.yml` dispatch 48833924103: 22 of 22 jobs;
+- release pull request CI 48831777507 attempt 2: 21 of 21 jobs;
+- Core evidence 48831777669: success;
+- readiness sweep 2 of 3, accepted by Josh (D87); the Core evidence fixture
+  name gap is HAMCP-701.
+
+Installed acceptance: Josh installed it on Core 2026.12.2 and accepted it with
+notes (D88); see the acceptance, section 4. The notes are HAMCP-697 to
+HAMCP-708 (2.17).
 
 ## Tool catalog
 
