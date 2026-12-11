@@ -41,6 +41,7 @@ REPAIR_CURSORS = CursorCodec(contracts.REPAIRS.name)
 DEAD_ENTITY_CURSORS = CursorCodec(contracts.DEAD_ENTITIES.name)
 CONFIG_FLOW_CURSORS = CursorCodec(contracts.CONFIG_FLOWS.name)
 PERSON_CURSORS = CursorCodec(contracts.PERSONS.name)
+THEME_CURSORS = CursorCodec(contracts.THEMES.name)
 TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
 CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
@@ -78,6 +79,8 @@ _DEAD_PARTIAL = ("The dead entity list is partial: see partial_reasons and each 
                  "invalid_fields and since_basis.")
 _FLOWS_PARTIAL = ("The config flow list is partial: see partial_reasons and each flow's "
                   "invalid_fields.")
+_THEMES_PARTIAL = ("The theme list is partial: see partial_reasons (themes_not_loaded means Home Assistant may "
+                   "be in safe or recovery mode, so its themes are not loaded) and each theme's invalid_fields.")
 _PERSONS_PARTIAL = ("The person list is partial: see partial_reasons and each person's "
                     "invalid_fields and device_trackers.")
 _TODO_ITEMS_PARTIAL = ("The to-do item list is partial: see partial_reasons and each item's "
@@ -499,6 +502,29 @@ async def list_persons(
                           request, codec=PERSON_CURSORS, **kwargs))
 
 
+async def list_themes(
+    limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
+    cursor: ListCursor = "",
+) -> str:
+    """List the Home Assistant frontend themes by name. Read-only.
+
+    Each theme's name only: its CSS variables are never returned. The reply
+    also carries default_theme and default_dark_theme (the theme names Home
+    Assistant uses; default_dark_theme is null when none is set; "default" is
+    the built-in theme and is not listed). An empty list with the
+    themes_not_loaded reason means Home Assistant may be in safe or recovery
+    mode, so its themes are not loaded; it does not mean there are no themes.
+    Pages in name order: pass next_cursor back as cursor while has_more is
+    true; a changed theme set refuses the cursor. Never selects, creates,
+    changes or removes a theme.
+    """
+
+    return await _run(contracts.THEMES, "Returned themes.", _THEMES_PARTIAL,
+                      {"limit": limit, "cursor": cursor},
+                      lambda request, **kwargs: service.list_themes(
+                          request, codec=THEME_CURSORS, **kwargs))
+
+
 _CALENDAR_BOUND_PATTERN = (r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?"
                            r"(?:Z|[+-]\d{2}:\d{2})$")
 
@@ -694,6 +720,10 @@ def registered_config_flows_tool() -> Tool:
 
 def registered_persons_tool() -> Tool:
     return _registered(list_persons)
+
+
+def registered_themes_tool() -> Tool:
+    return _registered(list_themes)
 
 
 def registered_calendar_events_tool() -> Tool:

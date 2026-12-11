@@ -178,6 +178,10 @@ class ListContract:
     filters: tuple[Filter, ...] = ()
     paged: bool = True  # False: no limit or cursor; one reply
     max_text: int = MAX_TEXT  # the sanitizer's string bound for this list's rows
+    # HAMCP-621: reply-level fields beside the rows, a fixed allowlist per
+    # contract (``service._list`` takes no other key); empty for every list
+    # but ``list_themes``, whose replies stay byte-for-byte as they were.
+    extra_fields: tuple[str, ...] = ()
 
 
 _ROW_REASONS = frozenset({
@@ -412,6 +416,19 @@ PERSONS = ListContract(
         "member_list_truncated",  # a person had more than MAX_MEMBERS device trackers
     },
 )
+THEMES = ListContract(
+    name="list_themes",
+    schema="theme-list-v1",
+    profile="theme-list-read-v1",
+    reads=("themes",),
+    requirements=core.requirements_for(("themes",)),
+    row_key="themes",
+    identity="name",
+    partial_reasons=_ROW_REASONS | {
+        "themes_not_loaded",  # themes {} with no default_dark_theme: Home Assistant may be in safe or recovery mode
+    },
+    extra_fields=("default_theme", "default_dark_theme"),
+)
 # A ``todo.*`` entity id (the strict entity id grammar, lower case).
 TODO_ENTITY_ID = re.compile(r"todo\.[a-z0-9_]{1,250}\Z")
 TODO_STATUS = re.compile("(?:" + "|".join(core.TODO_STATUSES) + r")\Z")
@@ -506,7 +523,7 @@ OVERVIEW = ListContract(
 CONTRACTS = {contract.name: contract for contract in (
     LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ASSISTANT_EXPOSURE_LIST, ZONES, TODO_LISTS,
     SYSTEM_HEALTH, OVERVIEW, CONFIG_ENTRIES, REPAIRS, DEAD_ENTITIES, CONFIG_FLOWS, PERSONS, TODO_ITEMS, SCENE_CONFIG,
-    CALENDAR_EVENTS)}
+    CALENDAR_EVENTS, THEMES)}
 # Core 2026.11.3 ``components/lovelace/const.py`` ``RESOURCE_TYPES``.
 RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})
