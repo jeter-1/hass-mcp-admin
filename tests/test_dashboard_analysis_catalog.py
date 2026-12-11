@@ -168,6 +168,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "list_dead_entities",  # + HAMCP-645
                           "list_config_flows",  # + HAMCP-645
                           "list_persons",  # + HAMCP-645
+                          "list_themes",  # + HAMCP-621
                           "get_todo_items",  # + HAMCP-645
                           "get_calendar_events",  # + HAMCP-645
                           "get_scene_config",  # + HAMCP-645

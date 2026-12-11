@@ -191,7 +191,7 @@ CONTINUATION_CURSOR_ARGUMENTS = {
             "list_dashboards", "list_dead_entities", "list_devices",
             "list_entity_registry", "list_execution_tasks", "list_groups",
             "list_helpers", "list_labels", "list_persons", "list_repairs", "list_scenes",
-            "list_todo_lists", "list_trace_snapshots",
+            "list_themes", "list_todo_lists", "list_trace_snapshots",
             "list_zones", "search_entities", "search_services",
         )
     },
@@ -219,7 +219,7 @@ CONTINUATION_CURSOR_MAX_CHARS = {
             "list_entity_registry",
             "list_execution_tasks", "list_groups", "list_helpers", "list_labels", "list_persons", "list_repairs",
             "list_scenes",
-            "list_todo_lists", "list_zones", "search_entities", "search_services",
+            "list_themes", "list_todo_lists", "list_zones", "search_entities", "search_services",
         )
     },
     **{name: 4096 for name in ("get_history_slices", "get_incident_logs")},

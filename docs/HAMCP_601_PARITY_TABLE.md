@@ -79,7 +79,7 @@ envelope and `guidance_text` question open for Josh).
 | 27 | `ha_list_floors_areas` | `list_areas` | none beyond presentation; areas message (see hints below) | presentation not carried | HAMCP-601 PR |
 | 28 | `ha_list_services` | `list_services`, `search_services` | translations: applied in `list_services` (HAMCP-674; ha-mcp 9.2.0 fallback chain, placeholders, sections; `translations` reply key); `search_services` is unchanged | closed in HAMCP-674 | HAMCP-674 PR |
 | 29 | `ha_search` (internal) | native `ha_search` | flow-helper rows come from the delegated route today | HAMCP-643 | HAMCP-643 PR (before HAMCP-652) |
-| - | themes (HAMCP-621) | `list_themes` (new) | no delegated twin in `routes.py` | build | HAMCP-601 / HAMCP-621 |
+| - | themes (HAMCP-621) | `list_themes` (new) | no delegated twin in `routes.py`; names, defaults and `themes_not_loaded` only, no CSS bodies | built in HAMCP-621 (draft PR into `release/2.16.0`); the system-health `themes` section stays until HAMCP-601/652 | HAMCP-621 PR; removal in HAMCP-601 / HAMCP-652 |
 
 ## Gaps this table cannot yet close
 

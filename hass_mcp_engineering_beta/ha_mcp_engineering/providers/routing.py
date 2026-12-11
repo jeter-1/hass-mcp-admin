@@ -169,6 +169,7 @@ TOOL_CAPABILITY_POLICY: dict[str, ProviderCapability] = {
     "list_dead_entities": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_config_flows": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "list_persons": ProviderCapability.CONFIGURATION_DEFINITIONS,
+    "list_themes": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_todo_items": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_calendar_events": ProviderCapability.CONFIGURATION_DEFINITIONS,
     "get_scene_config": ProviderCapability.CONFIGURATION_DEFINITIONS,
@@ -471,6 +472,11 @@ ANALYTICAL_PROVIDER_POLICIES = {
     "list_persons": {
         "policy_id": "person_list_read_v1", "access": "read", "orchestrator": "engineering",
         "scope": "person/list in search.core_contracts.READS only, under the request's Core lease; each person's name, source, device tracker ids and whether a user and a picture are set, the linked user id and the picture path never read out, shared sanitizer, PC-1 cursor paging",
+        "writes_allowed": "none", "fallback_policy": "none",
+    },
+    "list_themes": {
+        "policy_id": "theme_list_read_v1", "access": "read", "orchestrator": "engineering",
+        "scope": "frontend/get_themes in search.core_contracts.READS only, under the request's Core lease; each theme's name and the default theme names, no CSS variable name or value read out, shared sanitizer, PC-1 cursor paging; an empty set without default_dark_theme is partial (themes_not_loaded)",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_todo_items": {
@@ -810,7 +816,7 @@ NATIVE_LIST_TOOLS = frozenset({"list_scenes", "list_labels", "list_categories", 
                                "list_dashboard_resources", "get_assistant_exposure", "list_assistant_exposure",
                                "list_zones", "list_todo_lists", "get_system_health", "get_overview",
                                "list_config_entries", "list_repairs", "list_dead_entities",
-                               "list_config_flows", "list_persons", "get_todo_items", "get_scene_config",
+                               "list_config_flows", "list_persons", "list_themes", "get_todo_items", "get_scene_config",
                                "get_calendar_events"})
 
 
