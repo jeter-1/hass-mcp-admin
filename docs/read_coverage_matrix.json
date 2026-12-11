@@ -3573,7 +3573,7 @@
    "name": "Entity registry (metadata, availability, exposure)",
    "group": "Registries",
    "completeness": "partial",
-   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-100 ids per call, or unique_id, resolved in full and paged by limit) or get_entity (the delegated ha_get_entity is retired, HAMCP-652). Mutation profiles are runtime-only and only signed for Core 2026.10.x. HAMCP-645: list_dead_entities reads the restored-unavailable and registered-without-state entities natively.",
+   "completeness_reason": "Direct list is a slim projection; the full registry row needs the HAMCP-592 exact lookup (list_entity_registry entity_ids, 1-100 ids per call, or unique_id, resolved in full and paged by limit); that lookup is the registry twin of the retired delegated ha_get_entity (HAMCP-652), and its options are limited to the display/unit/assistant-exposure allowlist (ENTITY_OPTIONS_ALLOWLIST), so options outside the allowlist are withheld, where the retired delegated read left them open. get_entity returns current state, not the registry row. Mutation profiles are runtime-only and only signed for Core 2026.10.x. HAMCP-645: list_dead_entities reads the restored-unavailable and registered-without-state entities natively.",
    "read_paths": [
     {
      "tool": "list_entity_registry",

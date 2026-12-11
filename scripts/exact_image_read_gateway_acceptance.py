@@ -937,31 +937,53 @@ def expected_successful_delegated_calls(
 
 MAX_OBSERVED_CHARS = 600
 MAX_OBSERVED_ITEMS = 24
+MAX_OBSERVED_STRING_CHARS = 96
+# A failure keeps strings this long until an output sink redacts and then cuts
+# them, so a secret is replaced whole before any cut can leave its prefix.
+MAX_HELD_STRING_CHARS = 4096
 
 
-def _bounded_value(value: Any, *, depth: int = 0) -> Any:
+def redact_secrets(text: str, secrets: tuple[str, ...]) -> str:
+    """Replace every secret, longest first, so a long one is not left as a stub."""
+
+    for secret in sorted({item for item in secrets if item}, key=len, reverse=True):
+        text = text.replace(secret, "[redacted]")
+    return text
+
+
+def _bounded_value(
+    value: Any,
+    *,
+    depth: int = 0,
+    secrets: tuple[str, ...] = (),
+    max_string: int = MAX_OBSERVED_STRING_CHARS,
+) -> Any:
     """A bounded, secret-free rendering of an observed or expected value.
 
     Only names, counts, booleans and short strings the script itself derives are
-    passed here; anything else is reduced to its type name.
+    passed here; anything else is reduced to its type name. Secrets are replaced
+    in each string before it is cut to ``max_string``.
     """
+
+    def text(item: str) -> str:
+        return redact_secrets(item, secrets)[:max_string]
+
+    def nested(item: Any) -> Any:
+        return _bounded_value(
+            item, depth=depth + 1, secrets=secrets, max_string=max_string
+        )
 
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return value[:96]
+        return text(value)
     if isinstance(value, (set, frozenset)):
-        return sorted(_bounded_value(item, depth=depth + 1) for item in value)[
-            :MAX_OBSERVED_ITEMS
-        ]
+        return sorted(nested(item) for item in value)[:MAX_OBSERVED_ITEMS]
     if isinstance(value, (list, tuple)):
-        return [
-            _bounded_value(item, depth=depth + 1)
-            for item in value[:MAX_OBSERVED_ITEMS]
-        ]
+        return [nested(item) for item in value[:MAX_OBSERVED_ITEMS]]
     if isinstance(value, dict) and depth < 2:
         return {
-            str(key)[:96]: _bounded_value(item, depth=depth + 1)
+            text(str(key)): nested(item)
             for key, item in sorted(value.items(), key=lambda row: str(row[0]))[
                 :MAX_OBSERVED_ITEMS
             ]
@@ -978,10 +1000,10 @@ class AcceptanceFailure(RuntimeError):
         observed: Any = None,
         expected: Any = None,
     ) -> None:
-        super().__init__(message[:MAX_FAILURE_MESSAGE_CHARS])
+        super().__init__(message[:MAX_HELD_STRING_CHARS])
         self.diagnostics = diagnostics or {}
-        self.observed = _bounded_value(observed)
-        self.expected = _bounded_value(expected)
+        self.observed = _bounded_value(observed, max_string=MAX_HELD_STRING_CHARS)
+        self.expected = _bounded_value(expected, max_string=MAX_HELD_STRING_CHARS)
 
 
 def require(condition: bool, message: str) -> None:
@@ -1045,23 +1067,24 @@ def failure_line(
     leaf = acceptance if acceptance is not None else (leaves[0] if leaves else exc)
     parts = [f"acceptance check failed at {failure_location(leaf) or 'unknown'}"]
     if acceptance is not None:
-        parts.append(str(acceptance)[:MAX_FAILURE_MESSAGE_CHARS])
+        parts.append(redact_secrets(str(acceptance), secrets)[:MAX_FAILURE_MESSAGE_CHARS])
         if acceptance.observed is not None or acceptance.expected is not None:
             for label, value in (
                 ("observed", acceptance.observed),
                 ("expected", acceptance.expected),
             ):
-                rendered = json.dumps(value, sort_keys=True, default=str)
+                rendered = json.dumps(
+                    _bounded_value(value, secrets=secrets),
+                    sort_keys=True,
+                    default=str,
+                )
                 parts.append(f"{label}={rendered[:MAX_OBSERVED_CHARS]}")
     else:
         parts.append(
             "execution failure: "
             + ",".join(sorted({type(item).__name__[:64] for item in leaves})[:8])
         )
-    line = " | ".join(parts)
-    for secret in secrets:
-        if secret:
-            line = line.replace(secret, "[redacted]")
+    line = redact_secrets(" | ".join(parts), secrets)
     return line[: MAX_FAILURE_MESSAGE_CHARS + 2 * MAX_OBSERVED_CHARS]
 
 
@@ -1118,7 +1141,9 @@ def _exception_leaves(exc: BaseException) -> list[BaseException]:
     return [exc]
 
 
-def _bounded_failure_result(exc: BaseException) -> dict[str, Any]:
+def _bounded_failure_result(
+    exc: BaseException, *, secrets: tuple[str, ...] = ()
+) -> dict[str, Any]:
     leaves = _exception_leaves(exc)
     acceptance = next(
         (item for item in leaves if isinstance(item, AcceptanceFailure)),
@@ -1135,7 +1160,7 @@ def _bounded_failure_result(exc: BaseException) -> dict[str, Any]:
             else "acceptance_execution_failure"
         ),
         "message": (
-            str(acceptance)[:MAX_FAILURE_MESSAGE_CHARS]
+            redact_secrets(str(acceptance), secrets)[:MAX_FAILURE_MESSAGE_CHARS]
             if acceptance is not None
             else "The bounded exact-image acceptance did not complete."
         ),
@@ -1151,8 +1176,8 @@ def _bounded_failure_result(exc: BaseException) -> dict[str, Any]:
     if acceptance is not None and (
         acceptance.observed is not None or acceptance.expected is not None
     ):
-        failure["observed"] = acceptance.observed
-        failure["expected"] = acceptance.expected
+        failure["observed"] = _bounded_value(acceptance.observed, secrets=secrets)
+        failure["expected"] = _bounded_value(acceptance.expected, secrets=secrets)
     return {
         "result": "FAIL",
         "failure": failure,
@@ -3755,24 +3780,20 @@ def main() -> None:
             asyncio.wait_for(run(args), timeout=ACCEPTANCE_TIMEOUT_SECONDS)
         )
     except Exception as exc:
-        failure = _bounded_failure_result(exc)
         # The step ignores this script's exit code, so the line reaches the job
         # log without uploading the result file. Endpoints carry the access
-        # secret in their path; the token and those paths never print.
-        print(
-            failure_line(
-                exc,
-                secrets=(
-                    *endpoint_secrets(
-                        args.upstream_endpoint,
-                        args.configured_upstream_endpoint,
-                        args.engineering_endpoint,
-                    ),
-                    args.ha_token,
-                ),
+        # secret in their path; the token and those paths never print, in the
+        # line or in the result file.
+        secrets = (
+            *endpoint_secrets(
+                args.upstream_endpoint,
+                args.configured_upstream_endpoint,
+                args.engineering_endpoint,
             ),
-            file=sys.stderr,
+            args.ha_token,
         )
+        failure = _bounded_failure_result(exc, secrets=secrets)
+        print(failure_line(exc, secrets=secrets), file=sys.stderr)
         args.output.write_text(
             json.dumps(failure, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",

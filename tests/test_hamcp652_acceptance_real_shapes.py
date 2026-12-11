@@ -215,6 +215,45 @@ class BoundedFailureReport(unittest.TestCase):
         self.assertNotIn("/mcp", line.split("observed=")[0].split("mismatch")[1])
         self.assertLessEqual(len(line), 1800)
 
+    def test_a_secret_longer_than_the_value_cut_is_replaced_whole_before_the_cut(self):
+        token = "T" + "".join(chr(97 + n % 26) for n in range(179))  # 180 characters
+        segment = "S" * 120
+        endpoint = f"http://127.0.0.1:18100/{segment}/mcp"
+        secrets = (*acceptance.endpoint_secrets(endpoint), token)
+        cases = {
+            "token in observed": dict(observed={"token": token}, expected=["x"], message="mismatch"),
+            "endpoint segment in observed": dict(observed=[endpoint], expected=["x"], message="mismatch"),
+            "token in expected": dict(observed=["x"], expected={"seen": token}, message="mismatch"),
+            "token in the message": dict(observed=["x"], expected=["y"], message=f"before {token} after"),
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(case=name):
+                try:
+                    acceptance.require_equal(
+                        kwargs["observed"], kwargs["expected"], kwargs["message"]
+                    )
+                except acceptance.AcceptanceFailure as error:
+                    line = acceptance.failure_line(error, secrets=secrets)
+                    artifact = json.dumps(
+                        acceptance._bounded_failure_result(error, secrets=secrets)
+                    )
+                for text in (line, artifact):
+                    for secret in (token, segment):
+                        for size in (8, 32, 64, 96, len(secret)):
+                            self.assertNotIn(secret[:size], text)
+                self.assertIn("[redacted]", line)
+                self.assertIn("[redacted]", artifact)
+
+    def test_the_result_file_copy_is_redacted_like_the_stderr_line(self):
+        secret = "synthetic-access-secret-value"
+        try:
+            acceptance.require_equal({"url": f"http://h/{secret}/mcp"}, {"url": "x"}, f"m {secret}")
+        except acceptance.AcceptanceFailure as error:
+            failure = acceptance._bounded_failure_result(error, secrets=(secret,))["failure"]
+        self.assertNotIn(secret, json.dumps(failure))
+        self.assertIn("[redacted]", failure["observed"]["url"])
+        self.assertEqual(failure["message"], "m [redacted]")
+
     def test_an_execution_failure_prints_only_exception_types(self):
         try:
             raise ConnectionError("http://h/synthetic-access-secret-value/mcp refused")

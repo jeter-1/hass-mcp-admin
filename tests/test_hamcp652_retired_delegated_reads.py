@@ -8,6 +8,7 @@ the canary unreachable, and the native twins unaffected.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 from pathlib import Path
 import sys
@@ -32,6 +33,7 @@ from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
 )
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
     UpstreamReadGateway,
+    _GatewayFailure,
 )
 from ha_mcp_engineering.tools import (  # noqa: E402
     ENGINEERING_STATIC_TOOL_NAMES,
@@ -159,6 +161,74 @@ class RetiredReadsAreUnreachable(unittest.IsolatedAsyncioTestCase):
         gateway, _server, _transport = await _gateway()
         self.assertIsNotNone(gateway.script_dependency_reader())
         self.assertNotIn("ha_config_get_script", RETIRED)
+
+
+class DispatchTimeRetiredClause(unittest.IsolatedAsyncioTestCase):
+    """The dispatch-time retired clause of ``_dispatch_current_route``.
+
+    A retired read is never registered, so a call never reaches that clause and
+    the listing tests stay green without it. The enforced gate is admission.
+    This test reaches the clause on a private gateway instance by planting a
+    route for a retired read in its own route table, as a regression of the
+    admission step would; it adds no reachable path to the runtime. Removing the
+    clause makes the planted route pass the gate, which this test then sees.
+    """
+
+    async def _planted(self, upstream_name):
+        gateway, _server, transport = await _gateway()
+        policy = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy
+        entry = policy.by_name[upstream_name]
+        template = next(
+            route
+            for route in gateway._exposed.values()
+            if route.entry.upstream_name == "ha_get_device"
+        )
+        route = dataclasses.replace(template, entry=entry)
+        gateway._exposed[f"planted_{upstream_name}"] = route
+        return gateway, transport, route, entry
+
+    async def _dispatch(self, gateway, route, entry, name):
+        return await gateway._dispatch_current_route(
+            exposed_name=name,
+            arguments="not-a-dict",  # past the gate this is an argument_validation failure
+            reviewed_schema={},
+            policy_entry=entry,
+            admission_generation=route.generation,
+            contract_fingerprint=route.contract_fingerprint,
+            telemetry=None,
+            route_context={},
+            live_contract_failure={},
+        )
+
+    async def test_a_planted_retired_route_is_refused_as_prohibited_delegation(self):
+        for name in sorted(RETIRED_DELEGATED_READS):
+            entry = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy.by_name.get(name)
+            if entry is None or not entry.is_read_route:
+                continue  # the optional reader and the unsupported read are not read routes
+            with self.subTest(tool=name):
+                gateway, transport, route, entry = await self._planted(name)
+                before = gateway.health_snapshot()["prohibited_delegation_attempts"]
+                with self.assertRaises(_GatewayFailure) as raised:
+                    await self._dispatch(gateway, route, entry, f"planted_{name}")
+                self.assertEqual(raised.exception.category, "prohibited_delegation")
+                self.assertFalse(raised.exception.dispatched)
+                self.assertEqual(
+                    gateway.health_snapshot()["prohibited_delegation_attempts"], before + 1
+                )
+                self.assertEqual(transport.calls, [])
+
+    async def test_the_same_planting_for_a_kept_read_passes_the_gate(self):
+        gateway, _server, transport = await _gateway()
+        entry = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy.by_name["ha_get_device"]
+        route = next(
+            r for r in gateway._exposed.values() if r.entry.upstream_name == "ha_get_device"
+        )
+        name = next(n for n, r in gateway._exposed.items() if r is route)
+        with self.assertRaises(_GatewayFailure) as raised:
+            await self._dispatch(gateway, route, entry, name)
+        # Past the gate: the call fails on its arguments, before any dispatch.
+        self.assertEqual(raised.exception.category, "argument_validation")
+        self.assertEqual(transport.calls, [])
 
 
 class HeldCanaryStays(unittest.IsolatedAsyncioTestCase):
