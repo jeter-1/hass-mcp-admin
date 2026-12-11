@@ -157,3 +157,10 @@ def entries_payload(domain: str) -> dict:
     if domain not in INTEGRATIONS and domain != COMPONENT_DOMAIN:
         raise ValueError("invalid domain")
     return {"type": "config_entries/get", "domain": domain}
+
+
+def core_version(reference: str, running: object) -> dict[str, object]:
+    """HAMCP-648: the pinned reference Core beside the running Core."""
+    running = running if isinstance(running, str) and running else None
+    return {"reference": reference, "running": running,
+            "reference_matches_running": running == reference if running else None}

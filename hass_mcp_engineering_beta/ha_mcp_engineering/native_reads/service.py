@@ -22,17 +22,22 @@ import json
 from typing import Any, Callable, Iterable
 
 from .. import paging
+from ..errors import GovernanceError
 from ..incident_logs.cursor import CursorCodec
-from ..sanitization import ReferenceMarkerRegistry, sanitize_untrusted_data
+from ..sanitization import MAX_REDACTION_CATEGORIES, TRUNCATION_SUFFIX, ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import core_contracts as core
 from ..search.core_reads import INVALID
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
 from .projections import (
-    project_category, project_group, project_helper, project_label, project_resource, project_scene,
-    project_todo_list, project_zone,
+    calendar_event_identity, project_calendar_event,
+    project_category, project_config_entry, project_config_flow, project_subentries, project_dead_entity, project_group,
+    project_helper, project_label, project_person, project_repair, project_resource, project_scene,
+    project_todo_item, project_todo_list, project_zone, todo_item_identity,
 )
 
+
+_FIT_MARGIN = 64  # a longer window's count digits and comma, beyond the probe's
 
 def _compact(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), default=str)
@@ -53,13 +58,14 @@ class _Tally:
 
 
 class _Cleaner:
-    def __init__(self, known_secrets: tuple) -> None:
+    def __init__(self, known_secrets: tuple, max_text: int = c.MAX_TEXT) -> None:
         self.known_secrets = tuple(known_secrets)
+        self.max_text = max_text
         self.registry = ReferenceMarkerRegistry()
 
     def __call__(self, value: Any, kind: type, tally: _Tally) -> Any:
         result = sanitize_untrusted_data(value, known_secrets=self.known_secrets,
-                                         max_string=c.MAX_TEXT, registry=self.registry)
+                                         max_string=self.max_text, registry=self.registry)
         if result.failed_closed or type(result.value) is not kind:
             raise c.refusal("sanitization_failed")
         tally.redacted += result.redacted_field_count
@@ -89,6 +95,45 @@ def _identities(clean: _Cleaner, rows: Iterable[tuple[str, Any]], reasons: set[s
     return entries
 
 
+def _head(contract: c.ListContract, session, reasons: set[str], tallies: dict[str, tuple[_Tally, ...]],
+          row_reasons: dict[str, set[str]], kept, omitted=(), extra: tuple[dict, _Tally] | None = None) -> dict:
+    """A page head counting the ``kept`` rows' tallies and reasons.
+
+    A kept row counts its id and fields; an oversized row omitted from the
+    page shows only its sanitized id in ``omitted_ids``. Both keep their own
+    reasons: an omitted row never reaches a later page.
+    """
+
+    counted = _Tally()
+    page_reasons = set(reasons)
+    for key in kept:
+        for tally in tallies[key]:
+            counted.add(tally)
+        page_reasons |= row_reasons[key]
+    for key in omitted:
+        counted.add(tallies[key][0])
+        page_reasons |= row_reasons[key]
+    if extra:
+        counted.add(extra[1])
+    if counted.redacted:
+        page_reasons.add("redacted_by_policy")
+    if counted.truncated:
+        page_reasons.add("truncated_text")
+    page_reasons &= contract.partial_reasons
+    return {
+        "schema": contract.schema,
+        "completeness": "partial" if page_reasons else "complete",
+        "partial_reasons": sorted(page_reasons),
+        "redaction": {
+            "redacted_field_count": counted.redacted,
+            "categories": sorted(counted.categories),
+            "truncated_field_count": counted.truncated,
+        },
+        "sources": [dict(source) for source in session.sources],
+        **(extra[0] if extra else {}),
+    }
+
+
 def _page(
     contract: c.ListContract,
     window: list[dict],
@@ -103,48 +148,20 @@ def _page(
     offset: int,
     total: int,
     budget: int,
+    extra: tuple[dict, _Tally] | None = None,
 ) -> dict:
     """One page of ``window``, its head counting only the rows it shows."""
-
-    def head_for(kept, omitted=()) -> dict:
-        # A kept row counts its id and fields; an oversized row omitted from
-        # the page shows only its sanitized id in ``omitted_ids``. Both keep
-        # their own reasons: an omitted row never reaches a later page.
-        counted = _Tally()
-        page_reasons = set(reasons)
-        for key in kept:
-            for tally in tallies[key]:
-                counted.add(tally)
-            page_reasons |= row_reasons[key]
-        for key in omitted:
-            counted.add(tallies[key][0])
-            page_reasons |= row_reasons[key]
-        if counted.redacted:
-            page_reasons.add("redacted_by_policy")
-        if counted.truncated:
-            page_reasons.add("truncated_text")
-        page_reasons &= contract.partial_reasons
-        return {
-            "schema": contract.schema,
-            "completeness": "partial" if page_reasons else "complete",
-            "partial_reasons": sorted(page_reasons),
-            "redaction": {
-                "redacted_field_count": counted.redacted,
-                "categories": sorted(counted.categories),
-                "truncated_field_count": counted.truncated,
-            },
-            "sources": [dict(source) for source in session.sources],
-        }
 
     # The page is sized against the whole window's head; the returned head
     # counts only what the page shows, so it is never longer.
     page = paging.fill_page(
         window, codec=codec, query=fingerprint, digest=digest, offset=offset, total=total,
         row_key=contract.row_key, identity=contract.identity,
-        budget=budget - len(_compact(head_for(tallies))),
+        budget=budget - len(_compact(_head(contract, session, reasons, tallies, row_reasons, tallies, extra=extra))),
     )
     kept = [row[contract.identity] for row in page[contract.row_key]]
-    reply = {**head_for(kept, page.get("omitted_ids", ())), **page}
+    reply = {**_head(contract, session, reasons, tallies, row_reasons, kept, page.get("omitted_ids", ()), extra),
+             **page}
     if len(_compact(reply)) > budget:
         raise paging.page_exceeds_limit(codec.feature)
     return reply
@@ -165,15 +182,87 @@ def _platform(entity_id: str, registry, invalid: list[str]) -> tuple[str | None,
 
 
 def _listing(rows: Iterable[tuple[str, Any]], reasons: set[str], position, *,
-             known_secrets: tuple, codec: CursorCodec) -> tuple:
+             known_secrets: tuple, codec: CursorCodec, max_text: int = c.MAX_TEXT) -> tuple:
     """``(clean, entries, digest, offset)``: the sanitized identities and the
     cursor's checked position in them."""
 
-    clean = _Cleaner(known_secrets)
+    clean = _Cleaner(known_secrets, max_text)
     entries = _identities(clean, rows, reasons)
     digest = paging.set_digest(codec, [entry[0] for entry in entries])
     offset = position.require_set(codec, digest, len(entries))
     return clean, entries, digest, offset
+
+
+def _fit_row(contract: c.ListContract, row: dict, gate: Callable[[dict], bool],
+             fits: Callable[[dict], bool], tally: _Tally, reasons: set[str]) -> dict:
+    """``row``, or its longest disclosed prefix when it cannot fit a page alone.
+
+    A member list is cut to the longest common count that fits and says so
+    (``<list>_truncated`` and ``member_list_truncated``); then a text field
+    is cut to the longest common length that fits and is counted as
+    truncated. A row nothing can make fit is returned unchanged, and the
+    pager names it in ``omitted_ids``. ``gate`` says the row already fits the
+    page as it will be built, and is then returned unchanged; ``fits`` leaves
+    room for the head the cut itself lengthens.
+    """
+
+    if gate(row):
+        return row
+    row = dict(row)
+    lists = [key for key, value in row.items()
+             if type(value) is list and type(row.get(f"{key}_truncated")) is bool
+             and all(type(item) is str for item in value)]
+    if lists:
+        source = {key: row[key] for key in lists}
+
+        def with_count(count: int) -> dict:
+            return {**row, **{key: items[:count] for key, items in source.items()}}
+
+        low, high = 0, max(len(items) for items in source.values())  # high does not fit
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if fits(with_count(middle)) else (low, middle)
+        row = with_count(low)
+        for key, items in source.items():
+            if len(items) > low:
+                row[f"{key}_truncated"] = True
+                reasons.add("member_list_truncated")
+        if fits(row):
+            return row
+    texts = [key for key, value in row.items() if type(value) is str and key != contract.identity]
+    if not texts:
+        return row
+    source = {key: row[key] for key in texts}
+
+    def with_length(length: int) -> dict:
+        return {**row, **{key: text if len(text) <= length else text[:length] + TRUNCATION_SUFFIX
+                          for key, text in source.items()}}
+
+    low, high = 0, max(len(text) for text in source.values())
+    if not fits(with_length(low)):
+        return row
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if fits(with_length(middle)) else (low, middle)
+    row = with_length(low)
+    tally.truncated += sum(1 for text in source.values() if len(text) > low)
+    return row
+
+
+def _extra(contract: c.ListContract, extra: dict | None, clean: "_Cleaner") -> tuple[dict, _Tally] | None:
+    """The sanitized reply-level fields of a contract that declares
+    ``extra_fields`` and their sanitizer counts; ``None`` for every other
+    list, so its reply is unchanged. Only the declared keys are accepted."""
+
+    if not contract.extra_fields:
+        if extra:
+            raise AssertionError(contract.name)
+        return None
+    if set(extra or ()) != set(contract.extra_fields):
+        raise AssertionError(contract.name)
+    tally = _Tally()
+    shown = {key: None if extra[key] is None else clean(extra[key], str, tally) for key in contract.extra_fields}
+    return shown, tally
 
 
 def _list(
@@ -190,28 +279,77 @@ def _list(
     codec: CursorCodec,
     budget: int,
     listing: tuple | None = None,
+    extra: dict | None = None,
 ) -> dict:
     """One page of ``rows`` (``(raw_id, row)``), each projected only when
     it falls in the page's window.
 
     ``project`` returns a row's fields, its sorted invalid field names and
     its own reasons beside ``field_drift``. ``listing`` is ``_listing``'s
-    result when the caller needed the window before projecting.
+    result when the caller needed the window before projecting. ``extra``
+    holds the reply-level fields of a contract that declares
+    ``extra_fields``: exactly those keys, never another.
     """
 
-    clean, entries, digest, offset = listing or _listing(rows, reasons, position,
-                                                         known_secrets=known_secrets, codec=codec)
+    clean, entries, digest, offset = listing or _listing(rows, reasons, position, known_secrets=known_secrets,
+                                                         codec=codec, max_text=contract.max_text)
+    head_extra = _extra(contract, extra, clean)
 
-    window, tallies, row_reasons = [], {}, {}
-    for key, raw_id, row, id_tally in entries[offset: offset + request.limit]:
+    # A row the pager would drop for its size alone is cut to a disclosed
+    # prefix instead. The pager sizes the page against the head of the whole
+    # window (every row's redaction and truncation tallies), so a row is judged
+    # against that head, not an empty one. A cut adds a truncation to the head,
+    # so the head is sized as if every row that needs a cut had been cut.
+    def probe(room: int) -> Callable[[dict, int], bool]:
+        def fits(row: dict, at: int) -> bool:
+            try:
+                page = paging.fill_page(
+                    [row], codec=codec, query=fingerprint, digest=digest, offset=at,
+                    total=len(entries), row_key=contract.row_key, identity=contract.identity,
+                    budget=room)
+            except GovernanceError:
+                return True  # not a row's size: the pager's own refusal follows
+            return not page.get("omitted_ids") and bool(page[contract.row_key])
+        return fits
+
+    projected, tallies, row_reasons = [], {}, {}
+    for at, (key, raw_id, row, id_tally) in enumerate(entries[offset: offset + request.limit], offset):
         fields, invalid, own = project(raw_id, row)
         row_reasons[key] = ({"field_drift"} if invalid else set()) | own
         field_tally = _Tally()
         fields = clean(fields, dict, field_tally)
         tallies[key] = (id_tally, field_tally)
-        window.append({contract.identity: key, **fields, "invalid_fields": invalid})
+        projected.append((at, key, {contract.identity: key, **fields, "invalid_fields": invalid}, field_tally))
+
+    def head_room(cut: set[str]) -> int:
+        counted, cut_reasons = dict(tallies), dict(row_reasons)
+        for key in cut:
+            own_tally = _Tally()
+            own_tally.add(tallies[key][1])
+            own_tally.truncated += 1
+            counted[key] = (tallies[key][0], own_tally)
+            cut_reasons[key] = row_reasons[key] | {"truncated_text", "member_list_truncated"}
+        return budget - len(_compact(_head(contract, session, reasons, counted, cut_reasons, counted,
+                                           extra=head_extra)))
+
+    cut: set[str] = set()
+    while True:
+        gate = probe(head_room(cut))
+        more = {key for at, key, shown, _ in projected if key not in cut and not gate(shown, at)}
+        if not more:
+            break
+        cut |= more
+    aimed = probe(head_room(cut) - _FIT_MARGIN)
+
+    window = []
+    for at, key, shown, field_tally in projected:
+        if key in cut:
+            shown = _fit_row(contract, shown, lambda r: False, lambda r, at=at: aimed(r, at),
+                             field_tally, row_reasons[key])
+        window.append(shown)
     return _page(contract, window, tallies, row_reasons, reasons, session, codec=codec,
-                 fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget)
+                 fingerprint=fingerprint, digest=digest, offset=offset, total=len(entries), budget=budget,
+                 extra=head_extra)
 
 
 async def _read(contract: c.ListContract, session_factory, reader) -> tuple[Any, Any]:
@@ -589,7 +727,7 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     exposure, or a closed ``contracts.refusal``.
 
     The registry is listed and the cursor checked first; the exposure is
-    read, one ``get_entries`` per entity, only for the page's window.
+    read, one ``get_entries`` per 50 entities, only for the page's window.
     An entity whose read fails has every value ``None`` and the result is
     partial. ``homeassistant/expose_entity/list`` is never sent, so an
     exposure Core keeps outside the registry is not read (``coverage``).
@@ -604,12 +742,13 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     rows = list(entities.value.items())
     listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
     _clean, entries, _digest, offset = listing
+    window = [entry[1] for entry in entries[offset: offset + request.limit]]
+    ids = tuple(dict.fromkeys(entity_id for entity_id in window
+                              if type(entity_id) is str and core.STRICT_ENTITY_ID.fullmatch(entity_id)))
     outcomes: dict[str, Any] = {}
     try:
-        for entry in entries[offset: offset + request.limit]:
-            entity_id = entry[1]
-            if type(entity_id) is str and core.STRICT_ENTITY_ID.fullmatch(entity_id):
-                outcomes[entity_id] = await session.exposure_entry(entity_id)
+        if ids:
+            outcomes = await session.exposure_entries(ids)
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
     _merge_exposure_sources(session)
@@ -698,6 +837,53 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
         "platform": platform,
         "domain_status": statuses,
         "invalid_fields": sorted(invalid),
+    }
+    if len(_compact(reply)) > budget:
+        raise c.refusal("sources_unavailable")
+    return reply
+
+
+async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                           known_secrets: tuple, budget: int) -> dict:
+    """One scene's stored configuration, or a closed ``contracts.refusal``.
+
+    Core allows this read to an administrator only. A scene that is not
+    stored (a YAML scene, or an unknown id) or a refused token is
+    ``sources_unavailable``. A value of an unexpected kind is omitted and
+    named in ``invalid_fields``.
+    """
+
+    contract = c.SCENE_CONFIG
+    config_id = request.get("config_id")
+    session, found = await _read(contract, session_factory, lambda session: session.scene_config(config_id))
+    value = found.value
+    reasons = set(found.partial)
+    invalid = sorted(key for key in ("name", "icon", "metadata") if value[key] is INVALID)
+    if invalid:
+        reasons.add("field_drift")
+    tally = _Tally()
+    config = _Cleaner(known_secrets)({
+        "name": None if value["name"] is INVALID else value["name"],
+        "icon": None if value["icon"] is INVALID else value["icon"],
+        "entities": dict(sorted(value["entities"].items())),
+        "metadata": None if value["metadata"] is INVALID else value["metadata"],
+    }, dict, tally)
+    if tally.redacted:
+        reasons.add("redacted_by_policy")
+    if tally.truncated:
+        reasons.add("truncated_text")
+    reasons &= contract.partial_reasons
+    reply = {
+        "schema": contract.schema,
+        "completeness": "partial" if reasons else "complete",
+        "partial_reasons": sorted(reasons),
+        "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
+                      "truncated_field_count": tally.truncated},
+        "sources": [dict(source) for source in session.sources],
+        "config_id": config_id,
+        **config,
+        "entity_count": len(config["entities"]),
+        "invalid_fields": invalid,
     }
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
@@ -807,6 +993,299 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
     return _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget, listing=listing)
+
+
+async def list_config_entries(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of config entries with their state, reason and log level,
+    or a closed ``contracts.refusal`` (HAMCP-645).
+
+    Every entry is listed, whatever its state. ``domain``, ``state`` and
+    ``entry_id`` narrow the listing after one ``config_entries/get`` read; an
+    entry's data, options and unique id are never returned. ``log_level`` is
+    the integration domain's effective level from ``logger/log_info``: null
+    for a domain Core does not list, and null on every row (with
+    ``log_levels_unavailable``) when that read fails.
+
+    ``include_subentries`` (HAMCP-601; requires ``entry_id``, as ha-mcp's
+    ``ha_get_integration``) adds that one entry's subentries from one
+    ``config_entries/subentries/list`` read (admin only in Core). A failed read
+    leaves ``subentries`` null and names ``subentries_unavailable``.
+    """
+
+    contract = c.CONFIG_ENTRIES
+    wanted_entry, include_subentries = request.get("entry_id"), request.get("include_subentries") == "true"
+    if include_subentries and wanted_entry is None:
+        raise c.refusal("invalid_arguments")
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, entries = await _read(contract, session_factory,
+                                   lambda session: session.inventory("config_entries"))
+    reasons = _source_reasons(entries)
+    try:
+        levels = await session.inventory("log_levels")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    if levels.status == core.UNAVAILABLE:
+        reasons.add("log_levels_unavailable")
+        level_rows = None
+    else:
+        reasons |= _source_reasons(levels)
+        level_rows = levels.value
+    domain, wanted_state = request.get("domain"), request.get("state")
+    rows = [(entry_id, row) for entry_id, row in entries.value.items()
+            if (domain is None or row.get("domain") == domain)
+            and (wanted_state is None or row.get("state") == wanted_state)
+            and (wanted_entry is None or entry_id == wanted_entry)]
+    subentries = None
+    if include_subentries and rows:
+        try:
+            listed = await session.config_entry_subentries(wanted_entry)
+        except core.CoreReadError:
+            raise c.refusal("authority_unavailable") from None
+        if listed.status == core.UNAVAILABLE:
+            reasons.add("subentries_unavailable")
+        else:
+            reasons |= _source_reasons(listed)
+            fields_, invalid_, own_ = project_subentries(listed.value)
+            # A key outside Core's four on any subentry is drift on this entry.
+            subentries = (fields_, invalid_, own_ | ({"field_drift"} if "field_drift" in listed.partial else set()))
+
+    def project(_entry_id, row):
+        fields, invalid = project_config_entry(row, level_rows)
+        own: set[str] = set()
+        if include_subentries:
+            if subentries is None:
+                fields.update(subentry_count=None, subentries=None, subentries_truncated=None)
+            else:
+                extra, extra_invalid, own = subentries
+                fields.update(extra)
+                invalid = sorted({*invalid, *extra_invalid})
+        return fields, invalid, own
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_repairs(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of repair issues, or a closed ``contracts.refusal``
+    (HAMCP-645).
+
+    Active issues by default; ``include_dismissed`` adds the dismissed
+    (``ignored``) ones. An issue is identified by ``repair_id``
+    (``domain/issue_id``): two domains may use one ``issue_id``. Only
+    ha-mcp 9.2.0's projection fields are returned, so an issue's
+    translation placeholders and learn-more URL never are.
+    """
+
+    contract = c.REPAIRS
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, issues = await _read(contract, session_factory, lambda session: session.repair_issues())
+    include_dismissed = request.get("include_dismissed") == "true"
+    rows = []
+    for issue in issues.value:
+        # An issue whose ``ignored`` is unreadable is kept: never hide one.
+        if issue["ignored"] is True and not include_dismissed:
+            continue
+        rows.append((f"{issue['domain']}/{issue['issue_id']}", issue))
+
+    def project(_repair_id, issue):
+        fields, invalid = project_repair(issue)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, _source_reasons(issues), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_dead_entities(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                             known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of dead entities, or a closed ``contracts.refusal``
+    (HAMCP-645).
+
+    ``stale_restored``: a state Core restored and left ``unavailable``
+    (``attributes.restored`` is true). ``orphan``: a registered entity that
+    is not disabled and has no state. An unreadable registry lists the
+    stale states only and is partial (``entity_registry_unavailable``).
+    """
+
+    contract = c.DEAD_ENTITIES
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, states = await _read(contract, session_factory,
+                                  lambda session: session.inventory("state_rows"))
+    try:
+        registry = await session.inventory("entity_registry_rows")
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    reasons = _source_reasons(states)
+    registered = None
+    if registry.status == core.UNAVAILABLE:
+        reasons.add("entity_registry_unavailable")
+    else:
+        reasons |= _source_reasons(registry)
+        registered = registry.value
+    rows = []
+    for entity_id, state in states.value.items():
+        attributes = state.get("attributes")
+        if (state.get("state") == "unavailable" and type(attributes) is dict
+                and attributes.get("restored") is True):
+            rows.append((entity_id, ("stale_restored", state)))
+    if registered is not None:
+        for entity_id, entry in registered.items():
+            if entity_id not in states.value and entry.get("disabled_by") is None:
+                rows.append((entity_id, ("orphan", None)))
+
+    def project(entity_id, row):
+        kind, state = row
+        entry = None if registered is None else registered.get(entity_id)
+        fields, invalid = project_dead_entity(entity_id, kind, state, entry)
+        return fields, invalid, set()
+
+    return _list(contract, request, rows, project, reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_config_flows(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                            known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of in-progress config flows, or a closed
+    ``contracts.refusal`` (HAMCP-645).
+
+    One ``config_entries/flow/progress`` read, which Core allows an
+    administrator only: a non-administrator token is refused with
+    ``sources_unavailable``. Only each flow's integration, source and step
+    are returned.
+    """
+
+    contract = c.CONFIG_FLOWS
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, flows = await _read(contract, session_factory, lambda session: session.inventory("config_flows"))
+
+    def project(_flow_id, row):
+        fields, invalid = project_config_flow(row)
+        return fields, invalid, set()
+
+    return _list(contract, request, list(flows.value.items()), project, _source_reasons(flows), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def list_themes(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                      known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of theme names, or a closed ``contracts.refusal``
+    (HAMCP-621).
+
+    One ``frontend/get_themes`` read. A theme's CSS variables are never
+    read into a row: a row is its name. The reply also carries
+    ``default_theme`` and ``default_dark_theme`` (``null`` when Core sends
+    none). Core replies an empty ``themes`` with no ``default_dark_theme``
+    key in safe or recovery mode; that is partial (``themes_not_loaded``),
+    never read as "no themes", while a real empty set stays complete.
+    """
+
+    contract = c.THEMES
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, themes = await _read(contract, session_factory, lambda session: session.theme_names())
+    value = themes.value
+    reasons = set(themes.partial)
+    if not value["loaded"]:
+        reasons.add("themes_not_loaded")
+
+    return _list(contract, request, [(name, None) for name in value["names"]], lambda _name, _row: ({}, [], set()),
+                 reasons, session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget,
+                 extra={key: value[key] for key in contract.extra_fields})
+
+
+async def list_persons(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                       known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of people, or a closed ``contracts.refusal`` (HAMCP-645).
+
+    One ``person/list`` read: the storage and YAML people merged and
+    tagged with their ``source``. A person's linked user id and picture
+    path are never returned.
+    """
+
+    contract = c.PERSONS
+    fingerprint = codec.fingerprint({})
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, people = await _read(contract, session_factory, lambda session: session.person_rows())
+
+    return _list(contract, request, list(people.value.items()), lambda _id, row: project_person(row),
+                 _source_reasons(people), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+async def get_todo_items(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                         known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of one to-do list's items, or a closed
+    ``contracts.refusal`` (HAMCP-645).
+
+    One ``todo/item/list`` read of ``entity_id`` (a ``todo.*`` entity; Core
+    refuses another or an unknown one, so the read refuses with
+    ``sources_unavailable``). ``status`` keeps the items with that status
+    after the read. Items stay in Core's order: ``item_id`` is the zero-padded
+    position and a short hash of the item's ``uid``, which is never
+    returned.
+    """
+
+    contract = c.TODO_ITEMS
+    entity_id = request.get("entity_id")
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, listed = await _read(contract, session_factory,
+                                  lambda session: session.todo_item_rows(entity_id))
+    wanted = request.get("status")
+    rows = []
+    for index, item in enumerate(listed.value):
+        status = item.get("status") if item is not INVALID else None
+        if wanted is not None and status != wanted:
+            continue
+        rows.append((todo_item_identity(index, item), item))
+
+    return _list(contract, request, rows, lambda _id, item: project_todo_item(item),
+                 _source_reasons(listed), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
+
+
+
+async def get_calendar_events(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+    """One page of one calendar's events in one window, or a closed
+    ``contracts.refusal`` (HAMCP-645).
+
+    One read of Core's calendar events route in Core's order: each event's
+    summary, start, end, all-day flag, description, location and whether it
+    recurs; the uid is never returned. A window whose end is not after its
+    start, a bound without an offset or an entity that is not a calendar is
+    ``invalid_arguments`` before any read.
+    """
+
+    contract = c.CALENDAR_EVENTS
+    entity_id, start, end = (request.get(key) for key in ("entity_id", "start", "end"))
+    try:
+        core.calendar_events_arguments(entity_id, start, end)
+    except core.CoreReadError:
+        raise c.refusal("invalid_arguments") from None
+    fingerprint = codec.fingerprint(dict(request.filters))
+    position = paging.open_cursor(codec, request.cursor, fingerprint)
+    session, listed = await _read(contract, session_factory,
+                                  lambda session: session.calendar_events(entity_id, start, end))
+    rows = [(calendar_event_identity(index, event), event) for index, event in enumerate(listed.value)]
+
+    return _list(contract, request, rows, lambda _id, event: project_calendar_event(event),
+                 _source_reasons(listed), session,
+                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                 codec=codec, budget=budget)
 
 
 def _area_counts(state_ids, entities, devices, areas, invalid: set[str]) -> tuple[dict, int]:
@@ -963,7 +1442,9 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
         "domain_stats": domain_stats,
         "repairs": repairs,
         "updates": {"count": len(updates), "entity_ids": updates[:c.MAX_UPDATE_IDS],
-                    "entity_ids_truncated": len(updates) > c.MAX_UPDATE_IDS},
+                    "entity_ids_truncated": len(updates) > c.MAX_UPDATE_IDS,
+                    # HAMCP-647b: labels only; they never change which ids are returned.
+                    "basis": "state_on_only", "entity_ids_cap": c.MAX_UPDATE_IDS},
     }, dict, tally)
     if invalid:
         reasons.add("field_drift")

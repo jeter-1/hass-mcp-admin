@@ -146,6 +146,12 @@ _F3_HELPER_OPTIONS_OPERATIONS = frozenset(
 # HAMCP-106: the dashboard metadata update binds only its own dormant
 # runtime profile; its content fingerprint uses the signed dashboard read.
 DASHBOARD_METADATA_PROFILE = "core.dashboard_metadata_operation"
+# HAMCP-641: the governed dashboard configuration save binds its own
+# capability-checked profile in addition to the signed dashboard read it
+# already used; the read profile alone never admits a save.
+DASHBOARD_CONFIGURATION_OPERATION_PROFILE = (
+    "core.dashboard_configuration_operation"
+)
 DASHBOARD_METADATA_TOOL = "create_dashboard_metadata_plan"
 DASHBOARD_METADATA_RESOURCE_TYPE = "dashboard_metadata"
 _F3_DASHBOARD_METADATA_OPERATIONS = frozenset(
@@ -254,7 +260,25 @@ THREAD_MATTER_TOPOLOGY_RESOURCE_TYPE = "thread_matter_topology"
 # read gateway never exposes or dispatches these on any reviewed ha-mcp release,
 # whether or not a native route is registered, and nothing aliases or falls
 # back to them.  A literal tuple so scripts/codex-context.py can read it.
-RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = ("ha_get_hacs_info",)
+RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
+    "ha_get_hacs_info",
+    # HAMCP-652 (D74, 2.16): delegated reads whose native twin is equal or
+    # better.  The gateway never lists, aliases or dispatches them.  The
+    # same-named native ha_config_get_yaml and ha_get_skill_guide stay.
+    # ha_config_get_script is not retired (kept until 2.17, HAMCP-687).
+    # ha_get_operation_status is not retired: the held-read canary dispatches
+    # it (D77); it leaves with the canary in HAMCP-690.
+    "ha_config_get_category",
+    "ha_config_get_label",
+    "ha_config_get_yaml",
+    "ha_config_list_groups",
+    "ha_get_automation_traces",
+    "ha_get_entity",
+    "ha_get_history",
+    "ha_get_skill_guide",
+    "ha_get_zone",
+    "ha_list_floors_areas",
+)
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
 # replaces.  The read gateway still admits each one (with its own Core gate
@@ -273,27 +297,19 @@ DEVICE_CONFIGURATION_PROFILE = "core.device_configuration_entity_operation"
 DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_config_get_automation": ("core.automation_configuration_read",),
     "ha_config_get_calendar_events": ("core.basic_websocket_read",),
-    "ha_config_get_category": ("core.non_device_registry_read",),
-    "ha_config_get_label": ("core.non_device_registry_read",),
     "ha_config_get_scene": ("core.basic_websocket_read",),
+    # Kept delegated until 2.17 (HAMCP-687): script dependency analysis reads
+    # this route through UpstreamReadGateway.script_dependency_reader.
     "ha_config_get_script": ("core.basic_websocket_read",),
-    # HAMCP-162 optional reviewed reader. The ha_mcp_tools component service
-    # routes it reaches are unattested by the basic profiles (disclosed).
-    "ha_config_get_yaml": ("core.basic_rest_read", "core.basic_websocket_read"),
     "ha_config_list_dashboard_resources": ("core.dashboard_configuration_read",),
-    "ha_config_list_groups": ("core.basic_websocket_read",),
     "ha_config_list_helpers": ("core.basic_websocket_read",),
     "ha_eval_template": ("core.template_semantics",),
-    "ha_get_automation_traces": ("core.automation_trace_read",),
     "ha_get_blueprint": ("core.basic_websocket_read",),
     "ha_manage_blueprints": ("core.basic_websocket_read",),
     "ha_get_device": ("core.delegated_device_effective_area",),
-    "ha_get_entity": ("core.delegated_device_effective_area",),
     "ha_get_entity_exposure": ("core.delegated_device_effective_area",),
-    "ha_get_history": ("core.basic_rest_read",),
     "ha_get_operation_status": ("core.basic_websocket_read",),
     "ha_get_overview": ("core.delegated_device_effective_area",),
-    "ha_get_skill_guide": ("core.basic_rest_read",),
     # HAMCP-129 (O1): the basic profiles attest neither these exact commands
     # nor Supervisor; Engineering's allowlist projection fails closed on drift.
     "ha_get_system_health": ("core.basic_websocket_read", "core.basic_rest_read"),
@@ -301,8 +317,6 @@ DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_get_integration": ("core.basic_websocket_read", "core.basic_rest_read"),
     "ha_get_state": ("core.direct_entity_state_read",),
     "ha_get_todo": ("core.basic_websocket_read",),
-    "ha_get_zone": ("core.basic_rest_read",),
-    "ha_list_floors_areas": ("core.non_device_registry_read",),
     "ha_list_services": ("core.state_service_discovery",),
     "ha_search": ("core.delegated_device_effective_area",),
 }
@@ -358,6 +372,17 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # TODO_LISTS requirements).
     "list_zones": ("core.basic_rest_read", "core.non_device_registry_read"),
     "list_todo_lists": ("core.basic_rest_read", "core.basic_websocket_read"),
+    # HAMCP-645: native_reads.contracts CONFIG_ENTRIES, REPAIRS and DEAD_ENTITIES requirements.
+    "list_config_entries": ("core.basic_websocket_read",),
+    "list_repairs": ("core.basic_websocket_read",),
+    "list_dead_entities": ("core.basic_rest_read", "core.non_device_registry_read"),
+    # HAMCP-645: CONFIG_FLOWS, PERSONS, TODO_ITEMS and SCENE_CONFIG requirements.
+    "list_config_flows": ("core.basic_websocket_read",),
+    "list_persons": ("core.basic_websocket_read",),
+    "list_themes": ("core.basic_websocket_read",),
+    "get_todo_items": ("core.basic_websocket_read",),
+    "get_scene_config": ("core.basic_rest_read",),
+    "get_calendar_events": ("core.basic_rest_read",),
     # HAMCP-591 B4: the one bounded system_health/info subscription
     # (native_reads.contracts.SYSTEM_HEALTH.requirements).
     "get_system_health": ("core.basic_websocket_read",),
@@ -413,7 +438,7 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "search_entities": ("core.direct_entity_state_read",),
     "get_entity": ("core.direct_entity_state_read", "core.basic_rest_read"),
     "search_services": ("core.state_service_discovery",),
-    "list_services": ("core.state_service_discovery",),
+    "list_services": ("core.state_service_discovery", "core.basic_websocket_read"),
     "list_areas": ("core.non_device_registry_read",),
     "list_blueprints": ("core.basic_websocket_read",),
     "list_dashboards": ("core.dashboard_configuration_read",),
@@ -465,6 +490,12 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "create_dashboard_update_plan": ("core.dashboard_configuration_read",),
     "create_backup_plan": ("core.basic_websocket_read",),
     "create_reload_plan": (
+        "core.configuration_validation",
+        "core.state_service_discovery",
+    ),
+    # HAMCP-644 / D22: the planning reads are the reload plan's two profiles
+    # plus one ``config_entries/get_single`` on the exact entry.
+    "create_config_entry_reload_plan": (
         "core.configuration_validation",
         "core.state_service_discovery",
     ),
@@ -549,6 +580,19 @@ CORE_INDEPENDENT_STATIC_TOOLS: Mapping[str, CoreIndependence] = MappingProxyType
             "one GET /api/config time-zone read it acquires and commits its "
             "own core.basic_rest_read authority, and when that read is "
             "refused or fails no journal is read (time_zone_unavailable).",
+        ),
+        "ha_config_get_yaml": CoreIndependence(
+            CORE_INDEPENDENT_MOUNTED_SOURCE,
+            "Reads one path of configuration.yaml, with its includes and "
+            "packages, from the read-only mounted homeassistant_config "
+            "directory through the one confined YAML reader; it makes no Core "
+            "API call and no upstream dispatch (HAMCP-642).",
+        ),
+        "ha_get_skill_guide": CoreIndependence(
+            CORE_INDEPENDENT_LOCAL_STATE,
+            "Returns text from the digest-pinned skill library shipped inside "
+            "Engineering; it makes no Core API call, reads no other path and "
+            "makes no upstream dispatch (HAMCP-640, D28).",
         ),
         "get_blueprint": CoreIndependence(
             CORE_INDEPENDENT_MOUNTED_SOURCE,
@@ -891,6 +935,14 @@ def static_tool_requirements(
         # entity registry. A malformed value keeps the full set; the call
         # itself is refused.
         requirements = (*requirements, "core.non_device_registry_read")
+        if (arguments.get("include_matter_diagnostics") is True
+                and (arguments.get("device_id") or arguments.get("entity_id"))):
+            # HAMCP-673 (D32): the opt-in reads one node over the WebSocket
+            # (matter/node_diagnostics). The per-call authorizer commits and
+            # revalidates the leases named here and never checks which command
+            # is dispatched, so the call holds the capability it uses. An
+            # opt-in without an exact lookup is refused and reads nothing.
+            requirements = (*requirements, "core.basic_websocket_read")
 
     elif (tool_name in ("list_automation_traces", "get_automation_trace")
           and _automation_entity_form(arguments)):
@@ -1302,6 +1354,7 @@ def f3_requirements(prepared: Any) -> tuple[str, ...]:
     identity = (capability_id, operation)
     if identity in _F3_DASHBOARD_OPERATIONS:
         values.add("core.dashboard_configuration_read")
+        values.add(DASHBOARD_CONFIGURATION_OPERATION_PROFILE)
     elif identity in _F3_TYPED_HELPER_OPERATIONS:
         values.add("core.typed_helper_operation")
     elif identity in _F3_GOVERNED_CONFIGURATION_OPERATIONS:
@@ -1364,6 +1417,9 @@ F3_ENTRY_ADMISSION_PROFILES = frozenset(
         HELPER_OPTIONS_PROFILE,
         INPUT_SELECT_PROFILE,
         DASHBOARD_METADATA_PROFILE,
+        # HAMCP-641: the governed dashboard save; refused on entry when Core
+        # does not currently admit it, before any execution state is stored.
+        DASHBOARD_CONFIGURATION_OPERATION_PROFILE,
         SCENE_CONFIGURATION_PROFILE,
         # HAMCP-329/298: dormant until the combined 2.6 signing.
         SCENE_CREATE_DELETE_PROFILE,
@@ -1464,6 +1520,7 @@ __all__ = [
     "INPUT_SELECT_TARGET_TYPE",
     "INPUT_SELECT_TOOL",
     "input_select_target",
+    "DASHBOARD_CONFIGURATION_OPERATION_PROFILE",
     "DASHBOARD_METADATA_PROFILE",
     "DASHBOARD_METADATA_RESOURCE_TYPE",
     "DASHBOARD_METADATA_TOOL",

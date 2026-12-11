@@ -89,7 +89,7 @@ S8 = ROOT / "docs/evidence/hamcp371/s8/profiles-2"
 S8_SUMS = S8 / "SHA256SUMS"
 S8_CAPTURES = ("out/standalone-9.2.0-fs-on/capture-1.json", "out/standalone-9.2.0-fs-on/capture-2.json")
 S8_OBSERVATION = "out/standalone-9.2.0-fs-on/observation.json"
-STOCK_PUBLIC = 130  # + HAMCP-106, + HAMCP-071, + HAMCP-253, + HAMCP-311, + HAMCP-229, + HAMCP-134; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+STOCK_PUBLIC = 133  # HAMCP-652: 141 -> 132 (delegated exposed reads -9; static tools unchanged, the canary stays);  HAMCP-644: + create_config_entry_reload_plan; + HAMCP-106, + HAMCP-071, + HAMCP-253, + HAMCP-311, + HAMCP-229, + HAMCP-134; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-640: + ha_get_skill_guide; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-621: + list_themes
 
 
 def captured(version, label="A"):
@@ -458,21 +458,6 @@ class ReviewedAccountingGatewayTests(Harness):
                         self.assertEqual(self.comparable(forced), self.comparable(gateway))
                         self.assertEqual(forced_transport.sent, [])
 
-    async def test_sibling_drift_keeps_the_reader_callable(self):
-        for mode in ("A", "B"):
-            with self.subTest(mode=mode):
-                live, _ = await self.gateway(PRIMARY, mode=mode)
-                gateway, transport = await self.gateway(
-                    PRIMARY, _with_description(captured(PRIMARY), "ha_list_files"), mode=mode)
-                health = gateway.health_snapshot()
-                self.assertFalse(health["reviewed_tool_accounting_valid"])
-                self.assertEqual([item["tool"] for item in health["optional_sibling_drift"]], ["ha_list_files"])
-                self.assertEqual(self.exposed(gateway), self.exposed(live))
-                self.assertEqual(health["admission_status"], live.health_snapshot()["admission_status"])
-                result = await call(gateway, TOOL, {"yaml_path": "recorder"})
-                self.assertTrue(result["success"], result)
-                self.assertEqual(transport.sent, [(TOOL, sent_arguments("recorder", PRIMARY))])
-
     async def test_unknown_optional_state_reports_false(self):
         # Fault injection: no normal producer of an unknown state exists.
         original = gw.evaluate_optional
@@ -561,7 +546,7 @@ class AdmissionTests(Harness):
         return self.exposed(gateway)
 
     async def test_stock_catalog_is_optional_absent_with_88_public_tools(self):
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 116)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         for version in VERSIONS:
             for mode in ("A", "B"):
                 with self.subTest(version=version, mode=mode):
@@ -579,33 +564,6 @@ class AdmissionTests(Harness):
                     self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(self.exposed(gateway)), STOCK_PUBLIC)
                     self.assertNotIn(TOOL, self.exposed(gateway))
                     self.assertEqual(transport.sent, [])
-
-    async def test_exact_catalog_admits_the_reader_for_88_public_tools(self):
-        for version in VERSIONS:
-            for mode in ("A", "B"):
-                with self.subTest(version=version, mode=mode):
-                    stock = await self.stock_names(version, mode)
-                    gateway, transport = await self.gateway(version, mode=mode)
-                    health = gateway.health_snapshot()
-                    self.assertEqual(health["optional_tools"], optional_states(version))
-                    self.assertTrue(health["optional_reviewed_accounting_valid"])
-                    # K9: 78 -> 81 (8.4.3) and 77 -> 80 (8.5.0); 9.2.0 binds
-                    # four siblings, 77 -> 82. HAMCP-198 supersedes D3: the
-                    # bound optional names are reviewed tools, so the stock
-                    # flag is true as well.
-                    self.assertEqual(health["upstream_advertised_tool_count"],
-                                     STOCK_UPSTREAM[version] + len(y.optional_names(version)))
-                    self.assertEqual(health["reviewed_policy_entry_count"], STOCK_UPSTREAM[version])
-                    self.assertTrue(health["reviewed_tool_accounting_valid"])
-                    self.assertEqual(health["optional_sibling_drift"], [])
-                    self.assertEqual(self.exposed(gateway), stock | {TOOL})
-                    self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(self.exposed(gateway)), STOCK_PUBLIC + 1)
-                    self.assertEqual(transport.sent, [])
-                    result = await call(gateway, TOOL, {"yaml_path": "recorder"})
-                    self.assertTrue(result["success"], result)
-                    self.assertEqual(result["data"]["value"], {"purge_keep_days": 10})
-                    self.assertEqual(transport.sent, [(TOOL, sent_arguments("recorder", version))])
-                    self.assertEqual(transport.sent[0][1]["file"], "configuration.yaml")
 
     async def test_unaccounted_advertised_tool_keeps_accounting_false(self):
         # HAMCP-198: the optional model never masks an unreviewed tool. One
@@ -652,24 +610,6 @@ class AdmissionTests(Harness):
                     self.assertFalse(health["optional_reviewed_accounting_valid"])
                     self.assertNotIn(extra["name"], self.exposed(gateway))
                     self.assertEqual(transport.sent, [])
-
-    async def test_repeated_captures_reproduce_the_binding(self):
-        # A2, B, S and S2 are later captures of the same versions (D1). The
-        # two 9.2.0 captures are byte-identical (S8_SUMS); one is committed.
-        sums = S8_SUMS.read_text().splitlines()
-        for name in S8_CAPTURES:
-            self.assertIn(f"{y._CAPTURES['9.2.0'][2]}  {name}", sums)
-        for version in VERSIONS:
-            binding = y.OPTIONAL_TOOL_BINDINGS[(version, TOOL)]
-            for label in repeat_labels(version):
-                with self.subTest(version=version, capture=label):
-                    tool = descriptor(captured(version, label))
-                    self.assertEqual(
-                        runtime_contract_fingerprint(tool, model=binding.runtime_contract_fingerprint_model),
-                        binding.runtime_contract_fingerprint)
-                    self.assertEqual(tuple(sorted(tool)), binding.top_level_fields)
-                    gateway, _ = await self.gateway(version, captured(version, label))
-                    self.assertEqual(self.optional(gateway)[TOOL], "admitted")
 
     async def test_every_descriptor_mutation_quarantines_only_the_reader(self):
         for version in VERSIONS:
@@ -876,64 +816,11 @@ class AdmissionTests(Harness):
             else:
                 self.assertIn(f"{digest}  ./captures/catalog-{version}-A.json", manifest)
 
-    async def test_siblings_are_never_exposed_or_dispatched(self):
-        siblings = y.sibling_tools(PRIMARY)
-        drifted_siblings = captured(PRIMARY)
-        for item in drifted_siblings:
-            if item["name"] in siblings:
-                item["description"] += " synthetic"
-        states = (
-            ("admitted", "A", captured(PRIMARY), ()),
-            ("quarantined", "A", with_reader(PRIMARY, _drop("title")), ()),
-            ("sibling_drift", "A", drifted_siblings, ()),
-            ("signed", "B", captured(PRIMARY), (PRIMARY,)),
-            ("compiled", "B", captured(PRIMARY), ()),
-        )
-        for name, mode, tools, revoked in states:
-            with self.subTest(state=name):
-                gateway, transport = await self.gateway(PRIMARY, tools, mode=mode, revoked=revoked)
-                self.assertFalse(set(siblings) & self.exposed(gateway))
-                for sibling in siblings:
-                    self.assertEqual(self.optional(gateway)[sibling], "prohibited_withheld")
-                self.assertEqual(transport.sent, [])
-        gateway, _ = await self.gateway(PRIMARY, drifted_siblings)
-        self.assertEqual(self.optional(gateway)[TOOL], "admitted")
-        self.assertEqual(sorted(tool for tool, _ in gateway.health_snapshot()["optional_sibling_drift"])
-                         if gateway.health_snapshot()["optional_sibling_drift"]
-                         and isinstance(gateway.health_snapshot()["optional_sibling_drift"][0], (list, tuple))
-                         else sorted(item["tool"] for item in gateway.health_snapshot()["optional_sibling_drift"]),
-                         sorted(siblings))
-        for sibling in siblings:
-            with self.assertRaises(y.OptionalBindingError):
-                y.synthesized_policy_entry(y.OPTIONAL_TOOL_BINDINGS[(PRIMARY, sibling)])
-
-
 # ---------------------------------------------------------------------------
 # Group 11: generation and lease (R5).
 
 
 class GenerationLeaseTests(Harness):
-    async def test_compiled_selections_read_through_a_committed_lease(self):
-        for version in VERSIONS:
-            with self.subTest(version=version):
-                gateway, transport = await self.gateway(version, mode="B")
-                coordinator = gateway._readmission_coordinator
-                selection = gateway._readmission_selector.select(
-                    server_name="ha-mcp", version=version, protocol_version="2025-03-26")
-                self.assertEqual(selection.authority_source.value, "compiled_exact")
-                self.assertIsNotNone(selection.optional_extension)
-                self.assertIsNone(selection.optional_withheld_reason)
-                generation = coordinator.generation_for(UpstreamSurface.HA_MCP)
-                decision = generation.decision_for(TOOL)
-                self.assertTrue(decision.disposition.admitted)
-                self.assertEqual(decision.profile_id, selection.optional_extension.profile_id)
-                result = await call(gateway, TOOL, {"yaml_path": "recorder"})
-                self.assertTrue(result["success"], result)
-                self.assertEqual(len(transport.sent), 1)
-                health = coordinator.health_projection()
-                self.assertEqual(health["active_commit_count"] if "active_commit_count" in health
-                                 else sum(s["active_commit_count"] for s in health["surfaces"]), 0)
-
     async def test_extension_changes_the_authority_token_and_not_the_stock_profile(self):
         for version in VERSIONS:
             with self.subTest(version=version):
@@ -1007,72 +894,6 @@ class GenerationLeaseTests(Harness):
                                 session_id=session_id)
         await gateway.initialize(gateway.synthetic_server)
 
-    async def test_zero_dispatch_after_changes_between_admission_and_dispatch(self):
-        binding = y.OPTIONAL_TOOL_BINDINGS[(PRIMARY, TOOL)]
-
-        async def session_change(g, t):
-            await self.reinitialize(g, t, session_id="synthetic-ha-mcp-session-2")
-
-        async def catalog_refresh_reader_removed(g, t):
-            await self.reinitialize(g, t, stock_catalog(PRIMARY))
-
-        async def catalog_refresh_stock_drift(g, t):
-            tools = captured(PRIMARY)
-            next(item for item in tools if item["name"] == HEALTH)["description"] += " synthetic"
-            await self.reinitialize(g, t, tools)
-
-        async def optional_drift(g, t):
-            await self.reinitialize(g, t, with_reader(PRIMARY, _drop("title")))
-
-        async def disposition_change(g, t):
-            with patch.dict(y.OPTIONAL_TOOL_DISPOSITIONS, {PRIMARY: "held"}):
-                await self.reinitialize(g, t)
-
-        async def extension_change(g, t):
-            with patch.dict(y.OPTIONAL_TOOL_BINDINGS,
-                            {(PRIMARY, TOOL): replace(binding, source_commit="0" * 40)}):
-                await self.reinitialize(g, t)
-
-        async def authority_retirement(g, t):
-            self.assertIsNotNone(g._readmission_coordinator.retire_surface_authority(UpstreamSurface.HA_MCP))
-
-        # Mode A has no coordinator: its linearization point is route
-        # identity, so only changes that replace the reader's route apply.
-        # Mode B adds the session-bound lease and generation retirement.
-        cases = {
-            "A": (catalog_refresh_reader_removed, optional_drift, disposition_change, extension_change),
-            "B": (session_change, catalog_refresh_reader_removed, catalog_refresh_stock_drift,
-                  optional_drift, disposition_change, extension_change, authority_retirement),
-        }
-        for mode, hooks in cases.items():
-            for hook in hooks:
-                with self.subTest(mode=mode, change=hook.__name__):
-                    gateway, transport, result = await self.race(mode, hook)
-                    self.assertFalse(result.get("success"), result)
-                    self.assertNotIn("data", result)
-                    self.assertEqual(transport.sent, [], result)
-                    self.assertFalse(result["metadata"]["fallback_occurred"])
-
-    async def test_route_preserving_refreshes_treat_the_reader_like_a_stock_read(self):
-        # Existing semantics: a refresh that leaves the route unchanged (an
-        # identical catalog, or in Mode A a new session) keeps the in-flight
-        # route. The reader gets exactly the stock behaviour, no more.
-        async def identical_refresh(g, t):
-            # 9.2.0's second capture is byte-identical to the first (S8_SUMS).
-            await self.reinitialize(g, t, captured(PRIMARY, repeat_labels(PRIMARY)[-1]))
-
-        async def session_change(g, t):
-            await self.reinitialize(g, t, session_id="synthetic-ha-mcp-session-2")
-
-        for mode, hook in (("A", identical_refresh), ("B", identical_refresh), ("A", session_change)):
-            outcomes = []
-            for tool, arguments in ((TOOL, {"yaml_path": "recorder"}), (HEALTH, {"sections": ["repairs"]})):
-                with self.subTest(mode=mode, change=hook.__name__, tool=tool):
-                    _, transport, result = await self.race(mode, hook, tool=tool, arguments=arguments)
-                    outcomes.append((bool(result.get("success")), len(transport.sent)))
-            self.assertEqual(outcomes[0], outcomes[1], (mode, hook.__name__))
-            self.assertEqual(outcomes[0], (True, 1))
-
     async def test_leases_are_single_use_session_bound_and_retired(self):
         gateway, transport = await self.gateway(PRIMARY, mode="B")
         coordinator = gateway._readmission_coordinator
@@ -1090,25 +911,6 @@ class GenerationLeaseTests(Harness):
         self.assertIsNone(coordinator.commit_route(retired, session_id=SESSION))
         self.assertIsNone(coordinator.acquire_route(TOOL, session_id=SESSION))
         self.assertEqual(transport.sent, [])
-
-    async def test_result_after_retirement_does_not_readmit_or_reexpose(self):
-        for mode in ("A", "B"):
-            with self.subTest(mode=mode):
-                gateway, transport = await self.gateway(PRIMARY, mode=mode)
-
-                async def drift():
-                    await self.reinitialize(gateway, transport, with_reader(PRIMARY, _drop("title")))
-
-                transport.during = drift
-                await call(gateway, TOOL, {"yaml_path": "recorder"})
-                self.assertEqual(len(transport.sent), 1)
-                self.assertNotIn(TOOL, self.exposed(gateway))
-                self.assertEqual(self.optional(gateway)[TOOL], "quarantined:optional_descriptor_fields_changed")
-                if mode == "B":
-                    decision = gateway._readmission_coordinator.generation_for(
-                        UpstreamSurface.HA_MCP).decision_for(TOOL)
-                    self.assertFalse(decision.disposition.admitted)
-                    self.assertIsNone(gateway._readmission_coordinator.acquire_route(TOOL, session_id=SESSION))
 
     async def test_stock_aggregate_stays_admitted_exact_while_the_reader_is_quarantined(self):
         for version in VERSIONS:
@@ -1205,6 +1007,9 @@ class InvariantTests(Harness):
                         self.assertEqual(len(profiles), 1)
 
     async def test_power_fan_and_dashboard_admission_are_unchanged(self):
+        # HAMCP-638: power and fan no longer admit a ha-mcp catalog or take a
+        # gateway authority token, so only the dashboard attestation can still
+        # move with the YAML reader's state; the removed pieces stay removed.
         for version in VERSIONS:
             catalogs = {
                 "stock": stock_catalog(version),
@@ -1215,23 +1020,15 @@ class InvariantTests(Harness):
             for name, tools in catalogs.items():
                 gateway, _ = await self.gateway(version, tools)
                 health = gateway.health_snapshot()
-                c = replace(gateway._transport.catalog) if hasattr(gateway, "_transport") else None
-                provider_results = []
                 for provider_type in (PowerProvider, FanProvider):
-                    try:
-                        provider_results.append(provider_type(None, lambda *a: "a").validate_catalog(
-                            signed._GatewayTransport(tools, version=version).catalog))
-                    except Exception as error:  # noqa: BLE001 - outcome comparison
-                        provider_results.append(type(error).__name__)
-                outcomes[name] = (
-                    tuple(provider_results),
-                    health["dashboard_attestation_status"],
-                    gateway.power_provider_authority_token(version),
-                )
-                del c
+                    self.assertFalse(hasattr(provider_type, "validate_catalog"))
+                for removed in ("power_provider_authority_token", "fan_provider_authority_token",
+                                "helper_provider_authority_token"):
+                    self.assertFalse(hasattr(gateway, removed), removed)
+                outcomes[name] = health["dashboard_attestation_status"]
             with self.subTest(version=version):
                 self.assertEqual(outcomes["admitted"], outcomes["quarantined"])
-                self.assertEqual(outcomes["admitted"][1:], outcomes["stock"][1:])
+                self.assertEqual(outcomes["admitted"], outcomes["stock"])
 
 
 # ---------------------------------------------------------------------------
@@ -1247,15 +1044,6 @@ class CoreTests(Harness):
     asyncSetUp = core_continuity.CoreContinuityTests.asyncSetUp
     runtime = core_continuity.CoreContinuityTests.runtime
     next_journal = core_continuity.CoreContinuityTests.next_journal
-
-    def test_the_reader_has_an_explicit_core_mapping(self):
-        self.assertEqual(delegated_requirements(TOOL), y.CORE_REQUIREMENTS)
-        self.assertEqual(DELEGATED_CORE_REQUIREMENTS[TOOL], ("core.basic_rest_read", "core.basic_websocket_read"))
-        # HAMCP-290: the retired delegated ha_get_hacs_info row is removed.
-        self.assertFalse(RETIRED_DELEGATED_READS & set(DELEGATED_CORE_REQUIREMENTS))
-        self.assertEqual(len(DELEGATED_CORE_REQUIREMENTS), 31 - len(RETIRED_DELEGATED_READS))
-        for sibling in y.ALL_SIBLING_TOOLS:
-            self.assertNotIn(sibling, DELEGATED_CORE_REQUIREMENTS)
 
     async def october_runtime(self, version):
         """A signed October Core (the 2026.10 device-record probe profile)."""
@@ -1293,56 +1081,6 @@ class CoreTests(Harness):
         core.configure(object(), source=Source(), release_registry=registry)
         await core.reconcile_once("startup")
         return core
-
-    async def test_both_supported_cores_admit_and_lease_each_read(self):
-        for core_version in ("2026.9.2", "2026.10.0", "2026.10.1"):
-            self.raw = self.signer.journal_raw(entries=[core_entry(core_version)])
-            for mode in ("A", "B"):
-                with self.subTest(core=core_version, mode=mode):
-                    core = (await self.runtime(core_version))[0] if core_version == "2026.9.2" \
-                        else await self.october_runtime(core_version)
-                    gateway, transport = await self.gateway(PRIMARY, mode=mode, core_runtime=core)
-                    self.assertIn(TOOL, self.exposed(gateway))
-                    result = await call(gateway, TOOL, {"yaml_path": "recorder"})
-                    self.assertTrue(result["success"], result)
-                    self.assertEqual(len(transport.sent), 1)
-                    health = core.health_snapshot()
-                    self.assertEqual((health["active_commit_count"], health["issued_lease_count"]), (0, 0))
-
-    async def test_unknown_core_withholds_the_reader_with_zero_calls(self):
-        core, _ = await self.runtime("2026.9.3")
-        for mode in ("A", "B"):
-            with self.subTest(mode=mode):
-                gateway, transport = await self.gateway(PRIMARY, mode=mode, core_runtime=core)
-                self.assertNotIn(TOOL, self.exposed(gateway))
-                health = gateway.health_snapshot()
-                self.assertIn(TOOL, {item["tool"] for item in health["core_withheld_tools"]})
-                self.assertEqual(self.optional(gateway)[TOOL], "withheld:core_unavailable")
-                self.assertEqual(transport.sent, [])
-
-    async def test_unmapped_reader_is_withheld_not_ungated(self):
-        core, _ = await self.runtime()
-        with patch.dict(DELEGATED_CORE_REQUIREMENTS):
-            del DELEGATED_CORE_REQUIREMENTS[TOOL]
-            gateway, transport = await self.gateway(PRIMARY, core_runtime=core)
-        self.assertNotIn(TOOL, self.exposed(gateway))
-        self.assertEqual(self.optional(gateway)[TOOL], "withheld:core_requirement_unmapped")
-        self.assertEqual(transport.sent, [])
-
-    async def test_core_retirement_before_dispatch_refuses_with_zero_calls(self):
-        core, _ = await self.runtime()
-        gateway, transport = await self.gateway(PRIMARY, core_runtime=core)
-        self.assertIn(TOOL, self.exposed(gateway))
-
-        async def retire():
-            self.raw = self.next_journal(entries=[], revocations=[core_revocation()])
-            self.assertTrue(await self.registry.refresh())
-
-        transport.between = retire
-        result = await call(gateway, TOOL, {"yaml_path": "recorder"})
-        self.assertFalse(result.get("success"), result)
-        self.assertEqual(transport.sent, [])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -27,7 +27,7 @@ exact preread and storage identity proof
   -> task-bound F3 locks
   -> exact compatibility, identity, and stale-hash preflight
   -> durable dispatch intent
-  -> exactly one ha_config_set_dashboard call
+  -> exactly one Core lovelace/config/save command (HAMCP-641)
   -> exact reread and full-result verification
   -> truthful terminal or manual-review outcome
 ```
@@ -35,6 +35,44 @@ exact preread and storage identity proof
 The proposal tool cannot write Home Assistant. Only `apply_change_plan` may
 cross the write boundary after the existing approval, integrity, policy,
 sequence, locking, and F3 checks pass.
+
+## Native Core save (HAMCP-641, release 2.16.0)
+
+HAMCP-641 replaces the delegated `ha_config_set_dashboard` setter with Core's
+own `lovelace/config/save` command. Where the sections below describe the
+`ha-mcp` setter, the upstream catalog admission, the best-practices receipt
+(`ha_get_skill_guide`) or the upstream `config_hash`, this section supersedes
+them. The lifecycle, the exact read-back, the locks, the non-atomic operator
+policy and the audit rules are unchanged.
+
+- Provider: `core_dashboard`, authority model `f3-dashboard-provider-authority-v2`,
+  argument model `exact_type_url_path_config_v1`. There is no delegated
+  provider behind it and no fallback to any other write route.
+- Admission: the compiled capability profile `core.dashboard_configuration_operation`
+  (with `core.dashboard_configuration_read`), admitted by verified capability
+  checks (ADR-025). No Core release is pinned. The profile is never excluded
+  and is reachable only from the governed approved-plan write.
+- The one send carries exactly `type`, `url_path` and a `config` dict, for one
+  existing storage dashboard. The default dashboard, YAML dashboards,
+  `lovelace/config/delete` and every other lovelace command stay never-sent.
+- Core takes no expected hash, and its `None` reply proves nothing. The save is
+  `verified=False` until the exact `lovelace/config` read-back of the raw
+  configuration matches the approved result. The pre-send checks re-read Core,
+  refuse a changed dashboard (`dashboard_changed_before_save`), and re-check
+  admission and dispatch authority after that re-read.
+- A failed or unknown send is never retried. Pre-send refusals carry
+  `provider_failure_kind: setter_not_sent`.
+- Both secret guards (key/shape and known-value) run on the raw pre-read
+  configuration; the 55,000-byte raw and result limits are unchanged.
+- The best-practices acknowledgement step is removed. `dashboard_integrity_analysis`
+  remains the content check and gates nothing.
+- Locks: `dashboard:<url_path>` and `home_assistant:core`. The `addon:<slug>`
+  lock of the delegated path is gone.
+- Plans made before HAMCP-641 (provider `upstream_dashboard`, tool
+  `ha_config_set_dashboard`, authority v1) cannot be approved or applied. They
+  are refused by name, `dashboard_plan_predates_native_save`, before any read
+  or send; the owner plans the change again.
+- Rollback is still unavailable (`rollback_available=False`).
 
 ## Exact upstream admission
 
@@ -316,6 +354,11 @@ identity, and governed planning fails before approval or setter dispatch.
 
 ## Exact provider evidence boundary
 
+Superseded for the governed write by **Native Core save (HAMCP-641)** above: the
+one send is Core `lovelace/config/save` with exactly `type`, `url_path` and
+`config`, with no config hash and no best-practices receipt. The text below
+describes the retired `ha-mcp` setter and is kept for the pre-641 record.
+
 The sole mutating invocation is exact `ha_config_set_dashboard` with:
 
 - exact `url_path`;
@@ -401,8 +444,8 @@ rollback authority. Recovery is exact readback and classification only.
 
 ## Audit and observability
 
-Audit and telemetry distinguish dashboard preread, best-practices read, setter
-dispatch, and verification. Bounded records may include the operation, target
+Audit and telemetry distinguish dashboard preread, save dispatch (before
+HAMCP-641 also the best-practices read), and verification. Bounded records may include the operation, target
 hash, compatibility entry, upstream identity/version, provider, dispatch
 count/status, result category, verification status, and fallback count.
 

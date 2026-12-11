@@ -1509,7 +1509,9 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIn("class SyntheticFan(FanEntity)", fan_source)
         self.assertIn("async def async_set_percentage", fan_source)
         lane = CONTRACT_PATH.read_text()
-        self.assertIn("await _run_typed_fan_contract(configured, core_runtime, read_gateway)", lane)
+        self.assertIn("await _run_typed_fan_contract(configured, core_runtime)", lane)
+        # HAMCP-638: the fan control reaches Core directly, never through ha-mcp.
+        self.assertIn("FanProvider.configured(configured, HomeAssistantRestClient(configured)", lane)
         self.assertIn('assert receipt["provider_attempt_count"] == 1', lane)
         self.assertIn('assert duplicate == receipt', lane)
         self.assertIn('assert readback.baseline["state"] == "off"', lane)
@@ -1602,20 +1604,32 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
             "ha_get_device",
             "ha_get_overview",
             "ha_search",
-            "ha_get_entity",
             "ha_get_entity_exposure",
         ):
             self.assertIn(f'"{tool_name}"', source)
+        # HAMCP-652: the retired delegated ha_get_entity is no consumer.
+        self.assertNotIn('"ha_get_entity"', source)
+        self.assertNotIn('"child_consumer_ha_get_entity"', source)
         self.assertIn('"config/device_registry/update"', source)
         self.assertIn('"config/area_registry/delete"', source)
         # HAMCP-501 W6: the count comes from Engineering source, and the
         # internal-only name is never listed by the delegated catalog.
-        self.assertIn("len(tools) == 27 - len(INTERNAL_ONLY_DELEGATED_READS),", source)
+        # HAMCP-652: the count is derived from the reviewed policy of the release
+        # under test (9.2.0: 27 reads - 1 internal-only - 9 retired = 17), never
+        # from a literal or a hard-coded exclusion list.
+        self.assertIn("== len(reviewed_reads)\n            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)", source)
+        self.assertIn("- len(reviewed_reads & RETIRED_DELEGATED_READS),", source)
+        self.assertIn(".by_version[UPSTREAM_VERSION]", source)
+        self.assertNotIn("== 27\n", source)
+        self.assertNotIn('RETIRED_DELEGATED_READS - {"ha_get_hacs_info"', source)
         self.assertIn("not INTERNAL_ONLY_DELEGATED_READS & set(tools),", source)
         self.assertIn('"internal_only_not_listed"', source)
+        self.assertIn('"retired_not_listed"', source)
         self.assertIn("if name == native_search.NAME:", source)
         self.assertIn('metadata.get("provider") == "engineering"', source)
-        self.assertIn('metadata.get("subcall_route") == "admitted"', source)
+        # HAMCP-643: no delegated sub-call route exists for native search; the
+        # constant is exactly "not_admitted" (Cursor r1 HAMCP643-R1-03).
+        self.assertIn('metadata.get("subcall_route") == "not_admitted"', source)
         # HAMCP-537 D-5: the domain-filtered search discloses no bodies.
         self.assertIn('and "config_bodies" not in metadata', source)
         self.assertIn('"child_effective_area"', source)
@@ -1679,8 +1693,9 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertIs(telemetry.core_dispatch_authorizer(), False)
         (configure,) = search.configure.call_args_list
         self.assertIs(configure.args[0], configured)
-        self.assertIsNone(configure.kwargs["reader_factory"]())
-        gateway.search_subcall_reader.assert_called_once_with()
+        self.assertEqual(set(configure.kwargs), {"session_factory"})
+        # HAMCP-643: the delegated page reader is never requested.
+        gateway.search_subcall_reader.assert_not_called()
 
     def test_native_search_without_a_lease_is_refused_before_the_tool(self):
         tool = SimpleNamespace(run=AsyncMock())
@@ -1789,7 +1804,11 @@ class RealHomeAssistantWorkflowGateTests(unittest.TestCase):
         self.assertEqual(contract._core_binding("2026.12.0"), dataclasses.replace(
             contract._core_binding("2026.11.3"),
             image_index_digest="sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6"))
-        for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3", "2026.12.0"):
+        # HAMCP-663: 2026.12.1 keeps the 2026.12.0 semantics (docs/evidence/hamcp663).
+        self.assertEqual(contract._core_binding("2026.12.1"), dataclasses.replace(
+            contract._core_binding("2026.12.0"),
+            image_index_digest="sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630"))
+        for version in ("2026.10.0", "2026.10.1", "2026.10.3", "2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1"):
             self.assertIs(expected(version), schema.CHILD_DEVICE_NAME_PARTS)
         # HAMCP-437 (I2b): the 2026.9.0-2026.9.3 bindings are retired, and HAMCP-444
         # retires 2026.9.4, so those Cores take the migration route like any

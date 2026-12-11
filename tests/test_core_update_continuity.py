@@ -52,8 +52,29 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         self.registry = CoreReleaseRegistry(enabled=True, public_key=self.signer.public_key_base64,
                                             cache_path=self.cache, fetcher=fetch, now=lambda: self.clock)
 
-    async def runtime(self, version="2026.9.2"):
-        source = ProjectedCoreSource(self.registry, version)
+    async def runtime(self, version="2026.9.2", *, dashboard_save=False):
+        if dashboard_save:
+            # HAMCP-641: the runtime-only dashboard save profile needs its own
+            # signed reference, like the typed-operation profiles.
+            self.raw = self.signer.journal_raw(
+                entries=[core_entry(version, dashboard_save=True)])
+        source = ProjectedCoreSource(
+            self.registry, version, dashboard_save=dashboard_save)
+        runtime = CoreRuntime()
+        runtime.configure(object(), source=source, release_registry=self.registry)
+        await runtime.reconcile_once("startup")
+        return runtime, source
+
+    async def typed_runtime(self, version="2026.9.3"):
+        """A signed runtime whose entry carries the typed-operation capabilities.
+
+        The plain ``runtime()`` admits the 17 base profiles only; a new fan or
+        power request needs the signed ``core.typed_*_operation`` reference
+        (HAMCP-638, S2 A) and never takes the unsigned 2026.9.2 branch.
+        """
+        self.raw = self.signer.journal_raw(
+            entries=[core_entry(version, typed_operations=True)])
+        source = ProjectedCoreSource(self.registry, version, typed_operations=True)
         runtime = CoreRuntime()
         runtime.configure(object(), source=source, release_registry=self.registry)
         await runtime.reconcile_once("startup")
@@ -208,7 +229,7 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         from tests.test_ha_core_2026_9_integration import _CoreBoundDashboardOperation
         from ha_mcp_engineering.f3_runtime.runtime import _CoreDispatchAuthorityGuard, _CoreVerificationAdapter
         from ha_mcp_engineering.request_context import current_telemetry
-        runtime, source = await self.runtime()
+        runtime, source = await self.runtime(dashboard_save=True)
         prepared = _CoreBoundDashboardOperation()
         guard = _CoreDispatchAuthorityGuard(runtime, datetime.now(timezone.utc).isoformat())
         authority = await guard.acquire(prepared, object())
@@ -472,11 +493,11 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         # 2026-11-08) and never exposed. HAMCP-501 W6 (G1, as relayed by the
         # architect): the delegated ha_search is internal-only, so 28 matched
         # reads expose 26.
-        self.assertEqual(len(tools), 26)
+        self.assertEqual(len(tools), 17)  # HAMCP-652: the retired delegated reads leave 17 exposed; ruling A: ha_config_get_script stays delegated (kept until 2.17)
         self.assertNotIn("ha_get_hacs_info", tools)
         self.assertNotIn("ha_search", tools)
         self.assertIn("ha_search", gateway._internal)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 130)  # HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(tools), 133)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-501 W6: + native ha_search, - delegated ha_search; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445 + HAMCP-591: + scenes, labels, categories, groups, helpers, dashboard resources, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652: the retired delegated reads leave 17 exposed; ruling A: ha_config_get_script stays delegated (kept until 2.17); HAMCP-621: + list_themes
         self.assertNotIn("ha_get_operation_status", tools)
         result = json.loads(await tools["ha_get_state"].run(dict(STATE_ARGUMENTS)))
         self.assertTrue(result["success"])

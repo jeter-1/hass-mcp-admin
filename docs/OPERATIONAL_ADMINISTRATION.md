@@ -17,6 +17,83 @@ existing proposal-only persistence boundary; invalid catalog, response, or
 identity evidence stops before persistence, and planning dispatches nothing.
 Beta 13's secure dependency pins and strict audit remain unchanged.
 
+## Native reload, restart and backup (HAMCP-644, release 2.16.0)
+
+Reload of one reviewed domain, Home Assistant restart and full-backup create
+no longer use ha-mcp. The sections below that name `ha_reload_core`,
+`ha_restart` and `ha_manage_backup` describe the earlier providers; they still
+document the persisted plan shapes the upgrade must recognise, but nothing in
+this build dispatches them. Their provider identity is the code-owned
+`direct_home_assistant_operational` provider (contract
+`direct-ha-operational-v1`, slug `home-assistant-core`), constructed like the
+direct helper-state provider: there is no release registry, catalog, add-on
+inventory or `ha_get_app` read behind it.
+
+Core's own WebSocket API receives one closed payload per operation:
+
+| Operation | Payload |
+| --- | --- |
+| reload | `call_service` `<domain>.reload` for `automation`, `script`, `input_boolean` or `input_number`; no service data, no target, no `entry_id` |
+| Home Assistant restart | `call_service` `homeassistant.restart`; no service data |
+| full backup | `backup/generate` to one local agent (`hassio.local` when present, else `backup.local`), Home Assistant only, no database; the password is Core's own default backup password (HAMCP-644 does not accept or invent one) |
+
+Dispatch order is the same at every send: all reads and payload decisions
+first; `before_dispatch`, whose failure propagates and proves nothing was sent;
+`mark_provider_send()` at the send boundary; then one send, never retried. A
+failure after that boundary that is not a Core response is
+`indeterminate_dispatch`; a Core response that refuses is
+`operation_rejected`. A client that proves the frame was never written is a
+`permission_failure` with nothing dispatched.
+
+### Home Assistant restart verification (HAMCP-644, D24)
+
+Core 2026.12.0 never answers the restart call (its stop handler runs inside
+the call), so a Core response is neither expected nor required. A native
+restart is `verified` only when all of these hold:
+
+1. the send is confirmed: a send time was recorded when the one dispatch was
+   handed to the Core connection, or a Core response arrived. The durable
+   intent alone proves authorization, not the send, so a crash after the
+   intent, or a connection that failed before the call, is never a confirmed
+   send;
+2. an outage was observed after the dispatch and inside the plan's restart
+   deadline, then Core reconnected;
+3. Core's own logbook holds one `homeassistant` entry with message `started`
+   and no `entity_id`, dated after the send and no later than the deadline;
+4. the Core identity read is unchanged and the configuration validates.
+
+The start entry comes from one bounded, read-only, unfiltered GET of the
+registered `/logbook` route per verification poll. It is never retried and
+never falls back. The window opens at the recorded send time (kept in memory
+and persisted with the task), not at the earlier intent, so an entry written
+between the intent and the send cannot count. The recorded time is taken from
+the frame-written signal: the Core WebSocket client marks it directly after the
+command frame is written, so a connection that fails before the frame leaves
+records no send time and the restart stays unverified. The signal does not
+prove that Core received the frame. A native restart does not compare the
+upstream version, the upstream catalog or the registered and delegated tool
+counts (both derive from the catalog) at any point, so removing, quarantining
+or losing every delegated tool neither blocks its preflight nor holds its
+verification pending; it still compares Engineering's own version, build and
+Engineering tool count, Core identity, configuration validity and storage
+health. Only `restart_addon` keeps the exact catalog gate. Two to five start entries in the window count as found using the
+earliest. More than five start entries, more than 2000 logbook entries, a
+non-list reply, a non-object entry, a matching entry whose `when` does not
+parse as an aware timestamp, a missing window, or a transport failure is
+`unverified`: the plan stays `pending` with `restart_evidence` mismatched,
+never a false pass. A busy logbook window therefore delays verification
+rather than weakening it. This was proven on one restart of a default
+install (Core 2026.12.0, `scripts/core_operational_local.py`).
+
+The add-on restart (`restart_addon`) is unchanged: it stays on ha-mcp until the
+2.17 add-on build, and that provider is disclosed in plan and audit evidence.
+The lifecycle provider's only remaining operation is `restart_addon`.
+
+Upgrade note: a plan written before this build that was never dispatched for
+reload, restart or backup carries ha-mcp provider evidence. It fails closed at
+preflight (it cannot match native evidence) and must be re-planned. Plans that
+already dispatched keep their recorded evidence and recover normally.
+
 ## Beta 11 bounded restart reconciliation
 
 Restart recovery uses the durable task's persisted
@@ -35,7 +112,8 @@ readback-only and cannot dispatch or redispatch a restart.
 
 The accepted 2.1A lifecycle retains four public proposal tools:
 `create_backup_plan`, `create_reload_plan`, `create_addon_restart_plan`, and
-`create_home_assistant_restart_plan`. All four reuse
+`create_home_assistant_restart_plan`. HAMCP-644 adds a fifth,
+`create_config_entry_reload_plan` (see below). All five reuse
 `get_change_plan`, `list_change_plans`, `approve_change_plan`, and
 `apply_change_plan`. Planning, approval, dispatch, and verification remain
 separate lifecycle steps.
@@ -253,8 +331,8 @@ tool, such as the `ha_config_set_helper` rewrite by the `ha_mcp_tools`
 component on 9.2.0, is recorded in provider health (`catalog_admission`) and
 is not a rejection (HAMCP-436). Start, stop, install, uninstall, update,
 configuration mutation, proxy calls, arbitrary provider arguments,
-`reload_all`, config-entry reload, and generic service calls remain
-unreachable. There is no fallback.
+`reload_all`, and generic service calls remain unreachable. Config-entry
+reload is reachable only through `create_config_entry_reload_plan`. There is no fallback.
 
 `create_reload_plan` accepts only `automation`, `script`, `input_boolean`, or
 `input_number`. Planning checks the exact service, reads the selected domain,
@@ -263,6 +341,21 @@ Apply repeats validation and service discovery immediately before dispatch.
 Verification requires Home Assistant connectivity, valid configuration, the
 exact service, and a readable domain state inventory. An empty domain is valid
 when the inventory itself is readable.
+
+`create_config_entry_reload_plan` (HAMCP-644, D22) takes one exact config entry
+id (alphanumeric, 20 to 40 characters; Core mints upper-case ULIDs, older entries lowercase uuid hex: `^[A-Za-z0-9]{20,40}$`) and, after
+approval, sends exactly one `homeassistant.reload_config_entry` call with that
+`entry_id` and no other service data. Planning reads the entry
+(`config_entries/get_single`) and refuses an unknown entry, a disabled entry,
+and an ignored entry. The plan binds the entry id, its integration domain, its
+source and the exact service; the entry's state and title are shown as
+informational baseline only and are not part of the bound identity. Verification
+reads the entry back: `loaded` is verified, `setup_in_progress` and
+`setup_retry` stay pending, every other state fails, and a removed entry fails.
+The call is never repeated after dispatch. Without the native operational
+provider the tool refuses with `provider_unavailable`. Core behavior facts come
+from the 2026.11.3 source; 2026.12.0 source was not available when this was
+written.
 
 `create_addon_restart_plan` binds approval to one installed add-on slug, name,
 version, state, and exact provider contract. Apply rejects changed identity.
@@ -355,7 +448,9 @@ evidence sources. Later successful Core identity readback adds
 plus identity, validation, runtime, storage, upstream, dependency, and
 fallback evidence without replacing the outage.
 Dispatch confirmation plus outage plus reconnection are all required; a
-provider response or current availability alone remains pending. No optional
+provider response or current availability alone remains pending. Since
+HAMCP-644 a native restart additionally requires Core's own `started` logbook
+entry (see Home Assistant restart verification, D24). No optional
 entity such as `sensor.uptime` is part of this contract.
 
 Recovery may complete after the observation deadline or normal plan expiry

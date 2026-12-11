@@ -40,7 +40,7 @@ HAMCP582_REPLACED_TEXT = {
             "    home_assistant_timezone is null.",
             " metadata.timestamp_format and\n"
             "    metadata.note say which of the two applies.\n"
-            "    entity_id may also be a list of up to 50 ids (duplicates read once),\n"
+            "    entity_id may also be a list of up to 100 ids (duplicates read once),\n"
             "    which returns data {success, count, states: {entity_id: state}}; ids\n"
             "    that do not exist are listed in errors as {entity_id} with partial\n"
             "    true. When none exists the call fails with entity_not_found, naming the\n"

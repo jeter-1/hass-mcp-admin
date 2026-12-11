@@ -17,6 +17,7 @@ import logging
 from pathlib import Path
 import sys
 import tempfile
+import traceback
 from types import MappingProxyType
 from typing import Any, NamedTuple
 from urllib.error import HTTPError
@@ -76,9 +77,8 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
 from ha_mcp_engineering.governance.task_models import (  # noqa: E402
     ExecutionTaskState,
 )
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    OperationalBackupProviderError,
-    ReviewedOperationalBackupProvider,
+from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeOperationalProvider,
 )
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     OperationalLifecycleProviderError,
@@ -100,6 +100,13 @@ from ha_mcp_engineering.upstream_tool_policy import (  # noqa: E402
     runtime_description_fingerprint,
     schema_fingerprint,
 )
+from ha_mcp_engineering.providers.upstream_read_gateway import ALIAS_PREFIX  # noqa: E402
+from ha_mcp_engineering.skill_library import (  # noqa: E402
+    SKILL_ENTRY,
+    SKILL_NAME,
+    shipped as shipped_skill_library,
+)
+from ha_mcp_engineering.tools import skill_guide as native_skill_guide  # noqa: E402
 from ha_mcp_engineering.version import SERVER_VERSION  # noqa: E402
 from ha_mcp_engineering.request_context import current_request_id  # noqa: E402
 
@@ -155,6 +162,75 @@ def engineering_expectation(
     )
 
 
+def optional_wire_names(
+    optional_exposed: frozenset[str], base_names: frozenset[str] | set[str]
+) -> frozenset[str]:
+    """The names an admitted optional reader is advertised under (HAMCP-642).
+
+    A reader whose name an Engineering-native tool owns is exposed under the
+    ``ha_mcp__`` alias; one with no native twin keeps its own name.
+    """
+
+    return frozenset(
+        f"{ALIAS_PREFIX}{name}" if name in base_names else name
+        for name in optional_exposed
+    )
+
+
+def automatic_wire_names(
+    automatic: frozenset[str] | set[str], base_names: frozenset[str] | set[str]
+) -> dict[str, str]:
+    """The name each automatic delegated read is advertised under (HAMCP-640).
+
+    The gateway exposes a read whose public name an Engineering-native tool
+    owns under the ``ha_mcp__`` alias (the HAMCP-642 collision rule); one with
+    no native twin keeps its own name. ``ha_get_skill_guide`` is native from
+    HAMCP-640, so the reviewed upstream reader stays reachable only as
+    ``ha_mcp__ha_get_skill_guide``.
+    """
+
+    return {
+        name: f"{ALIAS_PREFIX}{name}" if name in base_names else name
+        for name in automatic
+    }
+
+
+def native_skill_guide_problem(
+    value: dict[str, Any], *, skill: str, file: str, library: Any
+) -> str | None:
+    """Why a plain-name ``ha_get_skill_guide`` reply is not the native serving.
+
+    ``None`` when the reply is Engineering-native, dispatched nothing to an
+    upstream and carries exactly the bytes the pinned manifest lists.
+    """
+
+    if value.get("success") is not True:
+        return "native skill guide did not succeed"
+    metadata = value.get("metadata") or {}
+    if metadata.get("provider") != "engineering":
+        return "native skill guide provider is not engineering"
+    if metadata.get("fallback") != "none" or metadata.get("fallback_occurred") is not False:
+        return "native skill guide reported a fallback"
+    if metadata.get("upstream_calls") != 0:
+        return "native skill guide reported an upstream call"
+    shipped_skill = library.skill(skill)
+    entry = shipped_skill.file(file) if shipped_skill else None
+    if entry is None:
+        return "pinned manifest does not list the skill file"
+    contents = find_values(value, "content")
+    digests = find_values(value, "sha256")
+    if len(contents) != 1 or not isinstance(contents[0], str):
+        return "native skill guide returned no single content value"
+    served = contents[0].encode("utf-8")
+    if hashlib.sha256(served).hexdigest() != entry.sha256:
+        return "served bytes differ from the pinned manifest digest"
+    if served != entry.text.encode("utf-8"):
+        return "served bytes differ from the pinned manifest text"
+    if digests != [entry.sha256]:
+        return "served digest differs from the pinned manifest"
+    return None
+
+
 def retired_exposed_names(policy: Any, retired_upstream: frozenset[str]) -> set[str]:
     """Policy read routes whose upstream read the image under test retired."""
 
@@ -163,6 +239,73 @@ def retired_exposed_names(policy: Any, retired_upstream: frozenset[str]) -> set[
         for entry in policy.tools
         if entry.is_read_route and entry.upstream_name in retired_upstream
     }
+
+
+def optional_reader_split(
+    expected_upstream_version: str, optional_on_wire: frozenset[str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """``(optional_exposed, prohibited_optional)`` for the optional names on the wire.
+
+    HAMCP-652: the optional ``ha_config_get_yaml`` reader is a retired delegated
+    read, so it is never exposed, and it is not "prohibited" either: its public
+    name is the Engineering-native tool, which is advertised. What must be absent
+    is its delegated route under the ``ha_mcp__`` alias, which
+    ``check_advertised_names`` requires for every retired upstream name. The
+    prohibited set is the file siblings (never callable under any name).
+    """
+
+    exposed = frozenset(
+        name
+        for name in optional_on_wire
+        if name == upstream_yaml_reader.TOOL_NAME
+        and name not in RETIRED_DELEGATED_READS
+        and upstream_yaml_reader.OPTIONAL_TOOL_DISPOSITIONS.get(
+            expected_upstream_version
+        )
+        == "admitted"
+    )
+    return exposed, frozenset(optional_on_wire - exposed - RETIRED_DELEGATED_READS)
+
+
+def check_advertised_names(
+    names: set[str],
+    *,
+    base_names: set[str] | frozenset[str],
+    automatic_wire: frozenset[str],
+    optional_wire: frozenset[str],
+    prohibited_optional: frozenset[str],
+    retired: set[str],
+    retired_upstream: frozenset[str],
+) -> None:
+    """The catalog Engineering advertises is exactly the reviewed one (HAMCP-652)."""
+
+    require(optional_wire <= names, "admitted optional reader is not advertised")
+    require_absent(
+        prohibited_optional & names,
+        "a prohibited optional file sibling became callable",
+    )
+    # A retired read whose public name an Engineering-native tool owns
+    # (ha_get_skill_guide, ha_config_get_yaml) stays listed as that native tool;
+    # what must be absent is the delegated route, under its own name or alias.
+    require_absent(
+        (retired - set(base_names)) & names,
+        "a retired delegated read is advertised",
+    )
+    require_absent(
+        {f"{ALIAS_PREFIX}{name}" for name in retired} & names,
+        "a retired delegated read is advertised under its alias",
+    )
+    require_absent(
+        {f"{ALIAS_PREFIX}{name}" for name in retired_upstream} & names,
+        "a retired optional or unmatched delegated read is aliased",
+    )
+    expected_names = set(base_names) | automatic_wire | optional_wire
+    if names != expected_names:
+        raise AcceptanceFailure(
+            "unexpected tool exposed",
+            observed={"unexpected": names - expected_names},
+            expected={"missing": expected_names - names},
+        )
 
 
 def internal_only_exposed_names(
@@ -194,9 +337,10 @@ ADMITTED_LIFECYCLE_PROBE_EXPECTATIONS = MappingProxyType(
                 "entry_id": "ha-mcp-v9.2.0-9de5bf6c",
                 "tools": MappingProxyType(
                     {
-                        "controlled_reload": ("ha_reload_core",),
+                        # HAMCP-644: reload, Home Assistant restart and
+                        # backup no longer dispatch through ha-mcp; only the
+                        # add-on restart keeps an upstream tool contract.
                         "restart_addon": ("ha_get_app", "ha_manage_app"),
-                        "restart_home_assistant": ("ha_restart",),
                     }
                 ),
             }
@@ -351,10 +495,7 @@ class _HeldDispositionRecordingTransport(McpReadGatewayTransport):
             self.validator_invoked = True
             try:
                 catalog_validator(catalog)
-            except (
-                OperationalBackupProviderError,
-                OperationalLifecycleProviderError,
-            ) as exc:
+            except OperationalLifecycleProviderError as exc:
                 self.validator_refusal_category = exc.category
                 self.validator_refusal_dispatched = exc.dispatched
                 raise
@@ -373,54 +514,25 @@ async def held_operational_provider_acceptance(
     endpoint: str,
     fixture_stats_url: str,
     settings: Settings,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Exercise each operational provider as its registry row disposes it.
+) -> dict[str, Any]:
+    """Exercise the lifecycle provider as its registry row disposes it.
 
     A held provider must refuse before any tool call. Where the row admits
     lifecycle (HAMCP-401 Phase 1: 9.2.0), the lifecycle probe must instead
     bind the reviewed contracts of the real image, again with no dispatch.
+
+    HAMCP-644: the held-backup lane is removed. Backup create no longer goes
+    through ha-mcp for any release, so there is no ha-mcp backup disposition
+    to hold; ``inspect_operational_backup`` proves the native backup path.
     """
 
-    dispositions = {
-        surface: release.provider_disposition(surface)
-        for surface in ("backup", "lifecycle")
-    }
+    disposition = release.provider_disposition("lifecycle")
     require(
-        dispositions["backup"] == "held"
-        and dispositions["lifecycle"] in {"held", "admitted"},
+        disposition in {"held", "admitted"},
         "unreviewed operational provider authority was not held",
     )
-    lifecycle_held = dispositions["lifecycle"] == "held"
+    lifecycle_held = disposition == "held"
     before = fixture_stats(fixture_stats_url)
-    backup_transport = _HeldDispositionRecordingTransport(
-        endpoint,
-        timeout_seconds=30.0,
-        client_version=SERVER_VERSION,
-    )
-    backup = ReviewedOperationalBackupProvider()
-    backup.configure(
-        settings,
-        transport=backup_transport,
-    )
-    backup_dispatch_prepared = False
-
-    async def prepare_backup_dispatch() -> None:
-        nonlocal backup_dispatch_prepared
-        backup_dispatch_prepared = True
-
-    try:
-        await backup.create_full_backup(
-            "Exact held 8.4.1 backup",
-            before_dispatch=prepare_backup_dispatch,
-        )
-    except OperationalBackupProviderError as exc:
-        require(
-            exc.dispatched is False,
-            "held backup provider did not fail before dispatch",
-        )
-    else:
-        raise AcceptanceFailure("held backup provider became actionable")
-
     if lifecycle_held:
         lifecycle_transport = _HeldDispositionRecordingTransport(
             endpoint,
@@ -450,29 +562,6 @@ async def held_operational_provider_acceptance(
             )
         else:
             raise AcceptanceFailure("held lifecycle provider became actionable")
-    else:
-        lifecycle_result = await admitted_lifecycle_probe_acceptance(
-            release,
-            endpoint=endpoint,
-            settings=settings,
-        )
-
-    backup_health = backup.health_snapshot()
-    require(
-        backup_transport.validator_invoked
-        and backup_transport.validator_refusal_category
-        == "provider_held"
-        and backup_transport.validator_refusal_dispatched is False,
-        "backup provider did not enforce the held release disposition",
-    )
-    require(
-        backup_health.get("request_count") == 1
-        and backup_health.get("dispatch_count") == 0
-        and backup_health.get("fallback_count") == 0
-        and backup_dispatch_prepared is False,
-        "held backup provider accounting changed",
-    )
-    if lifecycle_held:
         lifecycle_health = lifecycle.health_snapshot()
         require(
             lifecycle_transport.validator_invoked
@@ -496,13 +585,19 @@ async def held_operational_provider_acceptance(
         )
         lifecycle_result = {
             "status": "quarantined",
-            "provider_disposition": dispositions["lifecycle"],
+            "provider_disposition": disposition,
             "provider_attempt_count": 1,
             "provider_dispatch_count": sum(
                 (lifecycle_health.get("dispatch_counts") or {}).values()
             ),
             "fallback_count": lifecycle_health.get("fallback_count"),
         }
+    else:
+        lifecycle_result = await admitted_lifecycle_probe_acceptance(
+            release,
+            endpoint=endpoint,
+            settings=settings,
+        )
     after = fixture_stats(fixture_stats_url)
     require(
         before.get("rest_reads") == after.get("rest_reads")
@@ -514,18 +609,7 @@ async def held_operational_provider_acceptance(
         == after.get("websocket_mutations"),
         "held operational provider reached Home Assistant",
     )
-    return (
-        {
-            "status": "quarantined",
-            "provider_disposition": dispositions["backup"],
-            "provider_attempt_count": 1,
-            "provider_dispatch_count": backup_health.get(
-                "dispatch_count"
-            ),
-            "fallback_count": backup_health.get("fallback_count"),
-        },
-        lifecycle_result,
-    )
+    return lifecycle_result
 
 
 async def admitted_lifecycle_probe_acceptance(
@@ -851,20 +935,157 @@ def expected_successful_delegated_calls(
     return total_calls - operational_error_calls
 
 
+MAX_OBSERVED_CHARS = 600
+MAX_OBSERVED_ITEMS = 24
+MAX_OBSERVED_STRING_CHARS = 96
+# A failure keeps strings this long until an output sink redacts and then cuts
+# them, so a secret is replaced whole before any cut can leave its prefix.
+MAX_HELD_STRING_CHARS = 4096
+
+
+def redact_secrets(text: str, secrets: tuple[str, ...]) -> str:
+    """Replace every secret, longest first, so a long one is not left as a stub."""
+
+    for secret in sorted({item for item in secrets if item}, key=len, reverse=True):
+        text = text.replace(secret, "[redacted]")
+    return text
+
+
+def _bounded_value(
+    value: Any,
+    *,
+    depth: int = 0,
+    secrets: tuple[str, ...] = (),
+    max_string: int = MAX_OBSERVED_STRING_CHARS,
+) -> Any:
+    """A bounded, secret-free rendering of an observed or expected value.
+
+    Only names, counts, booleans and short strings the script itself derives are
+    passed here; anything else is reduced to its type name. Secrets are replaced
+    in each string before it is cut to ``max_string``.
+    """
+
+    def text(item: str) -> str:
+        return redact_secrets(item, secrets)[:max_string]
+
+    def nested(item: Any) -> Any:
+        return _bounded_value(
+            item, depth=depth + 1, secrets=secrets, max_string=max_string
+        )
+
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return text(value)
+    if isinstance(value, (set, frozenset)):
+        return sorted(nested(item) for item in value)[:MAX_OBSERVED_ITEMS]
+    if isinstance(value, (list, tuple)):
+        return [nested(item) for item in value[:MAX_OBSERVED_ITEMS]]
+    if isinstance(value, dict) and depth < 2:
+        return {
+            text(str(key)): nested(item)
+            for key, item in sorted(value.items(), key=lambda row: str(row[0]))[
+                :MAX_OBSERVED_ITEMS
+            ]
+        }
+    return type(value).__name__
+
+
 class AcceptanceFailure(RuntimeError):
     def __init__(
         self,
         message: str,
         *,
         diagnostics: dict[str, Any] | None = None,
+        observed: Any = None,
+        expected: Any = None,
     ) -> None:
-        super().__init__(message[:MAX_FAILURE_MESSAGE_CHARS])
+        super().__init__(message[:MAX_HELD_STRING_CHARS])
         self.diagnostics = diagnostics or {}
+        self.observed = _bounded_value(observed, max_string=MAX_HELD_STRING_CHARS)
+        self.expected = _bounded_value(expected, max_string=MAX_HELD_STRING_CHARS)
 
 
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise AcceptanceFailure(message)
+
+
+def require_equal(observed: Any, expected: Any, message: str) -> None:
+    """``require(observed == expected)`` that reports both sides on failure."""
+
+    if observed != expected:
+        raise AcceptanceFailure(message, observed=observed, expected=expected)
+
+
+def require_absent(observed: Any, message: str) -> None:
+    """Require an empty collection; the failure names what was present."""
+
+    if observed:
+        raise AcceptanceFailure(message, observed=observed, expected=[])
+
+
+def failure_location(exc: BaseException) -> str | None:
+    """``file:line`` of the innermost frame in this script, or ``None``."""
+
+    here = Path(__file__).name
+    location = None
+    for frame in traceback.extract_tb(exc.__traceback__):
+        if Path(frame.filename).name == here:
+            location = f"{here}:{frame.lineno}"
+    return location
+
+
+def endpoint_secrets(*endpoints: str) -> tuple[str, ...]:
+    """Every endpoint and each of its path segments, longest first.
+
+    The access secret rides in an endpoint's path, so none of these may print.
+    """
+
+    values: set[str] = set()
+    for endpoint in endpoints:
+        values.add(endpoint)
+        values.update(
+            segment
+            for segment in urlsplit(endpoint).path.split("/")
+            if len(segment) >= 8
+        )
+    return tuple(sorted(values, key=len, reverse=True))
+
+
+def failure_line(
+    exc: BaseException,
+    *,
+    secrets: tuple[str, ...] = (),
+) -> str:
+    """One bounded line naming the failing check, safe for a public job log."""
+
+    leaves = _exception_leaves(exc)
+    acceptance = next(
+        (item for item in leaves if isinstance(item, AcceptanceFailure)), None
+    )
+    leaf = acceptance if acceptance is not None else (leaves[0] if leaves else exc)
+    parts = [f"acceptance check failed at {failure_location(leaf) or 'unknown'}"]
+    if acceptance is not None:
+        parts.append(redact_secrets(str(acceptance), secrets)[:MAX_FAILURE_MESSAGE_CHARS])
+        if acceptance.observed is not None or acceptance.expected is not None:
+            for label, value in (
+                ("observed", acceptance.observed),
+                ("expected", acceptance.expected),
+            ):
+                rendered = json.dumps(
+                    _bounded_value(value, secrets=secrets),
+                    sort_keys=True,
+                    default=str,
+                )
+                parts.append(f"{label}={rendered[:MAX_OBSERVED_CHARS]}")
+    else:
+        parts.append(
+            "execution failure: "
+            + ",".join(sorted({type(item).__name__[:64] for item in leaves})[:8])
+        )
+    line = redact_secrets(" | ".join(parts), secrets)
+    return line[: MAX_FAILURE_MESSAGE_CHARS + 2 * MAX_OBSERVED_CHARS]
 
 
 def upstream_wire_arguments(
@@ -920,7 +1141,9 @@ def _exception_leaves(exc: BaseException) -> list[BaseException]:
     return [exc]
 
 
-def _bounded_failure_result(exc: BaseException) -> dict[str, Any]:
+def _bounded_failure_result(
+    exc: BaseException, *, secrets: tuple[str, ...] = ()
+) -> dict[str, Any]:
     leaves = _exception_leaves(exc)
     acceptance = next(
         (item for item in leaves if isinstance(item, AcceptanceFailure)),
@@ -937,7 +1160,7 @@ def _bounded_failure_result(exc: BaseException) -> dict[str, Any]:
             else "acceptance_execution_failure"
         ),
         "message": (
-            str(acceptance)[:MAX_FAILURE_MESSAGE_CHARS]
+            redact_secrets(str(acceptance), secrets)[:MAX_FAILURE_MESSAGE_CHARS]
             if acceptance is not None
             else "The bounded exact-image acceptance did not complete."
         ),
@@ -947,6 +1170,14 @@ def _bounded_failure_result(exc: BaseException) -> dict[str, Any]:
     }
     if governance is not None:
         failure["error_code"] = governance.code.value
+    location = failure_location(acceptance or (leaves[0] if leaves else exc))
+    if location is not None:
+        failure["check_location"] = location
+    if acceptance is not None and (
+        acceptance.observed is not None or acceptance.expected is not None
+    ):
+        failure["observed"] = _bounded_value(acceptance.observed, secrets=secrets)
+        failure["expected"] = _bounded_value(acceptance.expected, secrets=secrets)
     return {
         "result": "FAIL",
         "failure": failure,
@@ -1512,8 +1743,6 @@ def _partial_reason_codes(data: dict[str, Any]) -> list[list[Any]]:
 async def inspect_native_search(
     session: ClientSession,
     fixture_stats_url: str,
-    *,
-    subcall_admitted: bool,
 ) -> dict[str, Any]:
     """Engineering's native ha_search, checked in its own health bracket.
 
@@ -1523,7 +1752,6 @@ async def inspect_native_search(
     read; the audit keeps each outcome; and no fallback occurs.
     """
 
-    expected_route = "admitted" if subcall_admitted else "not_admitted"
     health_before = decode_tool_result(
         await session.call_tool("get_server_health", {}),
         context="engineering_health_before_native_search",
@@ -1560,7 +1788,9 @@ async def inspect_native_search(
             f"native ha_search {label} fallback mismatch",
         )
         require(
-            metadata.get("subcall_route") == expected_route,
+            # HAMCP-643: flow-helper rows are native; no sub-call route is
+            # admitted (the key stays until tools/search.py drops it).
+            metadata.get("subcall_route") == "not_admitted",
             f"native ha_search {label} sub-call route mismatch",
         )
         require(
@@ -1947,6 +2177,9 @@ async def inspect_engineering(
                 "ha_search" not in automatic,
                 "delegated ha_search is still automatically exposed",
             )
+            # HAMCP-640: a read whose public name a native tool owns is
+            # advertised, called and annotated under its ha_mcp__ alias.
+            wire_names = automatic_wire_names(automatic, base_names)
             held = {
                 entry.exposed_name
                 for entry in policy.tools
@@ -1974,8 +2207,9 @@ async def inspect_engineering(
             expected_error_tools = {
                 expected["tool"] for expected in error_call_contracts.values()
             }
-            require(
-                set(delegated_read_calls) | expected_error_tools == automatic,
+            require_equal(
+                set(delegated_read_calls) | expected_error_tools,
+                automatic,
                 "the exact-image harness does not exercise every admitted read",
             )
             expected_operational_error_calls = sum(
@@ -1998,12 +2232,13 @@ async def inspect_engineering(
                 ),
                 None,
             )
-            if not base_names <= names or not automatic <= names:
+            automatic_wire = frozenset(wire_names.values())
+            if not base_names <= names or not automatic_wire <= names:
                 raise AcceptanceFailure(
                     "The first accepted Engineering catalog is incomplete.",
                     diagnostics=_bounded_catalog_diagnostics(
                         health_before,
-                        expected_names=base_names | automatic,
+                        expected_names=base_names | automatic_wire,
                         observed_names=names,
                         readiness=readiness,
                     ),
@@ -2011,15 +2246,18 @@ async def inspect_engineering(
             require(not held & names, "held-for-canary tool became callable")
             require("ha_get_logs" not in names, "raw log delegation is reachable")
             require("ha_call_service" not in names, "write-classified tool is advertised")
-            require(optional_exposed <= names, "admitted optional reader is not advertised")
-            require(
-                not prohibited_optional & names,
-                "a prohibited optional file sibling became callable",
-            )
-            require(not retired & names, "a retired delegated read is advertised")
-            require(
-                len(names) == len(base_names | automatic | optional_exposed),
-                "unexpected tool exposed",
+            # HAMCP-642: the native ha_config_get_yaml owns the public name until
+            # the delegated route is retired, so the admitted upstream reader is
+            # exposed under the alias.
+            optional_wire = optional_wire_names(optional_exposed, base_names)
+            check_advertised_names(
+                names,
+                base_names=base_names,
+                automatic_wire=automatic_wire,
+                optional_wire=optional_wire,
+                prohibited_optional=prohibited_optional,
+                retired=retired,
+                retired_upstream=expectation.retired_upstream,
             )
             # HAMCP-501 W6: the native tool's own schema and annotations.
             native_search_tool = advertised_by_name.get("ha_search") or {}
@@ -2049,7 +2287,9 @@ async def inspect_engineering(
                     or entry.exposed_name in internal
                 ):
                     continue
-                annotations = advertised_by_name[entry.exposed_name].get("annotations", {})
+                annotations = advertised_by_name[
+                    wire_names.get(entry.exposed_name, entry.exposed_name)
+                ].get("annotations", {})
                 expected_annotations = {
                     "readOnlyHint": entry.reviewed_annotations.read_only,
                     "destructiveHint": entry.reviewed_annotations.destructive,
@@ -2077,7 +2317,8 @@ async def inspect_engineering(
             require(bool(routing_before), "provider-routing metrics missing before calls")
 
             calls: dict[str, dict[str, Any]] = {}
-            for name, arguments in delegated_read_calls.items():
+            for read_name, arguments in delegated_read_calls.items():
+                name = wire_names[read_name]
                 result = await session.call_tool(name, arguments)
                 value = decode_tool_result(
                     result,
@@ -2092,11 +2333,96 @@ async def inspect_engineering(
                     == expected_upstream_version,
                     f"{name} version mismatch",
                 )
-                calls[name] = {
-                    "tool": name,
+                calls[read_name] = {
+                    # The upstream name is a substring of its alias, so the
+                    # audit check holds whichever name the audit records.
+                    "tool": read_name,
+                    "wire_tool": name,
                     "request_id": value.get("request_id"),
                     "provider": metadata.get("provider"),
                     "completeness": metadata.get("completeness"),
+                }
+
+            # HAMCP-640: where a native tool owns the public name, that name
+            # is served by Engineering from the pinned shipped library and the
+            # gateway sees no dispatch for it.
+            # HAMCP-652: ha_get_skill_guide is a retired delegated read, so no
+            # alias exists to key this on; the plain name is the native tool.
+            native_served: dict[str, Any] = {}
+            for read_name in (native_skill_guide.NAME,):
+                wire_name = wire_names.get(read_name)
+                require_equal(
+                    wire_name,
+                    None,
+                    "the retired ha_get_skill_guide is still a delegated read",
+                )
+                require_equal(
+                    read_name in names,
+                    True,
+                    "native ha_get_skill_guide is not advertised",
+                )
+                native_tool = advertised_by_name.get(read_name) or {}
+                native_tool_annotations = native_tool.get("annotations") or {}
+                require(
+                    all(
+                        native_tool_annotations.get(key)
+                        == getattr(native_skill_guide.ANNOTATIONS, key)
+                        for key in (
+                            "readOnlyHint",
+                            "destructiveHint",
+                            "idempotentHint",
+                            "openWorldHint",
+                        )
+                    ),
+                    "native ha_get_skill_guide annotation mismatch",
+                )
+                native_arguments = {
+                    "skill": SKILL_NAME,
+                    "file": SKILL_ENTRY,
+                }
+
+                async def gateway_requests(phase: str) -> int:
+                    health_phase = decode_tool_result(
+                        await session.call_tool("get_server_health", {}),
+                        context=f"native_skill_guide_health_{phase}",
+                    )
+                    routing_phase = next(
+                        (
+                            item
+                            for item in find_values(health_phase, "provider_routing")
+                            if isinstance(item, dict)
+                        ),
+                        {},
+                    )
+                    by_provider = routing_phase.get("requests_by_provider")
+                    require(
+                        isinstance(by_provider, dict),
+                        "native skill guide routing metrics missing",
+                    )
+                    return by_provider.get("upstream_read_gateway", 0)
+
+                gateway_before_native = await gateway_requests("before")
+                native_value = decode_tool_result(
+                    await session.call_tool(read_name, native_arguments),
+                    context=f"native_read:{read_name}",
+                )
+                gateway_after_native = await gateway_requests("after")
+                problem = native_skill_guide_problem(
+                    native_value,
+                    skill=native_arguments["skill"],
+                    file=native_arguments["file"],
+                    library=shipped_skill_library(),
+                )
+                require(problem is None, problem or "")
+                require(
+                    gateway_before_native == gateway_after_native,
+                    "the plain ha_get_skill_guide name was dispatched to the gateway",
+                )
+                native_served[read_name] = {
+                    "tool": read_name,
+                    "request_id": native_value.get("request_id"),
+                    "provider": (native_value.get("metadata") or {}).get("provider"),
+                    "alias": None,
                 }
 
             stats_before_invalid = fixture_stats(fixture_stats_url)
@@ -2349,24 +2675,25 @@ async def inspect_engineering(
             after_failures = routing_after["failures_by_provider"].get(
                 "upstream_read_gateway", 0
             )
-            require(
-                after_requests - before_requests == expected_delegated_calls,
+            require_equal(
+                after_requests - before_requests,
+                expected_delegated_calls,
                 "upstream read-gateway request accounting mismatch",
             )
-            require(
-                after_successes - before_successes
-                == expected_successful_calls,
+            require_equal(
+                after_successes - before_successes,
+                expected_successful_calls,
                 "successful upstream read-gateway accounting mismatch",
             )
-            require(
-                after_failures - before_failures
-                == expected_operational_error_calls,
+            require_equal(
+                after_failures - before_failures,
+                expected_operational_error_calls,
                 "actual provider failure accounting mismatch",
             )
-            require(
+            require_equal(
                 routing_after.get("partial_results", 0)
-                - routing_before.get("partial_results", 0)
-                == (
+                - routing_before.get("partial_results", 0),
+                (
                     sum(
                         1
                         for item in calls.values()
@@ -2400,37 +2727,34 @@ async def inspect_engineering(
                     ),
                     f"error-path metric missing before calls: {metric_name}",
                 )
-            require(
+            require_equal(
                 routing_after["requests_by_provider"].get(
                     "upstream_read_gateway", 0
                 )
                 - routing_before_errors["requests_by_provider"].get(
                     "upstream_read_gateway", 0
-                )
-                == len(error_call_contracts),
+                ),
+                len(error_call_contracts),
                 "error-path provider request accounting mismatch",
             )
-            require(
+            require_equal(
                 routing_after["successful_requests_by_provider"].get(
                     "upstream_read_gateway", 0
                 )
                 - routing_before_errors[
                     "successful_requests_by_provider"
-                ].get("upstream_read_gateway", 0)
-                == (
-                    len(error_call_contracts)
-                    - expected_operational_error_calls
-                ),
+                ].get("upstream_read_gateway", 0),
+                len(error_call_contracts) - expected_operational_error_calls,
                 "domain outcomes changed provider success accounting",
             )
-            require(
+            require_equal(
                 routing_after["failures_by_provider"].get(
                     "upstream_read_gateway", 0
                 )
                 - routing_before_errors["failures_by_provider"].get(
                     "upstream_read_gateway", 0
-                )
-                == expected_operational_error_calls,
+                ),
+                expected_operational_error_calls,
                 "domain outcomes inflated operational provider failures",
             )
             gateway_failure_before = (
@@ -2440,30 +2764,31 @@ async def inspect_engineering(
             for category, expected_delta in (
                 expected_outcome_category_counts.items()
             ):
-                require(
+                require_equal(
                     gateway_failure_after.get(category, 0)
-                    - gateway_failure_before.get(category, 0)
-                    == expected_delta,
+                    - gateway_failure_before.get(category, 0),
+                    expected_delta,
                     f"gateway outcome accounting mismatch: {category}",
                 )
-            require(
-                gateway_state.get("last_call_failure_category")
-                == expected_last_call_failure_category,
+            require_equal(
+                gateway_state.get("last_call_failure_category"),
+                expected_last_call_failure_category,
                 "last operational gateway failure category mismatch",
             )
             require(fallback_before == fallback_after, "fallback counters changed")
             require(gateway_state.get("fallback_count") == 0, "gateway fallback occurred")
-            require(
-                gateway_state.get("dynamically_exposed_count")
-                == len(automatic | optional_exposed),
+            require_equal(
+                gateway_state.get("dynamically_exposed_count"),
+                len(automatic | optional_wire),
                 "dynamic exposure count mismatch",
             )
             # HAMCP-290: public health keeps counts, not per-tool rows
             # (health_projection empties core_withheld_tools). Nothing else is
             # Core-withheld on this lane (dynamic exposure equals every other
             # automatic read), so the count must be exactly the retired set.
-            require(
-                gateway_state.get("core_withheld_read_count") == len(retired),
+            require_equal(
+                gateway_state.get("core_withheld_read_count"),
+                len(retired),
                 "a retired delegated read was not withheld",
             )
             # HAMCP-437 I2a-D: the diagnostics equal the shipped registry.
@@ -2541,6 +2866,8 @@ async def inspect_engineering(
                 is stock_wire,
                 "exact image was not recognized as the stock reviewed fixture",
             )
+            # HAMCP-652: ha_get_history is retired (the native read owns it), so
+            # "in automatic" is false and this delegated-offset check is skipped.
             if (
                 expected_upstream_version in upstream_reads_9_2.RELEASES
                 and "ha_get_history" in automatic
@@ -2586,21 +2913,18 @@ async def inspect_engineering(
                 )
             # HAMCP-501 W6: after every delegated-read accounting check
             # above, in its own health bracket.
-            native_search = await inspect_native_search(
-                session,
-                fixture_stats_url,
-                subcall_admitted="ha_search" in internal,
-            )
+            native_search = await inspect_native_search(session, fixture_stats_url)
 
     stats = fixture_stats(fixture_stats_url)
     require(not stats["http_mutations"], "an HTTP mutation reached the HA fixture")
     require(not stats["websocket_mutations"], "a WebSocket mutation reached the HA fixture")
     return {
-        "engineering_tool_count": len(base_names | automatic | optional_exposed),
+        "engineering_tool_count": len(base_names | automatic | optional_wire),
         "optional_exposed_tools": sorted(optional_exposed),
         "base_engineering_tool_count": len(base_names),
         "dynamic_tool_count": len(automatic),
         "delegated_read_calls": calls,
+        "native_served_reads": native_served,
         "internal_only_delegated_reads": sorted(internal),
         "native_search": native_search,
         "error_calls": error_calls,
@@ -2676,20 +3000,19 @@ async def inspect_operational_backup(
         destructive_services=frozenset(),
         upstream_dashboard_mcp_url=upstream_endpoint,
     )
-    provider = ReviewedOperationalBackupProvider()
-    provider.configure(settings)
-    gateway = BackupAdministrationGateway(
-        provider,
-        HomeAssistantWebSocketClient(settings),
-    )
+    # HAMCP-644: backup create is native; it does not select an upstream
+    # release, so there is no ha-mcp version or entry to bind here.
+    websocket = HomeAssistantWebSocketClient(settings)
+    provider = NativeOperationalProvider(websocket)
+    gateway = BackupAdministrationGateway(provider, websocket)
     planning = await gateway.planning_evidence()
     provider_evidence = planning.get("provider") or {}
     require(
-        provider_evidence.get("server_version")
-        == expected_upstream_version
-        and provider_evidence.get("compatibility_entry_id")
-        == release.entry_id,
-        "operational provider selected the wrong reviewed release",
+        provider_evidence.get("provider") == "direct_home_assistant_operational"
+        and provider_evidence.get("provider_operation")
+        == "ha_ws_backup_generate"
+        and provider_evidence.get("fallback_occurred") is False,
+        "operational backup provider evidence was not the native contract",
     )
     dispatch_persisted = False
 
@@ -2741,11 +3064,13 @@ async def inspect_operational_backup(
         },
         "the pinned image received arguments outside the reviewed contract",
     )
+    # The native provider keeps no dispatch counter; the fixture's own
+    # create log above is the one-dispatch proof.
     health = provider.health_snapshot()
     require(
-        health.get("dispatch_count") == 1
-        and health.get("fallback_count") == 0,
-        "operational provider accounting or fallback policy changed",
+        health.get("fallback_count") == 0
+        and health.get("fallback") == "none",
+        "operational provider fallback policy changed",
     )
     require(
         not after.get("http_mutations")
@@ -2755,10 +3080,8 @@ async def inspect_operational_backup(
     return {
         "proposal_only": True,
         "provider": provider_evidence.get("provider"),
-        "compatibility_entry_id": provider_evidence.get(
-            "compatibility_entry_id"
-        ),
-        "dispatch_count": health.get("dispatch_count"),
+        "provider_operation": provider_evidence.get("provider_operation"),
+        "observed_create_count": len(creates) - creates_before,
         "verified_backup_id": verification.get("evidence", {}).get(
             "backup_id"
         ),
@@ -3275,14 +3598,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             tool for tool in upstream_tools if tool["name"] not in optional_on_wire
         ]
         observed_fingerprint = catalog_fingerprint(upstream_tools)
-    optional_exposed = frozenset(
-        name
-        for name in optional_on_wire
-        if name == upstream_yaml_reader.TOOL_NAME
-        and upstream_yaml_reader.OPTIONAL_TOOL_DISPOSITIONS.get(
-            args.expected_upstream_version
-        )
-        == "admitted"
+    optional_exposed, prohibited_optional = optional_reader_split(
+        args.expected_upstream_version, optional_on_wire
     )
     require(len(upstream_tools) == policy.reviewed_stock_catalog_tool_count, "stock catalog count mismatch")
     observed_by_name = {tool["name"]: tool for tool in upstream_tools}
@@ -3373,8 +3690,17 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         release=release,
         reviewed_supported_versions=frozenset(registry.supported_versions),
         optional_exposed=optional_exposed,
-        prohibited_optional=optional_on_wire - optional_exposed,
+        prohibited_optional=prohibited_optional,
         stock_wire=not optional_on_wire,
+    )
+    operational_backup = await inspect_operational_backup(
+        upstream_endpoint=args.upstream_endpoint,
+        engineering_endpoint=args.engineering_endpoint,
+        fixture_stats_url=args.fixture_stats_url,
+        ha_url=args.ha_url,
+        ha_token=args.ha_token,
+        expected_upstream_version=args.expected_upstream_version,
+        release=release,
     )
     if args.expected_upstream_version in APP_TOOL_TRANSITION_VERSIONS:
         held_settings = Settings(
@@ -3388,25 +3714,13 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             destructive_services=frozenset(),
             upstream_dashboard_mcp_url=args.upstream_endpoint,
         )
-        (
-            operational_backup,
-            operational_lifecycle,
-        ) = await held_operational_provider_acceptance(
+        operational_lifecycle = await held_operational_provider_acceptance(
             release,
             endpoint=args.upstream_endpoint,
             fixture_stats_url=args.fixture_stats_url,
             settings=held_settings,
         )
     else:
-        operational_backup = await inspect_operational_backup(
-            upstream_endpoint=args.upstream_endpoint,
-            engineering_endpoint=args.engineering_endpoint,
-            fixture_stats_url=args.fixture_stats_url,
-            ha_url=args.ha_url,
-            ha_token=args.ha_token,
-            expected_upstream_version=args.expected_upstream_version,
-            release=release,
-        )
         operational_lifecycle = await inspect_operational_lifecycle(
             upstream_endpoint=args.upstream_endpoint,
             configured_upstream_endpoint=(
@@ -3466,7 +3780,20 @@ def main() -> None:
             asyncio.wait_for(run(args), timeout=ACCEPTANCE_TIMEOUT_SECONDS)
         )
     except Exception as exc:
-        failure = _bounded_failure_result(exc)
+        # The step ignores this script's exit code, so the line reaches the job
+        # log without uploading the result file. Endpoints carry the access
+        # secret in their path; the token and those paths never print, in the
+        # line or in the result file.
+        secrets = (
+            *endpoint_secrets(
+                args.upstream_endpoint,
+                args.configured_upstream_endpoint,
+                args.engineering_endpoint,
+            ),
+            args.ha_token,
+        )
+        failure = _bounded_failure_result(exc, secrets=secrets)
+        print(failure_line(exc, secrets=secrets), file=sys.stderr)
         args.output.write_text(
             json.dumps(failure, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",

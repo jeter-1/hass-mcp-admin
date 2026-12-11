@@ -1015,3 +1015,44 @@ build has no class R read and no OTBR REST GET, so §8 item 6 asserts their
 absence instead of recording A4 reads. Finding 4's coverage limits stay;
 without A3, HA-run OTBRs appear only as A2 border-router neighbours, which
 the existing `coverage.border_routers` statement already covers.
+
+## 15. HAMCP-601 (D32, 2.16.0): `matter/node_diagnostics` as a separate opt-in read
+
+**Josh's 2026-11-08 exclusion of `matter/node_diagnostics` (item 16, A4) is
+reversed for one purpose only.** On 2026-12-08 Josh answered "a" to D32: admit
+the command **opt-in only**, so that removing the delegated `ha_get_device`
+loses nothing (HAMCP-601, goal D2).
+
+- **Separate path.** The read is a non-attested `core_reads` row
+  (`matter_node_diagnostics`, `core.basic_websocket_read`), not a command of
+  the HAMCP-231 lane. This lane's `NEVER_SENT_COMMANDS` and the profile's
+  `never_sent` stay exactly as they are: they state what *this lane* never
+  sends, and that remains true. The signed profile fingerprint and its
+  registry, evidence and test pins are therefore untouched.
+- **Opt-in.** HAMCP-601 added the read and no caller. HAMCP-673 (D74, D75,
+  Josh "Q-AW yes all 4") wires it into `list_devices` as
+  `include_matter_diagnostics=true`, not a new `get_device` tool. Only that
+  flag reads it; the default never does. It is refused (`requires_exact_lookup`)
+  unless one device_id or entity_id is named, and with a query, filter or
+  cursor. One device per call, never in a loop. The reply carries
+  `matter_diagnostics.status`: `complete`, `partial`, `unavailable` (with the
+  session's closed reason, never `complete` on a failure) or `not_applicable`
+  (not a Matter node, or no such device; no Matter command is sent). The
+  registry row is served in every case. The routing row adds
+  `core.basic_websocket_read` only for this opt-in, because the call-level
+  lease check (`authorize_core_dispatch`) revalidates the tool's static
+  requirements and never inspects which command is dispatched, so without the
+  row a lease lacking `core.basic_websocket_read` would not fail closed.
+- **Fields (HAMCP-319 cuts).** `network_type`, `node_type`, `available`,
+  `network_name`, `mac_address`, `active_fabric_index`, `active_fabrics`
+  (`fabric_index`, `fabric_id`, `vendor_id`, `vendor_name`, `fabric_label`;
+  the last two capped and stripped of control characters) and `ip_addresses`
+  only for `wifi` or `ethernet`. A Thread (or any other) node returns no
+  addresses and the reason `thread_mesh_local_withheld`. Any other field is
+  dropped and counted, never named. `MATTER_WITHHELD_FIELDS` in
+  `search/core_reads.py` withholds `mac_address` and/or `network_name` in one
+  line if Josh later decides the A4 design's cuts are wanted.
+- **Cost.** As §3.1 records, an available node's diagnostics make Core and the
+  Matter server read the device. That is why the read is opt-in.
+- **Not observed.** The reply shape is from the Core 2026.12.0 source
+  (`components/matter/api.py`); no live reply was seen.

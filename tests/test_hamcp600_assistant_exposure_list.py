@@ -66,11 +66,13 @@ class ListBase(Base):
             if payload["type"] != GET_ENTRIES:
                 return await real(payload)
             self.calls.append(("command", copy.deepcopy(payload)))
-            [entity_id] = payload["entity_ids"]
-            reply = self.entries.get(entity_id, self.default(entity_id))
-            if isinstance(reply, BaseException):
-                raise reply
-            return {entity_id: copy.deepcopy(reply)}
+            answer = {}
+            for entity_id in payload["entity_ids"]:
+                reply = self.entries.get(entity_id, self.default(entity_id))
+                if isinstance(reply, BaseException):
+                    raise reply
+                answer[entity_id] = copy.deepcopy(reply)
+            return answer
 
         self.socket.command = command
 
@@ -88,8 +90,9 @@ class ListBase(Base):
         return {row["entity_id"]: row for row in reply["entities"]}
 
     def sent(self):
-        return [call[1]["entity_ids"][0] for call in self.calls
-                if call[0] == "command" and call[1]["type"] == GET_ENTRIES]
+        return [entity_id for call in self.calls
+                if call[0] == "command" and call[1]["type"] == GET_ENTRIES
+                for entity_id in call[1]["entity_ids"]]
 
 
 class ProjectionTests(ListBase):
@@ -125,7 +128,7 @@ class ProjectionTests(ListBase):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, rendered)
 
-    async def test_one_get_entries_per_listed_entity_and_never_the_list_command(self):
+    async def test_each_listed_entity_is_read_once_and_never_the_list_command(self):
         await self.report()
         self.assertEqual(sorted(self.sent()), sorted(self.rows(await self.report())))
         commands = [call[1]["type"] for call in self.calls if call[0] == "command"]
@@ -181,8 +184,8 @@ class ProjectionTests(ListBase):
             self.calls.append(("command", copy.deepcopy(payload)))
             if payload["type"] != GET_ENTRIES:
                 return self.values[payload["type"]]
-            [entity_id] = payload["entity_ids"]
-            return {entity_id: self.default(entity_id), "light.synthetic_other": self.default(LAMP)}
+            return {**{entity_id: self.default(entity_id) for entity_id in payload["entity_ids"]},
+                    "light.synthetic_other": self.default(LAMP)}
         self.socket.command = command
         reply = await self.report()
         self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["field_drift"]))
@@ -426,7 +429,10 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn(NEVER_SENT, security_metadata.NEVER_SENT_COMMANDS)
         commands = {read.command for read in core.READS.values()}
         self.assertNotIn(NEVER_SENT, commands)
-        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS))
+        # HAMCP-645: ``person/list`` is the dedicated ``persons`` read (a
+        # projection that withholds ``user_id`` and ``picture``); it stays in
+        # the governed-payload never-sent list, which this read does not use.
+        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS) - {"person/list"})
         [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == LISTING.name]
         self.assertIn(NEVER_SENT, matrix["security_justification"])
 

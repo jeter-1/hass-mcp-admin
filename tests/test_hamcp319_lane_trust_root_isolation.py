@@ -213,9 +213,9 @@ class NoRuntimeInputCarriesTheLaneKeyTests(unittest.TestCase):
         self.assertNotIn("ha_mcp_release_registry_enabled", options)
         # The Engineering container command never takes the key; only options.json carries it.
         self.assertNotIn("public_key", inspect.signature(governed.engineering_command).parameters)
-        source = inspect.getsource(governed.run_stage)
+        source = inspect.getsource(governed.engineering_env)
         env_block = source[source.index('f"HA_URL='):]
-        env_block = env_block[:env_block.index(') + "\\n")')]
+        env_block = env_block[:env_block.index(')) + "\\n"')]
         self.assertEqual(re.findall(r"([A-Z_]+)=", env_block),
                          ["HA_URL", "HA_TOKEN", "SUPERVISOR_TOKEN", "MCP_PORT", "APPROVAL_INGRESS_PORT",
                           "UPSTREAM_DASHBOARD_MCP_URL"])

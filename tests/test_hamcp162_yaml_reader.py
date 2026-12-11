@@ -44,7 +44,9 @@ from ha_mcp_engineering.capabilities import (  # noqa: E402
 )
 from ha_mcp_engineering.clients import upstream_read  # noqa: E402
 from ha_mcp_engineering.providers import upstream_yaml_reader as y  # noqa: E402
+from ha_mcp_engineering.search import yaml_redaction as ry  # noqa: E402
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
+    ALIAS_PREFIX,
     UpstreamReadGateway,
 )
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
@@ -89,6 +91,10 @@ def sent_arguments(path):
 
     return {**y.upstream_arguments(path), "include_content": y.YAML_READ_CONTRACTS["9.2.0"].include_content}
 TOOL = y.TOOL_NAME
+# HAMCP-642: the public name is the native tool (tools/yaml_config.py, audited
+# by its own branch); the delegated reader stays reachable until the gateway
+# retires it under the alias the gateway gives a colliding optional route.
+AUDITED_NAME = ALIAS_PREFIX + TOOL
 SYN = "SYNTHETIC_VALUE_162"
 # Fragments: synthetic secrets are assembled at runtime (hamcp162_synthetic).
 SEP = syn.SCHEME_SEPARATOR
@@ -202,26 +208,28 @@ def mutated(owner, name, old, new):
 
 
 # Mutations of rule A used by the probe port (rule model names).
+
+
 def rule_a_mutation(name):
     if name == "once":
-        return patch.object(y, "MAX_DECODE_ROUNDS", 1)
+        return patch.object(ry, "MAX_DECODE_ROUNDS", 1)
     if name == "bound3":
-        return patch.object(y, "MAX_DECODE_ROUNDS", 3)
+        return patch.object(ry, "MAX_DECODE_ROUNDS", 3)
     if name == "bound5":
-        return patch.object(y, "MAX_DECODE_ROUNDS", 5)
+        return patch.object(ry, "MAX_DECODE_ROUNDS", 5)
     if name == "unbounded":
-        return patch.object(y, "MAX_DECODE_ROUNDS", 40)
+        return patch.object(ry, "MAX_DECODE_ROUNDS", 40)
     if name == "no_stability":
-        return mutated(y, "canonical_forms", "    if _ESCAPE.search(text):\n", "    if False:\n")
+        return mutated(ry, "canonical_forms", "    if _ESCAPE.search(text):\n", "    if False:\n")
     if name == "lenient":
-        return mutated(y, "canonical_forms", "if _STRAY_PERCENT.search(value):", "if False:")
+        return mutated(ry, "canonical_forms", "if _STRAY_PERCENT.search(value):", "if False:")
     if name == "plus":
         return mutated(
-            y, "canonical_forms", "        value = decoded\n",
+            ry, "canonical_forms", "        value = decoded\n",
             "        value = decoded.replace('+', ' ')\n",
         )
     if name == "raw":
-        return mutated(y, "_credential_text_finding", "not predicate(scan.canonical_text)",
+        return mutated(ry, "_credential_text_finding", "not predicate(scan.canonical_text)",
                        "not predicate(scan.text)")
     if name == "emit_canonical":
         return mutated(
@@ -503,20 +511,6 @@ class PathContextTests(unittest.TestCase):
         self.assertEqual(out(s, "mqtt.password"), CRED)
         self.assertEqual(out({"value": s, "username": "u"}, "mqtt.credentials"), CRED)
         self.assertEqual(out(1234, "x.pin"), CRED)
-
-    def test_direct_selection_through_the_gateway_with_l3_mutated_off(self):
-        async def scenario():
-            s = secret("G3D")
-            gateway, transport = await yaml_gateway()
-            transport.respond = lambda tool, args: ok(payload(s, args["yaml_path"]))
-            with mutated(y, "validate_arguments", "raise YamlReadRefusal(PATH_SENSITIVE)", "pass"):
-                result = await call(gateway, TOOL, {"yaml_path": "mqtt.password"})
-            self.assertTrue(result["success"], result)
-            self.assertEqual(result["data"]["value"], CRED)
-            assert_absent(self, json.dumps(result), s)
-            self.assertEqual(len(transport.sent), 1)
-
-        asyncio.run(scenario())
 
 
 class ReferenceMarkerTests(unittest.TestCase):
@@ -1010,126 +1004,15 @@ class OtherSecretTests(unittest.TestCase):
         result = project({"note": "prefix " + s + " suffix"}, "x", known_secrets=(s,))
         self.assertTrue(hidden(result.envelope, s))
 
-    def test_no_content_field_ever(self):
-        # HAMCP-437: 9.2.0 sends include_content=true; the raw text is scanned
-        # and deleted before projection, so it never reaches the caller. (The
-        # 8.x refusal of a content field retired with the 8.x contract.)
-        async def scenario():
-            gateway, transport = await yaml_gateway("9.2.0")
-            reply = receipt_result("y-group")
-            raw = reply["structuredContent"]["matches"][0]["content"]
-            transport.respond = lambda tool, args, r=reply: deepcopy(r)
-            good = await call(gateway, TOOL, {"yaml_path": "group"})
-            self.assertTrue(good["success"], good)
-            # The 9.x tag scan adds its three envelope fields; nothing else.
-            self.assertEqual(set(good["data"]), {"file", "yaml_path", "source", "found", "value",
-                                                 "completeness", "limitations", "redaction",
-                                                 "tag_completeness", "tag_lossy", "lossy_tags"})
-            self.assertNotIn("content", set(good["data"]))
-            for line in raw.splitlines():
-                if line.strip():
-                    self.assertNotIn(line, json.dumps(good, ensure_ascii=False))
-
-        asyncio.run(scenario())
-
-
 # ---------------------------------------------------------------------------
 # Groups 1, 2, 5-9 and 14 through the gateway.
 
 
 class GatewayTests(unittest.IsolatedAsyncioTestCase):
-    async def test_useful_success_at_both_versions(self):
-        # HAMCP-437: replays the committed 9.2.0 receipts (HAMCP-371 profile B).
-        version = "9.2.0"
-        gateway, transport = await yaml_gateway(version)
-        for case_id, path, found in (("y-group", "group", True),
-                                     ("y-absent-key", "hamcp371_absent_object", False)):
-            with self.subTest(version=version, case=case_id):
-                reply = receipt_result(case_id)
-                transport.respond = lambda tool, args, r=reply: deepcopy(r)
-                transport.sent.clear()
-                result = await call(gateway, TOOL, {"yaml_path": path})
-                self.assertTrue(result["success"], result)
-                self.assertEqual(transport.sent, [(TOOL, receipt_wire(case_id))])
-                self.assertEqual(receipt_wire(case_id), sent_arguments(path))
-                data = result["data"]
-                self.assertEqual((data["file"], data["yaml_path"], data["source"]),
-                                 ("configuration.yaml", path, "disk"))
-                self.assertEqual(data["found"], found)
-                self.assertEqual(data["limitations"][-3:], list(y.DISCLOSURE_LIMITATIONS))
-                self.assertEqual(result["warnings"], [y.K7_WARNING])
-                self.assertEqual(result["metadata"]["upstream_tool"], TOOL)
-                self.assertEqual(result["metadata"]["upstream_version"], version)
-        group = await self._read(gateway, transport, "y-group", "group")
-        self.assertEqual(group["data"]["value"]["hamcp371_group"]["name"], "HAMCP371 groupe éü 雪")
-        self.assertEqual(group["data"]["value"]["hamcp371_group"]["entities"], ["sun.sun"])
-        # The explicit constant file argument is accepted and identical.
-        transport.sent.clear()
-        await call(gateway, TOOL, {"yaml_path": "group", "file": "configuration.yaml"})
-        self.assertEqual(transport.sent, [(TOOL, sent_arguments("group"))])
-
-    async def test_ordinary_user_denials_are_fixed_codes(self):
-        # HAMCP-437: 9.2.0 receipts for a non-admin token (K1). The upstream
-        # text names the admin-only bootstrap; Engineering returns a fixed code.
-        gateway, transport = await yaml_gateway("9.2.0")
-        for case_id, path in (("y-group", "group"), ("y-absent-key", "hamcp371_absent_object")):
-            with self.subTest(case=case_id):
-                reply = receipt_result(case_id, "yaml-ordinary-user")
-                transport.respond = lambda tool, args, r=reply: deepcopy(r)
-                transport.sent.clear()
-                result = await call(gateway, TOOL, {"yaml_path": path})
-                refused(self, result, dispatched=True)
-                self.assertEqual(transport.sent, [(TOOL, receipt_wire(case_id, "yaml-ordinary-user"))])
-                self.assertEqual(result["error_code"], y.READ_FAILED)
-                self.assertEqual(result["message"], y.FAILURES[y.READ_FAILED][1])
-                text = json.dumps(result)
-                for upstream in ("admin-only", "get_caller_token", "AUTH_INSUFFICIENT_PERMISSIONS"):
-                    self.assertNotIn(upstream, text)
-
     async def _read(self, gateway, transport, case_id, path):
         reply = receipt_result(case_id)
         transport.respond = lambda tool, args: deepcopy(reply)
         return await call(gateway, TOOL, {"yaml_path": path})
-
-    async def test_pre_dispatch_refusals_make_zero_upstream_calls(self):
-        files = ["configuration.yml", "Configuration.yaml", "CONFIGURATION.YAML", "./configuration.yaml",
-                 "/config/configuration.yaml", "configuration.yaml ", "packages/x.yaml", "packages/*.yaml",
-                 "*.yaml", "secrets.yaml", "Secrets.YAML", "PACKAGES/../secrets.yaml", ".storage/core.config",
-                 "scripts.yaml", "configuration.yaml\x00", "packages\\x.yaml", "%2e%2e/secrets.yaml",
-                 "//configuration.yaml", "~/configuration.yaml", "http://example.invalid/configuration.yaml",
-                 "c" * 5000, ""]
-        paths = ["", ".", "recorder.", ".recorder", "a..b", " recorder", "recorder ", "*", "recorder.*",
-                 "r" * 1000, "a.b.c.d.e.f.g.h.i", "x" * 65, "recorder.0x/", "-recorder", "recorder\n",
-                 "\uff52ecorder", "rec%6Frder"]
-        sensitive = ["mqtt.password", "mqtt.credentials", "mqtt.credentials.username", "http.api_key",
-                     "influxdb.token", "x.pin", "x.code", "x.auth.password", "mqtt.Password", "mqtt.api-key",
-                     "homeassistant.auth_providers", "mqtt.MQTT-PassWord", "x.session_timeout"]
-        shapes = [{"yaml_path": "recorder", "include_content": True}, {"yaml_path": "recorder", "path": "x"},
-                  {"yaml_path": 1}, {"file": "configuration.yaml"}, {}, {"yaml_path": "recorder", "file": None},
-                  {"yaml_path": ["recorder"]}, {"yaml_path": "recorder", "include_parsed": False}]
-        for version in VERSIONS:
-            gateway, transport = await yaml_gateway(version)
-            cases = ([({"yaml_path": "recorder", "file": f}, y.FILE_NOT_ALLOWED) for f in files]
-                     + [({"yaml_path": p}, y.PATH_INVALID) for p in paths]
-                     + [({"yaml_path": p}, y.PATH_SENSITIVE) for p in sensitive]
-                     + [(a, None) for a in shapes])
-            for arguments, code in cases:
-                with self.subTest(version=version, arguments=repr(arguments)[:60]):
-                    result = await call(gateway, TOOL, arguments)
-                    refused(self, result, dispatched=False)
-                    if code is not None:
-                        self.assertEqual(result["error_code"], code)
-                        self.assertEqual(result["message"], y.FAILURES[code][1])
-                        self.assertEqual(result["details"]["failure_category"], "invalid_request")
-                    else:
-                        self.assertIn(result["details"]["failure_category"],
-                                      {"invalid_request", "argument_validation", "invalid_arguments"})
-                    self.assertFalse(result["retryable"])
-                    self.assertEqual(transport.sent, [])
-                    self.assertEqual(result["timing"]["upstream_request_count"], 0)
-                    for value in arguments.values():
-                        if isinstance(value, str) and len(value) > 3 and value.strip() != y.ALLOWED_FILE:
-                            self.assertNotIn(value, json.dumps(result))
 
     def test_validate_arguments_codes_and_order(self):
         self.assertEqual(y.validate_arguments({"yaml_path": "recorder"}), "recorder")
@@ -1173,226 +1056,6 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(y.YamlReadRefusal) as caught:
                     y.validate_arguments({"yaml_path": "x", "file": value})
                 self.assertEqual(caught.exception.code, y.FILE_NOT_ALLOWED)
-
-    async def test_identity_and_shape_refusals(self):
-        good = payload({"a": 1}, "recorder")
-        variants = {
-            "file": lambda p: p["matches"][0].update(file="secrets.yaml"),
-            "match_path": lambda p: p["matches"][0].update(yaml_path="other"),
-            "top_path": lambda p: p.update(yaml_path="other"),
-            "count_2": lambda p: p.update(count=2, matches=p["matches"] * 2),
-            "count_mismatch": lambda p: p.update(count=0),
-            "count_bool": lambda p: p.update(count=True),
-            "searched_0": lambda p: p.update(files_searched=0),
-            "searched_2": lambda p: p.update(files_searched=2),
-            "unreadable": lambda p: p.update(files_unreadable=1),
-            "warnings": lambda p: p.update(warnings=["synthetic upstream warning q7"]),
-            "extra_top": lambda p: p.update(extra=1),
-            # HAMCP-437: content is a 9.x match key; an unknown key is still refused.
-            "extra_match": lambda p: p["matches"][0].update(raw="raw text q7"),
-            "missing_match_key": lambda p: p["matches"][0].pop("parsed"),
-            "success_false": lambda p: p.update(success=False),
-            "success_str": lambda p: p.update(success="true"),
-            "matches_dict": lambda p: p.update(matches={}),
-            "missing_count": lambda p: p.pop("count"),
-            "searched_str": lambda p: p.update(files_searched="1"),
-        }
-        gateway, transport = await yaml_gateway()
-        for name, change in variants.items():
-            with self.subTest(name=name):
-                bad = deepcopy(good)
-                change(bad)
-                transport.respond = lambda tool, args, b=bad: ok(b)
-                result = await call(gateway, TOOL, {"yaml_path": "recorder"})
-                refused(self, result, dispatched=True, category="invalid_response")
-                self.assertEqual(result["error_code"], y.IDENTITY_INVALID)
-                self.assertNotIn("q7", json.dumps(result))
-        for name, reply in {
-            "structured_differs": {"isError": False, "structuredContent": payload({"a": 2}, "recorder"),
-                                   "content": [{"type": "text", "text": json.dumps(good)}]},
-            "two_texts": {"isError": False, "content": [{"type": "text", "text": json.dumps(good)}] * 2},
-            "duplicate_member": {"isError": False, "content": [{"type": "text", "text": json.dumps(good)[:-1]
-                                                                + ', "count": 1}'}]},
-            "nan": {"isError": False, "content": [{"type": "text", "text": json.dumps(good).replace(
-                '"a": 1', '"a": NaN')}]},
-            "not_json": {"isError": False, "content": [{"type": "text", "text": "plain q7"}]},
-            # HAMCP-437: the 9.x content key must agree across both channels.
-            "content_differs": {
-                "isError": False,
-                "structuredContent": payload({"a": 1}, "recorder", matches=[
-                    {**good["matches"][0], "content": "a: 1 q7\n"}]),
-                "content": [{"type": "text", "text": json.dumps(payload({"a": 1}, "recorder", matches=[
-                    {**good["matches"][0], "content": "a: 2 q7\n"}]))}]},
-            "image": {"isError": False, "content": [{"type": "image", "data": "", "mimeType": "image/png"}]},
-        }.items():
-            with self.subTest(name=name):
-                transport.respond = lambda tool, args, r=reply: deepcopy(r)
-                result = await call(gateway, TOOL, {"yaml_path": "recorder"})
-                refused(self, result, dispatched=True)
-                self.assertIn(result["error_code"], {y.IDENTITY_INVALID, "invalid_response", "provider_error"})
-                self.assertNotIn("q7", json.dumps(result))
-
-    async def test_errors_map_to_fixed_codes_without_upstream_text(self):
-        canary = "SYNUPSTREAMTEXTQ7"
-
-        def error(body):
-            return {"isError": True, "content": [{"type": "text", "text": json.dumps(body)}]}
-
-        cases = [
-            (error({"success": False, "error": f"Path not allowed: {canary} allowlist www/ packages/"}),
-             y.FILE_NOT_ALLOWED_UPSTREAM, {}),
-            (error({"success": False, "error": f"File does not exist: {canary}"}), y.FILE_NOT_FOUND, {}),
-            (error({"success": False, "error": f"Other component failure {canary}"}), y.READ_FAILED, {}),
-            (error({"success": False, "error": {"code": "CONFIG_INVALID",
-                                                "message": f"bad {canary} at line 12, column 3"}}),
-             y.PARSE_ERROR, {"line": 12, "column": 3}),
-            (error({"success": False, "error": {"code": "CONFIG_INVALID", "message": canary}}), y.PARSE_ERROR, {}),
-            (error({"success": False, "error": {"code": "VALIDATION_FAILED", "message": canary}}),
-             y.VALIDATION_OR_UNAVAILABLE, {}),
-            (error({"success": False, "error": {"code": "INTERNAL_ERROR", "message": canary}}), y.READ_FAILED, {}),
-            (error({"success": True, "error": canary}), y.READ_FAILED, {}),
-            ({"isError": True, "content": [{"type": "text", "text": canary}]}, y.READ_FAILED, {}),
-            ({"isError": True, "content": []}, y.READ_FAILED, {}),
-        ]
-        gateway, transport = await yaml_gateway()
-        for reply, code, details in cases:
-            with self.subTest(code=code, reply=json.dumps(reply)[:80]):
-                transport.respond = lambda tool, args, r=reply: deepcopy(r)
-                result = await call(gateway, TOOL, {"yaml_path": "recorder"})
-                refused(self, result, dispatched=True)
-                self.assertEqual(result["error_code"], code)
-                self.assertEqual(result["message"], y.FAILURES[code][1])
-                self.assertEqual(result["details"], {"failure_category": y.FAILURES[code][0], **details})
-                self.assertEqual(result["retryable"], code in {y.VALIDATION_OR_UNAVAILABLE, y.READ_FAILED})
-                self.assertNotIn(canary, json.dumps(result))
-                self.assertNotIn("allowlist", json.dumps(result))
-        # K2: never a definite "component unavailable" claim.
-        self.assertEqual(y.FAILURES[y.VALIDATION_OR_UNAVAILABLE][1],
-                         "upstream validation failed or component unavailable")
-
-    async def test_bounds(self):
-        gateway, transport = await yaml_gateway()
-        # 4,001 nodes: deterministic breadth-first truncation, partial.
-        big = {f"k{i:04d}": i for i in range(4000)}
-        transport.respond = lambda tool, args: ok(payload(big, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "big"})
-        self.assertTrue(result["success"], result)
-        self.assertEqual(result["data"]["completeness"], "partial")
-        self.assertEqual(result["metadata"]["completeness"], "partial")
-        self.assertIn("value_truncated:1 nodes omitted", result["data"]["limitations"])
-        self.assertEqual(list(result["data"]["value"]), [f"k{i:04d}" for i in range(3999)])
-        again = await call(gateway, TOOL, {"yaml_path": "big"})
-        self.assertEqual(again["data"], result["data"])
-        # Depth 25.
-        deep = "leaf"
-        for i in range(25):
-            deep = {f"d{i}": deep}
-        transport.respond = lambda tool, args: ok(payload(deep, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "deep"})
-        self.assertEqual(result["data"]["completeness"], "partial")
-        self.assertIn(f"value_depth_limited:{y.MAX_DEPTH}", result["data"]["limitations"])
-        self.assertIn(y.DEPTH_MARKER, json.dumps(result["data"]["value"]))
-        # Alias expansion arrives as an expanded tree; the node cap bounds it.
-        leaf = ["anchor-value"] * 8
-        tree = leaf
-        for _ in range(4):
-            tree = [deepcopy(tree) for _ in range(8)]
-        transport.respond = lambda tool, args: ok(payload(tree, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "bomb"})
-        self.assertTrue(result["success"], result)
-        self.assertEqual(result["data"]["completeness"], "partial")
-        self.assertTrue(any(item.startswith("value_truncated:") for item in result["data"]["limitations"]))
-
-    async def test_truncation_runs_before_redaction(self):
-        # H2 (owner direction, superseding design section 6.3): the node cap
-        # applies to the decoded upstream tree first; redaction then judges
-        # exactly the kept shapes. Beyond-cap nodes are never returned, so they
-        # are neither examined nor counted.
-        s = secret("TRN")
-        gateway, transport = await yaml_gateway()
-        value = {"inside": f"mysql{SEP}u:{s}@db/ha", **{f"k{i:04d}": i for i in range(4100)},
-                 "zz_beyond": f"mysql{SEP}u:{s}@db/ha", "zz_password": s}
-        transport.respond = lambda tool, args: ok(payload(value, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "big"})
-        text = json.dumps(result)
-        assert_absent(self, text, s)
-        self.assertEqual(result["data"]["value"]["inside"], "mysql://[REDACTED:connection_uri]")
-        self.assertNotIn("zz_beyond", result["data"]["value"])
-        self.assertEqual(result["data"]["redaction"]["redacted_field_count"], 1)
-        self.assertEqual(result["data"]["completeness"], "partial")
-        self.assertIn("value_truncated:104 nodes omitted", result["data"]["limitations"])
-        # A redacted subtree still counts toward the cap: the cap measures the
-        # upstream tree, so a credential list beyond it makes the read partial.
-        value = {"password": [0] * 5000, "a": 1}
-        transport.respond = lambda tool, args: ok(payload(value, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "big"})
-        self.assertTrue(result["success"], result)
-        self.assertEqual(result["data"]["value"], {"password": "[REDACTED:password]", "a": 1})
-        self.assertEqual(result["data"]["completeness"], "partial")
-        self.assertIn("value_truncated:1003 nodes omitted", result["data"]["limitations"])
-
-    async def test_response_too_large_is_a_failure_not_a_partial(self):
-        gateway, transport = await yaml_gateway(response_size_limit=20_000)
-        # Punctuated filler: 200+ unpunctuated letters would be withheld
-        # as an opaque blob (A1) and never reach the size bound.
-        value = {f"k{i}": "lorem ipsum. " * 125 for i in range(40)}
-        transport.respond = lambda tool, args: ok(payload(value, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "big"})
-        refused(self, result, dispatched=True, category="response_too_large")
-        self.assertNotIn("lorem ipsum", json.dumps(result))
-
-    async def test_strings_are_bounded_after_redaction(self):
-        gateway, transport = await yaml_gateway()
-        transport.respond = lambda tool, args: ok(payload({"long": "a b. " * 7200}, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "x"})
-        self.assertTrue(result["success"], result)
-        self.assertTrue(any(item.startswith("strings_truncated:") for item in result["data"]["limitations"]))
-        self.assertEqual(result["data"]["completeness"], "partial")
-
-    async def test_includes_are_returned_and_never_followed(self):
-        gateway, transport = await yaml_gateway()
-        value = {"automation": "!include automations.yaml", "group": "!include_dir_merge_named groups/",
-                 "nested": {"items": ["!include_dir_list lists/"]}, "bad": "!include", "weird": "!INCLUDE x.yaml",
-                 "odd name!": {"a": "!include a.yaml"}}
-        transport.respond = lambda tool, args: ok(payload(value, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "includes"})
-        data = result["data"]
-        self.assertEqual(data["value"]["automation"], "!include automations.yaml")
-        self.assertEqual(data["value"]["group"], "!include_dir_merge_named groups/")
-        self.assertEqual(data["value"]["bad"], y.INCLUDE_MALFORMED_MARKER)
-        self.assertEqual(data["value"]["weird"], y.INCLUDE_MALFORMED_MARKER)
-        self.assertEqual(data["completeness"], "partial")
-        self.assertIn("include_not_followed:includes.automation", data["limitations"])
-        self.assertIn("include_not_followed:includes.group", data["limitations"])
-        self.assertIn("include_not_followed:includes.nested.items", data["limitations"])
-        self.assertIn("include_not_followed:includes.*", data["limitations"])
-        self.assertEqual(len(transport.sent), 1)
-        many = {f"i{n:02d}": f"!include f{n}.yaml" for n in range(20)}
-        transport.respond = lambda tool, args: ok(payload(many, args["yaml_path"]))
-        result = await call(gateway, TOOL, {"yaml_path": "includes"})
-        limits = [item for item in result["data"]["limitations"] if item.startswith("include_not_followed")]
-        self.assertEqual(len(limits), y.MAX_INCLUDE_LIMITATIONS + 1)
-        self.assertEqual(limits[-1], "include_not_followed_truncated")
-
-    async def test_every_channel_is_searched(self):
-        s = "SYNCHAN/+Q7:x"
-        gateway, transport = await yaml_gateway()
-        replies = [
-            ok(payload({"db_url": f"mysql{SEP}u:{s}@db/ha", "password": s, "note": f"token {s}",
-                        **{f"k{i}": i for i in range(4100)}, "zz": f"mysql{SEP}u:{s}@db"}, "x")),
-            {"isError": True, "content": [{"type": "text", "text": json.dumps(
-                {"success": False, "error": {"code": "CONFIG_INVALID", "message": f"{s} at line 1, column 2"}})}]},
-            {"isError": True, "content": [{"type": "text", "text": json.dumps(
-                {"success": False, "error": f"Path not allowed: {s}"})}]},
-            ok(payload({"a": 1}, "x", warnings=[s])),
-        ]
-        for reply in replies:
-            transport.respond = lambda tool, args, r=reply: deepcopy(r)
-            result = await call(gateway, TOOL, {"yaml_path": "x"})
-            assert_absent(self, json.dumps(result), s)
-        for arguments in ({"yaml_path": "x", "file": s}, {"yaml_path": s}, {"yaml_path": "x", "z": s}):
-            result = await call(gateway, TOOL, arguments)
-            assert_absent(self, json.dumps(result), s)
 
 
 class CorpusTests(unittest.TestCase):
@@ -1460,78 +1123,9 @@ class D1ReplayTests(unittest.IsolatedAsyncioTestCase):
     shape; the 9.2.0 receipts are replayed in GatewayTests.
     """
 
-    async def test_replay(self):
-        refused_pre = 0
-        gateway, transport = await yaml_gateway("9.2.0")
-        for version in CORPUS_VERSIONS:
-            for _label, case in d1_cases(version):
-                arguments = case["arguments"]
-                public = {"yaml_path": arguments.get("yaml_path")}
-                if "file" in arguments and arguments["file"] != "configuration.yaml":
-                    public["file"] = arguments["file"]
-                try:
-                    y.validate_arguments(public)
-                    continue
-                except y.YamlReadRefusal as refusal:
-                    pre = refusal.code
-                with self.subTest(version=version, case=case["id"]):
-                    transport.sent.clear()
-                    result = await call(gateway, TOOL, public)
-                    refused(self, result, dispatched=False)
-                    self.assertEqual(result["error_code"], pre)
-                    self.assertEqual(transport.sent, [])
-                    refused_pre += 1
-        self.assertGreater(refused_pre, 100)
-
 
 class SdkSessionTests(unittest.IsolatedAsyncioTestCase):
     """The real pinned ClientSession against a synthetic ha-mcp peer."""
-
-    async def test_reads_over_a_real_session(self):
-        for version in VERSIONS:
-            with self.subTest(version=version):
-                peer = YamlPeer(catalog(version), version)
-                # HAMCP-437: the 9.2.0 receipt, and a synthetic credential-bearing
-                # read for the redaction count (no 9.2.0 mqtt capture exists).
-                replies = {"group": receipt_result("y-group"),
-                           "mqtt": ok(payload({"broker": "core-mosquitto", "password": SYN}, "mqtt"))}
-                peer.reply = lambda args: replies[args["yaml_path"]]
-                gateway = UpstreamReadGateway()
-                gateway.configure(
-                    replace(_settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False),
-                    transport=upstream_read.McpReadGatewayTransport(STRICT_URL, timeout_seconds=3,
-                                                                    client_version="synthetic"),
-                )
-                with patch.object(upstream_read, "streamablehttp_client", peer.connect):
-                    server = FastMCP(f"synthetic-hamcp162-sdk-{version}")
-                    await gateway.initialize(server)
-                    self.assertIn(TOOL, gateway._registered_tool_registry.snapshot())
-                    # The published description carries the K1 dependency and
-                    # the K7 disclosure; the siblings are never published.
-                    published = {tool.name: tool for tool in await server.list_tools()}
-                    self.assertEqual(published[TOOL].description, y.DESCRIPTION)
-                    self.assertIn("admin caller token", published[TOOL].description)
-                    # L1: the accepted K1 bootstrap is named; no blanket claim.
-                    self.assertIn("POST ha_mcp_tools/get_caller_token", published[TOOL].description)
-                    self.assertNotIn("zero service call", published[TOOL].description.lower())
-                    self.assertIn("YAML 1.1", published[TOOL].description)
-                    self.assertTrue(published[TOOL].annotations.readOnlyHint)
-                    self.assertFalse(set(y.SIBLING_TOOLS) & set(published))
-                    for name in y.SIBLING_TOOLS:
-                        self.assertNotIn(name, gateway._registered_tool_registry.snapshot())
-                    peer.calls.clear()
-                    recorder = await call(gateway, TOOL, {"yaml_path": "group"})
-                    mqtt = await call(gateway, TOOL, {"yaml_path": "mqtt"})
-                    refusal = await call(gateway, TOOL, {"yaml_path": "x", "file": "secrets.yaml"})
-                self.assertTrue(recorder["success"], recorder)
-                self.assertTrue(mqtt["success"], mqtt)
-                self.assertEqual(peer.calls, [(TOOL, receipt_wire("y-group")),
-                                              (TOOL, sent_arguments("mqtt"))])
-                refused(self, refusal, dispatched=False)
-                self.assertEqual(refusal["error_code"], y.FILE_NOT_ALLOWED)
-                self.assertGreater(mqtt["data"]["redaction"]["redacted_field_count"], 0)
-                assert_absent(self, json.dumps([recorder, mqtt]), SYN)
-                self.assertEqual(mqtt["warnings"], [y.K7_WARNING])
 
 
 class AuditTests(unittest.IsolatedAsyncioTestCase):
@@ -1551,7 +1145,7 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
             await send({"type": "http.response.body", "body": body, "more_body": False})
 
         replace_dynamic_upstream_capabilities(({
-            "tool": TOOL, "upstream_tool": TOOL, "status": "delegated", "category": "upstream_read_gateway",
+            "tool": AUDITED_NAME, "upstream_tool": TOOL, "status": "delegated", "category": "upstream_read_gateway",
             "risk": "read", "operation_class": "automatic_read", "provider": "upstream_read_gateway",
             "fallback": "none",
         },), {})
@@ -1561,7 +1155,7 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
                 routed = AuthenticatedMcpGateway(app, replace(access_settings(), audit_path=str(audit_path)),
                                                  AuditLogger(str(audit_path), ACCESS_SECRET))
                 request = {"jsonrpc": "2.0", "id": "yaml-audit", "method": "tools/call",
-                           "params": {"name": TOOL, "arguments": arguments}}
+                           "params": {"name": AUDITED_NAME, "arguments": arguments}}
                 delivered = False
 
                 async def receive():
@@ -1583,40 +1177,6 @@ class AuditTests(unittest.IsolatedAsyncioTestCase):
         finally:
             replace_dynamic_upstream_capabilities((), {})
         return serialized, json.loads(serialized.splitlines()[-1])
-
-    async def test_audit_records(self):
-        s = secret("AUD")
-        gateway, transport = await yaml_gateway()
-        transport.respond = lambda tool, args: ok(payload({"password": s, "broker": "b"}, args["yaml_path"]))
-        serialized, record = await self.audited(gateway, {"yaml_path": "mqtt"})
-        self.assertEqual(record["tool_name"], TOOL)
-        # HAMCP-191 Finding 11: the redacted password makes the read partial
-        # (beta.19 recorded "success").
-        self.assertEqual(record["result_status"], "partial")
-        self.assertEqual(record["parameters"]["provider"], "upstream_read_gateway")
-        self.assertEqual(record["parameters"]["classification"], "automatic_read")
-        self.assertEqual(record["parameters"]["argument_fields"], ["yaml_path"])
-        assert_absent(self, serialized, s)
-        for arguments, code in (({"yaml_path": "x", "file": "secrets.yaml"}, y.FILE_NOT_ALLOWED),
-                                ({"yaml_path": "mqtt.password"}, y.PATH_SENSITIVE),
-                                ({"yaml_path": "a..b"}, y.PATH_INVALID)):
-            with self.subTest(code=code):
-                transport.sent.clear()
-                serialized, record = await self.audited(gateway, arguments)
-                self.assertEqual(record["result_status"], "failure")
-                self.assertEqual(record["error_code"], code)
-                self.assertEqual(record["parameters"]["argument_fields"], sorted(arguments))
-                for value in arguments.values():
-                    self.assertNotIn(value, serialized)
-                self.assertEqual(transport.sent, [])
-        canary = "SYNAUDITTEXTQ7"
-        transport.respond = lambda tool, args: {"isError": True, "content": [{"type": "text", "text": json.dumps(
-            {"success": False, "error": {"code": "VALIDATION_FAILED", "message": canary}})}]}
-        serialized, record = await self.audited(gateway, {"yaml_path": "recorder"})
-        self.assertEqual(record["error_code"], y.VALIDATION_OR_UNAVAILABLE)
-        self.assertNotIn(canary, serialized)
-
-
 
 # ---------------------------------------------------------------------------
 # HAMCP-162 Part 2 corrections: H1 (every client-visible field passes the
@@ -1664,7 +1224,10 @@ def pipeline_spy():
         vocabulary.update(y.ENVELOPE_VOCABULARY | vocabulary_)
         return real_seal(value, known_secrets, vocabulary_)
 
-    with patch.object(y, "sanitize_untrusted_data", sanitize), patch.object(y, "seal", seal):
+    # HAMCP-642: the value pipeline lives in yaml_redaction; seal stays here.
+    with patch.object(ry, "sanitize_untrusted_data", sanitize), patch.object(
+        y, "sanitize_untrusted_data", sanitize
+    ), patch.object(y, "seal", seal):
         yield outputs, vocabulary
 
 
@@ -1766,112 +1329,6 @@ class EnvelopeSealTests(unittest.IsolatedAsyncioTestCase):
         for text in strings(result):
             self.assertIn(text, allowed, f"returned around the pipeline: {text!r}")
 
-    async def test_codex_h1_reproduction(self):
-        for version in VERSIONS:
-            gateway, transport = await known_gateway(version, ha_token=KNOWN)
-            self.assertIn(KNOWN, gateway._known_secrets)
-            for case, path, value in (("include_path", "sensor.value", {KNOWN: "!include ordinary.yaml"}),
-                                      ("selected_path", "sensor." + KNOWN, "ordinary")):
-                with self.subTest(version=version, case=case):
-                    transport.respond = lambda tool, args, v=value: ok(payload(v, args["yaml_path"]))
-                    result = await call(gateway, TOOL, {"yaml_path": path})
-                    self.assertTrue(result["success"], result)
-                    self.assert_sealed(result, KNOWN)
-                    # The useful read survives: provider identity, the
-                    # disclosure and the include limitation are intact.
-                    self.assertEqual(result["metadata"]["provider"], "upstream_read_gateway")
-                    self.assertEqual(result["warnings"], [y.K7_WARNING])
-                    if case == "include_path":
-                        self.assertEqual(result["data"]["yaml_path"], "sensor.value")
-                        self.assertIn("include_not_followed:sensor.value.*", result["data"]["limitations"])
-                        self.assertEqual(result["data"]["completeness"], "partial")
-                    else:
-                        self.assertEqual(result["data"]["yaml_path"], "sensor.*")
-                        self.assertEqual(result["data"]["value"], "ordinary")
-                        self.assertEqual(transport.sent[-1][1], sent_arguments(path))
-
-    async def test_codex_h1_and_h2_reproductions_over_a_real_session(self):
-        for version in VERSIONS:
-            for setting, known in (("ha_token", KNOWN), ("access_secret", ACCESS_KNOWN)):
-                peer = YamlPeer(catalog(version), version)
-                gateway = UpstreamReadGateway()
-                gateway.configure(
-                    replace(_settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False,
-                            **{setting: known}),
-                    transport=upstream_read.McpReadGatewayTransport(STRICT_URL, timeout_seconds=5,
-                                                                    client_version="synthetic"),
-                )
-                with patch.object(upstream_read, "streamablehttp_client", peer.connect):
-                    await gateway.initialize(FastMCP(f"synthetic-hamcp162-h1-sdk-{version}"))
-                    for case, value in (("known_secret_include", {known: "!include ordinary.yaml"}),
-                                        ("forged_after_cap", FORGED_AFTER_CAP)):
-                        with self.subTest(version=version, setting=setting, case=case):
-                            fixture = json.loads(json.dumps({"sensor": {"value": value}}))
-                            peer.reply = lambda args, v=fixture["sensor"]["value"]: ok(
-                                payload(v, args["yaml_path"]))
-                            with pipeline_spy() as (outputs, vocabulary):
-                                result = await call(gateway, TOOL, {"yaml_path": "sensor.value"})
-                            self.assertTrue(result["success"], result)
-                            self.assert_sealed(result, known)
-                            self.assert_through_pipeline(result, outputs, vocabulary)
-                            data = result["data"]
-                            self.assertEqual(data["completeness"], "partial")
-                            if case == "known_secret_include":
-                                self.assertIn("include_not_followed:sensor.value.*", data["limitations"])
-                            else:
-                                self.assertEqual(data["value"][-1], y.COLLISION_MARKER)
-                                self.assertNotIn("SYNTHETIC_267", json.dumps(result))
-                                self.assertIn("value_truncated:1 nodes omitted", data["limitations"])
-                                self.assertIn("reference_marker_collision", data["redaction"]["categories"])
-                self.assertEqual(len(peer.calls), 2)
-
-    async def test_known_secret_in_every_channel(self):
-        for version in VERSIONS:
-            for setting, known in (("ha_token", KNOWN), ("access_secret", ACCESS_KNOWN)):
-                gateway, transport = await known_gateway(version, **{setting: known})
-                for case, path, value in h1_channels(known):
-                    with self.subTest(version=version, setting=setting, case=case):
-                        transport.respond = lambda tool, args, v=value: ok(payload(v, args["yaml_path"]))
-                        with pipeline_spy() as (outputs, vocabulary):
-                            result = await call(gateway, TOOL, {"yaml_path": path})
-                        self.assertTrue(result["success"], result)
-                        self.assert_sealed(result, known)
-                        self.assert_through_pipeline(result, outputs, vocabulary)
-                        self.assertLessEqual(
-                            sum(item.startswith("include_not_followed:")
-                                for item in result["data"]["limitations"]),
-                            y.MAX_INCLUDE_LIMITATIONS)
-                # Upstream errors carrying the secret: fixed codes, no text.
-                for error in ({"code": "CONFIG_INVALID", "message": f"bad {known} line 3, column 4"},
-                              {"code": "VALIDATION_FAILED", "message": known},
-                              f"Path not allowed: {known}", f"File does not exist: {known}", known):
-                    with self.subTest(version=version, setting=setting, error=str(error)[:20]):
-                        transport.respond = lambda tool, args, e=error: {"isError": True, "content": [
-                            {"type": "text", "text": json.dumps({"success": False, "error": e})}]}
-                        with pipeline_spy() as (outputs, vocabulary):
-                            result = await call(gateway, TOOL, {"yaml_path": "sensor." + known})
-                        self.assertFalse(result["success"], result)
-                        self.assert_sealed(result, known)
-                        self.assert_through_pipeline(result, outputs, vocabulary)
-                        self.assertEqual(result["metadata"]["upstream_dispatch_occurred"], True)
-                # Pre-dispatch refusals echo nothing either.
-                transport.sent.clear()
-                with pipeline_spy() as (outputs, vocabulary):
-                    result = await call(gateway, TOOL, {"yaml_path": known, "file": known})
-                self.assertFalse(result["success"], result)
-                self.assert_sealed(result, known)
-                self.assert_through_pipeline(result, outputs, vocabulary)
-                self.assertEqual(transport.sent, [])
-
-    async def test_known_secret_never_reaches_the_audit_record(self):
-        gateway, transport = await known_gateway("9.2.0", ha_token=KNOWN)
-        for case, path, value in h1_channels(KNOWN):
-            with self.subTest(case=case):
-                transport.respond = lambda tool, args, v=value: ok(payload(v, args["yaml_path"]))
-                serialized, record = await AuditTests.audited(self, gateway, {"yaml_path": path})
-                self.assertEqual(record["tool_name"], TOOL)
-                assert_absent(self, serialized, KNOWN)
-
     def test_every_envelope_field_is_sealed(self):
         # Direct projection: every envelope string is a pipeline output or a
         # source constant, for each planted channel.
@@ -1908,18 +1365,6 @@ class EnvelopeSealTests(unittest.IsolatedAsyncioTestCase):
 
 class MarkerProvenanceTests(unittest.IsolatedAsyncioTestCase):
     """H2: a reference renders only from a marker this read minted."""
-
-    async def test_codex_h2_reproduction(self):
-        for version in VERSIONS:
-            gateway, transport = await yaml_gateway(version)
-            transport.respond = lambda tool, args: ok(payload(FORGED_AFTER_CAP, args["yaml_path"]))
-            result = await call(gateway, TOOL, {"yaml_path": "sensor.value"})
-            with self.subTest(version=version):
-                self.assertTrue(result["success"], result)
-                self.assertEqual(result["data"]["value"][-1], y.COLLISION_MARKER)
-                self.assertEqual(result["data"]["completeness"], "partial")
-                self.assertNotIn("SYNTHETIC_267", json.dumps(result))
-                self.assertIn("reference_marker_collision", result["data"]["redaction"]["categories"])
 
     def test_ordinary_json_truncated_to_marker_shape_is_redacted(self):
         shapes = ({"secret_ref": "SYNTHETIC_TRN", "other": 1},
@@ -1970,26 +1415,6 @@ class MarkerProvenanceTests(unittest.IsolatedAsyncioTestCase):
                                  {"a": [y.COLLISION_MARKER]})
                 self.assertEqual(account.categories, {"reference_marker_collision"})
 
-    async def test_genuine_markers_still_pass(self):
-        for version in VERSIONS:
-            gateway, transport = await yaml_gateway(version)
-            value = {"password": "!secret broker_pw", "user": "!env_var SYNTHETIC_USER",
-                     "pin": "!env_var SYNTHETIC_PIN 1234", "list": ["!secret other_pw"],
-                     "pad": [0] * 100}
-            transport.respond = lambda tool, args: ok(payload(value, args["yaml_path"]))
-            result = await call(gateway, TOOL, {"yaml_path": "mqtt"})
-            with self.subTest(version=version):
-                self.assertTrue(result["success"], result)
-                rendered = result["data"]["value"]
-                self.assertEqual(rendered["password"], {"secret_ref": "broker_pw"})
-                self.assertEqual(rendered["user"], {"env_var_ref": "SYNTHETIC_USER"})
-                self.assertEqual(rendered["pin"], {"env_var_ref": "SYNTHETIC_PIN", "default_redacted": True})
-                self.assertEqual(rendered["list"], [{"secret_ref": "other_pw"}])
-                self.assertNotIn("1234", json.dumps(rendered))
-                # HAMCP-191 Finding 11: the withheld env default is a
-                # redaction, so the read is partial (beta.19: "complete").
-                self.assertEqual(result["data"]["completeness"], "partial")
-
 
 def decoded_texts(text: str) -> list[str]:
     forms = [text]
@@ -2013,42 +1438,6 @@ class RedactionMarkerIdentityTests(unittest.IsolatedAsyncioTestCase):
         for text in strings(value):
             if sanitization.marker_like_text(text):
                 self.assertTrue(EngineeringMarker(text).valid(), f"marker-shaped text kept: {text!r}")
-
-    async def test_codex_h3_reproductions_over_a_real_session(self):
-        """The six Codex reproductions: known secret in a marker-shaped key."""
-
-        key = f"[REDACTED:{ACCESS_KNOWN}]"
-        for version in VERSIONS:
-            for setting, known in (("access_secret", ACCESS_KNOWN), ("ha_token", ACCESS_KNOWN)):
-                peer = YamlPeer(catalog(version), version)
-                gateway = UpstreamReadGateway()
-                gateway.configure(
-                    replace(_settings("synthetic-no-key"), ha_mcp_release_registry_enabled=False,
-                            **{setting: known}),
-                    transport=upstream_read.McpReadGatewayTransport(STRICT_URL, timeout_seconds=5,
-                                                                    client_version="synthetic"),
-                )
-                with patch.object(upstream_read, "streamablehttp_client", peer.connect):
-                    await gateway.initialize(FastMCP(f"synthetic-hamcp162-h3-{version}"))
-                    for shape, value, expected in (
-                        ("direct", {key: "ordinary"}, MARKER_COLLISION),
-                        ("nested", {"outer": {key: 1}}, {"outer": MARKER_COLLISION}),
-                        ("list", [{key: 1}], [MARKER_COLLISION]),
-                    ):
-                        with self.subTest(version=version, setting=setting, shape=shape):
-                            peer.reply = lambda args, v=value: ok(payload(v, args["yaml_path"]))
-                            with pipeline_spy() as (outputs, vocabulary):
-                                result = await call(gateway, TOOL, {"yaml_path": "sensor.value"})
-                            self.assertTrue(result["success"], result)
-                            self.assertNotIn(ACCESS_KNOWN, json.dumps(result))
-                            EnvelopeSealTests.assert_sealed(self, result, ACCESS_KNOWN)
-                            EnvelopeSealTests.assert_through_pipeline(self, result, outputs, vocabulary)
-                            data = result["data"]
-                            self.assertEqual(data["value"], expected)
-                            self.assertIn("redaction_marker_collision", data["redaction"]["categories"])
-                            self.assertEqual(data["redaction"]["redacted_field_count"], 1)
-                            self.assertEqual(result["metadata"]["provider"], "upstream_read_gateway")
-                self.assertEqual(len(peer.calls), 3)
 
     def test_marker_shaped_keys_and_values_are_withheld(self):
         known = (ACCESS_KNOWN,)

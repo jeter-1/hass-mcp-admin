@@ -32,9 +32,8 @@ Synthetic peers only; no live Home Assistant, no real credential.
 """
 
 import ast
-import asyncio
 from collections import Counter
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, fields as dataclass_fields, replace
 import inspect
@@ -46,8 +45,6 @@ from typing import Any, Callable
 import unittest
 from unittest.mock import patch
 
-from mcp.server.fastmcp import FastMCP
-from mcp.shared.memory import create_connected_server_and_client_session
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT / "tests")]
@@ -58,6 +55,7 @@ from ha_mcp_engineering import sanitization as S  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as G  # noqa: E402
 
 y = T.y
+ry = T.ry  # HAMCP-642: the screen, the registry and seal live here
 
 # Each gateway publishes its catalog into the process-wide capability catalog.
 # The shared per-test reset (tests/support/process_isolation.py) restores it
@@ -403,36 +401,6 @@ def known_settings():
                    ha_token=KNOWN)
 
 
-async def memory_gateway(version: str):
-    transport = T.Transport(T.catalog(version), version)
-    gateway = T.UpstreamReadGateway()
-    gateway.configure(known_settings(), transport=transport)
-    await gateway.initialize(FastMCP(f"synthetic-hamcp162-h4-{version}"))
-    return gateway, transport
-
-
-@asynccontextmanager
-async def sdk_gateway(version: str, settings=None):
-    """The real pinned SDK on both sides: a client session to the
-    Engineering server and a ClientSession to a synthetic ha-mcp peer."""
-
-    peer = T.YamlPeer(T.catalog(version), version)
-    gateway = T.UpstreamReadGateway()
-    gateway.configure(
-        settings or known_settings(),
-        transport=T.upstream_read.McpReadGatewayTransport(T.STRICT_URL, timeout_seconds=5,
-                                                          client_version="synthetic"),
-    )
-    with patch.object(T.upstream_read, "streamablehttp_client", peer.connect):
-        server = FastMCP(f"synthetic-hamcp162-h4-sdk-{version}")
-        await gateway.initialize(server)
-        async with create_connected_server_and_client_session(server._mcp_server) as client:
-            async def run(arguments):
-                result = await client.call_tool(TOOL, arguments)
-                return json.loads(result.content[0].text)
-            yield peer, run
-
-
 TOOL = T.TOOL
 
 
@@ -444,81 +412,7 @@ def blob(length: int = 220) -> str:
     return syn.opaque(length)
 
 
-def codex_shapes() -> list[tuple[str, Any, str]]:
-    b = blob()
-    pem = syn.pem("CERTIFICATE", "synthetic", lower=True).rsplit("\n", 1)[0]
-    return [
-        ("direct", {b: 1}, b),
-        ("nested", {"outer": {b: 1}}, b),
-        ("list", [{b: 1}], b),
-        ("lookalike", {"[ɍedacted:" + b + "]": 1}, b),
-        ("pem", {pem: 1}, pem),
-    ]
-
-
-def review_cases() -> list[tuple[str, Any, str, bool]]:
-    """(name, upstream value, needle, needle visible?) beyond Codex's ten."""
-
-    b = blob()
-    cases = []
-    for length in (199, 200, 201):
-        key = syn.opaque(length)
-        cases.append((f"boundary_{length}", {key: 1}, key, length < 200))
-        cases.append((f"boundary_{length}_nested_list", {"a": [{"b": {key: 1}}]}, key, length < 200))
-    for name, wrapped in (("unlisted_r", "[ɍedacted:" + b + "]"),
-                          ("unlisted_small_capital", "(ʀedacted " + b + ")"),
-                          ("unlisted_list", "<ɍedacted>" + b)):
-        cases.append((name, {"a": [{wrapped: 1}]}, b, False))
-    lower_pem = syn.pem("CERTIFICATE", "synthetic", lower=True)
-    cases += [
-        ("pem_lower_key", {lower_pem: 1}, lower_pem.split("\n")[0], False),
-        ("pem_lower_private_key", {syn.private_key_pem("x").lower(): 1}, "private key", False),
-        ("pem_lower_nested", {"a": {"b": [{lower_pem: 1}]}}, lower_pem.split("\n")[0], False),
-        # Controls: withheld before H4 too, and still.
-        ("control_encoded_key", {"%62" + b[1:]: 1}, b[1:], False),
-        ("control_upper_pem_key", {syn.pem("CERTIFICATE", "synthetic"): 1}, "certificate", False),
-        ("control_value", {"a": b}, b, False),
-        # Usefulness: ordinary keys and values stay visible.
-        ("visible_ordinary", {"purge_keep_days": 10, "name": "kitchen"}, "kitchen", True),
-    ]
-    return cases
-
-
 class CodexReproductionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_the_ten_h4_reproductions(self):
-        count = 0
-        for version in T.VERSIONS:
-            async with sdk_gateway(version, replace(T._settings("synthetic-no-key"),
-                                                    ha_mcp_release_registry_enabled=False)) as (peer, run):
-                for name, value, needle in codex_shapes():
-                    with self.subTest(version=version, shape=name):
-                        self.assertIsNotNone(y.scanner_category(needle, ()))
-                        peer.reply = lambda args, v=value: T.ok(T.payload(v, args["yaml_path"]))
-                        result = await run({"yaml_path": "sensor.value"})
-                        self.assertTrue(result["success"], result)
-                        self.assertNotIn(needle, serialized(result))
-                        self.assertTrue(absent(needle, serialized(result)))
-                        count += 1
-        # HAMCP-437: five shapes per supported release; 9.2.0 is the only one
-        # (Codex's ten were the five shapes at 8.4.3 and 8.5.0).
-        self.assertEqual(count, 5 * len(T.VERSIONS))
-
-    async def test_boundary_nested_unlisted_pem_and_controls(self):
-        for version in T.VERSIONS:
-            async with sdk_gateway(version) as (peer, run):
-                for name, value, needle, visible in review_cases():
-                    with self.subTest(version=version, case=name):
-                        peer.reply = lambda args, v=value: T.ok(T.payload(v, args["yaml_path"]))
-                        result = await run({"yaml_path": "sensor.value"})
-                        self.assertTrue(result["success"], result)
-                        text = serialized(result)
-                        if visible:
-                            self.assertIn(needle, text)
-                            self.assertNotIn("[REDACTED:", serialized(result["data"]["value"]))
-                        else:
-                            self.assertTrue(absent(needle, text), name)
-                            self.assertGreater(result["data"]["redaction"]["redacted_field_count"], 0)
-
     def test_screen_boundary_in_every_position(self):
         for length in (199, 200, 201):
             for position in sorted(y.OUTPUT_POSITIONS):
@@ -581,46 +475,7 @@ def wrapped_body(tag: str, length: int, separator: str = "\n", width: int = 64) 
     return syn.wrapped(marker + syn.opaque(length - len(marker)), width, separator), marker
 
 
-def ordinary_prose() -> list[str]:
-    """Multi-line and long single-line text a configuration really holds."""
-
-    return [
-        "Turns on the hallway lights when motion is detected after sunset.\n"
-        "The lights stay on for ten minutes, then dim to 20% before turning off.\n"
-        "If someone is still moving, the timer restarts; nothing happens by day.\n"
-        "Set the house mode to away on the dashboard to skip all of this.\n",
-        "{% if is_state('sun.sun', 'below_horizon') %}\n"
-        "  {{ states('sensor.hallway_lux') | float(0) < 40 }}\n"
-        "{% else %}\n  false\n{% endif %}\n",
-        "Reminder for the weekly backup: copy the snapshot to the NAS, check that "
-        "the share is mounted, verify the size against last week's copy, and "
-        "notify the household if anything looks wrong or the copy took too long.",
-    ]
-
-
 class WrappedOpaqueBlobTests(unittest.IsolatedAsyncioTestCase):
-    async def test_the_architect_reproduction_end_to_end(self):
-        # 1,200 base64 characters wrapped at 64 under "note": kept before A1.
-        # The same text on one line is the control.
-        for version in T.VERSIONS:
-            async with sdk_gateway(version) as (peer, run):
-                for wrap, separator in (("newline", "\n"), ("space", " "), ("one_line", "")):
-                    text, marker = wrapped_body("architect" + wrap, 1200, separator)
-                    for shape, value in (("value", {"note": text}),
-                                         ("list_item", {"notes": [text, "kitchen"]})):
-                        with self.subTest(version=version, wrap=wrap, shape=shape):
-                            peer.reply = lambda args, v=value: T.ok(T.payload(v, args["yaml_path"]))
-                            result = await run({"yaml_path": "sensor.value"})
-                            self.assertTrue(result["success"], result)
-                            self.assertTrue(absent(marker, serialized(result)))
-                            data = result["data"]
-                            if shape == "value":
-                                self.assertEqual(data["value"]["note"], "[REDACTED:opaque_blob]")
-                            else:
-                                self.assertEqual(data["value"]["notes"],
-                                                 ["[REDACTED:opaque_blob]", "kitchen"])
-                            self.assertEqual(data["redaction"]["categories"], ["opaque_blob"])
-
     def test_the_single_run_check_alone_misses_the_wrapped_body(self):
         # The regression's premise: without A1 no rule fires on this text.
         for separator in ("\n", " "):
@@ -666,27 +521,6 @@ class WrappedOpaqueBlobTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(absent(marker, rendered))
                 self.assertIn("ha", result.envelope["value"].values())
                 self.assertGreater(result.redacted_field_count, 0)
-
-    async def test_ordinary_multiline_prose_stays_visible(self):
-        prose = ordinary_prose()
-        for text in prose:
-            self.assertGreater(len(text), 120)
-        # More than 200 characters once whitespace is removed, but punctuation
-        # breaks every run well below 200.
-        self.assertGreater(len(re.sub(r"\s", "", prose[0])), 200)
-        for text in prose:
-            for position in ("value", "list_item"):
-                with self.subTest(text=text[:20], position=position):
-                    self.assertTrue(y.screen(text, (), position=position).kept)
-        for version in T.VERSIONS:
-            async with sdk_gateway(version) as (peer, run):
-                value = {"description": prose[0], "template": prose[1], "notes": [prose[2], prose[0]]}
-                peer.reply = lambda args, v=value: T.ok(T.payload(v, args["yaml_path"]))
-                result = await run({"yaml_path": "sensor.value"})
-                with self.subTest(version=version):
-                    self.assertTrue(result["success"], result)
-                    self.assertEqual(result["data"]["value"], value)
-                    self.assertEqual(result["data"]["redaction"]["redacted_field_count"], 0)
 
     def test_unpunctuated_words_past_the_bound_are_withheld(self):
         # Disclosed fail-safe boundary of A1: 200 or more letters and digits
@@ -755,27 +589,6 @@ class MatrixTests(unittest.IsolatedAsyncioTestCase):
                     outcomes.setdefault(position, set()).add(result.get("success") is True)
         self.assertEqual(cases, len(RULES) * len(y.OUTPUT_POSITIONS))
         return outcomes
-
-    async def test_matrix_over_real_mcp_sessions_9_2_0(self):
-        # HAMCP-437: re-pinned from 8.5.0; the screen and the gateway path
-        # ship unchanged on 9.2.0.
-        async with sdk_gateway("9.2.0") as (peer, run):
-            def set_reply(function):
-                peer.reply = function
-            outcomes = await self._matrix(run, set_reply)
-        self.assert_useful(outcomes)
-
-    async def test_matrix_through_the_gateway_9_2_0(self):
-        # HAMCP-437: re-pinned from 8.4.3 (the in-memory transport path).
-        gateway, transport = await memory_gateway("9.2.0")
-
-        async def run(arguments):
-            return await T.call(gateway, TOOL, arguments)
-
-        def set_reply(function):
-            transport.respond = lambda tool, args: function(args)
-        outcomes = await self._matrix(run, set_reply)
-        self.assert_useful(outcomes)
 
     def assert_useful(self, outcomes):
         # Redaction is not refusal: a planted string on a success path is
@@ -867,7 +680,7 @@ class CoverageTests(unittest.TestCase):
         dummy = y.ScannerRule(
             "test_only_unmatrixed",
             lambda scan: (y.CREDENTIAL_MARKER, "credential_key") if trigger in scan.text else None)
-        with patch.object(y, "SCANNER_REGISTRY", y.SCANNER_REGISTRY + (dummy,)):
+        with patch.object(ry, "SCANNER_REGISTRY", y.SCANNER_REGISTRY + (dummy,)):
             # The dummy really executes: its trigger is withheld everywhere.
             for position in sorted(y.OUTPUT_POSITIONS):
                 self.assertFalse(y.screen(trigger, (), position=position).kept, position)
@@ -880,7 +693,7 @@ class CoverageTests(unittest.TestCase):
         pem_text = next(rule.text for rule in RULES if rule.name == "pem")
         self.assertEqual(y._finding(pem_text, (), "value", ()).rule, "pem")
         without = tuple(rule for rule in y.SCANNER_REGISTRY if rule.rule_id != "pem")
-        with patch.object(y, "SCANNER_REGISTRY", without):
+        with patch.object(ry, "SCANNER_REGISTRY", without):
             finding = y._finding(pem_text, (), "value", ())
             self.assertTrue(finding is None or finding.rule != "pem")
             self.assertEqual(self._coverage_failures(), 1)
@@ -947,77 +760,6 @@ class CoverageTests(unittest.TestCase):
 
 # ---------------------------------------------------------------------------
 # The uniform entry: every emitted string is a screen output.
-
-
-def walk_strings(value, field, out):
-    if type(value) is str:
-        out.append((field, value))
-    elif type(value) is dict:
-        for key, child in value.items():
-            out.append(("key", key))
-            walk_strings(child, field, out)
-    elif type(value) is list:
-        for child in value:
-            walk_strings(child, field, out)
-
-
-class UniformEntryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_every_emitted_string_is_a_screen_output(self):
-        gateway, transport = await memory_gateway("9.2.0")
-        upstreams = [
-            ("success", "sensor.value", {"a": 1, "name": "kitchen", "password": "!secret db_pass",
-                                         "inc": "!include extra.yaml", "items": ["x", {"k": "y"}],
-                                         "pem": syn.pem("CERTIFICATE", "z"), "x": KNOWN}),
-            ("refused", "sensor." + KNOWN, "ordinary"),
-            ("failure", "sensor.value", None),
-        ]
-        for name, path, value in upstreams:
-            with self.subTest(case=name):
-                if value is None:
-                    transport.respond = lambda tool, args: reply(Injection(failure=True), args)
-                else:
-                    transport.respond = lambda tool, args, v=value: T.ok(T.payload(v, args["yaml_path"]))
-                calls = []
-                real = y.screen
-
-                def spy(text, known, *, position, path=(), vocabulary=frozenset()):
-                    result = real(text, known, position=position, path=path, vocabulary=vocabulary)
-                    calls.append((position, result.text))
-                    return result
-
-                with patch.object(y, "screen", spy):
-                    result = await T.call(gateway, TOOL, {"yaml_path": path})
-                outputs = set(calls)
-                emitted = []
-                for field, child in result.items():
-                    emitted.append(("key", field))
-                    if field == "data":
-                        for inner, grandchild in child.items():
-                            emitted.append(("key", inner))
-                            if inner != "value":
-                                walk_strings(grandchild, y.FIELD_POSITIONS[inner], emitted)
-                        walk_strings(child["value"], "value", emitted)
-                    else:
-                        walk_strings(child, y.FIELD_POSITIONS[field], emitted)
-                value_tree = {"value", "list_item", "reference_name"}
-                for position, text in emitted:
-                    with self.subTest(case=name, position=position, text=text[:24]):
-                        if position == "value":
-                            self.assertTrue(
-                                any((p, text) in outputs for p in value_tree)
-                                or text in VALUE_TREE_CONSTANTS, text)
-                        elif position == "key":
-                            self.assertTrue(("key", text) in outputs or text in RENDERED_KEYS, text)
-                        else:
-                            self.assertIn((position, text), outputs)
-
-
-VALUE_TREE_CONSTANTS = frozenset({
-    y.CREDENTIAL_MARKER, y.ENCODING_MARKER, y.CONNECTION_STRING_MARKER,
-    y.REFERENCE_MALFORMED_MARKER, y.COLLISION_MARKER, y.INCLUDE_MALFORMED_MARKER,
-    y.DEPTH_MARKER, y.MARKER_COLLISION,
-})
-RENDERED_KEYS = frozenset({"secret_ref", "env_var_ref", "default_redacted"})
 
 
 # ---------------------------------------------------------------------------

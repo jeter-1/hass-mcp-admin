@@ -40,8 +40,6 @@ from tests.core_authority_fakes import require_core_authority  # noqa: E402
 from tests import test_beta37_exact_helper_state as helper_state_tests  # noqa: E402
 from tests import test_f3_runtime_integration as f3_integration  # noqa: E402
 from tests.test_beta37_exact_helper_state import FakeHelperStateGateway  # noqa: E402
-from support import synthetic_backup_admission  # noqa: E402
-from tests.test_2_1a_operational_backup import exact_catalog  # noqa: E402
 from tests.test_dev14_resource_adapters import (  # noqa: E402
     AUTOMATION,
     INPUT_BOOLEAN,
@@ -88,8 +86,8 @@ from ha_mcp_engineering.governance.resources import (  # noqa: E402
     ConfigurationResourceGateway,
 )
 from ha_mcp_engineering.f3_runtime.runtime import F3RuntimeIntegration  # noqa: E402
-from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
-    ReviewedOperationalBackupProvider,
+from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeOperationalProvider,
 )
 
 
@@ -712,7 +710,7 @@ class EntityMetadataChainTests(_ProofAssertions, LoopbackRegistryTestCase):
 
 class DashboardCallbackFailureTests(_ProofAssertions, dashboard.Harness):
     async def test_callback_failure_after_intent_is_proven_not_sent(self):
-        peer = dashboard.DashboardPeer(dashboard.catalog(dashboard.EXTRAS))
+        peer = dashboard.peer()
         _p, service, runtime, created = await self.planned(peer)
         with at_intent(_raise_callback_failure):
             result = await service.apply(created["plan_id"], created["plan_hash"])
@@ -741,8 +739,10 @@ class _FanPowerProofCases(_ProofAssertions):
         self.assertEqual(self.transport.writes, 0)
 
     async def test_b8_authority_retired_before_send_is_proven_not_sent(self):
+        # HAMCP-638: the controls dispatch on the signed Core authority (no ha-mcp
+        # authority token remains); retiring it at intent is the same fact.
         def retire():
-            self.transport.authority = "retired"
+            self.core.allowed = False
         result, events = await self.run_at_intent(retire)
         self.assert_proven_not_sent(result, events)
         self.assertEqual(self.transport.writes, 0)
@@ -752,16 +752,16 @@ class _FanPowerProofCases(_ProofAssertions):
         # tools/call: a refusal there is never the b8 not-sent row.
         self.kind = self.kind_type(self)
         await self.kind.build()
-        original = self.transport.execute_read
+        original = self.transport.ws.command
 
-        async def execute_read(tool, args, **kwargs):
+        async def command(payload):
             writes = self.transport.writes
-            value = await original(tool, args, **kwargs)
+            value = await original(payload)
             if self.transport.writes > writes:
-                self.transport.authority = "retired"
+                self.core.allowed = False
             return value
 
-        self.transport.execute_read = execute_read
+        self.transport.ws.command = command
         request = self.kind.request(self)
         self.kind.bind(self, request)
         result = await self.service.control(request)
@@ -849,21 +849,20 @@ for _cls in (ConfigurationChainTests, EntityMetadataChainTests,
 # -- exclusions: backup and add-on lifecycle stay uncertain ----------------------
 
 
-class _UnwrappedBackupTransport:
-    """Reviewed catalog; a callback failure reaches the provider unwrapped."""
+class _NativeBackupWebSocket:
+    """Core WebSocket whose reads are valid; ``backup/generate`` must never run."""
 
     def __init__(self) -> None:
-        # HAMCP-437: the test-only synthetic backup admission (I2a-D ruling 1,
-        # group B); the shipped 9.2.0 backup is held.
-        self.catalog = exact_catalog()
         self.sends = 0
 
-    async def execute_read(self, tool, arguments, *, catalog_validator, before_dispatch,
-                           **kwargs):
-        catalog_validator(self.catalog)
-        await before_dispatch()
+    async def command(self, payload):
+        kind = payload["type"]
+        if kind == "backup/agents/info":
+            return {"agents": [{"agent_id": "hassio.local"}]}
+        if kind == "backup/config/info":
+            return {"config": {"create_backup": {"password": "synthetic-secret"}}}
         self.sends += 1
-        raise AssertionError("tools/call must remain unreachable")
+        raise AssertionError("backup/generate must remain unreachable")
 
 
 class _RecordingSendTimes(dict):
@@ -926,14 +925,10 @@ class BackupExclusionTests(_ExclusionCases, f3_integration.F3BackupActivationTes
         self.assertEqual(self.gateway.dispatch_count, 0)
 
     async def test_real_provider_not_dispatched_error_after_intent_is_never_proven_not_sent(self):
-        # The shipped provider and gateway turn the failed callback into
-        # OperationalGatewayError(dispatched=False) after the intent committed.
-        self.enterContext(synthetic_backup_admission.patch_backup_registry())
-        provider = ReviewedOperationalBackupProvider()
-        transport = _UnwrappedBackupTransport()
-        provider._transport = transport
-        provider._state.configured = True
-        real = BackupAdministrationGateway(provider, None)
+        # The native provider lets the failed callback propagate unchanged
+        # after the intent committed; nothing is sent and nothing is proven.
+        transport = _NativeBackupWebSocket()
+        real = BackupAdministrationGateway(NativeOperationalProvider(transport), None)
         raised: list[BaseException] = []
 
         async def create_full_backup(name, *, before_dispatch):
@@ -947,9 +942,8 @@ class BackupExclusionTests(_ExclusionCases, f3_integration.F3BackupActivationTes
         await self.assert_excluded(
             await self.service.create_backup_plan(backup_name="F3 disposable"),
             lambda: transport.sends)
-        self.assertIsInstance(raised[0], OperationalGatewayError)
-        self.assertIs(raised[0].dispatched, False)
-        self.assertEqual(provider.health_snapshot()["dispatch_count"], 0)
+        self.assertIsInstance(raised[0], RuntimeError)
+        self.assertEqual(transport.sends, 0)
 
 
 class LifecycleExclusionTests(_ExclusionCases, f3_integration.F3OperationalActivationTests):

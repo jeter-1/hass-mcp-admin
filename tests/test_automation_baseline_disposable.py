@@ -457,6 +457,7 @@ class FixtureTests(unittest.TestCase):
                                          'core.typed_input_select_option_operation',
                                          'core.script_trace_read',
                                          'core.dashboard_metadata_operation',
+                                         'core.dashboard_configuration_operation',  # HAMCP-641: runtime-only
                                          'core.scene_configuration_operation',
                                          'core.typed_helper_value_operation',  # + HAMCP-311 (signed-only)
                                          'core.marketplace_read',  # HAMCP-290: runtime-only, signed-only

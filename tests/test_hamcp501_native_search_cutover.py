@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -42,10 +42,10 @@ from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.audit import AuditLogger  # noqa: E402
 from ha_mcp_engineering.errors import ErrorCode, HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import routes  # noqa: E402
+from ha_mcp_engineering.native_reads.options_reader import OptionsRead  # noqa: E402
 from ha_mcp_engineering.mcp_sdk_compatibility import McpSdkToolRegistry  # noqa: E402
 from ha_mcp_engineering.providers import upstream_read_gateway as gw  # noqa: E402
 from ha_mcp_engineering.providers import upstream_reads_9_2 as reads_9_2  # noqa: E402
-from ha_mcp_engineering.providers import upstream_yaml_reader as yaml_reader  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, current_telemetry, end_request  # noqa: E402
 from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c, reply as reply_module, scoring  # noqa: E402
@@ -84,7 +84,7 @@ class NativeBase(w4.Readers):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         runtime = patch.multiple(search_module.SEARCH, session_factory=self.factory,
-                                 reader_factory=self.reader_of, known_secrets=self.secrets)
+                                 known_secrets=self.secrets)
         runtime.start()
         self.addCleanup(runtime.stop)
         # HAMCP-537: the tool reads the synthetic configuration files of
@@ -92,14 +92,19 @@ class NativeBase(w4.Readers):
         files = patch.object(search_module.SEARCH, "config_reader", self.tool_config_reader)
         files.start()
         self.addCleanup(files.stop)
+        # HAMCP-643: the tool reads synthetic stored options, never the host's
+        # ``.storage`` (an empty, successful read: no helper entry has options).
+        options = patch.object(search_module.SEARCH, "options_reader", self.tool_options_reader)
+        options.start()
+        self.addCleanup(options.stop)
         self.metadata = None
+
+    def tool_options_reader(self):
+        return lambda: OptionsRead("read", None, 5, 0.0, "synthetic", MappingProxyType({}), 0)
 
     def tool_config_reader(self):
         tree = w3.config_tree(self.bodies)
         return partial(tree.read, search_module.SEARCH.known_secrets)
-
-    def reader_of(self):
-        return self.gateway.search_subcall_reader(audit=self.audit)
 
     async def call(self, **arguments):
         return json.loads(await search_module.registered_tool().run(arguments))
@@ -145,24 +150,6 @@ class NativeBase(w4.Readers):
 class NativeTests(NativeBase):
     """Through the registered tool, under the legacy 9.2.0 descriptor."""
 
-    async def test_the_helper_scan_pages_under_the_native_request(self):
-        rows = [w4.flow(index, score=90 - index % 5) for index in range(w4.PAGE + 32)]
-        self.serve("helper", w4.pages_of("helper", rows))
-        pages = -(-len(rows) // w4.PAGE)
-        self.assertGreater(pages, 1)
-        data = await self.ok(query="kitchen", search_types=["helper"])
-        self.assertEqual(self.sent(), [("ha_search", w4.arguments(page=page)) for page in range(pages)])
-        self.assertEqual((data["config_total_matches"], len(data["helpers"])), (w4.PAGE + 32, 10))
-        self.assertEqual(reasons_of(data), {("paged", "config", "more_matches"): w4.PAGE + 22})
-        self.assertEqual(self.metadata["subcall_route"], "admitted")
-        # D5 (a): every page carries the native request's authorizer.
-        self.assertEqual(len(self.children), pages)
-        for child in self.children:
-            self.assertIsNot(child, self.telemetry)
-            self.assertEqual(child.tool_name, "search_subcall_page_read")
-            self.assertIs(child.core_dispatch_authorizer, self.telemetry.core_dispatch_authorizer)
-        self.assertEqual([(record["result_status"], record["failure_category"]) for record in self.audits()],
-                         [("success", None)] * pages)
 
     async def test_dashboards_are_searched_natively_through_the_tool(self):
         # HAMCP-447: the registered tool searches dashboards from Core, with no
@@ -176,57 +163,21 @@ class NativeTests(NativeBase):
         self.assertNotIn("synthview", json.dumps(data))
         self.assertEqual(self.transport.calls, 0)
 
-    async def test_a_failed_page_is_disclosed_and_native_dashboards_are_served(self):
-        w4.native_dashboards(self.values)
-        self.served[("helper", 0)] = {"isError": True, "content": [{"type": "text", "text": MARKER}]}
-        data = await self.ok(query="kitchen", search_types=["dashboard", "helper"])
-        self.assertEqual(reasons_of(data),
-                         {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-        self.assertEqual([row["url_path"] for row in data["dashboards"]], ["synthetic-board"])
-        self.assertEqual(data["helpers"], [])
-        self.assertEqual(self.metadata["completeness"], "partial")
-        self.assertNotIn(MARKER, json.dumps(data))
-        self.assertNotIn(MARKER, json.dumps(self.audits()))
 
-    async def test_only_searched_sub_call_types_send_a_page(self):
-        # X1: a domain intent skips configuration search without an explicit
-        # search_types.
-        await self.ok(query="kitchen", domain_filter="light")
-        self.assertEqual(self.transport.calls, 0)
-        await self.ok(query="kitchen", search_types=["helper"])
-        self.assertEqual(self.sent(), [("ha_search", w4.arguments())])
-        self.transport.sent.clear()
-        # The default types are automation, script, scene and helper; not
-        # dashboard. HAMCP-537: automations, scripts and scenes are native
-        # (the configuration files and Core), so only the helper scan pages,
-        # with no probe.
-        data = await self.ok(query="kitchen")
-        self.assertEqual(self.sent(), [("ha_search", w4.arguments("helper"))])
-        self.assertEqual(self.metadata["config_bodies"], search_module.CONFIG_BODIES)
-        self.assertIn("automation.morning", [row["entity_id"] for row in data["automations"]])
-        self.transport.sent.clear()
-        await self.ok(query="kitchen", search_types=["automation", "script", "scene"])
-        self.assertEqual(self.sent(), [])
 
-    async def test_an_unadmitted_sub_call_route_is_disclosed_with_zero_dispatch(self):
-        # HAMCP-447: dashboards are native, so Core serves them.
-        w4.native_dashboards(self.values)
-        with patch.object(search_module.SEARCH, "reader_factory", lambda: None):
-            data = await self.ok(query="kitchen", search_types=["helper", "dashboard"])
-        self.assertEqual(self.metadata["subcall_route"], "not_admitted")
-        self.assertEqual(reasons_of(data),
-                         {("source_unavailable", "helper", "subcall_not_admitted"): None})
-        self.assertEqual([row["url_path"] for row in data["dashboards"]], ["synthetic-board"])
-        self.assertEqual(self.transport.calls, 0)
 
     async def test_each_warning_carries_its_closed_code(self):
         # HAMCP-523: the texts stay in data.warnings; the codes are in
-        # metadata.warning_codes, and partial does not change.
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
+        # metadata.warning_codes, and a warning does not change partial. A search
+        # that asks for helpers is partial on its own: HAMCP-643 adds the fixed
+        # helper-scope disclosure (flow helpers outside the 17 searched domains
+        # are not searched), so it is partial with that one entry (null count).
         data = await self.ok(query="kitchen", search_types=["helper"])
         self.assertEqual(data["warnings"], [reply_module.WARNING_ENTITY_SKIPPED])
         self.assertEqual(self.metadata["warning_codes"], ["entity_search_skipped"])
-        self.assertEqual((data["partial"], data["partial_reasons"]), (False, []))
+        self.assertEqual((data["partial"], data["partial_reasons"]),
+                         (True, [{"reason": "not_searched", "search_type": "helper",
+                                  "count": None, "code": "helper_domain_scope"}]))
         data = await self.ok(query="kitchen", domain_filter="light")
         self.assertEqual(data["warnings"], [reply_module.WARNING_CONFIG_SKIPPED])
         self.assertEqual(self.metadata["warning_codes"], ["config_search_skipped"])
@@ -241,7 +192,7 @@ class NativeTests(NativeBase):
         self.assertNotIn("warning_codes", result["metadata"])
 
     async def test_an_unconfigured_runtime_refuses_before_any_read(self):
-        with patch.multiple(search_module.SEARCH, session_factory=None, reader_factory=None):
+        with patch.multiple(search_module.SEARCH, session_factory=None):
             result = await self.refused_call(ErrorCode.PROVIDER_UNAVAILABLE, query="kitchen")
         self.assertEqual(result["details"]["source"], "core_authority")
         self.assertEqual((self.calls, self.reads, self.transport.calls), ([], [], 0))
@@ -268,7 +219,6 @@ class NativeTests(NativeBase):
         self.assertEqual(self.sent(), [])
 
     async def test_only_the_fixed_read_only_core_commands_are_sent(self):
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
         # HAMCP-447: the native dashboard reads are pinned too.
         w4.native_dashboards(self.values)
         await self.ok(query="kitchen", search_types=["automation", "script", "scene", "helper", "dashboard"])
@@ -276,11 +226,9 @@ class NativeTests(NativeBase):
         await self.ok(query="light.kitchen")
         await self.ok(query="kitchen", exact_match=False,
                       result_fields=["entity_id", "area", "floor", "labels", "aliases"])
-        # ``check_calls`` pinned each Core command; the only upstream tool is
-        # the internal-only Row 25 search page.
-        self.assertEqual({name for name, _ in self.sent()}, {"ha_search"})
-        for _, value in self.sent():
-            self.assertEqual(set(value), set(w4.arguments()))
+        # ``check_calls`` pinned each Core command; HAMCP-643: no upstream
+        # tool is sent at all, not even the internal-only Row 25 search page.
+        self.assertEqual(self.sent(), [])
 
 
 class ScorerTests(NativeBase):
@@ -391,13 +339,12 @@ class ScorerTests(NativeBase):
     async def test_no_visibility_filter_is_read_or_reported(self):
         # HAMCP-499 is not ported: no ha-mcp settings or visibility read, and
         # no visibility caveat in the reply.
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
         result = await self.call(query="kitchen")
         encoded = json.dumps(result)
         for absent in ("visibility_filter_active", "Coverage is limited to entities visible",
                        "VISIBLE_SCOPE"):
             self.assertNotIn(absent, encoded)
-        self.assertEqual({name for name, _ in self.sent()}, {"ha_search"})
+        self.assertEqual(self.sent(), [])
 
 
 class SubcallFailureCategoryTests(NativeBase):
@@ -411,26 +358,6 @@ class SubcallFailureCategoryTests(NativeBase):
             with self.subTest(forged=repr(forged)[:40]):
                 self.assertEqual(gw.SearchSubcallPageFailure(forged).category, "invalid_response")
 
-    async def test_a_forged_category_audits_as_invalid_response(self):
-        for forged in ("forged_category", 7, "x" * 500, None, ["timeout"]):
-            with self.subTest(forged=repr(forged)[:40]):
-                self.audit.reset_mock()
-                execute = AsyncMock(return_value=json.dumps(
-                    {"success": False, "details": {"failure_category": forged}}))
-                with patch.object(self.gateway, "execute", execute):
-                    data = await self.ok(query="kitchen", search_types=["helper"])
-                self.assertEqual(reasons_of(data),
-                                 {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-                self.assertEqual([record["failure_category"] for record in self.audits()], ["invalid_response"])
-                encoded = json.dumps(data)
-                self.assertNotIn("forged_category", encoded)
-                self.assertNotIn("x" * 500, encoded)
-        self.audit.reset_mock()
-        execute = AsyncMock(return_value=json.dumps({"success": False, "details": {"failure_category": "timeout"}}))
-        with patch.object(self.gateway, "execute", execute):
-            await self.ok(query="kitchen", search_types=["helper"])
-        self.assertEqual([record["failure_category"] for record in self.audits()], ["timeout"])
-        self.assertEqual(self.transport.calls, 0)
 
 
 class ExecuteHardeningTests(NativeBase):
@@ -448,14 +375,12 @@ class ExecuteHardeningTests(NativeBase):
             search_page=gw._SearchPageCapture("helpers")))
 
     async def test_a_page_outside_a_request_is_refused_with_zero_dispatch(self):
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
         result = await asyncio.create_task(self.page(), context=contextvars.Context())
         self.assertIs(result["success"], False)
         self.assertEqual(result["details"]["failure_category"], "prohibited_delegation")
         self.assertEqual(self.transport.calls, 0)
 
     async def test_a_page_without_an_authorizer_is_refused_with_zero_dispatch(self):
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
         self.telemetry.core_dispatch_authorizer = None
         result = await self.page()
         self.assertIs(result["success"], False)
@@ -463,7 +388,6 @@ class ExecuteHardeningTests(NativeBase):
         self.assertEqual(self.transport.calls, 0)
 
     async def test_a_page_inside_an_authorized_request_is_served(self):
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
         result = await self.page()
         self.assertIs(result["success"], True, result)
         self.assertEqual(self.transport.calls, 1)
@@ -476,7 +400,6 @@ class ExecuteHardeningTests(NativeBase):
         # G1: without a page capture the internal-only route is never a read,
         # inside an authorized request, with the fixed page arguments or any
         # other, under the reviewed or the raw schema.
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
         with self.gateway._lock:
             route = self.gateway._internal["ha_search"]
         for arguments in (w4.arguments(), {"query": "synthetic"}):
@@ -530,52 +453,7 @@ class RoutedTests(NativeBase):
         (record,) = [record for record in records if record.get("tool_name") == name]
         return json.loads(rpc_result(response)["content"][0]["text"]), core, record, audit
 
-    async def test_the_lease_is_the_static_route_and_every_page_carries_it(self):
-        rows = [w4.flow(index) for index in range(w4.PAGE + 32)]
-        self.serve("helper", w4.pages_of("helper", rows))
-        pages = -(-len(rows) // w4.PAGE)
-        self.assertGreater(pages, 1)
-        result, core, record, _ = await self.post({"query": "kitchen", "search_types": ["helper"]})
-        self.assertIs(result["success"], True, result)
-        self.check_reply(result["data"])
-        core.acquire.assert_called_once()
-        # The gateway route normalizes (routes.py: sorted, de-duplicated); the
-        # route table holds exactly the engine's declared requirements.
-        acquired = tuple(core.acquire.call_args.args[0])
-        self.assertEqual(acquired, tuple(sorted(set(routes.STATIC_TOOL_CORE_REQUIREMENTS["ha_search"]))))
-        self.assertEqual(acquired, tuple(sorted(set(c.CORE_REQUIREMENTS))))
-        lease = core.acquire.return_value
-        core.consume.assert_called_once_with(lease)
-        for call in core.revalidate.call_args_list:
-            self.assertEqual(call.args, (lease, ("synthetic-commit",)))
-        core.finish.assert_called_once()
-        core.release.assert_not_called()
-        ((parent, authorizer),) = self.parents
-        self.assertEqual(authorizer.__qualname__.split(".")[0], "AuthenticatedMcpGateway")
-        self.assertEqual(authorizer.__name__, "authorize_core_dispatch")
-        self.assertEqual(len(self.children), pages)
-        for child in self.children:
-            self.assertIs(child.core_dispatch_authorizer, authorizer)
-            self.assertEqual(child.caller_id, parent.caller_id)
-            self.assertEqual(child.audit_context["parent_request_id"], parent.request_id)
-        # The lease closes with the request.
-        self.assertIs(parent.authorize_core_dispatch(), False)
-        self.assertEqual(record["resource_ids"], {})
 
-    async def test_a_lease_revoked_mid_scan_fails_the_page_with_a_fixed_reason(self):
-        rows = [w4.flow(index) for index in range(320)]
-        self.serve("helper", w4.pages_of("helper", rows))
-        revoked = {"value": False}
-        core = self.lease(revalidate=Mock(side_effect=lambda *args, **kwargs: not revoked["value"]))
-        self.after = lambda: revoked.update(value=True)
-        result, core, _, _ = await self.post({"query": "kitchen", "search_types": ["helper"]}, core=core)
-        self.assertIs(result["success"], True, result)
-        data = result["data"]
-        self.assertEqual(self.sent(), [("ha_search", w4.arguments())])
-        self.assertEqual(reasons_of(data), {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-        self.assertEqual(data["helpers"], [])
-        self.assertEqual([(record["result_status"], record["failure_category"]) for record in self.audits()],
-                         [("failed_or_cancelled", "provider_authority_changed")])
 
     async def test_the_audit_is_bounded_and_carries_no_text(self):
         arguments = {"query": "synthetic-needle-query", "area_filter": "synthetic-needle-area",
@@ -590,30 +468,35 @@ class RoutedTests(NativeBase):
         for needle in ("synthetic-needle-query", "synthetic-needle-area"):
             self.assertNotIn(needle, audit)
 
-    async def test_a_complete_reply_is_audited_success(self):
-        self.serve("helper", w4.pages_of("helper", [w4.flow(index) for index in range(8)]))
-        result, _, record, _ = await self.post({"query": "kitchen", "search_types": ["helper"]})
-        self.assertIs(result["success"], True, result)
-        self.assertIs(result["data"]["partial"], False)
-        self.assertEqual(result["metadata"]["completeness"], "complete")
-        self.assertEqual(result["metadata"]["warning_codes"], ["entity_search_skipped"])
-        self.assertEqual((record["result_status"], record.get("error_code")), ("success", None))
 
-    async def test_a_partial_reply_is_audited_partial(self):
-        # The delegated route audited a partial search "partial"; the
-        # native tool keeps that status (and its public success).
-        self.serve("helper", w4.pages_of("helper", [w4.flow(index) for index in range(320)]))
-        revoked = {"value": False}
-        core = self.lease(revalidate=Mock(side_effect=lambda *args, **kwargs: not revoked["value"]))
-        self.after = lambda: revoked.update(value=True)
-        result, _, record, _ = await self.post({"query": "kitchen", "search_types": ["helper"]},
-                                               core=core)
+
+    async def test_a_flow_helper_search_is_audited_by_its_completeness(self):
+        # HAMCP-643 (architect ruling, relayed): the native helper path keeps the
+        # delegated route's audit rule: complete is "success", a reply with partial
+        # reasons is "partial". Every reply that asks for helpers carries the fixed
+        # helper-scope disclosure, so it is never complete and audits "partial", with
+        # or without a failed options read (a ruling accepted for the release notes).
+        # (A failure keeps the existing failure rule, pinned by the refusal tests below.)
+        scope = {"reason": "not_searched", "search_type": "helper", "count": None,
+                 "code": "helper_domain_scope"}
+        ok = OptionsRead("read", None, 5, 0.0, "synthetic", MappingProxyType({}), 0)
+        failed = OptionsRead("failed", "storage_unreadable", None, None, None, MappingProxyType({}), 0)
+        arguments = {"query": "kitchen", "search_types": ["helper"]}
+        with patch.object(search_module.SEARCH, "options_reader", lambda: (lambda: ok)):
+            result, _, record, _ = await self.post(arguments)
         self.assertIs(result["success"], True, result)
+        self.assertEqual(result["data"]["partial_reasons"], [scope])
         self.assertIs(result["data"]["partial"], True)
         self.assertEqual(result["metadata"]["completeness"], "partial")
-        self.assertEqual((record["result_status"], record.get("error_code")), ("partial", None))
-        # The page's own record keeps its own status.
-        self.assertEqual([record["result_status"] for record in self.audits()], ["failed_or_cancelled"])
+        self.assertEqual(record["result_status"], "partial")
+        with patch.object(search_module.SEARCH, "options_reader", lambda: (lambda: failed)):
+            result, _, record, _ = await self.post(arguments)
+        self.assertIs(result["success"], True, result)
+        self.assertIn("body_source_failed", json.dumps(result["data"]["partial_reasons"]))
+        self.assertIn(scope, result["data"]["partial_reasons"])
+        self.assertIs(result["data"]["partial"], True)
+        self.assertEqual(result["metadata"]["completeness"], "partial")
+        self.assertEqual(record["result_status"], "partial")
 
     async def test_invalid_arguments_are_refused_before_the_lease(self):
         for arguments in ({"query": "synthetic-needle-query", "synthetic_unreviewed": True},
@@ -712,27 +595,19 @@ class SubcallCoreGateTests(w4.Readers):
             await super().asyncSetUp()
 
     async def test_each_page_acquires_the_route_requirement(self):
-        self.assertEqual(routes.DELEGATED_CORE_REQUIREMENTS["ha_search"], (SUBCALL_REQUIREMENT,))
         self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
+        self.assertEqual(routes.DELEGATED_CORE_REQUIREMENTS["ha_search"], (SUBCALL_REQUIREMENT,))
         page = await self.readers["helper"](w4.arguments())
         self.assertEqual(page.rows, (w4.flow(0),))
         self.assertIn(((SUBCALL_REQUIREMENT,), "ha_search"), self.gate.acquired)
         self.assertEqual(self.transport.calls, 1)
 
     async def test_a_requirement_withdrawn_after_admission_refuses_the_page(self):
+        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
         self.gate.unavailable.add(SUBCALL_REQUIREMENT)
         await self.failed("provider_authority_changed")
         self.assertEqual(self.transport.calls, 0)
 
-    async def test_a_withheld_lease_refuses_the_page(self):
-        self.gate.withhold_lease = True
-        self.serve("helper", [w4.reply_of(w4.body("helper", [w4.flow(0)]))])
-        with self.assertRaises(w4.Failure):
-            await self.readers["helper"](w4.arguments())
-        self.assertEqual(self.transport.calls, 0)
-        result = await self.go(query="kitchen", search_types=["helper"])
-        self.assertEqual(reasons_of(result), {("source_unavailable", "helper", "helper_subcall_incomplete"): None})
-        self.assertEqual(self.transport.calls, 0)
 
     async def test_a_requirement_unavailable_at_admission_admits_no_reader(self):
         gate = GateCore(unavailable={SUBCALL_REQUIREMENT})
@@ -900,11 +775,11 @@ class InternalReaderSchemaSweepTests(unittest.IsolatedAsyncioTestCase):
     schema (script) or a superset whose extra keys the reader never sends and
     the dispatch shape pins (YAML: ``yaml_reader.validate_arguments`` and
     ``upstream_arguments``). The arguments each reader really sends validate
-    the same under both. HAMCP-511 retired the third, the history-slices
-    reader: get_history_slices reads Core natively."""
+    the same under both. HAMCP-511 retired the history-slices reader:
+    get_history_slices reads Core natively. HAMCP-652 retired the delegated
+    YAML read: its reader is withheld for every purpose."""
 
-    RAW_ONLY = {"ha_config_get_script": set(),
-                yaml_reader.TOOL_NAME: {"include_content", "include_parsed"}}
+    RAW_ONLY = {"ha_config_get_script": set()}
 
     async def test_each_internal_reader_validates_the_same_under_both_schemas(self):
         gateway, _ = await captures.gateway_920(tools=yaml_admission.captured("9.2.0"))
@@ -914,9 +789,8 @@ class InternalReaderSchemaSweepTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(routes), set(self.RAW_ONLY))
         self.assertFalse(hasattr(gateway, "history_reader"))
         readers = {"ha_config_get_script": (gateway.script_dependency_reader(), [("script.synthetic",)])}
-        for purpose, (paths, _event) in gw.YAML_READER_PURPOSES.items():
-            readers[f"{yaml_reader.TOOL_NAME}:{purpose}"] = (
-                gateway.yaml_config_reader(purpose=purpose), [(path,) for path in sorted(paths)])
+        for purpose in gw.YAML_READER_PURPOSES:
+            self.assertIsNone(gateway.yaml_config_reader(purpose=purpose), purpose)
         sent = []
 
         async def execute(**kwargs):

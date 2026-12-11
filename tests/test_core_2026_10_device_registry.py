@@ -111,7 +111,7 @@ class OctoberDeviceShapeTests(unittest.TestCase):
         self.assertFalse(assess_device_registry(self.records).complete)
         self.assertFalse(assess_device_registry(self.records, schema=SEPTEMBER.device_registry_schema).complete)
         ids = {e['capability_id'] for e in capability_evidence_for_probes(**probe_inputs(SEPTEMBER))}
-        self.assertEqual(len(ids), 36)  # +2 HAMCP-069B, +1 HAMCP-165, +1 HAMCP-155, +3 HAMCP-232/145, +1 HAMCP-106, +1 HAMCP-071, +1 HAMCP-311 transport evidence (not admission), +1 HAMCP-290 marketplace, +1 HAMCP-134 security metadata; HAMCP-297: + device configuration, +2 HAMCP-329/298 created-object evidence; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings
+        self.assertEqual(len(ids), 37)  # +2 HAMCP-069B, +1 HAMCP-165, +1 HAMCP-155, +3 HAMCP-232/145, +1 HAMCP-106, +1 HAMCP-071, +1 HAMCP-311 transport evidence (not admission), +1 HAMCP-290 marketplace, +1 HAMCP-134 security metadata; HAMCP-297: + device configuration, +2 HAMCP-329/298 created-object evidence; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation
         self.assertTrue(DEVICE_CAPABILITIES.isdisjoint(ids))
 
     def test_october_profile_restores_all_required_probe_evidence(self):

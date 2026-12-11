@@ -1940,7 +1940,14 @@ class UpstreamReadGateway:
                 optional_requirements = delegated_requirements(
                     optional_entry.upstream_name
                 )
-                if optional_requirements != yaml_reader.CORE_REQUIREMENTS:
+                if optional_entry.upstream_name in RETIRED_DELEGATED_READS:
+                    # HAMCP-652: ha_config_get_yaml is a retired delegated
+                    # read (the native mount reader replaces it), so the
+                    # optional reader is never published or dispatched.
+                    optional = _optional_state(
+                        optional, "withheld:delegated_read_retired"
+                    )
+                elif optional_requirements != yaml_reader.CORE_REQUIREMENTS:
                     # HAMCP-164: never publish a delegated read without its
                     # exact reviewed Core mapping.
                     optional = _optional_state(
@@ -6236,78 +6243,6 @@ class UpstreamReadGateway:
             self._state["last_call_failure_category"] = None
             if self._state["last_discovery_failure_category"] is None:
                 self._state["last_failure_category"] = None
-
-    def fan_provider_authority_token(self, version="8.4.3") -> str:
-        """Current deny-aware exact provider identity for a separate fan contract.
-
-        Pure-read admission is not a fan grant. The fan wrapper owns the new
-        binary contract and validates the complete catalog on its own session.
-        """
-        from ..fan.contracts import FanRefusal, FAN_RELEASES, digest
-        with self._lock:
-            release = self._release_registry.by_version.get(version) if self._release_registry else None
-            if version not in FAN_RELEASES:
-                raise FanRefusal("fan_provider_authority_unavailable")
-            if release is None or release.revoked or release.provider_disposition("read_gateway") != "admitted":
-                raise FanRefusal("fan_provider_authority_unavailable")
-            if self._readmission_selector is None:
-                return digest({"compiled": release.entry_id, "policy": release.policy_sha256})
-            selection = self._readmission_selector.select(
-                server_name="ha-mcp", version=version, protocol_version="2025-03-26",
-            )
-            if not selection.authority.decisions or any(
-                item.status.value != "positive" for item in selection.authority.decisions
-            ):
-                raise FanRefusal("fan_provider_authority_denied")
-            return selection.authority_token
-
-    def power_provider_authority_token(self, version="8.4.3") -> str:
-        """Current deny-aware exact provider identity for a separate power contract.
-
-        Pure-read admission is not a power grant. The power wrapper owns the new
-        binary contract and validates the complete catalog on its own session.
-        """
-        from ..power.contracts import PowerRefusal, POWER_RELEASES, digest
-        with self._lock:
-            release = self._release_registry.by_version.get(version) if self._release_registry else None
-            if version not in POWER_RELEASES:
-                raise PowerRefusal("power_provider_authority_unavailable")
-            if release is None or release.revoked or release.provider_disposition("read_gateway") != "admitted":
-                raise PowerRefusal("power_provider_authority_unavailable")
-            if self._readmission_selector is None:
-                return digest({"power_compiled": release.entry_id, "policy": release.policy_sha256})
-            selection = self._readmission_selector.select(
-                server_name="ha-mcp", version=version, protocol_version="2025-03-26",
-            )
-            if not selection.authority.decisions or any(
-                item.status.value != "positive" for item in selection.authority.decisions
-            ):
-                raise PowerRefusal("power_provider_authority_denied")
-            return digest({"power_authority": selection.authority_token})
-
-    def helper_value_provider_authority_token(self, version="8.4.3") -> str:
-        """Current deny-aware exact provider identity for a separate helper value contract.
-
-        Pure-read admission is not a helper value grant. The helper wrapper owns
-        its closed service contract and validates the complete catalog itself.
-        """
-        from ..helper_value.contracts import HelperRefusal, HELPER_RELEASES, digest
-        with self._lock:
-            release = self._release_registry.by_version.get(version) if self._release_registry else None
-            if version not in HELPER_RELEASES:
-                raise HelperRefusal("helper_provider_authority_unavailable")
-            if release is None or release.revoked or release.provider_disposition("read_gateway") != "admitted":
-                raise HelperRefusal("helper_provider_authority_unavailable")
-            if self._readmission_selector is None:
-                return digest({"helper_value_compiled": release.entry_id, "policy": release.policy_sha256})
-            selection = self._readmission_selector.select(
-                server_name="ha-mcp", version=version, protocol_version="2025-03-26",
-            )
-            if not selection.authority.decisions or any(
-                item.status.value != "positive" for item in selection.authority.decisions
-            ):
-                raise HelperRefusal("helper_provider_authority_denied")
-            return digest({"helper_value_authority": selection.authority_token})
 
     def health_snapshot(self) -> dict[str, Any]:
         with self._lock:

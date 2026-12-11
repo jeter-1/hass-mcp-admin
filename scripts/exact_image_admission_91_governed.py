@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 from dataclasses import dataclass, field
 import hashlib
 import http.client
@@ -114,6 +115,7 @@ PEER_ROLE = {"91_only": "candidate"}
 PEER_VERSION = {"91_only": UPSTREAM_VERSION}
 ADDON_HOST = "abcdef12-ha-mcp"
 CORE_PORT, PEER_PORT, PROXY_PORT, MCP_PORT, INGRESS_PORT = 18450, 18451, 18452, 18453, 18454
+RELAY_PORT = 18455  # HAMCP-641 R3: Engineering reaches Core only through the recording relay on this port
 PREFIX = "governed91"
 LABEL = "io.hass-mcp.governed91"
 INGRESS_SUBNET, INGRESS_GATEWAY, INGRESS_PEER = "172.30.32.0/23", "172.30.32.1", "172.30.32.2"
@@ -122,8 +124,9 @@ DASHBOARD_URL_PATH = "hamcp-governed"
 NEW_TITLE = "After governed apply"
 GUIDE_TOOL, SETTER_TOOL, SERVICE_TOOL = "ha_get_skill_guide", "ha_config_set_dashboard", "ha_call_service"
 # The exact internal guide read per upstream release: 9.2.0 (HAMCP-371) takes the
-# compiled file-only rewrite
-# (clients/mcp.py BEST_PRACTICES_GUIDE_ARGUMENTS / _BEST_PRACTICES_ARGUMENT_REWRITES).
+# file-only form. HAMCP-641 retired the product's own guide rewrite: the governed
+# dashboard apply is the native Core save, so the peer log must show no setter or
+# guide call (dashboard_peer_unused_for_write).
 GUIDE_ARGUMENTS_BY_VERSION = {
     UPSTREAM_VERSION: {"file": "references/dashboard-guide.md"},
 }
@@ -148,7 +151,7 @@ DASHBOARD_OPERATIONS = (
     "dashboard_ingress_non_supervisor_refused",
     "dashboard_ingress_approval",
     "dashboard_apply",
-    "dashboard_bps_guide_read",
+    "dashboard_peer_unused_for_write",
     "dashboard_verify",
     "dashboard_core_readback",
 )
@@ -177,11 +180,18 @@ TYPED_TABLE: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
                                                              "action": "select_option", "value": "Away"},
                                           {"state": "Away"}),
 }
-# Reviewed typed semantic contract per upstream release and public tool
-# (power/fan/helper_value contracts.py; asserted equal to the source by tests).
-PROVIDER_CONTRACTS = {version: {"control_power": "ha-mcp-" + version + "-single-power-v2",
-                                "control_fan": "ha-mcp-" + version + "-single-fan-v2",
-                                "control_helper": "ha-mcp-" + version + "-single-helper-value-v1"}
+# HAMCP-638 R670-02: a fan or helper has no Core-side call counter (power's synthetic_service_calls
+# is power-only), so its one Core service call is proven by Core's own ``call_service`` bus event,
+# read over an own admin websocket subscribed before the first operation.  A peer count of zero
+# proves only that nothing reached ha-mcp.
+CORE_EVENT_TOOLS = frozenset({"control_fan", "control_helper"})
+EVENT_SETTLE_SECONDS = 0.5
+# Native typed control contract per public tool (HAMCP-638; the *_NATIVE_CONTRACT
+# constants in power/fan/helper_value contracts.py, asserted equal to the source
+# by tests).  The controls reach Core directly, so no ha-mcp contract is valid.
+PROVIDER_CONTRACTS = {version: {"control_power": "core-native-single-power-v1",
+                                "control_fan": "core-native-single-fan-v1",
+                                "control_helper": "core-native-single-helper-value-v1"}
                       for version in (UPSTREAM_VERSION,)}
 TYPED_OPERATIONS = tuple(TYPED_TABLE)
 REQUIRED_OPERATIONS: dict[str, tuple[str, ...]] = {
@@ -241,14 +251,14 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
             return "plan identity is not bound"
         if _plan_status(readback) != "awaiting_approval":
             return "readback: get_change_plan is not awaiting_approval"
-        return None
+        return _native_save_problem(readback, 0)
     if op == "dashboard_apply_before_approval_refused":
         if facts.get("success") is not False or not facts.get("error_code"):
             return "apply before approval was not refused"
         if not isinstance(readback, dict) or readback.get("setter_calls") != 0 \
                 or _plan_status(readback) != "awaiting_approval":
             return "readback: refused apply reached the setter or moved the plan"
-        return None
+        return _native_save_problem(readback, 0)
     if op == "dashboard_approval_request":
         if facts.get("success") is not True or facts.get("status") != "approval_pending" \
                 or facts.get("approval_action") != "plan_approval" or not facts.get("challenge_id"):
@@ -285,11 +295,11 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
                 or facts.get("redispatch_performed") is not False \
                 or not HEX32.fullmatch(str(facts.get("task_id"))):
             return "apply did not succeed verified with exactly one dispatch"
-        if not isinstance(readback, dict) or readback.get("setter_calls") != 1:
-            return "readback: peer request log does not show exactly one setter call"
-        return None
-    if op == "dashboard_bps_guide_read":
-        return bps_problem(readback, context.get("guide_arguments"))
+        if not isinstance(readback, dict) or readback.get("setter_calls") != 0:
+            return "readback: peer request log shows a setter call; the native Core save sends none"
+        return _native_save_problem(readback, 1)
+    if op == "dashboard_peer_unused_for_write":
+        return peer_unused_problem(readback)
     if op == "dashboard_verify":
         if facts.get("task_read_ok") is not True or facts.get("config_read_ok") is not True:
             return "get_execution_task or get_dashboard_config was not an error-free envelope"
@@ -301,40 +311,41 @@ def _dashboard_problem(op: str, facts: dict[str, Any], readback: Any, context: d
     if op == "dashboard_core_readback":
         if facts.get("expected") != context.get("patched_config") or readback != facts.get("expected"):
             return "readback mismatch: Core lovelace/config is not the patched configuration"
-        return None
+        return _native_save_problem(facts, 1)
     return "unknown operation"
 
 
-def bps_problem(log: Any, expected_arguments: Any = None) -> str | None:
-    """The internal guide read precedes the single setter, whose key is that receipt.
+def _native_save_problem(readback: dict[str, Any], expected: int) -> str | None:
+    """HAMCP-641 R3: native ``lovelace/config/save`` calls, counted two ways that must both equal ``expected``.
 
-    ``expected_arguments`` is the stage's compiled guide read for its exact
-    upstream release (default: the 9.2.0 file-only read).
+    Core's ``lovelace_updated`` events count the saves Core accepted; the relay counts every save command
+    Engineering sent (the transport boundary), including one Core rejected, which fires no event.  Zero before
+    approval, exactly one for the approved apply; a dead or absent feed or relay, a save to any other
+    dashboard, a duplicate, a rejected save, or a save outside the apply window is a failure, never a pass.
     """
 
-    expected_arguments = GUIDE_ARGUMENTS if expected_arguments is None else expected_arguments
-    if not isinstance(expected_arguments, dict) or not expected_arguments:
-        return "no reviewed guide read for this upstream release"
+    if readback.get("save_feed_live") is not True:
+        return "readback: the Core save feed was not live, so native saves were not observed"
+    if readback.get("save_relay_live") is not True:
+        return "readback: the Core save relay was not live, so native save commands were not observed"
+    counts = [readback.get("native_saves"), readback.get("native_saves_any"),
+              readback.get("native_save_commands"), readback.get("native_save_commands_any")]
+    for key in ("native_saves_since_plan", "native_save_commands_since_plan"):
+        if key in readback:
+            counts.append(readback[key])
+    if any(type(count) is not int or count != expected for count in counts):
+        return (f"readback: native dashboard saves or save commands are not exactly {expected} "
+                "(unauthorized, duplicate, rejected or missing)")
+    return None
+
+
+def peer_unused_problem(log: Any) -> str | None:
+    """The governed apply is the native Core save: the peer saw no setter or guide call."""
+
     if not isinstance(log, list) or not all(isinstance(item, dict) for item in log):
         return "readback: peer request log is unreadable"
-    setters = [i for i, item in enumerate(log) if item.get("tool") == SETTER_TOOL]
-    if len(setters) != 1:
-        return "readback: peer request log does not show exactly one setter call"
-    index = setters[0]
-    guides = [item for item in log[:index] if item.get("tool") == GUIDE_TOOL]
-    if not guides:
-        return "missing guide read: no ha_get_skill_guide call precedes the setter"
-    guide = guides[-1]
-    if guide.get("arguments") != expected_arguments:
-        return "guide read arguments are not exactly the dashboard guide"
-    receipts = guide.get("receipt_sha256")
-    if not isinstance(receipts, list) or not receipts or not all(HEX64.fullmatch(str(r)) for r in receipts):
-        return "guide read returned no best-practice receipt"
-    key = log[index].get("best_practice_key_sha256")
-    if not isinstance(key, str) or key not in receipts:
-        return "setter BestPracticeKey is not the guide receipt"
-    if log[index].get("mandatory_bps") is not False:
-        return "setter MandatoryBPS is not false"
+    if any(item.get("tool") in (SETTER_TOOL, GUIDE_TOOL) for item in log):
+        return "readback: peer request log shows a dashboard setter or guide call; the governed apply is native"
     return None
 
 
@@ -352,13 +363,22 @@ def _typed_problem(op: str, facts: dict[str, Any], readback: Any, context: dict[
     contract = (context.get("provider_contracts") or {}).get(tool)
     if facts.get("provider") != PROVIDERS[tool] or not isinstance(contract, str) \
             or facts.get("provider_contract") != contract:
-        return f"typed provider or contract is not the reviewed {version} provider"
+        return f"typed provider or contract is not the native Core control contract (peer {version})"
     if facts.get("provider_attempt_count") != 1 or facts.get("dispatch_intent_recorded") is not True:
         return "typed dispatch is not a single recorded attempt"
     if facts.get("core_binding_version") != context.get("core_version") or not context.get("core_version"):
         return "typed receipt is not bound to the disposable Core version"
-    if facts.get("upstream_dispatches") != 1:
-        return "peer request log does not show exactly one ha_call_service"
+    if facts.get("upstream_dispatches") != 0:
+        return "typed control reached the ha-mcp peer"
+    if tool in CORE_EVENT_TOOLS:
+        # Core's own observation of the one service call (R670-02); a missing feed observes nothing.
+        if facts.get("core_event_subscription") is not True:
+            return "Core call_service subscription was not active for the operation"
+        observed, repeated = facts.get("core_call_events"), facts.get("duplicate_core_call_events")
+        if type(observed) is not int or observed != 1:
+            return "Core did not record exactly one call_service event for the public operation"
+        if type(repeated) is not int or repeated != 0:
+            return "duplicate request produced another Core call_service event"
     if facts.get("duplicate_dispatches") != 0 or facts.get("duplicate_same") is not True:
         return "duplicate request dispatched again or returned a different receipt"
     if facts.get("duplicate_read_ok") is not True:
@@ -401,9 +421,7 @@ def case_context(case: str, observed: Any) -> dict[str, Any]:
     version = stage.upstream_version if stage is not None else None
     if case in DASHBOARD_CASES:
         return {"plan_hash": binding.get("plan_hash"), "url_path": DASHBOARD_URL_PATH,
-                "seed_config": SEED_CONFIG, "patched_config": PATCHED_CONFIG,
-                # An unknown release has no reviewed guide read: never another release's.
-                "guide_arguments": GUIDE_ARGUMENTS_BY_VERSION.get(version, {})}
+                "seed_config": SEED_CONFIG, "patched_config": PATCHED_CONFIG}
     core_version = observed.get("core_version") if isinstance(observed, dict) else None
     return {"core_version": core_version if binding.get("core_version") == core_version else None,
             "upstream_version": version, "provider_contracts": PROVIDER_CONTRACTS.get(version)}
@@ -1079,6 +1097,404 @@ class CoreSocket:
                 return reply.get("result")
 
 
+class CoreEvents:
+    """Core's ``call_service`` bus events over an own admin websocket (HAMCP-638 R670-02).
+
+    ``CoreSocket.command`` discards every non-result frame, so the observation has its own
+    connection and its own frame reader.  The subscription (an admin user is required for a
+    non-allowlisted event type) is confirmed before ``__aenter__`` returns, ahead of the first
+    operation; a reader that dies makes the feed inactive and the lane fails closed.
+    """
+
+    SUBSCRIPTION_ID = 1
+    # HAMCP-641 R3: Core fires ``lovelace_updated`` once per ``lovelace/config/save``, so this second
+    # subscription is the lane's own count of native dashboard saves (the peer log cannot see them).
+    SAVE_SUBSCRIPTION_ID = 2
+
+    def __init__(self, url: str, token: str):
+        self.url, self.token = url, token
+        self.events: list[tuple[str, str, tuple[str, ...]]] = []
+        self.saves: list[str] = []
+        self.subscribed, self.failed, self.reader, self.ws, self.client = False, False, None, None, None
+
+    @property
+    def active(self) -> bool:
+        return self.subscribed and not self.failed
+
+    async def __aenter__(self):
+        import aiohttp
+        self.client = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        try:
+            await self.attach(await self.client.ws_connect(harness_url(self.url)))
+        except BaseException:
+            await self.__aexit__()
+            raise
+        return self
+
+    async def __aexit__(self, *exc):
+        if self.reader is not None:
+            self.reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.reader
+        if self.ws is not None:
+            await self.ws.close()
+        if self.client is not None:
+            await self.client.close()
+
+    async def attach(self, ws) -> None:
+        self.ws = ws
+        require((await ws.receive_json()).get("type") == "auth_required", "core_events_no_auth_required")
+        await ws.send_json({"type": "auth", "access_token": self.token})
+        require((await ws.receive_json()).get("type") == "auth_ok", "core_events_auth_failed")
+        await ws.send_json({"id": self.SUBSCRIPTION_ID, "type": "subscribe_events", "event_type": "call_service"})
+        await ws.send_json({"id": self.SAVE_SUBSCRIPTION_ID, "type": "subscribe_events",
+                            "event_type": "lovelace_updated"})
+        pending = {self.SUBSCRIPTION_ID, self.SAVE_SUBSCRIPTION_ID}
+        while pending:
+            frame = await ws.receive_json()
+            if frame.get("id") in pending and frame.get("type") == "result":
+                require(frame.get("success") is True, "core_events_subscribe_refused")
+                pending.discard(frame["id"])
+                continue
+            self.ingest(frame)
+        self.subscribed = True
+        self.reader = asyncio.ensure_future(self.read())
+
+    async def read(self) -> None:
+        try:
+            while True:
+                self.ingest(await self.ws.receive_json())
+        except Exception:
+            self.failed = True
+
+    def ingest(self, frame: Any) -> None:
+        if not isinstance(frame, dict) or frame.get("type") != "event":
+            return
+        event = frame.get("event")
+        if not isinstance(event, dict):
+            return
+        data = event.get("data")
+        data = data if isinstance(data, dict) else {}
+        if frame.get("id") == self.SAVE_SUBSCRIPTION_ID and event.get("event_type") == "lovelace_updated":
+            self.saves.append(str(data.get("url_path")))
+            return
+        if frame.get("id") != self.SUBSCRIPTION_ID or event.get("event_type") != "call_service":
+            return
+        service_data = data.get("service_data")
+        entity = service_data.get("entity_id") if isinstance(service_data, dict) else None
+        entities = (entity,) if isinstance(entity, str) else tuple(entity) if isinstance(entity, list) else ()
+        self.events.append((str(data.get("domain")), str(data.get("service")), tuple(map(str, entities))))
+
+    def mark(self) -> int:
+        return len(self.events)
+
+    async def settle(self) -> None:
+        """Let Core's already-fired events reach the reader before they are counted."""
+
+        await asyncio.sleep(EVENT_SETTLE_SECONDS)
+
+    def count(self, since: int, domain: str, service: str, entity: str) -> int:
+        return sum(1 for d, s, entities in self.events[since:] if (d, s) == (domain, service) and entity in entities)
+
+    def mark_saves(self) -> int:
+        return len(self.saves)
+
+    def save_counts(self, since: int, url_path: str) -> dict[str, Any]:
+        """Native dashboard saves since ``since``: the governed dashboard, and any dashboard at all.
+
+        ``None`` counts when the feed is not live: an unobserved window is never read as zero saves.
+        """
+
+        if not self.active:
+            return {"native_saves": None, "native_saves_any": None, "save_feed_live": False}
+        window = self.saves[since:]
+        return {"native_saves": window.count(url_path), "native_saves_any": len(window), "save_feed_live": True}
+
+
+SAVE_COMMAND = "lovelace/config/save"
+WS_ROUTE = "/api/websocket"
+MAX_HEAD, MAX_FRAME = 65536, 16 * 1024 * 1024
+
+
+class SaveTap:
+    """Reads the client-to-Core byte stream of ONE relayed connection and records ``lovelace/config/save``.
+
+    HTTP requests are framed (head, ``Content-Length`` or chunked body) so a websocket upgrade is found even on
+    a reused keep-alive connection; the upgrade request is forwarded without ``Sec-WebSocket-Extensions`` so
+    no frame is compressed.  After the upgrade, client frames (always masked, RFC 6455) are reassembled and
+    each JSON command is read.  A save is recorded when its last byte arrives, BEFORE ``feed`` returns the
+    bytes for Core, so a save Core rejects, never answers or whose socket then closes is still counted.
+    Anything the tap cannot read marks the relay ``broken``: an unobservable stream is never read as zero saves.
+    """
+
+    def __init__(self, relay: "CoreRelay"):
+        self.relay = relay
+        self.state, self.buffer, self.remaining = "head", bytearray(), 0
+        self.message: bytearray | None = None
+        self.relay.connections += 1
+
+    def break_(self) -> None:
+        self.relay.broken = True
+        self.state = "plain"
+
+    def feed(self, data: bytes) -> bytes:
+        out = bytearray()
+        pos = 0
+        while pos < len(data):
+            if self.state == "plain":
+                out += data[pos:]
+                break
+            if self.state == "head":
+                self.buffer += data[pos:]
+                end = self.buffer.find(b"\r\n\r\n")
+                if end < 0:
+                    if len(self.buffer) > MAX_HEAD:
+                        out += self.buffer
+                        self.buffer.clear()
+                        self.break_()
+                    break
+                head, rest = bytes(self.buffer[:end + 4]), bytes(self.buffer[end + 4:])
+                self.buffer.clear()
+                out += self.head(head)
+                data, pos = rest, 0
+            elif self.state == "body":
+                take = min(self.remaining, len(data) - pos)
+                out += data[pos:pos + take]
+                pos += take
+                self.remaining -= take
+                if self.remaining == 0:
+                    self.state = "head"
+            elif self.state == "frames":
+                out += data[pos:]
+                self.buffer += data[pos:]
+                self.frames()
+                break
+            else:  # chunked request body: size line, data, trailer
+                pos = self.chunked(data, pos, out)
+        return bytes(out)
+
+    def head(self, head: bytes) -> bytes:
+        try:
+            lines = head[:-4].decode("ascii").split("\r\n")
+            method, target, version = lines[0].split(" ")
+            headers: dict[str, str] = {}
+            for line in lines[1:]:
+                name, _, value = line.partition(":")
+                headers.setdefault(name.strip().lower(), value.strip())
+            if not version.startswith("HTTP/1."):
+                raise ValueError("version")
+        except (UnicodeDecodeError, ValueError):
+            self.break_()
+            return head
+        if headers.get("upgrade", "").lower() == "websocket":
+            if method != "GET" or target.split("?")[0] != WS_ROUTE:
+                self.break_()
+                return head
+            self.state = "frames"
+            self.relay.websockets += 1
+            kept = [line for line in lines if line.split(":")[0].strip().lower() != "sec-websocket-extensions"]
+            return ("\r\n".join(kept) + "\r\n\r\n").encode("ascii")
+        if "upgrade" in headers:
+            self.break_()
+            return head
+        try:
+            if "chunked" in headers.get("transfer-encoding", "").lower():
+                self.state, self.remaining = "chunk_size", 0
+            elif headers.get("content-length"):
+                self.remaining = int(headers["content-length"])
+                self.state = "body" if self.remaining > 0 else "head"
+        except ValueError:
+            self.break_()
+        return head
+
+    def chunked(self, data: bytes, pos: int, out: bytearray) -> int:
+        """One step of a chunked body; returns the new position.  Line states read byte by byte."""
+
+        if self.state == "chunk_data":
+            take = min(self.remaining, len(data) - pos)
+            out += data[pos:pos + take]
+            self.remaining -= take
+            if self.remaining == 0:
+                self.state = "chunk_end"
+            return pos + take
+        byte = data[pos:pos + 1]
+        out += byte
+        self.buffer += byte
+        if len(self.buffer) > 1024:
+            self.break_()
+            return pos + 1
+        if self.buffer.endswith(b"\r\n"):
+            line = bytes(self.buffer[:-2])
+            self.buffer.clear()
+            if self.state == "chunk_end":
+                self.state = "chunk_size"
+            elif self.state == "chunk_size":
+                try:
+                    size = int(line.split(b";")[0], 16)
+                except ValueError:
+                    self.break_()
+                    return pos + 1
+                self.state, self.remaining = ("chunk_data", size) if size else ("trailer", 0)
+            elif not line:  # trailer ends at an empty line
+                self.state = "head"
+        return pos + 1
+
+    def frames(self) -> None:
+        while self.state == "frames":
+            buf = self.buffer
+            if len(buf) < 2:
+                return
+            first, second = buf[0], buf[1]
+            length, offset = second & 0x7F, 2
+            if length == 126:
+                length, offset = int.from_bytes(buf[2:4], "big"), 4
+            elif length == 127:
+                length, offset = int.from_bytes(buf[2:10], "big"), 10
+            if len(buf) < offset:
+                return
+            if length > MAX_FRAME or not second & 0x80 or first & 0x70:
+                self.buffer.clear()
+                self.break_()
+                return
+            if len(buf) < offset + 4 + length:
+                return
+            mask = bytes(buf[offset:offset + 4])
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(buf[offset + 4:offset + 4 + length]))
+            del buf[:offset + 4 + length]
+            self.frame(first & 0x0F, bool(first & 0x80), payload)
+
+    def frame(self, opcode: int, final: bool, payload: bytes) -> None:
+        if opcode in (8, 9, 10):  # close, ping, pong: control frames carry no command
+            return
+        if opcode == 1 and self.message is None:
+            self.message = bytearray(payload)
+        elif opcode == 0 and self.message is not None:
+            self.message += payload
+        else:  # binary, reserved, or out-of-sequence frames are not readable
+            self.buffer.clear()
+            self.break_()
+            return
+        if len(self.message) > MAX_FRAME:
+            self.buffer.clear()
+            self.break_()
+        elif final:
+            text, self.message = bytes(self.message), None
+            self.command(text)
+
+    def command(self, text: bytes) -> None:
+        try:
+            decoded = json.loads(text.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self.buffer.clear()
+            self.break_()
+            return
+        for item in decoded if isinstance(decoded, list) else [decoded]:
+            if isinstance(item, dict) and item.get("type") == SAVE_COMMAND:
+                self.relay.commands.append(str(item.get("url_path")))
+
+
+class CoreRelay:
+    """Loopback relay between the Engineering container and the disposable Core (HAMCP-641 R3).
+
+    Engineering's ``HA_URL`` names this relay, so every REST call and websocket command it sends to Core
+    crosses it as bytes.  The lane's own sockets (fixtures, readback, the event feed) go to Core directly and
+    are never counted.  It records only ``lovelace/config/save`` commands (see ``SaveTap``), by the dashboard
+    they name, at the moment they are sent.  It is ``active`` only while it is serving and has read every
+    stream it carried; when it is not, ``command_counts`` reports ``None`` and the checker fails closed.
+    """
+
+    def __init__(self, listen_port: int, core_port: int, host: str = "127.0.0.1"):
+        self.listen_port, self.core_port, self.host = listen_port, core_port, host
+        self.commands: list[str] = []
+        self.connections = self.websockets = 0
+        self.broken = self.failed = False
+        self.server: Any = None
+        self.writers: set[Any] = set()
+
+    @property
+    def active(self) -> bool:
+        return self.server is not None and self.server.is_serving() and not self.broken and not self.failed
+
+    async def __aenter__(self):
+        self.server = await asyncio.start_server(self.serve, self.host, self.listen_port)
+        self.listen_port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def __aexit__(self, *exc):
+        if self.server is not None:
+            self.server.close()
+        for writer in list(self.writers):
+            writer.close()
+        if self.server is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.server.wait_closed(), 10)
+
+    async def serve(self, reader, writer) -> None:
+        self.writers.add(writer)
+        upstream_writer = None
+        try:
+            checked = urlsplit(harness_url(f"http://{self.host}:{self.core_port}", WS_ROUTE))
+            upstream_reader, upstream_writer = await asyncio.open_connection(checked.hostname, checked.port)
+            self.writers.add(upstream_writer)
+            tap = SaveTap(self)
+
+            async def up() -> None:
+                try:
+                    while chunk := await reader.read(65536):
+                        upstream_writer.write(tap.feed(chunk))
+                        await upstream_writer.drain()
+                    if upstream_writer.can_write_eof():
+                        upstream_writer.write_eof()
+                except OSError:
+                    raise
+                except Exception:
+                    # a tap fault: record it now and cut the connection so the case fails, never passes unread
+                    self.failed = True
+                    writer.close()
+                    upstream_writer.close()
+                    raise
+
+            async def down() -> None:
+                while chunk := await upstream_reader.read(65536):
+                    writer.write(chunk)
+                    await writer.drain()
+
+            pumps = [asyncio.ensure_future(up()), asyncio.ensure_future(down())]
+            try:
+                await asyncio.wait({pumps[1]}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for pump in pumps:
+                    pump.cancel()
+                for pump in pumps:
+                    with contextlib.suppress(asyncio.CancelledError, OSError):
+                        await pump
+        except OSError:
+            pass  # a Core or client socket that closed or reset: the case fails at its own operation
+        except Exception:
+            self.failed = True
+        finally:
+            for item in (writer, upstream_writer):
+                if item is not None:
+                    self.writers.discard(item)
+                    with contextlib.suppress(Exception):
+                        item.close()
+
+    def mark_commands(self) -> int:
+        return len(self.commands)
+
+    def command_counts(self, since: int, url_path: str) -> dict[str, Any]:
+        """Save commands sent since ``since``: for the governed dashboard, and to any dashboard at all.
+
+        ``None`` counts when the relay is not live: an unobserved window is never read as zero saves.
+        """
+
+        if not self.active:
+            return {"native_save_commands": None, "native_save_commands_any": None, "save_relay_live": False}
+        window = self.commands[since:]
+        return {"native_save_commands": window.count(url_path), "native_save_commands_any": len(window),
+                "save_relay_live": True}
+
+
 async def core_state(client, core_url: str, token: str, entity: str) -> dict[str, Any]:
     async with client.get(harness_url(core_url, f"/api/states/{entity}"),
                           headers={"Authorization": f"Bearer {token}"}) as r:
@@ -1104,7 +1520,8 @@ async def plan_status(session, plan_id: str) -> dict[str, Any]:
 
 async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, socket: CoreSocket,
                          ingress: Callable[[str], Awaitable[dict[str, Any]]],
-                         host_probe: Callable[[str], Awaitable[int]]) -> None:
+                         host_probe: Callable[[str], Awaitable[int]],
+                         events: CoreEvents | None = None, relay: CoreRelay | None = None) -> None:
     case = stage.dashboard_case
     section = plan.evidence[case]
     context = section["binding"]
@@ -1118,6 +1535,26 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
             section["diagnostics"].append({"operation": op, "shape": shape(response)
                                            if isinstance(response, dict) and "success" in response else None})
             raise LaneFailure(op + "_not_verified")
+
+    # One observation window for the whole case (HAMCP-641 R3): it opens here, after the fixture setup and
+    # before the first Engineering call, and its final count is taken after the last readback.  Saves an earlier
+    # stage made are before this mark and stay outside it.
+    def save_marks() -> tuple[int, int]:
+        return (events.mark_saves() if events is not None else 0, relay.mark_commands() if relay is not None else 0)
+
+    async def saves(since: tuple[int, int]) -> dict[str, Any]:
+        # An absent or dead feed or relay leaves its counts None; the checker refuses that as unobserved.
+        counts = {"native_saves": None, "native_saves_any": None, "save_feed_live": False}
+        if events is not None:
+            await events.settle()
+            counts = events.save_counts(since[0], DASHBOARD_URL_PATH)
+        return dict(counts, **(relay.command_counts(since[1], DASHBOARD_URL_PATH) if relay is not None else
+                               {"native_save_commands": None, "native_save_commands_any": None,
+                                "save_relay_live": False}))
+
+    if events is not None:
+        await events.settle()
+    flow_saves = save_marks()
 
     request, response = await mcp_call(session, "list_dashboards", {"limit": 100})
     listed = sorted({str(item.get("url_path")) for item in (find_key(data_of(response), "dashboards") or [])
@@ -1136,7 +1573,7 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
     data = data_of(response)
     plan_id, plan_hash = str(data.get("plan_id") or ""), str(data.get("plan_hash") or "")
     context["plan_hash"] = plan_hash
-    record("dashboard_plan", request, response, await plan_status(session, plan_id),
+    record("dashboard_plan", request, response, dict(await plan_status(session, plan_id), **await saves(flow_saves)),
            {"success": envelope_ok(response), "status": data.get("status"), "plan_id": plan_id,
             "plan_hash": plan_hash, "next_required_operation": data.get("next_required_operation")})
 
@@ -1144,7 +1581,8 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
     request, response = await mcp_call(session, "apply_change_plan",
                                        {"plan_id": plan_id, "expected_plan_hash": plan_hash})
     record("dashboard_apply_before_approval_refused", request, response,
-           dict(await plan_status(session, plan_id), setter_calls=calls(proxy.since(mark), SETTER_TOOL)),
+           dict(await plan_status(session, plan_id), setter_calls=calls(proxy.since(mark), SETTER_TOOL),
+                **await saves(flow_saves)),
            {"success": response.get("success"), "error_code": response.get("error_code")})
 
     request, response = await mcp_call(session, "approve_change_plan",
@@ -1166,6 +1604,7 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
            {"peer": INGRESS_PEER, "rounds": outcome.get("rounds")})
 
     mark = proxy.mark()
+    apply_saves = save_marks()
     request, response = await mcp_call(session, "apply_change_plan",
                                        {"plan_id": plan_id, "expected_plan_hash": plan_hash})
     data = data_of(response)
@@ -1184,15 +1623,20 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
         if state in ("succeeded_verified", "failed", "verification_failed"):
             data = dict(data, status="applied" if state == "succeeded_verified" else state, task_state=state)
     window = proxy.since(mark)
-    record("dashboard_apply", request, response, {"setter_calls": calls(window, SETTER_TOOL)},
+    # The dedicated apply window opens at the approved apply; ``since_plan`` runs from the case's first call
+    # (planning and the approval steps included), so a save sent before the approved apply is never missed.
+    record("dashboard_apply", request, response,
+           dict({"setter_calls": calls(window, SETTER_TOOL)}, **await saves(apply_saves),
+                native_saves_since_plan=(since_plan := await saves(flow_saves))["native_saves_any"],
+                native_save_commands_since_plan=since_plan["native_save_commands_any"]),
            {"success": envelope_ok(response), "status": data.get("status"), "task_state": data.get("task_state"),
             "provider_dispatch_occurred": data.get("provider_dispatch_occurred"),
             "redispatch_performed": data.get("redispatch_performed"), "task_id": task_id,
             "poll_reads_ok": poll_ok})
 
-    guide = [item for item in window if item.get("tool") == GUIDE_TOOL]
-    record("dashboard_bps_guide_read", {"log_window": [item.get("arguments_sha256") for item in guide]},
-           {"responses": [item.get("response_sha256") for item in guide]}, bps_projection(window), {})
+    peer_writes = [item for item in window if item.get("tool") in (GUIDE_TOOL, SETTER_TOOL)]
+    record("dashboard_peer_unused_for_write", {"log_window": [item.get("arguments_sha256") for item in peer_writes]},
+           {"responses": [item.get("response_sha256") for item in peer_writes]}, bps_projection(window), {})
 
     request, task = await mcp_call(session, "get_execution_task", {"task_id": task_id})
     _, after = await mcp_call(session, "get_dashboard_config", {"url_path": DASHBOARD_URL_PATH, "force_reload": True})
@@ -1204,16 +1648,23 @@ async def dashboard_flow(plan: Plan, stage: Stage, session, proxy: RecordingProx
 
     core_request = {"type": "lovelace/config", "url_path": DASHBOARD_URL_PATH, "force": True}
     config = await socket.command(core_request)
-    record("dashboard_core_readback", core_request, config, config, {"expected": PATCHED_CONFIG})
+    # The final count of the one window, after the task read, the Engineering readback and the Core readback.
+    record("dashboard_core_readback", core_request, config, config,
+           dict({"expected": PATCHED_CONFIG}, **await saves(flow_saves)))
 
 
-async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, core_url: str, token: str) -> None:
+async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, core_url: str, token: str,
+                     events: CoreEvents | None = None) -> None:
     import aiohttp
     from exact_image_admission_91_typed import operation_id
     section = plan.evidence[stage.typed_case]
     section["binding"]["core_version"] = plan.core["version"]
     context = case_context(stage.typed_case, {"binding": section["binding"], "core_version": plan.core["version"]})
     calls_seen: dict[str, int] = {}
+    # The feed must be live before the first operation; events of the preceding reset are drained here.
+    feed_live = events is not None and events.active
+    if events is not None:
+        await events.settle()
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as client:
         for entity in (LIGHT, SWITCH):
             initial = await core_state(client, core_url, token, entity)
@@ -1221,6 +1672,8 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
             calls_seen[entity] = int((initial.get("attributes") or {}).get("synthetic_service_calls") or 0)
         for op, (tool, base, expected) in TYPED_TABLE.items():
             arguments = dict(base, operation_id=operation_id())
+            domain, entity = base["entity_id"].split(".")[0], base["entity_id"]
+            event_mark = events.mark() if events is not None else 0
             mark = proxy.mark()
             request, response = await mcp_call(session, tool, arguments)
             receipt = data_of(response)
@@ -1246,8 +1699,16 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
                 if data_of(polled):
                     receipt = data_of(polled)
             first = calls(proxy.since(mark), SERVICE_TOOL)
+            first_events = None
+            if events is not None:
+                await events.settle()
+                first_events = events.count(event_mark, domain, base["action"], entity)
             _, duplicate = await mcp_call(session, tool, arguments)
             repeated = calls(proxy.since(mark), SERVICE_TOOL) - first
+            repeated_events = None
+            if events is not None:
+                await events.settle()
+                repeated_events = events.count(event_mark, domain, base["action"], entity) - first_events
             state = await core_state(client, core_url, token, base["entity_id"])
             extra = {}
             if tool == "control_power":
@@ -1262,6 +1723,8 @@ async def typed_flow(plan: Plan, stage: Stage, session, proxy: RecordingProxy, c
                      "dispatch_intent_recorded": receipt.get("dispatch_intent_recorded"),
                      "core_binding_version": (receipt.get("core_binding") or {}).get("version"),
                      "upstream_dispatches": first, "duplicate_dispatches": repeated,
+                     "core_event_subscription": feed_live and events.active,
+                     "core_call_events": first_events, "duplicate_core_call_events": repeated_events,
                      "duplicate_same": durable(data_of(duplicate)) == durable(receipt),
                      "duplicate_read_ok": envelope_ok(duplicate),
                      "expected_extra": extra, "expected": want, "confirmation_reason": confirmation}
@@ -1329,6 +1792,8 @@ class LaneContext:
     upstream_version: str
     ingress: Callable[[str], Awaitable[dict[str, Any]]]
     host_probe: Callable[[str], Awaitable[int]]
+    events: CoreEvents | None = None
+    relay: CoreRelay | None = None
 
 
 CORE_RESET = (
@@ -1360,6 +1825,16 @@ async def reset_core(lane: LaneContext) -> None:
             == SEED_CONFIG, "core_dashboard_reset_mismatch")
 
 
+def engineering_env(token: str, endpoint_path: str) -> str:
+    """Engineering's container environment.  ``HA_URL`` names the recording relay, not Core, so every command
+    Engineering sends to Core crosses it (HAMCP-641 R3); the lane's own sockets still go to Core directly."""
+
+    return "\n".join((
+        f"HA_URL=http://127.0.0.1:{RELAY_PORT}", f"HA_TOKEN={token}", f"SUPERVISOR_TOKEN={token}",
+        f"MCP_PORT={MCP_PORT}", f"APPROVAL_INGRESS_PORT={INGRESS_PORT}",
+        f"UPSTREAM_DASHBOARD_MCP_URL=http://{ADDON_HOST}:{PROXY_PORT}{endpoint_path}")) + "\n"
+
+
 async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
     """One Engineering deployment on the shared data: governed dashboard, then public typed controls."""
 
@@ -1382,10 +1857,7 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
     env_file = lane.work / f"engineering-{stage.key}.env"
     with env_file.open("x", encoding="utf-8") as stream:
         os.chmod(env_file, 0o600)
-        stream.write("\n".join((
-            f"HA_URL={lane.core_url}", f"HA_TOKEN={lane.token}", f"SUPERVISOR_TOKEN={lane.token}",
-            f"MCP_PORT={MCP_PORT}", f"APPROVAL_INGRESS_PORT={INGRESS_PORT}",
-            f"UPSTREAM_DASHBOARD_MCP_URL=http://{ADDON_HOST}:{PROXY_PORT}{stage.endpoint_path}")) + "\n")
+        stream.write(engineering_env(lane.token, stage.endpoint_path))
     try:
         docker(*engineering_command(plan, stage, lane.data, env_file), timeout=120)
     finally:
@@ -1412,9 +1884,9 @@ async def run_stage(plan: Plan, stage: Stage, lane: LaneContext) -> None:
                 identity["engineering_version"] = observed
                 await guarded(plan, stage.dashboard_case,
                               dashboard_flow(plan, stage, session, lane.proxy, lane.socket,
-                                             lane.ingress, lane.host_probe))
+                                             lane.ingress, lane.host_probe, lane.events, lane.relay))
                 await guarded(plan, stage.typed_case,
-                              typed_flow(plan, stage, session, lane.proxy, lane.core_url, lane.token))
+                              typed_flow(plan, stage, session, lane.proxy, lane.core_url, lane.token, lane.events))
     finally:
         staged["protocols"] = [item["protocol"] for item in lane.proxy.since(mark) if "protocol" in item]
         staged["peer_log"] = {"forwarded": lane.proxy.forwarded - forwarded,
@@ -1477,7 +1949,9 @@ async def run_lane(plan: Plan) -> None:
             await existing._advance_config_flow(client, token, "beta23_device_fixture", [{"slot": "a"}])
             await existing._advance_config_flow(client, token, "power_contract_fixture", [{}])
         await typed.wait_states(rest, FIXTURE_STATES)
-        async with CoreSocket(f"ws://127.0.0.1:{CORE_PORT}/api/websocket", token) as socket:
+        core_ws = f"ws://127.0.0.1:{CORE_PORT}/api/websocket"
+        async with (CoreSocket(core_ws, token) as socket, CoreEvents(core_ws, token) as events,
+                    CoreRelay(RELAY_PORT, CORE_PORT) as relay):
             user = await socket.command({"type": "auth/current_user"})
             require(isinstance(user, dict) and user.get("is_owner") is True
                     and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(user.get("id"))) is not None, "core_owner_unknown")
@@ -1576,7 +2050,8 @@ async def run_lane(plan: Plan) -> None:
 
             lane = LaneContext(work=work, data=data, core_url=core_url, token=token, rest=rest, socket=socket,
                                proxy=proxy, peer_container=peer_container, upstream_version=package,
-                               ingress=ingress, host_probe=host_probe)
+                               ingress=ingress, host_probe=host_probe, events=events,
+                               relay=relay)
             await run_stages(plan, lane)
     finally:
         if proxy is not None:

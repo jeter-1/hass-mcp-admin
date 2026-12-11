@@ -16,8 +16,11 @@ publishes no ``_meta.ha_mcp`` at all, so a 9.2.0 descriptor that gains one is
 a change.
 
 Families: the read gateway's read routes (automatic reads and the adapter
-reads), the typed power/fan/helper providers, the dashboard provider (getter
-read path, best-practices guide and setter) and the optional YAML reader.
+reads), the dashboard provider (getter read path, best-practices guide and
+setter) and the optional YAML reader. The typed power/fan/helper providers
+were a family until HAMCP-638: they now dispatch natively to Core and use no
+ha-mcp tool, so their exact-admission cases are gone and one test pins that
+they declare no used upstream tool.
 Descriptors are the committed 9.2.0 captures under docs/evidence; nothing is
 contacted.
 """
@@ -30,14 +33,12 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'hass_mcp_engineering_beta'), str(ROOT / 'tests')]
 
-from ha_mcp_engineering.clients.upstream_read import McpReadCatalog
 from ha_mcp_engineering.errors import DashboardProviderError
 from ha_mcp_engineering.ha_core_readmission.routes import (
     INTERNAL_ONLY_DELEGATED_READS,
     RETIRED_DELEGATED_READS,
 )
 from ha_mcp_engineering.providers.upstream_dashboard import EXACT_GETTER_RELEASES
-from ha_mcp_engineering.providers.upstream_fan import REQUIRED_TOOLS
 from ha_mcp_engineering.providers.upstream_yaml_reader import TOOL_NAME as YAML_TOOL
 from ha_mcp_engineering.upstream_tool_policy import (
     load_reviewed_upstream_release_registry,
@@ -46,7 +47,7 @@ import test_hamcp162_yaml_admission as adm
 from test_hamcp319_dashboard import (
     GETTER, GUIDE, SETTER, DashboardPeer, Harness as DashboardHarness,
 )
-from test_hamcp319_typed_writes import FAMILIES, catalog_tools
+from test_hamcp319_typed_writes import FAMILIES
 
 # HAMCP-371 (SB used-tool ruling): every case also runs on exact 9.2.0, against
 # the committed 9.2.0 standalone filesystem-on tools/list (WIRE_920).
@@ -170,23 +171,32 @@ class Scope(unittest.TestCase):
 
     def test_used_tool_inventory(self):
         """The complete used set per release (listed in the PR body)."""
+        # HAMCP-652: the nine matched reads whose native twin is equal or better
+        # are retired and no longer used; the Group-3 reads, and
+        # ha_config_get_script (ruling A, HAMCP-687), stay until 2.17.
         expected_reads = {
             'ha_config_get_automation', 'ha_config_get_calendar_events',
-            'ha_config_get_category', 'ha_config_get_label', 'ha_config_get_scene',
-            'ha_config_get_script', 'ha_config_list_dashboard_resources',
-            'ha_config_list_groups', 'ha_config_list_helpers', 'ha_eval_template',
-            'ha_get_app', 'ha_get_automation_traces', 'ha_get_device', 'ha_get_entity',
-            'ha_get_entity_exposure', 'ha_get_history', 'ha_get_integration',
-            'ha_get_overview', 'ha_get_skill_guide', 'ha_get_state',
-            'ha_get_system_health', 'ha_get_todo', 'ha_get_zone', 'ha_list_floors_areas',
+            'ha_config_get_scene', 'ha_config_get_script',
+            'ha_config_list_dashboard_resources',
+            'ha_config_list_helpers', 'ha_eval_template',
+            'ha_get_app', 'ha_get_device',
+            'ha_get_entity_exposure', 'ha_get_integration',
+            'ha_get_overview', 'ha_get_state',
+            'ha_get_system_health', 'ha_get_todo',
             'ha_list_services', 'ha_manage_blueprints', 'ha_search',
         }
         self.assertEqual(set(used_reads('9.2.0')), expected_reads)
         # HAMCP-290: ha_get_hacs_info is retired (never exposed or
         # dispatched); 9.2.0 classifies it unsupported.
-        self.assertEqual(RETIRED_DELEGATED_READS, frozenset({'ha_get_hacs_info'}))
-        self.assertEqual(set(policy_read_routes('9.2.0')), expected_reads)
-        self.assertEqual(REQUIRED_TOOLS, ('ha_list_services', 'ha_get_state', 'ha_call_service'))
+        self.assertEqual(RETIRED_DELEGATED_READS, frozenset({
+            'ha_get_hacs_info', 'ha_config_get_category', 'ha_config_get_label',
+            'ha_config_get_yaml', 'ha_config_list_groups',
+            'ha_get_automation_traces', 'ha_get_entity', 'ha_get_history',
+            'ha_get_skill_guide', 'ha_get_zone',
+            'ha_list_floors_areas'}))  # HAMCP-652
+        # HAMCP-652: the policy still lists the retired reads as routes.
+        self.assertEqual(set(policy_read_routes('9.2.0')) - RETIRED_DELEGATED_READS, expected_reads)
+        self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 9)
         self.assertEqual((GETTER, GUIDE, SETTER), (
             'ha_config_get_dashboard', 'ha_get_skill_guide', 'ha_config_set_dashboard'))
         self.assertEqual(YAML_TOOL, 'ha_config_get_yaml')
@@ -296,14 +306,14 @@ class ReadGatewayExactAdmission(adm.Harness):
     def assert_exact_exposure(self, version, exposed, base):
         self.assertEqual(exposed, base)
         self.assertEqual(exposed - {YAML_TOOL}, self.stock_reads(version))
-        self.assertEqual(len(exposed - {YAML_TOOL}), 27)
+        self.assertEqual(len(exposed - {YAML_TOOL}), 18)  # HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17)
         self.assertNotIn(EXTRA, exposed)
 
     async def test_reordered_catalog_is_admitted(self):
         for version in VERSIONS:
             base = await self.baseline(version)
-            self.assertEqual(len(base), 28)
-            self.assertIn(YAML_TOOL, base)
+            self.assertEqual(len(base), 18)  # HAMCP-652: retired delegated reads (D74); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17)
+            self.assertNotIn(YAML_TOOL, base)  # HAMCP-652: the delegated YAML reader is retired
             tools = gateway_catalog(version)
             variants = {
                 'reversed': list(reversed(tools)),
@@ -376,73 +386,27 @@ def _swap(tools, first, second):
 
 
 # ---------------------------------------------------------------------------
-# Typed control: power, fan and helper providers.
+# Typed control: power, fan and helper providers (HAMCP-638).
 # ---------------------------------------------------------------------------
-class _Recorder:
-    def __init__(self):
-        self.calls = []
+class NativeControlsUseNoUpstreamTool(unittest.TestCase):
+    """The three controls no longer use ha_list_services, ha_get_state or ha_call_service.
 
-    async def execute_read(self, *args, **kwargs):  # pragma: no cover - must not run
-        self.calls.append(args)
-        raise AssertionError('typed provider reached its transport')
+    Removed with the mechanism (HAMCP-638): the exact-catalog admission cases
+    for the three typed providers (exact catalog admits, each field class
+    change of each used tool fails closed, missing or duplicate used tool
+    fails closed, extra or changed unused tool tolerated, extra tool never
+    dispatched). The providers no longer read a catalog or name an upstream
+    tool, so there is no used descriptor to compare; the same checks still run
+    for the read gateway, dashboard and YAML reader above and below.
+    """
 
-
-class TypedControlExactAdmission(unittest.IsolatedAsyncioTestCase):
-    @staticmethod
-    def catalog(version, tools):
-        return McpReadCatalog('2025-03-26', 'ha-mcp', version, tuple(tools), 0)
-
-    def admit(self, family, version, tools):
-        return family.provider(None, lambda *a: 'a').validate_catalog(self.catalog(version, tools))
-
-    def test_exact_catalog_admits(self):
+    def test_providers_declare_no_upstream_tool_catalog_or_authority(self):
         for kind, family in FAMILIES.items():
-            for version in VERSIONS:
-                with self.subTest(kind=kind, version=version):
-                    self.assertEqual(self.admit(family, version, catalog_tools(version))[0], version)
-
-    def test_each_field_class_change_of_each_used_tool_fails_closed(self):
-        for kind, family in FAMILIES.items():
-            for version in VERSIONS:
-                for name in REQUIRED_TOOLS:
-                    for field, change in FIELD_CHANGES.items():
-                        with self.subTest(kind=kind, version=version, tool=name, field=field):
-                            with self.assertRaises(family.refusal) as caught:
-                                self.admit(family, version,
-                                           changed(catalog_tools(version), name, change))
-                            self.assertIn('contract_mismatch', str(caught.exception.args))
-
-    def test_missing_or_duplicate_used_tool_fails_closed(self):
-        for kind, family in FAMILIES.items():
-            for version in VERSIONS:
-                for name in REQUIRED_TOOLS:
-                    for label, tools in (('missing', without(catalog_tools(version), name)),
-                                         ('duplicate', duplicated(catalog_tools(version), name))):
-                        with self.subTest(kind=kind, version=version, tool=name, case=label):
-                            with self.assertRaises(family.refusal):
-                                self.admit(family, version, tools)
-
-    def test_extra_or_changed_unused_tool_is_tolerated(self):
-        for kind, family in FAMILIES.items():
-            for version in VERSIONS:
-                for label, tools in (
-                        ('extra', with_extra(catalog_tools(version))),
-                        ('changed_unused', changed(catalog_tools(version), SETTER, _set_title))):
-                    with self.subTest(kind=kind, version=version, case=label):
-                        self.assertEqual(self.admit(family, version, tools)[0], version)
-
-    async def test_extra_unused_tool_is_never_dispatched(self):
-        for kind, family in FAMILIES.items():
-            recorder = _Recorder()
-
-            async def before():
-                raise AssertionError('intent recorded for an unused tool')
-
-            with self.subTest(kind=kind):
-                with self.assertRaises(family.refusal) as caught:
-                    await family.provider(recorder, lambda *a: 'a')._call(EXTRA, {}, before)
-                self.assertIn('tool_unreviewed', str(caught.exception.args))
-                self.assertEqual(recorder.calls, [])
+            for attribute in ('REQUIRED_TOOLS', 'validate_catalog', '_call', 'releases'):
+                with self.subTest(kind=kind, attribute=attribute):
+                    self.assertFalse(hasattr(family.provider, attribute), attribute)
+            self.assertFalse(hasattr(family.provider, 'authority_token'))
+            self.assertNotIn('ha-mcp', family.native)
 
 
 # ---------------------------------------------------------------------------
@@ -468,20 +432,10 @@ class DashboardExactAdmission(DashboardHarness):
         self.assertIsNotNone(result)
         self.assertEqual(peer.names(), [GETTER])
 
-    async def assert_guide_refused(self, peer):
-        provider = self.provider(peer)
-        with self.assertRaises(DashboardProviderError):
-            await provider.best_practices_acknowledgement_key()
-        self.assertNotIn(GUIDE, peer.names())
-        self.assertNotIn(SETTER, peer.names())
-
-    async def test_exact_catalog_admits_read_and_guide(self):
+    async def test_exact_catalog_admits_read(self):
         for version in VERSIONS:
             with self.subTest(version=version):
                 await self.assert_read_admitted(DashboardPeer(version))
-                peer = DashboardPeer(version)
-                key = await self.provider(peer).best_practices_acknowledgement_key()
-                self.assertEqual(key, peer.key)
 
     async def test_each_field_class_change_of_the_getter_fails_closed(self):
         for version in VERSIONS:
@@ -491,14 +445,19 @@ class DashboardExactAdmission(DashboardHarness):
                     peer.tools = changed(peer.tools, GETTER, change)
                     await self.assert_read_refused(peer)
 
-    async def test_each_field_class_change_of_guide_or_setter_refuses_writes(self):
+    async def test_each_field_class_change_of_guide_or_setter_no_longer_matters(self):
+        # HAMCP-641: the dashboard write is the native Core save, so the
+        # ha-mcp guide and setter descriptors are no longer used tools. A
+        # change to either neither refuses the read nor reaches either tool.
         for version in VERSIONS:
-            for name in (GETTER, GUIDE, SETTER):
+            for name in (GUIDE, SETTER):
                 for field, change in FIELD_CHANGES.items():
                     with self.subTest(version=version, tool=name, field=field):
                         peer = DashboardPeer(version)
                         peer.tools = changed(peer.tools, name, change)
-                        await self.assert_guide_refused(peer)
+                        await self.assert_read_admitted(peer)
+                        self.assertNotIn(GUIDE, peer.names())
+                        self.assertNotIn(SETTER, peer.names())
 
     async def test_missing_or_duplicate_getter_fails_closed(self):
         for version in VERSIONS:
@@ -508,14 +467,15 @@ class DashboardExactAdmission(DashboardHarness):
                     peer.tools = edit(peer.tools, GETTER)
                     await self.assert_read_refused(peer)
 
-    async def test_missing_or_duplicate_guide_or_setter_refuses_writes(self):
+    async def test_missing_or_duplicate_guide_or_setter_no_longer_matters(self):
         for version in VERSIONS:
             for name in (GUIDE, SETTER):
                 for label, edit in (('missing', without), ('duplicate', duplicated)):
                     with self.subTest(version=version, tool=name, case=label):
                         peer = DashboardPeer(version)
                         peer.tools = edit(peer.tools, name)
-                        await self.assert_guide_refused(peer)
+                        await self.assert_read_admitted(peer)
+                        self.assertNotIn(SETTER, peer.names())
 
     async def test_extra_or_changed_unused_tool_is_tolerated(self):
         for version in VERSIONS:
@@ -540,8 +500,9 @@ class YamlReaderExactAdmission(adm.Harness):
         for version in VERSIONS:
             with self.subTest(version=version):
                 gateway, transport = await self.gateway(version, gateway_catalog(version))
-                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'admitted')
-                self.assertIn(YAML_TOOL, self.exposed(gateway))
+                # HAMCP-652: the retired optional reader is never published.
+                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'withheld:delegated_read_retired')
+                self.assertNotIn(YAML_TOOL, self.exposed(gateway))
                 self.assertEqual(transport.sent, [])
 
     async def test_each_field_class_change_fails_closed(self):
@@ -574,7 +535,7 @@ class YamlReaderExactAdmission(adm.Harness):
             with self.subTest(version=version):
                 gateway, _transport = await self.gateway(
                     version, with_extra(gateway_catalog(version), template=YAML_TOOL))
-                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'admitted')
+                self.assertEqual(self.optional(gateway)[YAML_TOOL], 'withheld:delegated_read_retired')  # HAMCP-652
                 self.assertNotIn(EXTRA, self.exposed(gateway))
 
 

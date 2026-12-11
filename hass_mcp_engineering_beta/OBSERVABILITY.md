@@ -1,5 +1,15 @@
 # v2 Beta Response, Error, Audit, and Observability Contracts
 
+## 2.16.0 `list_change_plans` lists projection failures once (HAMCP-633)
+
+The failures belong to the result set, not to a page. The first page (no
+cursor) lists the `projection_failures` rows; a later page returns
+`projection_failures: []` with `projection_failures_listed_on_this_page: false`,
+and still carries the result-set `projection_failure_count` and `partial=true`.
+Read the rows from the first page. `projection_failures_truncated` on that page
+is true when more than 20 plans fail (the list cap,
+`MAX_PLAN_PROJECTION_FAILURES`); the health fields use a separate cap of eight.
+
 ## 2.12.0 build trace watch lifetime and notice (HAMCP-546)
 
 All fields below are computed at runtime. No stored watch key changes.
@@ -1388,3 +1398,38 @@ only the fingerprint and counts are listed. `upstream_observation_stale_since`
 is the time of the first failure in the run; the next successful discovery
 clears all three. The fields appear in server health only; governed lifecycle
 evidence is unchanged.
+
+## 2.16.0 native dashboard reads (HAMCP-640)
+
+`list_dashboards`, `get_dashboard_config`, `dashboard_integrity_analysis` and
+the dependency index's dashboard source read Home Assistant Core directly
+(`lovelace/dashboards/list` and `lovelace/config`) and no longer dispatch to
+the delegated ha-mcp provider. Their responses report provider `engineering`
+with data provider `direct_ha_api`, plus `mounted_configuration` when a
+YAML-mode dashboard is read as its file (secrets stay unresolved), and
+`upstream_dispatch_occurred: false`.
+
+The dependency build's `dashboard_list` and `dashboard_configuration` request
+counts and its `dependency_dashboard_list` / `dependency_dashboard_read` audit
+events keep their names and fields. Each audit event now records provider
+`direct_ha_api` and the Core operation (`lovelace/dashboards/list` or
+`lovelace/config`) in `upstream_operation`. A dashboard read, the default
+included, counts two Core requests (the list, then the config); a YAML-mode
+dashboard counts one (the list) and reads its file. The dependency index always
+names the default dashboard `lovelace`, because Core does not list it.
+
+`get_server_health.upstream_dashboard` still describes the delegated provider,
+which the governed dashboard update path uses until HAMCP-641; the three read
+tools do not depend on it. Public error codes keep
+their `upstream_dashboard_*` names; the prefix is a legacy family name and
+does not mean the failure came from an upstream provider. A Core frame over the
+4 MiB (4,194,304-byte) websocket bound is Engineering's own refusal, reported
+as `response_too_large` (`upstream_dashboard_response_too_large`); its error
+details state `refused_by: engineering_frame_limit` and
+`core_frame_limit_bytes: 4194304` and that no configuration was returned. The
+shared batch read reports the same reason for any batch read over that bound. A
+dashboard with no saved configuration (the auto-generated default, or a listed
+dashboard Core holds no configuration for) is refused as
+`upstream_dashboard_no_saved_configuration` ("Home Assistant has no saved
+configuration for this dashboard (it may be auto-generated)."), which is not
+retryable.

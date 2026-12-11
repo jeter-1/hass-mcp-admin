@@ -1,11 +1,43 @@
 # Changelog
 
+## 2.4.2-beta.20 - 2.16.0 build, items landed, not published (HAMCP-637)
+
+Builds on 2.4.2-beta.19 (2.15.0 build, HAMCP-608, #652). Every item pull
+request into `release/2.16.0` has merged (#654-#689). Nothing is published or
+deployed. The final head's integration review, Evidence tier and release CI
+are pending; the final release pull request completes this entry and binds
+them.
+
+- Version materialized on `release/2.16.0`, created from `main` at d2f636bc,
+  so item pull requests carry no version change (HAMCP-659, #663). The
+  release transition is from 2.4.2-beta.19 to 2.4.2-beta.20.
+- Core 2026.12.0, then 2026.12.1, bound in CI; per-Core owner signing
+  retired for CI (HAMCP-636, 653, 656, 663). Support window: current
+  2026.12.1, rollback 2026.12.0.
+- Native Core paths replace delegated ones: reload, Home Assistant restart
+  and backup create (HAMCP-644); fan, power and helper controls
+  (HAMCP-638); dashboard save (HAMCP-641); config-entry options and
+  flow-helper search (HAMCP-643); dashboard reads and the skill library
+  (HAMCP-640); YAML read (HAMCP-642); `render_template` (HAMCP-646).
+- Twelve native tools added; ten delegated reads retired (HAMCP-652). The
+  catalog is 133 tools (116 registered by Engineering, 17 delegated reads).
+  Several delegated reads stay until 2.17 (HAMCP-652, D74, D81).
+- Result-quality, completeness and bound disclosures (HAMCP-647, 648, 632,
+  633, 634, 666, 601). Plans prepared before the upgrade for reload, restart,
+  backup create, `control_fan`, `control_power` and `control_helper` must be
+  planned again (HAMCP-644, HAMCP-638).
+- Designs only for add-on management, E054 and radio health (HAMCP-649,
+  650, 651; 2.17).
+- Release notes and acceptance contract: `V2_4_2_BETA20`. Rollback target is
+  2.4.2-beta.19, by restoring the pre-deploy backup or snapshot; there is no
+  in-place rollback.
+
 ## 2.4.2-beta.19 - 2.15.0 build, all items landed (HAMCP-608)
 
 Builds on 2.4.2-beta.18 (2.14.0 build, HAMCP-590, #627). Every item pull
-request into `release/2.15.0` has merged; nothing is published or
-deployed. The final release pull request binds the Evidence tier log of the
-final release head.
+request into `release/2.15.0` has merged. Published as GitHub pre-release
+`v2.4.2-beta.19` on 2026-12-06 (23:57 UTC). The final release pull request
+bound the Evidence tier log of the final release head.
 
 - Version materialized on `release/2.15.0`, created from `main` at 9ef2a6b5,
   so item pull requests carry no version change. The release transition is
@@ -54,9 +86,9 @@ final release head.
 ## 2.4.2-beta.18 - 2.14.0 build, all items landed (HAMCP-590)
 
 Builds on 2.4.2-beta.17 (2.13.0 build, HAMCP-573, #598). Every item pull
-request into `release/2.14.0` has merged; nothing is published or
-deployed. The final release pull request binds the Evidence tier log of the
-final release head.
+request into `release/2.14.0` has merged. Published as GitHub pre-release
+`v2.4.2-beta.18` on 2026-12-04 (02:30 UTC). The final release pull request
+bound the Evidence tier log of the final release head.
 
 - Version materialized on `release/2.14.0`, created from `main` at a1d317cb,
   so item pull requests carry no version change. The release transition is
@@ -107,9 +139,9 @@ final release head.
 ## 2.4.2-beta.17 - 2.13.0 build, all items landed (HAMCP-573)
 
 Builds on 2.4.2-beta.16 (2.12.0 build, HAMCP-549, #572). Every item pull
-request into `release/2.13.0` has merged; nothing is published or
-deployed. The final release pull request binds the Evidence tier log of the
-final release head.
+request into `release/2.13.0` has merged. Published as GitHub pre-release
+`v2.4.2-beta.17` on 2026-12-02 (05:26 UTC). The final release pull request
+bound the Evidence tier log of the final release head.
 
 - Version materialized on `release/2.13.0`, created from `main` at 3cbbda7f,
   so item pull requests carry no version change. The release transition is
@@ -177,9 +209,9 @@ final release head.
 ## 2.4.2-beta.16 - 2.12.0 build, all items landed (HAMCP-549, HAMCP-569)
 
 Builds on 2.4.2-beta.15 (2.11.0 build, HAMCP-526, #549). Every item pull
-request into `release/2.12.0` has merged; nothing is published or
-deployed. The final release pull request binds the
-Evidence tier log of the final release head.
+request into `release/2.12.0` has merged. Published as GitHub pre-release
+`v2.4.2-beta.16` on 2026-11-29 (21:46 UTC). The final release pull request
+bound the Evidence tier log of the final release head.
 
 - Version materialized on `release/2.12.0`, created from `main` at eaa79b1d,
   so item pull requests carry no version change. The release transition is
@@ -240,9 +272,9 @@ Evidence tier log of the final release head.
 ## 2.4.2-beta.15 - 2.11.0 build, items landed (HAMCP-526, HAMCP-532)
 
 Builds on 2.4.2-beta.14 (2.10.0 build, HAMCP-500, #522). Every item pull
-request into `release/2.11.0` has merged; nothing is published or deployed.
-The final release pull request binds the Evidence tier log of the final
-release head.
+request into `release/2.11.0` has merged. Published as GitHub pre-release
+`v2.4.2-beta.15` on 2026-11-28 (22:10 UTC). The final release pull request
+bound the Evidence tier log of the final release head.
 
 - Version materialized on `release/2.11.0`, created from `main` at 54627e35,
   so item pull requests carry no version change. The release transition is

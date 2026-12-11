@@ -4,7 +4,7 @@ Exercises ``scripts/exact_image_admission_91_governed.py`` with injected
 runners only: no Docker, no network, no live system. Every required operation
 of ``91_governed_dashboard_verified_readback`` and
 ``91_typed_public_verified_readback`` is broken one at a time -- omitted,
-failed, readback mismatch, and (for the dashboard) missing guide read -- and
+failed, readback mismatch, and (for the dashboard) any peer setter or guide call -- and
 each break is followed end to end: runner command -> case file -> lane
 manifest -> gate, which must report the case failed, the 91_only lane FAIL and
 91_only NOT ACCEPTED. Forged ``passed`` case files and forged manifests are
@@ -47,7 +47,7 @@ DASHBOARD_FAILED = {
     "dashboard_ingress_non_supervisor_refused": {"http_status": 200},
     "dashboard_ingress_approval": {"rounds": [{"get_status": 200, "post_status": 200, "decision": "denied"}]},
     "dashboard_apply": {"success": False},
-    "dashboard_bps_guide_read": None,  # failure is in the peer log: no setter call happened
+    "dashboard_peer_unused_for_write": None,  # failure is in the peer log: a setter call happened
     "dashboard_verify": {"task_state": "verification_failed"},
     "dashboard_core_readback": None,  # failure: Core readback unavailable
 }
@@ -61,8 +61,8 @@ DASHBOARD_MISMATCH = {
     "dashboard_approval_request": {"plan_status": "approved", "plan_read_ok": True},
     "dashboard_ingress_non_supervisor_refused": {"plan_status": "approved", "plan_read_ok": True},
     "dashboard_ingress_approval": {"plan_status": "awaiting_approval", "plan_read_ok": True},
-    "dashboard_apply": {"setter_calls": 2},
-    "dashboard_bps_guide_read": ev.bps_log(setters=2),
+    "dashboard_apply": {"setter_calls": 1},
+    "dashboard_peer_unused_for_write": ev.bps_log(setters=1),
     "dashboard_verify": copy.deepcopy(governed.SEED_CONFIG),
     "dashboard_core_readback": copy.deepcopy(governed.SEED_CONFIG),
 }
@@ -84,8 +84,8 @@ def failed(case: str, op: str, core_version: str) -> list[dict]:
     specs = ev.specs_for(case, core_version)
     if is_typed(case):
         specs[op]["facts"]["success"] = False
-    elif op == "dashboard_bps_guide_read":
-        specs[op]["readback"] = ev.bps_log(setters=0)
+    elif op == "dashboard_peer_unused_for_write":
+        specs[op]["readback"] = ev.bps_log(setters=1)
     elif op == "dashboard_core_readback":
         specs[op]["readback"] = None
     else:
@@ -102,10 +102,9 @@ def mismatched(case: str, op: str, core_version: str) -> list[dict]:
     return rebuild(case, specs, core_version)
 
 
-def no_guide(core_version: str, case: str = DASH, **log) -> list[dict]:
+def peer_used(core_version: str, case: str = DASH, **log) -> list[dict]:
     specs = ev.specs_for(case, core_version)
-    log = {"guide": False} if not log else log
-    specs["dashboard_bps_guide_read"]["readback"] = ev.bps_log(version=ev.version_of(case), **log)
+    specs["dashboard_peer_unused_for_write"]["readback"] = ev.bps_log(version=ev.version_of(case), **log)
     return rebuild(case, specs, core_version)
 
 
@@ -321,30 +320,33 @@ class RequiredOperationNegativeTests(Harness):
                     finally:
                         self.tearDown()
 
-    def test_missing_guide_read_fails_the_dashboard_case_and_the_gate(self):
+    def test_a_peer_setter_or_guide_call_fails_the_dashboard_case_and_the_gate(self):
+        # HAMCP-641: the governed apply is the native Core save, so the ha-mcp peer must see no
+        # setter call and no guide read. Every shape of peer write traffic is refused.
         variants = {
-            "absent": ({}, "missing guide read"),
-            "wrong file": ({"arguments": {"file": "references/automation-guide.md"}}, "guide read arguments"),
-            "extra argument": ({"arguments": {"file": "references/dashboard-guide.md", "section": "x"}},
-                               "guide read arguments"),
-            "key not the receipt": ({"key": "f" * 64}, "BestPracticeKey"),
-            "no key": ({"key": None}, "BestPracticeKey"),
+            "setter only": {"guide": False, "setters": 1},
+            "guide only": {"guide": True, "setters": 0},
+            "guide and setter": {"guide": True, "setters": 1},
+            "two setters": {"guide": False, "setters": 2},
         }
-        for label, (log, fragment) in variants.items():
+        for label, log in variants.items():
             with self.subTest(variant=label):
                 self.setUp()
                 try:
-                    result = self.run_break(DASH, no_guide(self.core_version, **log))
-                    self.assert_rejected(result, DASH, fragment)
+                    result = self.run_break(DASH, peer_used(self.core_version, **log))
+                    self.assert_rejected(result, DASH, "dashboard setter or guide call")
                 finally:
                     self.tearDown()
 
-    def test_guide_read_after_the_setter_does_not_count(self):
+    def test_an_unreadable_peer_log_fails_the_dashboard_case(self):
         specs = ev.specs_for(DASH, self.core_version)
-        log = ev.bps_log()
-        specs["dashboard_bps_guide_read"]["readback"] = [log[0], log[2], log[1]]
+        specs["dashboard_peer_unused_for_write"]["readback"] = {"not": "a list"}
         result = self.run_break(DASH, rebuild(DASH, specs, self.core_version))
-        self.assert_rejected(result, DASH, "missing guide read")
+        self.assert_rejected(result, DASH, "peer request log is unreadable")
+
+    def test_a_native_apply_with_an_unused_peer_passes_the_peer_check(self):
+        self.assertIsNone(governed.peer_unused_problem([]))
+        self.assertIsNone(governed.peer_unused_problem([{"tool": "ha_get_dashboard_config", "status": 200}]))
 
     def test_duplicated_or_unknown_operation_fails(self):
         records = ev.records(TYPED, core_version=self.core_version)
@@ -389,13 +391,16 @@ class BindingNegativeTests(Harness):
 
     def test_typed_wrong_provider_contract_duplicate_or_extra_dispatch_fails(self):
         breaks = (
-            ("provider", "upstream_read_gateway", "reviewed 9.2.0 provider"),
-            # HAMCP-437: the 8.5.0 contract left the reviewed set; its literal and another tool's
-            # 9.2.0 contract both stay refused.
-            ("provider_contract", "ha-mcp-8.5.0-single-power-v2", "reviewed 9.2.0 provider"),
-            ("provider_contract", governed.PROVIDER_CONTRACTS["9.2.0"]["control_fan"], "reviewed 9.2.0 provider"),
+            ("provider", "upstream_read_gateway", "native Core control contract"),
+            # HAMCP-638: the controls are native.  An ha-mcp control contract (the retired
+            # 9.2.0 literals, the 8.5.0 one, and another tool's native contract) stays refused.
+            ("provider_contract", "ha-mcp-9.2.0-single-power-v2", "native Core control contract"),
+            ("provider_contract", "ha-mcp-8.5.0-single-power-v2", "native Core control contract"),
+            ("provider_contract", governed.PROVIDER_CONTRACTS["9.2.0"]["control_fan"], "native Core control contract"),
             ("provider_attempt_count", 2, "single recorded attempt"),
-            ("upstream_dispatches", 2, "exactly one ha_call_service"),
+            # A control that reached the ha-mcp peer is refused, whatever the count.
+            ("upstream_dispatches", 1, "reached the ha-mcp peer"),
+            ("upstream_dispatches", 2, "reached the ha-mcp peer"),
             ("duplicate_dispatches", 1, "duplicate request"),
             ("duplicate_same", False, "duplicate request"),
             ("arguments", {"entity_id": "light.other", "action": "turn_on"}, "public tool or arguments"),
@@ -408,6 +413,23 @@ class BindingNegativeTests(Harness):
                     specs["power_light_turn_on"]["facts"][field] = value
                     result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
                     self.assert_rejected(result, TYPED, fragment)
+                finally:
+                    self.tearDown()
+
+    def test_typed_power_without_a_recorded_core_call_fails(self):
+        # HAMCP-638: the one Core call_service is proven by Core's own counter.  A readback
+        # that shows no new call is refused, and so is an expected state that drops the counter.
+        for where in ("readback", "expected"):
+            with self.subTest(where=where):
+                self.setUp()
+                try:
+                    specs = ev.specs_for(TYPED, self.core_version)
+                    spec = specs["power_light_turn_on"]
+                    target = spec["readback"] if where == "readback" else spec["facts"]["expected"]
+                    self.assertGreaterEqual(target["synthetic_service_calls"], 1)
+                    target["synthetic_service_calls"] -= 1
+                    result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
+                    self.assert_rejected(result, TYPED, "readback mismatch")
                 finally:
                     self.tearDown()
 
@@ -521,12 +543,12 @@ class ForgeryTests(Harness):
             value = json.loads(path.read_text())
             value.update(status="passed", reason="")
             path.write_text(json.dumps(value))
-        breaks = omitted(DASH, "dashboard_bps_guide_read", self.core_version)
+        breaks = omitted(DASH, "dashboard_peer_unused_for_write", self.core_version)
         result = self.pipeline(self.good(dashboard=breaks), forge=forge)
         self.assertEqual(result["cases"][DASH]["status"], "failed")
         entry = next(c for c in result["manifest"]["cases"] if c["name"] == DASH)
         self.assertEqual(entry["status"], "failed")
-        self.assertIn("dashboard_bps_guide_read", entry["reason"])
+        self.assertIn("dashboard_peer_unused_for_write", entry["reason"])
         self.assertEqual(result["gate"]["acceptance"]["91_only"], "NOT ACCEPTED")
 
     def forged_gate(self, mutate) -> tuple[dict, list[str]]:
@@ -587,7 +609,7 @@ class ProxyLogTests(unittest.TestCase):
                                                          "BestPracticeKey": receipt}}}, 200, "application/json", b"{}")
         self.assertEqual(setter["best_practice_key_sha256"], guide["receipt_sha256"][0])
         self.assertNotIn(receipt, json.dumps(setter))
-        self.assertIsNone(governed.bps_problem([guide, setter]))
+        self.assertIsNotNone(governed.peer_unused_problem([guide, setter]))
 
     def test_initialize_protocol_is_read_from_sse(self):
         body = b'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}\n\n'
@@ -818,16 +840,17 @@ class PeerSourceBindingTests(unittest.TestCase):
 
     def test_version_bound_guide_reads_and_contracts_equal_the_runtime_source(self):
         from ha_mcp_engineering.clients import mcp as client
-        from ha_mcp_engineering.fan.contracts import FAN_SEMANTIC_CONTRACTS
-        from ha_mcp_engineering.helper_value.contracts import HELPER_SEMANTIC_CONTRACTS
-        from ha_mcp_engineering.power.contracts import POWER_SEMANTIC_CONTRACTS
+        from ha_mcp_engineering.fan.contracts import FAN_NATIVE_CONTRACT
+        from ha_mcp_engineering.helper_value.contracts import HELPER_NATIVE_CONTRACT
+        from ha_mcp_engineering.power.contracts import POWER_NATIVE_CONTRACT
         self.assertEqual(set(governed.GUIDE_ARGUMENTS_BY_VERSION), {"9.2.0"})
         self.assertEqual(governed.GUIDE_ARGUMENTS_BY_VERSION["9.2.0"],
-                         dict(client._BEST_PRACTICES_ARGUMENT_REWRITES[("9.2.0", governed.GUIDE_TOOL)]))
+                         {"file": "references/dashboard-guide.md"})
+        self.assertFalse(hasattr(client, "_BEST_PRACTICES_ARGUMENT_REWRITES"))  # HAMCP-641
         self.assertEqual(set(governed.PROVIDER_CONTRACTS), {"9.2.0"})
         self.assertEqual(governed.PROVIDER_CONTRACTS["9.2.0"], {
-            "control_power": POWER_SEMANTIC_CONTRACTS["9.2.0"], "control_fan": FAN_SEMANTIC_CONTRACTS["9.2.0"],
-            "control_helper": HELPER_SEMANTIC_CONTRACTS["9.2.0"]})
+            "control_power": POWER_NATIVE_CONTRACT, "control_fan": FAN_NATIVE_CONTRACT,
+            "control_helper": HELPER_NATIVE_CONTRACT})
 
     def test_peer_access_log_pattern_matches_only_the_stage_endpoint(self):
         legacy = governed.peer_post_pattern(governed.SECRET_PATH)
@@ -911,10 +934,28 @@ class FakeDashboardSession:
     how an errored read looks (see ``errored_result``).
     """
 
-    def __init__(self, proxy, stage, bad="none", accepted=False, envelope="mcp_error"):
+    def __init__(self, proxy, stage, bad="none", accepted=False, envelope="mcp_error", events=None,
+                 save_fault=None, relay=None):
         self.proxy, self.stage, self.bad, self.accepted, self.envelope = proxy, stage, bad, accepted, envelope
+        self.relay = relay
+        # ``events`` is the synthetic Core feed; each approved apply makes the native save Core would fire.
+        # ``save_fault``: unauthorized (a save during the refused apply), between (a save between the refused
+        # and the approved apply), duplicate (two saves), other (also a save to another dashboard), missing,
+        # approval_no_apply (one save during the approval request and NONE during the approved apply).
+        # ``rejected_*``: Core REJECTS the save command (config_not_found), so it fires no lovelace_updated
+        # event and only the relay sees it: rejected_unauthorized (during the refused apply), rejected_extra
+        # (beside the one successful apply), rejected_other (a rejected save to another dashboard).
+        self.events, self.save_fault = events, save_fault
         self.state, self.gets, self.applies, self.plan_reads, self.task_reads = "awaiting_approval", 0, 0, 0, 0
         self.errors = []
+
+    def save(self, url_path, rejected=False):
+        """One native save as the transport sees it: the command always, Core's event only if Core accepted."""
+
+        if self.relay is not None:
+            self.relay.emit_command(url_path)
+        if not rejected:
+            self.events.emit_save(url_path)
 
     async def call_tool(self, name, args):
         err = False
@@ -923,24 +964,43 @@ class FakeDashboardSession:
             err = self.bad == "list"
         elif name == "get_dashboard_config":
             self.gets += 1
+            if self.gets > 1 and self.save_fault == "rejected_verify_config":
+                self.save(governed.DASHBOARD_URL_PATH, rejected=True)
             data = {"configuration": governed.SEED_CONFIG if self.gets == 1 else governed.PATCHED_CONFIG,
                     "config_hash": "0" * 16}
             err = (self.gets == 1 and self.bad == "seed_config") or (self.gets > 1 and self.bad in ("config", "both"))
         elif name == "create_dashboard_update_plan":
+            if self.save_fault == "rejected_planning":
+                self.save(governed.DASHBOARD_URL_PATH, rejected=True)
+            if self.save_fault == "planning":
+                self.save(governed.DASHBOARD_URL_PATH)
             data = {"plan_id": ev.PLAN_ID, "plan_hash": ev.PLAN_HASH, "status": "awaiting_approval"}
         elif name == "get_change_plan":
             self.plan_reads += 1
             data = {"status": self.state}
             err = self.bad == "plan_status" or (self.bad == "refused_plan_status" and self.plan_reads == 2)
         elif name == "approve_change_plan":
+            if self.save_fault in ("between", "approval_no_apply"):
+                self.save(governed.DASHBOARD_URL_PATH)
             data = {"status": "approval_pending", "approval_action": "plan_approval", "challenge_id": "synthetic",
                     "bound_plan_hash": ev.PLAN_HASH}
         elif name == "apply_change_plan":
             self.applies += 1
             if self.applies == 1:
+                if self.save_fault == "unauthorized":
+                    self.save(governed.DASHBOARD_URL_PATH)
+                if self.save_fault == "rejected_unauthorized":
+                    self.save(governed.DASHBOARD_URL_PATH, rejected=True)
                 return mcp_result({"success": False, "error_code": "approval_required"}, False)
-            self.proxy.entries.extend([dict(x, method="tools/call")
-                                       for x in ev.bps_log(version=self.stage.upstream_version)])
+            if self.events is not None and self.save_fault not in ("missing", "approval_no_apply"):
+                for _ in range(2 if self.save_fault == "duplicate" else 1):
+                    self.save(governed.DASHBOARD_URL_PATH)
+                if self.save_fault == "other":
+                    self.save("energy")
+                if self.save_fault == "rejected_extra":
+                    self.save(governed.DASHBOARD_URL_PATH, rejected=True)
+                if self.save_fault == "rejected_other":
+                    self.save("energy", rejected=True)
             data = {"status": "accepted", "task_id": ev.TASK_ID, "provider_dispatch_occurred": True,
                     "redispatch_performed": False} if self.accepted else \
                 {"status": "applied", "task_state": "succeeded_verified", "provider_dispatch_occurred": True,
@@ -949,6 +1009,8 @@ class FakeDashboardSession:
             self.task_reads += 1
             data = {"state": "succeeded_verified", "terminal": True}
             polled = self.accepted and self.task_reads == 1
+            if not polled and self.save_fault == "rejected_verify_task":
+                self.save(governed.DASHBOARD_URL_PATH, rejected=True)
             err = (self.bad == "poll" and polled) or (not polled and self.bad in ("task", "both"))
         else:
             raise AssertionError(name)
@@ -959,8 +1021,67 @@ class FakeDashboardSession:
 
 
 class FakeCoreSocket:
+    """The lane's direct Core socket; ``during`` runs inside the Core readback (a save sent while it is read)."""
+
+    def __init__(self, during=None):
+        self.during = during
+
     async def command(self, request):
+        if self.during is not None:
+            self.during()
         return copy.deepcopy(governed.PATCHED_CONFIG)
+
+
+class FakeCoreRelay(governed.CoreRelay):
+    """The recording relay without a socket: the fake session records the save commands the tap would read."""
+
+    def __init__(self, live=True):
+        super().__init__(0, 0)
+        self.live = live
+
+    @property
+    def active(self):
+        return self.live and not self.broken and not self.failed
+
+    def emit_command(self, url_path):
+        self.commands.append(url_path)
+
+
+class FakeCoreEvents(governed.CoreEvents):
+    """Core's call_service bus events without a websocket: the fake session emits real frame shapes."""
+
+    def __init__(self, subscribed=True):
+        super().__init__("ws://synthetic", "synthetic-token")
+        self.subscribed = subscribed
+
+    async def settle(self):
+        return None
+
+    def emit_save(self, url_path):
+        """Core's own lovelace_updated event: one per lovelace/config/save (HAMCP-641 R3)."""
+
+        self.ingest({"id": 2, "type": "event", "event": {"event_type": "lovelace_updated",
+                                                           "data": {"url_path": url_path}}})
+
+    def emit(self, domain, service, entity, *, listed=False):
+        self.ingest({"id": 1, "type": "event", "event": {"event_type": "call_service", "data": {
+            "domain": domain, "service": service,
+            "service_data": {"entity_id": [entity] if listed else entity}}}})
+
+
+class OrderedCoreEvents(FakeCoreEvents):
+    """Records whether the earlier-stage events were drained (settled) before the case window was marked."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    async def settle(self):
+        self.calls.append("settle")
+
+    def mark_saves(self):
+        self.calls.append("mark")
+        return super().mark_saves()
 
 
 class FakeTypedSession:
@@ -978,6 +1099,19 @@ class FakeTypedSession:
         self.proxy, self.stage, self.core, self.bad, self.envelope = proxy, stage, core_version, bad, envelope
         self.polled = polled or bad == "poll"
         self.calls, self.current, self.counts, self.errors = {}, None, {}, []
+        self.events, self.event_fault = None, None
+
+    def emit_events(self, base, n):
+        """HAMCP-638 R670-02: Core fires one call_service event per Core service call.
+
+        ``event_fault=(domain, mode)`` breaks that domain: ``none`` (no event), ``two`` (a doubled
+        Core call), ``duplicate`` (the replay reaches Core again).
+        """
+        domain, service = base["entity_id"].split(".")[0], base["action"]
+        mode = self.event_fault[1] if self.event_fault and self.event_fault[0] == domain else "one"
+        count = {"none": 0, "one": 1, "two": 2, "duplicate": 1}[mode] if n == 1 else (1 if mode == "duplicate" else 0)
+        for _ in range(count):
+            self.events.emit(domain, service, base["entity_id"])
 
     def receipt(self, name, terminal=True):
         receipt = {"task_id": ev.TASK_ID, "state": "succeeded_verified", "status": "succeeded_verified",
@@ -1002,8 +1136,10 @@ class FakeTypedSession:
         base = {k: v for k, v in args.items() if k != "operation_id"}
         self.current = next(k for k, v in governed.TYPED_TABLE.items() if v[0] == name and v[1] == base)
         if n == 1:
-            self.proxy.entries.append({"method": "tools/call", "tool": governed.SERVICE_TOOL})
+            # Native control (HAMCP-638): one Core call_service, nothing reaches the peer.
             self.counts[base["entity_id"]] = self.counts.get(base["entity_id"], 0) + 1
+        if self.events is not None:
+            self.emit_events(base, n)
         receipt = self.receipt(name, terminal=not (n == 1 and self.polled))
         if n > 1 and self.bad == "duplicate":
             self.errors.append(name)
@@ -1030,10 +1166,21 @@ class FlowHarness(Harness):
                              ev.ENGINEERING_VERSION, self.base / "work", "synthetic", evidence, stage.configuration)
         return plan, evidence
 
-    def run_dashboard(self, stage, bad="none", accepted=False, envelope="mcp_error"):
+    def run_dashboard(self, stage, bad="none", accepted=False, envelope="mcp_error", save_fault=None,
+                      events="live", relay="live", earlier=False):
         plan, evidence = self.flow_plan(stage, stage.dashboard_case)
         proxy = FakeProxy()
-        session = FakeDashboardSession(proxy, stage, bad, accepted, envelope)
+        feed = {"live": lambda: FakeCoreEvents(), "ordered": lambda: OrderedCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
+                "dead": self.dead_feed, "missing": lambda: None}[events]()
+        # ``relay``: live, dead (stopped serving), broken (an unreadable stream), missing (no relay at all).
+        carrier = None if relay == "missing" else FakeCoreRelay(live=relay != "dead")
+        if relay == "broken":
+            carrier.broken = True
+        if earlier:  # an earlier stage already saved this dashboard: outside this case's window
+            carrier.emit_command(governed.DASHBOARD_URL_PATH)
+            feed.emit_save(governed.DASHBOARD_URL_PATH)
+        session = FakeDashboardSession(proxy, stage, bad, accepted, envelope, feed or FakeCoreEvents(), save_fault,
+                                       carrier)
 
         async def ingress(_plan_id):
             session.state = "approved"
@@ -1042,16 +1189,40 @@ class FlowHarness(Harness):
         async def host_probe(_plan_id):
             return 403
 
-        flow = governed.dashboard_flow(plan, stage, session, proxy, FakeCoreSocket(), ingress, host_probe)
+        during = {"rejected_verify_core": lambda: session.save(governed.DASHBOARD_URL_PATH, rejected=True),
+                  "rejected_other_verify_core": lambda: session.save("energy", rejected=True)}.get(save_fault)
+        flow = governed.dashboard_flow(plan, stage, session, proxy, FakeCoreSocket(during), ingress, host_probe,
+                                       feed, carrier)
         with unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
             asyncio.run(governed.guarded(plan, stage.dashboard_case, flow))
         return self.pipeline(evidence, configuration=stage.configuration), evidence, session
 
-    def run_typed(self, stage, bad="none", polled=False, envelope="mcp_error"):
+    @staticmethod
+    def dead_feed():
+        """A feed that was live and whose reader then died: fail closed, never read as zero saves."""
+
+        feed = FakeCoreEvents()
+        feed.failed = True
+        return feed
+
+    @staticmethod
+    def stale_feed():
+        """A feed holding a matching event from BEFORE the operation (an earlier or replayed call)."""
+
+        feed = FakeCoreEvents()
+        fan = governed.TYPED_TABLE["fan_turn_on"][1]
+        feed.emit("fan", fan["action"], fan["entity_id"])
+        return feed
+
+    def run_typed(self, stage, bad="none", polled=False, envelope="mcp_error", event_fault=None, events="live"):
         plan, evidence = self.flow_plan(stage, stage.typed_case)
         proxy = FakeProxy()
         session = FakeTypedSession(proxy, stage, self.core_version, bad, polled, envelope)
-        flow = governed.typed_flow(plan, stage, session, proxy, "http://127.0.0.1:1", "synthetic-token")
+        # "live" is a subscribed Core event feed, "unsubscribed" one that never subscribed, "missing" none at all.
+        feed = {"live": lambda: FakeCoreEvents(), "ordered": lambda: OrderedCoreEvents(), "unsubscribed": lambda: FakeCoreEvents(subscribed=False),
+                "stale": self.stale_feed, "missing": lambda: None}[events]()
+        session.events, session.event_fault = feed, event_fault
+        flow = governed.typed_flow(plan, stage, session, proxy, "http://127.0.0.1:1", "synthetic-token", feed)
         with unittest.mock.patch.object(governed, "core_state", session.state), \
                 unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
             asyncio.run(governed.guarded(plan, stage.typed_case, flow))
@@ -1063,6 +1234,13 @@ class FlowHarness(Harness):
         self.assertEqual(len(file["observed"]["operations"]), 11)
         self.assertEqual(result["gate"]["acceptance"][result["configuration"]], "ACCEPTED")
         self.assertEqual(result["gate_code"], 0)
+
+    def assert_failed_at(self, result, evidence, case, op, fragment="was not verified"):
+        """The case failed, and ``op`` is the operation whose evidence the checker refused."""
+
+        records = evidence[case]["operations"]
+        self.assertEqual((records[-1]["id"], records[-1]["verified"]), (op, False))
+        self.assert_rejected(result, case, "operation ")
 
     def assert_error_refused(self, result, evidence, session, case, op, flag, *, where="facts", fragment=""):
         self.assertTrue(session.errors, "the synthetic session injected no MCP error")
@@ -1109,6 +1287,174 @@ class EnvelopeFlowTests(FlowHarness):
         result, evidence, session = self.run_dashboard(NINETY_ONE_STAGE, "plan_status")
         self.assert_error_refused(result, evidence, session, DASH, "dashboard_plan", "plan_read_ok",
                                   where="readback", fragment="get_change_plan")
+
+    # -- HAMCP-641 R3: the lane counts native lovelace/config/save calls (Core's lovelace_updated events)
+    def test_control_the_approved_apply_makes_exactly_one_native_save_and_the_refused_one_none(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE)
+        self.assert_accepted(result, DASH)
+        records = {r["id"]: r["readback"] for r in evidence[DASH]["operations"]}
+        refused = records["dashboard_apply_before_approval_refused"]
+        self.assertEqual((refused["native_saves"], refused["native_saves_any"], refused["save_feed_live"]),
+                         (0, 0, True))
+        self.assertEqual((refused["native_save_commands"], refused["native_save_commands_any"],
+                          refused["save_relay_live"]), (0, 0, True))
+        applied = records["dashboard_apply"]
+        self.assertEqual((applied["native_saves"], applied["native_saves_any"], applied["native_saves_since_plan"],
+                          applied["save_feed_live"]), (1, 1, 1, True))
+        self.assertEqual((applied["native_save_commands"], applied["native_save_commands_any"],
+                          applied["native_save_commands_since_plan"], applied["save_relay_live"]), (1, 1, 1, True))
+
+    def test_control_saves_an_earlier_stage_made_are_outside_the_case_window(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, earlier=True)
+        self.assert_accepted(result, DASH)
+        records = {r["id"]: r["readback"] for r in evidence[DASH]["operations"]}
+        refused, applied = records["dashboard_apply_before_approval_refused"], records["dashboard_apply"]
+        self.assertEqual((refused["native_saves_any"], refused["native_save_commands_any"]), (0, 0))
+        self.assertEqual((applied["native_saves_since_plan"], applied["native_save_commands_since_plan"]), (1, 1))
+
+    def test_an_unauthorized_native_save_before_approval_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="unauthorized")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply_before_approval_refused")
+
+    def test_a_native_save_between_the_refused_and_the_approved_apply_fails_the_case_and_the_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="between")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+
+    def test_a_duplicate_native_save_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="duplicate")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+
+    def test_a_native_save_to_another_dashboard_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="other")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+
+    def test_an_approved_apply_with_no_native_save_event_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="missing")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+
+    def test_a_rejected_save_before_approval_fails_the_case_and_the_manifest_gate(self):
+        # Core answers config_not_found and fires no lovelace_updated: only the relay saw the command.
+        result, evidence, session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="rejected_unauthorized")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply_before_approval_refused")
+        refused = next(r for r in evidence[DASH]["operations"]
+                       if r["id"] == "dashboard_apply_before_approval_refused")["readback"]
+        self.assertEqual((refused["native_saves"], refused["native_saves_any"]), (0, 0))
+        self.assertEqual((refused["native_save_commands"], refused["native_save_commands_any"]), (1, 1))
+        self.assertEqual(result["gate_code"], 1)
+
+    def test_a_rejected_extra_save_beside_one_successful_apply_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="rejected_extra")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+        applied = evidence[DASH]["operations"][-1]["readback"]
+        self.assertEqual((applied["native_saves"], applied["native_saves_any"]), (1, 1))
+        self.assertEqual((applied["native_save_commands"], applied["native_save_commands_any"],
+                          applied["native_save_commands_since_plan"]), (2, 2, 2))
+        self.assertEqual(result["gate_code"], 1)
+
+    def test_a_rejected_save_to_another_dashboard_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="rejected_other")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+        applied = evidence[DASH]["operations"][-1]["readback"]
+        self.assertEqual((applied["native_save_commands"], applied["native_save_commands_any"]), (1, 2))
+
+    def test_a_rejected_save_during_planning_then_the_authorized_save_fails_the_case_and_the_manifest_gate(self):
+        # Codex r3 probe 1: before the window moved, one rejected save sent while the plan was created fell
+        # before the first mark, and the later authorized save made the apply read exactly one.
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="rejected_planning")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_plan")
+        planned = evidence[DASH]["operations"][-1]["readback"]
+        self.assertEqual((planned["native_saves_any"], planned["native_save_commands_any"]), (0, 1))
+        self.assertEqual(result["gate_code"], 1)
+
+    def test_an_accepted_save_during_planning_fails_the_case_and_the_manifest_gate(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="planning")
+        self.assert_failed_at(result, evidence, DASH, "dashboard_plan")
+        self.assertEqual(result["gate_code"], 1)
+
+    def test_an_authorized_save_then_a_rejected_extra_during_verification_fails_the_case_and_the_gate(self):
+        # Codex r3 probe 2: the final count used to be taken before the task read and both readbacks.
+        for fault, accepted in (("rejected_verify_task", False), ("rejected_verify_task", True),
+                                ("rejected_verify_config", False), ("rejected_verify_core", False),
+                                ("rejected_other_verify_core", False)):
+            with self.subTest(fault=fault, accepted=accepted):
+                self.setUp()
+                result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault=fault,
+                                                                accepted=accepted)
+                self.assert_failed_at(result, evidence, DASH, "dashboard_core_readback")
+                applied = next(r for r in evidence[DASH]["operations"] if r["id"] == "dashboard_apply")["readback"]
+                self.assertEqual((applied["native_saves_any"], applied["native_save_commands_any"]), (1, 1))
+                final = evidence[DASH]["operations"][-1]["facts"]
+                self.assertEqual((final["native_saves_any"], final["native_save_commands_any"]), (1, 2))
+                self.assertEqual(result["gate_code"], 1)
+
+    def test_a_save_during_approval_with_no_save_during_the_apply_fails_at_the_apply(self):
+        # Codex r4 R3-M1: the whole-case window reads exactly one for this run (the save made during the
+        # approval request), so only the dedicated apply window (0 events / 0 commands) shows the approved
+        # apply sent no save.  The same single save before the apply plus the legitimate apply save is
+        # ``test_a_native_save_between_the_refused_and_the_approved_apply_fails_the_case_and_the_gate``.
+        for accepted in (False, True):
+            with self.subTest(accepted=accepted):
+                self.setUp()
+                result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, save_fault="approval_no_apply",
+                                                                accepted=accepted)
+                self.assert_failed_at(result, evidence, DASH, "dashboard_apply")
+                applied = evidence[DASH]["operations"][-1]["readback"]
+                self.assertEqual((applied["native_saves"], applied["native_saves_any"],
+                                  applied["native_save_commands"], applied["native_save_commands_any"]),
+                                 (0, 0, 0, 0))
+                self.assertEqual((applied["native_saves_since_plan"], applied["native_save_commands_since_plan"]),
+                                 (1, 1))
+                self.assertEqual(result["gate_code"], 1)
+
+    def test_the_case_window_opens_only_after_earlier_stage_events_are_drained(self):
+        result, evidence, session = self.run_dashboard(NINETY_ONE_STAGE, events="ordered", earlier=True)
+        self.assert_accepted(result, DASH)
+        calls = session.events.calls
+        self.assertEqual(calls[:2], ["settle", "mark"])
+
+    def test_the_final_count_follows_the_core_readback_and_equals_the_one_approved_save(self):
+        result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE)
+        self.assert_accepted(result, DASH)
+        operations = evidence[DASH]["operations"]
+        self.assertEqual(operations[-1]["id"], "dashboard_core_readback")
+        final = operations[-1]["facts"]
+        self.assertEqual((final["native_saves"], final["native_saves_any"], final["native_save_commands"],
+                          final["native_save_commands_any"]), (1, 1, 1, 1))
+        planned = next(r for r in operations if r["id"] == "dashboard_plan")["readback"]
+        self.assertEqual((planned["native_saves_any"], planned["native_save_commands_any"]), (0, 0))
+
+    def test_a_final_count_that_is_missing_wrong_or_unobserved_fails_the_core_readback(self):
+        good = dict(ev.FINAL_SAVES)
+        self.assertIsNone(governed._native_save_problem(good, 1))
+        for label, change in (("no count", {"native_save_commands_any": None}),
+                              ("extra command", {"native_save_commands_any": 2}),
+                              ("extra event", {"native_saves_any": 2}), ("zero", {"native_save_commands": 0}),
+                              ("relay dead", {"save_relay_live": False}), ("feed dead", {"save_feed_live": False}),
+                              ("bool", {"native_saves": True})):
+            with self.subTest(label=label):
+                self.assertIsNotNone(governed._native_save_problem(dict(good, **change), 1))
+
+    def test_an_unobserved_relay_fails_closed_never_reads_as_zero_save_commands(self):
+        for relay in ("dead", "broken", "missing"):
+            with self.subTest(relay=relay):
+                self.setUp()
+                result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, relay=relay)
+                # The window opens before planning, so the first count-bearing operation is the plan.
+                self.assert_failed_at(result, evidence, DASH, "dashboard_plan")
+                planned = next(r for r in evidence[DASH]["operations"] if r["id"] == "dashboard_plan")["readback"]
+                self.assertIsNone(planned["native_save_commands"])
+                self.assertIs(planned["save_relay_live"], False)
+                self.assertEqual(result["gate_code"], 1)
+
+    def test_an_unobserved_save_window_fails_closed_never_reads_as_zero_saves(self):
+        for events in ("unsubscribed", "dead", "missing"):
+            with self.subTest(events=events):
+                self.setUp()
+                result, evidence, _session = self.run_dashboard(NINETY_ONE_STAGE, events=events)
+                self.assert_failed_at(result, evidence, DASH, "dashboard_plan")
+                planned = next(r for r in evidence[DASH]["operations"] if r["id"] == "dashboard_plan")
+                self.assertIsNone(planned["readback"]["native_saves"])
+                self.assertIs(planned["readback"]["save_feed_live"], False)
 
     # -- Codex's typed demonstration: duplicate_MCP_error
     def test_codex_typed_duplicate_error_91_only_not_accepted(self):
@@ -1419,6 +1765,85 @@ class ContradictoryEnvelopeFlowTests(FlowHarness):
                                                                           field: "synthetic"}))))
 
 
+class NativeSavePolicyTests(unittest.TestCase):
+    """HAMCP-641 R3: ``_native_save_problem`` judged on its own, one condition at a time."""
+
+    def readback(self, **overrides):
+        base = {"native_saves": 1, "native_saves_any": 1, "save_feed_live": True,
+                "native_save_commands": 1, "native_save_commands_any": 1, "save_relay_live": True}
+        base.update(overrides)
+        return base
+
+    def none(self):
+        return {"native_saves": 0, "native_saves_any": 0, "native_save_commands": 0, "native_save_commands_any": 0}
+
+    def test_control_exactly_the_expected_count_with_a_live_feed_passes(self):
+        self.assertIsNone(governed._native_save_problem(self.readback(), 1))
+        self.assertIsNone(governed._native_save_problem(self.readback(**self.none()), 0))
+
+    def test_a_dead_feed_fails_even_when_the_counts_look_right(self):
+        for live in (False, None, "yes", 1):
+            with self.subTest(live=live):
+                self.assertIn("not live", governed._native_save_problem(self.readback(save_feed_live=live), 1))
+                self.assertIn("not live", governed._native_save_problem(
+                    self.readback(save_feed_live=live, **self.none()), 0))
+
+    def test_a_save_to_any_other_dashboard_fails_even_when_the_governed_count_is_right(self):
+        self.assertIsNotNone(governed._native_save_problem(
+            self.readback(native_saves=0, native_saves_any=1), 0))
+        self.assertIsNotNone(governed._native_save_problem(
+            self.readback(native_saves=1, native_saves_any=2), 1))
+
+    def test_a_count_that_is_missing_wrong_or_not_an_int_fails(self):
+        for key in ("native_saves", "native_saves_any"):
+            for value in (None, 0, 2, True, 1.0, "1"):
+                if value == 1 and type(value) is int:
+                    continue
+                with self.subTest(key=key, value=value):
+                    self.assertIsNotNone(governed._native_save_problem(self.readback(**{key: value}), 1))
+
+    def test_the_count_since_the_plan_must_match_when_reported(self):
+        self.assertIsNone(governed._native_save_problem(
+            self.readback(native_saves_since_plan=1, native_save_commands_since_plan=1), 1))
+        for key in ("native_saves_since_plan", "native_save_commands_since_plan"):
+            for value in (0, 2, None):
+                with self.subTest(key=key, since_plan=value):
+                    self.assertIsNotNone(governed._native_save_problem(self.readback(**{key: value}), 1))
+
+    # -- R3 (Codex r2): a save Core REJECTS fires no lovelace_updated event; the relay still counts the command
+    def test_a_dead_or_absent_relay_fails_even_when_every_count_looks_right(self):
+        for live in (False, None, "yes", 1):
+            with self.subTest(live=live):
+                self.assertIn("relay was not live", governed._native_save_problem(
+                    self.readback(save_relay_live=live), 1))
+                self.assertIn("relay was not live", governed._native_save_problem(
+                    self.readback(save_relay_live=live, **self.none()), 0))
+        self.assertIn("relay was not live", governed._native_save_problem(
+            {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True}, 0))
+
+    def test_a_rejected_save_command_fails_although_no_event_was_fired(self):
+        # events say zero (Core rejected it, no lovelace_updated), the relay saw the command
+        self.assertIn("save commands", governed._native_save_problem(
+            self.readback(native_save_commands=1, native_save_commands_any=1,
+                          native_saves=0, native_saves_any=0), 0))
+        # one accepted save plus one rejected extra: events say 1, commands say 2
+        self.assertIn("save commands", governed._native_save_problem(
+            self.readback(native_save_commands=2, native_save_commands_any=2), 1))
+
+    def test_a_save_command_to_any_other_dashboard_fails_even_when_the_governed_count_is_right(self):
+        self.assertIsNotNone(governed._native_save_problem(
+            self.readback(native_save_commands=1, native_save_commands_any=2), 1))
+        self.assertIsNotNone(governed._native_save_problem(
+            self.readback(native_save_commands=0, native_save_commands_any=1, **{"native_saves": 0,
+                                                                                    "native_saves_any": 0}), 0))
+
+    def test_a_command_count_that_is_missing_wrong_or_not_an_int_fails(self):
+        for key in ("native_save_commands", "native_save_commands_any"):
+            for value in (None, 0, 2, True, 1.0, "1"):
+                with self.subTest(key=key, value=value):
+                    self.assertIsNotNone(governed._native_save_problem(self.readback(**{key: value}), 1))
+
+
 class StageProxy(FakeProxy):
     def __init__(self):
         super().__init__()
@@ -1482,10 +1907,14 @@ class StageHealthTests(Harness):
         sessions, order = [], list(stages)
         (self.base / "work").mkdir()
 
+        events, relay = FakeCoreEvents(), FakeCoreRelay()
+
         def client_session(*_args, **_kwargs):
             stage = order.pop(0)
             session = FakeStageSession(proxy, stage, self.core_version, ev.ENGINEERING_VERSION,
                                        health if stage.key == bad_stage else "ok")
+            session.typed.events = session.dashboard.events = events
+            session.dashboard.relay = relay
             sessions.append(session)
             return session
 
@@ -1517,7 +1946,7 @@ class StageHealthTests(Harness):
                                     core_url="http://127.0.0.1:1", token="synthetic-token", rest=None,
                                     socket=FakeCoreSocket(), proxy=proxy, peer_container="governed91-health-peer",
                                     upstream_version=stages[0].upstream_version, ingress=ingress,
-                                    host_probe=host_probe)
+                                    host_probe=host_probe, events=events, relay=relay)
         patch = unittest.mock.patch.object
         with patch(governed, "docker", docker), patch(governed, "peer_posts", lambda *_a: proxy.forwarded), \
                 patch(governed, "_wait_ready", lambda *_a: True), patch(governed, "core_state", core_state), \
@@ -1576,6 +2005,305 @@ class StageHealthTests(Harness):
 
     def test_errored_health_read_on_the_current_9_1_stage_is_not_accepted(self):
         self.assert_health_refused("91_only", "91_only")
+
+
+# --------------------------------------------------------------------------
+# HAMCP-638 R670-02: a fan or helper has no Core-side call counter, so the public lane proves
+# its one Core service call from Core's own call_service bus event, read over an own admin
+# websocket that was subscribed before the first operation.  A peer count of zero proves nothing.
+# --------------------------------------------------------------------------
+
+CORE_EVENT_TOOLS = ("control_fan", "control_helper")
+EVENT_OPS = tuple(op for op, (tool, _a, _e) in governed.TYPED_TABLE.items() if tool in CORE_EVENT_TOOLS)
+# (domain whose events are broken, first operation of that domain)
+EVENT_FAULT_OPS = (("fan", "fan_turn_on"),
+                   ("input_boolean", "helper_input_boolean_turn_on"),
+                   ("input_number", "helper_input_number_set_value"),
+                   ("input_select", "helper_input_select_select_option"))
+MISSING = object()
+
+
+class CoreCallEventRecordTests(Harness):
+    """Record level: the stored facts of a fan or helper must show exactly one Core call_service."""
+
+    def test_the_fan_and_helper_operations_are_the_counted_ones(self):
+        self.assertEqual(len([op for op in EVENT_OPS if op.startswith("fan_")]), 3)
+        self.assertEqual(len([op for op in EVENT_OPS if op.startswith("helper_")]), 4)
+
+    def refused(self, op, field, value, fragment):
+        specs = ev.specs_for(TYPED, self.core_version)
+        if value is MISSING:
+            del specs[op]["facts"][field]
+        else:
+            specs[op]["facts"][field] = value
+        result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
+        self.assert_rejected(result, TYPED, fragment)
+
+    def test_absent_two_or_non_integer_core_call_events_fail_for_fan_and_helper(self):
+        for op in EVENT_OPS:
+            for value in (0, 2, True, None, "1", 1.0, MISSING):
+                with self.subTest(op=op, value=value):
+                    self.setUp()
+                    try:
+                        self.refused(op, "core_call_events", value, "call_service event")
+                    finally:
+                        self.tearDown()
+
+    def test_a_duplicate_that_reaches_core_again_fails_for_fan_and_helper(self):
+        for op in EVENT_OPS:
+            for value in (1, 2, False, None, MISSING):
+                with self.subTest(op=op, value=value):
+                    self.setUp()
+                    try:
+                        self.refused(op, "duplicate_core_call_events", value, "call_service event")
+                    finally:
+                        self.tearDown()
+
+    def test_a_missing_or_inactive_subscription_fails_closed_for_fan_and_helper(self):
+        for op in EVENT_OPS:
+            for value in (False, None, 1, "true", MISSING):
+                with self.subTest(op=op, value=value):
+                    self.setUp()
+                    try:
+                        self.refused(op, "core_event_subscription", value, "subscription")
+                    finally:
+                        self.tearDown()
+
+    def test_peer_contact_is_still_refused_beside_a_correct_core_event(self):
+        for op in EVENT_OPS:
+            with self.subTest(op=op):
+                self.setUp()
+                try:
+                    self.refused(op, "upstream_dispatches", 1, "reached the ha-mcp peer")
+                finally:
+                    self.tearDown()
+
+    def test_the_power_counter_is_still_the_power_proof(self):
+        # R670-02 changes nothing for power: its synthetic_service_calls counter stays required.
+        self.setUp()
+        try:
+            specs = ev.specs_for(TYPED, self.core_version)
+            specs["power_light_turn_on"]["readback"]["synthetic_service_calls"] -= 1
+            result = self.pipeline(self.good(typed=rebuild(TYPED, specs, self.core_version)))
+            self.assert_rejected(result, TYPED, "readback mismatch")
+        finally:
+            self.tearDown()
+
+
+class CoreCallEventFlowTests(FlowHarness):
+    """The ACTUAL typed_flow: it reads Core's events around each public operation, then the pipeline."""
+
+    def assert_event_refused(self, result, evidence, op, fragment):
+        self.assert_rejected(result, TYPED, "operation ")
+        observed = result["cases"][TYPED]["observed"]
+        self.assertIn({"failure": f"{op}_not_verified"}, observed["diagnostics"])
+        record = next(r for r in evidence[TYPED]["operations"] if r["id"] == op)
+        self.assertFalse(record["verified"])
+        stored = next(r for r in observed["operations"] if r["id"] == op)
+        problem = governed.operation_problem(stored, governed.case_context(TYPED, observed))
+        self.assertIsNotNone(problem)
+        self.assertIn(fragment, problem)
+        return record
+
+    def test_exactly_one_event_per_operation_and_none_on_replay_is_accepted(self):
+        result, evidence, session = self.run_typed(NINETY_ONE_STAGE)
+        self.assert_accepted(result, TYPED)
+        for record in evidence[TYPED]["operations"]:
+            facts = record["facts"]
+            with self.subTest(op=record["id"]):
+                self.assertIs(facts["core_event_subscription"], True)
+                self.assertEqual((facts["core_call_events"], facts["duplicate_core_call_events"], facts["upstream_dispatches"]),
+                                 (1, 0, 0))
+        self.assertEqual(len(session.events.events), len(governed.TYPED_TABLE))
+
+    def test_no_event_two_events_or_a_replayed_core_call_is_refused_for_fan_and_helper(self):
+        for domain, op in EVENT_FAULT_OPS:
+            for mode, fragment in (("none", "exactly one call_service event"),
+                                   ("two", "exactly one call_service event"),
+                                   ("duplicate", "another Core call_service event")):
+                with self.subTest(domain=domain, mode=mode):
+                    self.setUp()
+                    try:
+                        result, evidence, _session = self.run_typed(NINETY_ONE_STAGE, event_fault=(domain, mode))
+                        record = self.assert_event_refused(result, evidence, op, fragment)
+                        expected = {"none": (0, 0), "two": (2, 0), "duplicate": (1, 1)}[mode]
+                        self.assertEqual((record["facts"]["core_call_events"],
+                                          record["facts"]["duplicate_core_call_events"]), expected)
+                        # Nothing reached the peer: the refusal is Core's, not the peer's.
+                        self.assertEqual(record["facts"]["upstream_dispatches"], 0)
+                    finally:
+                        self.tearDown()
+
+    def test_an_event_from_before_the_operation_is_not_counted(self):
+        result, evidence, session = self.run_typed(NINETY_ONE_STAGE, events="stale")
+        self.assert_accepted(result, TYPED)
+        record = next(r for r in evidence[TYPED]["operations"] if r["id"] == "fan_turn_on")
+        self.assertEqual((record["facts"]["core_call_events"], record["facts"]["duplicate_core_call_events"]), (1, 0))
+        self.assertEqual(len(session.events.events), len(governed.TYPED_TABLE) + 1)
+
+    def test_a_missing_or_unsubscribed_event_feed_fails_closed(self):
+        for events in ("missing", "unsubscribed"):
+            with self.subTest(events=events):
+                self.setUp()
+                try:
+                    result, evidence, _session = self.run_typed(NINETY_ONE_STAGE, events=events)
+                    record = self.assert_event_refused(result, evidence, "fan_turn_on", "subscription")
+                    self.assertIs(record["facts"]["core_event_subscription"], False)
+                finally:
+                    self.tearDown()
+
+    def test_a_dead_event_reader_fails_closed(self):
+        self.setUp()
+        try:
+            # The reader died mid-lane: whatever it counted is not an observation.
+            events = FakeCoreEvents()
+            events.failed = True
+            plan, evidence = self.flow_plan(NINETY_ONE_STAGE, TYPED)
+            proxy = FakeProxy()
+            session = FakeTypedSession(proxy, NINETY_ONE_STAGE, self.core_version)
+            session.events = events
+            flow = governed.typed_flow(plan, NINETY_ONE_STAGE, session, proxy, "http://127.0.0.1:1", "synthetic-token",
+                                       events)
+            with unittest.mock.patch.object(governed, "core_state", session.state), \
+                    unittest.mock.patch.object(governed.asyncio, "sleep", _no_sleep):
+                asyncio.run(governed.guarded(plan, TYPED, flow))
+            result = self.pipeline(evidence, configuration=NINETY_ONE_STAGE.configuration)
+            self.assert_event_refused(result, evidence, "fan_turn_on", "subscription")
+        finally:
+            self.tearDown()
+
+    def test_an_event_for_another_entity_or_service_is_not_the_operations_call(self):
+        self.setUp()
+        try:
+            result, evidence, session = self.run_typed(NINETY_ONE_STAGE)
+            self.assert_accepted(result, TYPED)
+            # Same run, but Core's one fan event names another entity: the operation has none.
+            self.setUp()
+            events = FakeCoreEvents()
+            events.emit("fan", "turn_on", "fan.other")
+            events.emit("light", "turn_on", governed.FAN)
+            events.emit("fan", "set_percentage", governed.FAN)
+            self.assertEqual(events.count(0, "fan", "turn_on", governed.FAN), 0)
+            events.emit("fan", "turn_on", governed.FAN, listed=True)
+            self.assertEqual(events.count(0, "fan", "turn_on", governed.FAN), 1)
+            self.assertEqual(events.count(events.mark(), "fan", "turn_on", governed.FAN), 0)
+        finally:
+            self.tearDown()
+
+
+class FakeEventWebsocket:
+    def __init__(self, incoming):
+        self.incoming, self.sent = list(incoming), []
+
+    async def send_json(self, message):
+        self.sent.append(message)
+
+    async def receive_json(self):
+        if not self.incoming:
+            raise ConnectionResetError("synthetic close")
+        return self.incoming.pop(0)
+
+
+def event_frame(domain, service, entity, ident=1, event_type="call_service"):
+    return {"id": ident, "type": "event", "event": {"event_type": event_type, "data": {
+        "domain": domain, "service": service, "service_data": {"entity_id": entity}}}}
+
+
+HANDSHAKE = ({"type": "auth_required"}, {"type": "auth_ok"})
+SUBSCRIBED = ({"id": 1, "type": "result", "success": True, "result": None},
+              {"id": 2, "type": "result", "success": True, "result": None})
+
+
+def save_frame(url_path, ident=2, event_type="lovelace_updated"):
+    return {"id": ident, "type": "event", "event": {"event_type": event_type, "data": {"url_path": url_path}}}
+
+
+class CoreEventsSubscriptionTests(unittest.TestCase):
+    """The lane's own admin websocket: authenticated, subscribed to call_service, read by its own reader."""
+
+    def attach(self, *frames):
+        events = governed.CoreEvents("ws://synthetic", "synthetic-token")
+        ws = FakeEventWebsocket(frames)
+
+        async def run():
+            try:
+                await events.attach(ws)
+            finally:
+                if events.reader is not None:
+                    await events.reader
+
+        return events, ws, run
+
+    def test_it_authenticates_then_subscribes_to_call_service_only_after_auth_ok(self):
+        events, ws, run = self.attach(*HANDSHAKE, *SUBSCRIBED)
+        asyncio.run(run())
+        self.assertEqual(ws.sent, [{"type": "auth", "access_token": "synthetic-token"},
+                                   {"id": 1, "type": "subscribe_events", "event_type": "call_service"},
+                                   {"id": 2, "type": "subscribe_events", "event_type": "lovelace_updated"}])
+        self.assertTrue(events.subscribed)
+
+    def test_a_refused_save_subscription_is_not_active_and_stops_the_lane(self):
+        events, ws, run = self.attach(*HANDSHAKE, {"id": 1, "type": "result", "success": True, "result": None},
+                                      {"id": 2, "type": "result", "success": False, "error": {"code": "unauthorized"}})
+        with self.assertRaises(governed.LaneFailure):
+            asyncio.run(run())
+        self.assertFalse(events.active)
+
+    def test_save_events_are_counted_per_dashboard_only_from_the_save_subscription(self):
+        events, ws, run = self.attach(
+            *HANDSHAKE, *SUBSCRIBED,
+            save_frame("lane-dashboard"), save_frame("lane-dashboard"), save_frame("energy"),
+            save_frame("lane-dashboard", ident=1), save_frame("lane-dashboard", event_type="state_changed"),
+            {"id": 2, "type": "event", "event": []}, {"id": 2, "type": "event", "event": {
+                "event_type": "lovelace_updated", "data": None}})
+        asyncio.run(run())
+        # ``run`` ends with the synthetic close, so the feed is read as dead: counts are withheld (None).
+        self.assertTrue(events.failed)
+        self.assertEqual(events.save_counts(0, "lane-dashboard"),
+                         {"native_saves": None, "native_saves_any": None, "save_feed_live": False})
+        events.failed = False
+        self.assertEqual(events.save_counts(0, "lane-dashboard"),
+                         {"native_saves": 2, "native_saves_any": 4, "save_feed_live": True})
+        self.assertEqual(events.save_counts(events.mark_saves(), "lane-dashboard"),
+                         {"native_saves": 0, "native_saves_any": 0, "save_feed_live": True})
+
+    def test_a_refused_subscription_is_not_active_and_stops_the_lane(self):
+        events, ws, run = self.attach(*HANDSHAKE, {"id": 1, "type": "result", "success": False,
+                                                   "error": {"code": "unauthorized"}}, SUBSCRIBED[1])
+        with self.assertRaises(governed.LaneFailure):
+            asyncio.run(run())
+        self.assertFalse(events.active)
+
+    def test_a_failed_authentication_stops_before_any_subscription(self):
+        events, ws, run = self.attach({"type": "auth_required"}, {"type": "auth_invalid"})
+        with self.assertRaises(governed.LaneFailure):
+            asyncio.run(run())
+        self.assertEqual(ws.sent, [{"type": "auth", "access_token": "synthetic-token"}])
+        self.assertFalse(events.active)
+
+    def test_the_reader_records_events_and_a_dead_socket_deactivates_the_feed(self):
+        events, ws, run = self.attach(
+            *HANDSHAKE, *SUBSCRIBED,
+            event_frame("fan", "turn_on", "fan.hamcp_contract_fan"),
+            event_frame("fan", "turn_on", ["fan.hamcp_contract_fan"]),
+            event_frame("fan", "turn_on", "fan.hamcp_contract_fan", ident=7),
+            event_frame("fan", "turn_on", "fan.hamcp_contract_fan", event_type="state_changed"),
+            {"id": 1, "type": "pong"})
+        asyncio.run(run())
+        self.assertEqual(events.count(0, "fan", "turn_on", "fan.hamcp_contract_fan"), 2)
+        self.assertTrue(events.failed)
+        self.assertFalse(events.active)
+
+    def test_malformed_event_frames_are_ignored(self):
+        events = governed.CoreEvents("ws://synthetic", "synthetic-token")
+        for frame in ({}, {"id": 1, "type": "event"}, {"id": 1, "type": "event", "event": []},
+                      {"id": 1, "type": "event", "event": {"event_type": "call_service", "data": None}},
+                      {"id": 1, "type": "event", "event": {"event_type": "call_service",
+                                                           "data": {"domain": "fan", "service": "turn_on",
+                                                                    "service_data": {"entity_id": 5}}}}):
+            events.ingest(frame)
+        self.assertEqual(events.count(0, "fan", "turn_on", "fan.hamcp_contract_fan"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

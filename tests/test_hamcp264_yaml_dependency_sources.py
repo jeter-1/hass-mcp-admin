@@ -10,7 +10,7 @@ tests prove, through the real reviewed YAML reader route of
   any other purpose with zero reads;
 * a ``!secret`` or ``!env_var`` canary never appears in the analysis output,
   the snapshot fingerprints, the logs or the audit events;
-* an oversize upstream result is refused and the row is ``unavailable``; a
+* an oversize file is refused and the row is ``unavailable``; a
   truncated result is ``partial``; no row is ever ``complete``;
 * an absent, retired or failing reader gives a truthful ``unavailable`` row;
 * UI template helpers are counted, never read, and keep the row partial;
@@ -28,10 +28,15 @@ from collections import Counter
 from dataclasses import replace
 import json
 import logging
+import os
 from pathlib import Path
+import re
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,15 +56,15 @@ from ha_mcp_engineering.impact.provider import DirectHaImpactProvider  # noqa: E
 from ha_mcp_engineering.impact.service import ChangeImpactAnalysisService  # noqa: E402
 from ha_mcp_engineering.integrity import provider as integrity_provider  # noqa: E402
 from ha_mcp_engineering.integrity.service import ConfigurationIntegrityAnalysisService  # noqa: E402
-from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
+from ha_mcp_engineering.search import config_files  # noqa: E402
+from ha_mcp_engineering.search.config_files import (  # noqa: E402
     DEFINITION_YAML_PATHS,
     DEPENDENCY_YAML_PATHS,
+    NATIVE_YAML_READER_PURPOSES as YAML_READER_PURPOSES,
     YAML_CONFIG_PATHS,
-    YAML_READER_PURPOSES,
 )
 import hamcp162_synthetic as syn  # noqa: E402
 from test_hamcp129_platform_reads import ok  # noqa: E402
-from test_hamcp162_yaml_reader import TOOL, payload, yaml_gateway  # noqa: E402
 from support.parent_request import enter_authorized_parent  # noqa: E402  (HAMCP-510)
 from tests.hamcp209_fixtures import read_blueprint  # noqa: E402
 from tests.test_hamcp209_fast_dependency_index import _AnalysisRest  # noqa: E402
@@ -124,13 +129,24 @@ UI_HELPER_REGISTRY = {"entity_id": UI_HELPER, "platform": "template", "unique_id
                       "config_entry_id": "synthetic_template_entry"}
 
 
-def respond_with(documents):
-    def respond(tool, arguments):
-        path = arguments["yaml_path"]
+def configuration_text(documents):
+    """The synthetic ``configuration.yaml`` for a path-to-document mapping.
+
+    A reference written as ``!secret`` or ``!env_var`` is emitted as a real tag,
+    so the native loader meets what a mounted file carries.
+    """
+
+    root = {}
+    for path in ("template", "script"):
         if path in documents:
-            return ok(payload(documents[path], path))
-        return ok(payload(None, path, found=False))
-    return respond
+            root[path] = documents[path]
+    core = dict(documents.get("homeassistant") or {})
+    if "homeassistant.packages" in documents:
+        core["packages"] = documents["homeassistant.packages"]
+    if core:
+        root["homeassistant"] = core
+    text = yaml.safe_dump(root, sort_keys=False)
+    return re.sub(r"'!(secret|env_var) ([^'\n]*)'", r"!\1 \2", text)
 
 
 def home(*, ui_helpers=False):
@@ -162,22 +178,39 @@ class Captured(logging.Handler):
 
 
 class YamlGatewayCase(unittest.IsolatedAsyncioTestCase):
-    """A real gateway reader for the dependency_index purpose."""
+    """The native reader for the dependency_index purpose over a synthetic mount."""
 
     def setUp(self):
-        # HAMCP-510: production reads run inside the dependency index build's
-        # own request, which carries Core dispatch authority; the no-parent
-        # refusal has its own tests.
         self.parent = enter_authorized_parent(self)
-
-    async def gateway_reader(self, documents=DOCUMENTS, **gateway_kwargs):
-        self.gateway, self.transport = await yaml_gateway(**gateway_kwargs)
-        self.transport.respond = respond_with(documents)
+        directory = tempfile.TemporaryDirectory(prefix="hamcp264-mount-")
+        self.addCleanup(directory.cleanup)
+        self.mount = Path(directory.name, "config")
+        self.mount.mkdir()
+        self.reads = []
         self.audit = Mock()
-        return lambda: self.gateway.yaml_config_reader(audit=self.audit, purpose=ys.READER_PURPOSE)
+
+    def write_documents(self, documents):
+        (self.mount / "configuration.yaml").write_text(configuration_text(documents))
+
+    def native_reader(self, purpose=ys.READER_PURPOSE):
+        reader = config_files.native_yaml_config_reader(
+            audit=self.audit, purpose=purpose, bases=((os.fspath(self.mount), "mount_config"),))
+        if reader is None:
+            return None
+        inner = reader.read
+
+        async def read(path):
+            self.reads.append(path)
+            return await inner(path)
+
+        return replace(reader, read=read)
+
+    async def gateway_reader(self, documents=DOCUMENTS):
+        self.write_documents(documents)
+        return self.native_reader
 
     def sent_paths(self):
-        return [arguments["yaml_path"] for tool, arguments in self.transport.sent if tool == TOOL]
+        return [path for path in self.reads if path in config_files.NATIVE_YAML_READER_PURPOSES[ys.READER_PURPOSE][0]]
 
     def audit_events(self):
         return [call.args[0] for call in self.audit.write.call_args_list]
@@ -216,7 +249,8 @@ class PurposeBoundaryTests(YamlGatewayCase):
         self.assertEqual([event["event"] for event in events], ["dependency_index_yaml_read"] * 4)
         self.assertEqual([event["yaml_path"] for event in events], sorted(DEPENDENCY_YAML_PATHS))
         self.assertFalse(any(event["fallback_occurred"] for event in events))
-        self.assertEqual({event["upstream_tool"] for event in events}, {TOOL})
+        self.assertEqual({event["provider"] for event in events}, {"mounted_configuration"})
+        self.assertEqual({event["provider_dispatch_count"] for event in events}, {0})
 
     async def test_out_of_bounds_paths_are_refused_before_dispatch_and_audit(self):
         factory = await self.gateway_reader()
@@ -226,37 +260,39 @@ class PurposeBoundaryTests(YamlGatewayCase):
                      None, "homeassistant.packages.synthetic_pkg", "automation"):
             with self.subTest(path=path):
                 self.assertEqual(await reader.read(path), {
-                    "success": False, "details": {"failure_category": "argument_validation"}})
-        self.assertEqual(self.transport.sent, [])
-        self.audit.write.assert_not_called()
+                    "success": False, "error_code": "yaml_read_failed",
+                    "details": {"failure_category": "argument_validation"}})
+        # Nothing was opened, and no refused path is echoed into the audit row.
+        self.assertEqual(self.sent_paths(), [])
+        self.assertEqual({event["yaml_path"] for event in self.audit_events()}, {None})
+        self.assertEqual({event["files_read"] for event in self.audit_events()}, {0})
 
     async def test_each_purpose_refuses_the_others_paths(self):
         await self.gateway_reader()
-        dependency = self.gateway.yaml_config_reader(audit=self.audit, purpose="dependency_index")
-        definitions = self.gateway.yaml_config_reader(audit=self.audit, purpose="configuration_definitions")
-        recorder = self.gateway.yaml_config_reader(audit=self.audit)
+        dependency = self.native_reader("dependency_index")
+        definitions = self.native_reader("configuration_definitions")
+        recorder = self.native_reader("recorder_settings")
         for path in ("sql", "group", "utility_meter", "sensor", "binary_sensor", "recorder"):
             self.assertFalse((await dependency.read(path))["success"])
         self.assertFalse((await definitions.read("script"))["success"])
         self.assertFalse((await recorder.read("script"))["success"])
         self.assertFalse((await recorder.read("template"))["success"])
-        self.assertEqual(self.transport.sent, [])
-        self.audit.write.assert_not_called()
+        self.assertEqual({event["yaml_path"] for event in self.audit_events()}, {None})
         for purpose in ("Dependency_Index", "dependency-index", "", None, "dependency_index "):
-            self.assertIsNone(self.gateway.yaml_config_reader(purpose=purpose))
+            self.assertIsNone(self.native_reader(purpose))
 
     async def test_collector_refuses_a_reader_captured_for_another_purpose(self):
         await self.gateway_reader()
         for purpose in ("configuration_definitions", "recorder_settings"):
             with self.subTest(purpose=purpose):
-                reader = self.gateway.yaml_config_reader(audit=self.audit, purpose=purpose)
+                reader = self.native_reader(purpose)
                 result = await ys.collect_yaml_sources(reader, [], registry_complete=True, secret=SECRET)
                 self.assertEqual(result.profile["read_attempts"], 0)
                 self.assertEqual(result.findings, ())
                 for row in (result.template_coverage, result.script_coverage):
                     self.assertEqual((row.provider, row.completeness), ("none", "unavailable"))
                     self.assertIn(ys.UNAVAILABLE_WARNINGS["yaml_reader_purpose_mismatch"], row.warnings)
-        self.assertEqual(self.transport.sent, [])
+        self.assertEqual(self.sent_paths(), [])
         self.audit.write.assert_not_called()
 
 
@@ -324,7 +360,7 @@ class TruthfulCompletenessTests(YamlGatewayCase):
         for source_type in YAML_SOURCE_TYPES:
             with self.subTest(source_type=source_type):
                 row = sources.coverage_for(source_type)
-                self.assertEqual((row.provider, row.completeness), ("upstream_read_gateway", "partial"))
+                self.assertEqual((row.provider, row.completeness), ("mounted_configuration", "partial"))
                 self.assertIn(ys.LABELED_KEYS_WARNING.format(key=source_type), row.warnings)
                 self.assertIn(ys.SCOPE_WARNINGS[source_type], row.warnings)
                 self.assertIn("purpose dependency_index", row.policy)
@@ -356,17 +392,20 @@ class TruthfulCompletenessTests(YamlGatewayCase):
                     self.assertEqual(row.completeness, "unavailable")
                     self.assertNotEqual(row.completeness, "complete")
 
-    async def test_oversize_result_is_refused_and_the_row_is_unavailable(self):
+    async def test_oversize_include_is_not_read_and_the_row_is_partial_without_findings(self):
         filler = {f"k{i}": "lorem ipsum. " * 125 for i in range(40)}
-        documents = {**DOCUMENTS, "template": [{"sensor": [{"name": "x", "state": "{{ 1 }}",
-                                                            "attributes": filler}]}]}
-        factory = await self.gateway_reader(documents, response_size_limit=20_000)
-        _, snapshot, _, _ = await build(home(), factory)
+        big = [{"sensor": [{"name": "x", "state": "{{ 1 }}", "attributes": filler}]}]
+        factory = await self.gateway_reader({**DOCUMENTS, "template": "!include templates.yaml"})
+        (self.mount / "configuration.yaml").write_text(
+            configuration_text({"script": SCRIPT_YAML}) + "template: !include templates.yaml\n")
+        (self.mount / "templates.yaml").write_text(yaml.safe_dump(big))
+        with patch.object(config_files, "MAX_FILE_BYTES", 20_000):
+            _, snapshot, _, _ = await build(home(), factory)
         sources = snapshot.global_sources
         template = sources.coverage_for("template")
         self.assertEqual((template.provider, template.completeness, template.evidence_count),
-                         ("none", "unavailable", 0))
-        self.assertTrue(any(item.startswith("template read failed:") for item in template.warnings))
+                         ("mounted_configuration", "partial", 0))
+        self.assertIn("template_include_not_followed: 1", template.warnings)
         self.assertFalse([item for item in sources.findings if item.source_type == "template"])
         self.assertNotIn("lorem ipsum", repr(sources))
         # The other row keeps its own read.
@@ -380,22 +419,29 @@ class TruthfulCompletenessTests(YamlGatewayCase):
         self.assertEqual(row.completeness, "partial")
         self.assertIn("script_value_truncated: 1", row.warnings)
 
-    async def test_failed_read_is_unavailable_and_drops_its_findings(self):
+    async def test_unreadable_include_is_partial_and_drops_its_findings(self):
         factory = await self.gateway_reader()
-        base = self.transport.respond
-
-        def respond(tool, arguments):
-            if arguments["yaml_path"] == "script":
-                return ok({"success": False, "error": {"code": "synthetic_failure"}})
-            return base(tool, arguments)
-
-        self.transport.respond = respond
+        (self.mount / "configuration.yaml").write_text(
+            configuration_text({"template": TEMPLATE_YAML}) + "script: !include scripts.yaml\n")
+        (self.mount / "scripts.yaml").write_text("synthetic: [unclosed\n")
         _, snapshot, _, _ = await build(home(), factory)
         sources = snapshot.global_sources
         script = sources.coverage_for("script")
-        self.assertEqual((script.provider, script.completeness), ("none", "unavailable"))
+        self.assertEqual((script.provider, script.completeness), ("mounted_configuration", "partial"))
+        self.assertIn("script_include_not_followed: 1", script.warnings)
         self.assertFalse([item for item in sources.findings if item.source_type == "script"])
         self.assertEqual(sources.coverage_for("template").completeness, "partial")
+
+    async def test_a_failed_root_read_is_unavailable_never_complete(self):
+        factory = await self.gateway_reader()
+        (self.mount / "configuration.yaml").write_text("template: [unclosed\n")
+        _, snapshot, _, _ = await build(home(), factory)
+        for source_type in YAML_SOURCE_TYPES:
+            row = snapshot.global_sources.coverage_for(source_type)
+            self.assertEqual((row.provider, row.completeness, row.evidence_count), ("none", "unavailable", 0))
+            self.assertTrue(any(item.startswith(f"{source_type} read failed:") for item in row.warnings))
+        self.assertFalse([item for item in snapshot.global_sources.findings
+                          if item.source_type in YAML_SOURCE_TYPES])
 
     async def test_authority_lost_mid_phase_is_unavailable_with_no_findings(self):
         factory = await self.gateway_reader()
@@ -504,7 +550,7 @@ class ConsumerTests(YamlGatewayCase):
                 self.assertFalse(dependency["overview"]["coverage_complete"])
                 row = coverage_row(dependency["source_coverage"], source_type)
                 self.assertEqual(row["completeness"], "partial")
-                self.assertIn("upstream_read_gateway", row["provider"])
+                self.assertIn("mounted_configuration", row["provider"])
                 affected = {(item["affected_object_type"], item["affected_object_id"])
                             for item in impact["findings"] if item["rule_id"] == "remove_orphaned_consumer"}
                 # Impact names the mapped entity, else the positional source.
@@ -512,7 +558,7 @@ class ConsumerTests(YamlGatewayCase):
                 self.assertEqual(impact["final_assessment"], "review_required")
                 impact_row = coverage_row(impact["source_coverage_matrix"], source_type)
                 self.assertEqual(impact_row["completeness"], "partial")
-                self.assertEqual(impact_row["provider"], "upstream_read_gateway")
+                self.assertEqual(impact_row["provider"], "mounted_configuration")
 
     async def test_source_types_filter_excludes_yaml_references(self):
         output = await EntityDependencyAnalysisService(self.index).analyze(
@@ -549,7 +595,7 @@ class ConsumerTests(YamlGatewayCase):
         self.assertFalse(hasattr(integrity_provider, "TEMPLATE_NOT_CONSUMED_WARNING"))
         self.assertEqual(PARTITION_SOURCE_TYPES[-1], "script")
         own = self.snapshot.global_sources.visible().coverage_for("template")
-        self.assertEqual((own.completeness, own.provider), ("partial", "upstream_read_gateway"))
+        self.assertEqual((own.completeness, own.provider), ("partial", "mounted_configuration"))
         self.assertGreater(own.evidence_count, 0)
         self.assertTrue(own.warnings)
         service = ConfigurationIntegrityAnalysisService(integrity_provider.DirectHaIntegrityProvider(
@@ -557,7 +603,7 @@ class ConsumerTests(YamlGatewayCase):
         output = await service.analyze(source_types=ALL_SOURCES, detail_level="evidence", limit=100)
         row = coverage_row(output.data["source_coverage_matrix"], "template")
         self.assertTrue(row["requested"])
-        self.assertEqual((row["completeness"], row["provider"]), ("partial", "upstream_read_gateway"))
+        self.assertEqual((row["completeness"], row["provider"]), ("partial", "mounted_configuration"))
         self.assertEqual(row["warnings"], own.warnings[:10])
         self.assertEqual(row["items_examined"], sum(
             item.source_type == "template" for item in self.snapshot.global_sources.visible().findings))
@@ -582,7 +628,7 @@ class BoundTests(unittest.IsolatedAsyncioTestCase):
         async def read(self, path):
             self.reads.append(path)
             found = path in self.documents
-            return {"success": True, "metadata": {"provider": "upstream_read_gateway", "fallback_occurred": False},
+            return {"success": True, "metadata": {"provider": "mounted_configuration", "fallback_occurred": False},
                     "data": {"yaml_path": path, "file": "configuration.yaml", "found": found,
                              "value": self.documents.get(path), "completeness": "complete", "limitations": []}}
 
@@ -703,10 +749,9 @@ class ApplicationWiringTests(unittest.TestCase):
         application = self._application()
         provider = application.DEPENDENCY_ANALYSIS.require().index.provider
         self.assertIsNotNone(provider.yaml_reader_factory)
-        gateway = application.UPSTREAM_READ_GATEWAY
         yaml_calls, script_calls = [], []
         # HAMCP-592 PR-5 (Q-I): the script reader is the native get_script_config read.
-        with patch.object(gateway, "yaml_config_reader",
+        with patch.object(config_files, "native_yaml_config_reader",
                           side_effect=lambda **kw: yaml_calls.append(kw)), \
                 patch.object(application.script_config, "script_dependency_reader",
                              side_effect=lambda **kw: script_calls.append(kw)):
@@ -715,30 +760,31 @@ class ApplicationWiringTests(unittest.TestCase):
         # Exactly one capture, only under the dependency_index purpose, never
         # the recorder_settings default or any other purpose.
         self.assertEqual(len(yaml_calls), 1)
-        self.assertEqual(set(yaml_calls[0]), {"audit", "purpose"})
+        self.assertEqual(set(yaml_calls[0]), {"audit", "purpose", "known_secrets"})
         self.assertEqual(yaml_calls[0]["purpose"], ys.READER_PURPOSE)
         # The same audit sink as the build's other diagnostic readers.
         self.assertIsNotNone(yaml_calls[0]["audit"])
         self.assertIs(yaml_calls[0]["audit"], script_calls[0]["audit"])
 
-    def test_unadmitted_or_unwired_reader_is_yaml_reader_not_admitted(self):
+    def test_wired_reader_is_native_and_unwired_is_yaml_reader_not_admitted(self):
         from ha_mcp_engineering.dependency.script_sources import create_script_reader
 
         application = self._application()
         provider = application.DEPENDENCY_ANALYSIS.require().index.provider
         wired = provider.yaml_reader_factory
         self.assertIsNotNone(wired)
-        # No upstream catalog is admitted in this process: the wired factory
-        # yields no reader, and an unwired provider has no factory at all.
-        for factory in (wired, None):
-            with self.subTest(wired=factory is not None):
-                sources = asyncio.run(ys.collect_yaml_sources(
-                    create_script_reader(factory), [], registry_complete=True, secret=SECRET,
-                ))
-                self.assertEqual(sources.profile["read_attempts"], 0)
-                for row in (sources.template_coverage, sources.script_coverage):
-                    self.assertEqual((row.provider, row.completeness), ("none", "unavailable"))
-                    self.assertIn(ys.UNAVAILABLE_WARNINGS["yaml_reader_not_admitted"], row.warnings)
+        # The wired factory always yields the native reader for its purpose
+        # (no upstream catalog is involved); an unwired provider has no factory.
+        reader = wired()
+        self.assertEqual(reader.purpose, ys.READER_PURPOSE)
+        self.assertEqual(reader.provenance, config_files._PROVENANCE)
+        sources = asyncio.run(ys.collect_yaml_sources(
+            create_script_reader(None), [], registry_complete=True, secret=SECRET,
+        ))
+        self.assertEqual(sources.profile["read_attempts"], 0)
+        for row in (sources.template_coverage, sources.script_coverage):
+            self.assertEqual((row.provider, row.completeness), ("none", "unavailable"))
+            self.assertIn(ys.UNAVAILABLE_WARNINGS["yaml_reader_not_admitted"], row.warnings)
 
 
 def tearDownModule():

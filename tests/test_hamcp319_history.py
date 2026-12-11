@@ -9,6 +9,8 @@ the 9.1 shapes (equal in every real-Core 9.2.0 receipt,
 ``docs/evidence/hamcp371/s6``) and adds three counts. The shipped 8.5 public
 result each 9.2.0 result must reach is the committed 8.5.0 side of the same
 scenario, which the 8.5 gateway passed through unchanged. The fixtures are
+
+
 class S (``tests/fixtures/ha_mcp_9_2_0/history/provenance.json``, cited at
 ha-mcp 9.2.0 ``51e3aac7``; the 8.5.0 sides keep their 8.5.0 citations). Synthetic
 data and credentials only; no live Home Assistant, no network.
@@ -188,49 +190,6 @@ class Row16HistoryParityTests(_Base):
         self.assertEqual(result["data"]["fields_withheld"], withheld)
         self.assertEqual(result["data"]["upstream_warnings_replaced"], replaced)
 
-    async def test_92_parity_row_16_history_states(self):
-        for name in HISTORY_SCENARIOS:
-            with self.subTest(name=name):
-                r92 = await self.run_scenario(name, CURRENT)
-                payload85 = shipped_85(name)
-                self.assertEqual(projected(r92), payload85)
-                self.assert_counts(r92)
-                self.assertEqual(r92["metadata"]["completeness"], "complete", r92)
-                self.assertEqual(r92["warnings"], [])
-                # Field order is the 8.5 order, not 9.1's.
-                for e92, e85 in zip(body(r92).get("entities", []), payload85["data"].get("entities", [])):
-                    self.assertEqual(list(e92), list(e85))
-                    for s92, s85 in zip(e92["states"], e85["states"]):
-                        self.assertEqual(list(s92), list(s85))
-                self.assertNotIn("summary", keys_anywhere(body(r92)))
-                self.assertNotIn("summary", json.dumps(body(r92).get("query_params", {})))
-
-    async def test_92_parity_row_16_timezone_failure_restores_8_5_metadata(self):
-        r92 = await self.run_scenario("history_timezone_failed", CURRENT)
-        payload85 = shipped_85("history_timezone_failed")
-        self.assertEqual(body(r92)["entities"][0]["states"], payload85["data"]["entities"][0]["states"])
-        self.assertEqual(meta(r92), payload85["metadata"])
-        self.assertEqual(meta(r92)["note"], "Could not fetch Home Assistant timezone — timestamps are in UTC.")
-        self.assertNotIn("Could not fetch Home Assistant timezone; timezone context", json.dumps(r92))
-
-    async def test_92_parity_row_16_absent_attributes_disclosed_not_fabricated(self):
-        r92 = await self.run_scenario("history_attributes_absent", CURRENT)
-        data85 = shipped_85("history_attributes_absent")["data"]
-        rows92 = body(r92)["entities"][0]["states"]
-        rows85 = data85["entities"][0]["states"]
-        self.assertEqual(rows85[1]["attributes"], {})  # 8.5 fabricated an empty mapping
-        self.assertNotIn("attributes", rows92[1])  # 9.1 rows on 9.2.0: absent stays absent, never {}
-        self.assertEqual(rows92[0], rows85[0])
-        self.assertEqual({k: v for k, v in rows85[1].items() if k != "attributes"}, rows92[1])
-        marker = ("sensor.synthetic_temperature: attributes unavailable for 1 of 2 returned states; "
-                  "they were not reported, and they are not shown as empty.")
-        self.assertEqual(body(r92)["warnings"], [marker])
-        self.assertNotEqual(r92["metadata"]["completeness"], "complete")
-        self.assertIn(history.ATTRIBUTES_UNAVAILABLE_WARNING, r92["warnings"])
-        rest92 = {k: v for k, v in body(r92).items() if k not in {"entities", "warnings"}}
-        rest85 = {k: v for k, v in data85.items() if k != "entities"}
-        self.assertEqual(rest92, rest85)
-
 
 class Row16StatisticsParityTests(_Base):
     """Section 6.1 ``ha-mcp-9.1.0-history-statistics-v1``, run by the 9.2.0 history row."""
@@ -244,115 +203,9 @@ class Row16StatisticsParityTests(_Base):
             entity["unit_of_measurement"] = upstream["unit_of_measurement"]
         return expected
 
-    async def test_92_parity_row_16_statistics_projection(self):
-        for name in STATISTICS_SCENARIOS:
-            with self.subTest(name=name):
-                r92 = await self.run_scenario(name, CURRENT)
-                payload85 = shipped_85(name)
-                data92 = deepcopy(body(r92))
-                data85 = deepcopy(payload85["data"])
-                data92.pop("warnings", None)
-                data85.pop("warnings", None)
-                self.assertEqual(data92, self.expected_from_85(name, data85))
-                self.assertEqual(meta(r92), payload85["metadata"])
-                self.assertEqual(r92["data"]["fields_withheld"], 0)
-                # 9.1 entity/row additions are dropped (time_range keeps 8.5's own end).
-                self.assertFalse(DROPPED_91_KEYS & keys_anywhere(body(r92)["entities"]), body(r92))
-                for e92, e85 in zip(body(r92)["entities"], payload85["data"]["entities"]):
-                    self.assertEqual(list(e92), list(e85))
-                    for s92, s85 in zip(e92["statistics"], e85["statistics"]):
-                        self.assertEqual(list(s92), list(s85))
-
-    async def test_92_parity_row_16_statistics_types_order_and_units(self):
-        r92 = await self.run_scenario("statistics_default_types", CURRENT)
-        data = body(r92)
-        self.assertEqual(data["statistic_types"], list(history.DEFAULT_STATISTIC_TYPES))
-        self.assertEqual(data["query_params"]["statistic_types"], None)
-        entity = data["entities"][0]
-        self.assertEqual(entity["unit_of_measurement"], "°C")
-        for row in entity["statistics"]:
-            # Defaults in 8.5 order, taken only when present; 9.1 ``end`` dropped.
-            self.assertEqual(list(row), ["start", "mean", "min", "max"])
-            self.assertEqual(type(row["start"]), float)
-        self.assertEqual(r92["metadata"]["completeness"], "complete")
-        self.assertNotIn("warnings", data)
-
-    async def test_92_parity_row_16_statistics_requested_missing_types_and_unknown_units(self):
-        r92 = await self.run_scenario("statistics_requested_units_unknown_and_empty", CURRENT)
-        data = body(r92)
-        self.assertEqual(data["statistic_types"], ["sum", "change"])
-        energy, missing = data["entities"]
-        for row in energy["statistics"]:
-            self.assertEqual(list(row)[0], "start")
-            self.assertLessEqual(set(row), {"start", "sum", "change"})
-        self.assertIsNone(energy["unit_of_measurement"])
-        self.assertEqual(missing["statistics"], [])
-        empty = ("No statistics found for: sensor.synthetic_missing. These entities may not have "
-                 "state_class attribute or may not have recorded data yet.")
-        self.assertEqual(shipped_85("statistics_requested_units_unknown_and_empty")["data"]["warnings"], [empty])
-        self.assertEqual(data["warnings"], [
-            "sensor.synthetic_energy: statistics output unit is unknown (statistics_metadata_missing); "
-            "do not infer it from current state attributes.",
-            "sensor.synthetic_missing: statistics output unit is unknown (statistics_metadata_missing); "
-            "do not infer it from current state attributes.",
-            empty,
-        ])
-        # Unknown units are an unavailable disclosure; the reset warning is withheld.
-        self.assertNotEqual(r92["metadata"]["completeness"], "complete")
-        self.assertIn(history.UNITS_UNKNOWN_WARNING, r92["warnings"])
-        self.assertNotIn("last_reset", json.dumps(r92))
-        self.assertEqual(r92["data"]["upstream_warnings_replaced"], 0)
-
-    async def test_92_parity_row_16_statistics_offset_and_pagination(self):
-        arguments, payload = scenario("statistics_default_types", CURRENT)
-        arguments.update(offset=1, limit=1)
-        entity = payload["data"]["entities"][0]
-        entity["statistics"] = entity["statistics"][1:2]
-        entity.update(total_count=len(scenario("statistics_default_types", CURRENT)[1]["data"]["entities"][0]["statistics"]),
-                      offset=1, limit=1, count=1)
-        entity["has_more"] = entity["total_count"] > 2
-        entity["next_offset"] = 2 if entity["has_more"] else None
-        payload["data"]["query_params"].update(offset=1, limit=1)
-        result, transport = await self.call(CURRENT, arguments, ok(payload))
-        self.assertIs(result["success"], True, result)
-        out = body(result)["entities"][0]
-        self.assertEqual((out["offset"], out["limit"], out["count"], out["total_count"]),
-                         (1, 1, 1, entity["total_count"]))
-        self.assertEqual(body(result)["query_params"], {"statistic_types": None, "limit": 1, "offset": 1})
-        self.assertEqual(transport.sent[0][1]["offset"], 1)
-
-    async def test_92_parity_row_16_unitless_timezone_failure(self):
-        r92 = await self.run_scenario("statistics_unitless_timezone_failed", CURRENT)
-        self.assertIsNone(body(r92)["entities"][0]["unit_of_measurement"])
-        self.assertEqual(body(r92)["statistic_types"], ["state", "mean"])
-        self.assertEqual(r92["metadata"]["completeness"], "complete")
-        self.assertEqual(projected(r92), shipped_85("statistics_unitless_timezone_failed"))
-
 
 class Row16RefusalTests(_Base):
     """Pre-dispatch refusals (zero peer calls) and fail-closed shapes."""
-
-    async def test_92_parity_row_16_invalid_period_refused_before_dispatch(self):
-        arguments = deepcopy(FIXTURES["refusals_8_5_0"]["statistics_invalid_period"]["arguments"])
-        result, transport = await self.call(CURRENT, arguments, ok({"data": {CANARY: True}}))
-        self.refused(result, transport, dispatched=False, category="argument_validation")
-        self.assertEqual(transport.sent, [])
-
-    async def test_92_parity_row_16_unsupported_statistic_types_refused_before_dispatch(self):
-        base = scenario("statistics_default_types", CURRENT)[0]
-        for value in ("", "bogus", "mean,bogus", ["mean", "last_reset"], [], "[]", "[\"bogus\"]"):
-            with self.subTest(value=value):
-                result, transport = await self.call(
-                    CURRENT, {**base, "statistic_types": value}, ok({"data": {CANARY: True}}),
-                )
-                self.refused(result, transport, dispatched=False, category="argument_validation")
-                self.assertEqual(transport.sent, [])
-
-    async def test_92_parity_row_16_history_source_pins_without_statistics_checks(self):
-        arguments, payload = scenario("history_minimal", CURRENT)
-        result, transport = await self.call(CURRENT, {**arguments, "period": "fortnight"}, ok(payload))
-        self.assertIs(result["success"], True, result)
-        self.assertEqual(transport.sent[0][1], {**arguments, "period": "fortnight", **PINS})
 
     async def assert_invalid_response(self, name, mutate):
         arguments, payload = scenario(name, CURRENT)
@@ -373,96 +226,6 @@ class Row16RefusalTests(_Base):
         self.assertNotIn(CANARY, json.dumps(result))
         self.assertEqual(len([s for s in transport.sent if s[0] == TOOL]), 1)
         return result
-
-    async def test_92_parity_row_16_unrecognized_history_shape_fails_closed(self):
-        def entity(payload):
-            return payload["data"]["entities"][0]
-
-        cases = {
-            "summary_entity": lambda p: entity(p).update(summary={"state_changes": 2}),
-            "naive_timestamp": lambda p: entity(p)["states"][0].update(last_updated="2026-10-19T05:30:00"),
-            "attributes_not_mapping": lambda p: entity(p)["states"][0].update(attributes=[CANARY]),
-            "attributes_null": lambda p: entity(p)["states"][1].update(attributes=None),
-            "empty_warnings": lambda p: p.update(warnings=[]),
-            "summary_true": lambda p: p["data"]["query_params"].update(summary=True),
-            "summary_missing": lambda p: p["data"]["query_params"].pop("summary"),
-            "metadata_note_changed": lambda p: p["metadata"].update(note=CANARY),
-            "metadata_missing": lambda p: p.pop("metadata"),
-            "wrong_entity": lambda p: entity(p).update(entity_id="sensor.synthetic_other"),
-            "count_mismatch": lambda p: entity(p).update(count=7),
-            "success_false": lambda p: p["data"].update(success=False),
-            "statistics_source": lambda p: p["data"].update(source="statistics"),
-        }
-        for label, mutate in cases.items():
-            with self.subTest(case=label):
-                await self.assert_invalid_response("history_attributes_absent", mutate)
-
-    async def test_92_unreviewed_history_keys_withheld_and_counted(self):
-        def entity(payload):
-            return payload["data"]["entities"][0]
-
-        # These four refused the whole 9.1 read; 9.2.0 withholds the key.
-        cases = {
-            "compressed_row_key": (lambda p: entity(p)["states"][0].update(lu=1.0), {"lu"}),
-            "unknown_row_key": (lambda p: entity(p)["states"][0].update(last_reported=CANARY),
-                                {"last_reported"}),
-            "extra_top_level": (lambda p: p.update(schema={CANARY: 1}), {"schema"}),
-            "extra_data_key": (lambda p: p["data"].update(summary_mode=CANARY), {"summary_mode"}),
-        }
-        for label, (mutate, absent) in cases.items():
-            with self.subTest(case=label):
-                await self.assert_withheld("history_attributes_absent", mutate, absent)
-
-    async def test_92_unreviewed_history_warning_replaced_and_unverified(self):
-        arguments, payload = scenario("history_attributes_absent", CURRENT)
-        payload["warnings"] = [CANARY]
-        result, transport = await self.call(CURRENT, arguments, ok(payload))
-        self.assertIs(result.get("success"), True, result)
-        self.assertEqual(result["data"]["upstream_warnings_replaced"], 1)
-        self.assertNotEqual(result["metadata"]["completeness"], "complete")
-        self.assertIn(history.UNVERIFIED_WARNING, result["warnings"])
-        self.assertNotIn(CANARY, json.dumps(result))
-
-    async def test_92_parity_row_16_unrecognized_statistics_shape_fails_closed(self):
-        def entity(payload):
-            return payload["data"]["entities"][0]
-
-        cases = {
-            "core_converter_unit": lambda p: entity(p).update(unit_source="core_converter"),
-            "unit_source_unknown_value": lambda p: entity(p).update(unit_source=CANARY),
-            "unknown_with_unit": lambda p: entity(p).update(unit_source="unknown"),
-            "unit_reason_with_unit": lambda p: entity(p).update(unit_reason="statistics_are_unitless"),
-            "row_string_value": lambda p: entity(p)["statistics"][0].update(mean=CANARY),
-            "row_without_start": lambda p: entity(p)["statistics"][0].pop("start"),
-            "period_mismatch": lambda p: entity(p).update(period="day"),
-            "metadata_history_form": lambda p: p["metadata"].update(timestamp_format="ISO 8601 (UTC)"),
-            "unit_warning_without_unknown_unit": lambda p: p.update(warnings=[
-                "sensor.synthetic_temperature: statistics output unit is unknown "
-                "(statistics_metadata_missing); do not infer it from current state attributes."]),
-            "empty_warning_for_nonempty": lambda p: p.update(warnings=[
-                "No statistics found for: sensor.synthetic_temperature. These entities may not have "
-                "state_class attribute or may not have recorded data yet."]),
-            "query_types_mismatch": lambda p: p["data"]["query_params"].update(statistic_types=["mean"]),
-            "entity_missing": lambda p: p["data"].update(entities=[]),
-        }
-        for label, mutate in cases.items():
-            with self.subTest(case=label):
-                await self.assert_invalid_response("statistics_default_types", mutate)
-
-    async def test_92_core_options_echo_withheld_and_counted(self):
-        # 9.1 refused the echoed core_options; 9.2.0 withholds and counts it.
-        await self.assert_withheld(
-            "statistics_default_types",
-            lambda p: p["data"]["query_params"].update(core_options={"units": {}}), {"core_options"})
-
-    async def test_92_parity_row_16_unknown_unit_requires_matching_warning(self):
-        def drop_unit_warning(payload):
-            payload["warnings"] = [w for w in payload["warnings"] if "sensor.synthetic_energy: statistics" not in w]
-
-        await self.assert_invalid_response("statistics_requested_units_unknown_and_empty", drop_unit_warning)
-
-    async def test_92_parity_row_16_typo_must_be_reported(self):
-        await self.assert_invalid_response("history_fields_typo", lambda p: p.pop("warnings"))
 
     def test_91_parity_row_16_projection_registered_and_dispatch_pins(self):
         self.assertIs(upstream_reads_9_1._projector_tables()[TOOL][0], history.project)

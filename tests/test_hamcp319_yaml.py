@@ -62,6 +62,8 @@ PROVENANCE_91 = json.loads((FIXTURES_91 / "provenance.json").read_text(encoding=
 S6_RUN = "docs/evidence/hamcp371/s6/run-b-9.2.0-2"
 S8_CAPTURE = "docs/evidence/hamcp371/s8/profiles-2/out/standalone-9.2.0-fs-on/capture.json"
 TOOL = y.TOOL_NAME
+# HAMCP-642: the audit record carries the alias the gateway gives the delegated reader.
+AUDITED_NAME = yaml_reader_tests.AUDITED_NAME
 # The 9.1 file siblings; 9.2.0 advertises the same four.
 SIBLINGS_91 = ("ha_delete_file", "ha_list_files", "ha_read_file", "ha_write_file")
 OPTIONAL_91 = (TOOL,) + SIBLINGS_91
@@ -623,9 +625,15 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual((row["writes"], row["fallback_policy"]), ("none", "none"))
-        for version in ("8.4.3", "8.5.0", "9.1.0", "9.2.0"):
-            self.assertIn(f"ha-mcp-{version}-yaml-fragment-read-v1", row["trust_profile"])
-            self.assertIn(version, row["security_justification"])
+        # HAMCP-642: the public row is the native tool's; the delegated reader
+        # keeps its per-version bindings (alias route) until the gateway retires it.
+        self.assertEqual(row["selected_provider"], "engineering")
+        self.assertEqual(row["trust_profile"], "yaml-config-read-v1")
+        bound = sorted(version for version, tool in y.OPTIONAL_TOOL_BINDINGS if tool == TOOL)
+        self.assertEqual(bound, ["9.2.0"])
+        for version in bound:
+            binding = y.OPTIONAL_TOOL_BINDINGS[(version, TOOL)]
+            self.assertEqual(binding.adapter_token, f"ha-mcp-{version}-yaml-fragment-read-v1")
 
 
 # ---------------------------------------------------------------------------
@@ -676,44 +684,6 @@ class GatewayTests(adm.Harness):
         self.assertFalse(result["metadata"]["fallback_occurred"])
         return result["data"]
 
-    async def test_91_yaml_positive(self):
-        # 9.1.0 upstream receipt, frozen input, projected through the shipped
-        # 9.2.0 binding; not evidence of 9.2.0 upstream output.
-        for mode in ("A", "B"):
-            with self.subTest(mode=mode):
-                gateway, transport = await self.gateway("9.2.0", mode=mode)
-                self.assertIn(TOOL, self.exposed(gateway))
-                self.assertEqual(self.optional(gateway)[TOOL], "admitted")
-                transport.respond = lambda args: class_c91("yaml_fixed_projection")
-                result = await call(gateway, TOOL, {"yaml_path": "input_text"})
-                data = self.assert_success(result)
-                self.assertEqual(transport.sent, [(TOOL, {
-                    "yaml_path": "input_text", "file": "configuration.yaml",
-                    "include_content": True, "include_parsed": True})])
-                self.assertEqual(tuple(data), ENVELOPE_91)
-                self.assertEqual((data["tag_completeness"], data["tag_lossy"], data["lossy_tags"]),
-                                 (y.TAG_LOSSLESS, False, []))
-                self.assertEqual(result["warnings"], [y.K7_WARNING])
-                text = json.dumps(result)
-                self.assertNotIn("hamcp319_sentinel", text)
-                assert_clean(self, text, "hamcp319_secret:\n  initial: !secret")
-
-    async def test_92_yaml_positive(self):
-        for mode in ("A", "B"):
-            with self.subTest(mode=mode):
-                gateway, transport = await self.gateway(mode=mode)
-                self.assertIn(TOOL, self.exposed(gateway))
-                self.assertEqual(self.optional(gateway)[TOOL], "admitted")
-                transport.respond = lambda args: class_c("yaml_group")
-                result = await call(gateway, TOOL, {"yaml_path": "group"})
-                data = self.assert_success(result)
-                self.assertEqual(transport.sent, [(TOOL, {
-                    "yaml_path": "group", "file": "configuration.yaml",
-                    "include_content": True, "include_parsed": True})])
-                self.assertEqual(data, GROUP_ENVELOPE)
-                self.assertEqual(result["warnings"], [y.K7_WARNING])
-                assert_clean(self, json.dumps(result), *raw_yaml_needles(GROUP_CONTENT))
-
     # Row 29: 8.5-shaped public calls ({"yaml_path"[, "file"]}) on 9.2.0.
 
     async def _row_29_positive(self, version):
@@ -728,10 +698,6 @@ class GatewayTests(adm.Harness):
             self.assertEqual(len(transport.sent), 1)
             self.assertIs(transport.sent[0][1]["include_content"], True)
         return data
-
-    async def test_92_parity_row_29_positive(self):
-        data = await self._row_29_positive("9.2.0")
-        self.assertEqual(data["tag_completeness"], y.TAG_LOSSLESS)
 
     async def _row_29_refusal(self, version):
         gateway, transport = await self.gateway(version)
@@ -761,9 +727,6 @@ class GatewayTests(adm.Harness):
                         self.assertNotIn(value, json.dumps(result["details"]))
         self.assertEqual(transport.sent, [])
 
-    async def test_92_parity_row_29_refusal(self):
-        await self._row_29_refusal("9.2.0")
-
     async def _row_29_no_fabricated_fields(self, version):
         gateway, transport = await self.gateway(version)
         transport.respond = lambda args: ok({
@@ -777,12 +740,6 @@ class GatewayTests(adm.Harness):
         self.assertNotIn("matches", data)
         return data
 
-    async def test_92_parity_row_29_no_fabricated_fields(self):
-        data = await self._row_29_no_fabricated_fields("9.2.0")
-        self.assertEqual(tuple(data), ENVELOPE_91)
-        self.assertEqual((data["tag_completeness"], data["tag_lossy"], data["lossy_tags"]),
-                         (y.TAG_NOT_APPLICABLE, None, []))
-
     async def _row_29_unavailable(self, version):
         gateway, transport = await self.gateway(version)
         transport.respond = lambda args: component_missing()
@@ -791,30 +748,6 @@ class GatewayTests(adm.Harness):
         self.assertEqual(result["error_code"], y.READ_FAILED)
         assert_clean(self, json.dumps(result))
         return gateway, transport
-
-    async def test_92_parity_row_29_unavailable_disclosure(self):
-        gateway, transport = await self._row_29_unavailable("9.2.0")
-        transport.respond = lambda args: result91("initial: [HAMCP319_YAML_TAG_CANARY\n", {"initial": "v"})
-        data = self.assert_success(await call(gateway, TOOL, {"yaml_path": "lamp"}))
-        self.assertEqual(data["tag_completeness"], y.TAG_UNAVAILABLE)
-        self.assertIsNone(data["tag_lossy"])
-        self.assertEqual(data["completeness"], "partial")
-        self.assertIn(y.TAG_UNAVAILABLE_LIMITATION, data["limitations"])
-
-    async def test_91_parity_row_29_unavailable_disclosure(self):
-        # 9.1.0 upstream receipt, frozen input, projected through the shipped
-        # 9.2.0 binding; not evidence of 9.2.0 upstream output.
-        gateway, transport = await self._row_29_unavailable("9.2.0")
-        transport.respond = lambda args: result91("initial: [HAMCP319_YAML_TAG_CANARY\n", {"initial": "v"})
-        data = self.assert_success(await call(gateway, TOOL, {"yaml_path": "lamp"}))
-        self.assertEqual(data["tag_completeness"], y.TAG_UNAVAILABLE)
-        self.assertIsNone(data["tag_lossy"])
-        self.assertEqual(data["completeness"], "partial")
-        self.assertIn(y.TAG_UNAVAILABLE_LIMITATION, data["limitations"])
-        transport.respond = lambda args: class_c91("yaml_input_tag_source_only")
-        data = self.assert_success(await call(gateway, TOOL, {"yaml_path": "input_text"}))
-        self.assertEqual((data["tag_lossy"], data["lossy_tags"]), (True, ["!input"]))
-        self.assertIn(y.TAG_LOSSY_LIMITATION, data["limitations"])
 
     async def test_91_disabled_tool_is_never_routed(self):
         # Receipt alternate.json /full_disabled_yaml: the disabled tool is
@@ -872,51 +805,6 @@ class GatewayTests(adm.Harness):
                 self.assertEqual(self.exposed(gateway), self.exposed(full) - {TOOL})
                 self.assertEqual(transport.sent, [])
 
-    async def test_stock_reads_admitted_with_and_without_the_optional_tool(self):
-        # Architect ruling 3 (2026-11-07): the optional tool-name hardening
-        # must not couple stock-read admission to the optional component.
-        # Whether the optional reader (and, on 9.2.0, its filesystem siblings)
-        # is advertised or not, the same stock reads are exposed and a stock
-        # read dispatches and succeeds.
-        from test_hamcp129_platform_reads import HEALTH
-
-        reader_only_92 = [tool for tool in wire_catalog_92() if tool["name"] not in SIBLINGS_91]
-        variants = {
-            "9.2.0": {"full": wire_catalog_92(), "reader_only": reader_only_92,
-                      "component_off": filesystem_off_catalog()},
-        }
-        optional_names = set(OPTIONAL_91) | set(adm.OPTIONAL)
-        for version, catalogs in variants.items():
-            stock_sets = {}
-            for label, tools in catalogs.items():
-                for mode in ("A", "B"):
-                    with self.subTest(version=version, variant=label, mode=mode):
-                        gateway, transport = await self.gateway(version, tools, mode=mode)
-                        health = gateway.health_snapshot()
-                        self.assertEqual(health["admission_status"], "admitted_exact", health)
-                        self.assertEqual(health["quarantine_reason_counts"], {})
-                        exposed = self.exposed(gateway)
-                        self.assertEqual(TOOL in exposed, TOOL in {t["name"] for t in tools})
-                        stock_sets[(label, mode)] = exposed - optional_names
-                        self.assertIn(HEALTH, exposed)
-                        result = await call(gateway, HEALTH, {"sections": []})
-                        self.assertTrue(result.get("success"), result)
-                        self.assertFalse(result["metadata"]["fallback_occurred"])
-                        self.assertEqual([name for name, _ in transport.sent], [HEALTH])
-            with self.subTest(version=version, check="same_stock_set"):
-                self.assertEqual(len(set(map(frozenset, stock_sets.values()))), 1, sorted(stock_sets))
-
-    async def test_92_siblings_prohibited_withheld_and_never_routed(self):
-        for mode in ("A", "B"):
-            with self.subTest(mode=mode):
-                gateway, transport = await self.gateway("9.2.0", mode=mode)
-                optional = self.optional(gateway)
-                self.assertEqual(optional, {TOOL: "admitted", **{n: "prohibited_withheld" for n in SIBLINGS_91}})
-                self.assertFalse(set(SIBLINGS_91) & self.exposed(gateway))
-                self.assertTrue(gateway.health_snapshot()["reviewed_tool_accounting_valid"])
-                await call(gateway, TOOL, {"yaml_path": "group"})
-                self.assertEqual({name for name, _ in transport.sent}, {TOOL})
-
     async def test_92_altered_descriptors_cannot_grant_a_sibling(self):
         reader = RESPONSES["descriptors"][TOOL]
 
@@ -952,45 +840,6 @@ class GatewayTests(adm.Harness):
             gateway, transport = await self.gateway("9.2.0", tools)
             self.assertTrue(self.optional(gateway)[TOOL].startswith("quarantined:"))
             self.assertFalse(set(OPTIONAL_91) & self.exposed(gateway))
-
-    async def test_92_every_sink_is_free_of_raw_yaml_and_canaries(self):
-        gateway, transport = await self.gateway("9.2.0")
-        lossy = "initial: !HAMCP319_YAML_TAG_CANARY v  # HAMCP319_YAML_COMMENT_CANARY\n"
-        uri = "initial: !<tag:HAMCP319_YAML_URI_CANARY,2026:x> v\n"
-        malformed = "initial: [HAMCP319_YAML_COMMENT_CANARY\n"
-
-        def mismatch(args):
-            response = result91(lossy, {"initial": "v"}, args["yaml_path"])
-            response["structuredContent"]["matches"][0]["content"] = "HAMCP319_YAML_MISMATCH_CANARY: v\n"
-            return response
-
-        def duplicate(args):
-            return {"isError": False, "content": [{"type": "text", "text": (
-                '{"success": true, "yaml_path": "lamp", "matches": [{"file": "configuration.yaml", '
-                '"yaml_path": "lamp", "content": "a: b\\n", "content": "HAMCP319_YAML_MISMATCH_CANARY: v\\n", '
-                '"parsed": {"initial": "v"}}], "count": 1, "files_searched": 1, "files_unreadable": 0}')}]}
-
-        cases = (
-            ("lossy", lambda args: result91(lossy, {"initial": "v"}, args["yaml_path"]), True, lossy),
-            ("uri", lambda args: result91(uri, {"initial": "v"}, args["yaml_path"]), True, uri),
-            ("malformed", lambda args: result91(malformed, {"initial": "v"}, args["yaml_path"]), True, malformed),
-            ("mismatch", mismatch, False, lossy),
-            ("duplicate", duplicate, False, None),
-            ("component_missing", lambda args: component_missing(), False, None),
-        )
-        for label, respond, success, content in cases:
-            with self.subTest(case=label):
-                transport.respond = respond
-                with captured_logs() as logs:
-                    result = await call(gateway, TOOL, {"yaml_path": "lamp"})
-                    serialized, record = await yaml_reader_tests.AuditTests.audited(self, gateway, {"yaml_path": "lamp"})
-                self.assertEqual(result.get("success"), success, result)
-                self.assertEqual(record["tool_name"], TOOL)
-                for sink in (json.dumps(result), serialized, "\n".join(logs)):
-                    assert_clean(self, sink, *raw_yaml_needles(content))
-                if not success:
-                    refused(self, result, dispatched=True)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,7 +32,7 @@ async def get_backup_inventory(
     omissions, redaction, sources), not the summary. A changed backup set or
     a server restart refuses the cursor, so start again without one. Any
     unreadable source, location or field makes the result partial with
-    reasons. Never creates, restores, deletes, downloads or
+    reasons; completeness_reasons names each one. Never creates, restores, deletes, downloads or
     changes settings, and never returns the encryption key.
     """
     metadata = {"provider": "engineering", "data_providers": ["direct_ha_api"],

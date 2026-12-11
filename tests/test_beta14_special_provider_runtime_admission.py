@@ -748,8 +748,9 @@ class DashboardV3RuntimeAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
 class SourceAndExactAddonRuntimeGuardTests(unittest.TestCase):
     def test_special_providers_use_shared_catalog_admission_not_raw_equality(self):
+        # operational_backup.py no longer dispatches to ha-mcp (HAMCP-644):
+        # only the add-on restart provider still gates on a release catalog.
         for relative in (
-            "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_backup.py",
             "hass_mcp_engineering_beta/ha_mcp_engineering/providers/operational_lifecycle.py",
         ):
             with self.subTest(path=relative):

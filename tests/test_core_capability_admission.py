@@ -39,7 +39,7 @@ from ha_mcp_engineering.ha_core_readmission.registry import (
     CORE_REGISTRY_URL, CoreReleaseRegistry)
 from ha_mcp_engineering.ha_core_readmission.registry_models import CoreRegistryEnvelope
 from ha_mcp_engineering.ha_core_readmission.routes import (
-    DEVICE_DEPENDENT_DELEGATED_TOOLS, delegated_provider_compatibility,
+    DEVICE_DEPENDENT_DELEGATED_TOOLS, RETIRED_DELEGATED_READS, delegated_provider_compatibility,
     delegated_requirements)
 from ha_mcp_engineering.ha_core_readmission.runtime import CoreRuntime
 from ha_mcp_engineering.ha_core_readmission.source import (
@@ -154,7 +154,7 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
     async def test_every_runtime_profile_is_admitted_on_capability_checks(self):
         await self.publish()
         health = await self.reconcile()
-        self.assertEqual(len(RUNTIME_PROFILES), 39)
+        self.assertEqual(len(RUNTIME_PROFILES), 40)
         self.assertEqual(self.admitted(), {p.capability_id for p in RUNTIME_PROFILES})
         for capability in WRITE_PROFILES:
             with self.subTest(capability=capability):
@@ -198,7 +198,8 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
         route = self.device_route("9.2.0")
         self.assertTrue(route["available"], route)
         self.assertEqual(route["disposition"], "admitted")
-        for tool in sorted(DEVICE_DEPENDENT_DELEGATED_TOOLS):
+        # HAMCP-652: ha_get_entity is retired, so it has no route to admit.
+        for tool in sorted(DEVICE_DEPENDENT_DELEGATED_TOOLS - RETIRED_DELEGATED_READS):
             with self.subTest(tool=tool):
                 self.assertTrue(self.core.route_status(
                     delegated_requirements(tool), delegated_tool=tool,
@@ -521,9 +522,17 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
                              if p.capability_id == "core.created_helper_delete_operation").auto_eligible)
 
     def test_compiled_profiles_and_probe_fingerprints_are_unchanged(self):
-        digest = hashlib.sha256(json.dumps(
-            [p.to_mapping() for p in RUNTIME_PROFILES], sort_keys=True).encode()).hexdigest()
-        self.assertEqual(digest, "04546ad8a5197af4f452e037359b25349ad1d427fc5b63ceec83cb90cd4f5e95")
+        def digest_of(profiles):
+            return hashlib.sha256(json.dumps(
+                [p.to_mapping() for p in profiles], sort_keys=True).encode()).hexdigest()
+        # HAMCP-641 added exactly one profile (R5 corrected its recovery text); the 39 earlier ones are byte-identical.
+        added = "core.dashboard_configuration_operation"
+        self.assertEqual(
+            digest_of([p for p in RUNTIME_PROFILES if p.capability_id != added]),
+            "04546ad8a5197af4f452e037359b25349ad1d427fc5b63ceec83cb90cd4f5e95")
+        self.assertEqual(
+            digest_of(RUNTIME_PROFILES),
+            "ab873903694e4236612f18e5a9740f8b80f97475630d410bd37eb059c6a96940")
         self.assertEqual(LEGACY_PROBE_PROFILE.contract_fingerprint,
                          "sha256:017d6f12f0363f71385cece5bd72f9f8ddfc9adfec8787026411fe9933d1115a")
         self.assertEqual(CHILD_DEVICES.contract_fingerprint,
@@ -559,8 +568,9 @@ class OperationalPinsUnaffectedTests(unittest.TestCase):
 
     def test_operational_gates_key_on_the_upstream_version_and_not_on_core_selection(self):
         base = ROOT / "hass_mcp_engineering_beta/ha_mcp_engineering/providers"
-        for name, provider in (("operational_lifecycle.py", "lifecycle"),
-                               ("operational_backup.py", "backup")):
+        # HAMCP-644: backup create no longer has an ha-mcp gate (native
+        # provider); only the add-on-restart lifecycle provider keeps one.
+        for name, provider in (("operational_lifecycle.py", "lifecycle"),):
             source = (base / name).read_text()
             with self.subTest(file=name):
                 self.assertIn("registry.by_version.get(catalog.server_version)", source)
@@ -641,7 +651,7 @@ class FourOperationalWritesTests(AdmissionBase):
                     self.core.acquire_f3_decision(self.prepared(identity))
                     .requirements_admitted)
 
-    # The 19 ids listed in ADR-025, CORE_RELEASE_REGISTRY.md and design section 6.
+    # The 20 ids listed in ADR-025, CORE_RELEASE_REGISTRY.md and design section 6.
     DOCUMENTED_MUTATION_CAPABLE = frozenset({
         "core.typed_helper_operation",
         "core.f3_mutation_verification",
@@ -657,6 +667,7 @@ class FourOperationalWritesTests(AdmissionBase):
         "core.config_entry_helper_options_operation",
         "core.typed_input_select_option_operation",
         "core.dashboard_metadata_operation",
+        "core.dashboard_configuration_operation",
         "core.scene_configuration_operation",
         "core.device_configuration_entity_operation",
         "core.scene_create_delete_operation",
@@ -664,11 +675,11 @@ class FourOperationalWritesTests(AdmissionBase):
         "core.storage_collection_helper_configuration_operation",
     })
 
-    def test_nineteen_runtime_profiles_are_mutation_capable_and_admitted_on_checks(self):
+    def test_twenty_runtime_profiles_are_mutation_capable_and_admitted_on_checks(self):
         capable = {p.capability_id for p in RUNTIME_PROFILES
                    if p.capability_class.mutation_capable}
-        self.assertEqual(len(RUNTIME_PROFILES), 39)
-        self.assertEqual(len(self.DOCUMENTED_MUTATION_CAPABLE), 19)
+        self.assertEqual(len(RUNTIME_PROFILES), 40)
+        self.assertEqual(len(self.DOCUMENTED_MUTATION_CAPABLE), 20)
         self.assertEqual(capable, self.DOCUMENTED_MUTATION_CAPABLE)
         self.assertTrue(self.LEASE <= capable)
 

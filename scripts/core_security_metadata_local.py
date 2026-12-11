@@ -41,6 +41,7 @@ SOURCE_HASHES = ROOT / "docs/evidence/hamcp134/lane/core-security-metadata-sourc
 ANCHOR_SOURCE_HASHES = {
     "2026.11.3": ROOT / "docs/evidence/hamcp134/lane/core-security-metadata-source-hashes-2026.11.3.json",
     "2026.12.0": ROOT / "docs/evidence/hamcp134/lane/core-security-metadata-source-hashes-2026.12.0.json",
+    "2026.12.1": ROOT / "docs/evidence/hamcp134/lane/core-security-metadata-source-hashes-2026.12.1.json",
 }
 REVIEWED_ANCHORS = frozenset({VERSION, *ANCHOR_SOURCE_HASHES})
 LANE = "ha-2026-11-0-security-metadata"

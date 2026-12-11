@@ -268,7 +268,7 @@ class _BackupProvider:
     def __init__(self, fake):
         self.fake = fake
 
-    async def probe(self):
+    async def probe(self, operation=None):
         return SimpleNamespace(as_dict=lambda: copy.deepcopy(self.fake.evidence))
 
     async def create_full_backup(self, name, *, before_dispatch):
@@ -595,6 +595,9 @@ class ExemptSchemaTests(unittest.TestCase):
 SAVE_CALLERS = {
     ("f3_runtime/repository.py", "ChildExecutionRepository._finish_initialization", "task_repository"): False,
     ("fan/service.py", "FanService._control", "self"): False,
+    # HAMCP-641: Core's lovelace save, called only behind the governed gateway;
+    # it is not a plan-store writer.
+    ("f3_dashboard/gateway.py", "DashboardExecutionGateway.write", "self.provider.saver"): False,
     ("governance/service.py", "ChangeGovernanceService._save_task", "self.task_repository"): False,
     ("governance/service.py", "ChangeGovernanceService._save", "self.repository"): True,
     ("governance/storage.py", "ChangePlanRepository._recovery_save", "self"): True,

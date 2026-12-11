@@ -79,15 +79,10 @@ from ha_mcp_engineering.governance.service import (  # noqa: E402
 from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanRepository,
 )
-from ha_mcp_engineering.providers import upstream_dashboard  # noqa: E402
-from ha_mcp_engineering.providers.upstream_dashboard import (  # noqa: E402
-    UpstreamDashboardProvider,
-)
-from f3_dashboard_support import make_preread  # noqa: E402
+from f3_dashboard_support import FakeCoreDashboards, make_preread  # noqa: E402
 import test_dashboard_update_mvp  # noqa: E402
 from test_dashboard_update_mvp import (  # noqa: E402
     _DashboardGateway,
-    _ExactProviderTransport,
     _UnusedConfigurationGateway,
     _unrelated_lifecycle_provider_identity,
 )
@@ -427,7 +422,7 @@ class ArtifactNodeBoundTests(_ServiceHarness):
     """The artifact's JSON node bound, measured before anything is stored."""
 
     # The last cell count whose artifact holds exactly the node bound.
-    AT_BOUND = 4_900
+    AT_BOUND = 4_904
 
     async def test_an_artifact_at_the_node_bound_stores(self):
         stored = await self.plans(self.fake(digits(self.AT_BOUND)), RETITLE)
@@ -583,7 +578,7 @@ class PlanningJsonBoundTests(_ServiceHarness):
     """A JSON node or depth bound the planner hits, named with its limit."""
 
     async def test_a_board_over_the_planning_node_bound_names_it(self):
-        for cells in (4_905, 6_000):
+        for cells in (4_909, 6_000):
             with self.subTest(cells=cells):
                 refusal = await self.refuses(self.fake(digits(cells)), RETITLE)
                 self.assert_named(
@@ -699,36 +694,34 @@ class UnchangedPlannerMappingTests(_ServiceHarness):
 
 
 class _RealProviderHarness(_ServiceHarness):
-    """The reviewed provider and execution gateway over the offline transport."""
+    """The native raw read and execution gateway over an in-memory Core (HAMCP-641)."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.transport = _ExactProviderTransport(version="9.2.0")
-        self.provider = UpstreamDashboardProvider()
-        self.provider._transport = self.transport
+        self.core = FakeCoreDashboards({"title": "Synthetic"}, url_path="operations")
+        self.provider = self.core.provider
         self.limit = DEFAULT_RESPONSE_LIMIT
 
     def gateway(self, configuration: dict, *, limit: int | None = None):
-        self.transport.configuration = deepcopy(configuration)
+        self.core.configuration = deepcopy(configuration)
         gateway = DashboardExecutionGateway(self.provider, response_limit=limit or self.limit)
         gateway.write_count = 0  # nothing below may write
         return gateway
 
     async def read_measure(self, configuration: dict) -> int:
-        saved = self.transport.configuration
-        self.transport.configuration = deepcopy(configuration)
+        saved = self.core.configuration
+        self.core.configuration = deepcopy(configuration)
         try:
-            result = await self.provider.get_dashboard_config(
+            result = await self.core.native.get_dashboard_config(
                 url_path="operations", force_reload=True, response_limit=1_000_000
             )
         finally:
-            self.transport.configuration = saved
+            self.core.configuration = saved
         self.assertEqual(result.completeness, "complete")
         return result.data["estimated_serialized_size"]
 
     def tearDown(self):
-        self.assertEqual(self.transport.write_count, 0)
-        self.assertEqual(self.transport.guide_count, 0)
+        self.assertEqual(self.core.save_count, 0)
 
 
 class RealProviderCeilingTests(_RealProviderHarness):
@@ -786,30 +779,20 @@ class RealProviderCeilingTests(_RealProviderHarness):
 class PrereadRefusalTests(_RealProviderHarness):
     """The three pre-read bounds refuse by name, with observed and limit.
 
-    The offline transport hashes with the bounded codec; the reviewed
-    provider's own hash is unbounded, so these cases use it.
+    The native read hashes the raw configuration with the provider's own
+    hash, so no stand-in hash is needed here.
     """
 
     async def refusal_of(self, configuration: dict) -> GovernanceError:
-        with patch.object(
-            test_dashboard_update_mvp,
-            "upstream_config_hash",
-            upstream_dashboard._upstream_config_hash,
-        ):
-            return await self.refuses(self.gateway(configuration, limit=1_000_000), RETITLE)
+        return await self.refuses(self.gateway(configuration, limit=1_000_000), RETITLE)
 
     async def outcome_of(self, configuration: dict) -> dict:
         """The refusal's details, or ``{}`` when the plan stored."""
 
-        with patch.object(
-            test_dashboard_update_mvp,
-            "upstream_config_hash",
-            upstream_dashboard._upstream_config_hash,
-        ):
-            try:
-                await self.create(self.gateway(configuration, limit=1_000_000), RETITLE)
-            except GovernanceError as exc:
-                return exc.details
+        try:
+            await self.create(self.gateway(configuration, limit=1_000_000), RETITLE)
+        except GovernanceError as exc:
+            return exc.details
         return {}
 
     def assert_preread(self, refusal, *, constraint, observed, limit):

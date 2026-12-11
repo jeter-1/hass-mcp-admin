@@ -1,6 +1,6 @@
 """HAMCP-510: the fixed gateway readers refuse without inherited authority.
 
-The script and YAML (every purpose) readers start a child request
+The script reader (the YAML readers are retired, HAMCP-652) starts a child request
 that inherits the parent's Core dispatch authorizer. With no parent request,
 or a parent with no authorizer, there is nothing to inherit, and the
 request-context default (no authorizer authorizes) must not stand in for it.
@@ -51,9 +51,11 @@ class ReaderParentAuthorityTests(unittest.IsolatedAsyncioTestCase):
             "script": (self.gateway.script_dependency_reader(audit=audit), ("script.synthetic",)),
         }
         self.assertFalse(hasattr(self.gateway, "history_reader"))
-        for purpose, (paths, _event) in gw.YAML_READER_PURPOSES.items():
-            readers[f"yaml:{purpose}"] = (
-                self.gateway.yaml_config_reader(audit=audit, purpose=purpose), (sorted(paths)[0],))
+        # HAMCP-652: the delegated YAML reader is retired (the native mount
+        # reader replaces it), so no YAML purpose has a reader to refuse or run.
+        for purpose in gw.YAML_READER_PURPOSES:
+            self.assertIsNone(
+                self.gateway.yaml_config_reader(audit=audit, purpose=purpose), purpose)
         for name, (reader, _arguments) in readers.items():
             self.assertIsNotNone(reader, name)
         return readers, audit

@@ -98,14 +98,18 @@ def _events(records, event):
 # HAMCP-290: the retired delegated read is never a Core catalog withdrawal or
 # restoration. HAMCP-437: the reviewed 9.2.0 policy blocks it as unsupported,
 # so it is never matched and never recorded beside the 28 Core withholdings.
-CORE_WITHHELD_920 = 28
+CORE_WITHHELD_920 = 18  # HAMCP-652: 28 -> 18 withdrawals; retired reads are listed, not withdrawn
+CORE_WITHHELD_LISTED_920 = 27  # HAMCP-652: 18 withdrawn + 9 listed as delegated_read_retired
 
 
 def assert_retired_reads_blocked(case, gateway):
     blocked = {item["upstream_name"]: item["classification"]
                for item in gateway.health_snapshot()["blocked_tools"]}
     for name in RETIRED_DELEGATED_READS:
-        case.assertEqual(blocked.get(name), "unsupported")
+        # HAMCP-652: only the HACS read is blocked by the 9.2.0 policy; the
+        # other retired names are withheld as delegated_read_retired.
+        if name == "ha_get_hacs_info":
+            case.assertEqual(blocked.get(name), "unsupported")
         case.assertNotIn(name, yaml_tests.Harness.exposed(gateway))
 
 
@@ -1517,10 +1521,11 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                      "catalog_withdrawals": CORE_WITHHELD_920, "catalog_restorations": 0,  # HAMCP-437
                      "authority_restorations": 0})
                 catalog = gateway.health_snapshot()
-                self.assertEqual(len(catalog["core_withheld_tools"]), CORE_WITHHELD_920)  # HAMCP-437
+                self.assertEqual(len(catalog["core_withheld_tools"]), CORE_WITHHELD_LISTED_920)  # HAMCP-437
                 assert_retired_reads_blocked(self, gateway)
+                # HAMCP-652: retirement outranks the Core outage state.
                 self.assertEqual(catalog["optional_tools"][yaml_tests.TOOL],
-                                 "withheld:core_unavailable")
+                                 "withheld:delegated_read_retired")
                 self.assertEqual(transport.sent, [])
                 self.assertTrue(index.invalidated)
                 self.assertEqual(index._invalidation_reason, "core_authority_changed")
@@ -1537,7 +1542,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.counters()["recovery_confirmations"],
                                  CORE_RECOVERY_CONFIRMATIONS)
                 self.assertEqual(self.counters()["catalog_restorations"], CORE_WITHHELD_920)  # HAMCP-437
-                self.assertEqual(_withheld_names(gateway), frozenset())  # HAMCP-437
+                # HAMCP-652: only the nine matched retired reads stay withheld.
+                self.assertTrue(_withheld_names(gateway) <= RETIRED_DELEGATED_READS)
+                self.assertEqual(len(_withheld_names(gateway)), CORE_WITHHELD_LISTED_920 - CORE_WITHHELD_920)
                 assert_retired_reads_blocked(self, gateway)
                 self.assert_authority_round_trip()
 
@@ -1619,54 +1626,6 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
                 await self.core.supervise(sleep=self.clock.sleep, **kwargs)
 
     # -- C: dependents resume after restoration ----------------------------
-
-    async def test_catalog_and_yaml_reader_resume_after_transient(self):
-        await self.admit()
-        yaml920.patch_replies(self)
-        gateway, transport = await yaml920.gateway(self, mode="A", core_runtime=self.core)
-        server = gateway.synthetic_server
-        tool = yaml_tests.TOOL
-        self.assertIn(tool, yaml_tests.Harness.exposed(gateway))
-        baseline = set(yaml_tests.Harness.exposed(gateway))
-        gateway_wakes = []
-        self.core.register_reconciliation_listener(lambda: gateway_wakes.append(True))
-        result = await yaml_tests.call(gateway, tool, {"yaml_path": "recorder"})
-        self.assertTrue(result["success"], result)
-        sent = len(transport.sent)
-
-        with self.assertLogs(LOGGER, level="INFO") as logs:
-            self.induce("connection")
-            delay = await self.release(CORE_RECOVERY_RETRY_BASE_SECONDS)
-            self.assertEqual(len(gateway_wakes), 1)
-            await gateway.initialize(server)  # the gateway's re-enumeration
-            health = gateway.health_snapshot()
-            withheld = {item["tool"] for item in health["core_withheld_tools"]}
-            self.assertIn(tool, withheld)
-            self.assertEqual(health["optional_tools"][tool], "withheld:core_unavailable")
-            self.assertNotIn(tool, yaml_tests.Harness.exposed(gateway))
-            self.assertEqual(len(transport.sent), sent)  # zero dispatch while withheld
-            withdrawals = self.counters()["catalog_withdrawals"]
-            self.assertEqual(withdrawals, len(withheld - RETIRED_DELEGATED_READS))  # HAMCP-290
-            self.network.mode = "ok"
-            delay.set_result(None)
-            (await self.release(CONFIRM)).set_result(None)
-            await self.until(lambda: self.core.initialized)
-            self.assertEqual(len(gateway_wakes), 2)
-            await gateway.initialize(server)
-        self.assertEqual(set(yaml_tests.Harness.exposed(gateway)), baseline)
-        self.assertEqual(_withheld_names(gateway), frozenset())  # HAMCP-437
-        assert_retired_reads_blocked(self, gateway)
-        self.assertEqual(self.counters()["catalog_restorations"], withdrawals)
-        withdrawn = _events(logs.records, "core_catalog_tools_withdrawn")
-        restored = _events(logs.records, "core_catalog_tools_restored")
-        self.assertEqual([item.safe_context["count"] for item in withdrawn], [withdrawals])
-        self.assertEqual([item.safe_context["count"] for item in restored], [withdrawals])
-        result = await yaml_tests.call(gateway, tool, {"yaml_path": "recorder"})
-        self.assertTrue(result["success"], result)
-        self.assertEqual(len(transport.sent), sent + 1)
-        self.assertEqual(gateway.health_snapshot()["fallback_count"], 0)
-        self.assert_logs_safe(logs.records)
-        self.assert_settled()
 
     async def test_dependency_index_refuses_during_outage_and_resumes(self):
         await self.admit()

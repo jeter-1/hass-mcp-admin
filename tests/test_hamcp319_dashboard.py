@@ -12,6 +12,11 @@ the retained 8.5 tests already use. No endpoint is contacted: the 9.2
 transport is configured with a synthetic strict_full value only so that
 endpoint admission takes its 9.1+ path, and the SDK HTTP transport is
 replaced.
+
+HAMCP-641: the governed dashboard write, the internal guide read and the
+setter-outcome cases of this module exercised the retired ha-mcp
+`ha_config_set_dashboard` path. They are removed; the native save is covered by
+test_hamcp641_native_dashboard_save and test_hamcp177_dashboard_write_admission.
 """
 import asyncio
 from contextlib import asynccontextmanager
@@ -349,131 +354,11 @@ class InternalGuideRead(Harness):
         self.assertEqual(blob, GUIDE_GIT_BLOB)
         self.assertNotIn(b'\r', GUIDE_BYTES)
 
-    async def test_92_dashboard_guide_internal_read(self):
-        peer = DashboardPeer('9.2.0')
-        provider = self.provider(peer)
-        exchange = await provider._transport.execute_best_practices_read(
-            provider._validate_write_handshake)
-        self.assertEqual(peer.calls, [(GUIDE, {'file': GUIDE_FILE})])
-        encoded = json.dumps(exchange.call_result, default=str)
-        self.assertLessEqual(len(encoded), MAX_UPSTREAM_CONTENT_CHARS)
-        structured = exchange.call_result['structuredContent']
-        self.assertIs(structured['success'], True)
-        self.assertEqual(structured['file'], GUIDE_FILE)
-        self.assertEqual(structured['uri'], f'skill://{SKILL}/{GUIDE_FILE}')
-        # Declared acknowledgement normalization: exactly one leading
-        # acknowledgement line, then one blank line, then the file.
-        first, separator, body = structured['content'].partition('\n\n')
-        self.assertEqual(separator, '\n\n')
-        keys = KEY_PATTERN.findall(first)
-        self.assertEqual(keys, [peer.key])
-        self.assertEqual(first, ack_line(keys[0]))
-        self.assertEqual(body.encode('utf-8'), GUIDE_BYTES)
-        self.assertEqual(hashlib.sha256(body.encode('utf-8')).hexdigest(), GUIDE_SHA256)
-        # The text channel carries the same object.
-        self.assertEqual(json.loads(exchange.call_result['content'][0]['text']), structured)
-        # Strict BPS: the provider extracts the published receipt.
-        self.assertEqual(await provider.best_practices_acknowledgement_key(), peer.key)
-        self.assertEqual(peer.args_for(GUIDE), [{'file': GUIDE_FILE}] * 2)
-        # ... and a governed dashboard write proceeds with that receipt.
-        write_peer = DashboardPeer('9.2.0')
-        _s, _r, _c, result = await self.governed_update(write_peer, TITLE_PATCH, 'guide-91')
-        self.assertEqual(result['task_state'], 'succeeded_verified', result)
-        self.assertEqual(write_peer.args_for(SETTER)[0]['BestPracticeKey'], write_peer.key)
-        self.assertEqual(write_peer.args_for(GUIDE), [{'file': GUIDE_FILE}])
-        self.balanced()
-
-    async def test_92_dashboard_guide_rejects_other_arguments(self):
-        cases = (
-            {},
-            {'file': GUIDE_FILE},
-            {'skill': SKILL},
-            {'file': 'SKILL.md'},
-            {'skill': SKILL, 'file': 'SKILL.md'},
-            {'skill': SKILL, 'file': 'references/dashboard-cards.md'},
-            {'skill': SKILL, 'file': '../dashboard-guide.md'},
-            {'skill': 'other', 'file': GUIDE_FILE},
-            {'skill': SKILL, 'file': GUIDE_FILE, 'extra': True},
-        )
-        for arguments in cases:
-            with self.subTest(arguments=arguments):
-                peer = DashboardPeer('9.2.0')
-                provider = self.provider(peer)
-                with self.assertRaises(DashboardTransportError) as caught:
-                    await provider._transport._run(
-                        tool_name=GUIDE, arguments=deepcopy(arguments),
-                        capability_validator=provider._validate_write_handshake)
-                self.assertEqual(caught.exception.category, 'prohibited_argument')
-                self.assertEqual(peer.calls, [])
-        self.balanced()
-
-    async def test_92_skill_guide_internal_rewrite_positive(self):
-        # The compiled (9.2.0, ha_get_skill_guide) row turns the fixed internal
-        # arguments into the exact file-only form the 9.1+ schema admits; the
-        # peer enforces that schema, so without the row the read fails.
-        peer = DashboardPeer('9.2.0')
-        provider = self.provider(peer)
-        self.assertEqual(await provider.best_practices_acknowledgement_key(), peer.key)
-        self.assertEqual(peer.calls, [(GUIDE, {'file': GUIDE_FILE})])
-        self.assertEqual(
-            mcp_client._BEST_PRACTICES_ARGUMENT_REWRITES[('9.2.0', GUIDE)],
-            (('file', GUIDE_FILE),))
-        health = provider.health_snapshot()
-        self.assertIsNone(health['last_failure_category'])
-        self.assertEqual(health['contract_status'], 'valid')
-        self.balanced()
-
-    async def test_92_guide_without_receipt_fails_closed(self):
-        peer = DashboardPeer('9.2.0')
-        peer.key = 'no-receipt-published'
-        provider = self.provider(peer)
-        with self.assertRaises(DashboardProviderError):
-            await provider.best_practices_acknowledgement_key()
-        self.assertEqual(peer.names(), [GUIDE])
-
 
 # ---------------------------------------------------------------------------
 # Section 7: governed dashboard surfaces, positive on both releases.
 # ---------------------------------------------------------------------------
 class GovernedPositive(Harness):
-    async def _positive(self, version):
-        for label, operations, expected in (
-                ('patch', TITLE_PATCH, lambda c: c['title'] == 'After'),
-                ('set', VIEWS_SET, lambda c: c['views'] == [{'title': 'Replaced', 'cards': []}])):
-            with self.subTest(version=version, operation=label):
-                peer = DashboardPeer(version)
-                provider = self.provider(peer)
-                listing = await provider.list_dashboards(limit=200, response_limit=60_000)
-                self.assertEqual(listing.completeness, 'complete')
-                self.assertEqual([row['url_path'] for row in listing.data['dashboards']], [URL_PATH])
-                got = await provider.get_dashboard_config(
-                    url_path=URL_PATH, force_reload=True, response_limit=60_000)
-                self.assertEqual(got.completeness, 'complete')
-                self.assertEqual(got.data['configuration'], peer.configuration)
-                self.assertEqual(got.data['config_hash'], compute_config_hash_91(peer.configuration))
-                peer.calls.clear()
-                _s, runtime, _c, result = await self.governed_update(
-                    peer, operations, f'ok-{version}-{label}')
-                self.assertEqual(result['task_state'], 'succeeded_verified', result)
-                self.assertEqual(peer.names().count(SETTER), 1)
-                self.assertTrue(expected(peer.configuration), peer.configuration)
-                sent = peer.args_for(SETTER)[0]
-                self.assertEqual(set(sent), {'url_path', 'config', 'config_hash', 'MandatoryBPS',
-                                             'return_screenshot', 'BestPracticeKey'})
-                self.assertEqual(sent['BestPracticeKey'], peer.key)
-                self.assertLessEqual(set(peer.names()), {GETTER, GUIDE, SETTER})
-                self.balanced()
-
-    async def test_92_dashboard_positive(self):
-        await self._positive('9.2.0')
-        # The native-path 9.1 success (write_committed true plus attached
-        # verification fields) is also accepted, still with readback.
-        peer = DashboardPeer('9.2.0')
-        peer.native_write = True
-        _s, _r, _c, result = await self.governed_update(peer, TITLE_PATCH, 'ok-91-native')
-        self.assertEqual(result['task_state'], 'succeeded_verified', result)
-        self.assertEqual(peer.names().count(SETTER), 1)
-
     def test_92_analysis_accepts_stored_config(self):
         config = {'title': 'Before', 'views': []}
         payload = fill(ENVELOPES['get_stored_config'], config=config,
@@ -674,56 +559,6 @@ class NoConfigFailsClosed(Harness):
                     peer = DashboardPeer(version)
                     peer.rows = rows
                     await self.assert_refused_everywhere(peer, f'stale-{version}-{label}')
-
-    async def test_create_is_never_reached(self):
-        # There is no governed dashboard create: a target absent from a list
-        # (even one proven complete) is refused, and a setter answer claiming
-        # creation is not accepted as an update.
-        for version in VERSIONS:
-            with self.subTest(version=version, case='absent-target'):
-                peer = DashboardPeer(version)
-                peer.rows = [listed('other')]
-                peer.get_payload = NO_CONFIG[version]
-                await self.assert_refused_everywhere(peer, f'create-{version}')
-            with self.subTest(version=version, case='create-answer'):
-                peer = DashboardPeer(version)
-                peer.setter_payload = lambda a: ({
-                    'success': True, 'action': 'create', 'url_path': a['url_path'],
-                    'dashboard_id': a['url_path'], 'dashboard_created': True,
-                    'config_updated': True, 'metadata_updated': False,
-                    'message': f"Dashboard {a['url_path']} created successfully"}, False)
-                _s, _r, _c, result = await self.governed_update(
-                    peer, TITLE_PATCH, f'create-answer-{version}')
-                self.assertNotEqual(result['task_state'], 'succeeded_verified', result)
-                self.assertEqual(peer.names().count(SETTER), 1)
-                self.balanced()
-
-    async def test_92_write_outcome_unknown_is_uncertain_and_not_retried(self):
-        # write_committed None is "outcome uncertain": never a success by
-        # itself and never redispatched. Only the exact readback decides.
-        for applied in (False, True):
-            with self.subTest(save_applied=applied):
-                peer = DashboardPeer('9.2.0')
-
-                def outcome_unknown(args, peer=peer, applied=applied):
-                    if applied:
-                        peer.configuration = deepcopy(args['config'])
-                    return fill(ENVELOPES['set_write_outcome_unknown']) | {
-                        'url_path': args['url_path']}, True
-                peer.setter_payload = outcome_unknown
-                _s, _r, _c, result = await self.governed_update(
-                    peer, TITLE_PATCH, f'unknown-91-{applied}')
-                self.assertEqual(peer.names().count(SETTER), 1)
-                self.assertIs(result.get('redispatch_performed', False), False)
-                if applied:
-                    # Readback proves the exact approved configuration.
-                    self.assertEqual(result['task_state'], 'succeeded_verified', result)
-                    self.assertEqual(peer.configuration['title'], 'After')
-                else:
-                    self.assertNotIn(result['task_state'], ('succeeded_verified', 'succeeded'),
-                                     result)
-                    self.assertEqual(peer.configuration['title'], 'Before')
-                self.balanced()
 
     def test_92_analysis_rejects_no_stored_config(self):
         for payload in (

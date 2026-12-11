@@ -105,6 +105,7 @@ from ha_mcp_engineering.trace_normalization import fetch_normalized_trace_list  
 from ha_mcp_engineering.ha_core_readmission import CoreRuntime  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     INTERNAL_ONLY_DELEGATED_READS,
+    RETIRED_DELEGATED_READS,
     static_tool_requirements,
 )
 from ha_mcp_engineering.ha_core_readmission.device_registry import (  # noqa: E402
@@ -112,6 +113,7 @@ from ha_mcp_engineering.ha_core_readmission.device_registry import (  # noqa: E4
     assess_device_registry,
 )
 from ha_mcp_engineering.providers.upstream_read_gateway import (  # noqa: E402
+    ALIAS_PREFIX,
     UpstreamReadGateway,
 )
 from ha_mcp_engineering.search.core_reads import CoreReadSession  # noqa: E402
@@ -2796,7 +2798,6 @@ _DEVICE_CONTRACT_SCENARIOS = frozenset(
         "composite_core_authority",
         "child_consumer_catalog",
         "child_consumer_ha_get_device",
-        "child_consumer_ha_get_entity",
         "child_consumer_ha_get_entity_exposure",
         "child_consumer_ha_get_overview",
         "child_consumer_ha_search",
@@ -3792,9 +3793,8 @@ async def _call_native_search(
     Composed as ``application.py`` composes it. The call holds its own
     Core lease for the static route's exact requirements, committed on
     the first dispatch and revalidated before each later one, as the
-    authenticated gateway does (D5). The delegated ``ha_search`` route is
-    internal-only: native search reaches it only through the gateway's
-    page readers.
+    authenticated gateway does (D5). Flow-helper rows are native (HAMCP-643):
+    no page reader is wired and no request reaches the delegated route.
     """
 
     native_search.SEARCH.configure(
@@ -3805,7 +3805,6 @@ async def _call_native_search(
             core_runtime,
             reads,
         ),
-        reader_factory=lambda: read_gateway.search_subcall_reader(),
     )
     requirements = tuple(
         sorted(set(static_tool_requirements(native_search.NAME, arguments)))
@@ -4039,7 +4038,7 @@ async def _run_core_2026_9_child_contract(
         if binding.child_consumer in {"8.5.0", "9.2.0"}:
             await _run_script_dependency_contract(configured, core_runtime, read_gateway)
         if _core_test_authority(EXPECTED_HA_VERSION):
-            await _run_typed_fan_contract(configured, core_runtime, read_gateway)
+            await _run_typed_fan_contract(configured, core_runtime)
         tools = registered_tools(server)
         device_assessment = assess_device_registry(devices, schema=_expected_device_registry_schema())
         core_assessment = core_runtime.health_snapshot()
@@ -4057,8 +4056,27 @@ async def _run_core_2026_9_child_contract(
         # the retired delegated ha_get_hacs_info (HAMCP-290) is unsupported on
         # 9.2.0 and never matched. HAMCP-501 W6: the internal-only reads are
         # matched but not exposed; Engineering's native tool owns each name.
+        # HAMCP-652: the retired delegated reads are matched but never
+        # exposed either.  ha_get_hacs_info is never matched and
+        # ha_config_get_yaml is the optional reader, not an automatic read,
+        # so neither is among the 27.
+        # Derived from the reviewed policy of the release under test, not
+        # from a literal.  9.2.0: 27 policy read routes - 1 internal-only
+        # (ha_search) - 9 retired reads that are policy read routes = 17 listed.
+        # ha_get_hacs_info (unsupported) and ha_config_get_yaml (the optional
+        # reader) are retired but are not read routes, so they do not count.
+        reviewed_reads = {
+            entry.upstream_name
+            for entry in load_reviewed_upstream_release_registry()
+            .by_version[UPSTREAM_VERSION]
+            .policy.tools
+            if entry.is_read_route
+        }
         _assert_device_contract(
-            len(tools) == 27 - len(INTERNAL_ONLY_DELEGATED_READS),
+            len(tools)
+            == len(reviewed_reads)
+            - len(reviewed_reads & INTERNAL_ONLY_DELEGATED_READS)
+            - len(reviewed_reads & RETIRED_DELEGATED_READS),
             "child_consumer_catalog",
             missing_key="delegated_tool_count",
             diagnostic={
@@ -4100,6 +4118,17 @@ async def _run_core_2026_9_child_contract(
             "child_consumer_catalog",
             missing_key="internal_only_not_listed",
         )
+        # HAMCP-652: no retired delegated read is listed, under its own name
+        # or under the alias.
+        _assert_device_contract(
+            not (
+                RETIRED_DELEGATED_READS
+                | {f"{ALIAS_PREFIX}{name}" for name in RETIRED_DELEGATED_READS}
+            )
+            & set(tools),
+            "child_consumer_catalog",
+            missing_key="retired_not_listed",
+        )
         calls = {
             "ha_get_device": {"device_id": child_id},
             "ha_get_overview": {
@@ -4115,7 +4144,6 @@ async def _run_core_2026_9_child_contract(
                 "result_fields": ["entity_id", "area"],
                 "limit": 20,
             },
-            "ha_get_entity": {"entity_id": child_entity_id},
             "ha_get_entity_exposure": {"entity_id": child_entity_id},
         }
         results: dict[str, dict[str, Any]] = {}
@@ -4150,7 +4178,7 @@ async def _run_core_2026_9_child_contract(
                 and (
                     metadata.get("provider") == "engineering"
                     and metadata.get("fallback_occurred") is False
-                    and metadata.get("subcall_route") == "admitted"
+                    and metadata.get("subcall_route") == "not_admitted"
                     # HAMCP-537 D-5: a domain-filtered search reads no
                     # configuration body, so it discloses none.
                     and "config_bodies" not in metadata
@@ -4221,7 +4249,7 @@ async def _run_core_2026_9_child_contract(
             _contains_exact_projection(device_result, child_id),
             "child_device_registry",
         )
-        for name in ("ha_get_device", "ha_get_overview", "ha_search", "ha_get_entity"):
+        for name in ("ha_get_device", "ha_get_overview", "ha_search"):
             _assert_device_contract(
                 _contains_exact_projection(results[name], created_area_id)
                 or _contains_exact_projection(results[name], area_name),
@@ -4268,7 +4296,7 @@ async def _run_core_2026_9_child_contract(
         raise restore_error
 
 
-async def _run_typed_fan_contract(configured, core_runtime, read_gateway):
+async def _run_typed_fan_contract(configured, core_runtime):
     """Only the fixed synthetic entity in this job's disposable Core/container."""
     from datetime import datetime, timezone
     from uuid import uuid4
@@ -4278,7 +4306,9 @@ async def _run_typed_fan_contract(configured, core_runtime, read_gateway):
     from ha_mcp_engineering.providers.upstream_fan import FanProvider
     from ha_mcp_engineering.request_context import begin_request, end_request
     with tempfile.TemporaryDirectory(prefix="typed-fan-contract-") as directory:
-        service = FanService(directory, FanProvider.configured(configured, read_gateway),
+        service = FanService(directory,
+                             FanProvider.configured(configured, HomeAssistantRestClient(configured),
+                                                    HomeAssistantWebSocketClient(configured)),
                              FanCoreAuthority(core_runtime))
         telemetry, context = begin_request()
         try:

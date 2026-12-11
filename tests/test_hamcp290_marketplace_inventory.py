@@ -239,7 +239,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(default.contract_fingerprint, explicit.contract_fingerprint)
         self.assertNotEqual(default.contract_fingerprint, declared.contract_fingerprint)
         others = [p for p in CORE_RUNTIME_CAPABILITY_PROFILES if p.capability_id != PROFILE]
-        self.assertEqual(len(others), 38)  # HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 dormant runtime-only profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings
+        self.assertEqual(len(others), 39)  # HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 dormant runtime-only profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation
 
     def test_tool_is_registered_read_only_and_policy_bound_under_its_own_name(self):
         self.assertIn(TOOL, ENGINEERING_STATIC_TOOL_NAMES)
@@ -274,8 +274,11 @@ class ContractTests(unittest.TestCase):
         self.assertEqual((properties["offset"]["minimum"], properties["offset"]["maximum"]), (0, 20000))
 
     def test_delegated_hacs_read_is_retired_from_every_engineering_table(self):
-        self.assertEqual(RETIRED_DELEGATED_READ_TOOLS, (RETIRED,))
-        self.assertEqual(RETIRED_DELEGATED_READS, frozenset({RETIRED}))
+        # HAMCP-652 retired twelve more delegated reads (pinned exactly in
+        # test_hamcp652_retired_delegated_reads); this test keeps the hacs row.
+        self.assertEqual(RETIRED_DELEGATED_READ_TOOLS[0], RETIRED)
+        self.assertEqual(RETIRED_DELEGATED_READS, frozenset(RETIRED_DELEGATED_READ_TOOLS))
+        self.assertEqual(len(RETIRED_DELEGATED_READ_TOOLS), len(RETIRED_DELEGATED_READS))
         self.assertNotIn(RETIRED, ENGINEERING_STATIC_TOOL_NAMES)
         self.assertNotIn(RETIRED, DELEGATED_CORE_REQUIREMENTS)
         self.assertNotIn(RETIRED, TOOL_CAPABILITY_POLICY)
@@ -1491,9 +1494,10 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                         server = _native_server(f"hamcp290-{version}-{label}")
                         gateway, transport = await _gateway_on(server, version, tools)
                     health = self.assert_blocked_920(gateway, server)
-                    # Mode A also exposes the optional YAML reader, which is
-                    # not an automatic read; OFF does not.
-                    optional = 1 if label == "A" else 0
+                    # HAMCP-652: the delegated ha_config_get_yaml is retired
+                    # (the native reader replaces it), so mode A no longer
+                    # exposes an optional delegated YAML reader either.
+                    optional = 0
                     # HAMCP-501 W6 (G1): the delegated ha_search is matched
                     # but admitted internal-only, so it is never exposed.
                     self.assertIn("ha_search", gateway._internal)
@@ -1502,7 +1506,21 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                                      health["exact_matched_automatic_read_count"]
                                      - health["core_withheld_read_count"] + optional
                                      - len(INTERNAL_ONLY_DELEGATED_READS))
-                    self.assertEqual(health["core_withheld_read_count"], 0)
+                    # HAMCP-652: every retired delegated read the capture
+                    # carries is recorded as retired, never as a Core withdrawal.
+                    # ha_get_hacs_info is unsupported, ha_get_operation_status is
+                    # held_for_canary and the optional ha_config_get_yaml reader is
+                    # not a policy row, so none is a matched read to withhold; the
+                    # other nine are.
+                    retired_in_capture = {tool["name"] for tool in tools} & RETIRED_DELEGATED_READS
+                    withheld = retired_in_capture - {RETIRED, "ha_get_operation_status", "ha_config_get_yaml"}
+                    self.assertEqual(len(withheld), 9)
+                    self.assertEqual(health["core_withheld_read_count"], len(withheld))
+                    self.assertEqual({item["tool"] for item in health["core_withheld_tools"]},
+                                     withheld)
+                    self.assertEqual({item["disposition"] for item in health["core_withheld_tools"]},
+                                     {"retired_delegated_read"})
+                    self.assertFalse(retired_in_capture & set(health["exposed_tools"]))
                     if native:
                         self.assertIsNotNone(registered_tools(server).get(TOOL))
                     self.assertEqual(transport.sent, [])

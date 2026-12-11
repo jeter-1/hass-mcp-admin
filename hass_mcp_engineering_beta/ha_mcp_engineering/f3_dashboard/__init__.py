@@ -21,7 +21,7 @@ from .planning import (
     create_dashboard_update_plan,
     create_dashboard_update_plan_projection,
 )
-from .provider import EXACT_CONTRACTS, admit_provider_contract
+from .provider import admit_provider_contract
 from .raw_evidence import build_raw_dashboard_evidence
 from .risk import analyze_dashboard_risk
 from .semantic_diff import build_semantic_diff
@@ -30,7 +30,6 @@ from .verification import assess_dashboard_preflight, verify_dashboard_observati
 __all__ = [
     "ARTIFACT_SCHEMA",
     "DashboardArtifactStore",
-    "EXACT_CONTRACTS",
     "PATCH_MODEL",
     "PROPOSAL_MODEL",
     "RAW_EVIDENCE_MODEL",

@@ -176,6 +176,8 @@ class RC1PublicContractTests(unittest.TestCase):
         schemas["get_logbook"] = without_hamcp294_inputs(self, schemas["get_logbook"])
         from hamcp518_descriptor_changes import without_hamcp518_and_475_inputs  # + HAMCP-475, HAMCP-518
         schemas["get_audit_log"] = without_hamcp518_and_475_inputs(self, schemas["get_audit_log"])
+        from hamcp673_descriptor_changes import without_hamcp673_schema_changes  # + HAMCP-673
+        schemas = without_hamcp673_schema_changes(self, schemas)
         from hamcp582_descriptor_changes import without_hamcp582_schema_changes  # + HAMCP-582
         schemas = without_hamcp582_schema_changes(self, schemas)
         from hamcp592_descriptor_changes import without_hamcp592_schema_changes  # + HAMCP-592
@@ -212,6 +214,8 @@ class RC1PublicContractTests(unittest.TestCase):
                         *V2_1A_BETA2_ADDITIVE_TOOL_NAMES,
                         *F1_ADDITIVE_TOOL_NAMES,
                         "run_held_read_canary",
+                        # HAMCP-644 D22: additive exact config-entry reload plan.
+                        "create_config_entry_reload_plan",
                         "control_power",
                         "control_helper",
                         "control_device_configuration",  # + HAMCP-297
@@ -245,6 +249,8 @@ class RC1PublicContractTests(unittest.TestCase):
                         # HAMCP-476: additive automation run counts read.
                         "get_automation_run_counts",
                         # HAMCP-501 W6: additive native search (replaces the delegated read).
+                        "ha_config_get_yaml",
+                        "ha_get_skill_guide",  # + HAMCP-640 (D28): native skill library
                         "ha_search",
                         # HAMCP-519: additive storage helper settings read.
                         "get_helper_settings",
@@ -274,6 +280,16 @@ class RC1PublicContractTests(unittest.TestCase):
                         "get_script_config",
                         # HAMCP-600: additive assistant exposure list read.
                         "list_assistant_exposure",
+                        # HAMCP-645: additive native reads.
+                        "list_config_entries",
+                        "list_repairs",
+                        "list_dead_entities",
+                        "list_config_flows",
+                        "list_persons",
+                        "list_themes",  # HAMCP-621
+                        "get_todo_items",
+                        "get_calendar_events",
+                        "get_scene_config",
                     )
                 )
             ),
@@ -342,12 +358,15 @@ class RC1PublicContractTests(unittest.TestCase):
                 "status": "beta_native",
                 "risk": "read",
                 "additive": True,
-                "routing": "upstream_dashboard",
-                "provider": "upstream_dashboard",
+                "operation_class": "read",
+                "routing": "engineering_native",
+                "provider": "engineering",
+                "data_providers": ["direct_ha_api"],
                 "policy": "dashboard_inventory_read",
                 "fallback": "none",
-                "trust_mode": "reviewed_argument_constrained",
-                "trust_profile": "ha_mcp_dashboard_read_v2",
+                "direct_write_allowed": False,
+                "trust_mode": "reviewed_native_read",
+                "trust_profile": "dashboard-read-v1",
             },
         )
         self.assertEqual(
@@ -358,12 +377,15 @@ class RC1PublicContractTests(unittest.TestCase):
                 "status": "beta_native",
                 "risk": "read",
                 "additive": True,
-                "routing": "upstream_dashboard",
-                "provider": "upstream_dashboard",
+                "operation_class": "read",
+                "routing": "engineering_native",
+                "provider": "engineering",
+                "data_providers": ["direct_ha_api"],
                 "policy": "exact_dashboard_configuration_read",
                 "fallback": "none",
-                "trust_mode": "reviewed_argument_constrained",
-                "trust_profile": "ha_mcp_dashboard_read_v2",
+                "direct_write_allowed": False,
+                "trust_mode": "reviewed_native_read",
+                "trust_profile": "dashboard-read-v1",
             },
         )
         for tool_name, capability in (
@@ -374,8 +396,10 @@ class RC1PublicContractTests(unittest.TestCase):
                 routing[tool_name],
                 {
                     "capability": capability,
+                    # HAMCP-640: Core is read natively; the route label is the
+                    # unchanged dashboard capability route, the provider is direct.
                     "route": "upstream_dashboard",
-                    "preferred_provider": "upstream_dashboard",
+                    "preferred_provider": "direct_ha_api",
                     "fallback_providers": [],
                     "explicit_direct_fallback_allowed": False,
                 },
@@ -452,7 +476,7 @@ class RC1PublicContractTests(unittest.TestCase):
                 "additive": True,
                 "operation_class": "proposal",
                 "routing": "engineering_native",
-                "provider": "upstream_operational_backup",
+                "provider": "direct_home_assistant_operational",
                 "policy": "governed_full_backup_create_proposal",
                 "fallback": "none",
                 "external_approval_required": True,
@@ -555,6 +579,24 @@ class RC1PublicContractTests(unittest.TestCase):
                 "Bounded exact entity history requires the Home Assistant history API.",
                 "native get_statistics policy admits them",
             ),
+            # HAMCP-674: the translation reads; the Beta 26 text is restored here.
+            (
+                "list_services",
+                "Full service schemas require a bounded read of the service catalog.",
+                "two read-only Core reads for translations",
+            ),
+            # HAMCP-673 (D32): the exact-lookup Matter opt-in's bounded read.
+            (
+                "list_devices",
+                "Device relationships require bounded read-only device-registry enumeration.",
+                "matter/node_diagnostics WebSocket read",
+            ),
+            # HAMCP-646: the render_template justification names the bounded listener read.
+            (
+                "render_template",
+                "Template validation requires bounded server-side rendering without persisting configuration.",
+                "bounded WebSocket listener read that is always unsubscribed",
+            ),
         ):
             policy = baseline_direct_policy["policies"][name]
             self.assertTrue(policy["justification"].startswith(beta26_text[:-1]), name)
@@ -571,7 +613,7 @@ class RC1PublicContractTests(unittest.TestCase):
             BETA26_DIRECT_POLICY_SHA256,
         )
         self.assertEqual(len(CAPABILITIES), 25)
-        self.assertEqual(len(classifications), 104)  # HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(len(classifications), 116)  # HAMCP-621: + list_themes; HAMCP-644: + create_config_entry_reload_plan; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290: + reliability batch, marketplace inventory; HAMCP-134: + security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-445: + scene list; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-640: + ha_get_skill_guide (native skill library)
         self.assertEqual(PLANNED_CAPABILITIES, ())
         self.assertEqual(SCHEMA_VERSION, "1")
 

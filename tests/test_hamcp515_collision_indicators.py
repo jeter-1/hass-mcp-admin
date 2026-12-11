@@ -143,10 +143,13 @@ class CollisionIndicators(unittest.TestCase):
         self.assertEqual([name for name, item in rows.items() if item["collision"]], [alias])
         self.assert_agree(rows, health)
 
-    def test_optional_read_follows_the_same_rule(self):
+    def test_retired_optional_read_is_withheld_and_never_a_collision(self):
+        # HAMCP-652: the optional ha_config_get_yaml read is retired (the native
+        # mount reader replaces it), so it is never a row, never aliased and
+        # never a collision, whether or not Engineering owns the same name.
         rows, health = admit(tools=_yaml_catalog())
-        self.assertIs(rows[OPTIONAL]["optional"], True)
-        self.assertIs(rows[OPTIONAL]["collision"], False)
+        self.assertNotIn(OPTIONAL, rows)
+        self.assertEqual(health["optional_tools"][OPTIONAL], "withheld:delegated_read_retired")
         self.assertEqual(health["collision_count"], 0)
         self.assert_agree(rows, health)
 
@@ -158,9 +161,10 @@ class CollisionIndicators(unittest.TestCase):
         server.tool(name=OPTIONAL)(existing)
         rows, health = admit(server, _yaml_catalog())
         alias = f"{ALIAS_PREFIX}{OPTIONAL}"
-        self.assertIs(rows[alias]["optional"], True)
-        self.assertIs(rows[alias]["collision"], True)
-        self.assertEqual(health["collision_mappings"], [{"upstream_name": OPTIONAL, "exposed_name": alias}])
+        self.assertNotIn(OPTIONAL, rows)
+        self.assertNotIn(alias, rows)
+        self.assertEqual(health["collision_count"], 0)
+        self.assertEqual(health["collision_mappings"], [])
         self.assert_agree(rows, health)
 
 

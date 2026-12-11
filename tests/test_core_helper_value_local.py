@@ -334,7 +334,7 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
         from datetime import datetime, timezone
         from tests.test_core_release_evidence import refs
         from core_registry_contract_lane import lane_entry, probe_profile_for
-        transport = HelperTransport('9.2.0')
+        transport = HelperTransport()
         transport.states = {key.split('.')[0] + '.hamcp_seq17': {**value,
             'entity_id': key.split('.')[0] + '.hamcp_seq17'}
             for key, value in transport.states.items() if key.endswith('.synthetic')}
@@ -357,13 +357,12 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
             created.append(value)
             return value
         def provider(*args):
-            return acceptance.ObservedProvider(transport, lambda *a: transport.authority)
+            return transport.provider(acceptance.ObservedProvider)
         class Raw:
             def __init__(self, configured): pass
             async def request(self, method, path):
                 assert method == 'GET' and str(path).startswith('/states/')
                 return deepcopy(transport.states[str(path).split('/')[-1]])
-        gateway = SimpleNamespace(configure=lambda *a, **kw: None, reconcile_until_initialized=AsyncMock())
         clock = Clock(); clock.value = datetime.now(timezone.utc)
         real_sleep = asyncio.sleep
         async def yield_only(seconds):
@@ -374,7 +373,6 @@ class AcceptanceScript(unittest.IsolatedAsyncioTestCase):
             return real_service(*args, **kwargs, now=clock, sleep=yield_only)
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(acceptance, 'CoreRuntime', side_effect=runtime), \
-             patch.object(acceptance, 'UpstreamReadGateway', return_value=gateway), \
              patch.object(acceptance.ObservedProvider, 'configured', side_effect=provider), \
              patch.object(acceptance, 'HomeAssistantRestClient', Raw), \
              patch.object(acceptance, 'HelperService', side_effect=service), \

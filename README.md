@@ -16,15 +16,21 @@ the owner, applied once and verified by read-back.
 
 ## Current release
 
-The current release is **2.4.2-beta.19**, the 2.15.0 build. Release pull
-request #652 merged it to `main` as cb8e6d9f, and it was published on
-2026-12-06 with tag `v2.4.2-beta.19`. Read the
-[2.4.2-beta.19 release notes](docs/V2_4_2_BETA19_RELEASE_NOTES.md) and the
-[2.4.2-beta.19 acceptance contract](docs/V2_4_2_BETA19_ACCEPTANCE.md) for
-its catalog (130 tools), installed acceptance and rollback.
+The current source version is **2.4.2-beta.20**, the 2.16.0 build. Every item
+pull request into the `release/2.16.0` integration branch has merged
+(HAMCP-637); it is not on `main`, and nothing is published or deployed. Its
+catalog is 133 tools (116 registered by Engineering and 17 delegated reads;
+source expectation, not installed proof). Read the
+[2.4.2-beta.20 release notes](docs/V2_4_2_BETA20_RELEASE_NOTES.md) and the
+[2.4.2-beta.20 acceptance contract](docs/V2_4_2_BETA20_ACCEPTANCE.md).
 
-The previous release is 2.4.2-beta.18, the 2.14.0 build (#627); see its
-[release notes](docs/V2_4_2_BETA18_RELEASE_NOTES.md).
+The most recent merged release is 2.4.2-beta.19, the 2.15.0 build. Release
+pull request #652 merged it to `main` as cb8e6d9f, and it was published on
+2026-12-06 with tag `v2.4.2-beta.19`; read its
+[release notes](docs/V2_4_2_BETA19_RELEASE_NOTES.md) and
+[acceptance contract](docs/V2_4_2_BETA19_ACCEPTANCE.md) for its catalog
+(130 tools), installed acceptance and rollback. The final 2.4.2-beta.20
+release pull request completes its evidence and rollback.
 
 Every earlier release is listed in the [release index](docs/RELEASES.md).
 Published images and notes are on
@@ -88,8 +94,8 @@ Responses are bounded and paginated. See
 `control_fan` handles one exact `turn_on`, `turn_off` or `set_percentage`
 request for one fan under ordinary authenticated connector authorization. The
 assistant generates and reuses the operation ID; no configuration plan or panel
-approval is involved. It requires an admitted ha-mcp provider and exact Core
-authority, and reports authoritative task state with exact state and
+approval is involved. It reads and writes Core directly (no ha-mcp provider) under signed
+Core authority, and reports authoritative task state with exact state and
 percentage read-back. An uncertain outcome is reconciled read-only, never
 blindly retried, and keeps the fan protected until it is resolved.
 Verification reflects Home Assistant state, not independent physical feedback.
@@ -98,8 +104,8 @@ See [typed fan control](docs/TYPED_FAN_CONTROL.md).
 ## Ordinary light and switch requests
 
 `control_power` handles one exact ON or OFF request for one light or switch
-under ordinary authenticated connector authorization, with the same provider,
-Core authority and read-back requirements. Toggle, brightness, color, bulk
+under ordinary authenticated connector authorization, with the same direct
+Core provider, Core authority and read-back requirements. Toggle, brightness, color, bulk
 targets, other domains and generic service calls are outside this tool. Power
 can affect critical loads, groups and other consumers, and a light turned on
 may restore integration defaults; these consequences are disclosed, not
@@ -109,9 +115,9 @@ hidden. See [typed power control](docs/TYPED_POWER_CONTROL.md).
 
 The source baseline of expected connector tools, native/static plus
 automatic delegated reads, is what `python scripts/codex-context.py --format json`
-counts; the current figures are under **Current release**. The optional
-`ha_config_get_yaml` reader is admitted per exact ha-mcp version and adds one
-tool when admitted. Source counts are expectations, not installed proof.
+counts; the current figures are under **Current release**. The YAML reader
+`ha_config_get_yaml` is native and counted; the optional delegated one is
+retired (HAMCP-652). Source counts are expectations, not installed proof.
 
 Delegated eligibility is decided per tool and per exact upstream contract;
 see `hass_mcp_engineering_beta/ha_mcp_engineering/upstream_tool_policy.py`,

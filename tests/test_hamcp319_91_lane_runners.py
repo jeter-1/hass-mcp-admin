@@ -20,6 +20,7 @@ import importlib.util
 import io
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -58,7 +59,7 @@ SHORT_STRICT = "http://abcdef12-ha-mcp:18086/synthetic-upstream-secret/catalog/f
 LEGACY = "http://abcdef12-ha-mcp:18086/synthetic-upstream-secret/mcp"
 PEER_STRICT = "http://127.0.0.1:18086/synthetic-upstream-secret/mcp/catalog/full"
 PEER_LEGACY = "http://127.0.0.1:18086/synthetic-upstream-secret/mcp"
-LANE_VERSION = "2.4.2-beta.19"
+LANE_VERSION = "2.4.2-beta.20"
 PROTOCOL = "2025-03-26"
 COMMIT = "a" * 40
 
@@ -105,6 +106,15 @@ OPTIONAL_91 = [tool for tool in json.loads((ROOT / "docs" / "evidence" / "hamcp3
 AUTOMATIC_READS = 27
 # HAMCP-501 W6: matched but not exposed; the runner reads them from source.
 INTERNAL = runners.internal_only_delegated_reads()
+# HAMCP-652 (D74): retired delegated reads, read from source by the runner. On
+# the 9.2.0 catalog ha_get_hacs_info is not an automatic read and the YAML
+# reader is the optional reader, so the matched, core-withheld ones are the
+# policy read routes among them. The public health view reports counts only
+# (core_withheld_tools is always []), so the fixtures carry no rows.
+RETIRED = runners.retired_delegated_reads()
+RETIRED_MATCHED = sorted(runners.retired_matched_reads(RETIRED))
+# 27 policy reads - 1 internal-only - 9 retired = 17 exposed; 9 withheld.
+EXPOSED = AUTOMATIC_READS - len(INTERNAL) - len(RETIRED_MATCHED)
 
 
 def peer_tools_91() -> list:
@@ -130,12 +140,13 @@ def strict_91_view(**overrides) -> dict:
         "quarantined_automatic_read_count": 0, "quarantine_reason_counts": {},
         "missing_reviewed_read_count": 0, "missing_automatic_read_count": 0,
         "unreviewed_tool_count": 0, "unreviewed_observed_tool_count": 0, "catalog_diff_field_counts": {},
-        "optional_tools": {runners.YAML_READER: "admitted",
+        "optional_tools": {runners.YAML_READER: runners.YAML_READER_RETIRED_STATE,
                            **{name: "prohibited_withheld" for name in runners.YAML_SIBLINGS}},
         "optional_sibling_drift": [], "optional_reviewed_accounting_valid": True,
         "writes_allowed": False, "direct_ha_fallback_allowed": False, "stock_catalog_match_is_informational": True,
         "reviewed_accounted_tool_count": 77, "reviewed_policy_entry_count": 77, "upstream_advertised_tool_count": 82,
-        "dynamically_exposed_count": AUTOMATIC_READS + 1 - len(INTERNAL), "core_withheld_read_count": 0,
+        "dynamically_exposed_count": EXPOSED, "core_withheld_read_count": len(RETIRED_MATCHED),
+        "core_withheld_tools": [],
         "observed_protocol_version": PROTOCOL,
     }
     view.update(overrides)
@@ -181,11 +192,10 @@ def health_case(expect: str, **overrides):
 
 
 def gateway_source(version: str, optional: str | None) -> dict:
-    source = {"result": "PASS", "upstream_version": version, "dynamic_tool_count": 27,
+    source = {"result": "PASS", "upstream_version": version, "dynamic_tool_count": EXPOSED,
               "observed_catalog_fingerprint": "f" * 64}
-    if optional == "admitted":
-        source.update(observed_optional_tools=list(runners.OPTIONAL_NAMES),
-                      optional_exposed_tools=[runners.YAML_READER])
+    if optional == "retired_reader":
+        source.update(observed_optional_tools=list(runners.OPTIONAL_NAMES), optional_exposed_tools=[])
     elif optional == "absent":
         source.update(observed_optional_tools=[], optional_exposed_tools=[])
     return source
@@ -194,8 +204,8 @@ def gateway_source(version: str, optional: str | None) -> dict:
 def gateway_health(version: str, optional: str | None, engineering: str = LANE_VERSION) -> dict:
     view = {"admission_status": "admitted_exact", "observed_upstream_server_version": version,
             "selected_compatibility_entry_id": f"ha-mcp-v{version}-reviewed", "observed_protocol_version": PROTOCOL}
-    if optional == "admitted":
-        view["optional_tools"] = {runners.YAML_READER: "admitted",
+    if optional == "retired_reader":
+        view["optional_tools"] = {runners.YAML_READER: runners.YAML_READER_RETIRED_STATE,
                                   **{name: "prohibited_withheld" for name in runners.YAML_SIBLINGS}}
     elif optional == "absent":
         view["optional_tools"] = {name: "optional_absent" for name in runners.OPTIONAL_NAMES}
@@ -437,6 +447,15 @@ class HealthCaseTests(unittest.TestCase):
         self.assertEqual(health_case("admitted_strict_91", tool_names=[runners.PROBE_TOOL])[:2],
                          ("failed", "native_owner_not_listed"))
         self.assertEqual(health_case("admitted_strict_91", probe=None)[:2], ("failed", "probe_read_not_useful"))
+        # HAMCP-652: a retired delegated read is never listed under its ha_mcp__ alias. Its
+        # plain name is the same-named native tool where one exists, so it is not refused here.
+        base = [runners.PROBE_TOOL, *sorted(INTERNAL)]
+        for name in (*RETIRED_MATCHED, runners.YAML_READER):
+            with self.subTest(retired=name):
+                self.assertEqual(health_case("admitted_strict_91", tool_names=[*base, name])[:2], ("passed", ""))
+                self.assertEqual(health_case("admitted_strict_91",
+                                             tool_names=[*base, f"{runners.ALIAS_PREFIX}{name}"])[:2],
+                                 ("failed", "retired_read_listed"))
 
     def test_legacy_refusal_negatives(self) -> None:
         self.assertEqual(health_case("catalog_mode_unadmitted_at_startup",
@@ -470,15 +489,26 @@ class GatewayCaseTests(unittest.TestCase):
     def test_gateway_negatives(self) -> None:
         name = ("91_only", "91_parity_read_gateway_acceptance")
         self.assertEqual(gateway_case(*name, source=None)[:2], ("failed", "acceptance_result_missing"))
-        self.assertEqual(gateway_case(*name, source={**gateway_source("9.2.0", "admitted"), "result": "FAIL"})[:2],
+        self.assertEqual(gateway_case(*name, source={**gateway_source("9.2.0", "retired_reader"), "result": "FAIL"})[:2],
                          ("failed", "acceptance_result_not_pass"))
         self.assertEqual(gateway_case(*name, health=None)[:2], ("failed", "health_missing"))
         self.assertEqual(gateway_case(*name, source=gateway_source("9.2.0", "absent"))[:2],
                          ("failed", "filesystem_tools_not_on_wire"))
         self.assertEqual(gateway_case("91_only", "91_filesystem_disabled_variant",
-                                      source=gateway_source("9.2.0", "admitted"))[:2],
+                                      source=gateway_source("9.2.0", "retired_reader"))[:2],
                          ("failed", "filesystem_disabled_tools_on_wire"))
-        self.assertEqual(gateway_case(*name, health=gateway_health("8.5.0", "admitted"))[:2],
+        # HAMCP-652: the retired YAML reader is on the wire but never exposed, and its
+        # state is the retired one; an exposed or admitted reader fails the case.
+        self.assertEqual(gateway_case(*name, source={**gateway_source("9.2.0", "retired_reader"),
+                                                     "optional_exposed_tools": [runners.YAML_READER]})[:2],
+                         ("failed", "yaml_reader_exposed_though_retired"))
+        for state in ("admitted", "optional_absent", "quarantined:descriptor_mismatch"):
+            with self.subTest(reader_state=state):
+                health_view = gateway_health("9.2.0", "retired_reader")
+                health_view["data"]["upstream_read_gateway"]["optional_tools"][runners.YAML_READER] = state
+                self.assertEqual(gateway_case(*name, health=health_view)[:2],
+                                 ("failed", "yaml_reader_state_not_retired"))
+        self.assertEqual(gateway_case(*name, health=gateway_health("8.5.0", "retired_reader"))[:2],
                          ("failed", "health_version_mismatch"))
         status, reason, _ = runners.evaluate_gateway_case(
             "85_only", "unlisted_case", source={}, configured_url=LEGACY, upstream_endpoint=PEER_LEGACY,
@@ -723,15 +753,22 @@ class StrictCatalogExactnessTests(unittest.TestCase):
                 dict(optional_reviewed_accounting_valid=False),
                 dict(optional_tools={runners.YAML_READER: "quarantined:descriptor_mismatch",
                                      **{name: "prohibited_withheld" for name in runners.YAML_SIBLINGS}}),
-                dict(optional_tools={runners.YAML_READER: "admitted", "ha_write_file": "admitted"})],
+                dict(optional_tools={runners.YAML_READER: "admitted", "ha_write_file": "admitted"}),
+                # HAMCP-652: the reader is retired, so an admitted reader is a failure too.
+                dict(optional_tools={runners.YAML_READER: "admitted",
+                                     **{name: "prohibited_withheld" for name in runners.YAML_SIBLINGS}})],
             "gateway_safety_flags_unexpected": [dict(writes_allowed=True), dict(direct_ha_fallback_allowed=True),
                                                 dict(stock_catalog_match_is_informational=False)],
             "catalog_size_not_reviewed": [dict(upstream_advertised_tool_count=83), dict(reviewed_accounted_tool_count=76),
                                           dict(reviewed_policy_entry_count=78)],
-            # HAMCP-501 W6: AUTOMATIC_READS + 1 is an internal-only read exposed.
-            "no_delegated_reads_exposed": [dict(dynamically_exposed_count=AUTOMATIC_READS + 1),
+            # HAMCP-501 W6 and HAMCP-652: EXPOSED + 1 is one more read exposed (an internal-only
+            # or retired read); EXPOSED - 1 is one fewer; the withheld count is the retired matched count.
+            "no_delegated_reads_exposed": [dict(dynamically_exposed_count=EXPOSED + 1),
+                                           dict(dynamically_exposed_count=EXPOSED - 1),
                                            dict(dynamically_exposed_count=AUTOMATIC_READS - len(INTERNAL)),
-                                           dict(core_withheld_read_count=1)],
+                                           dict(core_withheld_read_count=len(RETIRED_MATCHED) + 1),
+                                           dict(core_withheld_read_count=len(RETIRED_MATCHED) - 1),
+                                           dict(core_withheld_read_count=0)],
         }
         for category, changes in negatives.items():
             for change in changes:
@@ -747,6 +784,68 @@ class StrictCatalogExactnessTests(unittest.TestCase):
 
         self.assertEqual(INTERNAL, INTERNAL_ONLY_DELEGATED_READS)
         self.assertIn("ha_search", INTERNAL)
+
+    def test_retired_matched_reads_resolve_with_only_the_scripts_directory_on_the_path(self) -> None:
+        # HAMCP-652: the lane starts with a clean sys.path (scripts directory only), so the
+        # runner must find the Engineering package itself. In-process tests put the beta
+        # directory on sys.path first and cannot see a wrong path; a fresh interpreter can.
+        program = (
+            "import sys; sys.path.insert(0, sys.argv[1]);"
+            "assert not any(p.endswith('hass_mcp_engineering_beta') for p in sys.path), sys.path;"
+            "import exact_image_admission_91_runners as r;"
+            "print('\\n'.join(sorted(r.retired_matched_reads(r.retired_delegated_reads()))))"
+        )
+        done = subprocess.run([sys.executable, "-I", "-c", program, str(ROOT / "scripts")],
+                              capture_output=True, text=True, cwd=str(ROOT / "docs"), timeout=120, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        # The 9 are the registry's 9.2.0 read routes, minus the internal-only route (ha_search),
+        # intersected with the 11 retired names. ha_config_get_yaml (an optional reader) and
+        # ha_get_hacs_info (unsupported) are retired but are not read routes. Written out on
+        # purpose, not computed in-process, so a wrong derivation cannot agree with itself.
+        self.assertEqual(done.stdout.split(), [
+            "ha_config_get_category", "ha_config_get_label", "ha_config_list_groups",
+            "ha_get_automation_traces", "ha_get_entity", "ha_get_history",
+            "ha_get_skill_guide", "ha_get_zone", "ha_list_floors_areas",
+        ])
+
+    def test_retired_reads_come_from_engineering_source(self) -> None:
+        # HAMCP-652: the runner's parse equals the Engineering import, and the set is the 11 names.
+        engineering = str(ROOT / "hass_mcp_engineering_beta")
+        if engineering not in sys.path:
+            sys.path.insert(0, engineering)
+        from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS
+
+        self.assertEqual(RETIRED, RETIRED_DELEGATED_READS)
+        self.assertEqual(len(RETIRED), 11)
+        self.assertEqual(len(RETIRED_MATCHED), 9)
+        self.assertEqual(set(RETIRED) - set(RETIRED_MATCHED), {runners.YAML_READER, "ha_get_hacs_info"})
+        self.assertEqual(EXPOSED, 17)
+        self.assertIn(runners.YAML_READER, RETIRED)
+
+    def test_retired_reads_source_fails_closed(self) -> None:
+        name = runners.RETIRED_NAME
+        bad = {
+            "absent": "OTHER = ('ha_get_zone',)\n",
+            "twice": f"{name} = ('ha_get_zone',)\n{name} = ('ha_get_history',)\n",
+            "list": f"{name} = ['ha_get_zone']\n",
+            "empty_name": f"{name} = ('',)\n",
+            "not_a_name": f"{name} = (7,)\n",
+            "duplicate": f"{name} = ('ha_get_zone', 'ha_get_zone')\n",
+            "computed": f"{name} = tuple(['ha_get_zone'])\n",
+            "syntax": f"{name} = (\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "routes.py"
+            with self.subTest(case="missing"):
+                with self.assertRaisesRegex(runners.LaneFailure, "retired_reads_unreadable"):
+                    runners.retired_delegated_reads(path)
+            for case, text in bad.items():
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(case=case):
+                    with self.assertRaisesRegex(runners.LaneFailure, "retired_reads_unreadable"):
+                        runners.retired_delegated_reads(path)
+            path.write_text(f"{name}: tuple[str, ...] = ('ha_get_zone', 'ha_get_history')\n", encoding="utf-8")
+            self.assertEqual(runners.retired_delegated_reads(path), frozenset({"ha_get_zone", "ha_get_history"}))
 
     def test_internal_only_reads_source_fails_closed(self) -> None:
         name = runners.INTERNAL_ONLY_NAME

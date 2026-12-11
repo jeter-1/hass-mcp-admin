@@ -70,7 +70,8 @@ core.entity_registry_availability_operation,
 core.entity_assistant_exposure_operation, core.label_registry_operation,
 core.configuration_delete_operation, core.config_entry_helper_options_operation,
 core.typed_input_select_option_operation, core.dashboard_metadata_operation,
-core.scene_configuration_operation, core.device_configuration_entity_operation,
+core.dashboard_configuration_operation, core.scene_configuration_operation,
+core.device_configuration_entity_operation,
 core.scene_create_delete_operation, core.created_helper_delete_operation,
 core.storage_collection_helper_configuration_operation.
 
@@ -795,7 +796,7 @@ still enforces `surface_denied`, which is runtime-only process state with no
 journal field, so CI cannot see it. The signed registry still gates runtime
 admission. Local mode limit: `LANE_CORES` and `PREDECESSORS` in the
 `scripts/core_*_local.py` lanes do not name a Core until the registry signs it, so
-a rotated-but-unsigned current such as 2026.12.0 is not a local-mode Core there.
+a rotated-but-unsigned current such as 2026.12.1 is not a local-mode Core there.
 
 Disable **Automated Core release evidence** in Actions to stop detection. Manual
 binding PRs and the existing signing runbook remain available. Preparation no

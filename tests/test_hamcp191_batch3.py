@@ -382,6 +382,7 @@ class EntityMetadataNoChangeTests(EntityMetadataServiceTestCase):
 NON_IDENTIFIER_INPUTS: dict[str, frozenset[str]] = {
     "create_backup_plan": frozenset({"backup_name", "expiration_minutes"}),
     "create_reload_plan": frozenset({"reload_target", "expiration_minutes"}),
+    "create_config_entry_reload_plan": frozenset({"expiration_minutes"}),
     "create_helper_state_plan": frozenset({"desired_state", "expiration_minutes"}),
     "create_entity_metadata_plan": frozenset(
         {"name", "icon", "aliases", "hidden", "expiration_minutes"}
@@ -482,6 +483,7 @@ PLAN_HASH = "ab" * 32
 ORDINARY_ARGUMENTS: dict[str, dict] = {
     "create_backup_plan": {"backup_name": "Nightly safe backup"},
     "create_reload_plan": {"reload_target": "automation"},
+    "create_config_entry_reload_plan": {"entry_id": "01jabcdefghjkmnpqrstvwxyz0"},
     "create_helper_state_plan": {"entity_id": "input_boolean.porch", "desired_state": "on"},
     "create_entity_metadata_plan": {
         "entity_id": "light.porch", "name": "Porch", "area_id": "porch",

@@ -34,6 +34,9 @@ MAX_ISSUED_LEASES = 64
 MAX_ACTIVE_COMMITS = 64
 MAX_RETIREMENT_HISTORY = 16
 MAX_REPORT_BYTES = 32_768
+# Hashing input only; published reports stay bound by MAX_REPORT_BYTES. The
+# reconciliation material carries one authority selection per profile.
+MAX_FINGERPRINT_INPUT_BYTES = 65_536
 MAX_SAFE_INTEGER = (1 << 53) - 1
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -79,6 +82,7 @@ class CoreCapabilityClass(str, Enum):
     TYPED_INPUT_SELECT_OPTION_OPERATION = "typed_input_select_option_operation"
     SCRIPT_TRACE_READ = "script_trace_read"
     DASHBOARD_METADATA_OPERATION = "dashboard_metadata_operation"
+    DASHBOARD_CONFIGURATION_OPERATION = "dashboard_configuration_operation"
     SCENE_CONFIGURATION_OPERATION = "scene_configuration_operation"
     MARKETPLACE_INVENTORY_READ = "marketplace_inventory_read"
     SECURITY_METADATA_READ = "security_metadata_read"
@@ -105,6 +109,7 @@ class CoreCapabilityClass(str, Enum):
             CoreCapabilityClass.CONFIG_ENTRY_HELPER_OPTIONS_OPERATION,
             CoreCapabilityClass.TYPED_INPUT_SELECT_OPTION_OPERATION,
             CoreCapabilityClass.DASHBOARD_METADATA_OPERATION,
+            CoreCapabilityClass.DASHBOARD_CONFIGURATION_OPERATION,
             CoreCapabilityClass.SCENE_CONFIGURATION_OPERATION,
             CoreCapabilityClass.SCENE_CREATE_DELETE_OPERATION,
             CoreCapabilityClass.CREATED_HELPER_DELETE_OPERATION,
@@ -136,6 +141,7 @@ class CoreCapabilityClass(str, Enum):
             CoreCapabilityClass.CONFIG_ENTRY_HELPER_OPTIONS_OPERATION,
             CoreCapabilityClass.TYPED_INPUT_SELECT_OPTION_OPERATION,
             CoreCapabilityClass.DASHBOARD_METADATA_OPERATION,
+            CoreCapabilityClass.DASHBOARD_CONFIGURATION_OPERATION,
             CoreCapabilityClass.SCENE_CONFIGURATION_OPERATION,
             CoreCapabilityClass.MARKETPLACE_INVENTORY_READ,
             CoreCapabilityClass.SECURITY_METADATA_READ,
@@ -197,7 +203,9 @@ def canonical_json(value: Any, *, maximum: int = MAX_REPORT_BYTES) -> bytes:
 
 
 def fingerprint(value: Any) -> str:
-    return "sha256:" + hashlib.sha256(canonical_json(value)).hexdigest()
+    return "sha256:" + hashlib.sha256(
+        canonical_json(value, maximum=MAX_FINGERPRINT_INPUT_BYTES)
+    ).hexdigest()
 
 
 def _text(value: Any, *, code: str, limit: int = MAX_IDENTIFIER_CHARS) -> str:

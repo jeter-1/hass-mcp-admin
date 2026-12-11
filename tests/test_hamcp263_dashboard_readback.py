@@ -69,7 +69,6 @@ from tests.test_f3_runtime_integration import (  # noqa: E402
 
 LIVE_REASON = "dispatched_task_has_no_readback_reconciler"
 LIVE_LOCKS = {
-    ("addon:ha_mcp", "shared"),
     ("dashboard:main-operations", "exclusive"),
     ("home_assistant:core", "shared"),
 }
@@ -198,7 +197,6 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.dashboard.fail_reads_after_write = 0
         self.assertEqual(
             {
-                ("addon:ha_mcp", "shared"),
                 ("dashboard:main-operations", "exclusive"),
                 ("home_assistant:core", "shared"),
             },
@@ -390,7 +388,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertFalse(self.runtime.children.get(child_id).terminal)
         self.assertEqual(0, self.dashboard.post_write_reads - reads)
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.assertEqual(parent, self.service.task_repository.get(task_id))
         # After the backoff the exact binding resolves and one read settles.
         self.clock[0] += timedelta(seconds=backoff + 1)
@@ -434,7 +432,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(self.runtime.children.get(child_id).terminal)
         self.assertEqual(0, self.dashboard.post_write_reads - reads)
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.assertEqual(parent, self.service.task_repository.get(task_id))
         self.assertEqual(1, self.dashboard.write_count)
 
@@ -460,7 +458,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(self.runtime.children.get(child_id).terminal)
         self.assertEqual(0, self.dashboard.post_write_reads - reads)
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.assertEqual(parent, self.service.task_repository.get(task_id))
         self.assertEqual(1, self.dashboard.write_count)
 
@@ -594,7 +592,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         child = self.runtime.children.get(child_id)
         self.assertTrue(child.terminal)
         self.assertIsNotNone(child.dispatch_intent)
-        self.assertEqual(3, len(store.records()))
+        self.assertEqual(2, len(store.records()))
         return result, child
 
     async def test_terminal_post_intent_expired_locks_are_released(self):
@@ -604,7 +602,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("succeeded_verified", child.normalized_outcome)
         # Live leases of the terminal owner are never released.
         await self.runtime.recover_once("periodic")
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.clock[0] += timedelta(seconds=180)
         await self.runtime.recover_once("periodic")
         self.assertEqual((), self.runtime.locks.records())
@@ -702,7 +700,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.clock[0],
         )
         self.assertFalse(self.runtime.children.get(child_id).terminal)
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.assertEqual(parent, self.service.task_repository.get(task_id))
         self.assertEqual(1, self.dashboard.write_count)
 
@@ -723,7 +721,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(0, self.dashboard.post_write_reads - reads)
         self.assertEqual(before, self.runtime.children.runtime(child_id))
         self.assertFalse(self.runtime.children.get(child_id).terminal)
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.assertEqual(parent, self.service.task_repository.get(task_id))
         self.assertEqual(1, self.dashboard.write_count)
 
@@ -978,7 +976,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         task_id, child_id, before, reads = await self._stop_during_cleanup(
             unavailable=False, stop=self._stop_at_release
         )
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         await self._restart_and_assert_settled(
             task_id, child_id, before, reads, outcome="succeeded_verified"
         )
@@ -997,7 +995,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 store_type, "release", release_one_then_stop
             ),
         )
-        self.assertEqual(2, len(self.runtime.locks.records()))
+        self.assertEqual(1, len(self.runtime.locks.records()))
         await self._restart_and_assert_settled(
             task_id, child_id, before, reads, outcome="manual_review_required"
         )
@@ -1038,7 +1036,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.runtime.children.get(child_id).terminal)
         self.assertEqual(TERMINAL_PARENT_CLEANUP_PENDING, self._marker(child_id))
         self.assertEqual(0, self.dashboard.post_write_reads - reads)
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self._compose()
         await self.runtime.recover_once("startup")
         child = self.runtime.children.get(child_id)
@@ -1069,7 +1067,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await self.runtime.recover_once("periodic")
         child = self.runtime.children.get(child_id)
         self.assertEqual("manual_review_required", child.normalized_outcome)
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.assertEqual(TERMINAL_PARENT_CLEANUP_PENDING, self._marker(child_id))
         self.assertIsNotNone(
             self.runtime.children.runtime(child_id)["next_eligible_at"]
@@ -1108,7 +1106,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 declaration, now=self.clock[0]
             )
         )
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.assertEqual(TERMINAL_PARENT_CLEANUP_PENDING, self._marker(child_id))
         runtime_after = self.runtime.children.runtime(child_id)
         if retry:
@@ -1232,7 +1230,7 @@ class DashboardReadbackRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 declaration, now=self.clock[0]
             )
         )
-        self.assertEqual(3, len(self.runtime.locks.records()))
+        self.assertEqual(2, len(self.runtime.locks.records()))
         self.assertEqual(
             runtime_before, self.runtime.children.runtime(child_id)
         )

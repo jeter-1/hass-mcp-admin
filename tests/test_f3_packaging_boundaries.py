@@ -120,6 +120,11 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_trigger_condition_verification.py",
     "tests/test_configuration_reverification.py",
     "tests/test_f3_runtime_integration.py",
+    "tests/test_hamcp644_backup_rejection.py",  # HAMCP-644: f3 operational models and strategies
+    "tests/test_hamcp644_catalog_gate.py",  # HAMCP-644: f3 operational strategies
+    "tests/test_hamcp644_pre_upgrade_plans.py",  # HAMCP-644: f3 operational adapter
+    "tests/test_hamcp644_restart_start_evidence.py",  # HAMCP-644: f3 operational strategies
+    "tests/test_hamcp641_native_dashboard_save.py",  # HAMCP-641: f3 identifier validation of the save operation
 }
 
 

@@ -70,7 +70,13 @@ from ha_mcp_engineering.clients.upstream_read import (  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import RETIRED_DELEGATED_READS  # noqa: E402
 # HAMCP-290: the delegated ha_get_hacs_info is retired on every reviewed
 # release (Josh decision 2026-11-08), so exposure pins below drop by one.
-RETIRED_COUNT = len(RETIRED_DELEGATED_READS)
+# HAMCP-652: the reads retired by HAMCP-290/652 that a reviewed catalog lists as
+# matched automatic reads. ha_config_get_yaml (not a policy row) is retired but
+# never matched.
+RETIRED_COUNT = len(RETIRED_DELEGATED_READS - {"ha_config_get_yaml"})
+# The 9.2.0 policy marks ha_get_hacs_info unsupported, so it is not an
+# automatic read there.
+RETIRED_COUNT_920 = RETIRED_COUNT - 1
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     INTERNAL_ONLY_DELEGATED_READS,
 )
@@ -2718,17 +2724,17 @@ class SignedGatewayReadmissionTests(
             {generation},
         )
         registered = gateway._registered_tool_registry.snapshot()
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 104)  # HAMCP-445: + list_scenes; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT, 116)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + list_scenes; HAMCP-501 W6: + native ha_search; HAMCP-229 + HAMCP-290 + HAMCP-134: + reliability batch, marketplace inventory, security metadata; HAMCP-297: + device configuration; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads (config entries, repairs, dead entities, config flows, persons, to-do items, scene config, calendar events); HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-621: + list_themes
         # HAMCP-290: the delegated ha_get_hacs_info is retired (Josh,
         # 2026-11-08), so 25 matched reads expose 24 (85 + 24 = 109; HAMCP-134: +1 static; HAMCP-297: +1 static).
         # HAMCP-501 W6: ha_search is matched internal-only, so 23 are
         # exposed and the native ha_search keeps the total at 111 (112 with
         # HAMCP-519 get_helper_settings; 113 with HAMCP-547 get_statistics; 114 with get_state_runs; 115 with HAMCP-445 list_scenes; 118 with HAMCP-591 list_labels, list_categories, list_groups; 119 with list_helpers; 121 with list_dashboard_resources, get_assistant_exposure; 123 with list_zones, list_todo_lists; 124 with get_system_health).
-        self.assertEqual(len(registered), 24 - INTERNAL_COUNT)
+        self.assertEqual(len(registered), 24 - INTERNAL_COUNT - RETIRED_COUNT_920)  # HAMCP-652
         self.assertFalse(set(registered) & INTERNAL_ONLY_DELEGATED_READS)
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertFalse(set(registered) & RETIRED_DELEGATED_READS)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 127)  # HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 130)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17); HAMCP-621: + list_themes
         self.assertNotIn("ha_get_operation_status", registered)
         for policy_entry in self.release.policy.tools:
             if (policy_entry.classification != "automatic_read"
@@ -2939,7 +2945,8 @@ class SignedGatewayReadmissionTests(
         self.assertNotIn("ha_search", gateway._internal)
         self.assertIn("ha_get_state", registered)
         self.assertIn("ha_config_get_automation", registered)
-        self.assertIn("ha_get_entity", registered)
+        # HAMCP-652: ha_get_entity is a retired delegated read, never exposed.
+        self.assertNotIn("ha_get_entity", registered)
         self.assertEqual(snapshot["fallback_count"], 0)
         self.assertEqual(transport.calls, 0)
 
@@ -2952,7 +2959,7 @@ class SignedGatewayReadmissionTests(
             version=version,
         )
         registered = gateway._registered_tool_registry.snapshot()
-        self.assertEqual(snapshot["dynamically_exposed_count"], 21 - RETIRED_COUNT)  # HAMCP-290
+        self.assertEqual(snapshot["dynamically_exposed_count"], 21 - RETIRED_COUNT + 1)  # HAMCP-290; HAMCP-652: ha_get_entity is both error-bound and retired
         for affected in (
             "ha_search",
             "ha_get_state",
@@ -2974,7 +2981,7 @@ class SignedGatewayReadmissionTests(
             version=version,
         )
         registered = gateway._registered_tool_registry.snapshot()
-        self.assertEqual(snapshot["dynamically_exposed_count"], 24 - RETIRED_COUNT - INTERNAL_COUNT)  # HAMCP-290; HAMCP-501 W6
+        self.assertEqual(snapshot["dynamically_exposed_count"], 24 - RETIRED_COUNT - INTERNAL_COUNT + 1)  # HAMCP-290; HAMCP-501 W6; HAMCP-652: ha_get_entity is both withheld and retired
         self.assertNotIn("ha_get_entity", registered)
         # HAMCP-501 W6: the sibling ha_search stays admitted, internal-only.
         self.assertNotIn("ha_search", registered)
@@ -3035,7 +3042,7 @@ class SignedGatewayReadmissionTests(
         )
         server = FastMCP("signed-adapter-binding")
         snapshot = await gateway.initialize(server)
-        self.assertEqual(snapshot["dynamically_exposed_count"], 24 - INTERNAL_COUNT)  # HAMCP-501 W6
+        self.assertEqual(snapshot["dynamically_exposed_count"], 24 - INTERNAL_COUNT - RETIRED_COUNT_920)  # HAMCP-501 W6; HAMCP-652
         self.assertNotIn("ha_get_hacs_info", gateway._exposed)
         route = gateway._exposed["ha_get_state"]
         self.assertEqual(route.server_version, version)
@@ -4139,6 +4146,7 @@ class HaMcp920SignedReuseTests(unittest.IsolatedAsyncioTestCase):
             for item in self.release.policy.tools
             if (item.classification == "automatic_read" or item.is_read_route)
             and item.upstream_name not in INTERNAL_ONLY_DELEGATED_READS
+            and item.upstream_name not in RETIRED_DELEGATED_READS  # HAMCP-652
         )
 
     def test_release_binds_mixed_read_routes(self):
@@ -4206,7 +4214,7 @@ class CompiledExact920SignedRegistryTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await gateway.initialize(server)
         # 9.2.0 policy: 27 automatic or read-route entries, one held tool;
         # HAMCP-501 W6: ha_search among them is internal-only.
-        self.assertEqual(self.automatic, 27 - INTERNAL_COUNT)
+        self.assertEqual(self.automatic, 27 - INTERNAL_COUNT - RETIRED_COUNT_920)  # HAMCP-652
         self.assertEqual(snapshot["dynamically_exposed_count"], self.automatic)
         self.assertEqual(snapshot["held_tools"], ["ha_get_operation_status"])
         self.assertNotIn(

@@ -88,7 +88,13 @@ CURRENT_TAXONOMY_FIXTURE = json.loads(
 READ_ROUTES_920 = 27
 # HAMCP-501 W6 (G1, as relayed by the architect): ha_search is one of the 27
 # matched read routes but is admitted internal-only for the native search.
-EXPOSED_READ_ROUTES_920 = READ_ROUTES_920 - len(INTERNAL_ONLY_DELEGATED_READS)
+# HAMCP-652 (D74): nine more of those routes are retired delegated reads (category,
+# label, groups, traces, entity, history, skill guide, zone, floors); ha_config_get_yaml
+# is the optional reader, not a dynamic row.
+RETIRED_EXPOSED_READ_ROUTES_920 = 9
+EXPOSED_READ_ROUTES_920 = (
+    READ_ROUTES_920 - len(INTERNAL_ONLY_DELEGATED_READS) - RETIRED_EXPOSED_READ_ROUTES_920
+)
 
 
 def captured_tools(version: str = CURRENT_VERSION) -> list[dict]:

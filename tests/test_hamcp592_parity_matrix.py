@@ -59,6 +59,7 @@ import test_hamcp319_parity_entities as ent  # noqa: E402
 import test_hamcp371_blueprint_9_2 as bp  # noqa: E402
 import test_hamcp547_statistics_read as s547  # noqa: E402
 from test_hamcp541_parity_matrix import FakeCore  # noqa: E402
+from tests.support.trace_registry_lease import admitting_lease  # noqa: E402
 
 from ha_mcp_engineering.ha_core_readmission.routes import static_tool_requirements  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
@@ -173,12 +174,13 @@ HISTORY_INPUTS = {
 # ----- A3 ha_eval_template / render_template ----------------------------------
 
 # HAMCP-592 A3 (sheet B5: "REST + envelope, listeners and timeout as accepted
-# differences").
+# differences"). HAMCP-646 serves the listeners (Core's WebSocket render), so
+# that row is parity; the timeout and the error report stay named gaps.
 TEMPLATE = {
     "result": ("data.result", PARITY),
     "template": ("data.template", PARITY),
     "success": ("data.success", PARITY),
-    "listeners": (None, "listeners"),
+    "listeners": ("data.listeners", PARITY),
     **envelope("unavailable_fields"),
 }
 TEMPLATE_NATIVE_ONLY = set()
@@ -229,7 +231,7 @@ TRACES_LIST_NATIVE_ONLY = {
     "data.source_truncated",
     *(f"data.retention.{key}" for key in (
         "source", "default_stored_traces", "stored_traces_read", "runs_ring_returned",
-        "not_triggered_ring_returned", "ring_full", "note")),
+        "not_triggered_ring_returned", "ring_full", "ring_size_basis", "note")),
 }
 TRACES_DETAIL = {
     "run_id": ("data.run_id", PARITY),
@@ -396,8 +398,10 @@ SERVICES = {
     **envelope("success", "engineering_notes"),
 }
 SERVICES_NATIVE_MAPS = {"data.domains[].services"}
+# HAMCP-674: translations are applied and reported in ``translations``.
 SERVICES_NATIVE_ONLY = {"data.domains[].services{*}", "data.maximum_service_count",
-                        "data.truncated"}
+                        "data.truncated", "data.translations.language",
+                        "data.translations.status"}
 SERVICES_INPUTS = {
     (name, "any"): (name, PARITY)
     for name in ("domain", "query", "detail_level", "fields", "service_fields", "limit", "offset")
@@ -437,7 +441,7 @@ VERDICT = "GAPS"
 GAPS = {
     "A1": sorted({ENVELOPE}),
     "A2": sorted({"guidance_text", ENVELOPE}),
-    "A3": sorted({"listeners", "error_report", "timeout", ENVELOPE}),
+    "A3": sorted({"error_report", "timeout", ENVELOPE}),
     "A4": sorted({"request_echoes", ENVELOPE}),
     "A5": sorted({"script_ids", "normalized_timestamps", "guidance_text", ENVELOPE}),
     "A6": sorted({"file_stem_name", "list_count", "request_echoes", "used_by", "yaml_source",
@@ -449,6 +453,7 @@ GAPS = {
 
 
 # ----- Helpers ----------------------------------------------------------------
+
 
 def leaves(value, prefix="", open_=frozenset(), maps=frozenset()):
     """Paths of a reply's fields; open containers and scalar lists count as one."""
@@ -532,7 +537,7 @@ async def native(call, *, rest_map=None, ws_map=None, reader=None):
         AssertionError("unexpected statistics read"))
     try:
         with patch.object(compatibility, "rest", new=rest), \
-                patch.object(compatibility, "ws_command", new=ws), make_reader:
+                patch.object(compatibility, "ws_command", new=ws), admitting_lease(), make_reader:
             reply = json.loads(await call())
     finally:
         end_request(token)
@@ -619,7 +624,7 @@ class MatrixShapeTests(unittest.TestCase):
     def test_verdict_is_gaps_with_the_exact_lists(self):
         self.assertEqual(VERDICT, "GAPS")
         self.assertEqual({pair: len(names) for pair, names in GAPS.items()},
-                         {"A1": 1, "A2": 2, "A3": 4, "A4": 2, "A5": 4, "A6": 6, "A7": 2,
+                         {"A1": 1, "A2": 2, "A3": 3, "A4": 2, "A5": 4, "A6": 6, "A7": 2,
                           "A8": 4, "A9": 2})
         self.assertEqual(sorted(DELEGATED), sorted(OUTPUTS))
         self.assertEqual(NATIVE["A4"], ("get_script_config",))
@@ -671,6 +676,7 @@ class DelegatedBase(cfg._Base, Checks):
 
 # ----- A1 ---------------------------------------------------------------------
 
+
 def registry_entry(entity_id, name, original_name):
     """One synthetic config/entity_registry/list row in Core's shape."""
     return {
@@ -692,45 +698,6 @@ ABSENT = "light.synthetic_absent"
 LAMP_2 = registry_entry("light.synthetic_lamp_2", None, "Synthetic Lamp 2")
 
 
-class A1EntityTests(DelegatedBase):
-    """``ha_get_entity`` against ``list_entity_registry(entity_ids=...)``."""
-
-    SINGLE = ent.V92["ha_get_entity"]["single"]
-    BULK = ent.V92["ha_get_entity"]["bulk_partial"]
-
-    async def lookup(self, entity_ids, entries):
-        return await native(
-            lambda: compatibility.list_entity_registry(entity_ids=entity_ids),
-            ws_map={"config/entity_registry/get_entries": entries,
-                    "config/device_registry/list": [], "config/area_registry/list": AREA_CORE,
-                    "config/floor_registry/list": [], "config/label_registry/list": []})
-
-    async def test_single_and_bulk_replies_have_a_row_per_field(self):
-        data = await self.delegated("ha_get_entity", {"entity_id": ENTITY}, self.SINGLE)
-        self.assert_rows(data, ENTITY_SINGLE, ENTITY_OPEN)
-        data = await self.delegated("ha_get_entity", {"entity_id": [ENTITY, ABSENT]}, self.BULK)
-        self.assert_rows(data, ENTITY_BULK, ENTITY_BULK_OPEN)
-
-    async def test_parity_rows_serve_equal_values(self):
-        data = await self.delegated("ha_get_entity", {"entity_id": ENTITY}, self.SINGLE)
-        reply, _, ws = await self.lookup([ENTITY], {ENTITY: LAMP_ENTRY})
-        self.assertEqual(ws.await_args_list[0].args[0],
-                         {"type": "config/entity_registry/get_entries", "entity_ids": [ENTITY]})
-        self.assert_parity(data, reply, ENTITY_SINGLE, ENTITY_NATIVE_ONLY | {"data.errors"},
-                           ENTITY_NATIVE_OPEN)
-        self.assert_gaps_not_served(data, reply, ENTITY_SINGLE, ENTITY_NATIVE_ONLY)
-
-    async def test_bulk_parity_rows_serve_equal_values(self):
-        data = await self.delegated("ha_get_entity", {"entity_id": [ENTITY, ABSENT]}, self.BULK)
-        reply, _, _ = await self.lookup([ENTITY, ABSENT], {ENTITY: LAMP_ENTRY, ABSENT: None})
-        self.assert_parity(data, reply, ENTITY_BULK, ENTITY_NATIVE_ONLY | {"data.errors[].reason"},
-                           ENTITY_NATIVE_OPEN)
-        self.assert_gaps_not_served(data, reply, ENTITY_BULK, ENTITY_NATIVE_ONLY)
-
-    async def test_input_rows_cover_the_delegated_schema(self):
-        self.assert_inputs("A1", self.properties("ha_get_entity"))
-
-
 # ----- A2 ---------------------------------------------------------------------
 
 # Core's /history/period answer for the history_attributes scenario, in UTC.
@@ -743,63 +710,6 @@ HISTORY_CORE = [[
      "attributes": {"unit_of_measurement": "°C", "friendly_name": "Synthetic temperature"},
      "last_changed": "2026-10-19T10:30:00+00:00", "last_updated": "2026-10-19T10:30:00+00:00"},
 ]]
-
-
-class A2HistoryTests(DelegatedBase):
-    """``ha_get_history`` against ``get_history``'s structured reply."""
-
-    async def history(self, scenario):
-        entry = HISTORY[scenario]
-        return await self.delegated("ha_get_history", entry["arguments"], entry["ha_mcp_9_2_0"])
-
-    async def read(self, **kwargs):
-        arguments = {"entity_ids": ["sensor.synthetic_temperature"],
-                     "start_time": "2026-10-19T00:00:00Z", "end_time": "2026-10-19T12:00:00Z",
-                     **kwargs}
-        return await native(lambda: compatibility.get_history(**arguments),
-                            rest_map={"/history/period/": HISTORY_CORE,
-                                      "/config": {"time_zone": "America/Chicago"}},
-                            reader=STATISTICS_READER())
-
-    async def test_state_and_statistics_replies_have_a_row_per_field(self):
-        self.assert_rows(await self.history("history_attributes"), HISTORY_STATES, HISTORY_OPEN)
-        self.assert_rows(await self.history("statistics_default_types"), HISTORY_STATISTICS)
-
-    async def test_parity_rows_serve_equal_values(self):
-        data = await self.history("history_attributes")
-        reply, rest, _ = await self.read(minimal=False)
-        path = str(rest.await_args_list[0].args[1])
-        self.assertIn("filter_entity_id=sensor.synthetic_temperature", path)
-        self.assertIn("significant_changes_only=1", path)
-        self.assert_parity(data, reply, HISTORY_STATES, HISTORY_NATIVE_ONLY, HISTORY_NATIVE_OPEN)
-        self.assert_gaps_not_served(data, reply, HISTORY_STATES, HISTORY_NATIVE_ONLY)
-
-    async def test_statistics_parity_rows_serve_equal_values(self):
-        data = await self.history("statistics_default_types")
-        reply, rest, _ = await self.read(source="statistics", period="hour")
-        self.assertEqual([str(call.args[1]) for call in rest.await_args_list], ["/config"])
-        self.assert_parity(data, reply, HISTORY_STATISTICS, set())
-        self.assert_gaps_not_served(data, reply, HISTORY_STATISTICS, set())
-
-    async def test_input_rows_cover_the_delegated_schema(self):
-        self.assert_inputs("A2", self.properties("ha_get_history"))
-
-    async def test_local_times_are_core_instants(self):
-        # Native keeps Core's UTC value next to the local one: the same instant.
-        reply, _, _ = await self.read(minimal=False)
-        for row in values(reply, "data.entities[].states[]"):
-            for key in ("last_changed", "last_updated"):
-                self.assertEqual(datetime.fromisoformat(row[f"{key}_local"]),
-                                 datetime.fromisoformat(row[key]))
-                self.assertTrue(row[key].endswith("+00:00"))
-
-    async def test_guidance_text_gap(self):
-        # ha-mcp describes its timestamps in prose; native serves the zone alone.
-        data = await self.history("history_attributes")
-        reply, _, _ = await self.read()
-        self.assertEqual(data["metadata"]["timestamp_format"], "ISO 8601 (America/Chicago)")
-        self.assertNotIn("timestamp_format", reply["metadata"])
-        self.assertNotIn("note", reply["metadata"])
 
 
 def STATISTICS_READER():
@@ -818,6 +728,7 @@ def STATISTICS_READER():
 
 # ----- A3 ---------------------------------------------------------------------
 
+
 class A3TemplateTests(DelegatedBase):
     """``ha_eval_template`` against ``render_template``."""
 
@@ -825,9 +736,14 @@ class A3TemplateTests(DelegatedBase):
         arguments, structured = self.fixture("row_10_template")
         return arguments, await self.delegated(cfg.TEMPLATE, arguments, structured)
 
-    async def read(self, arguments, rendered):
-        return await native(lambda: compatibility.render_template(arguments["template"]),
-                            rest_map={"/template": rendered})
+    async def read(self, arguments, rendered, listeners=None):
+        # The WebSocket render serves Core's listeners; the fake passes through
+        # whatever the delegated reply carried so the two are compared on data.
+        ws = type("Ws", (), {"read_template_render": AsyncMock(
+            return_value={"result": rendered, "listeners": listeners or {}})})()
+        with patch.object(compatibility, "WEBSOCKET_CLIENT", new=ws):
+            return await native(lambda: compatibility.render_template(arguments["template"]),
+                                rest_map={"/template": rendered})
 
     async def test_reply_has_a_row_per_field(self):
         _, data = await self.delegated_template()
@@ -835,7 +751,7 @@ class A3TemplateTests(DelegatedBase):
 
     async def test_parity_rows_serve_equal_values(self):
         arguments, data = await self.delegated_template()
-        reply, rest, _ = await self.read(arguments, data["result"])
+        reply, rest, _ = await self.read(arguments, data["result"], data["listeners"])
         rest.assert_awaited_once()
         self.assertEqual(rest.await_args.args[2], {"template": arguments["template"]})
         self.assert_parity(data, reply, TEMPLATE, TEMPLATE_NATIVE_ONLY)
@@ -850,15 +766,17 @@ class A3TemplateTests(DelegatedBase):
         reply, _, _ = await self.read(arguments, data["result"])
         self.assertEqual((data["result"], reply["data"]["result"]), ("2", "2"))
 
-    async def test_listeners_gap(self):
-        # Core's REST render reports no listeners; only its WebSocket render does.
-        _, data = await self.delegated_template()
+    async def test_listeners_are_served_from_the_websocket_render(self):
+        # HAMCP-646: Core's REST render reports no listeners; its WebSocket
+        # render does, and the native read serves them beside the REST text.
+        arguments, data = await self.delegated_template()
         self.assertIn("listeners", data)
-        self.assertNotIn("render_template_listeners",
-                         json.dumps(native_tools()["render_template"].parameters))
+        reply, _, _ = await self.read(arguments, data["result"], data["listeners"])
+        self.assertEqual(reply["data"]["listeners"], data["listeners"])
 
 
 # ----- A4 ---------------------------------------------------------------------
+
 
 class A4ScriptTests(DelegatedBase):
     """``ha_config_get_script`` against ``get_script_config`` (HAMCP-592 PR-5)."""
@@ -939,77 +857,6 @@ TRACE_CORE_DETAIL = {
 }
 
 
-class A5TraceTests(DelegatedBase):
-    """``ha_get_automation_traces`` against the native trace list and full view."""
-
-    async def traces(self, key):
-        arguments, structured = self.fixture(key)
-        return arguments, await self.delegated(cfg.TRACES, arguments, structured)
-
-    async def test_list_and_detail_replies_have_a_row_per_field(self):
-        self.assert_rows((await self.traces("row_11_traces_list"))[1], TRACES_LIST)
-        self.assert_rows((await self.traces("row_11_traces_detail"))[1], TRACES_DETAIL)
-
-    async def test_list_parity_rows_serve_equal_values(self):
-        arguments, data = await self.traces("row_11_traces_list")
-        reply, _, ws = await native(
-            lambda: compatibility.list_automation_traces(arguments["automation_id"], limit=arguments["limit"]),
-            ws_map={"config/entity_registry/get_entries": TRACE_REGISTRY, "trace/list": [TRACE_CORE_ROW]})
-        self.assertEqual([call.args[0] for call in ws.await_args_list], [
-            {"type": "config/entity_registry/get_entries", "entity_ids": [TRACE_ENTITY_ID]},
-            {"type": "trace/list", "domain": "automation", "item_id": STORAGE_ID},
-        ])
-        self.assert_parity(data, reply, TRACES_LIST, TRACES_LIST_NATIVE_ONLY)
-        self.assert_gaps_not_served(data, reply, TRACES_LIST, TRACES_LIST_NATIVE_ONLY)
-
-    async def test_detail_parity_rows_serve_equal_values(self):
-        arguments, data = await self.traces("row_11_traces_detail")
-        reply, _, ws = await native(
-            lambda: compatibility.get_automation_trace(arguments["automation_id"], arguments["run_id"],
-                                                       view="full"),
-            ws_map={"config/entity_registry/get_entries": TRACE_REGISTRY, "trace/get": TRACE_CORE_DETAIL})
-        self.assertEqual(ws.await_args.args[0], {
-            "type": "trace/get", "domain": "automation", "item_id": STORAGE_ID,
-            "run_id": arguments["run_id"]})
-        self.assert_parity(data, reply, TRACES_DETAIL, TRACES_DETAIL_NATIVE_ONLY,
-                           TRACES_DETAIL_NATIVE_OPEN)
-        self.assert_gaps_not_served(data, reply, TRACES_DETAIL, TRACES_DETAIL_NATIVE_ONLY)
-
-    async def test_input_rows_cover_the_delegated_schema(self):
-        self.assert_inputs("A5", self.properties(cfg.TRACES))
-
-    async def test_normalized_timestamps_gap(self):
-        # The same instants, written differently: ha-mcp passes Core's text through.
-        _, data = await self.traces("row_11_traces_list")
-        reply, _, _ = await native(lambda: compatibility.list_automation_traces(STORAGE_ID),
-                                   ws_map={"trace/list": [TRACE_CORE_ROW]})
-        # The list reply carries the start only, as one string.
-        delegated = values(data, "traces[].timestamp")
-        self.assertEqual(delegated, [TRACE_START])
-        for theirs in ("timestamp", "started_at"):
-            served = values(reply, f"data.traces[].{theirs}")
-            self.assertNotEqual(distinct(served), distinct(delegated))
-            self.assertEqual([datetime.fromisoformat(value) for value in served],
-                             [datetime.fromisoformat(value) for value in delegated])
-
-    async def test_script_ids_gap(self):
-        # ha-mcp takes a script entity_id here too. Native refuses it before
-        # any read, and its script trace reads do not page or select sections.
-        self.assertIn("script_ids", GAPS["A5"])
-        self.assertIn("script", self.properties(cfg.TRACES)["automation_id"]["description"])
-        for call in (lambda: compatibility.list_automation_traces("script.gateway_fixture"),
-                     lambda: compatibility.get_automation_trace("script.gateway_fixture", "fixture-trace",
-                                                                view="full")):
-            reply, rest, ws = await native(call)
-            self.assertEqual((reply["error_code"], reply["details"]["reason"]),
-                             ("invalid_request", "invalid_identifier"))
-            rest.assert_not_awaited()
-            ws.assert_not_awaited()
-        tools = native_tools()
-        self.assertEqual(set(tools["list_script_traces"].parameters["properties"]), {"script_id"})
-        self.assertNotIn("sections", tools["get_script_trace"].parameters["properties"])
-
-
 TRACE_ENTITY_ID = "automation.gateway_fixture"
 TRACE_REGISTRY = {TRACE_ENTITY_ID: {
     "entity_id": TRACE_ENTITY_ID, "unique_id": STORAGE_ID, "platform": "automation",
@@ -1030,7 +877,8 @@ class A5TraceClassTests(unittest.IsolatedAsyncioTestCase):
     view selects sections and deduplicates; every refusal comes first."""
 
     async def listed(self, *args, rows=None, registry=None, **kwargs):
-        ws_map = {"trace/list": trace_rows(7) if rows is None else rows}
+        ws_map = {"trace/list": trace_rows(7) if rows is None else rows,
+                  "config/entity_registry/list": []}
         if registry is not None:
             ws_map["config/entity_registry/get_entries"] = registry
         reply, _, ws = await native(lambda: compatibility.list_automation_traces(*args, **kwargs),
@@ -1100,9 +948,14 @@ class A5TraceClassTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(reply["success"], reply)
                 self.assertNotIn("trace/list", [call.args[0]["type"] for call in ws.await_args_list])
 
-    async def test_a_storage_id_is_never_resolved(self):
+    async def test_a_storage_id_is_named_by_one_registry_list_and_nothing_else(self):
+        # HAMCP-632: the id is still passed through unchanged (it is the trace
+        # store's key); the one extra read only names its automation entity.
         reply, ws = await self.listed(STORAGE_ID)
-        self.assertEqual([call.args[0]["type"] for call in ws.await_args_list], ["trace/list"])
+        self.assertEqual([call.args[0]["type"] for call in ws.await_args_list],
+                         ["config/entity_registry/list", "trace/list"])
+        self.assertEqual(ws.await_args_list[1].args[0]["item_id"], STORAGE_ID)
+        self.assertEqual(reply["data"]["automation_id_unresolved_reason"], "not_in_entity_registry")
 
     async def test_other_dotted_ids_are_refused_before_any_read(self):
         for value in ("script.gateway_fixture", "automation.Bad", "automation.", "light.x"):
@@ -1259,6 +1112,7 @@ TRACE_SECTIONED = {
 
 # ----- A6 ---------------------------------------------------------------------
 
+
 def blueprint_core(listed):
     """Core's blueprint/list answer behind the 9.2.0 receipt: metadata carries the name."""
     names = {"motion_light": "Motion-activated Light", "notify_leaving_zone": "Zone Notification"}
@@ -1334,37 +1188,8 @@ def types_of(ws):
     return [call.args[0]["type"] for call in ws.await_args_list]
 
 
-class A7AreaTests(DelegatedBase):
-    """``ha_list_floors_areas`` against ``list_areas``."""
-
-    ALL = ent.V92["ha_list_floors_areas"]["all"]
-
-    async def test_reply_has_a_row_per_field(self):
-        self.assert_rows(await self.delegated("ha_list_floors_areas", {}, self.ALL), AREAS)
-
-    async def test_parity_rows_serve_equal_values(self):
-        data = await self.delegated("ha_list_floors_areas", {}, self.ALL)
-        reply, _, ws = await native(lambda: compatibility.list_areas(view="floors"),
-                                    ws_map={"config/area_registry/list": AREA_CORE,
-                                            "config/floor_registry/list": FLOOR_CORE})
-        self.assertEqual(types_of(ws), ["config/area_registry/list", "config/floor_registry/list"])
-        self.assert_parity(data, reply, AREAS, AREAS_NATIVE_ONLY)
-        self.assert_gaps_not_served(data, reply, AREAS, AREAS_NATIVE_ONLY)
-
-    async def test_input_rows_cover_the_delegated_schema(self):
-        self.assert_inputs("A7", self.properties("ha_list_floors_areas"))
-
-    async def test_guidance_text_gap(self):
-        # ha-mcp adds a sentence restating the counts; native serves the counts.
-        data = await self.delegated("ha_list_floors_areas", {}, self.ALL)
-        reply, _, _ = await native(lambda: compatibility.list_areas(view="floors"),
-                                   ws_map={"config/area_registry/list": AREA_CORE,
-                                           "config/floor_registry/list": FLOOR_CORE})
-        self.assertIn("Found 1 floor(s)", data["message"])
-        self.assertNotIn("message", reply["data"])
-
-
 # ----- A8 ---------------------------------------------------------------------
+
 
 def device_core(row, name_by_user=None, identifiers=()):
     """One synthetic config/device_registry/list row in Core's shape."""

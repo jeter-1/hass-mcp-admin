@@ -80,6 +80,7 @@ INPUT_SELECT = "core.typed_input_select_option_operation"
 SCRIPT_TRACE = "core.script_trace_read"
 HELPER_OPTIONS = "core.config_entry_helper_options_operation"
 DASHBOARD_METADATA = "core.dashboard_metadata_operation"  # HAMCP-106
+DASHBOARD_CONFIGURATION = "core.dashboard_configuration_operation"  # HAMCP-641
 SCENE_CONFIGURATION = "core.scene_configuration_operation"  # HAMCP-071 seq 16
 HELPER_VALUE = "core.typed_helper_value_operation"  # HAMCP-311 (signed-only)
 MARKETPLACE = "core.marketplace_read"  # HAMCP-290 (dormant, no sequence names it)
@@ -171,6 +172,13 @@ EXPECTED_LIVE_WITHHELD = [
     # HAMCP-329/298: dormant created-helper delete; no static tool maps it.
     {
         "capability_id": CREATED_HELPER_DELETE,
+        "disposition": "unavailable",
+        "reason_code": MISSING,
+        "affected_tools": [],
+    },
+    # HAMCP-641: dormant native dashboard configuration save; no static tool maps it.
+    {
+        "capability_id": DASHBOARD_CONFIGURATION,
         "disposition": "unavailable",
         "reason_code": MISSING,
         "affected_tools": [],
@@ -276,6 +284,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "create_home_assistant_restart_plan",
         "dashboard_integrity_analysis",
         "get_automation_run_counts",  # HAMCP-476
+        "get_calendar_events",  # HAMCP-645
         "get_configuration_definitions",
         "get_entity",  # HAMCP-541 (Q26 a): GET /config for the time zone
         "get_history",
@@ -283,10 +292,12 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_logbook",
         "get_overview",  # HAMCP-591
         "get_recorder_settings",
+        "get_scene_config",  # HAMCP-645
         "get_script_config",  # HAMCP-592 PR-5
         "get_state_runs",  # HAMCP-547
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
+        "list_dead_entities",  # HAMCP-645
         "list_groups",  # HAMCP-591
         "list_scenes",  # HAMCP-445
         "list_todo_lists",  # HAMCP-591
@@ -308,19 +319,27 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_state_runs",  # HAMCP-547
         "get_statistics",  # HAMCP-547
         "get_system_health",  # HAMCP-591
+        "get_todo_items",  # HAMCP-645
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
         "list_assistant_exposure",  # HAMCP-600
         "list_blueprints",
         "list_categories",  # HAMCP-591
+        "list_config_entries",  # HAMCP-645
+        "list_config_flows",  # HAMCP-645
         "list_dashboard_resources",  # HAMCP-591
         "list_helpers",  # HAMCP-591
+        "list_persons",  # HAMCP-645
+        "list_repairs",  # HAMCP-645
+        "list_services",  # HAMCP-674
+        "list_themes",  # HAMCP-621
         "list_todo_lists",  # HAMCP-591
     ],
     "core.config_entry_helper_options_operation": ["create_helper_options_plan"],
     "core.configuration_delete_operation": ["create_configuration_delete_plan"],
     "core.configuration_validation": [
         "check_config",
+        "create_config_entry_reload_plan",  # HAMCP-644 D22
         "create_home_assistant_restart_plan",
         "create_reload_plan",
     ],
@@ -382,6 +401,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "ha_search",  # HAMCP-501 W6
         "list_areas",
         "list_assistant_exposure",  # HAMCP-600
+        "list_dead_entities",  # HAMCP-645
         "list_entity_registry",
         "list_helpers",  # HAMCP-591
         "list_labels",  # HAMCP-591
@@ -391,6 +411,7 @@ EXPECTED_AFFECTED_TOOLS = {
     "core.script_trace_read": ["get_script_trace", "list_script_traces"],
     "core.security_metadata_read": ["get_security_metadata"],  # HAMCP-134
     "core.state_service_discovery": [
+        "create_config_entry_reload_plan",  # HAMCP-644 D22
         "create_reload_plan",
         "list_services",
         "search_services",
@@ -551,8 +572,9 @@ class LiveCaseTests(_LiveCase):
                 # +1 HAMCP-231 dormant Thread/Matter topology read (likewise)
                 # +2 HAMCP-329/298 dormant created-object profiles
                 # +1 HAMCP-346 dormant storage-collection helper settings updates
-                "unavailable_count": 13,
-                "withheld_count": 13,
+                # +1 HAMCP-641 native dashboard configuration save (no sequence names it)
+                "unavailable_count": 14,
+                "withheld_count": 14,
             },
         )
         self.assertEqual(projection["withheld_capabilities"], EXPECTED_LIVE_WITHHELD)
@@ -570,7 +592,8 @@ class LiveCaseTests(_LiveCase):
         # These eleven withheld profiles are still refused (HAMCP-290: + Marketplace;
         # HAMCP-297: + device configuration; HAMCP-231: + Thread/Matter topology).
         for capability in (
-            INPUT_SELECT, SCRIPT_TRACE, HELPER_OPTIONS, DASHBOARD_METADATA, SCENE_CONFIGURATION,
+            INPUT_SELECT, SCRIPT_TRACE, HELPER_OPTIONS, DASHBOARD_METADATA, DASHBOARD_CONFIGURATION,
+            SCENE_CONFIGURATION,
             HELPER_VALUE, MARKETPLACE, DEVICE_CONFIGURATION, *CREATED_OBJECT, TOPOLOGY,
             STORAGE_HELPER,  # HAMCP-346
         ):
@@ -586,7 +609,9 @@ class LiveCaseTests(_LiveCase):
         # HAMCP-134: nor the dormant security metadata read.
         # HAMCP-297: nor the dormant device configuration profile.
         # HAMCP-231: nor the dormant Thread/Matter topology read.
-        self.assertEqual(projection["compatible_count"], 30)
+        # HAMCP-641: the native dashboard configuration profile is admitted by
+        # capability checks here, so it is the 31st compatible profile.
+        self.assertEqual(projection["compatible_count"], 31)
         # HAMCP-329/298: + 2 dormant created-object profiles.
         # HAMCP-346: + the dormant storage-collection helper profile.
         self.assertEqual(projection["withheld_count"], 9)  # HAMCP-231: + thread/matter topology
@@ -621,7 +646,8 @@ class LiveCaseTests(_LiveCase):
         # HAMCP-134: and the dormant security metadata read.
         # HAMCP-297: and the dormant device configuration profile.
         # HAMCP-231: and the dormant Thread/Matter topology read.
-        self.assertEqual(projection["compatible_count"], 31)
+        # HAMCP-641: + the native dashboard configuration profile (32nd).
+        self.assertEqual(projection["compatible_count"], 32)
         # HAMCP-329/298: + 2 dormant created-object profiles.
         # HAMCP-346: + the dormant storage-collection helper profile.
         self.assertEqual(projection["compatible_count"] + 8, len(CORE_RUNTIME_CAPABILITY_PROFILES))  # HAMCP-231: + thread/matter topology
@@ -877,7 +903,12 @@ class DispositionTests(unittest.TestCase):
                 "capability_id": target,
                 "disposition": "held",
                 "reason_code": "verified_compatible_release",
-                "affected_tools": ["create_reload_plan", "list_services", "search_services"],
+                "affected_tools": [
+                    "create_config_entry_reload_plan",
+                    "create_reload_plan",
+                    "list_services",
+                    "search_services",
+                ],
             }],
         )
         self.assert_counts_agree(projection)
