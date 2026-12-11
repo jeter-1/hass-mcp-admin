@@ -1394,7 +1394,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
-        "security_justification": "Two fixed reads from search.core_contracts.READS: GET /api/states (zone rows only) and config/entity_registry/list; latitude, longitude and person and tracker ids are read out (HAMCP-599: personal data returned to the owner's own AI client, marked personal_data); zone state is never read; shared sanitizer; no create, update, delete, service call or fallback.",
+        "security_justification": "Two fixed reads from search.core_contracts.READS: GET /api/states (zone rows only) and config/entity_registry/list; latitude, longitude and person and tracker ids are read out (personal data returned to the owner's own AI client, marked personal_data); zone state is never read; shared sanitizer; no create, update, delete, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "zone-list-read-v2",
     },
     {
@@ -1403,7 +1403,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_log_levels_unavailable",
-        "security_justification": "Fixed reads in search.core_contracts.READS: config_entries/get, logger/log_info and, only for include_subentries with an entry_id, config_entries/subentries/list (admin token; HAMCP-601); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
+        "security_justification": "Fixed reads in search.core_contracts.READS: config_entries/get, logger/log_info and, only for include_subentries with an entry_id, config_entries/subentries/list (admin token); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "config-entry-list-read-v1",
     },
     {
@@ -1484,7 +1484,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_item_counts_unavailable",
-        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states (todo rows only) and todo/item/list for at most one page's lists, reduced to item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599: item text returned to the owner's own AI client; secret-bearing text redacted; item uid not read out); shared sanitizer; no item change, service call or fallback.",
+        "security_justification": "Fixed non-admin reads from search.core_contracts.READS: GET /api/states (todo rows only) and todo/item/list for at most one page's lists, reduced to item counts by status and up to 15 items' summary, status, due date and description (item text returned to the owner's own AI client; secret-bearing text redacted; item uid not read out); shared sanitizer; no item change, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "todo-list-read-v2",
     },
     {
@@ -1547,7 +1547,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "get_statistics", "capability": "history_slices",
-        "required_semantics": "Long-term recorder statistics for 1-8 statistic ids over a half-open window in one of six periods (mean, min, max, sum, state, change in each id's display unit), at most 10,000 planned rows, PC-1 cursor pages of at most 1,000 rows; without ids, the statistic id inventory; partial with reasons for missing ids, types or rows.",
+        "required_semantics": "Long-term recorder statistics for 1-8 statistic ids over a half-open window in one of six periods (mean, min, max, sum, state, change in each id's display unit), at most 10,000 planned rows, PC-1 cursor pages of at most 1,000 rows; without ids, the statistic id inventory; partial with reasons for missing ids, types or rows; ha_get_history stays the raw state history read.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_ids_types_or_rows_missing_or_text_redacted",

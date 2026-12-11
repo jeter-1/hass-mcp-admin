@@ -7942,7 +7942,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "018d52517b71b7c4604e357814f0fc9222d13ab22033fbf46d41e8265e7a75f2",
+   "fingerprint": "d97fd1d03f1253d37beb549c9ea9f795e0a3d29c0915bb3de03d2231ab53e82f",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -8039,7 +8039,7 @@
     "provider_matrix:get_scene_config": "639234432a93c57e",
     "provider_matrix:get_script_config": "b1d65a063261ecab",
     "provider_matrix:get_state_runs": "412bc37b6842917e",
-    "provider_matrix:get_statistics": "093b91eb4e9a80b7",
+    "provider_matrix:get_statistics": "97ad865bb913b950",
     "provider_matrix:get_system_health": "762e18b18715b7e8",
     "provider_matrix:get_todo_items": "1e3165aa971212bf",
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
@@ -8055,7 +8055,7 @@
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
     "provider_matrix:list_assistant_exposure": "81c07c8b4750f9a0",
     "provider_matrix:list_categories": "4abe2b2488b9baba",
-    "provider_matrix:list_config_entries": "705ca0640572f172",
+    "provider_matrix:list_config_entries": "25b1881a7d6c1198",
     "provider_matrix:list_config_flows": "d310f5dd8a70b58f",
     "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
     "provider_matrix:list_dashboards": "7b99c8276b65fdff",
@@ -8068,9 +8068,9 @@
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
     "provider_matrix:list_services": "ccad9f364543778c",
     "provider_matrix:list_themes": "94bc3885d28a76d6",
-    "provider_matrix:list_todo_lists": "cfb064076eeda6a9",
+    "provider_matrix:list_todo_lists": "99b9c22f25c257af",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
-    "provider_matrix:list_zones": "fb74c67e3c291118",
+    "provider_matrix:list_zones": "07c6420a45b64482",
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
     "provider_matrix:search_entities": "3182271b806aa7b6",
     "provider_matrix:search_services": "486f6d5fa8212689",
