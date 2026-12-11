@@ -13,11 +13,13 @@ synthetic; no live Home Assistant.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
@@ -28,6 +30,7 @@ from ha_mcp_engineering.errors import GovernanceError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.incident_logs.cursor import CursorCodec  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
+from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.tools import native_reads as tool_module  # noqa: E402
 
@@ -193,6 +196,55 @@ class ThemeDefaultsTests(ThemeBase):
         self.values[THEMES] = reply([f"T{index:05d}" for index in range(core.MAX_ITEMS + 1)])
         with self.assertRaises(GovernanceError):
             await self.run_list()
+
+
+class ThemeAuthorityTests(ThemeBase):
+    """HAMCP621-R1-01 (a): the lease refusals send no ``frontend/get_themes``."""
+
+    async def assertRefusedBeforeDispatch(self):
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_list()
+        self.assertRefused("authority_unavailable", error)
+        self.assertEqual(self.calls, [])
+
+    async def test_anonymous_caller_is_refused(self):
+        self.telemetry.caller_id = "anonymous"
+        await self.assertRefusedBeforeDispatch()
+
+    async def test_degraded_core_gate_is_refused(self):
+        for requirement in contracts.THEMES.requirements:
+            with self.subTest(requirement):
+                self.core.unavailable = {requirement}
+                await self.assertRefusedBeforeDispatch()
+
+    async def test_denied_dispatch_authorizer_is_refused(self):
+        self.authorized = False
+        await self.assertRefusedBeforeDispatch()
+
+
+class ThemePolicyGateTests(unittest.TestCase):
+    """HAMCP621-R1-01 (b): the no-fallback gate, with the weakened decisions the registry lists use."""
+
+    def test_the_real_decision_allows_the_read(self):
+        self.assertTrue(routing.native_list_policy_allows_read("list_themes"))
+
+    def test_the_gate_refuses_every_weakened_decision(self):
+        other_capability = next(capability for capability in routing.ProviderCapability
+                                if capability != routing.ProviderCapability.CONFIGURATION_DEFINITIONS)
+        weakened = {
+            "other_capability": {"capability": other_capability},
+            "delegated_route": {"route": routing.CapabilityRoute.STANDARD_MCP_PREFERRED},
+            "other_provider": {"preferred_provider": "ha_mcp"},
+            "fallback_provider": {"fallback_providers": ("ha_mcp",)},
+            "direct_fallback": {"explicit_direct_fallback_allowed": True},
+        }
+        allowed = routing.routing_for_tool("list_themes")
+        for label, change in weakened.items():
+            decision = dataclasses.replace(allowed, **change)
+            with self.subTest(change=label), \
+                    patch.object(routing, "routing_for_tool", return_value=decision) as routed:
+                self.assertFalse(routing.native_list_policy_allows_read("list_themes"))
+                routed.assert_called_once_with("list_themes")
 
 
 class OtherListsUnchangedTests(ZoneBase):
