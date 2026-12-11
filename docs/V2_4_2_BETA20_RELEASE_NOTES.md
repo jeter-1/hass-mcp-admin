@@ -19,10 +19,11 @@ branch is merged and none is open. `release/2.16.0` is not on `main`, no tag
 or image exists for it, and Josh has not deployed it.
 
 This release does not remove ha-mcp. ha-mcp 9.2.0 stays installed and
-delegated reads stay behind the Engineering endpoint. The earlier plan to
-remove it in 2.16 was narrowed (D4 "Design", D74, D81): the add-on build, the
-remaining delegated reads and the uninstall move to 2.17. ha-mcp 9.4.0 and
-the `ha_mcp_tools` component stay held.
+delegated reads stay behind the Engineering endpoint. The ha-mcp uninstall was
+always a 2.17 step (D3, D7). In 2.16 the read retirement was narrowed to reads
+whose native twin is equal or better (D74, D81); the add-on build and the
+remaining reads move to 2.17. ha-mcp 9.4.0 and the `ha_mcp_tools` component
+stay held.
 
 ## Before you upgrade
 
@@ -33,7 +34,8 @@ the `ha_mcp_tools` component stay held.
 - **Plans prepared before the upgrade.** An un-dispatched plan for a reload,
   a Home Assistant restart or a backup create (HAMCP-644, #665) and a plan
   for `control_fan`, `control_power` or `control_helper` (HAMCP-638, #670)
-  must be planned again. Receipts already written stay readable; an old
+  must be planned again. A dashboard-save plan made before the change is
+  refused (HAMCP-641, #684). Receipts already written stay readable; an old
   fan-contract receipt is readable but not re-dispatchable
   (`fan_contract_retired`).
 - **Backup needs a backup password.** A Core with no default backup password
@@ -151,7 +153,9 @@ Not in this build (planned for 2.17 unless stated):
     A default dashboard with no listed row reads mode `unknown` at the
     pre-read and is refused; the write path refuses it by name
     (`dashboard_default_not_updatable`). The BestPracticeKey step is removed;
-    `dashboard_integrity_analysis` stays the content check.
+    `dashboard_integrity_analysis` stays the content check. The 55,000-byte
+    save limit is kept. The profile states that rollback is unavailable.
+    Relay evidence against the real image is CI-only (the exact-image lanes).
 - **Native reads for what ha-mcp served (HAMCP-645, HAMCP-601, HAMCP-640,
   HAMCP-642, HAMCP-621; #666, #667, #674, #675, #677, #668, #688).** Twelve
   new native tools (Tool catalog). Parity is judged on data (fields, caps,
@@ -181,11 +185,22 @@ Not in this build (planned for 2.17 unless stated):
   and the native `domain.service` key (under a non-English language the
   English Core text no longer matches), a service gains `description: ""`
   when nothing else supplies one, and the reply carries
-  `translations: {language, status}`. It costs exactly two Core reads.
+  `translations: {language, status}`. It costs exactly two Core reads. The
+  facilitator's `source_coverage` stays `complete` while
+  `translations.status` is `partial` or `unavailable` (#687).
+  `render_template` worst case is `seconds + 5 * grace`. A residual remains:
+  a Core preflight that outlasts the command's own timeout (a stalled Core)
+  can still register a template subscription after the connection closes.
+  Passing any template through and redacting the reply is the architect's
+  ruling under D26, not Josh's words. The evidence for R683-02 is Cursor's
+  mutation-only pass on the Codex-reviewed head (D72), not a Codex READY
+  (#683).
 - **Matter diagnostics opt-in (HAMCP-673, #686; D32, D75).** `list_devices`
   gains `include_matter_diagnostics` (default false, boolean only). On an exact
   `device_id` or `entity_id` lookup it adds `matter_diagnostics` for that one
-  node, read once. Thread mesh-local addresses are withheld. It reverses
+  node, read once. Per D46 ("Matter and  ssid leave it") `mac_address` and a
+  Wi-Fi `network_name` (the SSID) are returned. Thread mesh-local addresses
+  are withheld; fabric and vendor names are capped and sanitized. It reverses
   Josh's 2026-11-08 Matter exclusion for this purpose only. The opt-in is on
   `list_devices` and not on a new `get_device` tool, an architect ruling under
   D32 and D74 that Josh was informed of.
@@ -266,7 +281,7 @@ native twin still differs (HAMCP-652; D74, D77, D81):
 
 | Delegated read | Why it stays |
 | --- | --- |
-| `ha_get_system_health` | radio health and theme names are not native yet (2.17 radio-health build; D7, D57) |
+| `ha_get_system_health` | radio health is not native yet (2.17 radio-health build; D7, D57); theme names are native in `list_themes` (#688) |
 | `ha_config_list_helpers` | person and config-flow helpers (template, group, utility_meter, "all") are not listed natively |
 | `ha_get_device` | Matter node diagnostics and ieee/mqtt/bridge fields have no native device read |
 | `ha_config_get_calendar_events` | native twin omits uid, rrule, recurrence_id, status |
@@ -316,6 +331,12 @@ Josh's words and are labelled where this document mentions them.
   reader method and the core reads.
 - D34, "Q-W A A"; D40, "QAA 3 yea": a narrow third review round; the standing
   rule of one narrow extra Cursor round for an unresolved High.
+- D65, "Qam yes": the `f3_runtime/registry.py` dashboard registration entry
+  moves to native values for #684. D67, "Q-AO yes", and D69, "Q-AQ b": one
+  narrow third and one narrow fourth Codex round on #684. D68, "Q-AP a", and
+  D70, "A": one narrow third and one narrow fourth Codex round on #683
+  (R683-01 to R683-03, then R683-02 only). D73, "Q-AV yes": the tip merge
+  that put #684 into #683.
 - D36, "Qy b", D41, "Qab b", D44, "Q-AC b", D48, "Q-AH a, all 9", D71, "Qas b",
   D72, "Q-AT b": mutation-assurance closures for the Codex-reviewed pull
   requests (see the acceptance, section 1).
@@ -334,7 +355,9 @@ Josh's words and are labelled where this document mentions them.
   "Q-AW yes all 4": the retirement scope and the three small builds.
   D76, "Qax a": a text-only trim of the capability matrix. D77, "QAZ a": the
   canary stays. D78, "Q-AY yes".
-- D79, "Yes", D80, "Qbb a": the HAMCP-689 lease sweep is recorded, not fixed,
+- D79, "Yes", authorized a fix of the two gaps introduced by #665. D80, "Qbb
+  a", moved them to 2.17 (HAMCP-695) once the fix proved to need a new Core
+  profile. D79 is not used: the HAMCP-689 lease sweep is recorded, not fixed,
   in 2.16.
 - D81, "Qb-C a": `ha_eval_template`, `ha_list_services` and `ha_get_state`
   stay delegated in 2.16. D82, "Yes": file a 2.17 row for real-Core coverage of
@@ -391,8 +414,14 @@ Josh's words and are labelled where this document mentions them.
   fallback to ha-mcp.
 - **Bounds.** Group, zone, scene and person-tracker members cap at 1000;
   label and category text caps at 8192 characters (#667). Names of bounded
-  fields are in the replies. Known limits of the reader: unredacted
-  `diagnostics`, uncapped `error_code`, and a 4096 held-string limit.
+  fields are in the replies.
+- **CI acceptance script (HAMCP-652, #689).**
+  `scripts/exact_image_read_gateway_acceptance.py` leaves `diagnostics`
+  unredacted and `error_code` uncapped, and holds strings to 4096 characters
+  (no current call site). The real-image lanes verify retired-read counts (17
+  exposed, 9 retired read routes withheld); the exact names are pinned by unit
+  and acceptance tests. Four CI-only lane failures were fixed across pushes
+  before #689 merged.
 - **Core evidence workflow.** The `handoff` job's reduced permission (no
   `actions: write`) is not exercised in CI, because that job is skipped on
   pull requests. Its first real exercise is the first scheduled run on `main`

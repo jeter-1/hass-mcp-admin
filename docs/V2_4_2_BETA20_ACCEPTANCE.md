@@ -66,11 +66,8 @@ this build".
 Each item pull request merged with its own `validate` run green on the merged
 head. Pull requests into `release/2.16.0` run the Fast checks and CI under the
 `release/*` base exception in `AGENTS.md`, with no per-item Evidence. #654,
-#655 and #656 had base `main`; their runs are listed the same way. Reviewer
-identities, review rounds, reviewed heads and the commits after each review
-come from the register rows and review copies in the owner's handoff store and
-are not repeated here; the final release pull request binds them. Review
-record: **pending**.
+#655 and #656 had base `main`; their runs are listed the same way. The review
+record follows the table.
 
 | PR | Item | Merged head | Merge commit | `validate` run |
 | --- | --- | --- | --- | --- |
@@ -111,16 +108,72 @@ record: **pending**.
 | #688 | HAMCP-621 native list_themes | `3106bd24` | `7e04f0f6` | 48690173777 |
 | #689 | HAMCP-652 retire delegated reads | `f82df45a` | `b66e63aa` | 48730555332 |
 
+### Review record
+
+One reviewer per pull request for its whole life. Cursor means grok-4.7-xhigh-fast
+through the hardened launcher; Codex is the reviewer of record only where a
+real security control was at stake, and the model is in each review copy.
+CR is CHANGES_REQUIRED and RWFU is READY_WITH_FOLLOW_UP. "Change after the last
+review" lists what the merged head holds beyond the last reviewed head, apart
+from the tip of `release/2.16.0` merged in. A check by the architect or the
+orchestrator is a self-family check, not independent review. The source is the
+review copies and ready notes in the owner's handoff store; "not recorded"
+means those files say nothing, not that no one looked. Nothing here records a
+READY from the reviewer of record for #659, #661, #665, #671, #683 or #684;
+the closures are in the exceptions below.
+
+| PR | Reviewer of record | Rounds | Last reviewed head | Change after the last review | Who checked it |
+| --- | --- | --- | --- | --- | --- |
+| #654 | Cursor | r1 CR, r2 RWFU | `c2b0c353` | none | n/a |
+| #655 | Cursor | r1 RWFU | `e484eb63` | none | n/a |
+| #656 | Cursor | r1 CR, r2 READY | `7629786d` | none | n/a |
+| #657 | Codex | r1 CR, r2 READY | `8ba0b1bc` | docs only: D50-D55 recorded (78caa651), two tip merges (auto-clean) | architect, self-family; the decisions sections were not re-reviewed |
+| #658 | Codex | r1 CR, r2 RWFU | `3293a93d` | docs only: D56 recorded (85eeb2bd), wording aligned (03a6c2fc), three tip merges (one hand-resolved in `docs/README.md`) | architect, self-family; not re-reviewed |
+| #659 | Cursor | r1 CR, r2 CR (round 2 of 2) | `04baac26` | docs only: r2 findings fixed (20749ccd), D57-D62 recorded (47f4b2b0), tip merges (one hand-resolved in `docs/README.md`) | architect, self-family; no READY on file |
+| #660 | Cursor | r1 READY | `aeb31d9e` | base merge only (auto-clean) | architect, checked |
+| #661 | Cursor | r1 CR, r2 CR (round 2 of 2) | `22cc6fba` | docs only: r2 findings fixed (1c97d888) | architect, self-family; no READY on file |
+| #662 | Cursor | r1 RWFU | `c1fa5f19` | docs and test only (f556ddfc), base merge auto-clean | architect, self-family; not re-reviewed |
+| #663 | Cursor | r1 CR, r2 READY | `c6262d55` | none | n/a |
+| #664 | Cursor | r1 CR, r2 READY | `7918b6a6` | none | n/a |
+| #665 | Codex (Cursor mutation-only passes) | r1 CR, r2 CR, r3 BLOCKED on independent mutation evidence | `0a783649` | tests only (5cd7f6c2, D41, nine mutants) and two tip merges (one hand-resolved in matrix docs, `errors.py` name union and four test files) | architect, self-family; merges recomputed; the Cursor mutation re-run on c6d233dc reports all nine mutants killed |
+| #666 | Cursor | r1 CR, r2 READY | `240f2fe7` | base merge only (auto-clean) | architect, checked |
+| #667 | Cursor | r1 CR, r2 CR, r3 READY (owner-authorized extra round, D34) | `2bac67f7` | none | n/a |
+| #668 | Cursor | r1 CR, r2 READY | `f678a614` | base merge only, hand-resolved in the two matrix docs | architect: no source change beyond the automatic merge |
+| #669 | Cursor | r1 READY | `391ab460` | none | n/a |
+| #670 | Cursor | r1 CR, r2 CR, r3 READY (owner-authorized extra round, D39/D40) | `005b8cf1` | base merge only, hand-resolved in `ci/version-gate-allowlist.json` and the two matrix docs | architect: no source change |
+| #671 | Codex (Cursor mutation-only passes) | r1 CR, r2 BLOCKED on mutation verification | `05893bf4` | tests only (445a0c2a, 98ecabc9; D36, D44, D48) and one tip merge hand-resolved in `tests/test_hamcp537_config_files.py` | not recorded |
+| #672 | Cursor | r1 CR, r2 RWFU | `5829b35a` | tool-description text and two tests (4a295d0f), tip merge hand-resolved in a test file | architect, self-family (D45); no Cursor round |
+| #673 | Cursor | r1 READY | `605bb997` | none | n/a |
+| #674 | Cursor | r1 CR, r2 READY | `6c845668` | base merge only, hand-resolved in the two matrix docs | architect: no source change |
+| #675 | Cursor | r1 RWFU | `ccdf253e` | a docstring, a doc and a test (0fd850ef) and tip merges (one hand-resolved in `core_reads.py` and one test) | architect, self-family; the hand merge is a pure union |
+| #676 | Cursor | r1 READY | `7910a877` | none | n/a |
+| #677 | Cursor | r1 CR, r2 RWFU | `385a94be` | one docstring (68694b3f) and a tip merge hand-resolved in matrix docs, `capabilities.py` (4 lines in its own rows) and test count literals | architect, verified |
+| #678 | Cursor | r1 READY | `8b7dbb9b` | none | n/a |
+| #679 | Cursor | r1 CR, r2 READY | `e714bbfa` | base merge only (auto-clean) | not recorded |
+| #680 | Cursor | r1 READY | `b09c2a6d` | base merge only (auto-clean) | not recorded |
+| #681 | Cursor | r1 RWFU | `3d1b6ab6` | docs and tests, plus a comment-only source edit (7b9f923b) | not recorded |
+| #682 | Cursor | r1 CR, r2 RWFU | `67614c8f` | docs and tests only (89a94714) | not recorded |
+| #683 | Codex (Cursor mutation-only pass) | r1 CR, r2 CR, r3 CR, r4 BLOCKED on mutation evidence | `96585159` | base merges only (one hand-resolved in `docs/READ_COVERAGE_MATRIX.md`) | architect recomputed the merge: identical to the automatic merge |
+| #684 | Codex | r1 CR, r2 CR, r3 CR, r4 CR (test-coverage High R3-M1 open) | `00b55233` | tests only (93c77fa1, D71) and an auto-clean tip merge | architect and orchestrator, self-family; D71 |
+| #685 | Cursor | r1 RWFU | `d080ff6b` | tests only (374bdb27) | not recorded |
+| #686 | Cursor | r1 CR, r2 RWFU | `a19db435` | none | n/a |
+| #687 | Cursor | r1 RWFU | `47c250b4` | docs and one test (97128590), comment-only source edits (25cf557c, D78), tip merge hand-resolved in matrix docs and two tests | architect, verified; orchestrator AST check: comment-only |
+| #688 | Cursor | r1 CR, r2 READY | `3106bd24` | none | n/a |
+| #689 | Cursor | r1 RWFU, r2 READY | `f82df45a` | none | n/a |
+
 ### Owner-accepted exceptions
 
 - **Mutation assurance closed by a separate Cursor pass.** The Codex-reviewed
   #665, #671, #683 and #684 ended a Codex round BLOCKED or
   CHANGES_REQUIRED on mutation assurance or coverage. They were closed by the
-  owner decisions D36 and D41 (#665), D36, D44 and D48 (#671), D72 (#683) and
-  D71 (#684), with Codex still the reviewer of record. They are not recorded as
-  READY.
-- **Docs-only follow-ups.** Review-closure basis for #659 and #661 (each ended a
-  second round CHANGES_REQUIRED): **pending confirmation** from the architect.
+  owner decisions D36 and D41 (#665), D36, D44 and D48 (#671), D68, D70 and D72
+  (#683) and D67, D69 and D71 (#684), with Codex still the reviewer of record.
+  They are not recorded as READY.
+- **Docs-only follow-ups.** #659 and #661 each ended a second Cursor round
+  CHANGES_REQUIRED, both on docs findings. The corrections landed after the
+  review (#659: 20749ccd; #661: 1c97d888) and the architect checked them as a
+  self-family check, with no delta round. There is no READY from the reviewer
+  of record for either.
 - **Class sweep (HAMCP-689, D79, D80).** Ten delegated-read lease paths: four
   leased by a nested acquire, six declaration gaps scheduled for 2.17. None is
   fixed in 2.16.
