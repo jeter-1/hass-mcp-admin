@@ -170,6 +170,8 @@ def _kind_valid(kind: str, value: Any) -> bool:
         return value is None or type(value) is int
     if kind == c.OPTIONAL_BOOL:
         return value is None or type(value) is bool
+    if kind == c.OPTIONAL_MAPPING:
+        return value is None or type(value) is dict
     raise AssertionError(kind)
 
 

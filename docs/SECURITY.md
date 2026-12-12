@@ -1955,6 +1955,14 @@ path, Supervisor call, upstream route, fallback or write path.
   withheld. From the states only the entity id and state are used: no
   attribute, friendly name or entity sample is returned. Areas are returned
   by id with a count; no area or device name is returned.
+  2.17.0 (HAMCP-684) adds Core's `state` to `get_config`'s reduction and
+  returns, from `get_overview` only and sanitized: each area's name, a
+  repair's `learn_more_url` and `translation_placeholders` (a mapping beyond
+  16 text-to-text entries or 512 characters is omitted and named; past
+  4,096 characters in all, omitted and counted as truncated), and, opt-in
+  (`include_entities`), each entity's id, `friendly_name` and state. No
+  other attribute and no device name is returned. `list_repairs` returns
+  neither repair field.
 - **Authority.** Admission is `core.basic_rest_read`,
   `core.basic_websocket_read`, `core.non_device_registry_read` and
   `core.direct_device_registry_read`, under the request's Core lease. A

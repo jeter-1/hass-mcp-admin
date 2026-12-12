@@ -687,8 +687,10 @@ async def get_overview(
     entities first, first 100). area_analysis lists each registry area's
     area_id, name and entity count (first 100 by area_id), with
     unassigned_entity_count. repairs lists the repair issues that are not
-    ignored (first 50), with learn_more_url, repair_count and
-    dismissed_repair_count. updates counts the update entities that are on,
+    ignored (first 50), with learn_more_url and translation_placeholders
+    (at most 16 text entries; an oversized one is omitted and named in
+    invalid_fields, or past 4096 characters in all counted as truncated),
+    repair_count and dismissed_repair_count. updates counts the update entities that are on,
     with their entity_ids (first 64). include_entities adds entities: each
     entity's entity_id, friendly_name (null when it has none) and state, in
     entity_id order; domains (comma separated, e.g. "light,sensor", up to

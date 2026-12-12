@@ -1,5 +1,6 @@
 """HAMCP-684: ``get_overview`` returns the area name, Core's state, a repair's
-``learn_more_url`` and, opt-in, the entities of each domain.
+``learn_more_url`` and ``translation_placeholders`` and, opt-in, the
+entities of each domain.
 
 Release 2.17.0 plan row B7 (D2, nothing lost): the fields ha-mcp 9.2.0
 ``ha_get_overview`` returns that the cautious native overview withheld. The
@@ -11,7 +12,7 @@ overview repeated above each page; ``domains`` keeps only those domains'
 entities and requires ``include_entities``.
 
 Fixtures model Home Assistant Core 2026.12.2 (``get_config`` ``state``,
-``repairs/list_issues`` ``learn_more_url``). Everything is synthetic; no live
+``repairs/list_issues`` ``learn_more_url`` and ``translation_placeholders``). Everything is synthetic; no live
 Home Assistant.
 """
 
@@ -25,7 +26,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
-from tests.test_hamcp591_native_lists import ID_SECRET, SECRET, registry_row, state  # noqa: E402
+from tests.test_hamcp591_native_lists import BUDGET, ID_SECRET, SECRET, registry_row, state  # noqa: E402
 from tests.test_hamcp591_native_overview import (  # noqa: E402
     AREAS, CONFIG, ENTITIES, ISSUE_A, ISSUES, NEEDLES, OverviewBase, area, issue, overview_states,
 )
@@ -33,6 +34,7 @@ from ha_mcp_engineering.errors import ErrorCode, GovernanceError  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search import core_reads  # noqa: E402
+from ha_mcp_engineering.native_reads.service import _compact  # noqa: E402
 from ha_mcp_engineering.tools.native_reads import OVERVIEW_CURSORS, REPAIR_CURSORS  # noqa: E402
 
 OVERVIEW = contracts.OVERVIEW
@@ -173,6 +175,164 @@ class LearnMoreUrlTests(Base):
         # A bad url is the projection's drift (the row field is declared), but
         # list_repairs never names a field it does not return.
         self.assertEqual([row["invalid_fields"] for row in reply["repairs"]], [[], []])
+
+
+def sized(chars):
+    """One placeholder mapping of exactly ``chars`` characters of compact JSON."""
+
+    value = {"k": "x" * (chars - len('{"k":""}'))}
+    assert len(_compact(value)) == chars
+    return value
+
+
+class PlaceholderTests(Base):
+    async def test_the_placeholders_are_returned_with_their_repair(self):
+        reply = await self.read()
+        self.assertEqual([row["translation_placeholders"] for row in reply["repairs"]],
+                         [{"name": NEEDLES["placeholder"]}] * 2)
+        self.assertNotIn("repairs.translation_placeholders", reply["withheld"])
+        self.assertPartial(reply, set())
+
+    async def test_null_is_null_and_absent_is_not_drift(self):
+        absent = dict(ISSUE_A)
+        del absent["translation_placeholders"]
+        self.values[ISSUES] = {"issues": [absent, issue("synthetic", "synthetic_null", translation_placeholders=None),
+                                          issue("synthetic", "synthetic_empty", translation_placeholders={})]}
+        reply = await self.read()
+        self.assertNotIn("translation_placeholders", reply["repairs"][0])
+        self.assertIsNone(reply["repairs"][1]["translation_placeholders"])
+        self.assertEqual(reply["repairs"][2]["translation_placeholders"], {})
+        self.assertEqual(reply["invalid_fields"], [])
+        self.assertPartial(reply, set())
+
+    async def test_a_mapping_outside_the_bound_is_withheld_and_named_and_the_issue_kept(self):
+        many = {f"k{index:02d}": "v" for index in range(contracts.MAX_REPAIR_PLACEHOLDERS + 1)}
+        for value in ([], "synthetic", 7, True, {"k": 1}, {"k": None}, {"k": {"n": "v"}}, {"k": ["v"]}, {1: "v"},
+                      many, sized(contracts.MAX_REPAIR_PLACEHOLDER_CHARS + 1)):
+            with self.subTest(value=str(value)[:40]):
+                self.values[ISSUES] = {"issues": [issue("synthetic", "synthetic_bad", translation_placeholders=value),
+                                                  ISSUE_A]}
+                reply = await self.read()
+                self.assertNotIn("translation_placeholders", reply["repairs"][0])
+                self.assertEqual(reply["repairs"][0]["issue_id"], "synthetic_bad")
+                self.assertEqual(reply["repairs"][1]["translation_placeholders"], {"name": NEEDLES["placeholder"]})
+                self.assertEqual(reply["invalid_fields"], ["repairs[0].translation_placeholders"])
+                self.assertIn("field_drift", reply["partial_reasons"])
+
+    async def test_a_mapping_at_the_bound_is_returned(self):
+        most = {f"k{index:02d}": "v" for index in range(contracts.MAX_REPAIR_PLACEHOLDERS)}
+        for value in (most, sized(contracts.MAX_REPAIR_PLACEHOLDER_CHARS)):
+            with self.subTest(size=len(_compact(value))):
+                self.values[ISSUES] = {"issues": [issue("synthetic", "synthetic_most", translation_placeholders=value)]}
+                reply = await self.read()
+                self.assertEqual(reply["repairs"][0]["translation_placeholders"], value)
+                self.assertEqual(reply["invalid_fields"], [])
+                self.assertPartial(reply, set())
+
+    async def test_a_secret_in_a_key_or_value_is_redacted(self):
+        for value in ({"host": f"synthetic-{SECRET}"}, {f"synthetic_{SECRET}": "v"}):
+            with self.subTest(key=next(iter(value))[:9]):
+                self.values[ISSUES] = {"issues": [
+                    issue("synthetic", "synthetic_secret", translation_placeholders=value)]}
+                reply = await self.read()
+                self.assertNotIn(SECRET, json.dumps(reply))
+                self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+    async def test_the_returned_mappings_share_the_total_in_core_order(self):
+        # Eight mappings at the per-repair bound fill the total exactly; from
+        # the first past it on, each is omitted and counted, a null is kept.
+        per = contracts.MAX_REPAIR_PLACEHOLDER_CHARS
+        fill = contracts.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS // per
+        self.assertEqual(fill * per, contracts.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS)
+        values = [sized(per)] * fill + [{"k": "v"}, None, {}]
+        self.values[ISSUES] = {"issues": [issue("synthetic", f"synthetic_{index:02d}", translation_placeholders=value)
+                                          for index, value in enumerate(values)]}
+        reply = await self.read()
+        self.assertEqual([row.get("translation_placeholders", "omitted") for row in reply["repairs"]],
+                         [sized(per)] * fill + ["omitted", None, "omitted"])
+        self.assertEqual(reply["redaction"]["truncated_field_count"], 2)
+        self.assertEqual(reply["invalid_fields"], [])
+        self.assertPartial(reply, {"truncated_text"})
+
+    async def test_a_reply_at_every_cap_with_the_largest_mappings_fits(self):
+        # The CapTests house, each repair at the per-repair bound: the total
+        # keeps the reply under the budget instead of refusing it.
+        rows = [state(f"synthetic_integration_domain_{index:03d}.synthetic", "unknown") for index in range(101)]
+        rows += [state(f"update.synthetic_long_update_entity_object_id_{index:03d}", "on") for index in range(65)]
+        self.values["/states"] = rows
+        self.values[ENTITIES] = []
+        self.values[AREAS] = [{**area(f"synthetic_long_area_identifier_{index:03d}"),
+                               "name": f"Synthetic Long Area Display Name {index:03d}"} for index in range(101)]
+        largest = {f"k{index:02d}": "v" * 20 for index in range(contracts.MAX_REPAIR_PLACEHOLDERS)}
+        self.assertLessEqual(len(_compact(largest)), contracts.MAX_REPAIR_PLACEHOLDER_CHARS)
+        self.values[ISSUES] = {"issues": [
+            issue("synthetic_integration_domain", f"synthetic_long_repair_issue_identifier_{index:03d}",
+                  translation_key="synthetic_long_translation_key_for_a_repair", breaks_in_ha_version="2027.12.0",
+                  issue_domain="synthetic_integration_domain", is_fixable=True,
+                  learn_more_url="https://synthetic.invalid/integrations/synthetic_integration_domain/"
+                                 "#synthetic-long-repair-anchor",
+                  translation_placeholders=largest)
+            for index in range(51)]}
+        reply = await self.read()
+        kept = contracts.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS // len(_compact(largest))
+        self.assertEqual(sum("translation_placeholders" in row for row in reply["repairs"]), kept)
+        self.assertEqual(reply["redaction"]["truncated_field_count"], contracts.MAX_REPAIRS - kept)
+        self.assertIn("truncated_text", reply["partial_reasons"])
+        page = await self.read_entities()
+        # 53,090 of 55,904 measured, and an entity page still holds 20 rows.
+        self.assertGreaterEqual(len(page["entities"]), 10)
+        self.assertLess(len(service._compact(reply)), BUDGET)
+
+    async def list_repairs(self):
+        request = contracts.validate_list_arguments({}, contracts.REPAIRS)
+        return await service.list_repairs(request, session_factory=self.factory,
+                                          known_secrets=(SECRET, ID_SECRET), codec=REPAIR_CURSORS,
+                                          budget=100_000)
+
+    async def test_list_repairs_never_returns_them_and_does_not_need_them(self):
+        reply = await self.list_repairs()
+        self.assertNotIn(NEEDLES["placeholder"], json.dumps(reply))
+        absent = dict(ISSUE_A)
+        del absent["translation_placeholders"]
+        self.values[ISSUES] = {"issues": [absent, issue("synthetic", "synthetic_bad", translation_placeholders=7)]}
+        reply = await self.list_repairs()
+        self.assertEqual(len(reply["repairs"]), 2)
+        self.assertNotIn("translation_placeholders", json.dumps(reply))
+        self.assertEqual([row["invalid_fields"] for row in reply["repairs"]], [[], []])
+        self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
+
+
+class KindTests(unittest.TestCase):
+    """D12 J3 limit: one new ``_kind_valid`` kind, at one field."""
+
+    def test_the_kind_is_used_at_exactly_one_field(self):
+        self.assertEqual([(row, field) for row, fields in core.ROW_FIELDS.items()
+                          for field, kind in fields.items() if kind == core.OPTIONAL_MAPPING],
+                         [("repair_issues", "translation_placeholders")])
+
+    def test_the_runtime_names_the_kind_only_where_it_is_defined_used_and_checked(self):
+        package = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
+        found = {}
+        for path in sorted(package.rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            count = text.count("OPTIONAL_MAPPING") + text.count('"mapping|None"')
+            if count:
+                found[path.relative_to(package).as_posix()] = count
+        # The definition (name and literal), the one row field, and the check.
+        self.assertEqual(found, {"search/core_contracts.py": 3, "search/core_reads.py": 1})
+
+    def test_the_kind_accepts_null_or_a_dict_only(self):
+        for value in (None, {}, {"k": "v"}):
+            self.assertTrue(core_reads._kind_valid(core.OPTIONAL_MAPPING, value))
+        for value in ([], (), "", "k", 0, False, ["k", "v"]):
+            with self.subTest(value=value):
+                self.assertFalse(core_reads._kind_valid(core.OPTIONAL_MAPPING, value))
+
+    def test_the_projection_checks_it(self):
+        raw = {"issues": [dict(ISSUE_A, translation_placeholders=[])]}
+        result = core_reads.project_repair_issues(raw)
+        self.assertIs(result.value[0]["translation_placeholders"], core_reads.INVALID)
+        self.assertIn("field_drift", result.partial)
 
 
 class EntityPageTests(Base):
@@ -322,13 +482,15 @@ class ContractTests(unittest.TestCase):
     def test_the_withheld_names(self):
         self.assertEqual(contracts.OVERVIEW_WITHHELD, (
             "ai_insights", "area_analysis.domains", "domain_stats.entities.name", "domain_stats.states_summary",
-            "ha_mcp_update", "pagination", "repairs.translation_placeholders", "system_info.base_url",
+            "ha_mcp_update", "pagination", "system_info.base_url",
             "system_summary.filtered_domains", "system_summary.total_services"))
 
     def test_the_new_row_fields(self):
         self.assertEqual(core.ROW_FIELDS["core_config"]["state"], core.STR)
         self.assertEqual(core.ROW_FIELDS["repair_issues"]["learn_more_url"], core.OPTIONAL_STR)
         self.assertIn("learn_more_url", core.OPTIONAL_FIELDS["repair_issues"])
+        self.assertEqual(core.ROW_FIELDS["repair_issues"]["translation_placeholders"], core.OPTIONAL_MAPPING)
+        self.assertIn("translation_placeholders", core.OPTIONAL_FIELDS["repair_issues"])
         self.assertNotIn("state", core.OPTIONAL_FIELDS.get("core_config", frozenset()))
 
     def test_the_overview_contract(self):

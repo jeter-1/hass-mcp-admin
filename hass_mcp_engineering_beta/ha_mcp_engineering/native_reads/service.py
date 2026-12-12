@@ -1698,7 +1698,8 @@ def _repairs(issues, invalid: set[str]) -> tuple[list[dict], int]:
         kept = {}
         for field_name, value in issue.items():
             if value is INVALID or (field_name == "severity" and value is not None
-                                    and value not in c.REPAIR_SEVERITIES):
+                                    and value not in c.REPAIR_SEVERITIES) or (
+                    field_name == "translation_placeholders" and not _placeholders_valid(value)):
                 if position < c.MAX_REPAIRS:
                     # Only a returned issue's fields are named.
                     invalid.add(f"repairs[{position}].{field_name}")
@@ -1706,6 +1707,33 @@ def _repairs(issues, invalid: set[str]) -> tuple[list[dict], int]:
                 kept[field_name] = value
         active.append(kept)
     return active, dismissed
+
+
+def _placeholders_valid(value) -> bool:
+    """HAMCP-684: null, or at most ``MAX_REPAIR_PLACEHOLDERS`` text-to-text
+    entries within ``MAX_REPAIR_PLACEHOLDER_CHARS`` of compact JSON."""
+
+    if value is None:
+        return True
+    return (len(value) <= c.MAX_REPAIR_PLACEHOLDERS
+            and all(type(key) is str and type(item) is str for key, item in value.items())
+            and len(_compact(value)) <= c.MAX_REPAIR_PLACEHOLDER_CHARS)
+
+
+def _bound_placeholders(repairs: list[dict], tally: _Tally) -> None:
+    """HAMCP-684: the returned repairs' ``translation_placeholders`` share
+    ``MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS``; from the first past it on, each
+    is omitted and counted as truncated text."""
+
+    used = 0
+    for row in repairs:
+        value = row.get("translation_placeholders")
+        if value is None:
+            continue
+        used += len(_compact(value))
+        if used > c.MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS:
+            del row["translation_placeholders"]
+            tally.truncated += 1
 
 
 def _overview_entity(_entity_id: str, row) -> tuple[dict, list[str], set[str]]:
@@ -1825,6 +1853,8 @@ async def get_overview(request: c.ListRequest, *, session_factory: Callable[[tup
             reasons.add("repairs_truncated")
 
     tally = _Tally()
+    if repairs:
+        _bound_placeholders(repairs, tally)
     listing = None
     if listed:
         shown_domains = None if wanted is None else frozenset(wanted.split(","))

@@ -236,6 +236,10 @@ class OverviewLearnMore(LeaseGuard, overview_fields_suite.LearnMoreUrlTests):
     TOOL = "get_overview"
 
 
+class OverviewPlaceholders(LeaseGuard, overview_fields_suite.PlaceholderTests):
+    TOOL = "get_overview"
+
+
 class OverviewEntityPages(LeaseGuard, overview_fields_suite.EntityPageTests):
     TOOL = "get_overview"
 

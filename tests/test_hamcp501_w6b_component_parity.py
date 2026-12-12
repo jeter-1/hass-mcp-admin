@@ -756,8 +756,8 @@ class ContractTests(unittest.TestCase):
             "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
             # HAMCP-591: a YAML dashboard resource has no ``id``.
             "dashboard_resources": frozenset({"id"}),
-            # HAMCP-684: only get_overview returns it.
-            "repair_issues": frozenset({"learn_more_url"})})
+            # HAMCP-684: only get_overview returns them.
+            "repair_issues": frozenset({"learn_more_url", "translation_placeholders"})})
 
     def test_the_cited_pins_agree(self):
         golden = json.loads(GOLDEN.read_text(encoding="utf-8"))["source"]

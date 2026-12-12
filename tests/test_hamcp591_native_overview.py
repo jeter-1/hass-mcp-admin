@@ -77,9 +77,10 @@ NEEDLES = {
     "placeholder": "Synthetic-Placeholder-Needle",
     "error": "Synthetic-Error-Needle",
 }
-# HAMCP-684: Core's state, the area name and a repair's learn_more_url are
-# returned too.
-RETURNED_NEEDLES = ("location_name", "time_zone", "language", "core_state", "area_name", "learn_more_url")
+# HAMCP-684: Core's state, the area name and a repair's learn_more_url and
+# translation_placeholders are returned too.
+RETURNED_NEEDLES = ("location_name", "time_zone", "language", "core_state", "area_name", "learn_more_url",
+                    "placeholder")
 # The ``get_config`` keys ``system_info`` returns beside the version.
 CONFIG_KEYS = ("location_name", "time_zone", "language", "state")
 LATITUDE = 12.3456789
@@ -255,7 +256,7 @@ class ReplyTests(OverviewBase):
             with self.subTest(needle=label):
                 self.assertNotIn(needle, rendered)
         for key in ("latitude", "longitude", "internal_url", "external_url",
-                    "translation_placeholders", "components", "friendly_name", "states_summary",
+                    "components", "friendly_name", "states_summary",
                     "base_url", "config_dir", "country", "currency", "elevation", "unit_system"):
             with self.subTest(key=key):
                 self.assertNotIn(f'"{key}"', rendered)
@@ -563,21 +564,24 @@ class CapTests(OverviewBase):
                   translation_key="synthetic_long_translation_key_for_a_repair", breaks_in_ha_version="2027.12.0",
                   dismissed_version=None, issue_domain="synthetic_integration_domain", is_fixable=True,
                   learn_more_url="https://synthetic.invalid/integrations/synthetic_integration_domain/"
-                                 "#synthetic-long-repair-anchor")
+                                 "#synthetic-long-repair-anchor",
+                  translation_placeholders={"name": "Synthetic Integration Display Name"})
             for index in range(51)]}
         reply = await self.read()
         self.assertEqual(set(reply["partial_reasons"]), {"domains_truncated", "areas_truncated",
                                                          "repairs_truncated", "updates_truncated"})
         page = await self.read_entities()
         # HAMCP-684: the overview is repeated above each entity page, and a
-        # page at every cap still holds rows (54 measured).
-        self.assertGreaterEqual(len(page["entities"]), 40)
+        # page at every cap still holds rows (54 measured, 23 with a
+        # placeholder on each repair).
+        self.assertGreaterEqual(len(page["entities"]), 20)
         self.assertTrue(page["has_more"])
         size = len(service._compact(reply))
         self.assertLess(size, BUDGET)
-        # HAMCP-684 added area names and learn_more_url (38,671 of 55,904
-        # measured before, 49,163 after).
-        self.assertLess(size, BUDGET * 0.9, size)
+        # HAMCP-684 added area names, learn_more_url and a placeholder on
+        # each repair (38,671 of 55,904 measured before, 52,778 after). The
+        # placeholders' shared total bounds the rest (test_hamcp684_overview).
+        self.assertLess(size, BUDGET * 0.95, size)
 
 
 class ParityTests(unittest.TestCase):
@@ -675,9 +679,9 @@ class ParityTests(unittest.TestCase):
 
     def test_every_withheld_name_is_used(self):
         used = {place for _key, kind, place in self.places() if kind == "withheld"}
-        # Core sends this repair field; the twin does not admit it either.
-        self.assertEqual(set(contracts.OVERVIEW_WITHHELD) - used, {"repairs.translation_placeholders"})
-        self.assertLessEqual(used, set(contracts.OVERVIEW_WITHHELD))
+        # HAMCP-684 returns translation_placeholders, the one name that was
+        # not the twin's.
+        self.assertEqual(used, set(contracts.OVERVIEW_WITHHELD))
 
 
 class OverviewBaseRunner(OverviewBase):
@@ -963,8 +967,10 @@ class CoreRowTests(unittest.TestCase):
             "issue_id": core.STR, "domain": core.STR, "severity": core.OPTIONAL_STR,
             "translation_key": core.OPTIONAL_STR, "ignored": core.BOOL, "dismissed_version": core.OPTIONAL_STR,
             "is_fixable": core.OPTIONAL_BOOL, "breaks_in_ha_version": core.OPTIONAL_STR, "created": core.STR,
-            "issue_domain": core.OPTIONAL_STR, "learn_more_url": core.OPTIONAL_STR})
-        self.assertEqual(core.OPTIONAL_FIELDS["repair_issues"], frozenset({"learn_more_url"}))
+            "issue_domain": core.OPTIONAL_STR, "learn_more_url": core.OPTIONAL_STR,
+            "translation_placeholders": core.OPTIONAL_MAPPING})
+        self.assertEqual(core.OPTIONAL_FIELDS["repair_issues"],
+                         frozenset({"learn_more_url", "translation_placeholders"}))
         self.assertEqual([name for name, row in core.READS.items() if row.shape == "issues"], ["repair_issues"])
 
     def test_native_search_and_helper_settings_never_declare_the_rows(self):
@@ -997,7 +1003,7 @@ class CoreRowTests(unittest.TestCase):
         self.assertEqual([dict(row) for row in result.value], [projected(ISSUE_A), projected(ISSUE_IGNORED)])
         for row in result.value:
             self.assertEqual(row["learn_more_url"], NEEDLES["learn_more_url"])
-            self.assertNotIn("translation_placeholders", row)
+            self.assertEqual(row["translation_placeholders"], {"name": NEEDLES["placeholder"]})
             with self.assertRaises(TypeError):
                 row["issue_id"] = "synthetic"
 

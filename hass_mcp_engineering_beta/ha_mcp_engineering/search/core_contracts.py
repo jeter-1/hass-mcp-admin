@@ -149,8 +149,9 @@ path or component list leaves the projection.
 admin check) replies ``{"issues": [...]}`` with the active, not hidden
 issues; it is the one ``issues`` read, each issue identified by its
 ``(domain, issue_id)`` pair and reduced to ha-mcp 9.2.0's
-``_REPAIR_PROJECTION_FIELDS``, so ``translation_placeholders`` and
-``learn_more_url`` never leave the projection.
+``_REPAIR_PROJECTION_FIELDS``. HAMCP-684 adds Core's ``learn_more_url`` and
+``translation_placeholders`` for ``get_overview`` alone; ``list_repairs``'
+projection does not return them.
 
 HAMCP-645 (2.16.0, build sheet B; goal D2: remove ha-mcp with nothing lost;
 P1 and S1-S11 recorded by Josh): additive rows for the native reads ha-mcp
@@ -463,6 +464,9 @@ BOOL = "bool"
 OPTIONAL_INT = "int|None"
 # HAMCP-591: a repair's ``is_fixable``.
 OPTIONAL_BOOL = "bool|None"
+# HAMCP-684 (D12 J3): a repair's ``translation_placeholders`` and no other
+# field (test-bound). ``get_overview`` checks the entries itself.
+OPTIONAL_MAPPING = "mapping|None"
 
 ROW_FIELDS = MappingProxyType({
     "states": MappingProxyType({"state": STR, "attributes": MAPPING}),
@@ -516,8 +520,8 @@ ROW_FIELDS = MappingProxyType({
         "issue_id": STR, "domain": STR, "severity": OPTIONAL_STR, "translation_key": OPTIONAL_STR,
         "ignored": BOOL, "dismissed_version": OPTIONAL_STR, "is_fixable": OPTIONAL_BOOL,
         "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,
-        # HAMCP-684: get_overview keeps it; list_repairs' projection does not.
-        "learn_more_url": OPTIONAL_STR,
+        # HAMCP-684: get_overview keeps them; list_repairs' projection does not.
+        "learn_more_url": OPTIONAL_STR, "translation_placeholders": OPTIONAL_MAPPING,
     }),
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
@@ -529,10 +533,10 @@ OPTIONAL_FIELDS = MappingProxyType({
     "entity_registry": frozenset({"has_entity_name", "next_name_part"}),
     "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
     "dashboard_resources": frozenset({"id"}),
-    # HAMCP-684: only get_overview returns it; Core 2026.12.2 sends it on
-    # every issue (repairs/websocket_api.py 96-119), but an issue without it
-    # is not drift for list_repairs, which never returns it.
-    "repair_issues": frozenset({"learn_more_url"}),
+    # HAMCP-684: only get_overview returns them; Core 2026.12.2 sends both on
+    # every issue (repairs/websocket_api.py 96-119), but an issue without
+    # them is not drift for list_repairs, which never returns them.
+    "repair_issues": frozenset({"learn_more_url", "translation_placeholders"}),
 })
 # Rows whose reply is reduced to the fields above; the others keep every field.
 WHOLE_ROWS = frozenset({

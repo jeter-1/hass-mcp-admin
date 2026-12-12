@@ -139,22 +139,31 @@ MAX_MEMBERS = 1000
 # counted (``ha_get_system_health``'s ``CAPS["other_domains"]``, test-bound).
 MAX_OTHER_DOMAINS = 64
 # ``get_overview`` keeps the first domains, areas, repairs and update entity
-# ids; the rest are counted. At these caps a reply with realistic id lengths
-# keeps about a third of the reply budget free (test-bound).
+# ids; the rest are counted. At these caps a reply with realistic lengths
+# fits the reply budget (test-bound; HAMCP-684 measured 52,778 of 55,904).
 MAX_OVERVIEW_DOMAINS = 100
 MAX_OVERVIEW_AREAS = 100
 MAX_REPAIRS = 50
+# HAMCP-684: a repair's ``translation_placeholders`` is returned only as at
+# most this many text-to-text entries within this many characters of
+# compact JSON; otherwise it is withheld and named. The returned repairs'
+# mappings share the total, in Core's order; a later one past it is omitted
+# and counted as truncated text, so a reply at every cap still fits.
+MAX_REPAIR_PLACEHOLDERS = 16
+MAX_REPAIR_PLACEHOLDER_CHARS = 512
+MAX_REPAIR_PLACEHOLDER_TOTAL_CHARS = 4096
 MAX_UPDATE_IDS = 64
 # Core 2026.11.3 ``helpers/issue_registry.py`` ``IssueSeverity``.
 REPAIR_SEVERITIES = frozenset({"critical", "error", "warning"})
 # The twin's ``ha_get_overview`` fields ``get_overview`` does not return
 # (sheet B1 and C8; design section 14.5).
 # HAMCP-684: the area name, the system state, a repair's learn_more_url and
-# the entities of each domain (opt-in ``include_entities``, paged, without
-# the registry ``name`` the twin adds when it differs) are returned.
+# translation_placeholders, and the entities of each domain (opt-in
+# ``include_entities``, paged, without the registry ``name`` the twin adds
+# when it differs) are returned.
 OVERVIEW_WITHHELD = (
     "ai_insights", "area_analysis.domains", "domain_stats.entities.name", "domain_stats.states_summary",
-    "ha_mcp_update", "pagination", "repairs.translation_placeholders", "system_info.base_url",
+    "ha_mcp_update", "pagination", "system_info.base_url",
     "system_summary.filtered_domains", "system_summary.total_services",
 )
 # HAMCP-684: ``domains`` selects the entity rows by domain, comma separated
