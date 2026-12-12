@@ -143,6 +143,55 @@ class StoredTests(SceneBase):
         reply = await self.run_read()
         self.assertEqual((reply["config_hash"], reply["config_hash_unavailable_reason"]), (None, "redacted"))
 
+    async def test_a_secret_in_a_field_not_returned_withholds_the_hash(self):
+        # Codex R1-02: the projection drops a malformed entity entry and
+        # withholds a name, icon or metadata of the wrong kind before its
+        # sanitizer runs; the hash covers the whole body, so a secret there
+        # withholds it, with a closed reason.
+        url = "https://synthetic-url-user:inline-url-password-needle@example.invalid/"
+        cases = (("icon", {"password": "1234"}), ("name", [SECRET]), ("name", {"token": "synthetic-1234"}),
+                 ("metadata", f"synthetic note {SECRET}"), ("metadata", [url]),
+                 ("entities", {"synthetic not an entity": {"note": SECRET}}),
+                 ("entities", {"Synthetic.Bad": {"password": "1234"}}),
+                 ("entities", {"synthetic_bad": url}))
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                body = json.loads(json.dumps(self.body))
+                if key == "entities":
+                    body["entities"].update(value)
+                else:
+                    body[key] = value
+                self.values[ROUTE] = body
+                reply = await self.run_read()
+                self.assertEqual((reply["config_hash"], reply["config_hash_unavailable_reason"]), (None, "redacted"))
+                self.assertEqual(reply["redaction"]["redacted_field_count"], 0)
+                text = json.dumps(reply)
+                for needle in (SECRET, "inline-url-password-needle", "synthetic-url-user"):
+                    self.assertNotIn(needle, text)
+                # The configured upstream secret paths alone would hash it.
+                self.assertIsNotNone(compatibility.stored_config_hash(body)[0])
+
+    async def test_a_safe_body_with_fields_not_returned_is_still_hashed(self):
+        # The safe-body control: a dropped entity entry and a withheld icon
+        # without a secret keep the canonical hash of the whole body.
+        body = json.loads(json.dumps(self.body))
+        body["icon"] = {"synthetic": "plain"}
+        body["entities"]["synthetic not an entity"] = {"state": "on"}
+        self.values[ROUTE] = body
+        reply = await self.run_read()
+        self.assertEqual((reply["config_hash"], reply["config_hash_unavailable_reason"]),
+                         (canonical_hash(body), None))
+        self.assertEqual(reply["invalid_fields"], ["icon"])
+
+    def test_a_body_the_sanitizer_cannot_check_is_not_hashed(self):
+        class Failed:
+            failed_closed, redacted_field_count, value = True, 0, None
+        with patch.object(service, "sanitize_untrusted_data", return_value=Failed()):
+            self.assertEqual(service._scene_hash_withheld(dict(self.body), (SECRET,)), "unhashable")
+        with patch.object(service, "sanitize_untrusted_data", side_effect=RecursionError):
+            self.assertEqual(service._scene_hash_withheld(dict(self.body), (SECRET,)), "unhashable")
+        self.assertIsNone(service._scene_hash_withheld(dict(self.body), (SECRET,)))
+
     async def test_an_unhashable_body_has_a_closed_reason(self):
         with patch.object(service, "stored_config_hash", return_value=(None, "unhashable")):
             reply = await self.run_read()

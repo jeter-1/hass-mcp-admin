@@ -1136,6 +1136,27 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
 _SCENE_YAML_FALLBACK = frozenset({"not_found", "permission_failure"})
 
 
+def _scene_hash_withheld(body: Any, known_secrets: tuple) -> str | None:
+    """HAMCP-681 (Codex R1-02): why a stored scene body may not be hashed,
+    or ``None``. The whole body Core returned is checked, the fields the
+    projection drops or withholds as invalid included, under the strict
+    sanitizer with ``known_secrets``: a body it would change in any way
+    (a known secret, a credential-shaped value or key, a marker
+    collision) is ``redacted``, and one it cannot check is ``unhashable``.
+    A hash of such a body would let a caller test guesses of a value the
+    reply never shows."""
+
+    try:
+        result = sanitize_untrusted_data(body, known_secrets=known_secrets)
+    except Exception:  # noqa: BLE001 - fail closed: never hash a body not checked.
+        return "unhashable"
+    if result.failed_closed:
+        return "unhashable"
+    if result.redacted_field_count or result.value != body:
+        return "redacted"
+    return None
+
+
 async def _yaml_scene(yaml_reader, config_id: str, known_secrets: tuple, session, stored_reason: str):
     """HAMCP-681: the scene of ``config_id`` from the configuration files'
     ``scene:`` items, its projection and its reasons, recorded in
@@ -1180,7 +1201,8 @@ async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[
     unexpected kind is omitted and named in ``invalid_fields``.
 
     ``config_hash`` is the automation rule (``tools.compatibility.stored_config_hash``), over a stored
-    body only, withheld when the reply redacts anything.
+    body only, withheld when the reply redacts anything or the whole body,
+    fields not returned included, holds a value the sanitizer would redact.
     """
 
     contract = c.SCENE_CONFIG
@@ -1224,6 +1246,8 @@ async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[
         config_hash, hash_reason = None, "configuration_files"
     elif tally.redacted:
         config_hash, hash_reason = None, "redacted"
+    elif withheld := _scene_hash_withheld(value["body"], known_secrets):
+        config_hash, hash_reason = None, withheld
     else:
         config_hash, hash_reason = stored_config_hash(value["body"])
     reply = {
