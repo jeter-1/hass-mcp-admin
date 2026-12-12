@@ -17,6 +17,7 @@ Synthetic values only; nothing is contacted.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -437,6 +438,17 @@ class MarkerShapeTests(unittest.TestCase):
         text = f"blueprint:\n  name: rdxabcdefghij0q\nsecret: {self.SECRET}\n"
         _data, fields, _warnings = self.reply(text)
         self.assertEqual(fields["name"], "rdxabcdefghij0q")
+        self.assertEqual(fields["config"]["secret"], "[REDACTED:token]")
+
+    def test_a_nonce_the_file_holds_is_drawn_again(self):
+        # The first draw is a token text the file holds; kept, the file's own
+        # text would come back as the marker. The redraw keeps it text.
+        draws = itertools.chain(["a"] * 10, itertools.repeat("b"))
+        text = f"blueprint:\n  name: rdxaaaaaaaaaa0q\nsecret: {self.SECRET}\n"
+        with patch.object(compatibility.secrets, "choice", side_effect=lambda _alphabet: next(draws)) as choice:
+            _data, fields, _warnings = self.reply(text)
+        self.assertEqual(fields["name"], "rdxaaaaaaaaaa0q")
+        self.assertEqual(choice.call_count, 20)
         self.assertEqual(fields["config"]["secret"], "[REDACTED:token]")
 
     def test_a_marker_inside_a_url_credential_stays_redacted(self):
