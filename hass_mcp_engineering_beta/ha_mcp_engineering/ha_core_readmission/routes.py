@@ -268,7 +268,7 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     # HAMCP-652 (D74, 2.16): delegated reads whose native twin is equal or
     # better.  The gateway never lists, aliases or dispatches them.  The
     # same-named native ha_config_get_yaml and ha_get_skill_guide stay.
-    # ha_config_get_script is not retired (kept until 2.17, HAMCP-687).
+    # ha_config_get_script was kept until 2.17 (HAMCP-687, retired below).
     # ha_get_operation_status is not retired: the held-read canary dispatches
     # it (D77); it leaves with the canary in HAMCP-690.
     "ha_config_get_category",
@@ -281,6 +281,22 @@ RETIRED_DELEGATED_READ_TOOLS: tuple[str, ...] = (
     "ha_get_skill_guide",
     "ha_get_zone",
     "ha_list_floors_areas",
+    # HAMCP-730 (D10, 2.17): delegated reads whose native gap row has merged.
+    # Script dependency analysis reads stored scripts through the native
+    # script_config.script_dependency_reader (application.py, HAMCP-592 Q-I),
+    # not through this route.  ha_config_list_dashboard_resources has no gap
+    # row (HAMCP-682 closed; Q5 accepted the presentation-only loss).
+    "ha_config_get_automation",
+    "ha_config_get_calendar_events",
+    "ha_config_get_scene",
+    "ha_config_get_script",
+    "ha_config_list_dashboard_resources",
+    "ha_config_list_helpers",
+    "ha_get_device",
+    "ha_get_entity_exposure",
+    "ha_get_state",
+    "ha_get_todo",
+    "ha_list_services",
 )
 RETIRED_DELEGATED_READS = frozenset(RETIRED_DELEGATED_READ_TOOLS)
 # HAMCP-501 W6 (G1 = A): reviewed ha-mcp reads that a registered native tool
@@ -301,8 +317,8 @@ DELEGATED_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "ha_config_get_automation": ("core.automation_configuration_read",),
     "ha_config_get_calendar_events": ("core.basic_websocket_read",),
     "ha_config_get_scene": ("core.basic_websocket_read",),
-    # Kept delegated until 2.17 (HAMCP-687): script dependency analysis reads
-    # this route through UpstreamReadGateway.script_dependency_reader.
+    # Retired in 2.17 (HAMCP-730): script dependency analysis reads stored
+    # scripts through the native script_config.script_dependency_reader.
     "ha_config_get_script": ("core.basic_websocket_read",),
     "ha_config_list_dashboard_resources": ("core.dashboard_configuration_read",),
     "ha_config_list_helpers": ("core.basic_websocket_read",),
