@@ -41,6 +41,8 @@ IEEE = "0x00124b0012345678"
 SUMMARY_KEYS = {
     "id", "name", "manufacturer", "model", "area_id", "disabled_by", "sw_version",
     "via_device_id", "integration_type", "integration_sources", "effective_area_id",
+    # HAMCP-677 (release 2.17.0 B2): the derived device identifiers, on every row.
+    "ieee_address", "node_id",
 }
 FULL_KEYS = SUMMARY_KEYS | {
     "name_by_user", "default_name", "hw_version", "serial_number", "labels",
@@ -120,6 +122,7 @@ class DeviceSummaryTests(RegistryTestCase):
             "disabled_by": None, "sw_version": "1.0.0", "via_device_id": None,
             "integration_type": "zha", "integration_sources": ["zha"],
             "effective_area_id": "synthetic_kitchen",
+            "ieee_address": "00:11:22:33:44:55:66:77", "node_id": None,  # HAMCP-677
         })
 
     async def test_each_registry_command_is_sent_exactly(self):

@@ -3054,9 +3054,32 @@ def _device_config_entries(device: dict) -> list[str]:
     return [entry] if isinstance(entry, str) and entry else []
 
 
+def _device_identifiers(device: dict, kind: str) -> tuple[str | None, str | None]:
+    """HAMCP-677: ``(ieee_address, node_id)`` from ha-mcp 9.2.0 ``_get_device_info``'s
+    sources, from reviewed-format pairs only (anything else gives null).
+
+    ieee_address: a zha identifier, else a Z2M ``zigbee2mqtt_[bridge_]0x...``
+    identifier's EUI-64, else the first ieee connection. node_id: a zwave_js
+    device's node, as a string; reviewed identifiers naming different nodes
+    give null.
+    """
+    identifiers, _ = project_registry_pairs(device.get("identifiers", []), IDENTIFIER_FORMATS)
+    connections, _ = project_registry_pairs(device.get("connections", []), CONNECTION_FORMATS)
+    zha = [value for domain, value in identifiers if domain == "zha"]
+    z2m = [value.rpartition("_")[2] for domain, value in identifiers if domain == "mqtt"]
+    ieee = [value for domain, value in connections if domain == "ieee"]
+    ieee_address = next(iter(zha + z2m + ieee), None)
+    node_id = None
+    if kind == "zwave_js":
+        nodes = {value.split("-")[1] for domain, value in identifiers if domain == "zwave_js"}
+        node_id = nodes.pop() if len(nodes) == 1 else None
+    return ieee_address, node_id
+
+
 def _device_row(device: dict, by_id: dict, entities: dict | None) -> dict:
     """A summary row; with ``entities`` (device id -> entity rows), a full row."""
     kind, sources = _device_integration(device)
+    ieee_address, node_id = _device_identifiers(device, kind)
     row = {
         "id": device["id"],
         "name": device.get("name_by_user") or device.get("name"),
@@ -3069,6 +3092,8 @@ def _device_row(device: dict, by_id: dict, entities: dict | None) -> dict:
         "integration_type": kind,
         "integration_sources": sources,
         "effective_area_id": effective_device_area_id(device, by_id),
+        "ieee_address": ieee_address,
+        "node_id": node_id,
     }
     if entities is None:
         return row
@@ -3155,7 +3180,11 @@ async def list_devices(
     Each row also has sw_version, via_device_id, integration_type (zha,
     zigbee2mqtt, zwave_js, mqtt, else the first identifier domain or
     unknown), integration_sources (the identifier domains) and
-    effective_area_id (the device's area, else its main-device parent's).
+    effective_area_id (the device's area, else its main-device parent's),
+    ieee_address (a zha identifier, else a zigbee2mqtt identifier's EUI-64,
+    else the first ieee connection) and node_id (a zwave_js device's node,
+    as a string); each is null when there is none or the value is not in
+    a reviewed format.
     Filters: area_id (the effective area), integration (zigbee2mqtt, zha or
     zwave_js match that type; any other value matches an identifier domain,
     so mqtt includes zigbee2mqtt devices and unknown matches none) and

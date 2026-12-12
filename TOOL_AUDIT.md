@@ -2,6 +2,26 @@
 
 Date: 2026-07-10
 
+## Device identifiers on list_devices (2.17.0 build, HAMCP-677)
+
+Every `list_devices` row (summary, `detail_level="full"` and exact lookup)
+adds `ieee_address` and `node_id`, the two device fields of the delegated
+`ha_get_device` that had no native read (D2, "nothing lost"). No tool is
+added and `ha_get_device` stays delegated.
+- `ieee_address`: a `zha` identifier, else the EUI-64 after the last `_` of
+  a zigbee2mqtt (`mqtt`) identifier, else the first `ieee` connection.
+  ha-mcp 9.2.0 `_get_device_info` lets the last of a `zha` and a
+  zigbee2mqtt identifier win instead; a device with both is not a real
+  shape (architect, 2026-12-11, B2 choice 3).
+- `node_id`: for a `zwave_js` device, the node of its `zwave_js`
+  identifiers, as a string; `null` when they name more than one node
+  (delegated serves the last; B2 choice 4).
+- Both come only from pairs that pass the reviewed HAMCP-319 formats; a
+  value in any other format gives `null`. `registry_pairs_withheld` is
+  unchanged.
+- No new Core command or REST path; the lease, static requirements, policy,
+  provider, risk, writes (`none`) and fallback (`none`) are unchanged.
+
 ## Audit log export (2.15.0 build, HAMCP-615)
 
 `get_audit_log` gains an optional `export` input (a JSON boolean, default
