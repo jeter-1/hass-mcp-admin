@@ -11,6 +11,7 @@ request's Core lease. Nothing falls back to a delegated read.
 
 from __future__ import annotations
 
+import time
 from typing import Annotated, Literal
 
 from mcp.server.fastmcp.tools.base import Tool
@@ -266,9 +267,16 @@ async def list_helpers(
                       {"limit": limit, "cursor": cursor, "helper_type": helper_type,
                        **_present(include_options=include_options)},
                       lambda request, **kwargs: service.list_helpers(
-                          request, codec=HELPER_CURSORS, yaml_reader=config_files.read_yaml_path,
+                          request, codec=HELPER_CURSORS, yaml_reader=_native_yaml_reader,
                           options_reader=SEARCH.options_reader(), **kwargs),
                       providers=HELPER_DATA_PROVIDERS)
+
+
+async def _native_yaml_reader(yaml_path: str, known_secrets: tuple):
+    # HAMCP-676: the reviewed native YAML reader, as tools/yaml_config.py
+    # calls it, never the raw path reader (architect ruling, 2.17.0).
+    return await config_files.read_native_yaml_path(yaml_path, known_secrets, config_files.DEFAULT_BASES,
+                                                    time.monotonic)
 
 
 async def list_dashboard_resources(
@@ -627,7 +635,7 @@ async def get_scene_config(
     return await _run(contracts.SCENE_CONFIG, "Returned the scene configuration.", _SCENE_CONFIG_PARTIAL,
                       {"config_id": config_id},
                       lambda request, **kwargs: service.get_scene_config(
-                          request, yaml_reader=config_files.read_yaml_path, **kwargs),
+                          request, yaml_reader=_native_yaml_reader, **kwargs),
                       providers=HELPER_DATA_PROVIDERS)
 
 

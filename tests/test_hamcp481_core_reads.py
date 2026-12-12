@@ -1015,13 +1015,12 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/native_reads/projections.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID")),
-            # HAMCP-676: list_helpers checks the YAML reader's result type
-            # (config_files.YamlPathResult) and stamps its sources with iso.
             ("ha_mcp_engineering/native_reads/service.py", (
-                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
-                "ha_mcp_engineering.search.core_contracts")),
-            # HAMCP-681: get_scene_config projects a YAML scene with the
-            # stored scene's projection (pure, no I/O).
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            # HAMCP-676: list_helpers stamps its configuration_files source
+            # with iso (pure function, no I/O). HAMCP-681: get_scene_config
+            # projects a YAML scene with the stored scene's projection (pure,
+            # no I/O).
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID", "ha_mcp_engineering.search.core_reads.iso",
@@ -1055,8 +1054,8 @@ class ReachabilityTests(unittest.TestCase):
                 "ha_mcp_engineering.search.entities",
                 "ha_mcp_engineering.search.entities.effective_device_area_id",
                 "ha_mcp_engineering.search.entities.effective_entity_area_id")),
-            # HAMCP-676: list_helpers wires the one YAML reader
-            # (config_files.read_yaml_path) and names its provider id.
+            # HAMCP-676: list_helpers wires the reviewed native YAML reader
+            # (config_files.read_native_yaml_path) and names its provider id.
             ("ha_mcp_engineering/tools/native_reads.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files")),
             # HAMCP-537: the tool binds the configuration files read
