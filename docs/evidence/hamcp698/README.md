@@ -28,9 +28,12 @@ Provenance: every value above was read with the repository's own
 `core_evidence_sources.source()` and `image_provenance()` from the public GitHub
 tag, the GitHub source archive and the `ghcr.io/home-assistant/home-assistant`
 index at 2026-12-11 22:11 CST, not derived. No reviewed evidence held the
-2026.12.2 digest before this change. In CI, `core_evidence_workflow.prepare`
-compares the committed fixture with a fresh live read and refuses any difference
-(`reviewed_binding_mismatch`). The record hashes come from the repository's own
+2026.12.2 digest before this change. On the PR, the acceptance path re-checks
+the source (version, commit, tree, archive), not the image index, and refuses any
+difference (`reviewed_binding_mismatch`). The index digest was read independently
+by the architect from ghcr and re-read by Cursor r1; both match the fixture. The
+scheduled/attempt Core evidence after the merge compares the index too (`prepare`,
+`scripts/core_evidence_workflow.py:463-470`). The record hashes come from the repository's own
 `archive_hashes` and `render` (HAMCP-290 generator), which reproduce the committed
 2026.12.1 records byte for byte. The production digest was not compared (see
 "What was not checked").
@@ -99,9 +102,11 @@ entry changes.
 
 - Production digest not compared, and not needed: Home Assistant OS most likely
   runs a machine-specific image, not this index, so the digests would not match.
-  The control is the pull-request CI re-check, which compares the committed
-  fixture with a fresh read of the tag, archive and index and refuses any
-  difference (`reviewed_binding_mismatch`).
+  On the PR, the acceptance path re-checks the source (version, commit, tree,
+  archive), not the image index. The index digest was read independently by the
+  architect from ghcr and re-read by Cursor r1; both match the fixture. The
+  scheduled/attempt Core evidence after the merge compares the index too
+  (`prepare`, `scripts/core_evidence_workflow.py:463-470`).
 - The Core evidence groups on `main`: until release 2.17.0 reaches `main`, the
   scheduled `core-release-evidence` run there refuses 2026.12.2 with
   `core-release-refused-2026.12.2` ("binding PR required"). That is expected.
