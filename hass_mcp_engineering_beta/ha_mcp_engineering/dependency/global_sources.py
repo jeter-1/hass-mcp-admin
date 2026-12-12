@@ -34,6 +34,7 @@ import time
 from typing import Any, Callable
 
 from ..dashboard_analysis.contracts import REASONS as ANALYSIS_REASONS
+from ..dashboard_analysis.dependency_reader import NO_SAVED_CONFIGURATION, failure_reason
 from ..untrusted_text import screen
 from .extraction import _bounded, valid_entity_id
 from .models import DependencyFinding, SourceCoverageItem, evidence_id
@@ -54,9 +55,10 @@ DASHBOARD_SCAN_SECONDS = 6.0
 DASHBOARD_READ_SECONDS = 3.0
 DASHBOARD_READ_CONCURRENCY = 4
 MAX_DASHBOARD_OUTCOME_PATHS = 10
-# Exact per-dashboard outcome, in report order.
+# Exact per-dashboard outcome, in report order. HAMCP-703: an auto-generated
+# default dashboard has no saved configuration; that is disclosed, not failed.
 DASHBOARD_OUTCOMES = (
-    "read", "too_large", "timed_out", "failed",
+    "read", NO_SAVED_CONFIGURATION, "too_large", "timed_out", "failed",
     "not_attempted_budget", "not_attempted_authority", "not_attempted_failure",
     "not_attempted_limit",
 )
@@ -466,6 +468,7 @@ async def collect_dashboard_sources(
                "maximum_concurrent_reads": 0, "read_time_ms": 0.0}
     findings_bounded = False
     budget_exhausted = False
+    list_failure: str | None = None
     inventory_read = False
     inventory_bounded = False
     listed: list[dict] = []
@@ -550,6 +553,9 @@ async def collect_dashboard_sources(
                     # Capped by the phase deadline: the budget, not the read, ran out.
                     budget_exhausted = budget_exhausted or seconds < DASHBOARD_READ_SECONDS
                     document = {"failure": "timeout"}
+                if document.get("failure") == NO_SAVED_CONFIGURATION and path == DEFAULT_DASHBOARD_PATH:
+                    outcomes[path] = NO_SAVED_CONFIGURATION
+                    return
                 if document.get("failure"):
                     failure = document["failure"]
                     errors[f"dashboard_read_{failure}"] += 1
@@ -618,6 +624,8 @@ async def collect_dashboard_sources(
             await asyncio.gather(watchdog, return_exceptions=True)
             outcome = (await asyncio.gather(collection, return_exceptions=True))[0]
         if isinstance(outcome, Exception):
+            if not inventory_read:
+                list_failure = failure_reason(outcome)
             reason = getattr(outcome, "reason", None)
             errors[f"dashboard_inventory_{reason}" if reason in ANALYSIS_REASONS and not inventory_read
                    else "dashboard_inventory_unavailable" if not inventory_read
@@ -646,6 +654,13 @@ async def collect_dashboard_sources(
         ))
     findings.sort(key=lambda item: item.evidence_id)
     successes = profile["successful_documents"]
+    # HAMCP-703: dashboards, not component gaps: each listed dashboard left
+    # unread, and the list itself when it was never read. Gaps still make the
+    # row partial and are listed in the warnings.
+    failed_items = sum(1 for outcome in outcomes.values()
+                       if outcome not in ("read", NO_SAVED_CONFIGURATION))
+    if not inventory_read:
+        failed_items += 1
     if not errors:
         completeness = "complete"
     elif successes or inventory_read:
@@ -666,7 +681,11 @@ async def collect_dashboard_sources(
                  if inventory_bounded else f"Dashboards read: {successes} of {len(listed)} listed")
         if omitted:
             first += f"; {len(omitted)} not attempted ({MAX_DEPENDENCY_DASHBOARDS}-read limit)"
+        if NO_SAVED_CONFIGURATION in by_outcome:
+            first += "; 1 with no saved configuration (the auto-generated default)"
         warnings.append(first)
+    elif list_failure is not None:
+        warnings.append(f"Dashboard list failed ({list_failure}); no dashboard was read.")
     warnings.extend(f"{key}: {count}" for key, count in sorted(errors.items()))
     warnings.extend(_outcome_warning(outcome, by_outcome[outcome], secret)
                     for outcome in DASHBOARD_OUTCOMES[1:] if outcome in by_outcome)
@@ -677,7 +696,7 @@ async def collect_dashboard_sources(
     profile["read_time_ms"] = round(profile["read_time_ms"], 3)
     coverage = SourceCoverageItem(
         "dashboard", DASHBOARD_PROVIDER if reader is not None else "none", "dashboard_configuration",
-        completeness, evidence_count=len(findings), failed_item_count=sum(errors.values()),
+        completeness, evidence_count=len(findings), failed_item_count=failed_items,
         warnings=warnings, duration_ms=(clock() - started) * 1000,
         policy=(f"{reader.provenance}; diagnostic only, outside the governance-bound index"
                 if reader is not None else "admitted dashboard reader unavailable; no fallback"),
@@ -687,7 +706,9 @@ async def collect_dashboard_sources(
     return {
         "findings": findings, "coverage": coverage, "terminals": terminals,
         "documents": sorted(documents), "errors": sorted(errors.items()),
-        "profile": profile, "current": reader.current if reader is not None else None,
+        # HAMCP-703: with no list there is no dashboard evidence to withhold, so
+        # a later authority check must not replace the list failure's reason.
+        "profile": profile, "current": reader.current if reader is not None and inventory_read else None,
         "outcomes": dict(sorted(outcomes.items())),
     }
 

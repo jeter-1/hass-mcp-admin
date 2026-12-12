@@ -11,7 +11,9 @@ attributed audit event.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
+import re
 from typing import Any
 
 from ..request_context import begin_request, current_telemetry, end_request
@@ -25,6 +27,10 @@ LIST_RESPONSE_BYTES = 262_144
 PROVIDER = "direct_ha_api"
 # The dependency index names the default dashboard "lovelace".
 DEFAULT_DASHBOARD_PATH = "lovelace"
+# HAMCP-703: Core has no stored document for an auto-generated default
+# dashboard; that read is recorded with this reason, not failed.
+NO_SAVED_CONFIGURATION = "no_saved_configuration"
+_REASON_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z", re.ASCII)
 _EMPTY_STATES = Inventory("states", (), False, 0, None, 0, 0)
 _EMPTY_REGISTRY = Inventory("registry", (), False, 0, None, 0, 0)
 
@@ -51,6 +57,27 @@ def summarize_scan(configuration: Any, result: dict) -> dict:
     if strategy:
         gaps["strategy_not_expanded"] = 1
     return {"items": items, "gaps": gaps, "processing_truncated": truncated}
+
+
+def failure_reason(error: BaseException) -> str:
+    """HAMCP-703: the closed reason code of one failed list or read.
+
+    An analysis reason, a provider failure category or a Core read reason;
+    never exception text or a provider value.
+    """
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
+    if isinstance(error, c.AnalysisError):
+        if getattr(error, "failure_category", None) == NO_SAVED_CONFIGURATION:
+            return NO_SAVED_CONFIGURATION
+        return error.reason
+    details = getattr(error, "details", None)
+    if isinstance(details, dict):
+        for key in ("failure_category", "reason"):
+            value = details.get(key)
+            if isinstance(value, str) and _REASON_CODE.fullmatch(value):
+                return value
+    return "unexpected_error"
 
 
 class DashboardDependencyReader:
@@ -120,13 +147,13 @@ class _Session:
     def __init__(self, reader: DashboardDependencyReader, parent, authorize):
         self.reader, self.parent, self.authorize = reader, parent, authorize
 
-    async def _child(self, tool_name: str, operation, call):
+    async def _child(self, tool_name: str, operation, call, *, default: bool = False):
         telemetry, token = begin_request()
         telemetry.tool_name = tool_name
         telemetry.caller_id = self.parent.caller_id
         telemetry.core_dispatch_authorizer = self.authorize
         telemetry.audit_context["parent_request_id"] = self.parent.request_id
-        status = "failed_or_cancelled"
+        status, reason = "failed_or_cancelled", None
         try:
             if not telemetry.authorize_core_dispatch():
                 raise c.AnalysisError("authority_unavailable")
@@ -135,6 +162,11 @@ class _Session:
                 raise c.AnalysisError("authority_drift")
             status = "success"
             return result
+        except BaseException as error:
+            reason = failure_reason(error)
+            if default and reason == NO_SAVED_CONFIGURATION:
+                status = NO_SAVED_CONFIGURATION
+            raise
         finally:
             try:
                 if self.reader.audit is not None:
@@ -142,7 +174,7 @@ class _Session:
                         "event": tool_name, "request_id": telemetry.request_id,
                         "parent_request_id": self.parent.request_id,
                         "provider": PROVIDER, "upstream_operation": operation,
-                        "result_status": status,
+                        "result_status": status, "reason_code": reason,
                         "provider_dispatch_count": telemetry.provider_dispatch_count,
                         "fallback_occurred": False,
                     })
@@ -196,6 +228,7 @@ class _Session:
                 "dependency_dashboard_read", "lovelace/config",
                 lambda: self.reader.dashboards.get_analysis_configuration(
                     url_path=url_path, authorize=check, budget=CollectionBudget()),
+                default=url_path == DEFAULT_DASHBOARD_PATH,
             )
             configuration = data["configuration"]
             observation = self.reader.core_runtime.current_observation
@@ -209,5 +242,8 @@ class _Session:
             del configuration, data
             check()
         except c.AnalysisError as error:
+            if url_path == DEFAULT_DASHBOARD_PATH and failure_reason(error) == NO_SAVED_CONFIGURATION:
+                # Recorded and disclosed, not failed: there is no document to read.
+                return {"failure": NO_SAVED_CONFIGURATION}
             return {"failure": error.reason}
         return {**summary, "projection_hash": result["projection_hash"]}

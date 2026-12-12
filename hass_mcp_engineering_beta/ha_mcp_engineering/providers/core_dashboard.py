@@ -683,7 +683,11 @@ class CoreDashboardProvider:
             raise ac.AnalysisError("authority_unavailable") from None
         except DashboardProviderError as error:
             category = error.details.get("failure_category")
-            raise ac.AnalysisError(_ANALYSIS_REASON.get(category, "authority_unavailable")) from None
+            failure = ac.AnalysisError(_ANALYSIS_REASON.get(category, "authority_unavailable"))
+            # HAMCP-703: the dependency index tells an auto-generated default
+            # from a failed read. Internal only: the public reason stays closed.
+            failure.failure_category = category
+            raise failure from None
         finally:
             if telemetry is not None:
                 budget.requests += max(0, telemetry.ha_request_count - attempts)
