@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.4.2-beta.21 - 2.17.0 build, in progress (HAMCP-709)
+
+Builds on 2.4.2-beta.20 (2.16.0 build, HAMCP-637, #691). In progress: items
+land through reviewed pull requests into `release/2.17.0`, and the final
+release pull request completes this entry.
+
+- Version materialized on `release/2.17.0`, created from `main` at 1732732e,
+  so item pull requests carry no version change. The release transition is
+  from 2.4.2-beta.20 to 2.4.2-beta.21 (HAMCP-716).
+- Planned (2.17.0 plan): Core 2026.12.2 in CI; the remaining native-read gaps
+  closed, then the delegated reads they replace retired in one pull request;
+  the 2.16.0 acceptance fixes; the first real-Core CI checks for native
+  reads. No item has landed yet.
+- New in-progress `V2_4_2_BETA21` release notes and acceptance contract.
+- Rollback: pending; stated by the final release pull request.
+
 ## 2.4.2-beta.20 - 2.16.0 build, items landed, not published (HAMCP-637)
 
 Builds on 2.4.2-beta.19 (2.15.0 build, HAMCP-608, #652). Every item pull
