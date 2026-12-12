@@ -324,6 +324,16 @@ class YamlLookupTests(SceneBase):
         reply = await self.run_read()
         self.assertEqual((reply["source"], reply["completeness"]), ("configuration_files", "complete"))
 
+    async def test_a_value_the_reader_did_not_find_is_not_a_scene(self):
+        # The shipped reader returns no value when nothing was found; a
+        # reader outside that contract still finds no scene (mutant M38).
+        envelope = {"found": False, "value": [yaml_scene()], "not_read": [], "limitations": []}
+
+        async def reader(yaml_path, known_secrets):
+            return {"success": True, "data": envelope}, "read", 1
+        self.yaml_reader = reader
+        await self.refused("not_found")
+
     async def test_a_yaml_scene_core_would_not_load_is_refused(self):
         for bad in (yaml_scene(entities=["light.synthetic_a"]), yaml_scene(entities=None)):
             with self.subTest(bad=bad):
