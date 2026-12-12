@@ -264,6 +264,12 @@ class ReadLeases(unittest.TestCase):
         with self.assertRaisesRegex(lane.LaneCheckFailed, "condition_refusal_matches_health"):
             condition(runtime, ConditionTool())
 
+    def test_refusal_for_another_reason_fails_the_lane(self):
+        refused = lane.ToolCallRefused("render_template", "not_registered")
+        with patch.object(lane, "_registered", side_effect=refused):
+            with self.assertRaisesRegex(lane.LaneCheckFailed, "condition_refusal_matches_health"):
+                asyncio.run(lane._condition_read(FakeRuntime(profiles=[WITHHELD])))
+
     def test_admission_that_health_calls_withheld_fails_the_lane(self):
         for profiles in ([WITHHELD], []):
             with self.subTest(profiles=profiles):
@@ -322,9 +328,12 @@ class LaneReads(unittest.TestCase):
                     read(lane._entity_reads, ReplyTool(self.bulk(**overrides)), FakeRest(self.STATES))
 
     def test_bulk_read_with_wrong_states_fails(self):
-        wrong = self.bulk(states={"a.one": {"entity_id": "a.one"}}, count=1)
-        with self.assertRaisesRegex(lane.LaneCheckFailed, "get_entity_bulk_states"):
-            read(lane._entity_reads, ReplyTool(wrong), FakeRest(self.STATES))
+        other = {e: {"entity_id": e} for e in ("a.one", "b.two", "sun.sun")}
+        for wrong in (self.bulk(states={"a.one": {"entity_id": "a.one"}}, count=1),
+                      self.bulk(states=other)):
+            with self.subTest(states=sorted(wrong["data"]["states"])):
+                with self.assertRaisesRegex(lane.LaneCheckFailed, "get_entity_bulk_states"):
+                    read(lane._entity_reads, ReplyTool(wrong), FakeRest(self.STATES))
 
     def test_script_read_deletes_its_fixture_on_success_and_failure(self):
         script = "/config/script/config/" + lane.SCRIPT_KEY
