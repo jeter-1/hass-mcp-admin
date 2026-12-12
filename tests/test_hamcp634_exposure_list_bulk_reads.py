@@ -13,7 +13,8 @@ count. Contract drafted here:
 * a request that fails makes only its own rows unavailable, with the same
   ``exposure_unavailable`` partial reason, and an id Core answers with no
   entry is unavailable alone;
-* ``homeassistant/expose_entity/list`` stays never sent.
+* ``homeassistant/expose_entity/list`` (since HAMCP-683, 2.17.0) is sent
+  once per call, never once per page row.
 
 Synthetic registry and a fake Core only.
 """

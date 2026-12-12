@@ -1858,7 +1858,11 @@ fallback or write path. No exposure change is reachable.
   registry entry; the list sends it once per call.
 - **Strict projection.** Only keys that match the strict entity-id
   pattern are kept, and only the known assistants' bool values; another key
-  or value is dropped or withheld and adds `field_drift`. Core lists true
+  or value is dropped or withheld and adds `field_drift` to both tools'
+  `partial_reasons`; the unknown name is never returned. When the list read
+  fails, `list_assistant_exposure`'s `coverage` says
+  `legacy_yaml_exposure: not_read` and
+  `entities_without_registry_entry: not_listed`. Core lists true
   values only, so a false stored outside the registry is not read
   (accepted loss, D5 item 6). `.storage` is never read.
 - **Enrichment reads.** `GET /api/states` and the area, floor, label and

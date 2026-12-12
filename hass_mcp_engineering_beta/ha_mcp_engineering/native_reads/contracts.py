@@ -311,6 +311,13 @@ EXPOSURE_COVERAGE = {
     "entities_without_registry_entry": "listed_when_exposed",
     "should_expose_false_outside_registry": "not_read",
 }
+# The same reply when this call's legacy read was refused or failed (Cursor
+# #712 r1 R712-01): neither part was read, in the values 2.15 disclosed.
+EXPOSURE_COVERAGE_LEGACY_UNREAD = {
+    **EXPOSURE_COVERAGE,
+    "legacy_yaml_exposure": "not_read",
+    "entities_without_registry_entry": "not_listed",
+}
 _EXPOSURE_LIST_READS = ("entity_registry", "exposed_entities", "entity_exposure_entries", *_EXPOSURE_ENRICHMENT)
 ASSISTANT_EXPOSURE_LIST = ListContract(
     name="list_assistant_exposure",

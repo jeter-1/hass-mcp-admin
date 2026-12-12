@@ -21,7 +21,12 @@ rule that the command is never sent. No tool is added and the delegated
 - The list command is admin-only in Core 2026.12.2 (`require_admin`). A
   token that is not admin is refused; the tool keeps the registry answer
   and is partial with `legacy_exposure_admin_required`. Any other failure
-  is `legacy_exposure_unavailable`. Neither fails the registry part.
+  is `legacy_exposure_unavailable`. Neither fails the registry part. When
+  the list read fails, `list_assistant_exposure`'s `coverage` says so
+  (`legacy_yaml_exposure: not_read`, `entities_without_registry_entry:
+  not_listed`); when it succeeds, `read` and `listed_when_exposed`. A list
+  reply with an unknown assistant or key is partial with `field_drift` in
+  both tools, and the unknown name is never returned.
 - `get_assistant_exposure` sends the list only for an entity without a
   registry entry; `list_assistant_exposure` sends it once per call and adds
   a row for each entity without a registry entry that the list shows
@@ -216,8 +221,9 @@ read-only, Engineering-owned evidence tools (Josh, 2.14.0 decision sheet:
 - risk `read`, writes `none`, fallback `none`, additive;
 - annotations `readOnlyHint` true, `destructiveHint` false,
   `idempotentHint` true and `openWorldHint` false;
-- each mapped to `core.basic_websocket_read` alone in the HAMCP-164 Core
-  gate.
+- in 2.14 each was mapped to `core.basic_websocket_read` alone in the
+  HAMCP-164 Core gate (HAMCP-683 above widens `get_assistant_exposure`'s
+  gate).
 
 `list_dashboard_resources` reads `lovelace/resources` and the resource mode
 from `lovelace/info`. Each resource returns `resource_id` (Core's stored id,
@@ -265,7 +271,8 @@ evidence tool, the paged counterpart of `get_assistant_exposure` (Josh,
 - risk `read`, writes `none`, fallback `none`, additive;
 - annotations `readOnlyHint` true, `destructiveHint` false,
   `idempotentHint` true and `openWorldHint` false;
-- Core gate: `core.basic_websocket_read` and `core.non_device_registry_read`.
+- Core gate in 2.15: `core.basic_websocket_read` and
+  `core.non_device_registry_read` (HAMCP-683 above widens it).
 
 It lists the entity registry in `entity_id` order and, for the page's
 entities only, reads each entity's stored exposure with one

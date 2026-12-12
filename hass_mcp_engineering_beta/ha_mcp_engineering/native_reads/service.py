@@ -822,6 +822,8 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
                 reasons.add(_legacy_reason(legacy))
                 values = None
             else:
+                # The list's drift (an unknown assistant or key) is this reply's too.
+                reasons.update(legacy.partial)
                 values = legacy.value.get(entity_id)
         else:
             status, place, values = "registered", entry.placement, entry.value
@@ -895,7 +897,8 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     entities, only for the page's registered entities, and the names,
     states and registries once for the page. An entity whose read fails has
     every value ``None`` and the result is partial. A refused list keeps
-    every registry row and is partial (``legacy_exposure_admin_required``).
+    every registry row, is partial (``legacy_exposure_admin_required``) and
+    its coverage says the legacy list was not read.
     """
 
     contract = c.ASSISTANT_EXPOSURE_LIST
@@ -909,11 +912,14 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
     legacy_only: dict[str, Any] = {}
+    coverage = c.EXPOSURE_COVERAGE
     if legacy.status == core.UNAVAILABLE:
         reasons.add(_legacy_reason(legacy))
+        coverage = c.EXPOSURE_COVERAGE_LEGACY_UNREAD
     else:
-        if legacy.dropped:
-            reasons.add("field_drift")  # a key that is not an entity id is never listed
+        # Drift: a key that is not an entity id (never listed), an unknown
+        # assistant or an unknown top-level key (never echoed).
+        reasons.update(legacy.partial)
         legacy_only = {entity_id: values for entity_id, values in legacy.value.items()
                        if entity_id not in entities.value and any(value is not None for value in values.values())}
     rows = [*entities.value.items(), *((entity_id, _LEGACY_ONLY) for entity_id in legacy_only)]
@@ -958,7 +964,7 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
         fields = {"entity_status": "registered", "exposed_to": exposed_to, "is_exposed_anywhere": anywhere}
         return {**fields, **enrichment}, sorted({*invalid, *drifted}), own
 
-    head = {"coverage": dict(c.EXPOSURE_COVERAGE)}
+    head = {"coverage": dict(coverage)}
     page = _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget - len(_compact(head)), listing=listing)
