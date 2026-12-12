@@ -606,7 +606,7 @@ class AllTests(SourceBase):
             contracts.helper_reads("synthetic_custom")
 
 
-SECRET_FILE_NEEDLES = ("secret-file-needle", "secret-file-include-needle")
+SECRET_FILE_NEEDLES = ("secret-file-needle", "secret-file-include-needle", "Synthetic Resolved Plain Name")
 INLINE_NEEDLES = ("inline-url-password-needle", "synthetic-url-user", "c3ludGhldGljLXNpZ25hdHVyZS1uZWVkbGU",
                   "inline-password-needle", SECRET)
 
@@ -620,6 +620,7 @@ class SecretLeakTests(SourceBase):
     row the projection keeps."""
 
     SECRETS = ("synthetic_name: secret-file-needle\n"
+               "synthetic_plain_name: Synthetic Resolved Plain Name\n"
                "secret_helper:\n  name: secret-file-include-needle\n")
 
     async def list_mount(self, files, links=()):
@@ -657,6 +658,14 @@ class SecretLeakTests(SourceBase):
             "configuration.yaml": "input_boolean:\n  synthetic_ref:\n    name: !secret synthetic_name\n"})
         row = self.keyed(reply)["yaml:input_boolean:synthetic_ref"]
         self.assertIsNone(row["name"])
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+    async def test_a_plain_secret_value_is_never_resolved(self):
+        """The secret's value is plain text the value sanitizer lets through,
+        so only the reader's non-resolution of ``!secret`` keeps it out."""
+        reply = await self.list_mount({
+            "configuration.yaml": "input_boolean:\n  synthetic_plain_ref:\n    name: !secret synthetic_plain_name\n"})
+        self.assertIsNone(self.keyed(reply)["yaml:input_boolean:synthetic_plain_ref"]["name"])
         self.assertIn("redacted_by_policy", reply["partial_reasons"])
 
     async def test_inline_secret_shaped_values_never_leave(self):
