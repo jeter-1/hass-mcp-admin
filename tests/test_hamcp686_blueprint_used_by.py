@@ -155,6 +155,11 @@ class UsedByRefusalTests(UsedByCase):
             [],
             "synthetic",
             {"automation": "automation.a"},
+            # a bucket that is not a list, even one whose items would pass
+            # (HAMCP-686 mutant M16)
+            {"automation": ""},
+            {"automation": {}},
+            {"automation": {"automation.a": True}},
             {"automation": [7]},
             {"automation": ["script.other_domain"]},
             {"automation": ["automation.Bad Id"]},
