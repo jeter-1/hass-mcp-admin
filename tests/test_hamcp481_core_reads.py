@@ -926,7 +926,8 @@ class ReachabilityTests(unittest.TestCase):
             # HAMCP-645: ``datetime`` only to order a calendar window (stdlib).
             ("core_contracts", {"__future__", "dataclasses", "datetime", "re", "types", "entity_ids", "errors"}),
             ("core_reads", {"__future__", "asyncio", "dataclasses", "datetime", "types", "typing",
-                            "clients.paths", "entity_ids", "errors", "observability",
+                            # HAMCP-681: the expected-status marker of the scene GET.
+                            "clients.paths", "clients.rest", "entity_ids", "errors", "observability",
                             "request_context", None}),
         ):
             imported = set()
@@ -1019,9 +1020,12 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files",
                 "ha_mcp_engineering.search.core_contracts")),
+            # HAMCP-681: get_scene_config projects a YAML scene with the
+            # stored scene's projection (pure, no I/O).
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search.core_reads",
-                "ha_mcp_engineering.search.core_reads.INVALID", "ha_mcp_engineering.search.core_reads.iso")),
+                "ha_mcp_engineering.search.core_reads.INVALID", "ha_mcp_engineering.search.core_reads.iso",
+                "ha_mcp_engineering.search.core_reads.project_scene_config")),
             # HAMCP-591 C8: the overview counts areas with the same effective
             # device and entity area rules (pure functions, no I/O).
             ("ha_mcp_engineering/native_reads/service.py", (

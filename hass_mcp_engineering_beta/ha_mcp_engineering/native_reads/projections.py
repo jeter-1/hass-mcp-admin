@@ -244,6 +244,51 @@ def project_yaml_helpers(helper_type: str, result: Any) -> tuple[list[tuple[str,
     return items, reasons
 
 
+def _yaml_scene_id(value: Any) -> str | None:
+    # Core's ``cv.string`` on a scene's ``id``: a scalar becomes its text.
+    if value is None or type(value) not in (str, int, float, bool):
+        return None
+    return str(value)
+
+
+def project_yaml_scenes(result: Any, config_id: str) -> tuple[list[dict], set[str]]:
+    """HAMCP-681: the ``scene:`` items whose ``id`` is ``config_id``, from a
+    ``search.config_files.read_yaml_path`` result, and its reasons.
+
+    Core 2026.11.3 ``scene/__init__.py`` ``_hass_domain_validator``: an item
+    with no ``platform`` is one scene, an item of the ``homeassistant``
+    platform lists its scenes under ``states``, and any other platform's
+    item is not a YAML scene. A failed or unsanitized read is
+    ``configuration_files_unavailable``; a file, include or package not read
+    is ``configuration_files_partial`` (it may hide an item).
+    """
+
+    if result.outcome != "read" or result.sanitization_failed:
+        return [], {"configuration_files_unavailable"}
+    reasons: set[str] = set()
+    if (set(result.not_read) & _YAML_INCOMPLETE
+            or any(limitation not in _YAML_WHOLE_LIMITATIONS for limitation in result.limitations)):
+        reasons.add("configuration_files_partial")
+    value = result.value
+    if not result.found or value is None:
+        return [], reasons
+    matches = []
+    for item in value if type(value) is list else [value]:
+        if type(item) is not dict:
+            continue
+        platform = item.get("platform")
+        if platform is None:
+            scenes = [item]
+        elif platform == "homeassistant":
+            states = item.get("states")
+            scenes = states if type(states) is list else [states]
+        else:
+            continue
+        matches.extend(scene for scene in scenes
+                       if type(scene) is dict and _yaml_scene_id(scene.get("id")) == config_id)
+    return matches, reasons
+
+
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
 _SLASHES = "/\\"
 # WHATWG URL parsing drops tabs and newlines anywhere and C0 controls and

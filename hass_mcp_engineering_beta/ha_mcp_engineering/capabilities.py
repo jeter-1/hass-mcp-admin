@@ -326,7 +326,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "get_scene_config", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "scene_config_read_v1", "direct_write_allowed": False,
     },
     {
@@ -1471,11 +1471,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "get_scene_config", "capability": "configuration_definitions",
-        "required_semantics": "One UI scene's stored name, icon, member entity states and metadata; a non-administrator token, YAML scene and unknown id are refused; partial when a field drifts or an entity key is dropped.",
+        "required_semantics": "One scene's name, icon, entity states, metadata and other keys, with source and stored hash; YAML scenes (includes, packages) on Core's 404 or 401; not_found and admin_required refusals; partial on drift.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts",
-        "security_justification": "One fixed GET of the scene configuration route in search.core_contracts.READS, admin only in Core, one id in the scene id grammar; the route's POST and DELETE are unreachable; shared sanitizer; no save, activation, deletion, service call or fallback.",
+        "security_justification": "One admin-only fixed GET, one id; POST and DELETE unreachable; on 404 or 401 only, configuration.yaml scenes via read_yaml_path on the read-only mount; shared sanitizer; no save, activation, deletion, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "scene-config-read-v1",
     },
     {

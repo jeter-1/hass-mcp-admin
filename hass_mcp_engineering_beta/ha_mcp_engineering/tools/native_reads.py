@@ -46,8 +46,9 @@ THEME_CURSORS = CursorCodec(contracts.THEMES.name)
 TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
 CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
-# list_helpers also reads YAML helpers from the read-only configuration mount
-# (HAMCP-676, ``search.config_files``).
+# list_helpers also reads YAML helpers (HAMCP-676), and get_scene_config YAML
+# scenes (HAMCP-681), from the read-only configuration mount
+# (``search.config_files``).
 HELPER_DATA_PROVIDERS = ("direct_ha_api", config_files.NATIVE_YAML_PROVIDER)
 
 _READ_ANNOTATIONS = ToolAnnotations(
@@ -599,20 +600,35 @@ async def get_todo_items(
 async def get_scene_config(
     config_id: Annotated[str, Field(strict=True, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")],
 ) -> str:
-    """Read the stored configuration of one Home Assistant UI scene. Read-only.
+    """Read the configuration of one Home Assistant scene by its id. Read-only.
 
-    config_id is the scene's stored id (list_scenes returns it as scene_id).
-    Returns name, icon, entities (each member entity's stored target state and
-    attributes), entity_count and metadata. Home Assistant allows this read to
-    an administrator only, and only for a scene stored in the UI: with any
-    other token, a YAML scene or an unknown id the result is a
+    config_id is the scene's id (list_scenes returns it as scene_id).
+    Returns name, icon, entities (each member entity's target state and
+    attributes), entity_count, metadata, other_keys (every other key of the
+    configuration) and source. source is stored for a scene saved in the UI
+    (scenes.yaml, read through Home Assistant, which allows that read to an
+    administrator only) or configuration_files for a scene under scene: in
+    configuration.yaml, its includes or packages, read from the read-only
+    configuration mount, which is looked up only when Home Assistant has no
+    stored scene of that id or refuses the token. config_hash is the stored
+    configuration's hash (the automation rule); it is null with
+    config_hash_unavailable_reason for a configuration_files scene, or when
+    anything was withheld. Refusals: not_found (no scene of that id), and
+    admin_required (Home Assistant refused this administrator-only read and
+    the configuration files hold no scene of that id); a scene found in the
+    files while the stored read was refused is partial with
+    stored_config_admin_required. More than one scene of the id, or a file,
+    include or package that could not be read when none was found, is a
     sources_unavailable refusal. Credential-like text is withheld and long
     strings are shortened, as redaction reports. Never activates, saves or
     deletes a scene.
     """
 
     return await _run(contracts.SCENE_CONFIG, "Returned the scene configuration.", _SCENE_CONFIG_PARTIAL,
-                      {"config_id": config_id}, service.get_scene_config)
+                      {"config_id": config_id},
+                      lambda request, **kwargs: service.get_scene_config(
+                          request, yaml_reader=config_files.read_yaml_path, **kwargs),
+                      providers=HELPER_DATA_PROVIDERS)
 
 
 async def get_system_health() -> str:

@@ -517,7 +517,7 @@ SYSTEM_HEALTH = ListContract(
 )
 SCENE_CONFIG = ListContract(
     name="get_scene_config",
-    schema="scene-config-v1",
+    schema="scene-config-v2",
     profile="scene-config-read-v1",
     reads=("scene_config",),
     requirements=core.requirements_for(("scene_config",)),
@@ -528,6 +528,12 @@ SCENE_CONFIG = ListContract(
         "field_drift",          # a value or a key had an unexpected kind
         "redacted_by_policy",
         "truncated_text",
+        # HAMCP-681: a YAML scene was found, but Core refused the stored
+        # read (admin only), so a stored scene of that id was not checked.
+        "stored_config_admin_required",
+        # HAMCP-681: a YAML scene was found, but a file, include or package
+        # was not read, so another item of that id may be hidden.
+        "configuration_files_partial",
     }),
     filters=(Filter("config_id", core.SCENE_CONFIG_ID, True),),
     paged=False,
@@ -595,6 +601,10 @@ PLATFORM_STATUSES = frozenset({"resolved", "not_registered", "unresolved"})
 
 REFUSAL_REASONS = frozenset({
     "authority_unavailable", "sources_unavailable", "invalid_arguments", "sanitization_failed",
+    # HAMCP-681 (``get_scene_config``): Core refused the admin-only stored
+    # read and the configuration files hold no scene of that id; no stored
+    # scene and no YAML scene has that id.
+    "admin_required", "not_found",
 })
 
 
@@ -610,6 +620,10 @@ def refusal(reason: str) -> GovernanceError:
     code = {
         "authority_unavailable": ErrorCode.PROVIDER_UNAVAILABLE,
         "invalid_arguments": ErrorCode.INVALID_REQUEST,
+        "not_found": ErrorCode.RESOURCE_NOT_FOUND,
+        # Not retryable, and its ``reason`` reaches the client (the
+        # authorization code's safe details carry no ``reason``).
+        "admin_required": ErrorCode.UNSUPPORTED_OPERATION,
     }.get(reason, ErrorCode.ANALYSIS_UNAVAILABLE)
     return GovernanceError(code, details={"reason": reason})
 

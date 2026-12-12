@@ -28,15 +28,16 @@ from ..errors import GovernanceError
 from ..incident_logs.cursor import CursorCodec
 from ..sanitization import MAX_REDACTION_CATEGORIES, TRUNCATION_SUFFIX, ReferenceMarkerRegistry, sanitize_untrusted_data
 from ..search import config_files, core_contracts as core
-from ..search.core_reads import INVALID, iso
+from ..search.core_reads import INVALID, iso, project_scene_config
 from ..search.entities import effective_device_area_id, effective_entity_area_id
+from ..tools.compatibility import stored_config_hash
 from . import contracts as c
 from .options_reader import WITHHELD, OptionsRead
 from .projections import (
     calendar_event_identity, project_calendar_event,
     project_category, project_config_entry, project_config_flow, project_subentries, project_dead_entity, project_group,
     project_helper, project_label, project_person, project_repair, project_resource, project_scene,
-    project_todo_item, project_todo_list, project_yaml_helpers, project_zone, todo_item_identity,
+    project_todo_item, project_todo_list, project_yaml_helpers, project_yaml_scenes, project_zone, todo_item_identity,
 )
 
 
@@ -1095,46 +1096,118 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
     return reply
 
 
-async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                           known_secrets: tuple, budget: int) -> dict:
-    """One scene's stored configuration, or a closed ``contracts.refusal``.
+# HAMCP-681: a stored read that ends in one of these looks the id up in the
+# configuration files; any other failure refuses.
+_SCENE_YAML_FALLBACK = frozenset({"not_found", "permission_failure"})
 
-    Core allows this read to an administrator only. A scene that is not
-    stored (a YAML scene, or an unknown id) or a refused token is
-    ``sources_unavailable``. A value of an unexpected kind is omitted and
-    named in ``invalid_fields``.
+
+async def _yaml_scene(yaml_reader, config_id: str, known_secrets: tuple, session, stored_reason: str):
+    """HAMCP-681: the scene of ``config_id`` from the configuration files'
+    ``scene:`` items, its projection and its reasons, recorded in
+    ``session.sources`` as the ``configuration_files`` source; a closed
+    refusal when there is no single such scene."""
+
+    [(_, result)] = await _read_yaml(yaml_reader, ("scene",), known_secrets)
+    if type(result) is not config_files.YamlPathResult:
+        matches, reasons = [], {"configuration_files_unavailable"}
+    else:
+        matches, reasons = project_yaml_scenes(result, config_id)
+    unavailable = "configuration_files_unavailable" in reasons
+    session.sources.append({
+        "source": _YAML_SOURCE, "status": core.UNAVAILABLE if unavailable else
+        core.PARTIAL if reasons else core.COMPLETE,
+        "reason": (result.cause if type(result) is config_files.YamlPathResult and type(result.cause) is str
+                   else "read_failed") if unavailable else None,
+        "partial": sorted(reasons), "observed": len(matches), "observed_at": iso(session.clock()),
+    })
+    if len(matches) == 1:
+        found = project_scene_config({**matches[0], "id": config_id}, config_id)
+        if found.status != core.UNAVAILABLE:
+            return found, reasons
+    elif not matches and stored_reason == "permission_failure":
+        raise c.refusal("admin_required")
+    elif not matches and not reasons:
+        raise c.refusal("not_found")
+    # Unreadable, incomplete, more than one scene of the id, or a scene
+    # whose shape Core would not load: never a guess.
+    raise c.refusal("sources_unavailable")
+
+
+async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
+                           known_secrets: tuple, budget: int, yaml_reader=None) -> dict:
+    """One scene's configuration, or a closed ``contracts.refusal``.
+
+    The stored configuration (``source: stored``) comes from Core, which
+    allows this read to an administrator only. HAMCP-681: when Core has no
+    stored scene of the id (404) or refuses the token (401), the id is
+    looked up in the configuration files' ``scene:`` items, includes and
+    packages too, on the read-only mount (``source: configuration_files``).
+    Found nowhere is ``not_found``; a refused token with no YAML scene is
+    ``admin_required``; a YAML scene found while the stored read was refused
+    is partial (``stored_config_admin_required``). Every key of the body is
+    returned: keys outside the scene schema in ``other_keys``. A value of an
+    unexpected kind is omitted and named in ``invalid_fields``.
+
+    ``config_hash`` is the automation rule (``tools.compatibility.stored_config_hash``), over a stored
+    body only, withheld when the reply redacts anything.
     """
 
     contract = c.SCENE_CONFIG
     config_id = request.get("config_id")
-    session, found = await _read(contract, session_factory, lambda session: session.scene_config(config_id))
+    try:
+        session = session_factory(contract.reads)
+        found = await session.scene_config(config_id)
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    source, reasons = "stored", set()
+    if found.status == core.UNAVAILABLE:
+        if found.reason not in _SCENE_YAML_FALLBACK or yaml_reader is None:
+            raise c.refusal("sources_unavailable")
+        stored_reason = found.reason
+        found, reasons = await _yaml_scene(yaml_reader, config_id, known_secrets, session, stored_reason)
+        source = "configuration_files"
+        if stored_reason == "permission_failure":
+            reasons.add("stored_config_admin_required")
     value = found.value
-    reasons = set(found.partial)
+    reasons |= set(found.partial)
     invalid = sorted(key for key in ("name", "icon", "metadata") if value[key] is INVALID)
     if invalid:
         reasons.add("field_drift")
+    # A configuration-file string that carries the reader's redaction marker
+    # is withheld whole by the shared sanitizer (marker collision): it
+    # counts and names that category, never the reader's own.
     tally = _Tally()
     config = _Cleaner(known_secrets)({
         "name": None if value["name"] is INVALID else value["name"],
         "icon": None if value["icon"] is INVALID else value["icon"],
         "entities": dict(sorted(value["entities"].items())),
         "metadata": None if value["metadata"] is INVALID else value["metadata"],
+        "other_keys": value["other_keys"],
     }, dict, tally)
     if tally.redacted:
         reasons.add("redacted_by_policy")
     if tally.truncated:
         reasons.add("truncated_text")
     reasons &= contract.partial_reasons
+    if source != "stored":
+        config_hash, hash_reason = None, "configuration_files"
+    elif tally.redacted:
+        config_hash, hash_reason = None, "redacted"
+    else:
+        config_hash, hash_reason = stored_config_hash(value["body"])
     reply = {
         "schema": contract.schema,
         "completeness": "partial" if reasons else "complete",
         "partial_reasons": sorted(reasons),
         "redaction": {"redacted_field_count": tally.redacted, "categories": sorted(tally.categories),
                       "truncated_field_count": tally.truncated},
-        "sources": [dict(source) for source in session.sources],
+        "sources": [dict(source_row) for source_row in session.sources],
         "config_id": config_id,
+        "source": source,
         **config,
         "entity_count": len(config["entities"]),
+        "config_hash": config_hash,
+        "config_hash_unavailable_reason": hash_reason,
         "invalid_fields": invalid,
     }
     if len(_compact(reply)) > budget:

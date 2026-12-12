@@ -599,7 +599,7 @@
    "name": "Scenes",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), single-scene delegated read and loaded-membership references; no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown). HAMCP-645: get_scene_config reads one stored scene's configuration natively (an administrator token is required).",
+   "completeness_reason": "Native list of loaded scene entities (list_scenes, HAMCP-445), single-scene delegated read and loaded-membership references; no list of stored scene configs. Write edits existing UI scenes; scene create and the delete of a created scene are implemented under a runtime-only profile that registry sequence 19 signs for Core 2026.11.0 and 2026.11.3 only (HAMCP-329; deployed registry state unknown). HAMCP-645: get_scene_config reads one stored scene's configuration natively (an administrator token is required); HAMCP-681 (2.17.0): it returns every key and the stored configuration's hash, and looks the id up in configuration.yaml's scene: items (includes and packages, on the read-only mount) when Core has no stored scene of the id or refuses the token.",
    "read_paths": [
     {
      "tool": "ha_config_get_scene",
@@ -685,9 +685,9 @@
      "tool": "get_scene_config",
      "provider": "direct_ha_api",
      "purpose_binding": "scene_config_read_v1",
-     "admission": "native; core.basic_rest_read compiled-active",
+     "admission": "native; core.basic_rest_read compiled-active; the YAML lookup is a mounted configuration read (mounted source config_files), no Core command",
      "completeness": "partial",
-     "detail": "HAMCP-645: Engineering-native read of one stored scene's configuration from GET /api/config/scene/config/{config_id} under the request's Core lease. config_id is required. Returns config_id, name, icon, the entity map (each entity's stored state and attributes, in sorted entity order), metadata, entity_count and invalid_fields, sanitized (secret-bearing text redacted, long text shortened) with the partial reasons redacted_by_policy, truncated_text, field_drift and malformed_rows (an entity key that is not an entity id is dropped); one reply, not paged, refused as sources_unavailable when it exceeds the response budget. Core 2026.12.0 requires an administrator for this read (require_admin), and a non-admin token, a YAML scene or an unknown id is refused as sources_unavailable. No scene can be created, changed, activated or deleted.",
+     "detail": "HAMCP-645: Engineering-native read of one stored scene's configuration from GET /api/config/scene/config/{config_id} under the request's Core lease. config_id is required. Returns config_id, name, icon, the entity map (each entity's stored state and attributes, in sorted entity order), metadata, entity_count and invalid_fields, sanitized (secret-bearing text redacted, long text shortened) with the partial reasons redacted_by_policy, truncated_text, field_drift and malformed_rows (an entity key that is not an entity id is dropped); one reply, not paged, refused as sources_unavailable when it exceeds the response budget. Core 2026.12.0 requires an administrator for this read (require_admin); it reads scenes.yaml only. HAMCP-681 (2.17.0, scene-config-v2): every key of the stored body is returned (keys outside the scene schema in other_keys), with source stored and config_hash, the automation hash rule (tools.compatibility.stored_config_hash: sha256 of the canonical JSON, first 16 hex digits) over the stored body, null with config_hash_unavailable_reason redacted or unhashable. On Core's 404 or 401 only, the id is looked up in the scene: items of configuration.yaml with its includes and packages through search.config_files.read_yaml_path on the read-only mount (secrets never opened): one item of the exact id is returned with source configuration_files and no hash (reason configuration_files), partial stored_config_admin_required when the stored read was refused and configuration_files_partial when a file was not read. With no YAML scene of the id, a refused token is admin_required, and Core's 404 is not_found (RESOURCE_NOT_FOUND) when every file was read, else sources_unavailable; two items of the id or a scene Core would not load are sources_unavailable. Any other Core failure is sources_unavailable, with no file read. A YAML scene without an id cannot be looked up. No scene can be created, changed, activated or deleted.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -700,6 +700,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/native_reads/service.py",
        "anchor": "async def get_scene_config("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
+       "anchor": "\"get_scene_config\": (\"config_files\",)"
       }
      ]
     }
@@ -7556,7 +7560,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "0cc7d269fd4fe9ebe5e7870ba07fc8830733c362e94af799d5f123dc3bd087d8",
+   "fingerprint": "3f5f66939e22e5d810fb652ef32b828f72f1e2ca9fc8b2a064bba2efb1d56d23",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7721,7 +7725,7 @@
     "native:get_marketplace_inventory": "a6a182902ecb1bf7",
     "native:get_overview": "f92c3877928cecd5",
     "native:get_recorder_settings": "29d32e9a04a6b798",
-    "native:get_scene_config": "7cbc66315b1b8d88",
+    "native:get_scene_config": "fc18046957bed3fc",
     "native:get_script_config": "2a10c1b58d7c5525",
     "native:get_script_trace": "bdcc56fc9240073d",
     "native:get_security_metadata": "c8b8e10861cd264f",
@@ -7836,7 +7840,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "a97f888b32d4b7a174104838f4b8f6c32240aa9140141def106afe88ad8695fc",
+   "fingerprint": "164902df28bd4a4fc0eb66da922a963aec4b6eaab6fc33b1741d7b257cb529fa",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7930,7 +7934,7 @@
     "provider_matrix:get_integration_inspection": "03c06ab7e5d46b33",
     "provider_matrix:get_overview": "72840c77bd644f84",
     "provider_matrix:get_recorder_settings": "65cf21ccb99937ff",
-    "provider_matrix:get_scene_config": "639234432a93c57e",
+    "provider_matrix:get_scene_config": "0e08f218b68fd758",
     "provider_matrix:get_script_config": "b1d65a063261ecab",
     "provider_matrix:get_state_runs": "412bc37b6842917e",
     "provider_matrix:get_statistics": "97ad865bb913b950",

@@ -33,6 +33,7 @@ from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 
 from ..clients.paths import rest_path
+from ..clients.rest import ExpectedHttpStatus
 from ..entity_ids import STRICT_ENTITY_ID
 from ..errors import (
     AuthorizationError,
@@ -49,7 +50,8 @@ _PERSON_SOURCES = ("storage", "config")
 # The fields of Core's calendar event (``CalendarEvent``).
 _CALENDAR_EVENT_KEYS = frozenset({
     "start", "end", "summary", "description", "location", "uid", "recurrence_id", "rrule"})
-# The closed keys of a stored scene configuration (Core's scene platform schema).
+# The keys of a stored scene configuration Core's scene platform schema names;
+# since HAMCP-681 any other key is returned too, in ``other_keys``.
 _SCENE_CONFIG_KEYS = frozenset({"id", "name", "icon", "entities", "metadata"})
 
 
@@ -666,16 +668,23 @@ def project_themes(raw: Any) -> ReadResult:
                      partial, dropped)
 
 
+# HAMCP-681: the scene configuration GET's answers that are not a failure of
+# the read itself.
+_SCENE_CONFIG_STATUSES = frozenset({401, 404})
+
+
 def project_scene_config(raw: Any, config_id: str) -> ReadResult:
     """HAMCP-645: one scene's stored configuration (``name``, ``icon``,
-    ``entities`` and ``metadata``).
+    ``entities`` and ``metadata``); since HAMCP-681 also every other key of
+    the body (``other_keys``) and the body itself (``body``, for the
+    configuration hash).
 
     The reply must carry the requested ``id``; another or no ``id`` is an
     ``invalid_response``. An entity key that is not an entity id is dropped
-    (``malformed_rows``); a value of an unexpected kind or a key outside the
-    scene schema is drift. The values are returned whole for the service's
-    sanitizer. More than ``MAX_SCENE_ENTITIES`` entities is
-    ``inventory_bound_exceeded``, never a silent cut.
+    (``malformed_rows``); a value of an unexpected kind is drift. The values
+    are returned whole for the service's sanitizer. More than
+    ``MAX_SCENE_ENTITIES`` entities is ``inventory_bound_exceeded``, never a
+    silent cut.
     """
 
     name = "scene_config"
@@ -687,8 +696,12 @@ def project_scene_config(raw: Any, config_id: str) -> ReadResult:
     if len(entities) > c.MAX_SCENE_ENTITIES:
         return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(entities))
     partial: set[str] = set()
-    if not set(raw) <= _SCENE_CONFIG_KEYS:
-        partial.add("field_drift")
+    other: dict[str, Any] = {}
+    for key, item in raw.items():
+        if type(key) is not str:
+            partial.add("field_drift")
+        elif key not in _SCENE_CONFIG_KEYS:
+            other[key] = item
     kept: dict[str, Any] = {}
     dropped = 0
     for entity_id, value in entities.items():
@@ -703,6 +716,8 @@ def project_scene_config(raw: Any, config_id: str) -> ReadResult:
         "icon": icon if icon is None or type(icon) is str else INVALID,
         "entities": kept,
         "metadata": metadata if metadata is None or type(metadata) is dict else INVALID,
+        "other_keys": dict(sorted(other.items())),
+        "body": raw,
     }
     if INVALID in (value["name"], value["icon"], value["metadata"]):
         partial.add("field_drift")
@@ -1392,13 +1407,24 @@ class CoreReadSession:
 
     async def scene_config(self, config_id) -> ReadResult:
         """HAMCP-645: one scene's stored configuration, one GET of the
-        scene configuration route (admin only in Core; a refusal is
-        ``permission_failure``)."""
+        scene configuration route.
+
+        HAMCP-681: Core's 401 (the route is admin only, Core 2026.12.0
+        ``config/view.py`` ``require_admin``) is ``permission_failure``, and
+        its 404 (the id is not in ``scenes.yaml``) is ``not_found``.
+        """
 
         name = "scene_config"
         self._declared(name, "scene_config")
         route = rest_route(name, config_id)
-        raw, reason = await self._dispatch(lambda: self.rest_client.request("GET", route))
+        raw, reason = await self._dispatch(
+            lambda: self.rest_client.request("GET", route, expected_statuses=_SCENE_CONFIG_STATUSES))
+        if reason is None and type(raw) is ExpectedHttpStatus:
+            if raw.status == 404:
+                # Not a failed read: Core has no stored scene of this id. The
+                # one ``not_found`` source, so set here, not in the shared table.
+                return self._record(ReadResult(name, c.UNAVAILABLE, "not_found"))
+            reason = {401: "permission_failure"}.get(raw.status, "command_failed")
         return self._record(_unavailable(name, reason) if reason else project_scene_config(raw, config_id))
 
     async def zha_device_rows(self) -> ReadResult:
