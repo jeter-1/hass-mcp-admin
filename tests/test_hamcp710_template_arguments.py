@@ -73,6 +73,12 @@ def condition_reply(result):
     return {"id": 1, "type": "result", "success": True, "result": result}
 
 
+def assert_flagged(case, payload):
+    # A dropped flag fails this assertion, not a KeyError at the lookup.
+    case.assertIn("report_truncated", payload)
+    case.assertIs(payload["report_truncated"], True)
+
+
 class Loopback(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.peer = Peer()
@@ -154,7 +160,7 @@ class EvaluationRead(Loopback):
                             VERDICT]
         value = await self.evaluate()
         self.assertEqual(value["warnings"], [f"w{index}" for index in range(TEMPLATE_REPORT_MESSAGES)])
-        self.assertIs(value["report_truncated"], True)
+        assert_flagged(self, value)
         self.peer.done.clear()
         # R714-01: the tool cuts each message, after screening it whole.
         self.peer.frames = [RESULT, warning("x" * (TEMPLATE_REPORT_TEXT_CHARS + 5)), VERDICT]
@@ -246,7 +252,7 @@ class ConditionRead(Loopback):
         value = await self.client.read_condition_test(CONDITION)
         self.assertIs(value["result"], False)
         self.assertEqual(value["template_errors"], errors[:TEMPLATE_REPORT_MESSAGES])
-        self.assertIs(value["report_truncated"], True)
+        assert_flagged(self, value)
         self.peer.done.clear()
         self.peer.frames = [condition_reply({"result": False, "template_errors": errors[:1]})]
         value = await self.client.read_condition_test(CONDITION)
@@ -385,7 +391,7 @@ class Tool(unittest.IsolatedAsyncioTestCase):
         reply, *_ = await self.call(template=TEMPLATE, report_errors=True,
                                     render=self.rendered(warnings=["synthetic warning"], report_truncated=True))
         self.assertEqual(reply["data"]["warnings"], ["synthetic warning"])
-        self.assertIs(reply["data"]["report_truncated"], True)
+        assert_flagged(self, reply["data"])
         reply, *_ = await self.call(template=TEMPLATE, strict=True,
                                     render=self.rendered(warnings=["synthetic warning"]))
         self.assertNotIn("warnings", reply["data"])
@@ -731,15 +737,15 @@ class SecretAcrossTheCut(Loopback):
         long = "x" * (TEMPLATE_REPORT_TEXT_CHARS + 5)
         reply, _ = await self.tool([RESULT, warning(long), VERDICT], template=TEMPLATE, report_errors=True)
         self.assertEqual(reply["data"]["warnings"], ["x" * TEMPLATE_REPORT_TEXT_CHARS])
-        self.assertIs(reply["data"]["report_truncated"], True)
+        assert_flagged(self, reply["data"])
         reply, _ = await self.tool([RESULT, warning(long), error_event("synthetic undefined")],
                                    template=TEMPLATE, report_errors=True)
         self.assertEqual(reply["details"]["template_warnings"], ["x" * TEMPLATE_REPORT_TEXT_CHARS])
-        self.assertIs(reply["details"]["report_truncated"], True)
+        assert_flagged(self, reply["details"])
         reply, _ = await self.tool([condition_reply({"result": True, "template_errors": [long]})],
                                    condition=CONDITION)
         self.assertEqual(reply["data"]["warnings"], ["x" * TEMPLATE_REPORT_TEXT_CHARS])
-        self.assertIs(reply["data"]["report_truncated"], True)
+        assert_flagged(self, reply["data"])
         reply, _ = await self.tool([refused("invalid_format", long)], condition=CONDITION)
         self.assertLessEqual(len(reply["details"]["provider_reason"]["message"]), PROVIDER_REASON_MAX_TEXT_CHARS)
 
