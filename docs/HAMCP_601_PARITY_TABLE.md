@@ -38,7 +38,7 @@ delegated in 2.16. `DELEGATED_CORE_REQUIREMENTS` has 20 keys (was 30).
 | 12 | `ha_get_app` | kept delegated (D4) | add-on paths move to 2.17 |
 | 13 | `ha_get_automation_traces` | retired | `list_automation_traces`, `get_automation_trace` (#672) |
 | 14 | `ha_get_blueprint` | kept delegated | native twin lacks used_by, file_stem_name, yaml_source, list_count, request_echoes |
-| 15 | `ha_get_device` | kept delegated | Matter diagnostics are native on `list_devices` (HAMCP-673, #686); ieee, mqtt and bridge fields are not |
+| 15 | `ha_get_device` | kept delegated | Matter diagnostics are native on `list_devices` (HAMCP-673, #686); `ieee_address` and zwave_js `node_id` are native on every `list_devices` row (HAMCP-677, 2.17.0); Z2M `friendly_name` equals the row's `name`; `bridge` and the hint strings are presentation (D6); the zha and zwave_js radio diagnostics are 2.18 (D3) |
 | 16 | `ha_get_entity` | retired | `list_entity_registry` (100 ids, D43, #681) |
 | 17 | `ha_get_entity_exposure` | kept delegated | native twin lacks legacy YAML exposure and enrichment |
 | 18 | `ha_get_history` | retired | `get_history` (relative times, #681) |
@@ -106,7 +106,7 @@ and fixture evidence only is HAMCP-697 (D82).
 | 12 | `ha_get_app` | none; kept | inventory and add-on paths are not retired in 2.16 (D4) | kept until 2.17 | not in 2.16 |
 | 13 | `ha_get_automation_traces` | `list_automation_traces`, `get_automation_trace` | `script_ids` refused; timestamp text differs; no detailed logbook entries; dedupe default True vs False; list hint (see hints below) | close or disclose per gap | HAMCP-601 PR |
 | 14 | `ha_get_blueprint` / `ha_manage_blueprints` | `get_blueprint`, `list_blueprints` | `used_by` (RCG-095); raw YAML source; 5 more matrix data gaps (file_stem_name, list_count, request_echoes, get_metadata, parsed_config) | close `used_by`; raw YAML [JOSH] | HAMCP-601 PR |
-| 15 | `ha_get_device` | `list_devices` | integration diagnostics (register row) | closed by HAMCP-673 (D32, D74, D75): `list_devices include_matter_diagnostics=true` on an exact device_id or entity_id lookup adds `matter_diagnostics` (complete, partial, unavailable with reason, or not_applicable); never by default; no new `get_device` tool | HAMCP-673 PR, then retire in the HAMCP-601 PR |
+| 15 | `ha_get_device` | `list_devices` | integration diagnostics (register row) | closed by HAMCP-673 (D32, D74, D75): `list_devices include_matter_diagnostics=true` on an exact device_id or entity_id lookup adds `matter_diagnostics` (complete, partial, unavailable with reason, or not_applicable); never by default; no new `get_device` tool. HAMCP-677 (2.17.0) adds `ieee_address` and zwave_js `node_id` to every `list_devices` row (summary, full and lookup), derived from ha-mcp 9.2.0 `_get_device_info` but only from reviewed-format pairs (null otherwise), with a fixed zha, Z2M, connection precedence and null for conflicting zwave_js nodes (accepted B2 choices 3-4) | HAMCP-673 PR; HAMCP-677 PR; kept delegated (D2) |
 | 16 | `ha_get_entity` | `list_entity_registry` | native cap raised 50 to 100 ids (D43, Josh "Q-AE all"; ha-mcp 9.2.0 takes 100 per the architect relay); one `get_entries` frame of 100 ids on a real Core is not measured | closed by D43 | HAMCP-601 PR |
 | 17 | `ha_get_entity_exposure` | `get_assistant_exposure`, `list_assistant_exposure` | full exposure list was moved to 2.15 (HAMCP-600); not re-measured | re-measure | HAMCP-601 PR |
 | 18 | `ha_get_history` | `get_history` | history note and timestamp-format rows (see hints below); 1-8 ids; 168 h window vs twin's 30-day statistics default; 10,000-row plan cap; relative `start_time`/`end_time` added by D43 (`min`, `h`, `d`, `w`, `m` = 30 days; the 168 h window still refuses `1m`, with the chaining recipe) | close or disclose per gap | HAMCP-601 PR |
@@ -142,7 +142,7 @@ information or records the loss:
 | 18 `ha_get_history` | `metadata.note`, `metadata.timestamp_format` (states and statistics) | timestamp format and timezone: native serves local plus UTC times and `home_assistant_timezone` (matrix PARITY rows); the note text is unread |
 | 13 `ha_get_automation_traces` | list `hint` | what the hint points the caller to; unread |
 | 27 `ha_list_floors_areas` | `message` | what the message says; unread |
-| 15 `ha_get_device` | A8 list reply `usage_hint` (`guidance_text`; `GAPS["A8"]` also has a separate `offset_paging` gap) | what the hint tells the caller; unread |
+| 15 `ha_get_device` | A8 list reply `usage_hint` (`guidance_text`; `GAPS["A8"]` also has a separate `offset_paging` gap) | re-measured (7359f56c): the three hint strings (`usage_hint`, `mqtt_topic_hint`, `zha_trigger_hint`) are prose; the information is the fields they point at. Native `list_devices` now carries `ieee_address` and zwave_js `node_id` on every row (HAMCP-677); Z2M `friendly_name` equals the row's `name`; `bridge` is presentation (D6); the `zha` and `zwave_js` diagnostics are 2.18 (D3) and the `matter` diagnostics are HAMCP-673 |
 
 Any other hint found while re-measuring a row is added here by that row's PR. Every `guidance_text` path in the 592 matrix module
 should have a row here (HAMCP601-R3).

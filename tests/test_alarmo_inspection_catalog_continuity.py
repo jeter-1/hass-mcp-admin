@@ -126,7 +126,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-680 is undone first: it is the newest change to get_automation_config.
         from hamcp680_descriptor_changes import without_hamcp680_descriptor_changes  # + HAMCP-680
         actual = without_hamcp680_descriptor_changes(self, actual)
-        # HAMCP-673 is undone next: it is the newest change to list_devices.
+        # HAMCP-677 is undone next: it is the newest change to list_devices.
+        from hamcp677_descriptor_changes import without_hamcp677_descriptor_changes  # + HAMCP-677
+        actual = without_hamcp677_descriptor_changes(self, actual)
+        # HAMCP-673 is undone next: it was the newest change to list_devices before 677.
         from hamcp673_descriptor_changes import without_hamcp673_descriptor_changes  # + HAMCP-673
         actual = without_hamcp673_descriptor_changes(self, actual)
         # HAMCP-640 is undone next: it is the newest change to its two dashboard tools.
