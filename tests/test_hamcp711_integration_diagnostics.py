@@ -17,6 +17,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 import unittest
@@ -995,6 +996,9 @@ def credential_data():
         "token_only": f"mqtt://{TOKEN_ONLY}@example.invalid:1883",
         "encoded": f"rtsp%3A%2F%2F{ENC_USER}%3A{ENC_PASS}%40example.invalid%2Flive",
         f"rtsp://{KEY_USER}:{KEY_PASS}@example.invalid/": "stream keyed by its URL",
+        # Round 4: a string with no credential shape is kept whole (G3).
+        "stream_plain": "rtsp://example.invalid:554/live",
+        "prose_plain": "camera at rtsp://example.invalid/live is up",
     }
 
 
@@ -1096,13 +1100,16 @@ SHARED_PASSWORD = "syntheticsharedpassword"
 SHARED_PASSWORD_URL = f"rtsp://camera.invalid/live?password={SHARED_PASSWORD}&channel=1"
 
 
-# Query parameters that name no secret stay whole.
+# Query parameters that name no secret stay whole. Round 4: "spin" ends in
+# "pin" and is withheld under "any prefix"; the controls name nothing that does.
 KEPT_QUERY = ("https://camera.invalid/api?channel=1&code_format=number&error_code=E42",
-              "rtsp://camera.invalid/live?subtype=0&spin=1&ping=2")
+              "rtsp://camera.invalid/live?subtype=0&ping=2&mapping=3")
 
 
-# Non-credential diagnostics the pass keeps.
-KEPT = ("example.invalid:554/live", "Synthetic lock", "stream keyed by its URL", "camera at rtsp://",
+# Non-credential diagnostics the pass keeps. Round 4: a string with a
+# credential shape is withheld whole, so the kept text is its own field.
+KEPT = ("rtsp://example.invalid:554/live", "Synthetic lock", "stream keyed by its URL",
+        "camera at rtsp://example.invalid/live is up",
         '"code_format": "number"', '"error_code": "E42"', '"country_code": "US"', '"code_arm_required": true')
 
 
@@ -1117,11 +1124,11 @@ class CredentialPassUnitTests(CredentialTestsMixin, unittest.TestCase):
     def test_pin_code_and_passcode_style_keys_are_credentials(self):
         for key in ("pin", "PIN", "pins", "alarm_pin", "alarmPin", "pin_code", "pinCode", "pincode", "passcode",
                     "passkey", "user_code", "userCode", "access_code", "alarm_code", "lock_code", "code",
-                    "codes", "master_code", "Door PIN", "otp", "totp"):
+                    "codes", "master_code", "Door PIN", "otp", "totp", "spin"):  # round 4: any prefix
             with self.subTest(key=key):
                 self.assertTrue(diagnostics.credential_key(key))
         for key in ("code_format", "error_code", "country_code", "status_code", "zip_code", "language_code",
-                    "code_arm_required", "pinned", "spin", "ping", "mapping", "opinion", "postcode", "barcode",
+                    "code_arm_required", "pinned", "ping", "mapping", "opinion", "postcode", "barcode",
                     "unicode", "encoding", "name", 7, None):
             with self.subTest(key=key):
                 self.assertFalse(diagnostics.credential_key(key))
@@ -1182,8 +1189,8 @@ class CredentialPassUnitTests(CredentialTestsMixin, unittest.TestCase):
                 value, count, categories = diagnostics.redact_credentials({url: [url, f"see {url} now"]})
                 self.assertNoCredential(value, (user, password))
                 self.assertEqual(categories, {"url_credentials"})
-                (key,) = value
-                self.assertTrue(key.endswith("@example.invalid/live"), key)
+                # Round 4: the key and both values are withheld whole.
+                self.assertEqual(value, {"[REDACTED:url_credentials]": ["[REDACTED:url_credentials]"] * 2})
                 self.assertEqual(count, 3)
 
     def test_user_only_and_percent_encoded_userinfo_is_withheld(self):
@@ -1191,14 +1198,25 @@ class CredentialPassUnitTests(CredentialTestsMixin, unittest.TestCase):
             [f"mqtt://{TOKEN_ONLY}@example.invalid:1883", f"rtsp%3A%2F%2F{ENC_USER}%3A{ENC_PASS}%40example.invalid",
              f"RTSP://{KEY_USER}:{KEY_PASS}@EXAMPLE.INVALID"])
         self.assertNoCredential(value, (TOKEN_ONLY, ENC_USER, ENC_PASS, KEY_USER, KEY_PASS))
-        self.assertIn("example.invalid:1883", value[0])
+        self.assertEqual(value, ["[REDACTED:url_credentials]"] * 3)  # round 4: withheld whole
 
     def test_text_without_userinfo_is_kept(self):
-        kept = ["rtsp://example.invalid/live", "mailto:someone@example.invalid", "a@b",
-                "https://example.invalid/path/user@example.invalid", "rtsp://[REDACTED:url_credentials]@example.invalid"]
+        kept = ["rtsp://example.invalid/live", "a@b", "https://example.invalid/path/user@example.invalid"]
         value, count, categories = diagnostics.redact_credentials(list(kept))
         self.assertEqual(value, kept)
         self.assertEqual((count, categories), (0, set()))
+
+    def test_userinfo_the_shared_pass_marked_becomes_its_marker_uncounted(self):
+        # Round 4: withheld whole as the shared pass's own marker, not counted again.
+        value, count, categories = diagnostics.redact_credentials(
+            ["rtsp://[REDACTED:url_credentials]@example.invalid"])
+        self.assertEqual((value, count, categories), (["[REDACTED:url_credentials]"], 0, set()))
+
+    def test_a_user_colon_host_at_reading_withholds_mailto(self):
+        # Round 4 accepted reading: user:pass@host is userinfo with or without a
+        # scheme, so "mailto:someone@host" is withheld too (over-withholding).
+        value, count, _categories = diagnostics.redact_credentials(["mailto:someone@example.invalid"])
+        self.assertEqual((value, count), (["[REDACTED:url_credentials]"], 1))
 
     def test_keys_that_redact_alike_both_stay(self):
         value, count, _categories = diagnostics.redact_credentials(
@@ -1555,22 +1573,22 @@ class MixedEncodingUserinfoUnitTests(CredentialTestsMixin, unittest.TestCase):
                 clean = sanitize_untrusted_data({"stream": text}, max_string=None)
                 value, count, categories = diagnostics.redact_credentials(clean.value)
                 self.assertNoCredential(value, mixed_components())
-                self.assertEqual((count + clean.redacted_field_count >= 1, categories),
-                                 (True, {"url_credentials"}))
+                self.assertEqual(value, {"stream": "[REDACTED:url_credentials]"})  # round 4: whole
+                # When the shared pass withheld it first, its marker stands and
+                # the local pass adds no category of its own.
+                self.assertEqual(count + clean.redacted_field_count >= 1, True)
+                self.assertLessEqual(categories, {"url_credentials"})
 
-    def test_cursors_interior_at_keeps_the_host_and_path(self):
+    def test_cursors_interior_at_is_withheld_whole(self):
         value, count, _categories = diagnostics.redact_credentials({"stream": CURSOR_INTERIOR_AT})
-        self.assertEqual((value, count), ({"stream": "rtsp://[REDACTED:url_credentials]@cam/live"}, 1))
+        self.assertEqual((value, count), ({"stream": "[REDACTED:url_credentials]"}, 1))
 
-    def test_each_encoding_keeps_its_own_delimiter(self):
+    def test_each_encoding_is_withheld_whole(self):
         data = mixed_userinfo_data()
-        value, _count, _categories = diagnostics.redact_credentials(
-            {name: data[name] for name in ("quoted", "quoted_colon", "encoded_scheme")})
-        self.assertEqual(value, {
-            "quoted": "rtsp%3A//[REDACTED:url_credentials]%40example.invalid/live",
-            "quoted_colon": "rtsp://[REDACTED:url_credentials]%40example.invalid/live",
-            "encoded_scheme": "rtsp%3A%2F%2F[REDACTED:url_credentials]@example.invalid/live",
-        })
+        names = ("quoted", "quoted_colon", "encoded_scheme")
+        value, count, _categories = diagnostics.redact_credentials({name: data[name] for name in names})
+        self.assertEqual(value, dict.fromkeys(names, "[REDACTED:url_credentials]"))
+        self.assertEqual(count, 3)
 
     def test_a_path_at_is_kept(self):
         for link in (PATH_EMAIL, quote(PATH_EMAIL), quote(PATH_EMAIL, safe=""), "rtsp://cam/live@2x",
@@ -1600,15 +1618,12 @@ class QueryParameterUnitTests(CredentialTestsMixin, unittest.TestCase):
                 self.assertLessEqual(categories, {"pin", "password"})
                 self.assertTrue(categories)
 
-    def test_the_rest_of_the_url_is_kept(self):
+    def test_a_url_with_a_credential_parameter_is_withheld_whole(self):
         data = query_secret_data()
         value, _count, categories = diagnostics.redact_credentials(
             {name: data[name] for name in ("https_url", "quoted_url", "cgi_url")})
-        self.assertEqual(value, {
-            "https_url": "https://camera.invalid/api?channel=1&pin=[REDACTED:pin]&format=json",
-            "quoted_url": "rtsp%3A//camera.invalid/live%3Fchannel%3D2%26pin%3D[REDACTED:pin]",
-            "cgi_url": "rtsp://camera.invalid/cgi?user=viewer&pwd=[REDACTED:password]",
-        })
+        self.assertEqual(value, {"https_url": "[REDACTED:pin]", "quoted_url": "[REDACTED:pin]",
+                                 "cgi_url": "[REDACTED:password]"})
         self.assertEqual(categories, {"pin", "password"})
 
     def test_parameters_that_name_no_secret_are_kept(self):
@@ -1620,8 +1635,8 @@ class QueryParameterUnitTests(CredentialTestsMixin, unittest.TestCase):
     def test_userinfo_and_a_pin_parameter_in_one_url_count_once(self):
         value, count, categories = diagnostics.redact_credentials(
             {"stream": "rtsp://syntheticbothuser:syntheticbothpass@cam/live?pin=syntheticbothpin"})
-        self.assertEqual(value, {"stream": "rtsp://[REDACTED:url_credentials]@cam/live?pin=[REDACTED:pin]"})
-        self.assertEqual((count, categories), (1, {"url_credentials", "pin"}))
+        self.assertEqual(value, {"stream": "[REDACTED:url_credentials]"})  # round 4: whole, one category
+        self.assertEqual((count, categories), (1, {"url_credentials"}))
 
     def test_a_percent_encoded_parameter_name_is_still_read(self):
         for text in ENCODED_NAME_QUERY:
@@ -1635,7 +1650,9 @@ class QueryParameterUnitTests(CredentialTestsMixin, unittest.TestCase):
         clean = sanitize_untrusted_data({"stream": SHARED_PASSWORD_URL}, max_string=None)
         self.assertNotIn(SHARED_PASSWORD, json.dumps(clean.value))
         value, count, categories = diagnostics.redact_credentials(clean.value)
-        self.assertEqual((value, count, categories), (clean.value, 0, set()))
+        # Round 4: the whole string becomes the shared pass's own marker.
+        marker = diagnostics.REDACTION_MARKER.search(clean.value["stream"]).group(0)
+        self.assertEqual((value, count, categories), ({"stream": marker}, 0, set()))
 
 
 class MixedEncodingUserinfoToolTests(CredentialTestsMixin, ConfigEntriesToolBase):
@@ -1774,6 +1791,30 @@ STRUCTURED = {"doorpin": "604001", "alarmpin": 604002, "pwd": "syntheticstructpw
 STRUCTURED_COMPONENTS = ("604001", "604002", "syntheticstructpwd", "syntheticstructpass", "syntheticstructtoken",
                          "604003", "604004", "604005", "604006", "604007", "604008")
 
+# One probe per guard of the round-4 pass that no reviewer input reaches
+# (author's mutation sweep): a credential encoded past the decode bound,
+# JSON-escaped slashes before an "@" authority, token and secret names, a
+# glued code qualifier, a 4+-digit other code, and a code name nested under
+# a secret key.
+GD_USER, GD_PASS, GD_TOK, GD_SEC = "syntheticGuardUser", "syntheticGuardPass", "syntheticGuardTok", "syntheticGuardSec"
+GD_GLUED, GD_DIGITS, GD_NESTED = "syntheticGuardGlued", "604010", "syntheticGuardNested"
+
+
+def five_times_encoded(text):
+    for _ in range(5):
+        text = quote(text, safe="")
+    return text
+
+
+GUARD_TEXT = (
+    five_times_encoded(f"rtsp://{GD_USER}:{GD_PASS}@cam.invalid/live"),
+    f"rtsp:\\/\\/{GD_TOK}@cam.invalid/live",
+    f"token={GD_TOK}", f"client_secret: {GD_SEC}", f"lockcode={GD_GLUED}", f"error_code={GD_DIGITS}",
+)
+GUARD_STRUCTURED = {"api_token": GD_TOK, "client_secret": GD_SEC, "lockcode": GD_GLUED, "error_code": GD_DIGITS,
+                    "error_codes": {"604011": "slot"}, "keypad": {"master_code": {"error_code": GD_NESTED}}}
+GUARD_COMPONENTS = (GD_USER, GD_PASS, GD_TOK, GD_SEC, GD_GLUED, GD_DIGITS, GD_NESTED, "604011")
+
 # G3: diagnostics with no credential shape stay, verbatim.
 G3_KEPT = {"status_code": 404, "http_code": "500", "error_code": "E42", "error_note": "error_code=500",
            "status_note": "status_code: 404", "http_note": "http_code=503 after retry",
@@ -1853,6 +1894,10 @@ class RoundFourWrapperMixin(CredentialTestsMixin):
 
     async def test_credential_named_keys_on_every_page(self):
         await self.every_page(STRUCTURED, STRUCTURED_COMPONENTS)
+
+    async def test_the_guard_probes_on_every_page(self):
+        await self.every_page(every_position(GUARD_TEXT), GUARD_COMPONENTS)
+        await self.every_page(GUARD_STRUCTURED, GUARD_COMPONENTS)
 
     async def test_codex_inputs_across_every_truncation_position(self):
         cap = diagnostics.MAX_DIAGNOSTICS_TEXT
@@ -1944,6 +1989,44 @@ class RoundFourUnitTests(CredentialTestsMixin, unittest.TestCase):
                 value = self.withheld(text)
                 self.assertRegex(value["v"], r"^\[REDACTED:[a-z_]+\]$")
                 self.assertRegex(value["l"][0], r"^\[REDACTED:[a-z_]+\]$")
+
+    def test_each_guard_probe_comes_back_as_its_marker(self):
+        # The five-times-encoded probe: the shared pass marks it first on the
+        # read path, so the local guard is checked on the raw text as well.
+        expected = (None, "url_credentials", "token", "token", "pin", "pin")
+        for text, category in zip(GUARD_TEXT, expected, strict=True):
+            with self.subTest(text=text):
+                value = self.withheld(text)
+                marker = r"\[REDACTED:[a-z_]+\]" if category is None else re.escape(f"[REDACTED:{category}]")
+                self.assertRegex(value["v"], f"^{marker}$")
+                self.assertRegex(value["l"][0], f"^{marker}$")
+                (key,) = (key for key in value if key not in ("v", "l"))
+                self.assertRegex(key, f"^{marker}$")
+
+    def test_text_still_encoded_past_the_decode_bound_is_withheld_whole(self):
+        text = GUARD_TEXT[0]
+        self.assertEqual(diagnostics.credential_shape(text), "url_credentials")
+        value, count, categories = diagnostics.redact_credentials({"v": text, "l": [text], text: 1})
+        self.assertEqual(value, {"v": "[REDACTED:url_credentials]", "l": ["[REDACTED:url_credentials]"],
+                                 "[REDACTED:url_credentials]": 1})
+        self.assertEqual((count, categories), (3, {"url_credentials"}))
+
+    def test_credential_named_keys_withhold_their_values(self):
+        value, _count, categories = diagnostics.redact_credentials(copy.deepcopy(GUARD_STRUCTURED))
+        self.assertNoCredential(value, GUARD_COMPONENTS)
+        self.assertEqual(value["api_token"], "[REDACTED:token]")
+        self.assertEqual(value["client_secret"], "[REDACTED:token]")
+        self.assertEqual(value["lockcode"], "[REDACTED:pin]")
+        self.assertEqual(value["error_code"], "[REDACTED:pin]")
+        self.assertEqual(value["error_codes"], {"[REDACTED:pin]": "slot"})
+        # A code name below a secret key does not relax it to digits only.
+        self.assertEqual(value["keypad"], {"master_code": {"[REDACTED:pin]": "[REDACTED:pin]"}})
+        self.assertEqual(categories, {"token", "pin"})
+
+    def test_an_other_code_under_four_digits_survives(self):
+        data = {"error_code": "E42", "status_code": 404, "codes_note": "error_code=500", "error_codes": {"E42": "604"}}
+        value, count, categories = diagnostics.redact_credentials(copy.deepcopy(data))
+        self.assertEqual((value, count, categories), (data, 0, set()))
 
 
 if __name__ == "__main__":
