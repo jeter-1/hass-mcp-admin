@@ -17,6 +17,10 @@ from .semantic_registry import ReviewedCoreSemantics
 # A whole scan, including queued reads, must not retain authority indefinitely.
 # This is independent of the evidence TTLs and individual transport timeouts.
 BUILD_TIMEOUT_SECONDS = 300.0
+# HAMCP-703: the caller of a build with no parent request (the startup
+# prewarm). It is a named system identity, never borrowed by a request, and a
+# CoreReadSession admits it for the dashboard reads only.
+SYSTEM_CALLER = "dependency_index"
 _SEMANTIC_EVIDENCE: ContextVar[ReviewedCoreSemantics | None] = ContextVar(
     "dependency_semantic_evidence", default=None)
 
@@ -38,6 +42,8 @@ def dependency_build_authority(
         telemetry.caller_id = parent.caller_id
         telemetry.audit_context = dict(parent.audit_context)
         telemetry.audit_context["parent_request_id"] = parent.request_id
+    else:
+        telemetry.caller_id = SYSTEM_CALLER
     owner = asyncio.current_task()
     authority = None
     commits = None
