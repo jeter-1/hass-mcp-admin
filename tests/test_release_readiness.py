@@ -445,6 +445,33 @@ class FixtureTargetTests(unittest.TestCase):
                 self.assertNotIn(jobs_route(CORE_RUN), github.calls)
                 self.assertNotIn(MARKER, json.dumps(report))
 
+    def test_an_unverified_journal_is_not_ready_and_reads_no_jobs(self):
+        # R696-01: the real verifier refuses with ReleaseRegistryOperationalError, a RuntimeError; the
+        # default derivation reports its reason code as not ready instead of aborting the sweep.
+        import core_evidence_workflow as workflow
+        verify = workflow.journal
+        real = (ROOT / "upstream-trust/ha-core-release-registry.json").read_bytes()
+        tampered = real.replace(FIXTURE.encode(), b"2001.2.3", 1)
+        self.assertNotEqual(tampered, real)
+        for raw in (b"", b"{}", b"null", b"[]", MARKER.encode() + b"{", real[: len(real) // 2], tampered):
+            try:
+                verify(raw)
+            except RuntimeError as exc:
+                reason = exc.reason_code
+            else:
+                self.fail(f"the verifier accepted {raw[:20]!r}")
+            with self.subTest(raw=raw[:20], reason=reason), \
+                    mock.patch.object(workflow, "journal", lambda _, raw=raw: verify(raw)):
+                report, github = sweep(ready_routes())
+                self.assertFalse(report["ready"])
+                self.assertEqual(detail(report, "Core evidence"), (
+                    "not ready", f"run {CORE_RUN} attempt 1 (pull_request): fixture case Core not derived: {reason}"))
+                self.assertTrue(reason.startswith("registry_"))
+                self.assertEqual(detail(report, "Support window")[0], "ready")
+                self.assertEqual(detail(report, "Contract matrix")[0], "ready")
+                self.assertNotIn(jobs_route(CORE_RUN), github.calls)
+                self.assertNotIn(MARKER, json.dumps(report))
+
     def test_the_release_case_needs_no_fixture_target(self):
         def refuse(window):
             raise AssertionError("the release case derived a fixture target")

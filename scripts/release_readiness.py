@@ -278,10 +278,16 @@ def fixture_version(window):
 
     A signed current is its own target; an unsigned current with a reviewed binding runs the fixture case over
     the newest signed entry below it. The signed journal is the checkout's own registry, verified with its
-    committed key; a refusal raises ValueError. Parsing the journal imports the Engineering runtime.
+    committed key. A refusal raises ValueError; a journal that does not verify raises ValueError with the
+    verifier's reason code only (R696-01). Parsing the journal imports the Engineering runtime.
     """
     import core_evidence_workflow as workflow
-    signed, _ = workflow.journal((SCRIPTS.parent / "upstream-trust/ha-core-release-registry.json").read_bytes())
+    import prepare_core_release_registry  # noqa: F401  (puts the Engineering runtime on sys.path)
+    from ha_mcp_engineering.ha_mcp_readmission.registry import ReleaseRegistryOperationalError
+    try:
+        signed, _ = workflow.journal((SCRIPTS.parent / "upstream-trust/ha-core-release-registry.json").read_bytes())
+    except ReleaseRegistryOperationalError as exc:
+        raise ValueError(exc.reason_code) from None
     entries = [entry.to_mapping() for entry in signed.accepted.entries]
     return workflow.acceptance_target(entries, window, workflow.denied_core_versions(signed)).fixture_target["version"]
 
