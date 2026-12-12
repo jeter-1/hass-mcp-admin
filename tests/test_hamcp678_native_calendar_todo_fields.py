@@ -311,5 +311,34 @@ class TodoListFields(TodoBase):
                          {core.READS[name].requirement for name in contract.reads})
 
 
+class TrustProfileBump(unittest.TestCase):
+    """J8 (D14, Josh "J8 yes"): the disclosed semantics changed, so the three
+    trust profiles move (capabilities.py and native_reads/contracts.py
+    together); the schema ids stay v1 (precedent: HAMCP-599)."""
+
+    BUMPS = (
+        (contracts.TODO_LISTS, "todo-list-read-v3", "todo-list-v1",
+         ("description, uid and completed;", "open-item count state")),
+        (contracts.TODO_ITEMS, "todo-item-list-read-v2", "todo-item-list-v1",
+         ("description, uid and completed time",)),
+        (contracts.CALENDAR_EVENTS, "calendar-event-list-read-v2", "calendar-event-list-v1",
+         ("recurrence, uid, rrule, recurrence_id, status",)),
+    )
+
+    def test_the_profiles_move_and_the_text_names_the_new_fields(self):
+        from ha_mcp_engineering import capabilities
+
+        for contract, profile, schema, phrases in self.BUMPS:
+            with self.subTest(contract.name):
+                self.assertEqual((contract.profile, contract.schema), (profile, schema))
+                [row] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == contract.name]
+                self.assertEqual(row["trust_profile"], profile)
+                text = row["required_semantics"] + " " + row["security_justification"]
+                for phrase in phrases:
+                    self.assertIn(phrase, text)
+                for stale in ("never read out", "not read out", "never returned"):
+                    self.assertNotIn(stale, text)
+
+
 if __name__ == "__main__":
     unittest.main()

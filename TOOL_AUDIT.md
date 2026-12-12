@@ -114,7 +114,8 @@ the one new read):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policies `zone_list_read_v1` and
   `todo_list_read_v1` (trust profiles `zone-list-read-v2` and
-  `todo-list-read-v2` since HAMCP-599; `-v1` in 2.14);
+  `todo-list-read-v3` since HAMCP-679 in 2.17; `-v2` since HAMCP-599;
+  `-v1` in 2.14);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;

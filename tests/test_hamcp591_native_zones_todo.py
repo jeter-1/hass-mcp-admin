@@ -1083,8 +1083,10 @@ class RegistrationTests(unittest.TestCase):
                  ("without coordinates", "never read out"),
                  ("latitude, longitude and person and device tracker ids returned", "personal_data"),
                  ("no coordinates", "counts only")),
-                (TODO, "todo-list-read-v2", "todo-list-v1", "todo_list_read_v1",
-                 ("up to 15 items", "summary, status, due date and description"),
+                # HAMCP-679 (J8, D14): v3 when the uid, completed time and
+                # list state are returned.
+                (TODO, "todo-list-read-v3", "todo-list-v1", "todo_list_read_v1",
+                 ("up to 15 items", "summary, status, due date, description, uid and completed"),
                  ("without item text", "no item summary"),
                  ("up to 15 items' summary, status, due date and description",),
                  ("no item text", "counts by status only"))):
