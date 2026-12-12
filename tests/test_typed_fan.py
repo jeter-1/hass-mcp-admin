@@ -306,15 +306,16 @@ class CoreAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health['fallback_count'],0)
     async def test_unsigned_core_9_2_never_grants_a_new_fan_request(self):
         # S2 A: a runtime without the signed typed-operation reference admits
-        # the 17 base profiles but a new request never takes the 2026.9.2 branch.
+        # the 17 signed base profiles (and HAMCP-710's capability-checked
+        # template condition) but a new request never takes the 2026.9.2 branch.
         runtime,_=await self.fixture.runtime()
         self.assertIsNone(await FanCoreAuthority(runtime).acquire(SimpleNamespace(target=SimpleNamespace(target_type="fan",target_id="fan.synthetic"))))
         self.assertEqual(runtime.health_snapshot()['issued_lease_count'],0)
-        self.fixture.assert_admitted(runtime,17)
+        self.fixture.assert_capability_check_base(runtime)
     async def test_old_compiled_core_keeps_reads_but_no_fan(self):
         runtime,_=await self.fixture.runtime('2026.9.1')
         self.assertIsNone(await FanCoreAuthority(runtime).acquire())
-        self.fixture.assert_admitted(runtime,17)
+        self.fixture.assert_capability_check_base(runtime)
     async def test_retained_revocation_retires_fan_without_fallback(self):
         from core_registry_fixtures import core_revocation
         runtime,_=await self.fixture.typed_runtime();guard=FanCoreAuthority(runtime)
