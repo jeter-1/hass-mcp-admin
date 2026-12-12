@@ -685,7 +685,14 @@ class NeverSentTests(ExecutionTestCase):
     ENGINE = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
 
     def test_cloud_status_is_never_named_outside_the_never_sent_list(self):
-        """Static check: no Engineering module can send ``cloud/status``."""
+        """Static check: no Engineering module can send ``cloud/status``.
+
+        HAMCP-683 (release 2.17.0, D5, ADR-022) supersedes this pin for one
+        command only: ``homeassistant/expose_entity/list`` is the admin-only
+        ``exposed_entities`` read in ``search/core_contracts.READS``, sent by
+        the native exposure reads under their lease. That one declaration is
+        the only carrier; this gateway still refuses it before I/O (below).
+        """
 
         import ast
 
@@ -714,7 +721,7 @@ class NeverSentTests(ExecutionTestCase):
                     and id(node) not in allowed
                 ):
                     carriers.append((path.relative_to(self.ENGINE).as_posix(), node.value))
-        self.assertEqual(carriers, [])
+        self.assertEqual(carriers, [("search/core_contracts.py", "homeassistant/expose_entity/list")])
 
     async def test_gateway_refuses_every_never_sent_command_before_io(self):
         gateway = self.resource_gateway.availability_exposure

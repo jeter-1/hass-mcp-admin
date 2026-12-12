@@ -92,6 +92,9 @@ EXPECTED_TABLE = {
     "dashboard_resource_mode": ("websocket", "lovelace/info", "core.basic_websocket_read", False, "info"),
     "entity_exposure_entries": ("websocket", "config/entity_registry/get_entries", "core.basic_websocket_read",
                                 False, "exposure_entries"),
+    # HAMCP-683 (2.17.0, D5): the assistant exposure tools' legacy list, admin-only in Core.
+    "exposed_entities": ("websocket", "homeassistant/expose_entity/list", "core.basic_websocket_read", False,
+                         "exposed_entities"),
     # HAMCP-591 (Q-A, additive): list_todo_lists' per-list item read (counts only).
     "todo_items": ("websocket", "todo/item/list", "core.basic_websocket_read", False, "todo_items"),
     # HAMCP-591 (Q-A, additive; B4): get_system_health's one bounded subscription.
@@ -411,13 +414,14 @@ class ContractTableTests(unittest.TestCase):
         # resource list, the resource mode and one entity's exposure;
         # ``todo_items`` is one to-do list's items, kept only as counts;
         # ``subscription`` is the bounded system health read (allowlisted
-        # values only); ``issues`` is the repairs list (HAMCP-591 C8).
+        # values only); ``issues`` is the repairs list (HAMCP-591 C8);
+        # ``exposed_entities`` is Core's legacy exposure list (HAMCP-683).
         self.assertEqual({read.shape for read in c.READS.values()},
                          {"rows", "scoped_rows", "related", "entries", "config", "listed", "info",
                           "exposure_entries", "todo_items", "subscription", "issues", "persons",
                           "themes", "todo_item_rows", "calendar_events", "scene_config", "subentry_rows",
                           "zha_devices", "zwave_node_status", "service_translations",
-                          "matter_node_diagnostics"})
+                          "matter_node_diagnostics", "exposed_entities"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config"})
 

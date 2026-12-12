@@ -431,12 +431,12 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_assistant_exposure": {
         "policy_id": "assistant_exposure_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "config/entity_registry/get_entries for one strict entity id in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent",
+        "scope": "config/entity_registry/get_entries for one strict entity id, homeassistant/expose_entity/list (admin-only) only when the entity has no registry entry, and states and the area, floor, label and device registries once, in search.core_contracts.READS only, under the request's Core lease; the known assistants' should_expose booleans, name, state, area, floor and labels only; shared sanitizer",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_assistant_exposure": {
         "policy_id": "assistant_exposure_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "config/entity_registry/list and, for the page's entities only, config/entity_registry/get_entries for one strict entity id each, in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent; shared sanitizer, PC-1 cursor paging",
+        "scope": "config/entity_registry/list and homeassistant/expose_entity/list (admin-only) once per call, config/entity_registry/get_entries for the page's registered entities only, and states and the area, floor, label and device registries once, in search.core_contracts.READS only, under the request's Core lease; the known assistants' should_expose booleans, name, state, area, floor and labels only; shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_zones": {

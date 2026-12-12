@@ -64,8 +64,11 @@ ID_A = "0a1b2c3d4e5f40718293a4b5c6d7e8f9"
 ID_B = "8f0c1d2e3a4b4c5d9e8f7a6b5c4d3e2f"
 ID_C = "c1d2e3f405164a7b8c9d0e1f2a3b4c5d"
 RESOURCE_KEYS = {"resource_id", "id_kind", "type", "url", "url_withheld", "invalid_fields"}
+EXPOSE_LIST = "homeassistant/expose_entity/list"
+# HAMCP-683 adds the name, state and place fields.
 EXPOSURE_KEYS = {"schema", "completeness", "partial_reasons", "redaction", "sources", "entity_id",
-                 "entity_status", "exposed_to", "is_exposed_anywhere", "invalid_fields"}
+                 "entity_status", "exposed_to", "is_exposed_anywhere", "invalid_fields",
+                 "friendly_name", "state", "area", "floor", "labels"}
 
 
 def resource(resource_id, url, resource_type="module", **extra):
@@ -433,6 +436,8 @@ class ExposureBase(Base):
             "cloud.alexa": {"should_expose": False},
             "sensor": {"display_precision": 2, "synthetic": ATTRIBUTE_NEEDLE},
         })}
+        # HAMCP-683: Core's exposure list, read only for an unregistered entity.
+        self.values[EXPOSE_LIST] = {"exposed_entities": {}}
 
     def options(self, options):
         self.values[GET_ENTRIES] = {ENTITY: entry(ENTITY, options)}
@@ -454,11 +459,12 @@ class ExposureTests(ExposureBase):
         self.assertEqual(set(reply), EXPOSURE_KEYS)
         self.assertEqual((reply["schema"], reply["completeness"], reply["partial_reasons"], reply["entity_id"],
                           reply["entity_status"], reply["invalid_fields"]),
-                         ("assistant-exposure-v1", "complete", [], ENTITY, "registered", []))
+                         ("assistant-exposure-v2", "complete", [], ENTITY, "registered", []))
         self.assertEqual(reply["exposed_to"], {"cloud.alexa": False, "cloud.google_assistant": None,
                                                "conversation": True})
         self.assertIs(reply["is_exposed_anywhere"], True)
-        self.assertEqual([source["source"] for source in reply["sources"]], ["entity_exposure_entries"])
+        # HAMCP-683: the entity's state is read once; it has no area, device or label.
+        self.assertEqual([source["source"] for source in reply["sources"]], ["entity_exposure_entries", "states"])
 
     async def test_exposed_anywhere_is_false_only_when_every_value_is_false(self):
         for options, expected in (
@@ -479,8 +485,10 @@ class ExposureTests(ExposureBase):
         self.assertEqual(reply["completeness"], "complete")
 
     async def test_only_the_one_entity_read_is_sent(self):
+        # HAMCP-683: plus one state read; a registered entity never sends the exposure list.
         await self.read()
-        self.assertEqual(self.calls, [("command", {"type": GET_ENTRIES, "entity_ids": [ENTITY]})])
+        self.assertEqual(self.calls, [("command", {"type": GET_ENTRIES, "entity_ids": [ENTITY]}),
+                                      ("rest", "GET", "/states")])
 
     async def test_nothing_else_of_the_entry_is_returned(self):
         rendered = json.dumps(await self.read())
@@ -589,7 +597,9 @@ class ExposureAuthorityTests(ExposureBase):
             return self.factory(reads)
         request = contracts.validate_list_arguments({"entity_id": ENTITY}, EXPOSURE)
         await service.get_assistant_exposure(request, session_factory=factory, known_secrets=(), budget=BUDGET)
-        self.assertEqual(declared, [("entity_exposure_entries",)])
+        # HAMCP-683: the exposure list and the enrichment sources.
+        self.assertEqual(declared, [("entity_exposure_entries", "exposed_entities", "states", "area_registry",
+                                     "floor_registry", "label_registry", "device_registry")])
 
     async def test_only_the_contracts_reasons_reach_the_reply(self):
         def factory(reads):
@@ -771,7 +781,10 @@ class RegistrationTests(unittest.TestCase):
                 [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == name]
                 self.assertEqual((matrix["fallback_policy"], matrix["trust_profile"], matrix["selected_provider"]),
                                  ("none", contract.profile, "engineering"))
-                self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS[name], (core.BASIC_WEBSOCKET,))
+                # HAMCP-683: the exposure read adds states and the registries.
+                self.assertEqual(STATIC_TOOL_CORE_REQUIREMENTS[name], (core.BASIC_WEBSOCKET,) if contract is RESOURCES
+                                 else ("core.basic_rest_read", core.BASIC_WEBSOCKET, "core.non_device_registry_read",
+                                       "core.direct_device_registry_read"))
 
     def test_cursor_audit_entries(self):
         self.assertEqual(tool_routing.CONTINUATION_CURSOR_ARGUMENTS[RESOURCES.name], ("cursor",))
@@ -807,15 +820,19 @@ class RegistrationTests(unittest.TestCase):
                 self.assertIn(twin, projections_)
                 self.assertIn(twin, TWIN_ROWS)
 
-    def test_the_exposure_list_is_never_reachable(self):
-        # B3: per-entity reads only; the list command stays never-sent.
-        self.assertIn("homeassistant/expose_entity/list", security_metadata.NEVER_SENT_COMMANDS)
+    def test_the_exposure_list_is_reachable_only_as_its_one_read(self):
+        # B3 kept the list command never-sent; HAMCP-683 (D5, ADR-022)
+        # supersedes that: it is the one ``exposed_entities`` read, admin-only
+        # in Core. It stays in the security metadata reader's never-sent list,
+        # which is scoped to that reader.
+        self.assertIn(EXPOSE_LIST, security_metadata.NEVER_SENT_COMMANDS)
+        self.assertEqual([name for name, read in core.READS.items() if read.command == EXPOSE_LIST],
+                         ["exposed_entities"])
         commands = {read.command for read in core.READS.values()}
-        self.assertNotIn("homeassistant/expose_entity/list", commands)
         # HAMCP-645: ``person/list`` is the dedicated ``persons`` read (a
         # projection that withholds ``user_id`` and ``picture``); it stays in
         # the governed-payload never-sent list, which this read does not use.
-        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS) - {"person/list"})
+        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS) - {"person/list", EXPOSE_LIST})
 
 
 class CoreRowTests(unittest.TestCase):
