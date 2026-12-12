@@ -437,6 +437,34 @@ filter (HAMCP-499), so in a house with that filter's enforce mode on, hidden
 scenes and hidden members are listed. The delegated `ha_config_get_scene`
 is unchanged.
 
+2.17.0 (HAMCP-681, plan D2 "nothing lost", rulings 5a and 5b) widens the
+native `get_scene_config` (HAMCP-645); the delegated `ha_config_get_scene`
+still stays until the release's retirement row. Every key of the stored
+body is returned: keys outside the scene schema in `other_keys`.
+`source` is `stored`, and `config_hash` is the automation hash rule
+(`tools.compatibility.stored_config_hash`, D6) over the stored body, null
+with `config_hash_unavailable_reason` when the reply redacts anything, when
+the whole stored body (a field the reply drops or withholds as invalid
+included) holds a value the sanitizer would redact (`redacted`), or the
+body cannot be hashed. Core's scene GET is admin only and reads
+`scenes.yaml` only. On its 404 or 401, and no other failure, the id is
+looked up in configuration.yaml's `scene:` items, its includes and packages,
+through the reviewed native YAML reader
+(`search.config_files.read_native_yaml_path`, one read, abandoned and
+refused if still running at 10 seconds) on the existing read-only mount, so
+`routes.STATIC_TOOL_MOUNTED_SOURCES` names
+`get_scene_config` and the data providers are `direct_ha_api` and
+`mounted_configuration`. One item of the exact id is returned with `source`
+`configuration_files` and no hash; partial `stored_config_admin_required`
+when the stored read was refused, `configuration_files_partial` when a file
+was not read. With no YAML scene of the id and every file read, a refused
+token is the new classified refusal `admin_required` (the description says
+the stored read is admin only), and a 404 is `not_found`. Two items
+of the id, a shape Core would not load, or no match with a file unread are
+`sources_unavailable`. A YAML scene without an `id` cannot be looked up. The
+schema is `scene-config-v2`. The lease row is unchanged (no new Core
+command). It still never saves, activates or deletes a scene.
+
 ## Dashboard view and card slices (2.14.0 build, HAMCP-594)
 
 There is no new tool, route, upstream argument, permission or Home Assistant

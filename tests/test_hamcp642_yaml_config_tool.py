@@ -311,6 +311,25 @@ class SecretTests(unittest.TestCase):
         reply, _, _ = call(files, {"yaml_path": "neutral"}, known=())
         self.assertEqual(reply["data"]["value"], {"label": plain})
 
+    def test_a_configured_secret_in_a_file_or_package_name_is_redacted(self):
+        # The reader lists file and package names unredacted; the envelope
+        # seal with the configured secrets is what cleans them (HAMCP-681
+        # mutant M48). A package name is a slug.
+        plain = "zxq_synthetic_value_4471"
+        files = {
+            "configuration.yaml": (f"recorder: !include {plain}.yaml\n"
+                                   "homeassistant:\n  packages: !include_dir_named packages\n"),
+            f"{plain}.yaml": "purge_keep_days: 5\n",
+            f"packages/{plain}.yaml": "recorder:\n  commit_interval: 3\n",
+        }
+        reply, _, _ = call(files, {"yaml_path": "recorder"}, known=(plain,))
+        self.assertEqual(reply["data"]["value"], {"purge_keep_days": 5, "commit_interval": 3})
+        self.assertNotIn(plain, json.dumps(reply))
+        # the control: unconfigured, both names are listed as read
+        reply, _, _ = call(files, {"yaml_path": "recorder"}, known=())
+        self.assertIn(f"{plain}.yaml", reply["data"]["files_read"])
+        self.assertEqual(reply["data"]["packages_merged"], [plain])
+
     def test_the_parent_read_never_exposes_a_secret_under_a_credential_key(self):
         reply, _, _ = call(self.files, {"yaml_path": "creds"})
         self.assertNotIn("hunter2-synthetic", json.dumps(reply))

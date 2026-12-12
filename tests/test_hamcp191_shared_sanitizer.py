@@ -649,6 +649,10 @@ SANITIZER_SITES = {
     ("marketplace_inventory.py", "sanitize_records", "sanitize_untrusted_data"): (1, "delegated"),
     # HAMCP-591: the native list reads (list_scenes, list_labels, list_categories, list_groups) sanitize each id and page value.
     ("native_reads/service.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-681 (Codex R1-02): get_scene_config checks the whole stored body
+    # with the known secrets before it may be hashed; the result is a reason,
+    # never a value in the reply.
+    ("native_reads/service.py", "_scene_hash_withheld", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-598 (D17): the native ha_search body source shows an automation or
     # script id, alias or key only when the global sanitizer leaves it unchanged.
     # Family "delegated": the text reaches the ha_search reply (search/reply.py,
