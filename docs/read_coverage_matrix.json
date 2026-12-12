@@ -4967,7 +4967,7 @@
      "purpose_binding": "core_log_policy_allows_read / supervisor_api_only",
      "admission": "native",
      "completeness": "partial",
-     "detail": "GET http://supervisor/core/logs via Supervisor API (role homeassistant admits it). limit 2..200, offset<=10000, 256 KiB download cap, 32 KiB evidence cap, 10 s deadline. HAOS/Supervised only; always partial; lines containing credential-like content withheld whole; no retry or fallback.",
+     "detail": "GET http://supervisor/core/logs?no_colors via Supervisor API (role homeassistant admits it); HAMCP-706: the bare no_colors query key, the only one sent, has Supervisor strip ANSI colour codes from the text. limit 2..200, offset<=10000, 256 KiB download cap, 32 KiB evidence cap, 10 s deadline. HAOS/Supervised only; always partial; lines containing credential-like content withheld whole; no retry or fallback.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/core_logs.py",
