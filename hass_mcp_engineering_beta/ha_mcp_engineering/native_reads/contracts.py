@@ -387,6 +387,10 @@ MAX_SUBENTRIES = 100
 MAX_SUBENTRY_ID = 64
 MAX_SUBENTRY_TEXT = 256
 CONFIG_ENTRY_STATE = re.compile("(?:" + "|".join(sorted(CONFIG_ENTRY_STATES)) + r")\Z")
+# HAMCP-685: ``list_config_entries``' text query (ha-mcp 9.2.0
+# ``ha_get_integration`` ``query``): any text without control characters.
+MAX_CONFIG_ENTRY_QUERY = 200
+CONFIG_ENTRY_QUERY = re.compile(r"[^\x00-\x1f\x7f]{1,%d}\Z" % MAX_CONFIG_ENTRY_QUERY)
 # Python ``logging`` levels Core reports as integers (``logger/log_info``).
 LOG_LEVEL_NAMES = {0: "notset", 10: "debug", 20: "info", 30: "warning", 40: "error", 50: "critical"}
 # The two kinds ``list_dead_entities`` returns: a restored state Core marked
@@ -395,7 +399,7 @@ DEAD_ENTITY_KINDS = ("stale_restored", "orphan")
 
 CONFIG_ENTRIES = ListContract(
     name="list_config_entries",
-    schema="config-entry-list-v1",
+    schema="config-entry-list-v2",
     profile="config-entry-list-read-v1",
     reads=("config_entries", "log_levels", "config_entry_subentries"),
     requirements=core.requirements_for(("config_entries", "log_levels", "config_entry_subentries")),
@@ -405,9 +409,11 @@ CONFIG_ENTRIES = ListContract(
         "log_levels_unavailable",  # logger/log_info was unreadable: log_level is null on every row
         "subentries_unavailable",  # config_entries/subentries/list failed (admin only): subentries is null
         "member_list_truncated",   # an entry had more than MAX_SUBENTRIES subentries
+        "options_unavailable",     # include_options (HAMCP-669): the stored options file was not read
     },
     filters=(Filter("domain", INTEGRATION_DOMAIN, False), Filter("state", CONFIG_ENTRY_STATE, False),
-             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True)),
+             Filter("entry_id", CONFIG_ENTRY_ID, False), Filter("include_subentries", BOOLEAN, False, boolean=True),
+             Filter("query", CONFIG_ENTRY_QUERY, False), Filter("include_options", BOOLEAN, False, boolean=True)),
 )
 REPAIRS = ListContract(
     name="list_repairs",

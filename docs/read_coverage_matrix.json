@@ -4217,7 +4217,7 @@
    "name": "Config entries and integrations",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "No generic config-entry or integration inspection beyond the alarmo allowlist and a windowed list; config entry options writes exist only in the helper domain (other register rows). HAMCP-645: list_config_entries reads every config entry natively (domain and state filters, log level per integration; data, options and unique_id withheld) and list_config_flows the flows in progress (an administrator token is required); the delegated ha_get_integration window is no longer the only list.",
+   "completeness_reason": "No generic config-entry or integration inspection beyond the alarmo allowlist and a windowed list; config entry options writes exist only in the helper domain (other register rows). HAMCP-645: list_config_entries reads every config entry natively (domain and state filters, log level per integration; data, options and unique_id withheld) and list_config_flows the flows in progress (an administrator token is required); the delegated ha_get_integration window is no longer the only list. HAMCP-685 and HAMCP-669 (2.17.0): list_config_entries adds a domain/title query and opt-in stored options (D29 reader, credential-like values withheld).",
    "read_paths": [
     {
      "tool": "get_integration_inspection",
@@ -4377,7 +4377,7 @@
      "purpose_binding": "config_entry_list_read_v1",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain, state and entry_id. include_subentries (requires entry_id; HAMCP-601, admin token) adds that entry's subentry_count and up to 100 subentries (subentry_id, subentry_type, title) from one config_entries/subentries/list read with only the entry_id; a subentry's data and unique_id are never returned, and a non-admin token leaves subentries null with the reason subentries_unavailable. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data, options and unique_id are never returned. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels or subentries are unreadable (log_level or subentries null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
+     "detail": "HAMCP-645 (ha-mcp ha_get_integration replacement): Engineering-native list of every config entry (no 200-entry window) from config_entries/get, with each integration's log level from logger/log_info, under the request's Core lease. Filters domain, state and entry_id. include_subentries (requires entry_id; HAMCP-601, admin token) adds that entry's subentry_count and up to 100 subentries (subentry_id, subentry_type, title) from one config_entries/subentries/list read with only the entry_id; a subentry's data and unique_id are never returned, and a non-admin token leaves subentries null with the reason subentries_unavailable. Returns entry_id, domain, title, state, reason, error_reason_translation_key, source, disabled_by, supports_options, supports_unload, supports_reconfigure, supports_remove_device, pref_disable_new_entities, pref_disable_polling, num_subentries, created_at, modified_at, log_level, log_level_value and invalid_fields. The entry data and unique_id are never returned. HAMCP-685 (2.17.0, config-entry-list-v2): query (1 to 200 characters, no control characters) keeps the entries whose domain or title contains it, case-insensitive after trimming, as ha-mcp 9.2.0 ha_get_integration query with exact_match (ruling 8b: domain and title only; a blank query filters nothing). HAMCP-669 (2.17.0): include_options (opt-in, ruling 8a; ha-mcp turns options on whenever a domain is named, this tool does not) adds each entry's stored options through the D29 stored-options reader (native_reads/options_reader.read_entry_options, on the read-only mount; the stored_options source), credential-like values withheld, with options, options_redacted, options_truncated and options_status (read, omitted, not_stored or not_read); an unread file names options_unavailable. No Core command is added. Pages of at most 200 by entry_id with a set-bound cursor; partial with reasons when a field drifts or the log levels, subentries or stored options are unreadable (log_level, subentries or options null). No entry change is reachable. The delegated ha_get_integration stays until HAMCP-601 retires it.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7560,7 +7560,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "3f5f66939e22e5d810fb652ef32b828f72f1e2ca9fc8b2a064bba2efb1d56d23",
+   "fingerprint": "d16f61df73543b2127a831289defebc258ded19bf17f581819ec9da624491095",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7751,7 +7751,7 @@
     "native:list_capabilities": "cc6257881ccd303d",
     "native:list_categories": "8331dab7c57a8a4d",
     "native:list_change_plans": "9aeb83607b2444d3",
-    "native:list_config_entries": "bc8970a95f695794",
+    "native:list_config_entries": "22e1320556bd860f",
     "native:list_config_flows": "de6542186052bfa6",
     "native:list_dashboard_resources": "4d4f19b29361f3db",
     "native:list_dashboards": "289c04912eb31609",
@@ -7840,7 +7840,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "164902df28bd4a4fc0eb66da922a963aec4b6eaab6fc33b1741d7b257cb529fa",
+   "fingerprint": "e882c59cfac508a24ddd64933ce80f8f10eb9932500b6fc2f06f1929f494ec9b",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7953,7 +7953,7 @@
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
     "provider_matrix:list_assistant_exposure": "81c07c8b4750f9a0",
     "provider_matrix:list_categories": "4abe2b2488b9baba",
-    "provider_matrix:list_config_entries": "25b1881a7d6c1198",
+    "provider_matrix:list_config_entries": "5abcd17958fd0877",
     "provider_matrix:list_config_flows": "d310f5dd8a70b58f",
     "provider_matrix:list_dashboard_resources": "9c31d27c08411716",
     "provider_matrix:list_dashboards": "7b99c8276b65fdff",

@@ -75,7 +75,8 @@ class DeclarationTests(unittest.TestCase):
         self.assertIsInstance(routes.STATIC_TOOL_MOUNTED_SOURCES, MappingProxyType)
         self.assertEqual(dict(routes.STATIC_TOOL_MOUNTED_SOURCES), {"ha_search": (c.CONFIG_FILES.name,),
                                                                  "list_helpers": (c.CONFIG_FILES.name,),
-                                                                 "get_scene_config": (c.CONFIG_FILES.name,)})
+                                                                 "get_scene_config": (c.CONFIG_FILES.name,),
+                                                                 "list_config_entries": (c.CONFIG_FILES.name,)})
         with self.assertRaises(TypeError):
             routes.STATIC_TOOL_MOUNTED_SOURCES["get_entity"] = ("config_files",)  # type: ignore[index]
 

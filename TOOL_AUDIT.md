@@ -2,6 +2,30 @@
 
 Date: 2026-07-10
 
+## Config entry list query and stored options (2.17.0 build, HAMCP-685, HAMCP-669)
+
+2.17.0 (plan D2 "nothing lost", rulings 8a and 8b) widens the native
+`list_config_entries` (HAMCP-645); the delegated `ha_get_integration` still
+stays until the release's retirement row. `query` (1 to 200 characters, no
+control characters) keeps the entries whose domain or title contains it,
+case-insensitive after trimming, as ha-mcp 9.2.0 `_filter_by_query` with its
+default `exact_match`; it matches the domain and title only (ruling 8b), a
+blank query filters nothing, and it combines with `domain`, `state` and
+`entry_id`. `include_options` (a JSON boolean, opt-in by ruling 8a; ha-mcp
+turns options on whenever a domain is named, this tool does not) adds each
+entry's stored options through the D29 stored-options reader
+(`native_reads/options_reader.read_entry_options`, the same reader
+`list_helpers` uses) on the existing read-only mount, so
+`routes.STATIC_TOOL_MOUNTED_SOURCES` names `list_config_entries` and the data
+providers are `direct_ha_api` and `mounted_configuration`. Credential-like
+values are withheld (null); each row gains `options`, `options_redacted`,
+`options_truncated` and `options_status` (`read`, `omitted`, `not_stored` or
+`not_read`), and an unread file names `options_unavailable`. The file is read
+only when the flag is set and at least one entry matched. The schema is
+`config-entry-list-v2`. An entry's data and unique id are still never
+returned. The lease row is unchanged (no new Core command). It still never
+creates, changes, reloads or deletes an entry.
+
 ## Audit log export (2.15.0 build, HAMCP-615)
 
 `get_audit_log` gains an optional `export` input (a JSON boolean, default

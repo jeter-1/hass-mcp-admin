@@ -36,11 +36,13 @@ from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
 
 # tool name -> (contract constant, schema, reads, row list key, identity, Core command or path)
-# HAMCP-681: get_scene_config looks a YAML scene up on the mount.
-MOUNTED = {"get_scene_config": ("mounted_configuration",)}
+# HAMCP-681: get_scene_config looks a YAML scene up on the mount; HAMCP-669:
+# list_config_entries reads stored options from it.
+MOUNTED = {"get_scene_config": ("mounted_configuration",),
+           "list_config_entries": ("mounted_configuration",)}
 
 PROPOSED = {
-    "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v1", ("config_entries", "log_levels", "config_entry_subentries"),
+    "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v2", ("config_entries", "log_levels", "config_entry_subentries"),
                             "config_entries", "entry_id", "config_entries/get"),
     "list_repairs": ("REPAIRS", "repair-list-v1", ("repair_issues",), "repairs", "repair_id",
                      "repairs/list_issues"),

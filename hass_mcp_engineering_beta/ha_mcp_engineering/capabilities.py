@@ -270,7 +270,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "list_config_entries", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "config_entry_list_read_v1", "direct_write_allowed": False,
     },
     {
@@ -1399,11 +1399,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_config_entries", "capability": "configuration_definitions",
-        "required_semantics": "Every config entry's state, failure reason, log level and support flags, never its data, options or unique id; with entry_id and include_subentries that entry's subentry ids, types and titles (admin token; never their data or unique id); PC-1 pages; partial when log levels or subentries are unreadable or a field drifts.",
+        "required_semantics": "Every config entry's state, failure reason, log level and support flags, never data or unique id; domain/title query; opt-in options; entry_id with include_subentries adds subentry ids, types and titles (admin; never data or unique id); PC-1 pages; partial when a read fails or a field drifts.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_log_levels_unavailable",
-        "security_justification": "Fixed reads in search.core_contracts.READS: config_entries/get, logger/log_info and, only for include_subentries with an entry_id, config_entries/subentries/list (admin token); data, options and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
+        "security_justification": "Fixed READS: config_entries/get, logger/log_info and, for include_subentries with entry_id, config_entries/subentries/list (admin); opt-in options via the D29 reader, credentials withheld; data and unique_id never read out; shared sanitizer; no change, reload, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "config-entry-list-read-v1",
     },
     {

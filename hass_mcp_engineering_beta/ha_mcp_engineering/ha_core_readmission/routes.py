@@ -549,10 +549,12 @@ CORE_INDEPENDENCE_BASES = frozenset(
 # HAMCP-676: list_helpers reads YAML helpers from the same mounted files
 # (search.config_files.read_yaml_path); its lease row is unchanged.
 # HAMCP-681: get_scene_config reads YAML scenes the same way; its lease row
-# is unchanged.
+# is unchanged. HAMCP-669: list_config_entries reads stored options from the
+# same mount (native_reads.options_reader, as ha_search); its lease row is
+# unchanged.
 STATIC_TOOL_MOUNTED_SOURCES: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {"ha_search": ("config_files",), "list_helpers": ("config_files",),
-     "get_scene_config": ("config_files",)}
+     "get_scene_config": ("config_files",), "list_config_entries": ("config_files",)}
 )
 
 

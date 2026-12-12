@@ -1320,14 +1320,23 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
                  codec=codec, budget=budget, listing=listing)
 
 
+def _query_matches(row: Any, query: str) -> bool:
+    # ha-mcp 9.2.0 ``_filter_by_query`` with ``exact_match``: the stripped,
+    # lower-cased query is a substring of the lower-cased domain or title.
+    return any(query in (text.lower() if type(text) is str else "")
+               for text in (row.get("domain"), row.get("title")))
+
+
 async def list_config_entries(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
-                              known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
+                              known_secrets: tuple, codec: CursorCodec, budget: int,
+                              options_reader: Callable[[], Any] | None = None) -> dict:
     """One page of config entries with their state, reason and log level,
     or a closed ``contracts.refusal`` (HAMCP-645).
 
     Every entry is listed, whatever its state. ``domain``, ``state`` and
     ``entry_id`` narrow the listing after one ``config_entries/get`` read; an
-    entry's data, options and unique id are never returned. ``log_level`` is
+    entry's data and unique id are never returned, its options only with
+    ``include_options``. ``log_level`` is
     the integration domain's effective level from ``logger/log_info``: null
     for a domain Core does not list, and null on every row (with
     ``log_levels_unavailable``) when that read fails.
@@ -1336,6 +1345,13 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
     ``ha_get_integration``) adds that one entry's subentries from one
     ``config_entries/subentries/list`` read (admin only in Core). A failed read
     leaves ``subentries`` null and names ``subentries_unavailable``.
+
+    HAMCP-685: ``query`` keeps the entries whose domain or title holds it,
+    case-insensitively, as ha-mcp's ``ha_get_integration`` (a blank query
+    keeps every entry). HAMCP-669: ``include_options`` adds each listed
+    entry's stored options from ``options_reader`` (D29), recorded as the
+    ``stored_options`` source; an unread file leaves every row's options
+    null and names ``options_unavailable``.
     """
 
     contract = c.CONFIG_ENTRIES
@@ -1358,10 +1374,18 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
         reasons |= _source_reasons(levels)
         level_rows = levels.value
     domain, wanted_state = request.get("domain"), request.get("state")
+    query = (request.get("query") or "").strip().lower()
+    include_options = request.get("include_options") == "true"
     rows = [(entry_id, row) for entry_id, row in entries.value.items()
             if (domain is None or row.get("domain") == domain)
             and (wanted_state is None or row.get("state") == wanted_state)
-            and (wanted_entry is None or entry_id == wanted_entry)]
+            and (wanted_entry is None or entry_id == wanted_entry)
+            and (not query or _query_matches(row, query))]
+    options = None
+    if include_options and rows and options_reader is not None:
+        options = await _read_entry_options(options_reader, session)
+    if include_options and rows and options is None:
+        reasons.add("options_unavailable")
     subentries = None
     if include_subentries and rows:
         try:
@@ -1376,7 +1400,7 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
             # A key outside Core's four on any subentry is drift on this entry.
             subentries = (fields_, invalid_, own_ | ({"field_drift"} if "field_drift" in listed.partial else set()))
 
-    def project(_entry_id, row):
+    def project(entry_id, row):
         fields, invalid = project_config_entry(row, level_rows)
         own: set[str] = set()
         if include_subentries:
@@ -1386,6 +1410,9 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
                 extra, extra_invalid, own = subentries
                 fields.update(extra)
                 invalid = sorted({*invalid, *extra_invalid})
+        if include_options:
+            # include_subentries needs entry_id, so ``own`` is one row's set.
+            fields.update(_options_fields(entry_id, options, own))
         return fields, invalid, own
 
     return _list(contract, request, rows, project, reasons, session,
