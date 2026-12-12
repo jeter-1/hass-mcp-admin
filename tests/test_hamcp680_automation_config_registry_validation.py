@@ -11,10 +11,14 @@ Architect rulings, 2026-12-11 (consolidated step 1, section 6):
   2026.12.2 does not send is not served and is named
   (``entity_unknown_fields``).
 - ``metadata.validation`` is each of the automation's validation issues
-  from ``repairs/list_issues`` as the full sanitized issue (Core's fields,
-  ``learn_more_url`` excepted as in every native repairs read; Core sets
-  none for these issues). ``[]`` when there is none; null with
-  ``validation_unavailable`` when the read fails or its reply is malformed.
+  from ``repairs/list_issues`` as the full sanitized issue: all twelve of
+  Core's fields. ``learn_more_url`` is served too, null or a URL as Core
+  sends it, through the same sanitizer (architect, 23:2x: the native
+  repairs reads withhold it only to match ha-mcp's projection, not for
+  security). The automation's ``<entity_id>_service_not_found_<service>``
+  issues are not validation issues and stay out. ``[]`` when there is
+  none; null with ``validation_unavailable`` when the read fails or its
+  reply is malformed.
 - The enrichment budget is KEPT (``MAX_ENRICHMENT_CHARS``): the larger entry
   drops with ``entity_over_budget`` and the reply says so. Validation is
   measured too and dropped last (``validation_over_budget``).
@@ -93,7 +97,7 @@ SERVED_ENTRY = {**{key: value for key, value in FULL_ENTRY.items() if key != "op
                 "options": {"conversation": {"should_expose": True}}, "options_withheld": 2}
 ISSUE_KEYS = frozenset({
     "breaks_in_ha_version", "created", "dismissed_version", "ignored", "domain", "is_fixable",
-    "issue_domain", "issue_id", "severity", "translation_key", "translation_placeholders",
+    "issue_domain", "issue_id", "learn_more_url", "severity", "translation_key", "translation_placeholders",
 })
 
 
@@ -139,7 +143,8 @@ def frames(entry=FULL_ENTRY, issues=None, registry=None):
 
 
 def served_issue(row):
-    return {key: value for key, value in row.items() if key != "learn_more_url"}
+    """The issue as served: every field Core sent, ``learn_more_url`` included."""
+    return dict(row)
 
 
 class EntityEntryTests(unittest.IsolatedAsyncioTestCase):
@@ -202,6 +207,17 @@ class ValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["metadata"]["validation"], [served_issue(issue())])
         self.assertEqual(set(reply["metadata"]["validation"][0]), ISSUE_KEYS)
         self.assertEqual(reply["metadata"]["enrichment_notes"], [])
+
+    async def test_a_learn_more_url_is_served_when_core_sets_one(self):
+        url = "https://www.example.invalid/synthetic-automation-help"
+        reply, _ = await by_entity_id(frames=frames(issues=[issue(learn_more_url=url)]))
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(reply["metadata"]["validation"][0]["learn_more_url"], url)
+
+    async def test_an_absent_learn_more_url_is_served_as_null(self):
+        reply, _ = await by_entity_id(frames=frames(issues=[issue(learn_more_url=None)]))
+        self.assertIn("learn_more_url", reply["metadata"]["validation"][0])
+        self.assertIsNone(reply["metadata"]["validation"][0]["learn_more_url"])
 
     async def test_every_validation_status_and_an_ignored_issue_are_returned_in_id_order(self):
         rows = [issue("failed_triggers"), issue("failed_blueprint", ignored=True, dismissed_version="2026.12.2"),
@@ -283,6 +299,14 @@ class ValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(reply["metadata"]["validation"]), 1)
         self.assertEqual(reply["metadata"]["config_hash"], "da82af80ccf890c5")
         self.assertIsNone(reply["metadata"]["config_hash_unavailable_reason"])
+
+    async def test_a_secret_in_the_learn_more_url_is_redacted(self):
+        secret_paths.configure(f"http://127.0.0.1:9680/{SECRET}/mcp")
+        url = f"https://www.example.invalid/{SECRET}/mcp"
+        reply, _ = await by_entity_id(frames=frames(issues=[issue(learn_more_url=url)]))
+        self.assertTrue(reply["success"], reply)
+        self.assertNotIn(SECRET, json.dumps(reply))
+        self.assertEqual(len(reply["metadata"]["validation"]), 1)
 
 
 class BudgetTests(unittest.IsolatedAsyncioTestCase):
