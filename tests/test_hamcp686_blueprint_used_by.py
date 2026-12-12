@@ -333,6 +333,10 @@ class GetBlueprintSourceTests(unittest.IsolatedAsyncioTestCase):
         cases = (
             ("missing", {}, "synthetic/none.yaml", {},
              "Not found: synthetic/none.yaml (use list_blueprints to see installed paths)."),
+            # the echo is the path the reader admitted, not the raw argument
+            # (HAMCP-686 mutant M25)
+            ("missing, unnormalized", {}, "synthetic/../synthetic/./none.yaml", {},
+             "Not found: synthetic/none.yaml (use list_blueprints to see installed paths)."),
             ("escape", {"configuration.yaml": "homeassistant:\n"}, "../../configuration.yaml", {},
              compatibility.BLUEPRINT_ESCAPE_REFUSAL),
             ("extension", {"blueprints/automation/a.txt": blueprint}, "a.txt", {},
