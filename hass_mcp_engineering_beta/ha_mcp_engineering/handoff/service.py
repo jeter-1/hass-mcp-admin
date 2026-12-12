@@ -17,10 +17,12 @@ import time
 from typing import Any
 import uuid
 
+from ..configuration import load_settings
 from ..dependency.extraction import valid_entity_id
 from ..errors import ErrorCode, GovernanceError, InvalidRequestError
 from ..facilitation import DetailLevel
 from ..observability import METRICS
+from ..paging import ENVELOPE_RESERVE_CHARS
 from ..providers import EvidenceRequest, ProviderCapability, ProviderFailureCategory
 from ..request_context import current_telemetry
 from ..sanitization import sanitize_untrusted_data
@@ -37,6 +39,7 @@ MAX_SNAPSHOTS = 16
 MAX_MARKDOWN_CHARS = 40_000
 AUTOMATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 PLAN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,160}$")
+PAGINATED_WARNING = "Handoff items were paginated; continue with the signed cursor."
 
 
 @dataclass
@@ -61,6 +64,10 @@ class _Snapshot:
     rendered_pages: dict[int, str]
     # HAMCP-267: the visible diagnostic partition the page was built from.
     diagnostic_fingerprint: str = ""
+    # HAMCP-704: where each continuation page ends, fitted to the response
+    # budget when the snapshot was built. An end equal to its offset means not
+    # even one item fits.
+    page_ends: dict[int, int] | None = None
 
 
 class _SnapshotStore:
@@ -97,12 +104,13 @@ class _SnapshotStore:
 
 
 class HandoffGenerationService:
-    def __init__(self, provider, *, timeout_seconds=60.0, clock=None, cursor_key=None):
+    def __init__(self, provider, *, timeout_seconds=60.0, clock=None, cursor_key=None, response_limit=None):
         self.provider = provider
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.cursor_key = cursor_key or secrets.token_bytes(32)
         self.snapshots = _SnapshotStore()
+        self.response_limit = response_limit if response_limit is not None else load_settings().response_size_limit
 
     async def generate(self, **values) -> HandoffGenerationOutput:
         started = time.perf_counter()
@@ -163,17 +171,11 @@ class HandoffGenerationService:
         source_failures = sum(max(1, int(item.failed_items)) for item in bundle.coverage if item.actual_failure)
         coverage_limitations = sum(bool(item.coverage_limitations) or item.completeness in {"partial", "not_supported"} for item in bundle.coverage if item.requested and not item.actual_failure)
         handoff_status, assessment = _status_and_assessment(query["handoff_type"], items, bundle.source_partial, source_failures, bundle.source_payloads)
-        effective_limit = min(query["limit"], DETAIL_CAPS[query["detail_level"]])
-        page = items[:effective_limit]
-        has_more = len(page) < len(items)
-        partial = bundle.source_partial or has_more or bundle.item_truncated
-        result_status = "partial" if partial else "success"
+        detail_cap = DETAIL_CAPS[query["detail_level"]]
+        effective_limit = min(query["limit"], detail_cap)
+        window = items[:effective_limit]
         coverage = [item.public() for item in bundle.coverage]
-        refs = {ref for item in page for ref in (*item.supporting_evidence_reference_ids, *item.contradicting_evidence_reference_ids)}
-        public_evidence = [bundle.evidence[ref].public() for ref in sorted(refs) if ref in bundle.evidence][:100]
         warnings = list(dict.fromkeys([*result.warnings, *[warning for item in bundle.coverage for warning in item.warnings]]))[:20]
-        if has_more:
-            warnings.append("Handoff items were paginated; continue with the signed cursor.")
         if bundle.item_truncated:
             warnings.append("The bounded handoff item retention limit was reached.")
             METRICS.record_handoff_item_truncation()
@@ -185,7 +187,7 @@ class HandoffGenerationService:
             "handoff_type": query["handoff_type"],
             "handoff_status": handoff_status,
             "final_assessment": assessment,
-            "result_status": result_status,
+            "result_status": "success",
             "scope": bundle.scope,
             "executive_summary": _executive_summary(query["handoff_type"], handoff_status, assessment, counts, bundle.source_partial, auth_boundaries),
             "current_state_summary": _section_summary(items, "current_state"),
@@ -198,10 +200,10 @@ class HandoffGenerationService:
             "items_by_statement_type": counts["by_statement"],
             "items_by_status": counts["by_status"],
             "items_by_severity": counts["by_severity"],
-            "handoff_items": [item.public() for item in page],
+            "handoff_items": [],
             "authorization_boundaries": auth_boundaries,
             "source_coverage_matrix": coverage,
-            "evidence_references": public_evidence,
+            "evidence_references": [],
             "counter_semantics": {
                 "request_count": "first_pages_plus_cursor_continuations",
                 "terminal_outcomes_and_item_aggregates": "new_handoffs_only",
@@ -214,8 +216,9 @@ class HandoffGenerationService:
             },
             "pagination": {
                 "requested_limit": query["limit"], "effective_limit": effective_limit,
-                "maximum_limit": MAX_PAGE_LIMIT, "detail_level_cap": DETAIL_CAPS[query["detail_level"]],
-                "returned": len(page), "total": len(items), "has_more": has_more,
+                "maximum_limit": MAX_PAGE_LIMIT, "detail_level_cap": detail_cap,
+                "clamped": False, "clamp_reason": None,
+                "returned": 0, "total": len(items), "has_more": False,
                 "next_cursor": None, "snapshot_ttl_seconds": int(SNAPSHOT_TTL_SECONDS),
                 "snapshot_is_result_cache": False,
             },
@@ -223,8 +226,6 @@ class HandoffGenerationService:
             "timing_details": _timing(started, bundle),
             "explicit_limitations": _limitations(),
         }
-        if query["output_format"] in {"markdown", "both"}:
-            data["rendered_markdown"] = _markdown(data)
         metadata = {
             "routing": {
                 "lifecycle_status": "beta_native", "classification": "engineering_native",
@@ -234,11 +235,63 @@ class HandoffGenerationService:
             },
             "source_coverage": coverage,
         }
+        markdown = query["output_format"] in {"markdown", "both"}
+
+        def fill(count, cursor):
+            """Put the first ``count`` items of the window, and what hangs off them, in ``data``."""
+            page = window[:count]
+            more = count < len(items)
+            refs = {ref for item in page for ref in (*item.supporting_evidence_reference_ids, *item.contradicting_evidence_reference_ids)}
+            data["handoff_items"] = [item.public() for item in page]
+            data["evidence_references"] = [bundle.evidence[ref].public() for ref in sorted(refs) if ref in bundle.evidence][:100]
+            data["result_status"] = "partial" if bundle.source_partial or more or bundle.item_truncated else "success"
+            clamped = more and count < query["limit"]
+            data["pagination"].update(
+                returned=count, has_more=more, next_cursor=cursor if more else None,
+                clamped=clamped,
+                clamp_reason=(
+                    None if not clamped
+                    else "response_size_limit" if count < len(window)
+                    else "detail_level_payload_cap"
+                ),
+            )
+            data.pop("rendered_markdown", None)
+            if markdown:
+                data["rendered_markdown"] = _markdown(data)
+            return more
+
+        # HAMCP-704: fit the page to the response budget before a cursor
+        # exists, so the cursor advances by the items the reply carries.
+        budget = self.response_limit - ENVELOPE_RESERVE_CHARS
+        index_requested = bool(bundle.index.get("requested"))
+        index_generation = int(bundle.index.get("generation") or 0)
+        index_fingerprint = str(bundle.index.get("fingerprint") or "")
+
+        def encode(snapshot_id, offset):
+            return self._encode(snapshot_id, fingerprint, evidence_fingerprint, generated_at, handoff_id, query["output_format"], index_requested, index_generation, index_fingerprint, offset)
+
+        sample_cursor = encode(uuid.uuid4().hex, len(items))
+        count = _largest_fitting(
+            len(window),
+            lambda count: _compact_size({
+                "data": data,
+                "warnings": [*warnings, PAGINATED_WARNING] if fill(count, sample_cursor) else warnings,
+                "metadata": metadata,
+            }),
+            budget,
+        )
+        if window and count == 0:
+            METRICS.record_handoff_failure("response_budget")
+            raise GovernanceError(ErrorCode.ANALYSIS_UNAVAILABLE, details=_details("response_limit", "complete_page_exceeds_response_budget"))
+        has_more = fill(count, None)
+        page = window[:count]
+        partial = bundle.source_partial or has_more or bundle.item_truncated
+        result_status = data["result_status"]
+        snapshot_warnings = tuple(warnings)
+        if has_more:
+            warnings.append(PAGINATED_WARNING)
 
         if has_more:
-            index_requested = bool(bundle.index.get("requested"))
-            index_generation = int(bundle.index.get("generation") or 0)
-            index_fingerprint = str(bundle.index.get("fingerprint") or "")
             diagnostic_fingerprint = str(getattr(bundle, "diagnostic_fingerprint", "") or "")
             if index_requested and (
                 not _active_index_matches(self.provider, index_generation, index_fingerprint)
@@ -250,34 +303,52 @@ class HandoffGenerationService:
             for key in ("handoff_items", "evidence_references", "pagination", "timing_details", "rendered_markdown"):
                 data_base.pop(key, None)
             public_items = tuple(item.public() for item in items)
-            rendered_pages = {}
-            if query["output_format"] in {"markdown", "both"}:
-                for offset in range(0, len(public_items), effective_limit):
-                    page_data = copy.deepcopy(data_base)
-                    page_data["handoff_items"] = list(public_items[offset:offset + effective_limit])
-                    page_refs = {
-                        ref
-                        for item in page_data["handoff_items"]
-                        for key in ("supporting_evidence_reference_ids", "contradicting_evidence_reference_ids")
-                        for ref in item.get(key, ())
-                    }
-                    page_data["evidence_references"] = [
-                        bundle.evidence[ref].public()
-                        for ref in sorted(page_refs)
-                        if ref in bundle.evidence
-                    ][:100]
-                    page_data["pagination"] = {"returned": len(page_data["handoff_items"]), "total": len(public_items), "has_more": offset + effective_limit < len(public_items)}
+            evidence_by_id = {key: value.public() for key, value in bundle.evidence.items()}
+            source_partial = bundle.source_partial or bundle.item_truncated
+            # Plan every continuation page now, at the same budget, so a
+            # continuation stays a snapshot lookup and its Markdown is the
+            # page rendered here.
+            page_ends, rendered_pages = {}, {}
+            offset = len(page)
+            while offset < len(public_items):
+                stop = min(offset + effective_limit, len(public_items))
+
+                def page_size(rows, offset=offset):
+                    page_data, more = _continuation_page(
+                        data_base, public_items, evidence_by_id, offset, offset + rows,
+                        page_limit=effective_limit, detail_level=query["detail_level"],
+                        source_partial=source_partial, next_cursor=sample_cursor,
+                        timing=_continuation_timing(None),
+                    )
+                    if markdown:
+                        page_data["rendered_markdown"] = _markdown(page_data)
+                    return _compact_size({
+                        "data": page_data,
+                        "warnings": [*snapshot_warnings, PAGINATED_WARNING] if more else list(snapshot_warnings),
+                        "metadata": metadata,
+                    })
+
+                rows = _largest_fitting(stop - offset, page_size, budget)
+                page_ends[offset] = offset + rows
+                if rows == 0:
+                    break
+                if markdown:
+                    page_data, _more = _continuation_page(
+                        data_base, public_items, evidence_by_id, offset, offset + rows,
+                        page_limit=effective_limit, detail_level=query["detail_level"],
+                        source_partial=source_partial, next_cursor=None,
+                        timing=_continuation_timing(None),
+                    )
                     rendered_pages[offset] = _markdown(page_data)
+                offset += rows
             snapshot_id = self.snapshots.put(_Snapshot(
                 time.monotonic() + SNAPSHOT_TTL_SECONDS, fingerprint, evidence_fingerprint,
                 index_requested, index_generation, index_fingerprint, generated_at, handoff_id,
                 query["output_format"], query["detail_level"], effective_limit, data_base,
-                public_items, {key: value.public() for key, value in bundle.evidence.items()},
-                tuple(warnings[:-1] if has_more and warnings else warnings), copy.deepcopy(metadata),
-                bundle.source_partial or bundle.item_truncated, rendered_pages,
-                diagnostic_fingerprint,
+                public_items, evidence_by_id, snapshot_warnings, copy.deepcopy(metadata),
+                source_partial, rendered_pages, diagnostic_fingerprint, page_ends,
             ))
-            data["pagination"]["next_cursor"] = self._encode(snapshot_id, fingerprint, evidence_fingerprint, generated_at, handoff_id, query["output_format"], index_requested, index_generation, index_fingerprint, len(page))
+            data["pagination"]["next_cursor"] = encode(snapshot_id, len(page))
 
         METRICS.record_handoff_terminal(
             partial=partial, counts=counts, source_failures=source_failures,
@@ -322,37 +393,28 @@ class HandoffGenerationService:
             METRICS.record_handoff_cursor_event("stale_cursor")
             raise GovernanceError(ErrorCode.STALE_CURSOR, details=_details("cursor", "diagnostic_evidence_changed"))
         offset = int(payload.get("offset", -1))
-        if offset < 0 or offset > len(snapshot.items):
+        end = (snapshot.page_ends or {}).get(offset)
+        if end is None:
             METRICS.record_handoff_cursor_event("invalid_cursor")
             raise GovernanceError(ErrorCode.INVALID_CURSOR, details=_details("cursor", "offset_out_of_range"))
-        page = snapshot.items[offset:offset + snapshot.page_limit]
-        next_offset = offset + len(page)
-        has_more = next_offset < len(snapshot.items)
-        refs = {ref for item in page for key in ("supporting_evidence_reference_ids", "contradicting_evidence_reference_ids") for ref in item.get(key, ())}
-        data = copy.deepcopy(snapshot.data_base)
-        data["handoff_items"] = list(page)
-        data["evidence_references"] = [snapshot.evidence_by_id[ref] for ref in sorted(refs) if ref in snapshot.evidence_by_id][:100]
-        data["result_status"] = "partial" if snapshot.source_partial or has_more else "success"
-        data["pagination"] = {
-            "requested_limit": snapshot.page_limit, "effective_limit": snapshot.page_limit,
-            "maximum_limit": MAX_PAGE_LIMIT, "detail_level_cap": DETAIL_CAPS[snapshot.detail_level],
-            "returned": len(page), "total": len(snapshot.items), "has_more": has_more,
-            "next_cursor": self._encode(str(payload["snapshot_id"]), fingerprint, snapshot.evidence_fingerprint, snapshot.generated_at, snapshot.handoff_id, snapshot.output_format, snapshot.index_requested, snapshot.index_generation, snapshot.index_fingerprint, next_offset) if has_more else None,
-            "snapshot_ttl_seconds": int(SNAPSHOT_TTL_SECONDS), "snapshot_is_result_cache": False,
-        }
-        data["timing_details"] = {
-            "current_request_duration_ms": round((time.perf_counter() - started) * 1000, 3),
-            "evidence_collection_duration_ms": 0.0, "ha_request_count": 0,
-            "snapshot_lookup_only": True, "handoff_regenerated": False,
-            "markdown_regenerated": False,
-        }
+        if end == offset:
+            # HAMCP-704: not even one item fits the response budget.
+            METRICS.record_handoff_failure("response_budget")
+            raise GovernanceError(ErrorCode.ANALYSIS_UNAVAILABLE, details=_details("response_limit", "complete_page_exceeds_response_budget"))
+        next_cursor = self._encode(str(payload["snapshot_id"]), fingerprint, snapshot.evidence_fingerprint, snapshot.generated_at, snapshot.handoff_id, snapshot.output_format, snapshot.index_requested, snapshot.index_generation, snapshot.index_fingerprint, end)
+        data, has_more = _continuation_page(
+            snapshot.data_base, snapshot.items, snapshot.evidence_by_id, offset, end,
+            page_limit=snapshot.page_limit, detail_level=snapshot.detail_level,
+            source_partial=snapshot.source_partial, next_cursor=next_cursor,
+            timing=_continuation_timing(started),
+        )
         if snapshot.output_format in {"markdown", "both"}:
             data["rendered_markdown"] = snapshot.rendered_pages.get(offset, "")
         if not has_more:
             self.snapshots.remove(str(payload["snapshot_id"]))
         warnings = list(snapshot.warnings)
         if has_more:
-            warnings.append("Handoff items were paginated; continue with the signed cursor.")
+            warnings.append(PAGINATED_WARNING)
         return HandoffGenerationOutput(data, warnings, copy.deepcopy(snapshot.metadata), snapshot.source_partial or has_more)
 
     def _encode(self, snapshot_id, query_fingerprint, evidence_fingerprint, generated_at, handoff_id, output_format, index_requested, index_generation, index_fingerprint, offset):
@@ -379,6 +441,61 @@ class HandoffGenerationService:
             return payload
         except Exception as exc:
             raise GovernanceError(ErrorCode.INVALID_CURSOR, details=_details("cursor", "malformed_or_tampered")) from exc
+
+
+def _continuation_page(data_base, items, evidence_by_id, offset, end, *, page_limit, detail_level, source_partial, next_cursor, timing):
+    """The structured continuation page for ``items[offset:end]``."""
+    page = items[offset:end]
+    has_more = end < len(items)
+    refs = {ref for item in page for key in ("supporting_evidence_reference_ids", "contradicting_evidence_reference_ids") for ref in item.get(key, ())}
+    # HAMCP-704: a page the response budget cut says so.
+    clamped = len(page) < min(page_limit, len(items) - offset)
+    data = copy.deepcopy(data_base)
+    data["handoff_items"] = list(page)
+    data["evidence_references"] = [evidence_by_id[ref] for ref in sorted(refs) if ref in evidence_by_id][:100]
+    data["result_status"] = "partial" if source_partial or has_more else "success"
+    data["pagination"] = {
+        "requested_limit": page_limit, "effective_limit": page_limit,
+        "maximum_limit": MAX_PAGE_LIMIT, "detail_level_cap": DETAIL_CAPS[detail_level],
+        "clamped": clamped, "clamp_reason": "response_size_limit" if clamped else None,
+        "returned": len(page), "total": len(items), "has_more": has_more,
+        "next_cursor": next_cursor if has_more else None,
+        "snapshot_ttl_seconds": int(SNAPSHOT_TTL_SECONDS), "snapshot_is_result_cache": False,
+    }
+    data["timing_details"] = timing
+    return data, has_more
+
+
+def _continuation_timing(started):
+    """Continuation timing; with no start, the widest value it can take, for sizing."""
+    return {
+        "current_request_duration_ms": round((time.perf_counter() - started) * 1000, 3) if started is not None else 9_999_999.999,
+        "evidence_collection_duration_ms": 0.0, "ha_request_count": 0,
+        "snapshot_lookup_only": True, "handoff_regenerated": False,
+        "markdown_regenerated": False,
+    }
+
+
+def _compact_size(value):
+    return len(json.dumps(value, separators=(",", ":"), default=str))
+
+
+def _largest_fitting(count, size_of, budget):
+    """The most items (up to ``count``) whose reply is no larger than ``budget``.
+
+    ``size_of`` grows with the item count except that the full window may drop
+    its cursor, so the full window is tried first and the rest is bisected.
+    """
+    if size_of(count) <= budget:
+        return count
+    fits, fails = 0, count
+    while fails - fits > 1:
+        middle = (fits + fails) // 2
+        if size_of(middle) <= budget:
+            fits = middle
+        else:
+            fails = middle
+    return fits
 
 
 def _validate(values):
