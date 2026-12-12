@@ -152,6 +152,8 @@ DASHBOARD_METADATA_PROFILE = "core.dashboard_metadata_operation"
 DASHBOARD_CONFIGURATION_OPERATION_PROFILE = (
     "core.dashboard_configuration_operation"
 )
+# HAMCP-711: the opt-in diagnostics download of list_config_entries.
+INTEGRATION_DIAGNOSTICS_PROFILE = "core.integration_diagnostics_read"
 DASHBOARD_METADATA_TOOL = "create_dashboard_metadata_plan"
 DASHBOARD_METADATA_RESOURCE_TYPE = "dashboard_metadata"
 _F3_DASHBOARD_METADATA_OPERATIONS = frozenset(
@@ -943,6 +945,18 @@ def static_tool_requirements(
             # is dispatched, so the call holds the capability it uses. An
             # opt-in without an exact lookup is refused and reads nothing.
             requirements = (*requirements, "core.basic_websocket_read")
+        if (arguments.get("include_diagnostics") is True
+                and (arguments.get("device_id") or arguments.get("entity_id"))):
+            # HAMCP-711 (D21): the opt-in reads one device's diagnostics
+            # download (REST, admin only in Core), as HAMCP-673 above.
+            requirements = (*requirements, INTEGRATION_DIAGNOSTICS_PROFILE)
+
+    elif (tool_name == "list_config_entries" and isinstance(arguments, dict)
+          and arguments.get("include_diagnostics") is True and arguments.get("entry_id")):
+        # HAMCP-711: the opt-in reads one config entry's diagnostics download
+        # (REST, admin only in Core). The call holds the profile of the path
+        # it sends; an opt-in without entry_id is refused and reads nothing.
+        requirements = (*requirements, INTEGRATION_DIAGNOSTICS_PROFILE)
 
     elif (tool_name in ("list_automation_traces", "get_automation_trace")
           and _automation_entity_form(arguments)):
@@ -1440,6 +1454,8 @@ F3_ENTRY_ADMISSION_PROFILES = frozenset(
         HELPER_VALUE_PROFILE,
         # HAMCP-297: direct typed tool, never an F3 identity; same reason.
         DEVICE_CONFIGURATION_PROFILE,
+        # HAMCP-711: read-only, never an F3 identity; same reason as above.
+        INTEGRATION_DIAGNOSTICS_PROFILE,
     }
 )
 
@@ -1521,6 +1537,7 @@ __all__ = [
     "INPUT_SELECT_TOOL",
     "input_select_target",
     "DASHBOARD_CONFIGURATION_OPERATION_PROFILE",
+    "INTEGRATION_DIAGNOSTICS_PROFILE",
     "DASHBOARD_METADATA_PROFILE",
     "DASHBOARD_METADATA_RESOURCE_TYPE",
     "DASHBOARD_METADATA_TOOL",

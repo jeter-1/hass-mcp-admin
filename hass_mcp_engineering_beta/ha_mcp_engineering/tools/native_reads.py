@@ -377,6 +377,12 @@ async def list_config_entries(
     include_subentries: Annotated[bool | None, Field(strict=True)] = None,
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
+    include_diagnostics: Annotated[bool | None, Field(strict=True)] = None,
+    diagnostics_path: Annotated[str | None, Field(strict=True, max_length=1024)] = None,
+    diagnostics_offset: Annotated[int | None, Field(
+        strict=True, ge=0, le=contracts.MAX_DIAGNOSTICS_OFFSET)] = None,
+    diagnostics_limit: Annotated[int | None, Field(
+        strict=True, ge=1, le=contracts.MAX_DIAGNOSTICS_OFFSET)] = None,
 ) -> str:
     """List Home Assistant config entries with their status. Read-only.
 
@@ -398,14 +404,24 @@ async def list_config_entries(
     Pages in entry_id order: pass next_cursor back as cursor
     while has_more is true; a changed entry set refuses the cursor. An
     unreadable log level or subentries read or an unexpected field makes
-    the result partial with reasons. Never creates, changes, reloads or
+    the result partial with reasons. include_diagnostics (requires
+    entry_id) adds that entry's Core diagnostics download as diagnostics,
+    sanitized whole: diagnostics_path (a JSON Pointer such as /data)
+    picks a value, and diagnostics_offset and diagnostics_limit page it.
+    It needs an admin token: for a non-admin token the entry is returned
+    with diagnostics unavailable (admin_required) and the result is
+    partial (diagnostics_unavailable). Never creates, changes, reloads or
     deletes an entry.
     """
 
     return await _run(contracts.CONFIG_ENTRIES, "Returned config entries.", _CONFIG_ENTRIES_PARTIAL,
                       {"limit": limit, "cursor": cursor,
                        **_present(domain=domain, state=state, entry_id=entry_id,
-                                  include_subentries=include_subentries)},
+                                  include_subentries=include_subentries,
+                                  include_diagnostics=include_diagnostics,
+                                  diagnostics_path=diagnostics_path,
+                                  diagnostics_offset=diagnostics_offset,
+                                  diagnostics_limit=diagnostics_limit)},
                       lambda request, **kwargs: service.list_config_entries(
                           request, codec=CONFIG_ENTRY_CURSORS, **kwargs))
 

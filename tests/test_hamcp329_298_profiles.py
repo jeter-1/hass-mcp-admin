@@ -76,10 +76,13 @@ NEW = (SCENE_CREATE_DELETE_PROFILE, CREATED_HELPER_DELETE_PROFILE)
 # in tests/test_hamcp346_storage_helper_edits.py pins it in full.
 # HAMCP-641: the native dashboard configuration profile likewise; its contract
 # is pinned in tests/test_hamcp641_native_dashboard_save.py.
+# HAMCP-711: the integration diagnostics read likewise; PINNED_FINGERPRINT in
+# tests/test_hamcp711_integration_diagnostics.py pins it in full.
 ADDED_AFTER_PIN = (
     "core.thread_matter_topology_read",
     "core.storage_collection_helper_configuration_operation",
     "core.dashboard_configuration_operation",
+    "core.integration_diagnostics_read",
 )
 SIGNED_REGISTRY = ROOT / "upstream-trust" / "ha-core-release-registry.json"
 TARGET_CORE = "2026.11.0"
@@ -295,8 +298,10 @@ class SignedSelectionTests(unittest.IsolatedAsyncioTestCase):
 
         class Source:
             async def capture_core_snapshot(self):
+                # HAMCP-711: Core's diagnostics component is loaded, so the
+                # existing integration diagnostics read has its evidence too.
                 evidence = capability_evidence_for_probes(
-                    **probe_inputs(registry.probe_profile_for(version), version=version))
+                    **probe_inputs(registry.probe_profile_for(version), version=version, diagnostics=True))
                 return {"identity": CORE_IDENTITY, "connected": True, "authenticated": True,
                         "session_id": "synthetic-created-object-core",
                         "rest_config": {"version": version},

@@ -123,7 +123,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "ha_config_get_yaml",  # + HAMCP-642 (native; was delegated)
                                                           "ha_get_skill_guide"})  # + HAMCP-640 (D28; native)
         self.assertEqual(set(expected) - set(actual), set())
-        # HAMCP-673 is undone first: it is the newest change to list_devices.
+        # HAMCP-711 is undone first: it is the newest change to list_devices.
+        from hamcp711_descriptor_changes import without_hamcp711_descriptor_changes  # + HAMCP-711
+        actual = without_hamcp711_descriptor_changes(self, actual)
+        # HAMCP-673 is undone next: it is the next newest change to list_devices.
         from hamcp673_descriptor_changes import without_hamcp673_descriptor_changes  # + HAMCP-673
         actual = without_hamcp673_descriptor_changes(self, actual)
         # HAMCP-640 is undone next: it is the newest change to its two dashboard tools.

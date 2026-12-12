@@ -68,7 +68,8 @@ SIGNED_ONLY_DORMANT = frozenset({"core.typed_helper_value_operation", "core.mark
                                  "core.created_helper_delete_operation",
                                  "core.thread_matter_topology_read",
                                  "core.storage_collection_helper_configuration_operation",
-                                 "core.dashboard_configuration_operation"})
+                                 "core.dashboard_configuration_operation",
+                                 "core.integration_diagnostics_read"})
 ENTITY_GET, ENTITY_UPDATE = "config/entity_registry/get", "config/entity_registry/update"
 LABEL_LIST = "config/label_registry/list"
 LABEL_CREATE, LABEL_UPDATE = "config/label_registry/create", "config/label_registry/update"

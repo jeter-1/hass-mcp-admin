@@ -84,6 +84,8 @@ class AdmissionBase(unittest.IsolatedAsyncioTestCase):
         self.raw = None
         self.records = None
         self.version = UNLISTED
+        # HAMCP-711: /api/config components; None leaves the key out.
+        self.components = ["diagnostics"]
 
         async def fetch(url, maximum):
             self.assertEqual(url, CORE_REGISTRY_URL)
@@ -100,9 +102,14 @@ class AdmissionBase(unittest.IsolatedAsyncioTestCase):
         class Source:
             async def capture_core_snapshot(self):
                 version = outer.version
-                evidence = capability_evidence_for_probes(**probe_inputs(
-                    outer.registry.probe_profile_for(version),
-                    outer.records, version))
+                # HAMCP-711: with Core's diagnostics component loaded, as in production.
+                inputs = probe_inputs(outer.registry.probe_profile_for(version),
+                                      outer.records, version, diagnostics=True)
+                if outer.components is None:
+                    del inputs["rest_config"]["components"]
+                else:
+                    inputs["rest_config"]["components"] = outer.components
+                evidence = capability_evidence_for_probes(**inputs)
                 return {
                     "identity": CORE_IDENTITY, "connected": True,
                     "authenticated": True, "session_id": "synthetic-pr1",
@@ -154,7 +161,7 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
     async def test_every_runtime_profile_is_admitted_on_capability_checks(self):
         await self.publish()
         health = await self.reconcile()
-        self.assertEqual(len(RUNTIME_PROFILES), 40)
+        self.assertEqual(len(RUNTIME_PROFILES), 41)  # HAMCP-711: + integration diagnostics read
         self.assertEqual(self.admitted(), {p.capability_id for p in RUNTIME_PROFILES})
         for capability in WRITE_PROFILES:
             with self.subTest(capability=capability):
@@ -167,6 +174,27 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
         for selection in self.registry.selections(UNLISTED):
             self.assertIs(selection.status, CoreAuthorityStatus.POSITIVE)
             self.assertEqual(selection.reason_code, CHECKS)
+
+    async def test_without_the_diagnostics_component_only_the_diagnostics_read_is_withheld(self):
+        # HAMCP-711: the component gate refusing, through the real admission path.
+        diagnostics = "core.integration_diagnostics_read"
+        everything = {p.capability_id for p in RUNTIME_PROFILES}
+        await self.publish()
+        for components in (None, [], "diagnostics", ["diagnostics_x", "frontend"]):
+            with self.subTest(components=components):
+                self.components = components
+                await self.reconcile()
+                self.assertEqual(everything - self.admitted(), {diagnostics})
+                self.assertEqual(self.reasons({diagnostics}),
+                                 {diagnostics: "capability_evidence_missing"})
+                self.assertIsNone(self.core.acquire((diagnostics,)))
+        self.components = ["diagnostics"]
+        await self.reconcile()
+        self.assertEqual(self.admitted(), everything)
+        self.assertEqual(self.reasons({diagnostics}), {diagnostics: CHECKS})
+        authority = self.core.acquire((diagnostics,))
+        self.assertIsNotNone(authority)
+        self.core.release(authority)
 
     async def test_unlisted_core_uses_name_parts_profile_with_the_signed_fingerprint(self):
         await self.publish()
@@ -527,12 +555,18 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
                 [p.to_mapping() for p in profiles], sort_keys=True).encode()).hexdigest()
         # HAMCP-641 added exactly one profile (R5 corrected its recovery text); the 39 earlier ones are byte-identical.
         added = "core.dashboard_configuration_operation"
+        # HAMCP-711 added exactly one more (R713-02 added its admin check to
+        # its contract); the 40 before it are byte-identical.
+        diagnostics = "core.integration_diagnostics_read"
         self.assertEqual(
-            digest_of([p for p in RUNTIME_PROFILES if p.capability_id != added]),
+            digest_of([p for p in RUNTIME_PROFILES if p.capability_id not in {added, diagnostics}]),
             "04546ad8a5197af4f452e037359b25349ad1d427fc5b63ceec83cb90cd4f5e95")
         self.assertEqual(
-            digest_of(RUNTIME_PROFILES),
+            digest_of([p for p in RUNTIME_PROFILES if p.capability_id != diagnostics]),
             "ab873903694e4236612f18e5a9740f8b80f97475630d410bd37eb059c6a96940")
+        self.assertEqual(
+            digest_of(RUNTIME_PROFILES),
+            "77df0b3232b036b139da24a3790f5d7b4658d545cb9e75b246584df0b712cf63")
         self.assertEqual(LEGACY_PROBE_PROFILE.contract_fingerprint,
                          "sha256:017d6f12f0363f71385cece5bd72f9f8ddfc9adfec8787026411fe9933d1115a")
         self.assertEqual(CHILD_DEVICES.contract_fingerprint,
@@ -678,7 +712,7 @@ class FourOperationalWritesTests(AdmissionBase):
     def test_twenty_runtime_profiles_are_mutation_capable_and_admitted_on_checks(self):
         capable = {p.capability_id for p in RUNTIME_PROFILES
                    if p.capability_class.mutation_capable}
-        self.assertEqual(len(RUNTIME_PROFILES), 40)
+        self.assertEqual(len(RUNTIME_PROFILES), 41)  # HAMCP-711: + integration diagnostics read
         self.assertEqual(len(self.DOCUMENTED_MUTATION_CAPABLE), 20)
         self.assertEqual(capable, self.DOCUMENTED_MUTATION_CAPABLE)
         self.assertTrue(self.LEASE <= capable)

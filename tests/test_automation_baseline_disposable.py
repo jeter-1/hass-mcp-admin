@@ -468,7 +468,8 @@ class FixtureTests(unittest.TestCase):
                                          'core.created_helper_delete_operation',
                                          'core.thread_matter_topology_read',  # HAMCP-231: runtime-only, dormant
                                          # HAMCP-346: runtime-only, dormant.
-                                         'core.storage_collection_helper_configuration_operation'}]
+                                         'core.storage_collection_helper_configuration_operation',
+                                         'core.integration_diagnostics_read'}]  # HAMCP-711: runtime-only
         self.assertEqual(len(refs),20)
         self.assertEqual(len([r for r in refs if r!='core.integration_inspection_metadata_read']),19)
 

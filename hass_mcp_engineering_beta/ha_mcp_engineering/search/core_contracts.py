@@ -229,6 +229,9 @@ URL_PATH = re.compile(r"[a-z0-9_-]{1,256}\Z")
 # HAMCP-601: a config entry id (``governance/helper_options.ENTRY_ID_PATTERN``;
 # a test binds the two).
 CONFIG_ENTRY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
+# HAMCP-711: a device registry id (Core's ``uuid_util.random_uuid_hex``, 32
+# hex characters), the second segment of a device diagnostics download.
+DIAGNOSTICS_DEVICE_ID = re.compile(r"[0-9a-f]{32}\Z")
 # HAMCP-591: a category ``scope`` (the frontend sends ``automation``,
 # ``script``, ``scene`` and ``helpers``).
 CATEGORY_SCOPE = re.compile(r"[a-z_]{1,32}\Z")
@@ -256,14 +259,18 @@ BASIC_WEBSOCKET = "core.basic_websocket_read"
 NON_DEVICE_REGISTRY = "core.non_device_registry_read"
 DEVICE_REGISTRY = "core.direct_device_registry_read"
 DASHBOARD = "core.dashboard_configuration_read"
+# HAMCP-711 (B11, J4): the diagnostics download's own runtime profile,
+# admitted by verified capability checks (ADR-025), never by a signed pin.
+DIAGNOSTICS = "core.integration_diagnostics_read"
 
 # Canonical order. ``core.direct_entity_state_read`` is not used: it attests
 # a single-entity read, and the states list is ``rest_states_list`` under
 # ``core.basic_rest_read``.
 CORE_REQUIREMENTS = (BASIC_REST, BASIC_WEBSOCKET, NON_DEVICE_REGISTRY, DEVICE_REGISTRY)
 # HAMCP-447: the dashboard reads' profile follows, required only when
-# dashboards are searched.
-REQUIREMENT_ORDER = (*CORE_REQUIREMENTS, DASHBOARD)
+# dashboards are searched. HAMCP-711: the diagnostics profile is last,
+# required only by an opted-in diagnostics read.
+REQUIREMENT_ORDER = (*CORE_REQUIREMENTS, DASHBOARD, DIAGNOSTICS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,6 +417,19 @@ READS = MappingProxyType({
         # list stays as it is.
         CoreRead("matter_node_diagnostics", "websocket", "matter/node_diagnostics", BASIC_WEBSOCKET,
                  False, "matter_node_diagnostics", argument=ROW_ID),
+        # HAMCP-711 (B11): one config entry's, or one of its devices', Core
+        # diagnostics download, opt-in only, one per call. REST only in Core
+        # 2026.12.2 (``DownloadDiagnosticsView``; the WebSocket
+        # ``diagnostics/list`` and ``diagnostics/get`` carry handler flags,
+        # never the payload) and admin only (``http.require_admin``): a
+        # non-admin token is refused. Read only (GET). Not attested by a
+        # signed profile: ``core.integration_diagnostics_read`` is a runtime
+        # profile admitted by capability checks.
+        CoreRead("config_entry_diagnostics", "rest", "GET /diagnostics/config_entry/{entry_id}",
+                 DIAGNOSTICS, False, "diagnostics", argument=CONFIG_ENTRY_ID),
+        CoreRead("device_diagnostics", "rest",
+                 "GET /diagnostics/config_entry/{entry_id}/device/{device_id}",
+                 DIAGNOSTICS, False, "diagnostics", argument=DIAGNOSTICS_DEVICE_ID),
     )
 })
 
@@ -543,6 +563,9 @@ UNAVAILABLE_REASONS = frozenset({
     "permission_failure", "timeout", "home_assistant_unavailable", "command_failed",
     "source_unavailable", "invalid_response", "inventory_bound_exceeded",
     "response_too_large",
+    # HAMCP-711: Core answered 404 for a diagnostics download (unknown entry,
+    # no diagnostics platform, a device outside the entry, or no handler).
+    "diagnostics_not_available",
 })
 PARTIAL_REASONS = frozenset({
     "malformed_rows", "duplicate_rows", "field_drift", "item_failures",
@@ -710,6 +733,34 @@ def service_translations_payload(language) -> dict:
     if type(language) is not str or read.argument.fullmatch(language) is None:
         raise CoreReadError("invalid_arguments")
     return {"type": read.command, "language": language, "category": "services"}
+
+
+# R713-02: Core's record of the token's own user, read before a diagnostics
+# download so a token that is not admin is refused with nothing sent to
+# ``/api/diagnostics``. The constant read the security-metadata reader sends;
+# it takes no argument.
+DIAGNOSTICS_ADMIN_CHECK = "auth/current_user"
+
+
+def diagnostics_admin_check_payload() -> dict:
+    """R713-02: the one ``auth/current_user`` read before a diagnostics
+    download, the type alone."""
+
+    return {"type": DIAGNOSTICS_ADMIN_CHECK}
+
+
+def diagnostics_arguments(entry_id, device_id=None) -> tuple[str, str | None]:
+    """HAMCP-711: the config entry id, and the device registry id when a
+    device's diagnostics are read, of one diagnostics download; refuses any
+    value outside the two grammars."""
+
+    if type(entry_id) is not str or READS["config_entry_diagnostics"].argument.fullmatch(entry_id) is None:
+        raise CoreReadError("invalid_arguments")
+    if device_id is not None and (
+            type(device_id) is not str
+            or READS["device_diagnostics"].argument.fullmatch(device_id) is None):
+        raise CoreReadError("invalid_arguments")
+    return entry_id, device_id
 
 
 def calendar_events_arguments(entity_id, start, end) -> tuple[str, str, str]:

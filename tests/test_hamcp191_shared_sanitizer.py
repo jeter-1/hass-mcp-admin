@@ -647,6 +647,9 @@ SANITIZER_SITES = {
     ("logging_config.py", "redact_untrusted_text", "sanitize_untrusted_data"): (1, "audit"),
     # HAMCP-290: the native get_marketplace_inventory Marketplace inventory read.
     ("marketplace_inventory.py", "sanitize_records", "sanitize_untrusted_data"): (1, "delegated"),
+    # HAMCP-711: list_config_entries include_diagnostics sanitizes the whole
+    # diagnostics download before any window of it is shown.
+    ("native_reads/diagnostics.py", "read_block", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-591: the native list reads (list_scenes, list_labels, list_categories, list_groups) sanitize each id and page value.
     ("native_reads/service.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-598 (D17): the native ha_search body source shows an automation or

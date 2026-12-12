@@ -29,6 +29,7 @@ from ..search import core_contracts as core
 from ..search.core_reads import INVALID
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
+from . import diagnostics
 from .projections import (
     calendar_event_identity, project_calendar_event,
     project_category, project_config_entry, project_config_flow, project_subentries, project_dead_entity, project_group,
@@ -1011,11 +1012,25 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
     ``ha_get_integration``) adds that one entry's subentries from one
     ``config_entries/subentries/list`` read (admin only in Core). A failed read
     leaves ``subentries`` null and names ``subentries_unavailable``.
+
+    ``include_diagnostics`` (HAMCP-711; requires ``entry_id``) adds that
+    entry's ``diagnostics`` block from one REST diagnostics download (admin
+    only in Core), sanitized whole and windowed by ``diagnostics_path``,
+    ``diagnostics_offset`` and ``diagnostics_limit`` (``diagnostics.read_block``).
+    Those three without ``include_diagnostics`` are refused. An unavailable
+    or partial block names ``diagnostics_unavailable`` or
+    ``diagnostics_partial``; the entry is served either way.
     """
 
     contract = c.CONFIG_ENTRIES
     wanted_entry, include_subentries = request.get("entry_id"), request.get("include_subentries") == "true"
     if include_subentries and wanted_entry is None:
+        raise c.refusal("invalid_arguments")
+    include_diagnostics = request.get("include_diagnostics") == "true"
+    if include_diagnostics and wanted_entry is None:
+        raise c.refusal("invalid_arguments")
+    window = [request.get(name) for name in ("diagnostics_path", "diagnostics_offset", "diagnostics_limit")]
+    if not include_diagnostics and any(value is not None for value in window):
         raise c.refusal("invalid_arguments")
     fingerprint = codec.fingerprint(dict(request.filters))
     position = paging.open_cursor(codec, request.cursor, fingerprint)
@@ -1063,9 +1078,36 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
                 invalid = sorted({*invalid, *extra_invalid})
         return fields, invalid, own
 
-    return _list(contract, request, rows, project, reasons, session,
-                 position=position, fingerprint=fingerprint, known_secrets=known_secrets,
-                 codec=codec, budget=budget)
+    if not include_diagnostics:
+        return _list(contract, request, rows, project, reasons, session,
+                     position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                     codec=codec, budget=budget)
+    # HAMCP-711: the entry's diagnostics, read only when the entry is listed,
+    # in the room the entry's page leaves. The page is sized first with the
+    # longest reason the block can add; its own reasons are then the block's.
+    def page(page_reasons: set[str], room: int) -> dict:
+        return _list(contract, request, rows, project, page_reasons, session,
+                     position=position, fingerprint=fingerprint, known_secrets=known_secrets,
+                     codec=codec, budget=room)
+
+    path, offset, limit = window
+    room = budget - len(_compact(page(reasons | {"diagnostics_unavailable"}, budget))) - len(',"diagnostics":')
+    if rows:
+        block = await diagnostics.read_block(
+            session_factory, wanted_entry, None, path=path or "", offset=int(offset or 0),
+            limit=None if limit is None else int(limit), known_secrets=known_secrets, room=room,
+            feature=contract.name)
+    else:
+        block = {"status": "not_applicable", "reason": "entry_not_found", "entry_id": wanted_entry,
+                 "device_id": None, "sources": []}
+    if block["status"] == "unavailable":
+        reasons.add("diagnostics_unavailable")
+    elif block["status"] == "partial":
+        reasons.add("diagnostics_partial")
+    reply = {**page(reasons, budget), "diagnostics": block}
+    if len(_compact(reply)) > budget:
+        raise paging.page_exceeds_limit(contract.name)
+    return reply
 
 
 async def list_repairs(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],

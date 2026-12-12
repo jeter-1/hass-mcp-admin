@@ -36,7 +36,8 @@ from ha_mcp_engineering.errors import (  # noqa: E402
     HomeAssistantTimeoutError,
     HomeAssistantUnavailableError,
 )
-from ha_mcp_engineering.ha_core_readmission.profiles import CORE_CAPABILITY_PROFILES  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.profiles import (  # noqa: E402
+    CORE_CAPABILITY_PROFILES, CORE_RUNTIME_CAPABILITY_PROFILES)
 from ha_mcp_engineering.ha_core_readmission.source import MAX_CORE_PROBE_ITEMS  # noqa: E402
 from ha_mcp_engineering.request_context import begin_request, end_request  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as c  # noqa: E402
@@ -122,6 +123,12 @@ EXPECTED_TABLE = {
     # HAMCP-601 (D32): opt-in only; HAMCP-231's never-sent list is unchanged.
     "matter_node_diagnostics": ("websocket", "matter/node_diagnostics", "core.basic_websocket_read",
                                 False, "matter_node_diagnostics"),
+    # HAMCP-711 (B11, J4): opt-in only, one GET per call, admin only in Core;
+    # its own runtime profile admitted by capability checks (ADR-025).
+    "config_entry_diagnostics": ("rest", "GET /diagnostics/config_entry/{entry_id}",
+                                 "core.integration_diagnostics_read", False, "diagnostics"),
+    "device_diagnostics": ("rest", "GET /diagnostics/config_entry/{entry_id}/device/{device_id}",
+                           "core.integration_diagnostics_read", False, "diagnostics"),
 }
 # The signed check that pins each attested read's exact command and shape.
 ATTESTING_CHECK = {
@@ -310,12 +317,22 @@ class ContractTableTests(unittest.TestCase):
         self.assertEqual({read.requirement for read in c.READS.values()}, set(c.REQUIREMENT_ORDER))
         # HAMCP-447: the dashboard profile follows the four, and only the
         # dashboard reads need it.
-        self.assertLessEqual(set(c.REQUIREMENT_ORDER), APPROVED_REQUIREMENTS)
-        self.assertLessEqual(set(c.REQUIREMENT_ORDER), set(profiles))
-        self.assertEqual(c.REQUIREMENT_ORDER, (*c.CORE_REQUIREMENTS, "core.dashboard_configuration_read"))
+        # HAMCP-711 (B11, J4): the diagnostics profile is last, a runtime
+        # profile admitted by capability checks (ADR-025), never a signed one,
+        # and only the two diagnostics reads need it.
+        signed = set(c.REQUIREMENT_ORDER) - {c.DIAGNOSTICS}
+        self.assertLessEqual(signed, APPROVED_REQUIREMENTS)
+        self.assertLessEqual(signed, set(profiles))
+        self.assertNotIn(c.DIAGNOSTICS, profiles)
+        self.assertIn(c.DIAGNOSTICS, {profile.capability_id for profile in CORE_RUNTIME_CAPABILITY_PROFILES})
+        self.assertEqual(c.REQUIREMENT_ORDER,
+                         (*c.CORE_REQUIREMENTS, "core.dashboard_configuration_read", c.DIAGNOSTICS))
         self.assertEqual(c.requirements_for(["dashboards", "dashboard_config"]),
                          ("core.dashboard_configuration_read",))
-        self.assertEqual(c.requirements_for([name for name in c.READS if not name.startswith("dashboard")]),
+        self.assertEqual(c.requirements_for(["config_entry_diagnostics", "device_diagnostics"]),
+                         (c.DIAGNOSTICS,))
+        self.assertEqual(c.requirements_for([name for name, read in c.READS.items()
+                                             if not name.startswith("dashboard") and read.shape != "diagnostics"]),
                          c.CORE_REQUIREMENTS)
         # The states list is ``rest_states_list``; the single-entity profile is unused.
         self.assertNotIn("core.direct_entity_state_read", c.CORE_REQUIREMENTS)
@@ -332,7 +349,11 @@ class ContractTableTests(unittest.TestCase):
             self.assertIn(check, profiles[c.READS[name].requirement].required_checks, name)
         for read in c.READS.values():
             if not read.attested:
-                self.assertIn(read.requirement, {"core.basic_rest_read", "core.basic_websocket_read"})
+                # HAMCP-711: the diagnostics download holds its own runtime
+                # profile, admitted by capability checks (ADR-025).
+                expected = ({c.DIAGNOSTICS} if read.shape == "diagnostics"
+                            else {"core.basic_rest_read", "core.basic_websocket_read"})
+                self.assertIn(read.requirement, expected, read.name)
 
     def test_every_read_is_read_only(self):
         for read in c.READS.values():
@@ -352,7 +373,10 @@ class ContractTableTests(unittest.TestCase):
             self.assertIn(last, {"states", "list", "related", "get_entries", "config", "resources", "info",
                                  "get_config", "list_issues", "get", "log_info", "progress",
                                  "{entity_id}?start&end", "{id}", "devices", "node_status",
-                                 "get_translations", "node_diagnostics", "get_themes"},  # HAMCP-621: get_themes
+                                 "get_translations", "node_diagnostics", "get_themes",  # HAMCP-621: get_themes
+                                 # HAMCP-711: the diagnostics downloads are GET routes
+                                 # (Core 2026.12.2 ``DownloadDiagnosticsView.get``).
+                                 "{entry_id}", "{device_id}"},
                           read.name)
         source = (PACKAGE / "search/core_reads.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -417,7 +441,7 @@ class ContractTableTests(unittest.TestCase):
                           "exposure_entries", "todo_items", "subscription", "issues", "persons",
                           "themes", "todo_item_rows", "calendar_events", "scene_config", "subentry_rows",
                           "zha_devices", "zwave_node_status", "service_translations",
-                          "matter_node_diagnostics"})
+                          "matter_node_diagnostics", "diagnostics"})
         for read in c.READS.values():
             self.assertNotIn(read.command, {"automation/config", "script/config"})
 
@@ -922,6 +946,9 @@ class ReachabilityTests(unittest.TestCase):
             ("core_contracts", {"__future__", "dataclasses", "datetime", "re", "types", "entity_ids", "errors"}),
             ("core_reads", {"__future__", "asyncio", "dataclasses", "datetime", "types", "typing",
                             "clients.paths", "entity_ids", "errors", "observability",
+                            # HAMCP-711: the diagnostics GET classifies Core's
+                            # 401/403/404 and runs as one bounded single read.
+                            "clients.rest", "clients.single_read",
                             "request_context", None}),
         ):
             imported = set()
@@ -998,6 +1025,10 @@ class ReachabilityTests(unittest.TestCase):
             # HAMCP-591: the native list tools read through the same fixed
             # Core read contracts and the session's INVALID marker.
             ("ha_mcp_engineering/native_reads/contracts.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            # HAMCP-711: the diagnostics block reads through the same fixed
+            # Core read contracts (its closed reasons and CoreReadError).
+            ("ha_mcp_engineering/native_reads/diagnostics.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
             # HAMCP-643 (D31(1)): the options reader opens the one storage file
             # through the configuration reader's bases and known-secret screen.

@@ -2773,6 +2773,7 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
             CORE_CREATED_OBJECT_PROFILES,  # HAMCP-329/298
             CORE_THREAD_MATTER_TOPOLOGY_PROFILES,  # HAMCP-231
             CORE_STORAGE_HELPER_CONFIGURATION_PROFILES,  # HAMCP-346
+            CORE_INTEGRATION_DIAGNOSTICS_PROFILES,  # HAMCP-711
         )
         source = _MutableSource(_core_2026_9_snapshot())
         events: list[dict] = []
@@ -2811,7 +2812,9 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                                             # HAMCP-231: the dormant Thread/Matter read too.
                                                             + CORE_THREAD_MATTER_TOPOLOGY_PROFILES
                                                             # HAMCP-346: the dormant storage-helper settings.
-                                                            + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES))
+                                                            + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES
+                                                            # HAMCP-711: the runtime-only diagnostics read too.
+                                                            + CORE_INTEGRATION_DIAGNOSTICS_PROFILES))
         self.assertEqual(
             {p["capability_id"] for p in runtime.health_snapshot()["authority_profiles"]
              if not p["disposition"].startswith("admitted_")},
@@ -2823,7 +2826,8 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
              + CORE_DEVICE_CONFIGURATION_PROFILES  # HAMCP-297
              + CORE_CREATED_OBJECT_PROFILES  # HAMCP-329/298
              + CORE_THREAD_MATTER_TOPOLOGY_PROFILES  # HAMCP-231
-             + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES},  # HAMCP-346
+             + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES  # HAMCP-346
+             + CORE_INTEGRATION_DIAGNOSTICS_PROFILES},  # HAMCP-711
         )
         self.assertEqual(summary["fallback_count"], 0)
         encoded = json.dumps(event, sort_keys=True)
