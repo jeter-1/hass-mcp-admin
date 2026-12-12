@@ -362,11 +362,22 @@ STATIC_TOOL_CORE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     # config/entity_registry/get_entries (native_reads.contracts
     # DASHBOARD_RESOURCES and ASSISTANT_EXPOSURE requirements).
     "list_dashboard_resources": ("core.basic_websocket_read",),
-    "get_assistant_exposure": ("core.basic_websocket_read",),
-    # HAMCP-600: config/entity_registry/list with one get_entries read per
-    # listed entity (native_reads.contracts.ASSISTANT_EXPOSURE_LIST.requirements;
+    # HAMCP-683: get_entries, the admin-only homeassistant/expose_entity/list
+    # (only for an entity without a registry entry), GET /api/states and the
+    # area, floor, label and device registries, each once per call.
+    "get_assistant_exposure": (
+        "core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",
+        "core.direct_device_registry_read",
+    ),
+    # HAMCP-600/683: config/entity_registry/list, the admin-only
+    # homeassistant/expose_entity/list once per call, one get_entries read
+    # per 50 listed entities, GET /api/states and the area, floor, label and
+    # device registries (native_reads.contracts.ASSISTANT_EXPOSURE_LIST.requirements;
     # a test pins the equality).
-    "list_assistant_exposure": ("core.basic_websocket_read", "core.non_device_registry_read"),
+    "list_assistant_exposure": (
+        "core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",
+        "core.direct_device_registry_read",
+    ),
     # HAMCP-591: GET /api/states with config/entity_registry/list, and GET
     # /api/states with todo/item/list (native_reads.contracts ZONES and
     # TODO_LISTS requirements).

@@ -102,8 +102,12 @@ class PageTests(bulk.BulkBase):
     async def test_two_hundred_rows_cost_four_requests_of_fifty(self):
         self.set_states([bulk.state(bulk.object_id(i), friendly_name=f"S{i}") for i in range(200)])
         reply = await self.report(limit=200)
-        self.assertEqual(reply["returned"], 200)
         self.assertEqual(sorted(len(request) for request in self.requests), [50, 50, 50, 50])
+        # HAMCP-683: a row now carries its name, state and place, so a page of
+        # 200 can reach the response size limit first; the rest is on the cursor.
+        self.assertEqual(reply["total"], 200)
+        if reply["returned"] < 200:
+            self.assertEqual((reply["page_limit_reason"], reply["has_more"]), ("response_size_limit", True))
 
     async def test_one_failed_request_leaves_every_other_request_read(self):
         self.set_states([bulk.state(bulk.object_id(i), friendly_name=f"S{i}") for i in range(120)])

@@ -491,8 +491,8 @@ deterministic: longest-processing-time first over measured `module_seconds`
 (and `test_seconds` for split modules), ties broken by name. A unit containing
 a test marked `@real_time_measurement` (`tests/support/real_time.py`) is
 isolated in the final shard, so wall-clock bounds are not distorted by CPU-bound
-neighbours. To rebalance, re-measure and update the weights; any plan change
-changes the plan hash bound into every manifest. The `unit_test_shards` matrix list must equal the output of
+neighbours. To rebalance, re-weigh the plan from CI manifests (below); any plan
+change changes the plan hash bound into every manifest. The `unit_test_shards` matrix list must equal the output of
 `python scripts/unit_test_shards.py count`; a unit test pins this.
 
 Each shard re-runs the complete discovery, executes only its assigned tests
@@ -525,8 +525,24 @@ Two rerun rules apply, and they differ (HAMCP-223):
   refused as `validation_receipt_identity_mismatch`) is the case this fixes.
   "Re-run all jobs" keeps working: it records and decides on the same attempt.
 
-Rebalance by editing measured seconds in `ci/unit-test-shards.json`; adding a
-shard also requires the matching matrix entry.
+Rebalance by re-weighing `ci/unit-test-shards.json` from the shard manifests of
+recent successful CI runs (HAMCP-702). Download each run's
+`unit-test-shard-*` artifacts (`gh run download <run> -p 'unit-test-shard-*'
+-D .artifacts/weigh/<run>`), then run
+`python scripts/unit_test_shards.py weigh --manifests .artifacts/weigh --write`.
+Manifests are grouped by the run ID and attempt they record. Each
+module's weight becomes the median, over the runs that ran it, of its summed
+per-test seconds, and each test of a `split_modules` module gets its own median; values are
+rounded to hundredths. Every run/attempt must be complete (each shard exactly
+once, under one shard count, with no test assigned twice) and successful, and
+every manifest well formed, or `weigh` refuses (`weigh_run_incomplete`,
+`weigh_run_unsuccessful`, `weigh_manifest_malformed`, `weigh_no_runs`) and
+leaves the plan unchanged. It keeps `general_shards`, `default_module_seconds`
+and `split_modules` from the current plan and validates the result with the
+same checks as the loader. Without `--write` it prints the new plan. Modules
+absent from every run fall back to `default_module_seconds`. Changing the shard
+count or `split_modules` remains a manual edit, and adding a shard also
+requires the matching matrix entry.
 
 A rebalance can place any module first in its shard process, so a test module
 must not rely on another module having altered `sys.path` or other process

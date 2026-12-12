@@ -87,6 +87,7 @@ from ..f3.operational_models import (
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
     OperationalPreparationRequest,
+    reload_lock_key,
 )
 from ..f3_configuration.adapter import (
     PREDISPATCH_READ_WINDOW,
@@ -1985,7 +1986,16 @@ class _EvidenceCapturingBackupGateway:
     async def planning_evidence(self):
         return await self.delegate.planning_evidence()
 
-    async def create_full_backup(self, name, *, before_dispatch):
+    async def read_backup_inputs(self):
+        # HAMCP-713: the reads the provider used to make inside the send call;
+        # a failure keeps the refused label it had there.
+        try:
+            return await self.delegate.read_backup_inputs()
+        except Exception as exc:
+            self.auditor(_operational_failure_audit(exc))
+            raise
+
+    async def create_full_backup(self, name, *, before_dispatch, inputs=None):
         async def boundary():
             await before_dispatch()
             self.auditor("provider_invocation_started")
@@ -1994,7 +2004,7 @@ class _EvidenceCapturingBackupGateway:
 
         try:
             result = await self.delegate.create_full_backup(
-                name, before_dispatch=boundary
+                name, before_dispatch=boundary, inputs=inputs
             )
         except Exception as exc:
             self.auditor(_operational_failure_audit(exc))
@@ -3689,7 +3699,7 @@ class F3RuntimeIntegration:
             )
         elif plan.operation == ChangeOperation.CONTROLLED_RELOAD:
             self._merge_lock_mode(
-                values, f"reload:{plan.target_id}", LockMode.EXCLUSIVE
+                values, reload_lock_key(plan.target_id), LockMode.EXCLUSIVE
             )
         elif plan.operation == ChangeOperation.RESTART_ADDON:
             self._merge_lock_mode(

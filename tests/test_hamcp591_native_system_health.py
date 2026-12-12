@@ -58,7 +58,7 @@ HEALTH = contracts.SYSTEM_HEALTH
 COMMAND = "system_health/info"
 PENDING = {"type": "pending"}
 REPLY_KEYS = {"schema", "completeness", "partial_reasons", "redaction", "sources", "stream", "platform",
-              "domain_status", "invalid_fields"}
+              "domain_status", "invalid_fields", "withheld_sections"}
 # Values Core returns that are never returned natively.
 NEEDLES = {
     "timezone": "Synthetic/Timezone-Needle",

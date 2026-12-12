@@ -804,7 +804,7 @@ class DirectHaIntegrityProvider(EngineeringEvidenceProvider):
                 completeness = "not_supported"
                 provider = "none"
                 warnings.append(
-                    f"Reliable {source_type} configuration inspection is not supported by this beta."
+                    f"The dependency index does not supply {source_type} configuration for this analysis."
                 )
             elif item.completeness == "complete":
                 completeness = "complete"

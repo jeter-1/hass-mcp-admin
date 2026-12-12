@@ -309,12 +309,18 @@ async def get_assistant_exposure(
     exposed_to has cloud.alexa, cloud.google_assistant and conversation
     (Assist): true or false as stored in the entity registry, or null when
     nothing is stored there (Core then decides on the assistant's first
-    use, by its default rules). is_exposed_anywhere is
-    true when any value is true, false when all are false, else null. An
-    entity without a registry entry (entity_status not_registered) keeps
-    its settings outside the registry, which this tool does not read: every
-    value is null and the result is partial. Lists no other entity. Never
-    changes exposure.
+    use, by its default rules). is_exposed_anywhere is true when any value
+    is true, false when all are false, else null. friendly_name and state
+    come from the entity's state (null without one); area is the entity's
+    own, else its device's, with its floor; labels are the entity's and
+    its device's. An entity without a registry entry (entity_status
+    not_registered) is read from Core's exposure list, which is
+    admin-only: a token that is not admin gets
+    legacy_exposure_admin_required. That list gives true values only, so
+    a false stored outside the registry is not read and shows as null; the
+    result is partial. A source that cannot be read nulls its fields
+    (enrichment_unavailable). Lists no other entity. Never changes
+    exposure.
     """
 
     return await _run(contracts.ASSISTANT_EXPOSURE, "Returned assistant exposure.", _EXPOSURE_PARTIAL,
@@ -325,20 +331,23 @@ async def list_assistant_exposure(
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
-    """List each registered entity's assistant exposure. Read-only.
+    """List each entity's assistant exposure. Read-only.
 
-    Pages the entity registry in entity_id order and reads each entity's
-    stored should_expose on the page: exposed_to has cloud.alexa,
-    cloud.google_assistant and conversation (Assist), true or false as
-    stored, or null when nothing is stored (Core then decides on the
-    assistant's first use, by its default rules); is_exposed_anywhere is
-    true when any value is true, false when all are false, else null.
-    coverage discloses the limit: only the entity registry is read, so an
-    exposure Core keeps outside it (legacy YAML-only exposure) is not
-    listed. Pass next_cursor back as cursor while has_more is true; a
-    changed entity set refuses the cursor. An entity whose exposure cannot
-    be read has null values and makes the result partial. Never changes
-    exposure.
+    Pages the entity registry, and each entity without a registry entry
+    that Core's exposure list shows exposed, in entity_id order. exposed_to
+    has cloud.alexa, cloud.google_assistant and conversation (Assist),
+    true or false as stored, or null when nothing is stored (Core then
+    decides on the assistant's first use, by its default rules);
+    is_exposed_anywhere is true when any value is true, false when all are
+    false, else null. Each entity has friendly_name and state, its area
+    (its own, else its device's) and floor, and its and its device's
+    labels. Core's exposure list is admin-only: a token that is not admin
+    gets every registry entity, without the others, and
+    legacy_exposure_admin_required. That list gives true values only, so a
+    false stored outside the registry is not read (see coverage). Pass
+    next_cursor back as cursor while has_more is true; a changed entity set
+    refuses the cursor. A value that cannot be read is null and makes the
+    result partial. Never changes exposure.
     """
 
     return await _run(contracts.ASSISTANT_EXPOSURE_LIST, "Returned assistant exposure list.",
@@ -378,10 +387,12 @@ async def list_todo_lists(
 ) -> str:
     """List Home Assistant to-do lists with item counts and items. Read-only.
 
-    Each list's entity_id, name, icon, supported_features and item_counts
+    Each list's entity_id, name, icon, supported_features, state (the open
+    item count as an integer; null with state_reason state_unknown or
+    state_unavailable when Home Assistant reports that) and item_counts
     (total, needs_action, completed, no_status, unrecognized), and
-    up to 15 items (summary, status, due, description; fewer when their text is
-    large; the item uid is not returned, items_truncated is true when more
+    up to 15 items (summary, status, due, description, uid, completed; fewer
+    when their text is large; items_truncated is true when more
     exist), read for the page's
     lists only. Item text is the owner's own data. A list whose items
     cannot be read has item_counts and items null and the result is
@@ -566,9 +577,10 @@ async def get_calendar_events(
     entity_id is the calendar (a calendar.* entity); start and end are the
     window, ISO 8601 date-times with an offset or Z (for example
     2026-12-09T00:00:00Z), end after start. Each event's event_id, summary,
-    start, end, all_day, description, location and recurring flag, in Home
-    Assistant's order. event_id is the event's position and a short hash, not
-    Home Assistant's own uid, which is never returned. Pages: pass next_cursor
+    start, end, all_day, description, location, recurring flag, and Home
+    Assistant's uid, rrule, recurrence_id and status (as Home Assistant sends
+    it), in Home Assistant's order. event_id is the event's position and a
+    short hash, not the uid. Pages: pass next_cursor
     back as cursor while has_more is true; a changed event set refuses the
     cursor. Never creates, changes or removes an event.
     """
@@ -590,9 +602,9 @@ async def get_todo_items(
 
     entity_id is the to-do list (see list_todo_lists); status keeps only
     needs_action or completed items. Each item's item_id, summary, status,
-    due and description, in Home Assistant's order. item_id is the item's
-    position and a short hash, not Home Assistant's own uid, which is never
-    returned. A status Home Assistant does not define is withheld and named in
+    due, description, and Home Assistant's uid and completed time, in Home
+    Assistant's order. item_id is the item's position and a short hash, not
+    the uid. A status Home Assistant does not define is withheld and named in
     partial_reasons. Pages: pass next_cursor back as cursor while has_more is
     true; a changed item set refuses the cursor. Never adds, changes or
     removes an item.
