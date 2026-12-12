@@ -564,23 +564,46 @@ def _yaml_helpers(results, session) -> tuple[dict[str, list], set[str]]:
     return items, reasons
 
 
+_YAML_PHASE_DEADLINE = {"success": False, "error_code": "yaml_phase_deadline"}
+
+
+def _drop_late(task: asyncio.Task) -> None:
+    """Retrieve an abandoned read's outcome so it is never logged; the
+    result itself is discarded."""
+
+    if not task.cancelled():
+        task.exception()
+
+
 async def _read_yaml(yaml_reader, helper_types, known_secrets: tuple,
                      clock: Callable[[], float]) -> list[tuple[str, Any]]:
     """``(type, outcome)`` for each YAML domain, read one after another
-    through ``yaml_reader`` (``search.config_files.read_native_yaml_path``,
-    each read bounded by its own deadline). No read starts once the domains
-    have taken ``contracts.YAML_PHASE_SECONDS``; a domain not read is the
-    failure ``yaml_phase_deadline``, and one whose read raised has no
-    outcome."""
+    through ``yaml_reader`` (``search.config_files.read_native_yaml_path``).
+    The domains share ``contracts.YAML_PHASE_SECONDS``: no read starts after
+    it, and a read still running when it ends is abandoned (HAMCP-676 Codex
+    R1-01; the reader's own deadline is checked cooperatively in its worker
+    thread, so it does not bound the wait). A domain not read, or abandoned,
+    is the failure ``yaml_phase_deadline``, and a late result is discarded.
+    A domain whose read raised has no outcome."""
 
     results: list[tuple[str, Any]] = []
     began = clock()
+    expired = False
     for helper_type in helper_types:
-        if clock() - began >= c.YAML_PHASE_SECONDS:
-            results.append((helper_type, {"success": False, "error_code": "yaml_phase_deadline"}))
+        remaining = c.YAML_PHASE_SECONDS - (clock() - began)
+        if expired or remaining <= 0:
+            results.append((helper_type, dict(_YAML_PHASE_DEADLINE)))
+            continue
+        task = asyncio.ensure_future(yaml_reader(helper_type, known_secrets))
+        done, _ = await asyncio.wait((task,), timeout=remaining)
+        if not done:
+            task.cancel()
+            task.add_done_callback(_drop_late)
+            results.append((helper_type, dict(_YAML_PHASE_DEADLINE)))
+            expired = True
             continue
         try:
-            reply = await yaml_reader(helper_type, known_secrets)
+            reply = task.result()
         except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
             reply = None
         results.append((helper_type, reply[0] if type(reply) is tuple and len(reply) == 3 else None))
@@ -685,8 +708,9 @@ async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tup
     reason ``helper_source_unavailable`` and only every list unreadable
     refuses. A storage type's YAML helpers come from ``yaml_reader``
     (``search.config_files.read_native_yaml_path``) per domain, within
-    ``contracts.YAML_PHASE_SECONDS`` on ``yaml_clock``; a flow helper's
-    stored options from ``options_reader`` (D29) only with
+    ``contracts.YAML_PHASE_SECONDS`` (no read starts after it on
+    ``yaml_clock``, and one still running when it ends is abandoned); a flow
+    helper's stored options from ``options_reader`` (D29) only with
     ``include_options``.
     """
 
