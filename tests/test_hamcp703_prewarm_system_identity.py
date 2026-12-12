@@ -18,7 +18,9 @@ there is no live Home Assistant and no network.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
+import re
 import sys
 import time
 from types import SimpleNamespace
@@ -39,6 +41,8 @@ from ha_mcp_engineering.providers.core_dashboard import (  # noqa: E402
     SESSION_READS,
     CoreDashboardProvider,
 )
+from ha_mcp_engineering import routing as routing_module  # noqa: E402
+from ha_mcp_engineering.routing import AuthenticatedMcpGateway  # noqa: E402
 from ha_mcp_engineering.request_context import (  # noqa: E402
     begin_request,
     current_caller_id,
@@ -257,6 +261,44 @@ class SystemIdentityAllowlistTests(Base):
                     self.assertEqual(self.open((name,)).reads, frozenset((name,)))
         finally:
             end_request(token)
+
+
+class RoutedCallerIdTests(unittest.TestCase):
+    """A routed request can never carry the system identity.
+
+    The gateway sets a request's caller id to the first 12 hex digits of the
+    SHA-256 of the client address. ``dependency_index`` is not 12 hex digits,
+    so no client address yields it. The guarantee rests on that derivation:
+    against ``anonymous`` the system identity would widen access.
+    """
+
+    HEX12 = re.compile(r"[0-9a-f]{12}")
+    ADDRESSES = ("192.0.2.10", "198.51.100.7", "2001:db8::1", "::1", "127.0.0.1", "unknown", "",
+                 SYSTEM_CALLER, "anonymous", "trace_watch", " dependency_index", "DEPENDENCY_INDEX")
+
+    def test_a_derived_caller_id_is_never_the_system_identity(self):
+        self.assertIsNone(self.HEX12.fullmatch(SYSTEM_CALLER))
+        for address in self.ADDRESSES:
+            with self.subTest(address=address):
+                caller = AuthenticatedMcpGateway._caller_id(address)
+                self.assertRegex(caller, r"\A[0-9a-f]{12}\Z")
+                self.assertNotIn(caller, (SYSTEM_CALLER, "anonymous"))
+
+    def test_the_gateway_sets_the_caller_id_only_from_the_derivation(self):
+        tree = ast.parse(Path(routing_module.__file__).read_text(encoding="utf-8"))
+        targets = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                   for target in node.targets
+                   if isinstance(target, ast.Attribute) and target.attr == "caller_id"]
+        self.assertEqual(len(targets), 1)
+        (assignment,) = targets
+        self.assertIsInstance(assignment.value, ast.Name)
+        sources = [node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                   for target in node.targets
+                   if isinstance(target, ast.Name) and target.id == assignment.value.id]
+        self.assertEqual(len(sources), 1)
+        (source,) = sources
+        self.assertIsInstance(source, ast.Call)
+        self.assertEqual(ast.unparse(source.func), "self._caller_id")
 
 
 class NoSavedDefaultTests(Base):
