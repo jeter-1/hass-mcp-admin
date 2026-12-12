@@ -773,6 +773,34 @@ class SecretAcrossTheCut(Loopback):
         self.assertNotIn(PATTERN_ONLY, text)
         self.assertIn("redaction", reply["details"])
 
+    async def test_a_reason_gets_the_shared_rules(self):
+        # The render error and the condition refusal reach provider_reason
+        # through _reason_text, not through a known-secret replace.
+        placed = f"see http://synthetic.invalid/cam?token={PATTERN_ONLY} now"
+        for frames, arguments in (([RESULT, error_event(placed)], {"template": TEMPLATE, "report_errors": True}),
+                                  ([refused("invalid_format", placed)], {"condition": CONDITION})):
+            with self.subTest(arguments=sorted(arguments)):
+                reply, text = await self.tool(frames, **arguments)
+                self.assertNotIn(PATTERN_ONLY, text)
+                self.assertIn("[REDACTED", reply["details"]["provider_reason"]["message"])
+                self.assertIn("redaction", reply["details"])
+
+    async def test_an_encoded_token_parameter_gets_the_url_rule(self):
+        # "token%3D" has no ":" or "=" after the key, so only the URL
+        # credential-parameter rule withholds the value.
+        placed = f"see http://synthetic.invalid/cam?token%3D{PATTERN_ONLY} now"
+        for frames, arguments, key in (
+                ([RESULT, warning(placed), VERDICT], {"template": TEMPLATE, "report_errors": True}, "data"),
+                ([RESULT, warning(placed), error_event("synthetic undefined")],
+                 {"template": TEMPLATE, "report_errors": True}, "details"),
+                ([condition_reply({"result": False, "template_errors": [placed]})], {"condition": CONDITION}, "data"),
+                ([RESULT, error_event(placed)], {"template": TEMPLATE, "report_errors": True}, "details"),
+                ([refused("invalid_format", placed)], {"condition": CONDITION}, "details")):
+            with self.subTest(arguments=sorted(arguments), frames=len(frames), key=key):
+                reply, text = await self.tool(frames, **arguments)
+                self.assertNotIn(PATTERN_ONLY, text)
+                self.assertIn("redaction", reply[key])
+
 
 class Profile(unittest.TestCase):
     """J4/D20: its own runtime profile, admitted on the template-semantics check."""
