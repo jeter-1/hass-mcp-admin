@@ -391,13 +391,14 @@ CORE_DIGESTS = {"2026.10.0": "1b64d38f38d922bf9d59336451fd6453e1d614f934456af4ee
                 "2026.11.0": "c6c1ca9931036bf3a2c4cc088d8db25dfea3b33935a5ecc83c40349462e2f69e",
                 "2026.11.3": "24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847",
                 "2026.12.0": "c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6",
-                "2026.12.1": "fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630"}
+                "2026.12.1": "fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630",
+                "2026.12.2": "03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d"}
 FIXTURE_IMAGE = core_image("2026.7.2", "1476924357b46e80735c13e94232ba5c853cac052e9df4bb28d50fa56348097b")
 CHILD_IMAGE = ("ghcr.io/homeassistant-ai/ha-mcp:9.2.0"
                "@sha256:9de5bf6c4216142fdffe862900abe72dac8dfe9621dd0b2b050d132372b676ba")
 # The two lanes that run the reviewed ha-mcp child; its window has no child for the 2026.10 anchors.
 UPSTREAM = (helper, device)
-CHILD_ANCHORS = ("2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1")
+CHILD_ANCHORS = ("2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1", "2026.12.2")
 
 
 class ImagesPinned(unittest.TestCase):
