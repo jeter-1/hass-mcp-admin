@@ -49,7 +49,9 @@ BODY = {"id": "gateway_fixture", "alias": "Gateway Fixture",
         "description": "Synthetic read-only acceptance automation.", "mode": "single",
         "triggers": [], "conditions": [], "actions": []}
 REGISTRY = [{"entity_id": ENTITY_ID, "platform": "automation", "unique_id": "gateway_fixture"}]
-ENRICHMENT_FRAMES = {"config/entity_registry/get_entries", "search/related", "config/entity_registry/list"}
+# HAMCP-680: the issue read is an enrichment frame too (Cursor r1, R705-01).
+ENRICHMENT_FRAMES = {"config/entity_registry/get_entries", "search/related", "config/entity_registry/list",
+                     "repairs/list_issues"}
 # ha-mcp 9.2.0 ``compute_config_hash`` over each body, computed by the upstream
 # function itself (dev checkout e9fbd011, the same function as 9.2.0's).
 GOLDENS = {
@@ -132,7 +134,7 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply["data"], BODY)
                 self.assertFalse(set(frame_types(rest)) & ENRICHMENT_FRAMES)
                 self.assertIn("enrichment_not_admitted", reply["metadata"]["enrichment_notes"])
-                for key in ("entity", "category", "related"):
+                for key in ("entity", "category", "related", "validation"):
                     self.assertIsNone(reply["metadata"][key], key)
                 self.assertEqual(lease_steps(lease), ["acquire"])
 
@@ -159,6 +161,7 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
             ("before_the_first_frame", by_entity_id, [False]),
             ("after_the_entity_row", by_entity_id, [True, False]),
             ("after_related", by_entity_id, [True, True, True, False]),
+            ("after_the_issue_read", by_entity_id, [True, True, True, True, True, False]),
             ("after_resolution", by_storage_id, [True, False]),
         ):
             with self.subTest(case=name):
@@ -166,7 +169,7 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
                 reply, _ = await call(lease=lease)
                 self.assertTrue(reply["success"], reply)
                 self.assertIn("enrichment_not_admitted", reply["metadata"]["enrichment_notes"])
-                for key in ("entity", "category", "related"):
+                for key in ("entity", "category", "related", "validation"):
                     self.assertIsNone(reply["metadata"][key], key)
                 if call is by_storage_id:
                     self.assertEqual(reply["metadata"]["automation_id"], "gateway_fixture")
@@ -176,14 +179,18 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
         # Each frame revalidates before it is sent and after its reply. A
         # refusal stops the read there: no later frame is sent, and no note
         # but the lease's own is added.
-        entries, related, listing = ("config/entity_registry/get_entries", "search/related",
-                                     "config/entity_registry/list")
+        entries, related, listing, issues = ("config/entity_registry/get_entries", "search/related",
+                                             "config/entity_registry/list", "repairs/list_issues")
         for name, call, revalidations, sent, notes in (
             ("before_the_first_frame", by_entity_id, [False], [], ["enrichment_not_admitted"]),
             ("after_the_entity_row", by_entity_id, [True, False], [entries], ["enrichment_not_admitted"]),
             ("before_related", by_entity_id, [True, True, False], [entries], ["enrichment_not_admitted"]),
             ("after_related", by_entity_id, [True, True, True, False], [entries, related],
              ["enrichment_not_admitted"]),
+            ("before_the_issue_read", by_entity_id, [True, True, True, True, False], [entries, related],
+             ["enrichment_not_admitted"]),
+            ("after_the_issue_read", by_entity_id, [True, True, True, True, True, False],
+             [entries, related, issues], ["enrichment_not_admitted"]),
             ("after_resolution", by_storage_id, [True, False], [listing],
              ["enrichment_not_admitted", "entity_not_resolved"]),
         ):
