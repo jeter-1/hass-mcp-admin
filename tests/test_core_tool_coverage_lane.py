@@ -1,0 +1,362 @@
+"""Offline HAMCP-697 lane boundaries: the gateway lease mirror, no Docker or network."""
+import asyncio
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+import core_tool_coverage_lane as lane  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
+    static_tool_core_route,
+)
+from ha_mcp_engineering.request_context import current_telemetry  # noqa: E402
+from ha_mcp_engineering.tools import (  # noqa: E402
+    get_registered_server,
+    registered_tools,
+)
+
+D1_WRITE_LEASES = {
+    "create_backup_plan": ("core.basic_websocket_read",),
+    "create_reload_plan": (
+        "core.configuration_validation", "core.state_service_discovery",
+    ),
+    "create_config_entry_reload_plan": (
+        "core.configuration_validation", "core.state_service_discovery",
+    ),
+    "create_home_assistant_restart_plan": (
+        "core.basic_rest_read", "core.configuration_validation",
+    ),
+    "create_dashboard_update_plan": ("core.dashboard_configuration_read",),
+}
+CORE_INDEPENDENT = ("approve_change_plan", "apply_change_plan", "get_execution_task")
+# The lane's read calls, exactly as run_reads sends them, and their lease rows.
+D1_READ_LEASES = (
+    ("render_template", {"template": "{{ 6 * 7 }}"}, ("core.template_semantics",)),
+    ("render_template", {"template": "{{ lane_value * 2 }}", "variables": {"lane_value": 21},
+                         "strict": True, "report_errors": True, "timeout": 5},
+     ("core.template_semantics",)),
+    ("render_template", {"condition": lane.LANE_CONDITION, "variables": {"lane_flag": True}},
+     ("core.template_condition", "core.template_semantics")),
+    ("list_services", {}, ("core.basic_websocket_read", "core.state_service_discovery")),
+    ("list_services", {"domain": "homeassistant"},
+     ("core.basic_websocket_read", "core.state_service_discovery")),
+    ("get_entity", {"entity_id": ["a.one", lane.MISSING_ENTITY]},
+     ("core.basic_rest_read", "core.direct_entity_state_read")),
+    ("get_script_config", {"script_id": lane.SCRIPT_KEY},
+     ("core.basic_rest_read", "core.basic_websocket_read")),
+)
+ADMITTED = {"capability_id": lane.CONDITION_CAPABILITY, "disposition": "admitted_compatible",
+            "reason_code": "verified_capability_checks", "authority_source": "verified_compatibility"}
+WITHHELD = {"capability_id": lane.CONDITION_CAPABILITY, "disposition": "withheld",
+            "reason_code": "capability_unavailable", "authority_source": None}
+
+
+class FakeRuntime:
+    """Records the lease calls the lane makes; grants or refuses on request."""
+
+    def __init__(self, *, grant=True, consume=True, revalidate=True, profiles=()):
+        self.grant, self.allow_consume, self.allow_revalidate = grant, consume, revalidate
+        self.calls = []
+        self.profiles = list(profiles)
+
+    def health_snapshot(self):
+        return {"authority_profiles": self.profiles}
+
+    def acquire(self, requirements, target=None):
+        self.calls.append(("acquire", tuple(requirements), target))
+        return "lease" if self.grant else None
+
+    def consume(self, authority):
+        self.calls.append(("consume", authority))
+        return "commits" if self.allow_consume else None
+
+    def revalidate(self, authority, commits):
+        self.calls.append(("revalidate", authority, commits))
+        return self.allow_revalidate
+
+    def finish(self, commits):
+        self.calls.append(("finish", commits))
+
+    def release(self, authority):
+        self.calls.append(("release", authority))
+
+
+class FakeTool:
+    """A tool that asks the request's authorizer once per Core dispatch."""
+
+    def __init__(self, dispatches):
+        self.dispatches = dispatches
+        self.ran = False
+        self.decisions = []
+        self.telemetry = None
+
+    async def run(self, arguments):
+        self.ran = True
+        self.telemetry = current_telemetry()
+        for _ in range(self.dispatches):
+            self.decisions.append(self.telemetry.authorize_core_dispatch())
+        return json.dumps({"success": True, "data": {"arguments": arguments}})
+
+
+def call(runtime, name, arguments, tool):
+    with patch.object(lane, "_registered", return_value=tool):
+        return asyncio.run(lane.call_tool(runtime, name, arguments))
+
+
+class LeaseMirror(unittest.TestCase):
+    def test_d1_tools_are_registered_with_their_lease_rows(self):
+        tools = registered_tools(get_registered_server())
+        for name, requirements in D1_WRITE_LEASES.items():
+            self.assertIn(name, tools)
+            route = static_tool_core_route(name, {})
+            self.assertEqual(route.classification, "mapped", name)
+            self.assertEqual(tuple(route.requirements), requirements, name)
+        for name in CORE_INDEPENDENT:
+            self.assertIn(name, tools)
+            self.assertEqual(static_tool_core_route(name, {}).classification,
+                             "core_independent", name)
+
+    def test_mapped_tool_acquires_exact_rows_consumes_then_revalidates(self):
+        runtime, tool = FakeRuntime(), FakeTool(dispatches=2)
+        reply = call(runtime, "create_reload_plan", {"reload_target": "automation"}, tool)
+        self.assertTrue(reply["success"])
+        self.assertEqual(tool.decisions, [True, True])
+        self.assertEqual(runtime.calls, [
+            ("acquire", D1_WRITE_LEASES["create_reload_plan"], None),
+            ("consume", "lease"),
+            ("revalidate", "lease", "commits"),
+            ("finish", "commits"),
+        ])
+        self.assertEqual(tool.telemetry.caller_id, lane.LANE_CALLER)
+
+    def test_dispatch_after_the_call_is_outside_the_lease(self):
+        runtime, tool = FakeRuntime(), FakeTool(dispatches=1)
+        call(runtime, "create_backup_plan", {}, tool)
+        before = list(runtime.calls)
+        self.assertFalse(tool.telemetry.authorize_core_dispatch())
+        self.assertEqual(runtime.calls, before)
+
+    def test_failed_revalidation_refuses_the_later_dispatch(self):
+        runtime, tool = FakeRuntime(revalidate=False), FakeTool(dispatches=2)
+        call(runtime, "create_backup_plan", {}, tool)
+        self.assertEqual(tool.decisions, [True, False])
+
+    def test_refused_consume_refuses_dispatch_and_releases(self):
+        runtime, tool = FakeRuntime(consume=False), FakeTool(dispatches=1)
+        call(runtime, "create_backup_plan", {}, tool)
+        self.assertEqual(tool.decisions, [False])
+        self.assertEqual(runtime.calls[-1], ("release", "lease"))
+
+    def test_no_dispatch_releases_the_lease(self):
+        runtime, tool = FakeRuntime(), FakeTool(dispatches=0)
+        call(runtime, "create_dashboard_update_plan", {}, tool)
+        self.assertEqual(runtime.calls, [
+            ("acquire", D1_WRITE_LEASES["create_dashboard_update_plan"], None),
+            ("release", "lease"),
+        ])
+
+    def test_lease_released_when_the_tool_raises(self):
+        class Raising(FakeTool):
+            async def run(self, arguments):
+                await super().run(arguments)
+                raise RuntimeError("boom")
+
+        runtime, tool = FakeRuntime(), Raising(dispatches=1)
+        with self.assertRaises(RuntimeError):
+            call(runtime, "create_backup_plan", {}, tool)
+        self.assertEqual(runtime.calls[-1], ("finish", "commits"))
+        self.assertFalse(tool.telemetry.authorize_core_dispatch())
+
+    def test_unavailable_lease_refuses_before_the_tool_runs(self):
+        runtime, tool = FakeRuntime(grant=False), FakeTool(dispatches=1)
+        with self.assertRaises(lane.ToolCallRefused) as refused:
+            call(runtime, "create_reload_plan", {"reload_target": "automation"}, tool)
+        self.assertEqual(refused.exception.reason, "core_capability_unavailable")
+        self.assertFalse(tool.ran)
+
+    def test_unmapped_tool_is_refused_without_acquire(self):
+        runtime, tool = FakeRuntime(), FakeTool(dispatches=1)
+        with self.assertRaises(lane.ToolCallRefused) as refused:
+            call(runtime, "hamcp697_not_a_tool", {}, tool)
+        self.assertEqual(refused.exception.reason, "core_route_unmapped")
+        self.assertEqual(runtime.calls, [])
+        self.assertFalse(tool.ran)
+
+    def test_core_independent_tool_runs_without_a_lease(self):
+        runtime, tool = FakeRuntime(), FakeTool(dispatches=1)
+        call(runtime, "get_execution_task", {"task_id": "x"}, tool)
+        self.assertEqual(runtime.calls, [])
+        self.assertIsNone(tool.telemetry.core_dispatch_authorizer)
+
+    def test_invalid_target_is_refused_before_acquire(self):
+        from ha_mcp_engineering.ha_core_readmission.routes import StaticToolTargetRefused
+
+        runtime, tool = FakeRuntime(), FakeTool(dispatches=1)
+        refusal = StaticToolTargetRefused("invalid_lane_target", "entity_id")
+        with patch("ha_mcp_engineering.ha_core_readmission.routes.static_tool_target",
+                   side_effect=refusal):
+            with self.assertRaises(lane.ToolCallRefused) as refused:
+                call(runtime, "create_backup_plan", {}, tool)
+        self.assertEqual(refused.exception.reason, "invalid_target:invalid_lane_target")
+        self.assertEqual(runtime.calls, [])
+        self.assertFalse(tool.ran)
+
+    def test_unregistered_mapped_name_is_refused_before_acquire(self):
+        runtime = FakeRuntime()
+        with patch("ha_mcp_engineering.tools.registered_tools", return_value={}):
+            with self.assertRaises(lane.ToolCallRefused) as refused:
+                asyncio.run(lane.call_tool(runtime, "create_backup_plan", {}))
+        self.assertEqual(refused.exception.reason, "not_registered")
+        self.assertEqual(runtime.calls, [])
+
+
+class ConditionTool(FakeTool):
+    """render_template's condition mode: one Core dispatch, the flag's result."""
+
+    def __init__(self, result=None):
+        super().__init__(dispatches=1)
+        self.result = result
+
+    async def run(self, arguments):
+        await super().run(arguments)
+        flag = arguments["variables"]["lane_flag"] if self.result is None else self.result
+        return json.dumps({"success": True, "data": {"success": True, "condition_result": flag,
+                                                     "warnings": []}})
+
+
+def condition(runtime, tool):
+    with patch.object(lane, "_registered", return_value=tool):
+        return asyncio.run(lane._condition_read(runtime))
+
+
+class ReadLeases(unittest.TestCase):
+    def test_each_lane_read_is_registered_with_its_exact_lease_rows(self):
+        tools = registered_tools(get_registered_server())
+        for name, arguments, requirements in D1_READ_LEASES:
+            with self.subTest(name=name, arguments=sorted(arguments)):
+                self.assertIn(name, tools)
+                route = static_tool_core_route(name, arguments)
+                self.assertEqual(route.classification, "mapped")
+                self.assertEqual(tuple(route.requirements), requirements)
+
+    def test_condition_dispatch_is_inside_its_lease(self):
+        runtime, tool = FakeRuntime(profiles=[ADMITTED]), ConditionTool()
+        outcome = condition(runtime, tool)
+        self.assertEqual(outcome["result"], "admitted")
+        self.assertEqual(outcome["condition_results"], [True, False])
+        self.assertEqual(outcome["admission"], ADMITTED)
+        self.assertEqual(runtime.calls[0], ("acquire", D1_READ_LEASES[2][2], None))
+        self.assertEqual([c[0] for c in runtime.calls],
+                         ["acquire", "consume", "finish"] * 2)
+
+    def test_refused_condition_is_recorded_with_the_health_reason(self):
+        runtime, tool = FakeRuntime(grant=False, profiles=[WITHHELD]), ConditionTool()
+        outcome = condition(runtime, tool)
+        self.assertEqual(outcome, {"admission": WITHHELD, "result": "refused",
+                                   "refusal": "core_capability_unavailable"})
+        self.assertFalse(tool.ran)
+
+    def test_refusal_that_health_calls_admitted_fails_the_lane(self):
+        runtime = FakeRuntime(grant=False, profiles=[ADMITTED])
+        with self.assertRaisesRegex(lane.LaneCheckFailed, "condition_refusal_matches_health"):
+            condition(runtime, ConditionTool())
+
+    def test_admission_that_health_calls_withheld_fails_the_lane(self):
+        for profiles in ([WITHHELD], []):
+            with self.subTest(profiles=profiles):
+                with self.assertRaisesRegex(lane.LaneCheckFailed, "condition_admitted_matches_health"):
+                    condition(FakeRuntime(profiles=profiles), ConditionTool())
+
+    def test_wrong_condition_result_fails_the_lane(self):
+        with self.assertRaisesRegex(lane.LaneCheckFailed, "condition_result"):
+            condition(FakeRuntime(profiles=[ADMITTED]), ConditionTool(result=True))
+
+
+class FakeRest:
+    def __init__(self, states=()):
+        self.calls = []
+        self.states = list(states)
+
+    async def request(self, method, path, body=None):
+        self.calls.append((method, str(path)))
+        return self.states if str(path).endswith("/states") else {}
+
+
+class ReplyTool(FakeTool):
+    def __init__(self, reply):
+        super().__init__(dispatches=1)
+        self.reply = reply
+
+    async def run(self, arguments):
+        await super().run(arguments)
+        if isinstance(self.reply, BaseException):
+            raise self.reply
+        return json.dumps(self.reply)
+
+
+def read(coroutine_function, tool, rest):
+    with patch.object(lane, "_registered", return_value=tool):
+        return asyncio.run(coroutine_function(FakeRuntime(), rest))
+
+
+class LaneReads(unittest.TestCase):
+    STATES = [{"entity_id": e} for e in ("sun.sun", "a.one", "b.two", "c.three")]
+
+    def bulk(self, **overrides):
+        data = {"success": True, "count": 3,
+                "states": {e: {"entity_id": e} for e in ("a.one", "b.two", "c.three")},
+                "errors": [{"entity_id": lane.MISSING_ENTITY}], "partial": True}
+        return {"success": True, "data": {**data, **overrides}}
+
+    def test_bulk_read_names_the_missing_id(self):
+        result = read(lane._entity_reads, ReplyTool(self.bulk()), FakeRest(self.STATES))
+        self.assertEqual(result, {"requested": 4, "served": 3, "missing": 1})
+
+    def test_bulk_read_without_partial_or_errors_fails(self):
+        for overrides in ({"partial": None}, {"errors": []}):
+            with self.subTest(overrides=overrides):
+                with self.assertRaisesRegex(lane.LaneCheckFailed, "get_entity_bulk_missing"):
+                    read(lane._entity_reads, ReplyTool(self.bulk(**overrides)), FakeRest(self.STATES))
+
+    def test_bulk_read_with_wrong_states_fails(self):
+        wrong = self.bulk(states={"a.one": {"entity_id": "a.one"}}, count=1)
+        with self.assertRaisesRegex(lane.LaneCheckFailed, "get_entity_bulk_states"):
+            read(lane._entity_reads, ReplyTool(wrong), FakeRest(self.STATES))
+
+    def test_script_read_deletes_its_fixture_on_success_and_failure(self):
+        script = "/config/script/config/" + lane.SCRIPT_KEY
+        ok = {"success": True, "data": dict(lane.SCRIPT_BODY),
+              "metadata": {"config_source": "stored", "script_id": lane.SCRIPT_KEY,
+                           "entity_id": "script." + lane.SCRIPT_KEY}}
+        for reply, error in ((ok, None), ({"success": False, "error_code": "x"}, lane.LaneCheckFailed),
+                             (RuntimeError("boom"), RuntimeError),
+                             ({**ok, "metadata": {**ok["metadata"], "config_source": "loaded"}},
+                              lane.LaneCheckFailed)):
+            with self.subTest(error=error):
+                rest = FakeRest()
+                if error is None:
+                    read(lane._script_read, ReplyTool(reply), rest)
+                else:
+                    with self.assertRaises(error):
+                        read(lane._script_read, ReplyTool(reply), rest)
+                self.assertEqual([c[0] for c in rest.calls], ["POST", "DELETE"])
+                self.assertTrue(all(c[1].endswith(script) for c in rest.calls))
+
+
+class Approval(unittest.TestCase):
+    def test_check_names_the_failed_step(self):
+        with self.assertRaisesRegex(lane.LaneCheckFailed, "apply_succeeded"):
+            lane._check(False, "apply_succeeded", state="failed")
+        lane._check(True, "never")
+
+    def test_failed_reply_is_a_lane_failure(self):
+        with self.assertRaisesRegex(lane.LaneCheckFailed, "x_succeeded.*invalid_request"):
+            lane._data("x", {"success": False, "error_code": "invalid_request"})
+        self.assertEqual(lane._data("x", {"success": True, "data": {"a": 1}}), {"a": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()
