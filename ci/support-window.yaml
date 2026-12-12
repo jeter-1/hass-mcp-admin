@@ -54,11 +54,10 @@
 # The 2026.7.2 migration-fixture writer image in ci.yml is a deliberate constant
 # (it writes the persisted fixture), not a window slot.
 #
-# Current slots (HAMCP-663, release 2.16.0): current Core 2026.12.1, the production
-# Core (bound in HAMCP-663; its Core evidence groups run from main once the release
-# reaches main); rollback 2026.12.0, the Core that ran before it (bound in HAMCP-636
-# and HAMCP-653; its Core evidence groups passed from main in run 47964012339); no
-# candidate.
+# Current slots (HAMCP-698, release 2.17.0): current Core 2026.12.2, the production
+# Core (bound in HAMCP-698; its Core evidence groups run from main once the release
+# reaches main); rollback 2026.12.1, the Core that ran before it (bound in HAMCP-663;
+# its Core evidence groups have not run from main); no candidate.
 # Per-Core owner signing is retired for CI (Josh D17, Q-H): rotating to current needs
 # the reviewed binding, its lane fixture and passing evidence groups, never a
 # signature, and Core evidence acceptance (core_evidence_workflow.py
@@ -76,12 +75,12 @@ schema_version: 1
 
 core:
   current:
-    version: "2026.12.1"
-    image_index_digest: sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
+    version: "2026.12.2"
+    image_index_digest: sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
   candidate: null
   rollback:
-    version: "2026.12.0"
-    image_index_digest: sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6
+    version: "2026.12.1"
+    image_index_digest: sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
 
 ha_mcp:
   current:
