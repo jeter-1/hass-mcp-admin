@@ -138,6 +138,9 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-582 is undone next: it is newer than every other change to its two tools.
         from hamcp582_descriptor_changes import without_hamcp582_descriptor_changes  # + HAMCP-582
         actual = without_hamcp582_descriptor_changes(self, actual)
+        # HAMCP-710 is undone next: it is the newest change to render_template.
+        from hamcp710_descriptor_changes import without_hamcp710_descriptor_changes  # + HAMCP-710
+        actual = without_hamcp710_descriptor_changes(self, actual)
         # HAMCP-592 is undone next: it is newer than every other change to its two tools.
         from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
         actual = without_hamcp592_descriptor_changes(self, actual)

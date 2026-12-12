@@ -1482,6 +1482,46 @@ CORE_STORAGE_HELPER_CONFIGURATION_PROFILES = (
                      "session_fingerprint", "generation"),
     ),
 )
+# HAMCP-710 (B10, Josh J4): render_template's admin-only ``condition`` test.
+# Its own profile, so drift in Core's condition and trace helpers cannot take
+# plain template rendering (core.template_semantics) down with it; a plain
+# template never requires it.  Admitted by verified capability checks
+# (ADR-025), never by an exact Core version pin.  The one command is
+# ``test_condition`` with exactly ``condition`` and an optional dict
+# ``variables``; Core answers ``{"result": bool, "template_errors"?: [str]}``.
+# Core requires an administrator (``require_admin``): a refused token is the
+# classified reason ``condition_test_admin_required``, never a retry.
+CORE_TEMPLATE_CONDITION_PROFILES = (
+    _contract(
+        "core.template_condition",
+        CoreCapabilityClass.TEMPLATE_SEMANTICS,
+        "compiled-core-template-condition-v1",
+        (
+            "websocket_test_condition_command",
+            "test_condition_boolean_result_contract",
+            "test_condition_template_errors_string_list_contract",
+        ),
+        provider_boundary="direct_ha_api",
+        response_contract={
+            "command": "test_condition",
+            "arguments": {
+                "fields": ["condition", "variables"],
+                "condition": "json_object_or_list_validated_by_core",
+                "variables": "optional_json_object",
+                "unrequested_fields": "never_sent",
+            },
+            "result": {"result": "boolean", "template_errors": "optional_list_of_strings"},
+            "admin_only": True,
+            "refusals": {
+                "unauthorized": "condition_test_admin_required",
+                "unknown_command": "condition_test_unavailable",
+                "invalid_format": "condition_invalid",
+                "home_assistant_error": "condition_failed",
+            },
+            "dispatch": "at_most_once_per_call_read_only",
+        },
+    ),
+)
 CORE_RUNTIME_CAPABILITY_PROFILES = (
     CORE_CAPABILITY_PROFILES + CORE_TYPED_OPERATION_PROFILES + CORE_INTEGRATION_INSPECTION_PROFILES
     + CORE_AUTOMATION_BASELINE_PROFILES + CORE_ENTITY_METADATA_PROFILES
@@ -1495,6 +1535,7 @@ CORE_RUNTIME_CAPABILITY_PROFILES = (
     + CORE_CREATED_OBJECT_PROFILES
     + CORE_THREAD_MATTER_TOPOLOGY_PROFILES
     + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES
+    + CORE_TEMPLATE_CONDITION_PROFILES
 )
 
 
@@ -1565,6 +1606,7 @@ __all__ = [
     "CORE_CREATED_OBJECT_PROFILES",
     "CORE_THREAD_MATTER_TOPOLOGY_PROFILES",
     "CORE_STORAGE_HELPER_CONFIGURATION_PROFILES",
+    "CORE_TEMPLATE_CONDITION_PROFILES",
     "CORE_RUNTIME_CAPABILITY_PROFILES",
     "SUPPORTED_CORE_RELEASES",
     "compiled_exact_authority",

@@ -154,7 +154,7 @@ class DormantProfileTests(unittest.TestCase):
         (profile,) = CORE_LABEL_REGISTRY_PROFILES
         self.assertEqual(profile.capability_id, LABEL_PROFILE)
         self.assertEqual(len(CORE_CAPABILITY_PROFILES), 17)
-        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 40)  # + HAMCP-155 delete + HAMCP-232/145 November batch + HAMCP-106 + HAMCP-071 + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation
+        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 41)  # + HAMCP-155 delete + HAMCP-232/145 November batch + HAMCP-106 + HAMCP-071 + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition
         self.assertIn(LABEL_PROFILE, {p.capability_id for p in CORE_RUNTIME_CAPABILITY_PROFILES})
         self.assertNotIn(LABEL_PROFILE, {p.capability_id for p in CORE_CAPABILITY_PROFILES})
         for version, _commit, _digest in SUPPORTED_CORE_RELEASES:
@@ -417,7 +417,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_signed_reference_admits_the_profile(self):
         health = await self.publish(self.with_references())
-        self.assertEqual(health["compatible_count"], 23)
+        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition (capability checks)
         self.assertIs(self.core.route_status((LABEL_PROFILE,))["available"], True)
         value = arguments({**CREATE_HOLIDAY, "entity_ids": ["sensor.a"]})
         requirements = static_tool_requirements(LABEL_TOOL, value)
@@ -442,7 +442,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tampered_reference_keeps_the_profile_withheld(self):
         health = await self.publish(self.with_references("sha256:" + "0" * 64))
-        self.assertEqual(health["compatible_count"], 22)
+        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
         gateway, app = gateway_for(self.core)
         body = await call(gateway, LABEL_TOOL, arguments(CREATE_HOLIDAY))
         self.assertEqual(pending_details(body), PENDING_DETAILS)
@@ -450,7 +450,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_shipped_entry_withholds_the_profile(self):
         health = await self.publish()
-        self.assertEqual(health["compatible_count"], 22)
+        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
         gateway, app = gateway_for(self.core)
         body = await call(gateway, LABEL_TOOL, arguments(CREATE_HOLIDAY))
         self.assertEqual(pending_details(body), PENDING_DETAILS)

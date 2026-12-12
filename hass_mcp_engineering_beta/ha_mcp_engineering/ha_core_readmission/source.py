@@ -261,6 +261,7 @@ def capability_evidence_for_probes(
             # select this exact binary contract. No new probe is dispatched.
             add("core.integration_inspection_metadata_read", websocket_ok, semantic=True)
         add("core.template_semantics", websocket_ok, semantic=True)
+        add("core.template_condition", websocket_ok, semantic=True)
         add(
             "core.configuration_validation",
             rest_ok
