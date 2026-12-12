@@ -446,6 +446,22 @@ class _RecordingMcpApp:
         )
 
 
+# HAMCP-710 (D20): the template condition check is emitted beside the
+# template-semantics check for every probe profile. A coordinator built from
+# the compiled profiles alone (production uses the runtime set, runtime.py)
+# quarantines it as capability_not_compiled and admits nothing for it.
+TEMPLATE_CONDITION = "core.template_condition"
+
+
+def _compiled_decisions(result):
+    extra = [item for item in result.generation.decisions
+             if item.capability_id == TEMPLATE_CONDITION]
+    assert [(item.disposition, item.reason_code) for item in extra] == [
+        (CoreDisposition.QUARANTINED, "capability_not_compiled")], extra
+    return [item for item in result.generation.decisions
+            if item.capability_id != TEMPLATE_CONDITION]
+
+
 class Core20269AuthorityTests(unittest.TestCase):
     def test_immutable_authority_fixture_matches_compiled_profile(self):
         authority = _fixture(AUTHORITY_FIXTURE)
@@ -506,7 +522,7 @@ class Core20269AuthorityTests(unittest.TestCase):
         )
         self.assertEqual(result.disposition, CoreDisposition.ADMITTED_EXACT)
         decisions = {
-            item.capability_id: item for item in result.generation.decisions
+            item.capability_id: item for item in _compiled_decisions(result)
         }
         self.assertEqual(len(decisions), len(CORE_CAPABILITY_PROFILES))
         self.assertTrue(
@@ -528,7 +544,7 @@ class Core20269AuthorityTests(unittest.TestCase):
         self.assertTrue(
             all(
                 item.disposition == CoreDisposition.ADMITTED_EXACT
-                for item in result.generation.decisions
+                for item in _compiled_decisions(result)
             )
         )
 
@@ -2205,7 +2221,7 @@ class Core20269SourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             all(
                 item.reason_code == "authority_bundle_invalid"
-                for item in result.generation.decisions
+                for item in _compiled_decisions(result)
             )
         )
 
@@ -2735,7 +2751,11 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 for item in projection["withheld_capabilities"]
             ],
             [
-                (capability, "unavailable", "capability_evidence_missing")
+                # HAMCP-710: the condition test has its evidence, but an exact
+                # compiled release admits only what its authority names.
+                (capability, "unavailable",
+                 "positive_authority_missing" if capability == TEMPLATE_CONDITION
+                 else "capability_evidence_missing")
                 for capability in later
             ],
         )
@@ -2773,6 +2793,7 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
             CORE_CREATED_OBJECT_PROFILES,  # HAMCP-329/298
             CORE_THREAD_MATTER_TOPOLOGY_PROFILES,  # HAMCP-231
             CORE_STORAGE_HELPER_CONFIGURATION_PROFILES,  # HAMCP-346
+            CORE_TEMPLATE_CONDITION_PROFILES,  # HAMCP-710
         )
         source = _MutableSource(_core_2026_9_snapshot())
         events: list[dict] = []
@@ -2811,7 +2832,9 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
                                                             # HAMCP-231: the dormant Thread/Matter read too.
                                                             + CORE_THREAD_MATTER_TOPOLOGY_PROFILES
                                                             # HAMCP-346: the dormant storage-helper settings.
-                                                            + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES))
+                                                            + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES
+                                                            # HAMCP-710: the condition test (no exact authority names it).
+                                                            + CORE_TEMPLATE_CONDITION_PROFILES))
         self.assertEqual(
             {p["capability_id"] for p in runtime.health_snapshot()["authority_profiles"]
              if not p["disposition"].startswith("admitted_")},
@@ -2823,7 +2846,8 @@ class Core20269RuntimeTests(unittest.IsolatedAsyncioTestCase):
              + CORE_DEVICE_CONFIGURATION_PROFILES  # HAMCP-297
              + CORE_CREATED_OBJECT_PROFILES  # HAMCP-329/298
              + CORE_THREAD_MATTER_TOPOLOGY_PROFILES  # HAMCP-231
-             + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES},  # HAMCP-346
+             + CORE_STORAGE_HELPER_CONFIGURATION_PROFILES  # HAMCP-346
+             + CORE_TEMPLATE_CONDITION_PROFILES},  # HAMCP-710
         )
         self.assertEqual(summary["fallback_count"], 0)
         encoded = json.dumps(event, sort_keys=True)

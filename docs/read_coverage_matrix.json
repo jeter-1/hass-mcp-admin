@@ -1270,7 +1270,7 @@
      "purpose_binding": "bounded_template_render_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native; core.template_semantics (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
      "completeness": "partial",
-     "detail": "Renders a caller-supplied Jinja template against live state; evaluates but does not read stored template: YAML/helper configuration. HAMCP-646: also reads Core's listeners over one bounded, always-unsubscribed WebSocket render_template subscription.",
+     "detail": "Renders a caller-supplied Jinja template against live state; evaluates but does not read stored template: YAML/helper configuration. HAMCP-646: also reads Core's listeners over one bounded, always-unsubscribed WebSocket render_template subscription. HAMCP-710: variables, timeout, strict or report_errors render once over the WebSocket render_template instead (no REST call); condition runs Core's admin-only test_condition (core.template_condition) and reads no template.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -1278,7 +1278,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"render_template\""
+       "anchor": "\"render_template\": (\"core.template_semantics\",)"
       }
      ]
     },
@@ -4493,7 +4493,7 @@
      "purpose_binding": "bounded_template_render_read",
      "admission": "transitional_direct exception; signed:core.template_semantics compiled-active (CORE_CAPABILITY_PROFILES; compiled_exact_authority for SUPPORTED_CORE_RELEASES 2026.7.2/8.0/8.1/9.0/9.1)",
      "completeness": "partial",
-     "detail": "Renders an arbitrary Jinja template against live state (read-only semantics); output is bounded by the provider policy. Template side effects are none in HA's template API. HAMCP-592 A3: replies {success, result, template}; result is Core's rendered text, never parsed (before 2.14 the reply was the raw text). HAMCP-646: replies {success, result, template, listeners}; listeners come from one bounded WebSocket render_template subscription that is always unsubscribed and is best-effort (listeners null with listeners_unavailable when it fails). A template carrying a secret class is not refused; it reaches Core and the reply is redacted with the class named (redaction), never the value. REST and WebSocket render the template separately, so a non-deterministic template can differ between result and listeners. Core's REST render takes no timeout or error-report options; those stay accepted differences from ha_eval_template.",
+     "detail": "Renders an arbitrary Jinja template against live state (read-only semantics); output is bounded by the provider policy. Template side effects are none in HA's template API. HAMCP-592 A3: replies {success, result, template}; result is Core's rendered text, never parsed (before 2.14 the reply was the raw text). HAMCP-646: replies {success, result, template, listeners}; listeners come from one bounded WebSocket render_template subscription that is always unsubscribed and is best-effort (listeners null with listeners_unavailable when it fails). A template carrying a secret class is not refused; it reaches Core and the reply is redacted with the class named (redaction), never the value. REST and WebSocket render the template separately, so a non-deterministic template can differ between result and listeners. HAMCP-710: a plain template keeps that REST render. With variables, timeout (1-60 s, default 3), strict or report_errors the template renders once over the WebSocket render_template only (no REST call), with the same listeners; report_errors adds Core's warnings, and a template error or execution timeout is a classified HA_API_ERROR (reason template_error or template_execution_timeout, Core's message only with report_errors). condition (with optional variables, nothing else) runs Core's test_condition, which is admin-only (require_admin): it replies {success, condition_result, warnings} from Core's result and template_errors, needs core.template_condition in the call's lease, and a non-admin token is refused with reason condition_test_admin_required. Variables, warnings, Core's error text and template_errors are screened like the result. Core's template error line is not returned (accepted loss).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/capabilities.py",
@@ -4509,7 +4509,7 @@
       },
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/ha_core_readmission/routes.py",
-       "anchor": "\"render_template\""
+       "anchor": "\"render_template\": (\"core.template_semantics\",)"
       }
      ]
     },
@@ -7409,6 +7409,14 @@
     "helpers_storage_other"
    ],
    "note": "Runtime-only: needs signed Core registry admission for the observed Core release; signed in registry sequence 20 for Core 2026.11.3 only (HAMCP-549). HAMCP-346 settings updates of counter, input_button, input_datetime, input_select, input_text and timer, planned through create_configuration_plan."
+  },
+  "core.template_condition": {
+   "probe_profile": false,
+   "used_by": [
+    "yaml_templates",
+    "entity_states"
+   ],
+   "note": "Runtime-only, admitted by verified capability checks (ADR-025) on the same WebSocket config check as core.template_semantics; no signed registry sequence names it. HAMCP-710: render_template's condition argument runs Core's test_condition, which is admin-only; a plain template never requires it."
   }
  },
  "reader_purpose_index": {
@@ -7697,7 +7705,7 @@
    }
   },
   "core_profiles": {
-   "fingerprint": "5c88a59db5074800f381156bbfd7b99b399ad4bf8d89954f9bc55415a3c1ad00",
+   "fingerprint": "ebf8da97c4ac205406fdfb73c98a1bb5d63905fccf54c49ff93769f17600e6e8",
    "items": {
     "core.automation_baseline_metadata_read": "f8c04b01aba5e280",
     "core.automation_configuration_read": "3125b3bdc771fcf3",
@@ -7732,6 +7740,7 @@
     "core.security_metadata_read": "f6b6373d7cbb137b",
     "core.state_service_discovery": "96b31bbbc4596df8",
     "core.storage_collection_helper_configuration_operation": "35144d7fbf762d59",
+    "core.template_condition": "0c96b7996f3cd6d6",
     "core.template_semantics": "07a5afff81947d5f",
     "core.thread_matter_topology_read": "94562504f2e89506",
     "core.typed_fan_operation": "8b7778b8fa3852c8",

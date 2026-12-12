@@ -111,7 +111,7 @@ class OctoberDeviceShapeTests(unittest.TestCase):
         self.assertFalse(assess_device_registry(self.records).complete)
         self.assertFalse(assess_device_registry(self.records, schema=SEPTEMBER.device_registry_schema).complete)
         ids = {e['capability_id'] for e in capability_evidence_for_probes(**probe_inputs(SEPTEMBER))}
-        self.assertEqual(len(ids), 37)  # +2 HAMCP-069B, +1 HAMCP-165, +1 HAMCP-155, +3 HAMCP-232/145, +1 HAMCP-106, +1 HAMCP-071, +1 HAMCP-311 transport evidence (not admission), +1 HAMCP-290 marketplace, +1 HAMCP-134 security metadata; HAMCP-297: + device configuration, +2 HAMCP-329/298 created-object evidence; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation
+        self.assertEqual(len(ids), 38)  # +2 HAMCP-069B, +1 HAMCP-165, +1 HAMCP-155, +3 HAMCP-232/145, +1 HAMCP-106, +1 HAMCP-071, +1 HAMCP-311 transport evidence (not admission), +1 HAMCP-290 marketplace, +1 HAMCP-134 security metadata; HAMCP-297: + device configuration, +2 HAMCP-329/298 created-object evidence; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition
         self.assertTrue(DEVICE_CAPABILITIES.isdisjoint(ids))
 
     def test_october_profile_restores_all_required_probe_evidence(self):
@@ -290,7 +290,7 @@ class OctoberSignedSelectionTests(unittest.IsolatedAsyncioTestCase):
         before = await self.core.reconcile_once('synthetic_missing_authority')
         self.assertEqual(before['compatible_count'], 0)
         after = await self.publish()
-        self.assertEqual(after['compatible_count'], 22)
+        self.assertEqual(after['compatible_count'], 23)  # HAMCP-710: + template condition (capability checks)
         self.assertIs(self.registry.probe_profile_for('2026.10.0'), OCTOBER)
         self.assertEqual(after['fallback_count'], 0)
 
@@ -298,7 +298,7 @@ class OctoberSignedSelectionTests(unittest.IsolatedAsyncioTestCase):
         entry = deepcopy(self.entry)
         entry.update(probe_profile_id=SEPTEMBER.profile_id, probe_profile_sha256=SEPTEMBER.contract_fingerprint)
         health = await self.publish(entry)
-        self.assertEqual(health['compatible_count'], 19)
+        self.assertEqual(health['compatible_count'], 20)  # HAMCP-710: + template condition (capability checks)
         for capability in DEVICE_CAPABILITIES:
             self.assertIsNone(self.core.acquire((capability,)))
 
@@ -319,7 +319,7 @@ class OctoberSignedSelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(health['compatible_count'], 0)
 
     async def test_expired_registry_withdraws_october(self):
-        self.assertEqual((await self.publish())['compatible_count'], 22)
+        self.assertEqual((await self.publish())['compatible_count'], 23)  # HAMCP-710: + template condition
         self.now = NOW + timedelta(days=400)
         self.assertIsNone(self.registry.probe_profile_for('2026.10.0'))
         self.assertEqual((await self.core.reconcile_once('synthetic_expired'))['compatible_count'], 0)

@@ -35,7 +35,7 @@ from ..capabilities import (
 )
 from ..clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
 from ..clients.rest import carried_provider_reason
-from ..clients.websocket import DISPATCH_AUTHORITY_LOST
+from ..clients.websocket import DISPATCH_AUTHORITY_LOST, TEMPLATE_RENDER_SECONDS
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings, parse_upstream_dashboard_endpoint
@@ -48,6 +48,7 @@ from ..incident_logs.timebasis import load_zone
 from ..dependency import DEPENDENCY_ANALYSIS
 from ..dependency.extraction import extract_document
 from ..errors import (
+    AuthorizationError,
     AutomationNotFoundError,
     EntityNotFoundError,
     ErrorCode,
@@ -1456,7 +1457,8 @@ def _redact_template_reply(
 _TEMPLATE_REJECTION_KEYS = ("status", "method", "endpoint_category", "provider_response_received")
 
 
-def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
+def _template_rejection_details(details: Any, classes, *, reason: str | None = None,
+                                warnings: list | None = None) -> dict[str, Any]:
     """The details of Core's rejection of a template, screened for the reply.
 
     HAMCP-646 (Codex r1 R683-05): the REST client already sanitized Core's
@@ -1468,6 +1470,10 @@ def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
     not know) and joins this request's identity record, so the pass keeps it
     as it is. Any other text is scanned as before. The reply says what was
     redacted under ``redaction``.
+
+    HAMCP-710 (B10): ``reason`` is Engineering's closed classification and
+    ``warnings`` Core's warning text from an evaluation read; the warnings are
+    screened like the reason.
     """
 
     telemetry = current_telemetry()
@@ -1504,6 +1510,10 @@ def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
             if type(details.get(key)) in (int, str, bool):
                 kept[key] = details[key]
         kept.update(walk(carried_provider_reason(details)))
+    if reason is not None:
+        kept["reason"] = reason
+    if warnings is not None:
+        kept["template_warnings"] = walk([text for text in warnings if type(text) is str])
     safe, redaction = _redact_template_reply(kept, classes, registry)
     if redaction is not None or named or categories:
         redaction = redaction or {"applied": True, "classes": [], "categories": []}
@@ -1513,15 +1523,86 @@ def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
     return safe
 
 
+# HAMCP-710 (B10): render_template's evaluation arguments. The caller's timeout
+# is Core's preflight bound (ha-mcp 9.2.0 bounds it to 1..60 seconds); the
+# variables and the condition are bounded as serialized JSON.
+TEMPLATE_TIMEOUT_MAX_SECONDS = 60
+TEMPLATE_ARGUMENT_MAX_CHARS = 65_536
+_TEMPLATE_EVALUATION_REASONS = {
+    "template_error": "template_error",
+    "execution_timeout": "template_execution_timeout",
+}
+# Core 2026.12.2 test_condition refusals (websocket_api/commands.py:1207-1269),
+# named for the caller; the profile core.template_condition pins the same map.
+_CONDITION_REFUSAL_REASONS = {
+    "unknown_command": "condition_test_unavailable",
+    "invalid_format": "condition_invalid",
+    "home_assistant_error": "condition_failed",
+}
+
+
+def _template_argument(name: str, value: Any, kinds: tuple[type, ...]) -> Any:
+    """``value`` when it is one of ``kinds`` and bounded as JSON, else a refusal."""
+    if type(value) not in kinds:
+        raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": name})
+    try:
+        size = len(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError, RecursionError):
+        raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": name}) from None
+    if size > TEMPLATE_ARGUMENT_MAX_CHARS:
+        raise InvalidRequestError(details={"reason": "argument_too_large", "argument": name,
+                                           "max_chars": TEMPLATE_ARGUMENT_MAX_CHARS})
+    return value
+
+
 @mcp.tool()
-async def render_template(template: str) -> str:
+async def render_template(
+    template: Annotated[Any, WithJsonSchema({"type": "string"})] = None,
+    variables: Annotated[Any, WithJsonSchema({"type": "object"})] = None,
+    timeout: Annotated[Any, WithJsonSchema(
+        {"type": "integer", "minimum": 1, "maximum": TEMPLATE_TIMEOUT_MAX_SECONDS})] = None,
+    strict: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
+    report_errors: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
+    condition: Annotated[Any, WithJsonSchema({"type": ["object", "array"]})] = None,
+) -> str:
     """Render a Jinja2 template against live HA state. Use this to test
     template logic before putting it in an automation. Returns success,
     result (Core's rendered text, never parsed), template and listeners
     (the entities, domains, all and time the template tracks; null with
     listeners_unavailable when Core's subscription could not be read). A
     template that carries a secret is rendered, and the reply redacts every
-    secret value and names its class under redaction."""
+    secret value and names its class under redaction.
+    Optional, with template: variables (an object the template can use),
+    timeout (1-60 seconds for Core's render, default 3), strict (undefined
+    variables are errors) and report_errors (true adds warnings, Core's
+    warning text). Any of them renders once over Home Assistant's websocket;
+    a failed render is a ha_api_error with reason template_error or
+    template_execution_timeout, Core's message under provider_reason when
+    report_errors is true, and template_warnings.
+    condition (instead of template; ADMIN ONLY: Home Assistant runs it only
+    for an administrator token) tests one automation condition, or a list,
+    with optional variables, and returns condition_result (true or false)
+    and warnings (Core's template errors). A non-admin token is refused with
+    reason condition_test_admin_required; Core's refusals are
+    condition_invalid, condition_failed or condition_test_unavailable."""
+    for name, flag in (("strict", strict), ("report_errors", report_errors)):
+        if type(flag) is not bool:
+            raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": name})
+    if condition is not None:
+        if template is not None or timeout is not None or strict or report_errors:
+            raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": "condition"})
+        return await _test_condition(
+            _template_argument("condition", condition, (dict, list)),
+            None if variables is None else _template_argument("variables", variables, (dict,)))
+    if type(template) is not str:
+        raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": "template"})
+    if variables is not None or timeout is not None or strict or report_errors:
+        if variables is not None:
+            _template_argument("variables", variables, (dict,))
+        if timeout is not None and (type(timeout) is not int
+                                    or not 1 <= timeout <= TEMPLATE_TIMEOUT_MAX_SECONDS):
+            raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": "timeout"})
+        return await _evaluate_template(template, variables, timeout, strict, report_errors)
     # HAMCP-592 A3 (sheet B5: "REST + envelope"): the rendered text keeps
     # its exact characters inside the envelope.
     classes = _template_secret_classes()
@@ -1550,6 +1631,87 @@ async def render_template(template: str) -> str:
     data = {"success": True, **payload}
     if unavailable is not None:
         data["listeners_unavailable"] = unavailable
+    if redaction is not None:
+        data["redaction"] = redaction
+    return dump(data)
+
+
+async def _evaluate_template(template: str, variables: dict | None, timeout: int | None,
+                             strict: bool, report_errors: bool) -> str:
+    """HAMCP-710 (B10): one websocket render with the caller's arguments.
+
+    Core renders the template once, with ``variables`` and ``strict``, and
+    the read carries its result, listeners and warning text. Nothing is
+    rendered over REST, so there is no second render to disagree with. The
+    rendered text, the template, the variables' echo in Core's text and the
+    warnings are screened for every known secret value; a failed render is
+    classified, and Core's message is carried only when ``report_errors``.
+    """
+
+    classes = _template_secret_classes()
+    seconds = float(timeout) if timeout is not None else TEMPLATE_RENDER_SECONDS
+    read = await WEBSOCKET_CLIENT.read_template_render(
+        template, seconds=seconds, variables=variables, strict=strict, report=True)
+    warnings = read.get("warnings", []) if report_errors else None
+    if read["outcome"] != "rendered":
+        details: dict[str, Any] = {"method": "WEBSOCKET", "endpoint_category": "render_template",
+                                   "provider_response_received": True}
+        if report_errors:
+            from ..clients.rest import PROVIDER_REASON_MAX_TEXT_CHARS, _reason_text
+            text = _reason_text(read.get("error"), PROVIDER_REASON_MAX_TEXT_CHARS,
+                                tuple(secret for _name, values in classes for secret in values))
+            if text is not None:
+                details["provider_reason"] = {"message": text}
+        safe = _template_rejection_details(
+            details, classes, reason=_TEMPLATE_EVALUATION_REASONS[read["outcome"]], warnings=warnings)
+        if report_errors and read.get("report_truncated"):
+            safe["report_truncated"] = True
+        telemetry = current_telemetry()
+        if telemetry is not None:
+            telemetry.error_code = ErrorCode.HA_API_ERROR.value
+        raise HomeAssistantApiError(details=safe)
+    body: dict[str, Any] = {"result": read["result"], "template": template, "listeners": read["listeners"]}
+    if report_errors:
+        body["warnings"] = warnings
+        if read.get("report_truncated"):
+            body["report_truncated"] = True
+    payload, redaction = _redact_template_reply(body, classes)
+    data = {"success": True, **payload}
+    if redaction is not None:
+        data["redaction"] = redaction
+    return dump(data)
+
+
+async def _test_condition(condition: Any, variables: dict | None) -> str:
+    """HAMCP-710 (B10): Core's admin-only ``test_condition``, one command.
+
+    A non-admin token is refused by Core with ``unauthorized``; it is
+    classified ``condition_test_admin_required``. Core's other refusals are
+    classified per ``_CONDITION_REFUSAL_REASONS``, Core's message screened
+    under ``provider_reason``. The reply's template errors are screened.
+    """
+
+    classes = _template_secret_classes()
+    try:
+        read = await WEBSOCKET_CLIENT.read_condition_test(condition, variables=variables)
+    except AuthorizationError as error:
+        if error.call_not_sent or not error.details.get("provider_response_received"):
+            raise
+        raise AuthorizationError(details={
+            **{key: error.details[key] for key in _TEMPLATE_REJECTION_KEYS if key in error.details},
+            "reason": "condition_test_admin_required"}) from None
+    except HomeAssistantApiError as error:
+        code = error.details.get("provider_error_code") if isinstance(error.details, Mapping) else None
+        if code not in _CONDITION_REFUSAL_REASONS:
+            raise
+        raise HomeAssistantApiError(details={
+            **_template_rejection_details(error.details, classes, reason=_CONDITION_REFUSAL_REASONS[code]),
+            "provider_error_code": code}) from None
+    body: dict[str, Any] = {"condition_result": read["result"], "warnings": read["template_errors"]}
+    if read.get("report_truncated"):
+        body["report_truncated"] = True
+    payload, redaction = _redact_template_reply(body, classes)
+    data = {"success": True, **payload}
     if redaction is not None:
         data["redaction"] = redaction
     return dump(data)

@@ -117,6 +117,18 @@ TEMPLATE_RENDER_MAX_SECONDS = 10.0
 TEMPLATE_RENDER_FRAMES = 32  # every frame, the two auth frames included
 _TEMPLATE_LISTENER_FLAGS = ("all", "time")
 _TEMPLATE_LISTENER_LISTS = ("domains", "entities")
+# HAMCP-710 (B10): the evaluation read (variables, strict, a caller timeout and
+# Core's warning and error text). Core's own ``timeout`` is a float with no cap
+# (websocket_api/commands.py:855); ha-mcp 9.2.0 bounds it to 1..60 seconds.
+TEMPLATE_EVALUATE_MAX_SECONDS = 60.0
+TEMPLATE_EVALUATE_FRAMES = 64  # every frame, the two auth frames included
+TEMPLATE_REPORT_MESSAGES = 16  # warnings kept; more set ``report_truncated``
+TEMPLATE_REPORT_TEXT_CHARS = 1_024  # per message; longer is cut and flagged
+# Core 2026.12.2 websocket_api/commands.py:897-901, the preflight refusal text.
+TEMPLATE_EXECUTION_TIMEOUT_PREFIX = "Exceeded maximum execution time of "
+# HAMCP-710 (B10): the admin-only condition test (commands.py:1207-1269).
+CONDITION_TEST_COMMAND = "test_condition"
+CONDITION_TEST_ERROR_CODES = frozenset({"invalid_format", "home_assistant_error", "unknown_command"})
 
 
 # HAMCP-646: marks the ``HomeAssistantUnavailableError`` raised when the request's
@@ -513,7 +525,8 @@ class HomeAssistantWebSocketClient:
             raise lost
 
     async def read_template_render(
-        self, template: str, *, seconds: float = TEMPLATE_RENDER_SECONDS
+        self, template: str, *, seconds: float = TEMPLATE_RENDER_SECONDS,
+        variables: dict | None = None, strict: bool = False, report: bool = False,
     ) -> dict:
         """HAMCP-646: ``_read_template_render``, with authority revalidated behind a listener failure.
 
@@ -526,14 +539,16 @@ class HomeAssistantWebSocketClient:
         """
 
         try:
-            return await self._read_template_render(template, seconds=seconds)
+            return await self._read_template_render(
+                template, seconds=seconds, variables=variables, strict=strict, report=report)
         except (HomeAssistantApiError, HomeAssistantTimeoutError, HomeAssistantUnavailableError) as failure:
             if not getattr(failure, DISPATCH_AUTHORITY_LOST, False):
                 self._require_template_authority()
             raise
 
     async def _read_template_render(
-        self, template: str, *, seconds: float = TEMPLATE_RENDER_SECONDS
+        self, template: str, *, seconds: float = TEMPLATE_RENDER_SECONDS,
+        variables: dict | None = None, strict: bool = False, report: bool = False,
     ) -> dict:
         """HAMCP-646: one bounded ``render_template`` subscription, for its listeners.
 
@@ -574,15 +589,60 @@ class HomeAssistantWebSocketClient:
         after the close; a lost authority is a ``HomeAssistantUnavailableError``
         flagged ``DISPATCH_AUTHORITY_LOST``, which the caller must not
         confuse with an unreachable Core. The template may be empty.
+
+        HAMCP-710 (B10): ``report`` is the evaluation read. The command also
+        carries ``variables`` (a dict) and ``strict`` when given, ``seconds``
+        may reach ``TEMPLATE_EVALUATE_MAX_SECONDS`` and the frame cap is
+        ``TEMPLATE_EVALUATE_FRAMES``. Core's text is then carried, bounded:
+        WARNING events become ``warnings``; the first ERROR event, before or
+        after the result, ends the read with ``outcome`` ``template_error``
+        and its text under ``error``; a ``template_error`` refusal is the
+        same outcome, or ``execution_timeout`` for Core's preflight timeout.
+        A render is ``outcome`` ``rendered`` with ``result`` and
+        ``listeners``. The subscription is released on every path as above.
+        Without ``report`` the command, the bounds and the replies are
+        unchanged, and ``variables`` or ``strict`` is refused.
         """
 
         import math
 
+        if type(report) is not bool or type(strict) is not bool:
+            raise ValueError("report")
+        if variables is not None and type(variables) is not dict:
+            raise ValueError("variables")
+        if not report and (variables is not None or strict):
+            raise ValueError("variables")
+        maximum = TEMPLATE_EVALUATE_MAX_SECONDS if report else TEMPLATE_RENDER_MAX_SECONDS
+        frame_cap = TEMPLATE_EVALUATE_FRAMES if report else TEMPLATE_RENDER_FRAMES
         if (type(seconds) not in (int, float) or not math.isfinite(seconds)
-                or not 0 < seconds <= TEMPLATE_RENDER_MAX_SECONDS):
+                or not 0 < seconds <= maximum):
             raise ValueError("seconds")
         if type(template) is not str:
             raise ValueError("template")
+        warnings: list[str] = []
+        truncated = False
+
+        def bounded(text):
+            nonlocal truncated
+            if len(text) > TEMPLATE_REPORT_TEXT_CHARS:
+                truncated = True
+                return text[:TEMPLATE_REPORT_TEXT_CHARS]
+            return text
+
+        def note(message):
+            nonlocal truncated
+            if len(warnings) >= TEMPLATE_REPORT_MESSAGES:
+                truncated = True
+            else:
+                warnings.append(bounded(message["event"]["error"]))
+
+        def failed(text):
+            outcome = ("execution_timeout" if text.startswith(TEMPLATE_EXECUTION_TIMEOUT_PREFIX)
+                       else "template_error")
+            reply = {"outcome": outcome, "error": bounded(text), "warnings": list(warnings)}
+            if truncated:
+                reply["report_truncated"] = True
+            return reply
         category = TEMPLATE_RENDER_COMMAND
         telemetry = current_telemetry()
         grace = min(1.0, float(seconds))
@@ -595,12 +655,19 @@ class HomeAssistantWebSocketClient:
             return HomeAssistantApiError(
                 details=self._error_details(category, provider_response_received=True))
 
-        def warning_event(message):
+        def level_event(message, level):
             body = message.get("event")
             return (frozenset(message) == _EVENT_KEYS and message["type"] == "event"
                     and type(message["id"]) is int and message["id"] == 1 and type(body) is dict
-                    and body.get("level") == "WARNING" and type(body.get("error")) is str
+                    and body.get("level") == level and type(body.get("error")) is str
                     and "listeners" not in body)
+
+        def warning_event(message):
+            return level_event(message, "WARNING")
+
+        def error_event(message):
+            # Only the evaluation read takes Core's ERROR events; the listener read refuses them.
+            return report and level_event(message, "ERROR")
 
         def pairs(items):
             result = {}
@@ -667,7 +734,7 @@ class HomeAssistantWebSocketClient:
                         async def receive(limit=SYSTEM_HEALTH_FRAME_BYTES):
                             nonlocal frames, consumed
                             frames += 1
-                            if frames > TEMPLATE_RENDER_FRAMES:
+                            if frames > frame_cap:
                                 raise malformed()
                             frame = await websocket.receive()
                             if frame.type != aiohttp.WSMsgType.TEXT:
@@ -721,26 +788,40 @@ class HomeAssistantWebSocketClient:
                                     if late.get("type") == "result":
                                         return (late.get("id") == 1 and type(late.get("id")) is int
                                                 and late.get("success") is True)
-                                    if not warning_event(late):
+                                    if not (warning_event(late) or error_event(late)):
                                         return False
                             except Exception:
                                 return False
 
                         try:
                             sent = True
-                            await websocket.send_json({
+                            command = {
                                 "id": 1, "type": TEMPLATE_RENDER_COMMAND, "template": template,
-                                "timeout": command_timeout, "report_errors": True})
+                                "timeout": command_timeout, "report_errors": True}
+                            if variables is not None:
+                                command["variables"] = variables
+                            if strict:
+                                command["strict"] = True
+                            await websocket.send_json(command)
                             while True:
                                 message = await asyncio.wait_for(receive(), deadline - loop.time())
                                 if message.get("type") == "event" and warning_event(message):
-                                    continue  # a preflight warning, counted by the frame cap, never carried
+                                    # A preflight warning, counted by the frame cap; carried only
+                                    # by the evaluation read.
+                                    if report:
+                                        note(message)
+                                    continue
+                                if error_event(message):
+                                    # Core's setup render failed; the result still follows, and the
+                                    # cleanup below reads it and releases the subscription.
+                                    verdict = failed(message["event"]["error"])
                                 break
-                            if (message.get("type") != "result" or type(message.get("id")) is not int
+                            if verdict is None and (
+                                    message.get("type") != "result" or type(message.get("id")) is not int
                                     or message["id"] != 1 or type(message.get("success")) is not bool):
                                 raise malformed()
-                            resolved = True
-                            if message["success"] is False:
+                            resolved = verdict is None
+                            if verdict is None and message["success"] is False:
                                 # Core registers the subscription only after a successful
                                 # setup: a refused command has nothing to release.
                                 error = message.get("error")
@@ -749,10 +830,14 @@ class HomeAssistantWebSocketClient:
                                     self._set_error(ErrorCode.AUTHORIZATION_FAILURE)
                                     raise AuthorizationError(
                                         details=self._error_details(category, provider_response_received=True))
-                                raise malformed()
-                            subscribed = True
-                            if "result" not in message or "error" in message:
-                                raise malformed()
+                                text = error.get("message") if type(error) is dict else None
+                                if not report or code != "template_error" or type(text) is not str:
+                                    raise malformed()
+                                verdict = failed(text)
+                            elif verdict is None:
+                                subscribed = True
+                                if "result" not in message or "error" in message:
+                                    raise malformed()
                             while verdict is None:
                                 message = await asyncio.wait_for(receive(), deadline - loop.time())
                                 body = message.get("event")
@@ -765,8 +850,17 @@ class HomeAssistantWebSocketClient:
                                         raise malformed()
                                     verdict = {"result": body["result"],
                                                "listeners": checked_listeners(body["listeners"])}
+                                    if report:
+                                        verdict = {"outcome": "rendered", **verdict,
+                                                   "warnings": list(warnings)}
+                                        if truncated:
+                                            verdict["report_truncated"] = True
                                 elif body.get("level") == "WARNING" and type(body.get("error")) is str:
-                                    continue  # counted by the frame cap, never carried
+                                    if report:
+                                        note(message)
+                                    continue  # counted by the frame cap
+                                elif error_event(message):
+                                    verdict = failed(body["error"])
                                 else:
                                     # An ERROR-level event or any other shape: no verdict.
                                     raise malformed()
@@ -909,6 +1003,19 @@ class HomeAssistantWebSocketClient:
                         ):
                             # HAMCP-641 R4: a bounded Core code, never a message.
                             details["provider_error_code"] = error_code
+                        elif (
+                            payload.get("type") == CONDITION_TEST_COMMAND
+                            and error_code in CONDITION_TEST_ERROR_CODES
+                        ):
+                            # HAMCP-710 (B10): the code, plus Core's message as one
+                            # sanitized line of at most 256 characters; the caller
+                            # screens it again before it is published.
+                            from .rest import PROVIDER_REASON_MAX_TEXT_CHARS, _reason_text
+                            details["provider_error_code"] = error_code
+                            text = _reason_text(error.get("message"), PROVIDER_REASON_MAX_TEXT_CHARS,
+                                                tuple(t for t in (self.settings.ha_token,) if t))
+                            if text is not None:
+                                details["provider_reason"] = {"message": text}
                         raise HomeAssistantApiError(details=details)
         except (asyncio.TimeoutError, TimeoutError) as exc:
             record(timeout=True)
@@ -941,6 +1048,41 @@ class HomeAssistantWebSocketClient:
             # Complete attempt timing once without altering normal call behavior.
             if SINGLE_READ.get():
                 record()
+
+    async def read_condition_test(self, condition: Any, *, variables: dict | None = None) -> dict:
+        """HAMCP-710 (B10): Core's admin-only ``test_condition``, one command.
+
+        Sends ``condition`` and, when given, ``variables``; nothing else. The
+        reply must be ``{"result": bool}`` with an optional
+        ``template_errors`` list of strings (Core 2026.12.2
+        websocket_api/commands.py:1250-1269). It is returned as
+        ``{"result", "template_errors", "report_truncated"?}``, each message
+        cut to ``TEMPLATE_REPORT_TEXT_CHARS`` and at most
+        ``TEMPLATE_REPORT_MESSAGES`` kept. Any other shape is a provider
+        error. A refusal is raised as ``command`` raises it.
+        """
+        if variables is not None and type(variables) is not dict:
+            raise ValueError("variables")
+        payload: dict[str, Any] = {"type": CONDITION_TEST_COMMAND, "condition": condition}
+        if variables is not None:
+            payload["variables"] = variables
+        reply = await self.command(payload)
+        errors = reply.get("template_errors", []) if type(reply) is dict else None
+        if (type(reply) is not dict or not set(reply) <= {"result", "template_errors"}
+                or type(reply.get("result")) is not bool or type(errors) is not list
+                or any(type(item) is not str for item in errors)):
+            self._set_error(ErrorCode.HA_API_ERROR)
+            raise HomeAssistantApiError(details=self._error_details(
+                CONDITION_TEST_COMMAND, provider_response_received=True))
+        truncated = len(errors) > TEMPLATE_REPORT_MESSAGES
+        kept = []
+        for item in errors[:TEMPLATE_REPORT_MESSAGES]:
+            truncated = truncated or len(item) > TEMPLATE_REPORT_TEXT_CHARS
+            kept.append(item[:TEMPLATE_REPORT_TEXT_CHARS])
+        verdict = {"result": reply["result"], "template_errors": kept}
+        if truncated:
+            verdict["report_truncated"] = True
+        return verdict
 
     async def command_batch(self, payloads: list[dict]) -> list[tuple[bool, Any]]:
         """Pipeline fixed read-only commands over one authenticated connection.
