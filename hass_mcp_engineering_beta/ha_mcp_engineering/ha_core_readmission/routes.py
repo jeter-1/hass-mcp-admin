@@ -152,6 +152,9 @@ DASHBOARD_METADATA_PROFILE = "core.dashboard_metadata_operation"
 DASHBOARD_CONFIGURATION_OPERATION_PROFILE = (
     "core.dashboard_configuration_operation"
 )
+# HAMCP-710 (B10): render_template's admin-only condition test binds its own
+# capability-checked profile; a plain template never requires it.
+TEMPLATE_CONDITION_PROFILE = "core.template_condition"
 DASHBOARD_METADATA_TOOL = "create_dashboard_metadata_plan"
 DASHBOARD_METADATA_RESOURCE_TYPE = "dashboard_metadata"
 _F3_DASHBOARD_METADATA_OPERATIONS = frozenset(
@@ -559,8 +562,11 @@ CORE_INDEPENDENCE_BASES = frozenset(
 # requirement: ha_search keeps its Core lease and CORE_REQUIREMENTS entry.
 # HAMCP-676: list_helpers reads YAML helpers from the same mounted files
 # (search.config_files.read_native_yaml_path); its lease row is unchanged.
+# HAMCP-681: get_scene_config reads YAML scenes the same way; its lease row
+# is unchanged.
 STATIC_TOOL_MOUNTED_SOURCES: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {"ha_search": ("config_files",), "list_helpers": ("config_files",)}
+    {"ha_search": ("config_files",), "list_helpers": ("config_files",),
+     "get_scene_config": ("config_files",)}
 )
 
 
@@ -932,6 +938,16 @@ def static_tool_requirements(
         # use the 069A profile; an invalid request keeps the full set and
         # its target is refused.
         requirements = (LABEL_PROFILE,)
+
+    elif (
+        tool_name == "render_template"
+        and isinstance(arguments, dict)
+        and arguments.get("condition") is not None
+    ):
+        # HAMCP-710 (B10): a condition test sends test_condition, never a
+        # render. Any non-null value binds the profile; a malformed one is
+        # refused before anything is sent.
+        requirements = (*requirements, TEMPLATE_CONDITION_PROFILE)
 
     elif tool_name == "list_entity_registry" and _entity_registry_lookup(arguments):
         # HAMCP-592 (A1): an exact lookup reads get_entries and the device,
@@ -1453,6 +1469,8 @@ F3_ENTRY_ADMISSION_PROFILES = frozenset(
         HELPER_VALUE_PROFILE,
         # HAMCP-297: direct typed tool, never an F3 identity; same reason.
         DEVICE_CONFIGURATION_PROFILE,
+        # HAMCP-710: read-only condition test, never an F3 identity; same reason.
+        TEMPLATE_CONDITION_PROFILE,
     }
 )
 
@@ -1534,6 +1552,7 @@ __all__ = [
     "INPUT_SELECT_TOOL",
     "input_select_target",
     "DASHBOARD_CONFIGURATION_OPERATION_PROFILE",
+    "TEMPLATE_CONDITION_PROFILE",
     "DASHBOARD_METADATA_PROFILE",
     "DASHBOARD_METADATA_RESOURCE_TYPE",
     "DASHBOARD_METADATA_TOOL",

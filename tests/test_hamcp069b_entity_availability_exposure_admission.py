@@ -138,7 +138,7 @@ class DormantProfileTests(unittest.TestCase):
         self.assertEqual(ids(CORE_ENTITY_AVAILABILITY_EXPOSURE_PROFILES), {AVAILABILITY, EXPOSURE})
         self.assertEqual(len(CORE_CAPABILITY_PROFILES), 17)
         # HAMCP-165 and HAMCP-155 add the dormant label and configuration delete profiles.
-        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 40)  # + HAMCP-232/145 November batch, + HAMCP-106, + HAMCP-071, + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation
+        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 41)  # + HAMCP-232/145 November batch, + HAMCP-106, + HAMCP-071, + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition
         for capability_id in (AVAILABILITY, EXPOSURE):
             with self.subTest(capability_id=capability_id):
                 self.assertIn(capability_id, ids(CORE_RUNTIME_CAPABILITY_PROFILES))
@@ -488,7 +488,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_signed_references_admit_both_profiles(self):
         health = await self.publish(self.with_references(AVAILABILITY, EXPOSURE))
-        self.assertEqual(health["compatible_count"], 24)
+        self.assertEqual(health["compatible_count"], 25)  # HAMCP-710: + template condition (capability checks)
         gateway, app = gateway_for(self.core)
         for arguments, resource_type, profile in (
             (DISABLE, "entity_registry_availability", AVAILABILITY),
@@ -524,7 +524,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_reference_admits_only_its_own_resource_type(self):
         health = await self.publish(self.with_references(AVAILABILITY))
-        self.assertEqual(health["compatible_count"], 23)
+        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition (capability checks)
         gateway, app = gateway_for(self.core)
         admitted = await call(gateway, TOOL, DISABLE)
         self.assertNotIn(b"CoreCapabilityUnavailable", admitted)
@@ -543,7 +543,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
             if item["capability_id"] == EXPOSURE:
                 item["contract_fingerprint"] = "sha256:" + "0" * 64
         health = await self.publish(entry)
-        self.assertEqual(health["compatible_count"], 23)
+        self.assertEqual(health["compatible_count"], 24)  # HAMCP-710: + template condition (capability checks)
         gateway, app = gateway_for(self.core)
         refused = await call(gateway, TOOL, EXPOSE)
         self.assertIn(b"CoreCapabilityUnavailable", refused)
@@ -551,7 +551,7 @@ class SignedTestRegistryAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_shipped_entry_without_references_withholds_both(self):
         health = await self.publish()
-        self.assertEqual(health["compatible_count"], 22)
+        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
         gateway, app = gateway_for(self.core)
         for arguments in (DISABLE, EXPOSE):
             body = await call(gateway, TOOL, arguments)

@@ -42,6 +42,26 @@ rule that the command is never sent. No tool is added and the delegated
   entities. A source that fails nulls its fields
   (`enrichment_unavailable`). Names pass the shared sanitizer.
 
+## Device identifiers on list_devices (2.17.0 build, HAMCP-677)
+
+Every `list_devices` row (summary, `detail_level="full"` and exact lookup)
+adds `ieee_address` and `node_id`, the two device fields of the delegated
+`ha_get_device` that had no native read (D2, "nothing lost"). No tool is
+added and `ha_get_device` stays delegated.
+- `ieee_address`: a `zha` identifier, else the EUI-64 after the last `_` of
+  a zigbee2mqtt (`mqtt`) identifier, else the first `ieee` connection.
+  ha-mcp 9.2.0 `_get_device_info` lets the last of a `zha` and a
+  zigbee2mqtt identifier win instead; a device with both is not a real
+  shape (architect, 2026-12-11, B2 choice 3).
+- `node_id`: for a `zwave_js` device, the node of its `zwave_js`
+  identifiers, as a string; `null` when they name more than one node
+  (delegated serves the last; B2 choice 4).
+- Both come only from pairs that pass the reviewed HAMCP-319 formats; a
+  value in any other format gives `null`. `registry_pairs_withheld` is
+  unchanged.
+- No new Core command or REST path; the lease, static requirements, policy,
+  provider, risk, writes (`none`) and fallback (`none`) are unchanged.
+
 ## Audit log export (2.15.0 build, HAMCP-615)
 
 `get_audit_log` gains an optional `export` input (a JSON boolean, default
@@ -437,6 +457,34 @@ filter (HAMCP-499), so in a house with that filter's enforce mode on, hidden
 scenes and hidden members are listed. The delegated `ha_config_get_scene`
 is unchanged.
 
+2.17.0 (HAMCP-681, plan D2 "nothing lost", rulings 5a and 5b) widens the
+native `get_scene_config` (HAMCP-645); the delegated `ha_config_get_scene`
+still stays until the release's retirement row. Every key of the stored
+body is returned: keys outside the scene schema in `other_keys`.
+`source` is `stored`, and `config_hash` is the automation hash rule
+(`tools.compatibility.stored_config_hash`, D6) over the stored body, null
+with `config_hash_unavailable_reason` when the reply redacts anything, when
+the whole stored body (a field the reply drops or withholds as invalid
+included) holds a value the sanitizer would redact (`redacted`), or the
+body cannot be hashed. Core's scene GET is admin only and reads
+`scenes.yaml` only. On its 404 or 401, and no other failure, the id is
+looked up in configuration.yaml's `scene:` items, its includes and packages,
+through the reviewed native YAML reader
+(`search.config_files.read_native_yaml_path`, one read, abandoned and
+refused if still running at 10 seconds) on the existing read-only mount, so
+`routes.STATIC_TOOL_MOUNTED_SOURCES` names
+`get_scene_config` and the data providers are `direct_ha_api` and
+`mounted_configuration`. One item of the exact id is returned with `source`
+`configuration_files` and no hash; partial `stored_config_admin_required`
+when the stored read was refused, `configuration_files_partial` when a file
+was not read. With no YAML scene of the id and every file read, a refused
+token is the new classified refusal `admin_required` (the description says
+the stored read is admin only), and a 404 is `not_found`. Two items
+of the id, a shape Core would not load, or no match with a file unread are
+`sources_unavailable`. A YAML scene without an `id` cannot be looked up. The
+schema is `scene-config-v2`. The lease row is unchanged (no new Core
+command). It still never saves, activates or deletes a scene.
+
 ## Dashboard view and card slices (2.14.0 build, HAMCP-594)
 
 There is no new tool, route, upstream argument, permission or Home Assistant
@@ -607,6 +655,21 @@ sections above.
   enrichment lease; when that is not admitted they are null with
   `enrichment_not_admitted`. `tests/test_hamcp541_parity_matrix.py` marks
   each delegated field parity, equivalent, gap or accepted.
+- **`get_automation_config` (HAMCP-680, 2.17).** `metadata.entity` is the
+  automation's whole Core registry entry (Core 2026.12.2 `extended_dict`:
+  aliases, labels, dates, original name and icon, and the rest), no longer
+  four fields; `options` keeps the `list_entity_registry` namespace filter
+  (`options_withheld`), the `unique_id` and `platform` guards stay, and a
+  key Core 2026.12.2 does not send is left out and named
+  (`entity_unknown_fields`). `metadata.validation` is new: the automation's
+  validation repair issues (`<entity_id>_validation_failed_*`, domain
+  `automation`) from `repairs/list_issues`, each with Core's twelve issue
+  fields, in id order; `[]` when there is none, and null with
+  `validation_unavailable` when the read fails or a matching issue has a
+  field of the wrong kind. The issue read is one extra read-only WebSocket
+  command, not admin-only, sent once inside the existing enrichment lease
+  (`core.basic_websocket_read`); it counts in the 12,000-character
+  enrichment budget and is dropped last (`validation_over_budget`).
 - **`list_entity_registry` and `list_areas` (HAMCP-592).** Exact lookup by
   `entity_ids` (up to 50) or `unique_id` returning the full row with
   effective area, floor and label names; exact `domain` and `platform`

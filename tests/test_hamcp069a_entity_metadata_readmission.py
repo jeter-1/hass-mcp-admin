@@ -237,7 +237,7 @@ class DormantProfileTests(unittest.TestCase):
         # 22 through 069A, plus the two dormant 069B profiles, the dormant
         # 165 label profile and the dormant HAMCP-155 deletion profile.
         # + HAMCP-232/145 November batch, + HAMCP-106, + HAMCP-071 seq 16
-        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 40)  # + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation
+        self.assertEqual(len(CORE_RUNTIME_CAPABILITY_PROFILES), 41)  # + HAMCP-311; HAMCP-290: + core.marketplace_read; HAMCP-134: + core.security_metadata_read; HAMCP-297: + device configuration; HAMCP-329/298: + 2 created-object profiles; HAMCP-231: + thread/matter topology; HAMCP-346: + storage-helper settings; HAMCP-641: + dashboard configuration operation; HAMCP-710: + template condition
         (profile,) = CORE_ENTITY_METADATA_PROFILES
         mapping = profile.to_mapping()
         self.assertEqual(
@@ -420,7 +420,7 @@ class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_owner_signed_reference_admits_the_exact_profile(self):
         health = await self.publish()
-        self.assertEqual(health["compatible_count"], 22)
+        self.assertEqual(health["compatible_count"], 23)  # HAMCP-710: + template condition (capability checks)
         requirements = static_tool_requirements("create_entity_metadata_plan", ARGUMENTS)
         # The mutation-capable profile never issues a target-less lease.
         self.assertIsNone(self.core.acquire(requirements))
@@ -504,7 +504,7 @@ class SignedOctoberAdmissionTests(unittest.IsolatedAsyncioTestCase):
             if item["capability_id"] != ENTITY_METADATA
         ]
         health = await self.publish(entry)
-        self.assertEqual(health["compatible_count"], 21)
+        self.assertEqual(health["compatible_count"], 22)  # HAMCP-710: + template condition (capability checks)
         self.assertIsNotNone(self.core.acquire((PLANNING,)))
         self.assertIsNone(
             self.core.acquire(static_tool_requirements("create_entity_metadata_plan", {}))

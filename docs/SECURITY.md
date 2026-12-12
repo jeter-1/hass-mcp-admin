@@ -2090,6 +2090,12 @@ write path:
   outside the reviewed HAMCP-319 formats (`registry_pairs_withheld`), and
   `list_entity_registry` returns entity `options` only from a closed
   allowlist (`options_withheld`).
+- **Device identifiers (HAMCP-677, 2.17.0).** Every `list_devices` row
+  adds `ieee_address` and `node_id`, derived only from identifier and
+  connection pairs that pass the reviewed HAMCP-319 formats; a value in any
+  other format gives `null` and is never copied. The read sends no new Core
+  command or REST path, and the tool's lease and static requirements are
+  unchanged.
 - **Dashboard audit (HAMCP-594, #609; Josh, "QE yes", "QE2 a").** The
   `get_dashboard_config` audit row keeps `view`, `card_path` and, on a
   refusal, `url_path` only when the provider's own checks accept them; an
@@ -2340,6 +2346,19 @@ One newly reachable deletion is limited to Engineering's own trace store
   requirement adds `core.basic_rest_read`. `get_automation_config` by
   entity_id uses the read-only `automation/config` WebSocket command, then
   the stored automation read it already used. No write path.
+- **Automation registry entry and validation issues (HAMCP-680, 2.17).**
+  `get_automation_config` returns the automation's whole entity registry
+  entry from the `config/entity_registry/get_entries` read it already
+  made; entity `options` stay filtered to the `list_entity_registry`
+  namespaces and the `unique_id` and `platform` guards stay. It sends one
+  new read-only WebSocket command, `repairs/list_issues` (Core: not
+  admin-only), once per call, inside the enrichment lease it already holds
+  (`core.basic_websocket_read`, the existing `repair_issues` read); a
+  refused lease sends nothing and serves nothing leased. Only this
+  automation's validation issues are kept. The issue text, including
+  Core's validation error in `translation_placeholders`, is the owner's
+  own data; it passes the shared sanitizer and the 12,000-character
+  enrichment budget like the other enrichment. No write path.
 - **Registry and logbook (HAMCP-578, HAMCP-577).** `entity_category` comes
   from the registry rows `list_entity_registry` already reads. Logbook name
   mode reads the same window as before and filters it in Engineering; the

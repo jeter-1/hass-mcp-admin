@@ -1886,6 +1886,9 @@ class ToolCompatibilityTests(unittest.TestCase):
             from hamcp582_descriptor_changes import HAMCP582_TOOLS, without_hamcp582_inputs
             if name in HAMCP582_TOOLS:  # + HAMCP-582
                 parameters = without_hamcp582_inputs(self, name, parameters)
+            from hamcp710_descriptor_changes import HAMCP710_TOOLS, without_hamcp710_inputs
+            if name in HAMCP710_TOOLS:  # + HAMCP-710
+                parameters = without_hamcp710_inputs(self, name, parameters)
             from hamcp592_descriptor_changes import HAMCP592_TOOLS, without_hamcp592_inputs
             if name in HAMCP592_TOOLS:  # + HAMCP-592
                 parameters = without_hamcp592_inputs(self, name, parameters)
