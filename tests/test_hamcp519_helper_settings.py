@@ -726,7 +726,9 @@ class HelperDomainTableTests(unittest.TestCase):
                                                      # HAMCP-645: the config-entry, log-level,
                                                      # flow-progress and registry-row reads.
                                                      "config_entries", "log_levels", "config_flows",
-                                                     "entity_registry_rows"}))
+                                                     "entity_registry_rows",
+                                                     # HAMCP-676: list_helpers' config-flow helpers.
+                                                     "helper_config_entries"}))
         for domain in ALL_DOMAINS:
             name = contracts.LIST_READS[domain]
             with self.subTest(domain=domain):

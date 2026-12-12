@@ -54,6 +54,7 @@ from ha_mcp_engineering.governance.storage import (  # noqa: E402
     ChangePlanStorageError,
 )
 from ha_mcp_engineering.providers.native_operational import (  # noqa: E402
+    NativeBackupInputs,
     native_provider_evidence,
 )
 from ha_mcp_engineering.providers.operational_backup import (  # noqa: E402
@@ -215,7 +216,11 @@ class FakeOperationalGateway:
             "baseline": deepcopy(self.baseline),
         }
 
-    async def create_full_backup(self, name, *, before_dispatch):
+    async def read_backup_inputs(self):
+        # HAMCP-713: the agent and password reads, before before_dispatch.
+        return NativeBackupInputs(agent_id="hassio.local", password="synthetic-key")
+
+    async def create_full_backup(self, name, *, before_dispatch, inputs=None):
         if self.mode == "reject_before_dispatch":
             raise OperationalGatewayError("provider_unavailable")
         await before_dispatch()

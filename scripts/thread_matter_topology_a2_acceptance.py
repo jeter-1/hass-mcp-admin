@@ -64,8 +64,9 @@ GRAPH_REF = re.compile(r"g[1-9][0-9]*")
 # Version-specific, so keyed to the reviewed anchor (HAMCP-443 D5); an anchor without a reviewed pattern refuses.
 MATTER_NODE_DEVICE = r"deviceid_[0-9A-F]{16}-([0-9A-F]{16})-MatterNodeDevice"
 # Core 2026.11.0 and 2026.11.3 (identical) components/matter/helpers.py:137-146 get_node_device_identifier;
-# 2026.12.0 (same logic, moved) and 2026.12.1 (lines unchanged, HAMCP-663): components/matter/helpers.py:308-317 (HAMCP-653).
-NODE_DEVICE_IDENTIFIER = {version: re.compile(MATTER_NODE_DEVICE) for version in ("2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1")}
+# 2026.12.0 (same logic, moved), 2026.12.1 (lines unchanged, HAMCP-663) and 2026.12.2 (file unchanged, HAMCP-698):
+# components/matter/helpers.py:308-317 (HAMCP-653).
+NODE_DEVICE_IDENTIFIER = {version: re.compile(MATTER_NODE_DEVICE) for version in ("2026.11.0", "2026.11.3", "2026.12.0", "2026.12.1", "2026.12.2")}
 TOPOLOGY_READS = 2  # the default read and the topology-only read
 SHA256 = re.compile(r"[0-9a-f]{64}")
 REQUIRED_STUB_FILES = ("stub.py", "provenance.json")

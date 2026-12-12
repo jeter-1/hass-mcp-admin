@@ -57,6 +57,15 @@ SUBCALL_REQUIREMENT = "core.delegated_device_effective_area"
 REPLY_BUCKETS = ("entities", "automations", "scripts", "scenes", "helpers", "dashboards")
 
 
+def expected_data_providers(arguments):
+    """HAMCP-700: Core for every search that ran; the configuration mount when
+    automations, scripts or helpers were searched (both readers are given)."""
+
+    config = search_module.engine.config_request(search_module.engine.parse_call(arguments))
+    mounted = config is not None and bool({"automation", "script", "helper"} & set(config.search_types))
+    return ["direct_ha_api"] + (["mounted_configuration"] if mounted else [])
+
+
 def rpc_result(response):
     """The JSON-RPC result: the app's JSON reply, or the gateway's own SSE
     reply (a refusal the gateway renders before the SDK)."""
@@ -109,11 +118,13 @@ class NativeBase(w4.Readers):
     async def call(self, **arguments):
         return json.loads(await search_module.registered_tool().run(arguments))
 
-    def check_metadata(self, metadata):
+    def check_metadata(self, metadata, data_providers):
+        # HAMCP-700: a reply names only the providers its call reached.
         self.assertEqual({key: metadata[key] for key in
                           ("provider", "data_providers", "fallback", "fallback_occurred")},
-                         {"provider": "engineering", "data_providers": list(search_module.DATA_PROVIDERS),
+                         {"provider": "engineering", "data_providers": data_providers,
                           "fallback": "none", "fallback_occurred": False})
+        self.assertNotIn("untrusted_upstream_content", metadata)
 
     async def ok(self, **arguments):
         result = await self.call(**arguments)
@@ -122,7 +133,7 @@ class NativeBase(w4.Readers):
         self.check_calls()
         self.check_reply(data)
         self.metadata = result["metadata"]
-        self.check_metadata(self.metadata)
+        self.check_metadata(self.metadata, expected_data_providers(arguments))
         self.assertEqual(self.metadata["completeness"], "partial" if data["partial"] else "complete")
         # HAMCP-523: every reply names its warnings' closed codes, in order.
         self.assertEqual(self.metadata["warning_codes"],
@@ -214,7 +225,8 @@ class NativeTests(NativeBase):
         # call; nothing falls back to the delegated search.
         self.values["states"] = HomeAssistantApiError("synthetic states failure")
         result = await self.refused_call(ErrorCode.PROVIDER_UNAVAILABLE, query="kitchen")
-        self.check_metadata(result["metadata"])
+        # The session was opened, then its states read failed.
+        self.check_metadata(result["metadata"], ["direct_ha_api"])
         self.assertEqual(self.transport.calls, 0)
         self.assertEqual(self.sent(), [])
 

@@ -27,12 +27,13 @@ envelope sanitizes it, as every Engineering tool does.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable
 
 from ..clients.paths import rest_path
+from ..clients.rest import ExpectedHttpStatus
 from ..entity_ids import STRICT_ENTITY_ID
 from ..errors import (
     AuthorizationError,
@@ -46,10 +47,13 @@ from . import core_contracts as c
 
 
 _PERSON_SOURCES = ("storage", "config")
-# The fields of Core's calendar event (``CalendarEvent``).
+# The fields of Core's calendar event (``CalendarEvent``). HAMCP-678: Core
+# 2026.12.2 ``api_event_dict_factory`` keeps None values, so ``status`` is on
+# every event (``confirmed``, ``tentative`` or null).
 _CALENDAR_EVENT_KEYS = frozenset({
-    "start", "end", "summary", "description", "location", "uid", "recurrence_id", "rrule"})
-# The closed keys of a stored scene configuration (Core's scene platform schema).
+    "start", "end", "summary", "description", "location", "uid", "recurrence_id", "rrule", "status"})
+# The keys of a stored scene configuration Core's scene platform schema names;
+# since HAMCP-681 any other key is returned too, in ``other_keys``.
 _SCENE_CONFIG_KEYS = frozenset({"id", "name", "icon", "entities", "metadata"})
 
 
@@ -105,6 +109,10 @@ class ReadResult:
     # HAMCP-599: ``todo_items`` only; each kept item's fields and the names of
     # its fields withheld as invalid, in Core's order.
     entries: tuple = ()
+    # HAMCP-683: ``entity_exposure_entries`` only; the entry's ``area_id``,
+    # ``device_id`` and ``labels``, each ``INVALID`` when absent or of the
+    # wrong kind. Never part of ``value``.
+    placement: Any = None
 
 
 def utc_now() -> datetime:
@@ -373,7 +381,22 @@ def _exposure_result(name: str, entry: Any, partial: set[str]) -> ReadResult:
                     for assistant in c.EXPOSURE_ASSISTANTS}
         if any(value is INVALID for value in settings.values()):
             partial.add("field_drift")
-    return _finished(name, MappingProxyType(settings), partial)
+    return replace(_finished(name, MappingProxyType(settings), partial), placement=_placement(entry))
+
+
+def _placement(entry: dict) -> MappingProxyType:
+    """HAMCP-683: where a registry entry sits. Core 2026.12.2 always sends
+    the three keys (``helpers/entity_registry.py`` ``extended_dict``); the
+    caller decides what an ``INVALID`` one withholds."""
+
+    placement: dict[str, Any] = {}
+    for key in ("area_id", "device_id"):
+        value = entry.get(key, INVALID)
+        placement[key] = value if value is None or type(value) is str else INVALID
+    labels = entry.get("labels", INVALID)
+    placement["labels"] = (tuple(labels) if type(labels) is list and all(type(item) is str for item in labels)
+                           else INVALID)
+    return MappingProxyType(placement)
 
 
 def project_exposure(entity_id: str, raw: Any) -> ReadResult:
@@ -403,6 +426,46 @@ def project_exposure_chunk(chunk: tuple[str, ...], raw: Any) -> dict[str, ReadRe
     return {entity_id: (_exposure_result(name, raw[entity_id], {"field_drift"} if drift else set())
                         if entity_id in raw else _unavailable(name, "invalid_response"))
             for entity_id in chunk}
+
+
+def project_exposed_entities(raw: Any) -> ReadResult:
+    """HAMCP-683: Core's ``homeassistant/expose_entity/list`` reply, keyed by
+    strict entity id; each known assistant's value is ``True`` or ``False``
+    as sent, ``None`` when absent and ``INVALID`` when not a bool. Core sends
+    only true values (``ws_list_exposed_entities`` 586-611), so ``None`` is
+    "not true", never "false". A key that is not a strict entity id is
+    dropped and counted; an entity whose value is not a mapping has every
+    assistant ``INVALID``."""
+
+    name = "exposed_entities"
+    if type(raw) is not dict or type(raw.get("exposed_entities")) is not dict:
+        return _unavailable(name, "invalid_response")
+    listed = raw["exposed_entities"]
+    if len(listed) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(listed))
+    partial: set[str] = set() if set(raw) == {"exposed_entities"} else {"field_drift"}
+    entities: dict[str, MappingProxyType] = {}
+    dropped = 0
+    for entity_id, settings in listed.items():
+        if type(entity_id) is not str or STRICT_ENTITY_ID.fullmatch(entity_id) is None:
+            partial.add("field_drift")
+            dropped += 1
+            continue
+        if type(settings) is not dict:
+            partial.add("field_drift")
+            entities[entity_id] = MappingProxyType(dict.fromkeys(c.EXPOSURE_ASSISTANTS, INVALID))
+            continue
+        if not set(settings) <= set(c.EXPOSURE_ASSISTANTS):
+            partial.add("field_drift")
+        values = {}
+        for assistant in c.EXPOSURE_ASSISTANTS:
+            value = settings.get(assistant)
+            if value is not None and type(value) is not bool:
+                partial.add("field_drift")
+                value = INVALID
+            values[assistant] = value
+        entities[entity_id] = MappingProxyType(values)
+    return _finished(name, MappingProxyType(entities), partial, dropped)
 
 
 # HAMCP-599: the items one list keeps; the rest are counted, not returned.
@@ -462,8 +525,9 @@ def _todo_entry_bytes(fields: dict[str, Any]) -> int:
 
 
 def _todo_entry(position: int, item: Any) -> tuple[dict[str, Any], tuple[str, ...]]:
-    """One kept item's ``summary``, ``status``, ``due`` and ``description``
-    (the item's ``uid`` is not kept). An absent or null value is ``None``. A
+    """One kept item's ``summary``, ``status``, ``due``, ``description``,
+    ``uid`` and ``completed`` (HAMCP-679: Core's ``uid`` and completion time,
+    as ha-mcp returns them). An absent or null value is ``None``. A
     text field of the wrong kind is withheld and named as
     ``items[position].<field>``. A status Core does not define, and an item
     that is not a mapping, are withheld unnamed: ``project_todo_items``
@@ -472,7 +536,7 @@ def _todo_entry(position: int, item: Any) -> tuple[dict[str, Any], tuple[str, ..
     source = item if type(item) is dict else {}
     invalid: list[str] = []
     fields: dict[str, Any] = {}
-    for key in ("summary", "status", "due", "description"):
+    for key in ("summary", "status", "due", "description", "uid", "completed"):
         value = source.get(key)
         if key == "status":
             if value is not None and not (type(value) is str and value in c.TODO_STATUSES):
@@ -488,11 +552,12 @@ def project_todo_items(raw: Any) -> ReadResult:
     """HAMCP-591/599: one list's ``todo/item/list`` reply reduced to its item
     counts by status and its first ``TODO_ITEMS_KEPT`` items' ``summary``,
     ``status``, ``due`` and ``description`` (sheet B1, Codex subject: "your
-    data to your own AI clients"). An item that is not a mapping, or whose
+    data to your own AI clients"), and since HAMCP-679 their ``uid`` and
+    ``completed``. An item that is not a mapping, or whose
     status Core does not define, counts as ``unrecognized`` and is drift; an
     item without a status counts as ``no_status``. The items past the cap, and
     the trailing kept items whose JSON size would pass ``TODO_ITEMS_MAX_BYTES``,
-    are counted in ``dropped``; the item ``uid`` is never kept."""
+    are counted in ``dropped``."""
 
     name = "todo_items"
     items = raw.get("items") if type(raw) is dict else None
@@ -666,16 +731,23 @@ def project_themes(raw: Any) -> ReadResult:
                      partial, dropped)
 
 
+# HAMCP-681: the scene configuration GET's answers that are not a failure of
+# the read itself.
+_SCENE_CONFIG_STATUSES = frozenset({401, 404})
+
+
 def project_scene_config(raw: Any, config_id: str) -> ReadResult:
     """HAMCP-645: one scene's stored configuration (``name``, ``icon``,
-    ``entities`` and ``metadata``).
+    ``entities`` and ``metadata``); since HAMCP-681 also every other key of
+    the body (``other_keys``) and the body itself (``body``, for the
+    configuration hash).
 
     The reply must carry the requested ``id``; another or no ``id`` is an
     ``invalid_response``. An entity key that is not an entity id is dropped
-    (``malformed_rows``); a value of an unexpected kind or a key outside the
-    scene schema is drift. The values are returned whole for the service's
-    sanitizer. More than ``MAX_SCENE_ENTITIES`` entities is
-    ``inventory_bound_exceeded``, never a silent cut.
+    (``malformed_rows``); a value of an unexpected kind is drift. The values
+    are returned whole for the service's sanitizer. More than
+    ``MAX_SCENE_ENTITIES`` entities is ``inventory_bound_exceeded``, never a
+    silent cut.
     """
 
     name = "scene_config"
@@ -687,8 +759,12 @@ def project_scene_config(raw: Any, config_id: str) -> ReadResult:
     if len(entities) > c.MAX_SCENE_ENTITIES:
         return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(entities))
     partial: set[str] = set()
-    if not set(raw) <= _SCENE_CONFIG_KEYS:
-        partial.add("field_drift")
+    other: dict[str, Any] = {}
+    for key, item in raw.items():
+        if type(key) is not str:
+            partial.add("field_drift")
+        elif key not in _SCENE_CONFIG_KEYS:
+            other[key] = item
     kept: dict[str, Any] = {}
     dropped = 0
     for entity_id, value in entities.items():
@@ -703,6 +779,8 @@ def project_scene_config(raw: Any, config_id: str) -> ReadResult:
         "icon": icon if icon is None or type(icon) is str else INVALID,
         "entities": kept,
         "metadata": metadata if metadata is None or type(metadata) is dict else INVALID,
+        "other_keys": dict(sorted(other.items())),
+        "body": raw,
     }
     if INVALID in (value["name"], value["icon"], value["metadata"]):
         partial.add("field_drift")
@@ -1107,6 +1185,14 @@ def project_system_health(raw: Any) -> ReadResult:
     return _finished(name, value, partial)
 
 
+# HAMCP-703: a named system caller opens only the reads its purpose needs. The
+# dependency index's startup build has no parent request and reads dashboards
+# under the dashboard reader's own lease; an anonymous caller opens nothing.
+SYSTEM_CALLER_READS = MappingProxyType({
+    "dependency_index": frozenset({"dashboards", "dashboard_config"}),
+})
+
+
 class CoreReadSession:
     """The fixed reads of one search, under one unchanged Core authority."""
 
@@ -1116,7 +1202,9 @@ class CoreReadSession:
         if (not names or not all(type(name) is str and name in c.READS for name in names)
                 or len(set(names)) != len(names)):
             raise c.CoreReadError("invalid_arguments")
-        if current_caller_id() == "anonymous":
+        caller = current_caller_id()
+        allowed = SYSTEM_CALLER_READS.get(caller)
+        if caller == "anonymous" or (allowed is not None and not allowed.issuperset(names)):
             raise c.CoreReadError("authority_unavailable")
         self.rest_client = rest_client
         self.client = websocket_client
@@ -1196,7 +1284,8 @@ class CoreReadSession:
         if read.transport == "rest":
             call = lambda: self.rest_client.request("GET", rest_route(name))  # noqa: E731
         else:
-            call = lambda: self.client.command({"type": read.command})  # noqa: E731
+            payload = c.inventory_payload(name)
+            call = lambda: self.client.command(payload)  # noqa: E731
         raw, reason = await self._dispatch(call)
         return self._record(_unavailable(name, reason) if reason else project_rows(name, raw))
 
@@ -1326,6 +1415,14 @@ class CoreReadSession:
                 outcomes[entity_id] = self._record(projected[entity_id])
         return outcomes
 
+    async def exposed_entities(self) -> ReadResult:
+        """HAMCP-683: Core's whole exposure list, legacy store included; one
+        read, admin only in Core (a non-admin token is ``permission_failure``)."""
+
+        read = self._declared("exposed_entities", "exposed_entities")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(read.name, reason) if reason else project_exposed_entities(raw))
+
     async def todo_item_counts(self, entity_ids) -> ReadResult:
         """HAMCP-591/599: the item counts and first items of up to
         ``TODO_LISTS_PER_READ`` ``todo.*`` lists, one ``todo/item/list`` read
@@ -1391,13 +1488,24 @@ class CoreReadSession:
 
     async def scene_config(self, config_id) -> ReadResult:
         """HAMCP-645: one scene's stored configuration, one GET of the
-        scene configuration route (admin only in Core; a refusal is
-        ``permission_failure``)."""
+        scene configuration route.
+
+        HAMCP-681: Core's 401 (the route is admin only, Core 2026.12.0
+        ``config/view.py`` ``require_admin``) is ``permission_failure``, and
+        its 404 (the id is not in ``scenes.yaml``) is ``not_found``.
+        """
 
         name = "scene_config"
         self._declared(name, "scene_config")
         route = rest_route(name, config_id)
-        raw, reason = await self._dispatch(lambda: self.rest_client.request("GET", route))
+        raw, reason = await self._dispatch(
+            lambda: self.rest_client.request("GET", route, expected_statuses=_SCENE_CONFIG_STATUSES))
+        if reason is None and type(raw) is ExpectedHttpStatus:
+            if raw.status == 404:
+                # Not a failed read: Core has no stored scene of this id. The
+                # one ``not_found`` source, so set here, not in the shared table.
+                return self._record(ReadResult(name, c.UNAVAILABLE, "not_found"))
+            reason = {401: "permission_failure"}.get(raw.status, "command_failed")
         return self._record(_unavailable(name, reason) if reason else project_scene_config(raw, config_id))
 
     async def zha_device_rows(self) -> ReadResult:

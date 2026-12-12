@@ -13,6 +13,7 @@ import hashlib
 import re
 from typing import Any
 
+from ..sanitization import REDACTION_MARKER
 from ..search.core_reads import INVALID
 from . import contracts as c
 
@@ -173,6 +174,132 @@ def project_helper(row: Any) -> tuple[str | None, list[str]]:
     return None, ["name"]
 
 
+# HAMCP-676: of a configuration read's notes, only the package merge's shape
+# note leaves a domain's items whole; any other limitation, or a file or
+# include outside the mount or unreadable, may hide an item.
+_YAML_WHOLE_LIMITATIONS = frozenset({"package_merge_shape_inferred"})
+_YAML_INCOMPLETE = frozenset({"outside_mount", "unreadable"})
+
+
+def _yaml_name(conf: Any) -> tuple[str | None, str]:
+    """A YAML helper's name and its state: ``ok``, ``withheld`` (the
+    configuration read redacted it, or it is a ``!secret``, ``!env_var`` or
+    ``!input`` reference, never resolved) or ``invalid``."""
+
+    if type(conf) is str and REDACTION_MARKER.fullmatch(conf):
+        return None, "withheld"
+    if conf is None:
+        return None, "ok"
+    name = conf.get("name")
+    if name is None:
+        return None, "ok"
+    if type(name) is dict or (type(name) is str and REDACTION_MARKER.fullmatch(name)):
+        return None, "withheld"
+    if type(name) is not str:
+        return None, "invalid"
+    return name, "ok"
+
+
+def _yaml_outcome_value(outcome: Any) -> tuple[Any, set[str]]:
+    """The value of a ``search.config_files.read_native_yaml_path`` outcome
+    (None when nothing was found) and its reasons.
+
+    Any outcome but ``success`` with a well-typed sealed envelope (the
+    reader fails closed on a failed or unsanitized read) is
+    ``configuration_files_unavailable``; a file, include or package not
+    read is ``configuration_files_partial`` (it may hide an item).
+    """
+
+    data = outcome.get("data") if type(outcome) is dict and outcome.get("success") is True else None
+    if (type(data) is not dict or type(data.get("not_read")) is not list
+            or type(data.get("limitations")) is not list
+            or not all(type(name) is str for name in (*data["not_read"], *data["limitations"]))):
+        return None, {"configuration_files_unavailable"}
+    reasons: set[str] = set()
+    if (set(data["not_read"]) & _YAML_INCOMPLETE
+            or any(limitation not in _YAML_WHOLE_LIMITATIONS for limitation in data["limitations"])):
+        reasons.add("configuration_files_partial")
+    return (data.get("value") if data.get("found") is True else None), reasons
+
+
+def project_yaml_helpers(helper_type: str, outcome: Any) -> tuple[list[tuple[str, str | None, str]], set[str]]:
+    """HAMCP-676: one YAML helper domain's ``(id, name, name_state)`` items
+    from a ``search.config_files.read_native_yaml_path`` outcome, and its
+    reasons.
+
+    Only the ids and names leave; every setting stays in the outcome. Any
+    outcome but ``success`` with a well-typed sealed envelope (the reader
+    fails closed on a failed or unsanitized read) is
+    ``configuration_files_unavailable``; a file, include or package not read
+    is ``configuration_files_partial``. A key that is not a slug, or an item
+    that is not a mapping (or null, for a keyed domain), is dropped
+    (``malformed_rows``). A zone list item is named by its 1-based position
+    (``position-00001``), as Core gives a YAML zone no id.
+    """
+
+    value, reasons = _yaml_outcome_value(outcome)
+    if value is None:
+        return [], reasons
+    if helper_type == "zone":
+        listed = value if type(value) is list else [value]
+        entries = [(f"position-{at:05d}", conf) for at, conf in enumerate(listed, 1)]
+    elif type(value) is dict:
+        entries = []
+        for key, conf in value.items():
+            if type(key) is not str or c.YAML_HELPER_ID.fullmatch(key) is None:
+                reasons.add("malformed_rows")
+                continue
+            entries.append((key, conf))
+    else:
+        return [], reasons | {"malformed_rows"}
+    items = []
+    for item_id, conf in entries:
+        withheld = type(conf) is str and REDACTION_MARKER.fullmatch(conf) is not None
+        if not (withheld or type(conf) is dict or (conf is None and helper_type != "zone")):
+            reasons.add("malformed_rows")
+            continue
+        items.append((item_id, *_yaml_name(conf)))
+    return items, reasons
+
+
+def _yaml_scene_id(value: Any) -> str | None:
+    # Core's ``cv.string`` on a scene's ``id``: a scalar becomes its text.
+    if value is None or type(value) not in (str, int, float, bool):
+        return None
+    return str(value)
+
+
+def project_yaml_scenes(outcome: Any, config_id: str) -> tuple[list[dict], set[str]]:
+    """HAMCP-681: the ``scene:`` items whose ``id`` is ``config_id``, from a
+    ``search.config_files.read_native_yaml_path`` outcome, and its reasons.
+
+    Core 2026.11.3 ``scene/__init__.py`` ``_hass_domain_validator``: an item
+    with no ``platform`` is one scene, an item of the ``homeassistant``
+    platform lists its scenes under ``states``, and any other platform's
+    item is not a YAML scene. The outcome's reasons are
+    ``_yaml_outcome_value``'s.
+    """
+
+    value, reasons = _yaml_outcome_value(outcome)
+    if value is None:
+        return [], reasons
+    matches = []
+    for item in value if type(value) is list else [value]:
+        if type(item) is not dict:
+            continue
+        platform = item.get("platform")
+        if platform is None:
+            scenes = [item]
+        elif platform == "homeassistant":
+            states = item.get("states")
+            scenes = states if type(states) is list else [states]
+        else:
+            continue
+        matches.extend(scene for scene in scenes
+                       if type(scene) is dict and _yaml_scene_id(scene.get("id")) == config_id)
+    return matches, reasons
+
+
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
 _SLASHES = "/\\"
 # WHATWG URL parsing drops tabs and newlines anywhere and C0 controls and
@@ -299,21 +426,46 @@ def project_zone(row: dict) -> tuple[dict[str, Any], list[str], set[str]]:
             sorted(invalid), {"member_list_truncated"} if persons_capped or trackers_capped else set())
 
 
-def project_todo_list(row: dict) -> tuple[dict[str, Any], list[str]]:
-    """A ``todo.*`` state row's allowlisted attributes and sorted invalid
-    names. The state (the open item count) is never read."""
+# HAMCP-679: a to-do list's state is Core's count of its ``needs_action``
+# items as decimal text, or Core's ``unknown`` / ``unavailable``.
+_TODO_OPEN_COUNT = re.compile(r"[0-9]{1,9}\Z")
+_TODO_STATE_REASONS = {"unknown": "state_unknown", "unavailable": "state_unavailable"}
 
+
+def _todo_state(row: dict, invalid: list[str]) -> tuple[int | None, str | None]:
+    """``(state, state_reason)``: the open count as an int; ``unknown`` and
+    ``unavailable`` are null with their own reason (architect, 2026-12-11);
+    any other value is withheld and named ``state``."""
+
+    value = row.get("state")
+    if type(value) is str:
+        if _TODO_OPEN_COUNT.match(value):
+            return int(value), None
+        if value in _TODO_STATE_REASONS:
+            return None, _TODO_STATE_REASONS[value]
+    invalid.append("state")
+    return None, None
+
+
+def project_todo_list(row: dict) -> tuple[dict[str, Any], list[str]]:
+    """A ``todo.*`` state row's allowlisted attributes, its state (the open
+    item count, HAMCP-679) with its ``state_reason``, and sorted invalid
+    names."""
+
+    invalid: list[str] = []
+    state, state_reason = _todo_state(row, invalid)
     attributes = row.get("attributes")
     if attributes is INVALID or type(attributes) is not dict:
-        return {"name": None, "icon": None, "supported_features": None}, ["attributes"]
-    invalid: list[str] = []
+        return ({"name": None, "icon": None, "supported_features": None, "state": state,
+                 "state_reason": state_reason}, sorted({*invalid, "attributes"}))
     name = _optional_str(attributes, "friendly_name", "name", invalid)
     icon = _optional_str(attributes, "icon", "icon", invalid)
     features = attributes.get("supported_features")
     if features is not None and type(features) is not int:
         invalid.append("supported_features")
         features = None
-    return {"name": name, "icon": icon, "supported_features": features}, sorted(invalid)
+    return ({"name": name, "icon": icon, "supported_features": features, "state": state,
+             "state_reason": state_reason}, sorted(invalid))
 
 
 def _optional_bool(row: dict, key: str, invalid: list[str]) -> bool | None:
@@ -549,7 +701,7 @@ def todo_item_identity(position: int, item: Any) -> str:
     then the first 8 hex characters of a SHA-256 of its ``uid`` (its
     summary when it has none), so Core's order is kept and an item added,
     removed or replaced changes the set the cursor binds. The ``uid`` is
-    never returned."""
+    also returned as its own field (HAMCP-679)."""
 
     basis = ""
     if item is not INVALID:
@@ -561,21 +713,25 @@ def todo_item_identity(position: int, item: Any) -> str:
 
 def project_todo_item(item: Any) -> tuple[dict[str, Any], list[str], set[str]]:
     """HAMCP-645: one item's ``summary``, ``status``, ``due`` and
-    ``description``; a field of the wrong kind is withheld and named, and a
-    status Core does not define is withheld with ``unrecognized_item_status``."""
+    ``description``, and (HAMCP-679) Core's ``uid`` and ``completed`` time;
+    a field of the wrong kind is withheld and named, and a status Core does
+    not define is withheld with ``unrecognized_item_status``."""
 
     if item is INVALID:
-        return {"summary": None, "status": None, "due": None, "description": None}, ["item"], set()
+        return ({"summary": None, "status": None, "due": None, "description": None, "uid": None,
+                 "completed": None}, ["item"], set())
     invalid: list[str] = []
     own: set[str] = set()
-    fields = {key: _optional_str(item, key, key, invalid) for key in ("summary", "due", "description")}
+    fields = {key: _optional_str(item, key, key, invalid)
+              for key in ("summary", "due", "description", "uid", "completed")}
     status = item.get("status")
     if status is not None and not (type(status) is str and status in c.core.TODO_STATUSES):
         own.add("unrecognized_item_status")
         status = None
     fields["status"] = status
     return {"summary": fields["summary"], "status": fields["status"], "due": fields["due"],
-            "description": fields["description"]}, sorted(invalid), own
+            "description": fields["description"], "uid": fields["uid"],
+            "completed": fields["completed"]}, sorted(invalid), own
 
 
 def calendar_event_identity(position: int, event: Any) -> str:
@@ -583,7 +739,7 @@ def calendar_event_identity(position: int, event: Any) -> str:
     then the first 8 hex characters of a SHA-256 of its ``uid`` (its summary
     and start when it has none), so Core's order is kept and an event added,
     removed or replaced changes the set the cursor binds. The ``uid`` is
-    never returned."""
+    also returned as its own field (HAMCP-678)."""
 
     basis = ""
     if event is not INVALID:
@@ -611,17 +767,22 @@ def _calendar_time(event: dict, key: str, invalid: list[str]) -> tuple[str | Non
 def project_calendar_event(event: Any) -> tuple[dict[str, Any], list[str], set[str]]:
     """HAMCP-645: one event's ``summary``, ``start``, ``end``, ``all_day``,
     ``description``, ``location`` and whether it ``recurring`` (a recurrence
-    rule or a recurrence id is set). The ``uid``, ``recurrence_id`` and rule
-    text are not returned. A field of the wrong kind is withheld and named."""
+    rule or a recurrence id is set). HAMCP-678: also Core's ``uid``,
+    ``rrule``, ``recurrence_id`` and ``status`` as Core sent them (``status``
+    is not filtered to Core's current values). A field of the wrong kind is
+    withheld and named."""
 
     if event is INVALID:
         return {"summary": None, "start": None, "end": None, "all_day": None, "description": None,
-                "location": None, "recurring": None}, ["event"], set()
+                "location": None, "recurring": None, "uid": None, "rrule": None, "recurrence_id": None,
+                "status": None}, ["event"], set()
     invalid: list[str] = []
     start, all_day = _calendar_time(event, "start", invalid)
     end, _ = _calendar_time(event, "end", invalid)
-    fields = {key: _optional_str(event, key, key, invalid) for key in ("summary", "description", "location")}
+    fields = {key: _optional_str(event, key, key, invalid)
+              for key in ("summary", "description", "location", "uid", "rrule", "recurrence_id", "status")}
     recurring = bool(event.get("rrule")) or bool(event.get("recurrence_id"))
     return {"summary": fields["summary"], "start": start, "end": end, "all_day": all_day,
             "description": fields["description"], "location": fields["location"],
-            "recurring": recurring}, sorted(set(invalid)), set()
+            "recurring": recurring, "uid": fields["uid"], "rrule": fields["rrule"],
+            "recurrence_id": fields["recurrence_id"], "status": fields["status"]}, sorted(set(invalid)), set()

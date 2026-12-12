@@ -796,7 +796,7 @@ still enforces `surface_denied`, which is runtime-only process state with no
 journal field, so CI cannot see it. The signed registry still gates runtime
 admission. Local mode limit: `LANE_CORES` and `PREDECESSORS` in the
 `scripts/core_*_local.py` lanes do not name a Core until the registry signs it, so
-a rotated-but-unsigned current such as 2026.12.1 is not a local-mode Core there.
+a rotated-but-unsigned current such as 2026.12.2 is not a local-mode Core there.
 
 Disable **Automated Core release evidence** in Actions to stop detection. Manual
 binding PRs and the existing signing runbook remain available. Preparation no

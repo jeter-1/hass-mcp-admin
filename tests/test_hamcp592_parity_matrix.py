@@ -345,19 +345,24 @@ DEVICE_SINGLE = {
     **{key: (f"data.{key}", PARITY) for key in ("queried_by", "queried_entity_id")},
     "success": (None, ENVELOPE),
 }
+# HAMCP-677 (2.17.0 B2): ieee_address and node_id are on every native row;
+# delegated omits both for this Matter device (the derivation is pinned in
+# test_hamcp677_device_identifiers).
 DEVICE_SINGLE_NATIVE_ONLY = {f"data.{key}" for key in (
     "count", "returned", "total", "truncated", "has_more", "next_cursor", "page_limit_reason",
-    "errors")} | {"data.devices[].area_id"}
+    "errors")} | {"data.devices[].area_id", "data.devices[].ieee_address", "data.devices[].node_id"}
 DEVICE_LIST = {
     "devices[].device_id": ("data.devices[].id", PARITY),
     "devices[].area_id": ("data.devices[].effective_area_id", PARITY),
     **{f"devices[].{key}": (f"data.devices[].{key}", PARITY)
        for key in ("name", "manufacturer", "model", "sw_version", "integration_sources",
                    "integration_type", "via_device_id")},
+    # HAMCP-677 (2.17.0 B2): native serves the delegated ieee_address.
+    "devices[].ieee_address": ("data.devices[].ieee_address", PARITY),
     "count": ("data.count", PARITY),
     "has_more": ("data.has_more", PARITY),
     "total_count": ("data.total", PARITY),
-    **rows("integration_diagnostics", "devices[].ieee_address", "devices[].friendly_name",
+    **rows("integration_diagnostics", "devices[].friendly_name",
            "devices[].mqtt_topic_hint", "bridge.device_id", "bridge.ieee_address", "bridge.name"),
     **{key: (f"data.{key}", PARITY)
        for key in ("total_devices", "integration_filter", "filters", "detail_level")},
@@ -367,7 +372,9 @@ DEVICE_LIST = {
 }
 DEVICE_LIST_NATIVE_ONLY = {f"data.{key}" for key in (
     "returned", "truncated", "next_cursor", "page_limit_reason")} | {
-    "data.devices[].disabled_by", "data.devices[].area_id"}
+    "data.devices[].disabled_by", "data.devices[].area_id",
+    # HAMCP-677: zwave_js node_id; the delegated fixture has no zwave_js row.
+    "data.devices[].node_id"}
 DEVICE_INPUTS = {
     **{(key, "any"): (key, PARITY) for key in (
         "device_id", "entity_id", "area_id", "integration", "manufacturer", "detail_level")},

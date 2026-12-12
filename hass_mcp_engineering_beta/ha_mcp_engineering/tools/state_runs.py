@@ -113,9 +113,10 @@ class StateRunsTool(Tool):
             contracts.validate_arguments(arguments)
         except contracts.StateRunsError as error:
             # The refused value is never reflected; a long window states only
-            # its source's limit.
+            # its source's limit, and an invalid argument only its closed
+            # parameter name (HAMCP-707).
             refusal = error if error.reason == "window_too_large" else contracts.StateRunsError(
-                "invalid_arguments")
+                "invalid_arguments", parameter=error.details.get("parameter"))
 
             async def invalid():
                 raise refusal

@@ -180,6 +180,8 @@ class RC1PublicContractTests(unittest.TestCase):
         schemas = without_hamcp673_schema_changes(self, schemas)
         from hamcp582_descriptor_changes import without_hamcp582_schema_changes  # + HAMCP-582
         schemas = without_hamcp582_schema_changes(self, schemas)
+        from hamcp710_descriptor_changes import without_hamcp710_schema_changes  # + HAMCP-710
+        schemas = without_hamcp710_schema_changes(self, schemas)
         from hamcp592_descriptor_changes import without_hamcp592_schema_changes  # + HAMCP-592
         schemas = without_hamcp592_schema_changes(self, schemas)
         from hamcp425_descriptor_changes import without_hamcp425_schema_changes  # + HAMCP-425
@@ -346,7 +348,7 @@ class RC1PublicContractTests(unittest.TestCase):
                 "policy_id": "bounded_entity_state_search",
                 "capability": "broad_entity_search",
                 "access": "read",
-                "justification": "Bounded entity discovery requires one read-only Home Assistant state inventory while Standard HA MCP delegation is unavailable.",
+                "justification": "Bounded entity discovery reads one read-only Home Assistant state inventory; no reviewed delegated provider supplies this search.",
             },
         )
         self.assertEqual(

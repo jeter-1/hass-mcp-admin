@@ -649,6 +649,10 @@ SANITIZER_SITES = {
     ("marketplace_inventory.py", "sanitize_records", "sanitize_untrusted_data"): (1, "delegated"),
     # HAMCP-591: the native list reads (list_scenes, list_labels, list_categories, list_groups) sanitize each id and page value.
     ("native_reads/service.py", "_Cleaner.__call__", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-681 (Codex R1-02): get_scene_config checks the whole stored body
+    # with the known secrets before it may be hashed; the result is a reason,
+    # never a value in the reply.
+    ("native_reads/service.py", "_scene_hash_withheld", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-598 (D17): the native ha_search body source shows an automation or
     # script id, alias or key only when the global sanitizer leaves it unchanged.
     # Family "delegated": the text reaches the ha_search reply (search/reply.py,
@@ -705,6 +709,9 @@ SANITIZER_SITES = {
     # the listeners at the one reply exit (same family as get_blueprint's reply: Core
     # content shown to the caller, not a log line).
     ("tools/compatibility.py", "_redact_template_reply", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-710 (R714-01): render_template's failure-path warnings, screened whole
+    # before the cut (same family: Core content shown to the caller).
+    ("tools/compatibility.py", "_template_rejection_details.screened", "sanitize_untrusted_data"): (1, "analysis"),
     ("tools/governance.py", "_identifier_is_safe", "sanitize_untrusted_data"): (1, "identifier"),
     ("trace_normalization.py", "fetch_normalized_trace_list", "sanitize_untrusted_data"): (1, "analysis"),
     ("trace_normalization.py", "sanitize_trace_detail", "sanitize_untrusted_data"): (1, "analysis"),

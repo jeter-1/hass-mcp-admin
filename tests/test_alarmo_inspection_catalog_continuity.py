@@ -124,7 +124,13 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                                                           "ha_get_skill_guide"})  # + HAMCP-640 (D28; native)
         # HAMCP-690 (D77): the held read canary is retired, the only removal.
         self.assertEqual(set(expected) - set(actual), {"run_held_read_canary"})
-        # HAMCP-673 is undone first: it is the newest change to list_devices.
+        # HAMCP-680 is undone first: it is the newest change to get_automation_config.
+        from hamcp680_descriptor_changes import without_hamcp680_descriptor_changes  # + HAMCP-680
+        actual = without_hamcp680_descriptor_changes(self, actual)
+        # HAMCP-677 is undone next: it is the newest change to list_devices.
+        from hamcp677_descriptor_changes import without_hamcp677_descriptor_changes  # + HAMCP-677
+        actual = without_hamcp677_descriptor_changes(self, actual)
+        # HAMCP-673 is undone next: it was the newest change to list_devices before 677.
         from hamcp673_descriptor_changes import without_hamcp673_descriptor_changes  # + HAMCP-673
         actual = without_hamcp673_descriptor_changes(self, actual)
         # HAMCP-640 is undone next: it is the newest change to its two dashboard tools.
@@ -139,6 +145,9 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-582 is undone next: it is newer than every other change to its two tools.
         from hamcp582_descriptor_changes import without_hamcp582_descriptor_changes  # + HAMCP-582
         actual = without_hamcp582_descriptor_changes(self, actual)
+        # HAMCP-710 is undone next: it is the newest change to render_template.
+        from hamcp710_descriptor_changes import without_hamcp710_descriptor_changes  # + HAMCP-710
+        actual = without_hamcp710_descriptor_changes(self, actual)
         # HAMCP-592 is undone next: it is newer than every other change to its two tools.
         from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
         actual = without_hamcp592_descriptor_changes(self, actual)

@@ -174,7 +174,13 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_scene_config",  # + HAMCP-645
                           "ha_config_get_yaml",  # + HAMCP-642
                           "ha_get_skill_guide"})  # + HAMCP-640 (D28)
-        # HAMCP-673 is undone first: it is the newest change to list_devices.
+        # HAMCP-680 is undone first: it is the newest change to get_automation_config.
+        from hamcp680_descriptor_changes import without_hamcp680_descriptor_changes  # + HAMCP-680
+        current = without_hamcp680_descriptor_changes(self, current)
+        # HAMCP-677 is undone next: it is the newest change to list_devices.
+        from hamcp677_descriptor_changes import without_hamcp677_descriptor_changes  # + HAMCP-677
+        current = without_hamcp677_descriptor_changes(self, current)
+        # HAMCP-673 is undone next: it was the newest change to list_devices before 677.
         from hamcp673_descriptor_changes import without_hamcp673_descriptor_changes  # + HAMCP-673
         current = without_hamcp673_descriptor_changes(self, current)
         # HAMCP-640 is undone next: it is the newest change to its two dashboard tools.
@@ -189,6 +195,9 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-582 is undone next: it is newer than every other change to its two tools.
         from hamcp582_descriptor_changes import without_hamcp582_descriptor_changes  # + HAMCP-582
         current = without_hamcp582_descriptor_changes(self, current)
+        # HAMCP-710 is undone next: it is the newest change to render_template.
+        from hamcp710_descriptor_changes import without_hamcp710_descriptor_changes  # + HAMCP-710
+        current = without_hamcp710_descriptor_changes(self, current)
         # HAMCP-592 is undone next: it is newer than every other change to its two tools.
         from hamcp592_descriptor_changes import without_hamcp592_descriptor_changes  # + HAMCP-592
         current = without_hamcp592_descriptor_changes(self, current)

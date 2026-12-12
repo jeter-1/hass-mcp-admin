@@ -774,7 +774,7 @@ class DirectHaImpactProvider(EngineeringEvidenceProvider):
             elif item is None:
                 completeness = "not_supported"
                 warnings = [
-                    f"Reliable {source_type} configuration inspection is not supported by this beta."
+                    f"The dependency index does not supply {source_type} configuration for this analysis."
                 ]
                 failed = 0
                 duration = 0.0
