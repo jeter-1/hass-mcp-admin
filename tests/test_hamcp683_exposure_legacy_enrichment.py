@@ -449,6 +449,80 @@ class GuardTests(HouseBase):
         self.assertEqual((rows[LAMP]["labels"], rows[STRIP]["labels"], rows[GROUP]["labels"]), ([NIGHT], None, None))
 
 
+READ_COVERAGE = {"source": "entity_registry", "legacy_yaml_exposure": "read",
+                 "entities_without_registry_entry": "listed_when_exposed",
+                 "should_expose_false_outside_registry": "not_read"}
+# A failed legacy read: the values 2.15 disclosed when the list was never sent.
+UNREAD_COVERAGE = {"source": "entity_registry", "legacy_yaml_exposure": "not_read",
+                   "entities_without_registry_entry": "not_listed",
+                   "should_expose_false_outside_registry": "not_read"}
+LEGACY_FAILURES = (
+    ("not_admin", AuthorizationError(), "legacy_exposure_admin_required"),
+    ("raised", RuntimeError("synthetic"), "legacy_exposure_unavailable"),
+    ("not_a_mapping", ["not", "a", "mapping"], "legacy_exposure_unavailable"),
+    ("over_bound", {"exposed_entities": {f"light.synthetic_{index}": {"conversation": True}
+                                         for index in range(core.MAX_ITEMS + 1)}}, "legacy_exposure_unavailable"),
+)
+DRIFT_NEEDLE = "synthetic_drift_677"
+LEGACY_DRIFTS = (
+    ("unknown_assistant", {"exposed_entities": {**copy.deepcopy(LEGACY),
+                                                YAML: {"conversation": True, f"{DRIFT_NEEDLE}.assistant": True}}}),
+    ("extra_top_level_key", {"exposed_entities": copy.deepcopy(LEGACY), DRIFT_NEEDLE: 1}),
+)
+
+
+class LegacyOutcomeTests(HouseBase):
+    """Cursor #712 r1: coverage (R712-01) and partial reasons (R712-02)
+    follow this call's legacy read, not a fixed banner."""
+
+    async def test_a_failed_legacy_read_says_it_was_not_read_and_keeps_registry_rows(self):
+        for label, failure, reason in LEGACY_FAILURES:
+            with self.subTest(failure=label):
+                self.values[EXPOSE_LIST] = failure
+                reply = await self.report()
+                rows = self.rows(reply)
+                self.assertEqual(reply["coverage"], UNREAD_COVERAGE)
+                self.assertNotIn(YAML, json.dumps(reply))
+                self.assertEqual(reply["total"], 6)
+                self.assertIs(rows[LAMP]["exposed_to"]["conversation"], True)
+                self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", [reason]))
+
+    async def test_a_read_legacy_list_keeps_the_read_coverage_even_when_drifted(self):
+        for label, payload in (("clean", {"exposed_entities": copy.deepcopy(LEGACY)}), *LEGACY_DRIFTS):
+            with self.subTest(payload=label):
+                self.values[EXPOSE_LIST] = payload
+                self.assertEqual((await self.report())["coverage"], READ_COVERAGE)
+
+    async def test_legacy_drift_makes_the_list_partial_and_keeps_known_values(self):
+        for label, payload in LEGACY_DRIFTS:
+            with self.subTest(payload=label):
+                self.values[EXPOSE_LIST] = payload
+                reply = await self.report()
+                self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("partial", ["field_drift"]))
+                self.assertEqual(self.rows(reply)[YAML]["exposed_to"], {**ALL_NONE, "conversation": True})
+                self.assertNotIn(DRIFT_NEEDLE, json.dumps(reply))
+
+    async def test_legacy_drift_makes_an_unregistered_get_partial_and_keeps_known_values(self):
+        for label, payload in LEGACY_DRIFTS:
+            with self.subTest(payload=label):
+                self.values[EXPOSE_LIST] = payload
+                reply = await self.read(YAML)
+                self.assertEqual((reply["completeness"], reply["partial_reasons"]),
+                                 ("partial", ["field_drift", "not_in_entity_registry"]))
+                self.assertEqual(reply["exposed_to"], {**ALL_NONE, "conversation": True})
+                self.assertEqual(reply["invalid_fields"], [])
+                self.assertNotIn(DRIFT_NEEDLE, json.dumps(reply))
+
+    async def test_a_registered_get_reads_no_legacy_list_so_its_drift_does_not_apply(self):
+        for label, payload in LEGACY_DRIFTS:
+            with self.subTest(payload=label):
+                self.calls.clear()
+                self.values[EXPOSE_LIST] = payload
+                reply = await self.read(LAMP)
+                self.assertNotIn(EXPOSE_LIST, self.frames())
+                self.assertEqual((reply["completeness"], reply["partial_reasons"]), ("complete", []))
+
+
 class ProjectionGuardTests(unittest.TestCase):
     """``core_reads.project_exposed_entities``: each drift is named."""
 
