@@ -39,7 +39,7 @@ from tests.test_hamcp591_native_zones_todo import (  # noqa: E402
     STATES, TODO_ITEMS, TodoBase, item, state,
 )
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
-from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
+from ha_mcp_engineering.native_reads import contracts, projections, service  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search import core_reads  # noqa: E402
 
@@ -265,6 +265,15 @@ class TodoListFields(TodoBase):
                 self.assertEqual((row["state"], row["state_reason"]), (None, None))
                 self.assertIn("state", row["invalid_fields"])
                 self.assertIn("field_drift", reply["partial_reasons"])
+
+    def test_a_bad_state_is_still_named_when_the_attributes_are_withheld(self):
+        for attributes in (core_reads.INVALID, "synthetic"):
+            with self.subTest(attributes=attributes):
+                fields, invalid = projections.project_todo_list({"state": "synthetic", "attributes": attributes})
+                self.assertEqual(invalid, ["attributes", "state"])
+                self.assertEqual((fields["state"], fields["state_reason"]), (None, None))
+                fields, invalid = projections.project_todo_list({"state": "3", "attributes": attributes})
+                self.assertEqual((invalid, fields["state"]), (["attributes"], 3))
 
     async def test_a_wrong_kind_uid_or_completed_is_withheld_and_named(self):
         self.values[TODO_ITEMS]["todo.synthetic_chores"]["items"][0].update(uid=7, completed=["2026"])
