@@ -62,6 +62,8 @@ ROUTE_TEMPLATES = frozenset({
     "/config/scene/config/{}",
     "/config/script/config/{}",
     "/core/logs",
+    "/diagnostics/config_entry/{}",
+    "/diagnostics/config_entry/{}/device/{}",
     "/history/period/{}",
     "/logbook/{}",
     "/services",

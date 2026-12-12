@@ -412,32 +412,41 @@ class WebhookReachabilityTests(unittest.TestCase):
                 self.assertIn(
                     template.split("/")[1],
                     # HAMCP-131 adds the fixed Supervisor /core/logs route;
-                    # HAMCP-645 adds the Core REST /calendars/{} events read.
-                    {"addons", "calendars", "config", "core", "events", "history", "logbook",
-                     "services", "states", "template"},
+                    # HAMCP-645 adds the Core REST /calendars/{} events read;
+                    # HAMCP-711 adds the two admin diagnostics downloads (D21).
+                    {"addons", "calendars", "config", "core", "diagnostics", "events",
+                     "history", "logbook", "services", "states", "template"},
                 )
 
     def test_crafted_ids_never_reach_a_webhook_or_another_route(self):
         kinds_for = {"/states/{}": "entity_id", "/history/period/{}": "timestamp",
                      "/logbook/{}": "timestamp"}
+        # HAMCP-711: a template with several values gets each crafted value in
+        # every position in turn, with an inert identifier in the others.
+        filler = "0123456789abcdef0123456789abcdef"
         for template in sorted(ROUTE_TEMPLATES):
-            if "{}" not in template:
-                continue
+            count = template.count("{}")
             kind = kinds_for.get(template, "identifier")
-            for value in self.WEBHOOK_IDS + TRAVERSAL_IDS:
-                with self.subTest(template=template, value=value):
-                    try:
-                        route = rest_path(template, value, kinds=(kind,))
-                    except UnsafeRequestPathError:
-                        continue
-                    # Only a value that is one inert segment gets this far.
-                    url = request_url(API_URL, route)
-                    self.assertEqual(
-                        url.parts[:-1],
-                        ("/", "core", "api", *template.split("/")[1:-1]),
-                    )
-                    self.assertEqual(url.parts[-1], value)
-                    self.assertNotIn("webhook", url.parts[3:-1])
+            segments = template.split("/")[1:]
+            holes = [i for i, segment in enumerate(segments) if segment == "{}"]
+            for position in range(count):
+                for value in self.WEBHOOK_IDS + TRAVERSAL_IDS:
+                    with self.subTest(template=template, position=position, value=value):
+                        values = [filler] * count
+                        values[position] = value
+                        try:
+                            route = rest_path(template, *values, kinds=(kind,) * count)
+                        except UnsafeRequestPathError:
+                            continue
+                        # Only a value that is one inert segment gets this far.
+                        url = request_url(API_URL, route)
+                        expected = list(segments)
+                        for hole, item in zip(holes, values):
+                            expected[hole] = item
+                        self.assertEqual(url.parts, ("/", "core", "api", *expected))
+                        self.assertEqual(url.parts[3 + holes[position]], value)
+                        self.assertNotIn("webhook", [
+                            part for i, part in enumerate(url.parts[3:]) if i not in holes])
 
     def test_webhook_ids_send_no_request_through_the_client(self):
         factory = CountingSessionFactory()

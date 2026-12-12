@@ -61,6 +61,7 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     SCRIPT_TRACE_PROFILE,
     SECURITY_METADATA_PROFILE,
     STORAGE_HELPER_CONFIGURATION_PROFILE,  # HAMCP-346
+    INTEGRATION_DIAGNOSTICS_PROFILE,  # HAMCP-711
     f3_entry_admission_profiles,
 )
 
@@ -296,7 +297,9 @@ class Seam3AdmissionCoverageTests(unittest.TestCase):
              # HAMCP-231: direct typed read, never an F3 identity.
              THREAD_MATTER_TOPOLOGY_PROFILE,
              # HAMCP-346: dormant storage-helper settings updates.
-             STORAGE_HELPER_CONFIGURATION_PROFILE},
+             STORAGE_HELPER_CONFIGURATION_PROFILE,
+             # HAMCP-711: direct opt-in read, never an F3 identity.
+             INTEGRATION_DIAGNOSTICS_PROFILE},
         )
         expected = {
             "delete_automation_configuration": (CONFIGURATION_DELETE_PROFILE,),

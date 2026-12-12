@@ -64,6 +64,7 @@ from ..entity_ids import STRICT_ENTITY_ID
 from ..logging_config import get_logger
 from ..mcp_server import create_mcp_server
 from ..models.responses import FailureResponse, dump_json
+from ..native_reads import contracts as native_contracts, diagnostics as native_diagnostics
 from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
 from ..sanitization import REDACTION_MARKER, ReferenceMarkerRegistry, sanitize_untrusted_data
@@ -167,13 +168,22 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
     ``paging.fill_page``'s fixed reply keys (None: none).
     """
 
+    reply = _list_reply(codec, fingerprint, position, rows, limit=limit, row_key=row_key,
+                        identity=identity, category=category, extra=extra)
+    return dump(reply, limit=SETTINGS.response_size_limit)
+
+
+def _list_reply(codec, fingerprint, position, rows, *, limit, row_key, identity, category,
+                extra=None) -> dict:
+    """``_list_page``'s reply before it is rendered (HAMCP-711 sizes it first)."""
+
     paging.identity_keys(rows, identity, lambda: HomeAssistantApiError(
         details={"endpoint_category": category, "status": "malformed_response"}
     ))
     rows = sorted(rows, key=lambda row: row[identity])
     digest = paging.set_digest(codec, [row[identity] for row in rows])
     offset = position.require_set(codec, digest, len(rows))
-    reply = paging.fill_page(
+    return paging.fill_page(
         rows[offset : offset + max(1, limit)],
         codec=codec,
         query=fingerprint,
@@ -185,7 +195,6 @@ def _list_page(codec, fingerprint, position, rows, *, limit, row_key, identity, 
         budget=SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS,
         extra=extra,
     )
-    return dump(reply, limit=SETTINGS.response_size_limit)
 
 
 # ---------------------------------------------------------------------------
@@ -2940,7 +2949,9 @@ def _device_registry_malformed() -> HomeAssistantApiError:
 
 
 def _device_arguments(query, device_id, entity_id, area_id, integration, manufacturer,
-                      detail_level, include_matter_diagnostics=False, cursor="") -> str:
+                      detail_level, include_matter_diagnostics=False, cursor="",
+                      include_diagnostics=False, diagnostics_path="", diagnostics_offset=0,
+                      diagnostics_limit=None) -> str:
     """Refuse a bad shape or combination before any Core read; the integration."""
 
     def text(value: Any) -> bool:
@@ -2960,6 +2971,16 @@ def _device_arguments(query, device_id, entity_id, area_id, integration, manufac
         raise _refuse("detail_level", "not_a_detail_level")
     if type(include_matter_diagnostics) is not bool:
         raise _refuse("include_matter_diagnostics", "invalid")
+    # HAMCP-711 (D21): JSON types only, never a coerced form.
+    if type(include_diagnostics) is not bool:
+        raise _refuse("include_diagnostics", "invalid")
+    if type(diagnostics_path) is not str or not native_contracts.DIAGNOSTICS_PATH.fullmatch(diagnostics_path):
+        raise _refuse("diagnostics_path", "invalid")
+    for field, value, low in (("diagnostics_offset", diagnostics_offset, 0),
+                              ("diagnostics_limit", diagnostics_limit, 1)):
+        if (value is not None or field == "diagnostics_offset") and not (
+                type(value) is int and low <= value <= native_contracts.MAX_DIAGNOSTICS_OFFSET):
+            raise _refuse(field, "invalid")
     if device_id and entity_id:
         raise _refuse("entity_id", "exclusive_with_device_id")
     if device_id or entity_id:
@@ -2970,6 +2991,15 @@ def _device_arguments(query, device_id, entity_id, area_id, integration, manufac
     if include_matter_diagnostics and (not (device_id or entity_id) or cursor):
         # HAMCP-673 (D32): one node per call, named exactly; never a page or a list.
         raise _refuse("include_matter_diagnostics", "requires_exact_lookup")
+    if not include_diagnostics:
+        for field, value in (("diagnostics_path", diagnostics_path),
+                             ("diagnostics_offset", diagnostics_offset),
+                             ("diagnostics_limit", diagnostics_limit)):
+            if value not in ("", 0, None):
+                raise _refuse(field, "requires_include_diagnostics")
+    elif not (device_id or entity_id) or cursor:
+        # HAMCP-711 (D21): one device per call, named exactly, as HAMCP-673.
+        raise _refuse("include_diagnostics", "requires_exact_lookup")
     return normalized
 
 
@@ -3015,6 +3045,41 @@ async def _matter_diagnostics(target: dict | None) -> dict:
         block["partial"] = list(result.partial)
         block["dropped"] = result.dropped
     return block
+
+
+async def _device_diagnostics(target: dict | None, *, path: str, offset: int, limit: int | None,
+                              room: int) -> dict:
+    """HAMCP-711 (D21): the opt-in Core diagnostics download for one device.
+
+    The config entry is the device's only one, else its
+    ``primary_config_entry`` when that is one of them; otherwise nothing is
+    read and the block is ``not_applicable``. One REST read through the
+    reviewed ``native_reads.diagnostics.read_block``, at most ``room`` long.
+    """
+
+    def not_applicable(reason: str, entry_id: str | None = None) -> dict:
+        return {"status": "not_applicable", "reason": reason, "entry_id": entry_id,
+                "device_id": None if target is None else target["id"], "sources": []}
+
+    if target is None:
+        return not_applicable("device_not_found")
+    entries = _device_config_entries(target)
+    primary = target.get("primary_config_entry")
+    if len(entries) == 1:
+        entry_id = entries[0]
+    elif isinstance(primary, str) and primary in entries:
+        entry_id = primary
+    else:
+        return not_applicable("config_entry_ambiguous" if entries else "no_config_entry")
+    # ``tools.search`` imports this module, so import late (as HAMCP-673).
+    from .search import SEARCH
+
+    if SEARCH.session_factory is None:
+        return native_diagnostics.unavailable("authority_unavailable", entry_id, target["id"])
+    return await native_diagnostics.read_block(
+        SEARCH.session_factory, entry_id, target["id"], path=path, offset=offset, limit=limit,
+        known_secrets=SEARCH.known_secrets, room=room, feature="list_devices",
+    )
 
 
 def _device_integration(device: dict) -> tuple[str, list[str]]:
@@ -3148,6 +3213,15 @@ async def list_devices(
     manufacturer: str = "",
     detail_level: Literal["summary", "full"] = "summary",
     include_matter_diagnostics: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
+    include_diagnostics: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
+    diagnostics_path: Annotated[Any, WithJsonSchema({"type": "string", "maxLength": 1024})] = "",
+    diagnostics_offset: Annotated[Any, WithJsonSchema({
+        "type": "integer", "minimum": 0, "maximum": native_contracts.MAX_DIAGNOSTICS_OFFSET,
+    })] = 0,
+    diagnostics_limit: Annotated[Any, WithJsonSchema({
+        "anyOf": [{"type": "integer", "minimum": 1,
+                   "maximum": native_contracts.MAX_DIAGNOSTICS_OFFSET}, {"type": "null"}],
+    })] = None,
 ) -> str:
     """The device registry (manufacturer, model, area, connections), with
     optional substring filter on name/manufacturer/model. Use this to find
@@ -3173,6 +3247,14 @@ async def list_devices(
     one Matter node: status complete, partial, unavailable (with reason) or
     not_applicable (not a Matter node or no such device), read once from
     Home Assistant's matter/node_diagnostics; Thread addresses are withheld.
+    include_diagnostics=true (an exact lookup only, refused with query,
+    filters or cursor) adds diagnostics: that device's Home Assistant
+    diagnostics download, from its only config entry or else its primary
+    one, read once. It needs an admin token: a non-admin token gives status
+    unavailable, reason admin_required. It is paged like
+    list_config_entries' diagnostics (diagnostics_path, diagnostics_offset,
+    diagnostics_limit); not_applicable names no_config_entry,
+    config_entry_ambiguous or device_not_found.
     Returns at most limit rows; total counts every match and truncated is
     true when more matched than were returned.
     Pages in device id order: pass next_cursor back as cursor, with the same
@@ -3181,7 +3263,8 @@ async def list_devices(
     one. A row too large for any page is named in omitted_ids."""
     integration = _device_arguments(
         query, device_id, entity_id, area_id, integration, manufacturer, detail_level,
-        include_matter_diagnostics, cursor,
+        include_matter_diagnostics, cursor, include_diagnostics, diagnostics_path,
+        diagnostics_offset, diagnostics_limit,
     )
     q = query.lower()
     lookup = bool(device_id or entity_id)
@@ -3215,10 +3298,27 @@ async def list_devices(
         }
         if include_matter_diagnostics:
             extra["matter_diagnostics"] = await _matter_diagnostics(target)
-        return _list_page(
-            codec, fingerprint, position, out, limit=limit,
-            row_key="devices", identity="id", category="device_registry", extra=extra,
+        if not include_diagnostics:
+            return _list_page(
+                codec, fingerprint, position, out, limit=limit,
+                row_key="devices", identity="id", category="device_registry", extra=extra,
+            )
+
+        def page(extra: dict) -> dict:
+            return _list_reply(codec, fingerprint, position, out, limit=limit, row_key="devices",
+                               identity="id", category="device_registry", extra=extra)
+
+        # HAMCP-711: the page is sized first; the block gets the room left.
+        budget = SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS
+        sizing = page(extra={**extra, "diagnostics": None})
+        extra["diagnostics"] = await _device_diagnostics(
+            target, path=diagnostics_path, offset=diagnostics_offset, limit=diagnostics_limit,
+            room=budget - _compact_size(sizing) + len("null"),
         )
+        reply = page(extra=extra)
+        if _compact_size(reply) > budget or reply["devices"] != sizing["devices"]:
+            raise paging.page_exceeds_limit("list_devices")
+        return dump(reply, limit=SETTINGS.response_size_limit)
     entities = None if entity_rows is None else _device_entities(entity_rows)
     out = []
     for d in devices:

@@ -1,0 +1,1330 @@
+"""HAMCP-711 (B11, J4): ``list_config_entries include_diagnostics``.
+
+ha-mcp's ``ha_get_integration`` returns a config entry's diagnostics with
+``diagnostics_data_path``, offset and limit; this is the native twin. Core
+2026.12.2 serves the download on REST only and only to an administrator
+(``diagnostics/__init__.py`` ``DownloadDiagnosticsView``, ``@http.require_admin``),
+so a non-admin token is the classified reason ``admin_required`` and a 404
+is ``diagnostics_not_available``. The whole payload is sanitized before any
+window of it is shown. The call holds ``core.integration_diagnostics_read``
+only when it opts in with an ``entry_id``, and the session sends only the
+diagnostics GET it declared. Synthetic values only.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
+
+from tests.test_hamcp591_native_lists import BUDGET, ID_SECRET, SECRET, Base, SyntheticRest  # noqa: E402
+from ha_mcp_engineering import paging  # noqa: E402
+from ha_mcp_engineering.clients import paths  # noqa: E402
+from ha_mcp_engineering.clients.rest import ExpectedHttpStatus  # noqa: E402
+from ha_mcp_engineering.clients.single_read import SINGLE_READ  # noqa: E402
+from ha_mcp_engineering.errors import (  # noqa: E402
+    AuthorizationError, ErrorCode, GovernanceError, HomeAssistantApiError, HomeAssistantTimeoutError,
+    HomeAssistantUnavailableError,
+)
+from ha_mcp_engineering.ha_core_readmission import profiles, routes, source  # noqa: E402
+from ha_mcp_engineering.ha_core_readmission.probe_profiles import CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE  # noqa: E402
+from ha_mcp_engineering.native_reads import contracts, diagnostics, service  # noqa: E402
+from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
+from ha_mcp_engineering.search.core_reads import ReadResult  # noqa: E402
+from ha_mcp_engineering.tools import compatibility  # noqa: E402
+from ha_mcp_engineering.tools import native_reads as tool_module  # noqa: E402
+from ha_mcp_engineering.tools.search import SEARCH  # noqa: E402
+from tests.test_hamcp592_device_reads import core_device, core_entity  # noqa: E402
+
+PROFILE = "core.integration_diagnostics_read"
+# Computed from this branch's compiled contract.  A change to the contract
+# text moves it (tests/test_hamcp329_298_profiles.py leaves the profile out of
+# its release-tip digest and points here).
+PINNED_FINGERPRINT = "sha256:f00c998db374ccf8b62f5af1b20c5fac4d78dd99ee05ab7c248b7f70815b1776"
+ENTRY = "01SYNTHETICENTRYAAAAAAAAAA"
+OTHER = "01SYNTHETICENTRYBBBBBBBBBB"
+DEVICE = "0123456789abcdef0123456789abcdef"
+ENTRY_ROUTE = f"/diagnostics/config_entry/{ENTRY}"
+DEVICE_ROUTE = f"/diagnostics/config_entry/{ENTRY}/device/{DEVICE}"
+TEMPLATES = frozenset({"/diagnostics/config_entry/{}", "/diagnostics/config_entry/{}/device/{}"})
+PASSWORD_NEEDLE = "synthetic-diagnostics-password-needle"
+ADMIN_CHECK = "auth/current_user"
+
+
+def current_user(is_admin):
+    # Core 2026.12.2 ``auth/current_user`` reply shape; synthetic values only.
+    return {"id": "0123456789abcdef0123456789abcdee", "name": "Synthetic caller", "is_owner": False,
+            "is_admin": is_admin, "credentials": [], "mfa_modules": []}
+
+
+def entry(entry_id, **extra):
+    row = {"entry_id": entry_id, "domain": "synthetic_integration", "title": f"Synthetic {entry_id[-3:]}",
+           "state": "loaded", "reason": None, "disabled_by": None, "source": "user"}
+    row.update(extra)
+    return row
+
+
+def payload(**data):
+    # Core 2026.12.2 ``_async_get_json_file_response`` top-level keys.
+    body = {
+        "home_assistant": {"installation_type": "Synthetic", "version": "2026.12.2"},
+        "custom_components": {},
+        "integration_manifest": {"domain": "synthetic_integration", "name": "Synthetic"},
+        "setup_times": {},
+        "data": data or {"entry": {"title": "Synthetic", "data": {"host": "**REDACTED**"}},
+                         "nodes": [{"node_id": index, "status": "alive"} for index in range(3)]},
+        "issues": [],
+    }
+    return body
+
+
+class DiagnosticsRest(SyntheticRest):
+    """``SyntheticRest`` that honours ``expected_statuses`` (an int value is
+    that HTTP status) and records the keyword arguments of every request."""
+
+    def __init__(self, values, calls):
+        super().__init__(values, calls)
+        self.kwargs: list = []
+        self.single_read: list = []
+
+    async def request(self, method, path, **kwargs):
+        self.kwargs.append(kwargs)
+        self.single_read.append(SINGLE_READ.get())
+        value = self.values.get(str(path))
+        if type(value) is int:
+            self.calls.append(("rest", method, str(path)))
+            if value in kwargs.get("expected_statuses", ()):
+                return ExpectedHttpStatus(value)
+            raise HomeAssistantApiError("synthetic status")
+        return await super().request(method, path, **kwargs)
+
+
+class DiagnosticsBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.rest = DiagnosticsRest(self.values, self.calls)
+        self.values["config_entries/get"] = [entry(ENTRY), entry(OTHER)]
+        self.values["logger/log_info"] = []
+        self.values[ENTRY_ROUTE] = payload()
+        # R713-02: the admin check every diagnostics read sends first.
+        self.values[ADMIN_CHECK] = current_user(True)
+        self.sessions: list = []
+
+    def factory(self, reads):
+        self.sessions.append(tuple(reads))
+        return super().factory(reads)
+
+    async def run_list(self, budget=BUDGET, **arguments):
+        request = contracts.validate_list_arguments(arguments, contracts.CONFIG_ENTRIES)
+        return await service.list_config_entries(request, session_factory=self.factory,
+                                                 known_secrets=(SECRET, ID_SECRET), codec=self.codec,
+                                                 budget=budget)
+
+    def rest_sent(self):
+        return [call[1:] for call in self.calls if call[0] == "rest"]
+
+    def assertRefused(self, reason, error):
+        self.assertIs(type(error.exception), GovernanceError)
+        self.assertEqual(error.exception.details, {"reason": reason})
+
+
+class ArgumentTests(unittest.TestCase):
+    def validate(self, **arguments):
+        return contracts.validate_list_arguments(arguments, contracts.CONFIG_ENTRIES)
+
+    def test_paths_are_json_pointers_and_nothing_else(self):
+        for path in ("", "/", "/data", "/data/nodes/0", "/data/a.b", "/data/a~1b", "/data/~0", "/data/ space"):
+            with self.subTest(path=path):
+                self.assertEqual(self.validate(include_diagnostics=True, diagnostics_path=path)
+                                 .get("diagnostics_path"), path)
+        for path in ("data", "/a~2", "/a~", "/a\x00", "/a\n", "/a\x7f", "/x" * 33, "/" + "a" * 1024, 7, ["/data"]):
+            with self.subTest(path=path), self.assertRaises(GovernanceError):
+                self.validate(include_diagnostics=True, diagnostics_path=path)
+
+    def test_offset_and_limit_are_bounded_integers(self):
+        top = contracts.MAX_DIAGNOSTICS_OFFSET
+        self.assertEqual(self.validate(diagnostics_offset=0).get("diagnostics_offset"), "0")
+        self.assertEqual(self.validate(diagnostics_offset=top).get("diagnostics_offset"), str(top))
+        self.assertEqual(self.validate(diagnostics_limit=1).get("diagnostics_limit"), "1")
+        self.assertEqual(self.validate(diagnostics_limit=top).get("diagnostics_limit"), str(top))
+        for name, value in (("diagnostics_offset", -1), ("diagnostics_offset", top + 1),
+                            ("diagnostics_limit", 0), ("diagnostics_limit", top + 1),
+                            ("diagnostics_offset", True), ("diagnostics_limit", False),
+                            ("diagnostics_offset", "1"), ("diagnostics_limit", 1.0)):
+            with self.subTest(name=name, value=value), self.assertRaises(GovernanceError):
+                self.validate(**{name: value})
+
+    def test_include_diagnostics_is_a_boolean(self):
+        self.assertEqual(self.validate(include_diagnostics=False).get("include_diagnostics"), "false")
+        for value in ("true", 1, 0):
+            with self.subTest(value=value), self.assertRaises(GovernanceError):
+                self.validate(include_diagnostics=value)
+
+    def test_the_offset_and_limit_patterns_never_match(self):
+        # Bounded filters are checked by type and range only; their pattern is a
+        # never-matching sentinel, so a string can never pass as a number.
+        self.assertIsNone(contracts.UNUSED.fullmatch(""))
+        self.assertIsNone(contracts.UNUSED.fullmatch("1"))
+
+    def test_device_id_grammar_is_core_random_uuid_hex(self):
+        self.assertEqual(core.diagnostics_arguments(ENTRY, DEVICE), (ENTRY, DEVICE))
+        self.assertEqual(core.diagnostics_arguments(ENTRY), (ENTRY, None))
+        for entry_id, device_id in ((ENTRY, DEVICE.upper()), (ENTRY, DEVICE[:-1]), (ENTRY, DEVICE + "0"),
+                                    (ENTRY, "../" + DEVICE[3:]), ("a/b", None), ("", None), (7, None),
+                                    (ENTRY, 7), ("a" * 65, None)):
+            with self.subTest(entry_id=entry_id, device_id=device_id), self.assertRaises(core.CoreReadError):
+                core.diagnostics_arguments(entry_id, device_id)
+
+
+class LeaseTests(unittest.TestCase):
+    def test_the_call_holds_the_profile_only_when_it_opts_in_with_an_entry(self):
+        plain = routes.static_tool_requirements("list_config_entries", {})
+        self.assertNotIn(PROFILE, plain)
+        self.assertEqual(routes.static_tool_requirements("list_config_entries",
+                                                         {"entry_id": ENTRY, "include_diagnostics": True}),
+                         (*plain, PROFILE))
+        for arguments in ({"include_diagnostics": True}, {"entry_id": ENTRY},
+                          {"entry_id": ENTRY, "include_diagnostics": False},
+                          {"entry_id": ENTRY, "include_diagnostics": "true"},
+                          {"entry_id": "", "include_diagnostics": True}, None):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(routes.static_tool_requirements("list_config_entries", arguments), plain)
+
+    def test_the_reads_name_only_the_diagnostics_profile_and_rest_get(self):
+        for name in ("config_entry_diagnostics", "device_diagnostics"):
+            read = core.READS[name]
+            with self.subTest(name=name):
+                self.assertEqual((read.transport, read.requirement, read.attested), ("rest", PROFILE, False))
+                self.assertTrue(read.command.startswith("GET /diagnostics/config_entry/"))
+                self.assertEqual(core.requirements_for((name,)), (PROFILE,))
+        self.assertEqual(core.REQUIREMENT_ORDER[-1], PROFILE)
+
+    def test_the_profile_is_a_runtime_inspection_profile_admitted_on_two_checks(self):
+        (profile,) = profiles.CORE_INTEGRATION_DIAGNOSTICS_PROFILES
+        self.assertIn(profile, profiles.CORE_RUNTIME_CAPABILITY_PROFILES)
+        self.assertEqual(profile.capability_id, PROFILE)
+        self.assertEqual(profile.capability_class.value, "integration_inspection_metadata_read")
+        self.assertEqual(profile.adapter_id, "compiled-core-integration-diagnostics-read-v1")
+        self.assertEqual(profile.required_checks,
+                         ("rest_config_version_match", "rest_config_components_include_diagnostics"))
+        self.assertEqual(profile.contract_fingerprint, PINNED_FINGERPRINT)
+        self.assertEqual(profile.profile_id, "core_integration_diagnostics_read_v1")
+        self.assertFalse(profile.capability_class.mutation_capable)
+        others = [p for p in profiles.CORE_RUNTIME_CAPABILITY_PROFILES if p.capability_id != PROFILE]
+        self.assertNotIn(PINNED_FINGERPRINT, {p.contract_fingerprint for p in others})
+
+    def test_the_profile_is_never_compiled_or_signed_authority(self):
+        self.assertNotIn(PROFILE, {p.capability_id for p in profiles.CORE_CAPABILITY_PROFILES})
+        # Listed in the F3 entry set only so it stays "compiled minus shipped";
+        # no F3 identity requires it.
+        self.assertIn(PROFILE, routes.F3_ENTRY_ADMISSION_PROFILES)
+        for version, _commit, _digest in profiles.SUPPORTED_CORE_RELEASES:
+            with self.subTest(version=version):
+                self.assertNotIn(PROFILE, {item.capability_ids[0]
+                                           for item in profiles.compiled_exact_authority(version)})
+
+
+class AdmissionTests(unittest.TestCase):
+    def evidence(self, rest_config):
+        version = "2026.12.2"
+        return source.capability_evidence_for_probes(
+            version=version, probe_profile=CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE,
+            include_entity_metadata=True, rest_config=rest_config,
+            websocket_config={"version": version},
+            states=[{"entity_id": "sensor.synthetic", "state": "ready", "attributes": {}}],
+            services=[{"domain": "input_boolean", "services": {}}],
+            websocket_results={})
+
+    def ids(self, rest_config):
+        return [item["capability_id"] for item in self.evidence(rest_config)]
+
+    def test_admitted_by_the_loaded_diagnostics_component(self):
+        evidence = [item for item in self.evidence({"version": "2026.12.2", "components": ["diagnostics"]})
+                    if item["capability_id"] == PROFILE]
+        self.assertEqual(len(evidence), 1)
+        (profile,) = profiles.CORE_INTEGRATION_DIAGNOSTICS_PROFILES
+        self.assertEqual(evidence[0]["passed_checks"], list(profile.required_checks))
+        self.assertEqual(evidence[0]["semantic_fingerprint"], profile.contract_fingerprint)
+
+    def test_not_admitted_without_the_component_or_a_matching_version(self):
+        for rest_config in ({"version": "2026.12.2"}, {"version": "2026.12.2", "components": []},
+                            {"version": "2026.12.2", "components": "diagnostics"},
+                            {"version": "2026.12.2", "components": ["diagnostics_x", "frontend"]},
+                            {"version": "2026.12.1", "components": ["diagnostics"]}):
+            with self.subTest(rest_config=rest_config):
+                self.assertNotIn(PROFILE, self.ids(rest_config))
+
+
+class SessionTests(DiagnosticsBase):
+    async def test_the_session_sends_exactly_its_declared_get_once(self):
+        session = self.factory(("config_entry_diagnostics",))
+        result = await session.diagnostics(ENTRY)
+        self.assertEqual(result.status, core.COMPLETE)
+        self.assertEqual(self.rest_sent(), [("GET", ENTRY_ROUTE)])
+        self.assertEqual(self.rest.kwargs, [{"expected_statuses": frozenset({401, 403, 404})}])
+        self.assertEqual(self.rest.single_read, [True])
+        self.assertFalse(SINGLE_READ.get())
+
+    async def test_the_device_route_is_sent_for_a_device(self):
+        self.values[DEVICE_ROUTE] = payload()
+        result = await self.factory(("device_diagnostics",)).diagnostics(ENTRY, DEVICE)
+        self.assertEqual(result.status, core.COMPLETE)
+        self.assertEqual(self.rest_sent(), [("GET", DEVICE_ROUTE)])
+
+    async def test_an_undeclared_read_sends_nothing(self):
+        for reads, device in ((("config_entry_diagnostics",), DEVICE), (("device_diagnostics",), None),
+                              (("config_entries",), None)):
+            with self.subTest(reads=reads, device=device):
+                session = self.factory(reads)
+                with self.assertRaises(Exception):
+                    await session.diagnostics(ENTRY, device)
+        self.assertEqual(self.rest_sent(), [])
+
+    async def test_bad_arguments_send_nothing(self):
+        session = self.factory(("config_entry_diagnostics", "device_diagnostics"))
+        for entry_id, device in (("a/b", None), (ENTRY, "x" * 32), (ENTRY, DEVICE.upper())):
+            with self.subTest(entry_id=entry_id, device=device), self.assertRaises(core.CoreReadError):
+                await session.diagnostics(entry_id, device)
+        self.assertEqual(self.rest_sent(), [])
+
+    async def test_refusals_are_classified(self):
+        for status, reason in ((401, "permission_failure"), (403, "permission_failure"),
+                               (404, "diagnostics_not_available")):
+            with self.subTest(status=status):
+                self.values[ENTRY_ROUTE] = status
+                result = await self.factory(("config_entry_diagnostics",)).diagnostics(ENTRY)
+                self.assertEqual((result.status, result.reason), (core.UNAVAILABLE, reason))
+
+    async def test_any_other_status_is_unavailable_not_a_crash(self):
+        self.values[ENTRY_ROUTE] = 500
+        result = await self.factory(("config_entry_diagnostics",)).diagnostics(ENTRY)
+        self.assertEqual(result.status, core.UNAVAILABLE)
+
+    async def test_a_payload_without_data_is_invalid_and_extra_keys_are_drift(self):
+        self.values[ENTRY_ROUTE] = {"home_assistant": {}}
+        result = await self.factory(("config_entry_diagnostics",)).diagnostics(ENTRY)
+        self.assertEqual((result.status, result.reason), (core.UNAVAILABLE, "invalid_response"))
+        self.values[ENTRY_ROUTE] = ["data"]
+        result = await self.factory(("config_entry_diagnostics",)).diagnostics(ENTRY)
+        self.assertEqual((result.status, result.reason), (core.UNAVAILABLE, "invalid_response"))
+        self.values[ENTRY_ROUTE] = {**payload(), "synthetic_new_key": 1}
+        result = await self.factory(("config_entry_diagnostics",)).diagnostics(ENTRY)
+        self.assertEqual((result.status, set(result.partial)), (core.PARTIAL, {"field_drift"}))
+
+    async def test_the_profile_must_be_admitted_before_a_session_exists(self):
+        self.core.unavailable = {PROFILE}
+        with self.assertRaises(core.CoreReadError) as error:
+            self.factory(("config_entry_diagnostics",))
+        self.assertEqual(error.exception.reason, "authority_unavailable")
+        self.assertEqual(self.rest_sent(), [])
+
+
+class ServiceTests(DiagnosticsBase):
+    async def test_the_default_listing_reads_no_diagnostics(self):
+        reply = await self.run_list(entry_id=ENTRY)
+        self.assertNotIn("diagnostics", reply)
+        self.assertEqual(self.rest_sent(), [])
+        self.assertTrue(all("config_entry_diagnostics" not in reads for reads in self.sessions))
+        reply = await self.run_list(entry_id=ENTRY, include_diagnostics=False)
+        self.assertNotIn("diagnostics", reply)
+        self.assertEqual(self.rest_sent(), [])
+
+    async def test_one_entrys_whole_payload_is_returned_sanitized(self):
+        reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+        block = reply["diagnostics"]
+        self.assertEqual(reply["total"], 1)
+        self.assertEqual((block["status"], block["partial_reasons"]), ("complete", []))
+        self.assertEqual((block["entry_id"], block["device_id"], block["path"]), (ENTRY, None, ""))
+        self.assertEqual((block["kind"], block["total"], block["offset"], block["next_offset"]),
+                         ("object", 6, 0, None))
+        self.assertEqual(block["value"], payload())
+        self.assertEqual(block["omitted"], [])
+        self.assertEqual(block["redaction"]["core_redacted_field_count"], 1)
+        text = json.dumps(payload(), separators=(",", ":"))
+        self.assertEqual(block["payload_sha256"], hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(block["payload_chars"], len(text))
+        self.assertEqual(self.rest_sent(), [("GET", ENTRY_ROUTE)])
+        self.assertIn(("config_entry_diagnostics",), self.sessions)
+
+    async def test_an_opt_in_without_an_entry_or_a_window_without_opt_in_is_refused(self):
+        for arguments in ({"include_diagnostics": True},
+                          {"entry_id": ENTRY, "diagnostics_path": "/data"},
+                          {"entry_id": ENTRY, "diagnostics_offset": 0},
+                          {"entry_id": ENTRY, "diagnostics_limit": 1},
+                          {"entry_id": ENTRY, "include_diagnostics": False, "diagnostics_path": "/data"}):
+            with self.subTest(arguments=arguments), self.assertRaises(GovernanceError) as error:
+                await self.run_list(**arguments)
+            self.assertRefused("invalid_arguments", error)
+        self.assertEqual(self.rest_sent(), [])
+
+    async def test_an_unknown_entry_reads_nothing(self):
+        reply = await self.run_list(entry_id="01SYNTHETICENTRYZZZZZZZZZZ", include_diagnostics=True)
+        self.assertEqual(reply["diagnostics"]["status"], "not_applicable")
+        self.assertEqual(reply["diagnostics"]["reason"], "entry_not_found")
+        self.assertEqual(self.rest_sent(), [])
+
+    async def test_a_non_admin_token_is_admin_required_and_the_rows_are_served(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.values[ENTRY_ROUTE] = status
+                reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+                self.assertEqual(reply["total"], 1)
+                self.assertEqual(reply["config_entries"][0]["entry_id"], ENTRY)
+                self.assertEqual((reply["diagnostics"]["status"], reply["diagnostics"]["reason"]),
+                                 ("unavailable", "admin_required"))
+                self.assertIn("diagnostics_unavailable", reply["partial_reasons"])
+
+    async def test_not_found_is_diagnostics_not_available(self):
+        self.values[ENTRY_ROUTE] = 404
+        reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+        self.assertEqual(reply["diagnostics"]["reason"], "diagnostics_not_available")
+        self.assertIn("diagnostics_unavailable", reply["partial_reasons"])
+
+    async def test_an_unadmitted_profile_is_authority_unavailable_and_sends_nothing(self):
+        self.core.unavailable = {PROFILE}
+        reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+        self.assertEqual(reply["total"], 1)
+        self.assertEqual((reply["diagnostics"]["status"], reply["diagnostics"]["reason"]),
+                         ("unavailable", "authority_unavailable"))
+        self.assertEqual(self.rest_sent(), [])
+
+    async def test_a_transport_failure_is_unavailable_with_a_closed_reason(self):
+        self.values[ENTRY_ROUTE] = HomeAssistantApiError("synthetic failure")
+        reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+        block = reply["diagnostics"]
+        self.assertEqual(block["status"], "unavailable")
+        self.assertIn(block["reason"], diagnostics.UNAVAILABLE_REASONS)
+        self.assertEqual(self.rest_sent(), [("GET", ENTRY_ROUTE)])
+
+    async def test_secrets_anywhere_in_the_payload_never_reach_the_reply(self):
+        self.values[ENTRY_ROUTE] = payload(
+            config={"password": PASSWORD_NEEDLE, "nested": [{"note": f"value {SECRET}"}]})
+        reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True,
+                                    diagnostics_path="/data/config/nested/0")
+        text = json.dumps(reply)
+        self.assertNotIn(PASSWORD_NEEDLE, text)
+        self.assertNotIn(SECRET, text)
+        block = reply["diagnostics"]
+        self.assertEqual(block["status"], "partial")
+        self.assertIn("redacted_by_policy", block["partial_reasons"])
+        # The counts cover the whole payload, not only the window.
+        self.assertGreaterEqual(block["redaction"]["redacted_field_count"], 2)
+        self.assertIn("diagnostics_partial", reply["partial_reasons"])
+
+    async def test_the_digest_is_of_the_sanitized_payload_and_stable_across_pages(self):
+        self.values[ENTRY_ROUTE] = payload(config={"password": PASSWORD_NEEDLE})
+        first = (await self.run_list(entry_id=ENTRY, include_diagnostics=True,
+                                     diagnostics_path="/data"))["diagnostics"]
+        second = (await self.run_list(entry_id=ENTRY, include_diagnostics=True,
+                                      diagnostics_path="/home_assistant"))["diagnostics"]
+        self.assertEqual(first["payload_sha256"], second["payload_sha256"])
+        raw = json.dumps(self.values[ENTRY_ROUTE], separators=(",", ":"))
+        self.assertNotEqual(first["payload_sha256"], hashlib.sha256(raw.encode()).hexdigest())
+        self.values[ENTRY_ROUTE]["data"]["config"]["port"] = 1
+        third = (await self.run_list(entry_id=ENTRY, include_diagnostics=True,
+                                     diagnostics_path="/data"))["diagnostics"]
+        self.assertNotEqual(first["payload_sha256"], third["payload_sha256"])
+
+    async def test_paths_reach_keys_with_dots_slashes_and_list_items(self):
+        self.values[ENTRY_ROUTE] = payload(**{"a.b": {"c/d": ["zero", "one"], "~t": 3}})
+        cases = (("/data/a.b/c~1d/1", "one"), ("/data/a.b/~0t", 3), ("/data/a.b/c~1d", ["zero", "one"]))
+        for path, value in cases:
+            with self.subTest(path=path):
+                block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True,
+                                             diagnostics_path=path))["diagnostics"]
+                self.assertEqual((block["status"], block["value"]), ("complete", value))
+
+    async def test_a_missing_path_and_an_offset_past_the_end_are_named(self):
+        for path in ("/data/missing", "/data/nodes/3", "/data/nodes/01", "/data/nodes/-1", "/data/entry/title/x"):
+            with self.subTest(path=path):
+                block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True,
+                                             diagnostics_path=path))["diagnostics"]
+                self.assertEqual((block["status"], block["reason"]), ("unavailable", "path_not_found"))
+        block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                     diagnostics_offset=4))["diagnostics"]
+        self.assertEqual((block["status"], block["reason"]), ("unavailable", "offset_out_of_range"))
+        block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                     diagnostics_offset=3))["diagnostics"]
+        self.assertEqual((block["status"], block["value"], block["next_offset"]), ("complete", [], None))
+
+    async def test_offset_and_limit_page_a_list_and_a_mapping(self):
+        block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                     diagnostics_offset=1, diagnostics_limit=1))["diagnostics"]
+        self.assertEqual((block["kind"], block["total"], block["offset"], block["next_offset"]),
+                         ("array", 3, 1, 2))
+        self.assertEqual(block["value"], [{"node_id": 1, "status": "alive"}])
+        block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True,
+                                     diagnostics_offset=4, diagnostics_limit=1))["diagnostics"]
+        self.assertEqual((block["kind"], block["total"], block["next_offset"]), ("object", 6, 5))
+        self.assertEqual(block["value"], {"data": payload()["data"]})
+
+    async def test_a_large_list_pages_inside_the_budget_and_covers_every_item(self):
+        nodes = [{"node_id": index, "text": "x" * 400} for index in range(300)]
+        self.values[ENTRY_ROUTE] = payload(nodes=nodes)
+        seen, offset, pages = [], 0, 0
+        while offset is not None:
+            reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                        diagnostics_offset=offset)
+            self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), BUDGET)
+            block = reply["diagnostics"]
+            self.assertEqual(block["offset"], offset)
+            seen.extend(block["value"])
+            offset, pages = block["next_offset"], pages + 1
+        self.assertEqual(seen, nodes)
+        self.assertGreater(pages, 1)
+
+    async def test_an_entry_too_large_for_any_reply_is_named_not_cut(self):
+        big = "y" * 8000
+        self.values[ENTRY_ROUTE] = payload(nodes=[{"i": 0}, {"blob": [big] * 10}, {"i": 2}])
+        block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                     budget=20_000))["diagnostics"]
+        self.assertEqual(block["status"], "partial")
+        self.assertIn("entries_omitted", block["partial_reasons"])
+        self.assertEqual(block["value"], [{"i": 0}, None, {"i": 2}])
+        (stub,) = block["omitted"]
+        self.assertEqual((stub["at"], stub["kind"], stub["size"]), (1, "object", 1))
+        self.assertGreater(stub["chars"], 20_000)
+        self.assertNotIn(big, json.dumps(block))
+
+    async def test_a_reply_too_small_for_the_block_is_refused_not_cut(self):
+        with self.assertRaises(GovernanceError):
+            await self.run_list(entry_id=ENTRY, include_diagnostics=True, budget=1_500)
+
+    async def test_the_whole_reply_stays_inside_the_budget(self):
+        self.values[ENTRY_ROUTE] = payload(blob="z" * 4000, more=["w" * 4000] * 40)
+        for budget in (6_000, 12_000, BUDGET):
+            with self.subTest(budget=budget):
+                reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data",
+                                            budget=budget)
+                self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), budget)
+
+    async def test_a_block_larger_than_its_room_is_refused_not_served(self):
+        # The reply's own bound holds even if the block's sizing were wrong.
+        async def oversized(*args, **kwargs):
+            return {"status": "complete", "value": "v" * BUDGET}
+
+        with patch.object(service.diagnostics, "read_block", oversized), \
+                self.assertRaises(GovernanceError) as error:
+            await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+        self.assertEqual(error.exception.details["reason"], "page_exceeds_response_limit")
+
+
+class WindowTests(unittest.TestCase):
+    HEAD = {"status": "complete", "partial_reasons": sorted(diagnostics.PARTIAL_REASONS)}
+
+    def window(self, target, offset=0, limit=None, room=2_000):
+        return diagnostics._window(target, offset, limit, room, self.HEAD, "list_config_entries")
+
+    def test_a_scalar_is_whole_or_a_stub(self):
+        self.assertEqual(self.window("short")["value"], "short")
+        block = self.window("s" * 5_000)
+        self.assertIsNone(block["value"])
+        self.assertEqual(block["omitted"], [{"at": None, "kind": "scalar", "size": None, "chars": 5_002}])
+
+    def test_a_page_never_stalls(self):
+        block = self.window(["a" * 100] * 50)
+        self.assertGreater(block["next_offset"], 0)
+        self.assertLess(len(json.dumps(block, separators=(",", ":"))), 2_000)
+
+    def base(self, kind, value):
+        return len(json.dumps({**self.HEAD, "kind": kind, "total": 1, "offset": 0, "value": value,
+                               "omitted": [], "next_offset": diagnostics._WORST_OFFSET},
+                              separators=(",", ":")))
+
+    def test_a_room_smaller_than_the_head_is_refused(self):
+        # An empty list and a scalar have no entry that could stall the page,
+        # so the head's own size is what refuses them.
+        for target in ([1], [], {}, "x"):
+            with self.subTest(target=target), self.assertRaises(GovernanceError):
+                self.window(target, room=100)
+
+    def test_a_first_entry_whose_stub_cannot_fit_is_refused_not_an_empty_page(self):
+        room = self.base("array", []) + 10
+        with self.assertRaises(GovernanceError) as error:
+            self.window(["a" * 1_000], room=room)
+        self.assertEqual(error.exception.details["reason"], "page_exceeds_response_limit")
+
+    def test_the_head_is_sized_for_the_worst_next_offset(self):
+        block = self.window(list(range(5_000)), room=2_000)
+        worst = {**block, "next_offset": diagnostics._WORST_OFFSET}
+        self.assertLessEqual(len(json.dumps(worst, separators=(",", ":"))), 2_000)
+
+    def test_path_segments_unescape_in_rfc6901_order(self):
+        self.assertEqual(diagnostics.path_segments(""), ())
+        self.assertEqual(diagnostics.path_segments("/"), ("",))
+        self.assertEqual(diagnostics.path_segments("/a~01"), ("a~1",))
+        self.assertEqual(diagnostics.path_segments("/a~1b/c"), ("a/b", "c"))
+
+    def test_unavailable_reasons_are_closed(self):
+        self.assertEqual(diagnostics.unavailable("permission_failure", ENTRY, None)["reason"], "admin_required")
+        self.assertEqual(diagnostics.unavailable("synthetic_unknown", ENTRY, None)["reason"], "source_unavailable")
+        self.assertNotIn("permission_failure", diagnostics.UNAVAILABLE_REASONS)
+
+
+class ReadBlockTests(unittest.IsolatedAsyncioTestCase):
+    async def block(self, result, **overrides):
+        session = SimpleNamespace(sources=(), diagnostics=None)
+
+        async def read(entry_id, device_id=None):
+            return result
+
+        session.diagnostics = read
+        arguments = dict(path="", offset=0, limit=None, known_secrets=(SECRET,), room=BUDGET,
+                         feature="list_config_entries")
+        arguments.update(overrides)
+        return await diagnostics.read_block(lambda reads: session, ENTRY, None, **arguments)
+
+    async def test_sanitization_failure_is_unavailable(self):
+        result = ReadResult("config_entry_diagnostics", core.COMPLETE, value=payload())
+        # A failed-closed result is refused even when it still carries a payload.
+        for value in (None, payload()):
+            with self.subTest(value=value), patch.object(
+                    diagnostics, "sanitize_untrusted_data",
+                    return_value=SimpleNamespace(failed_closed=True, value=value)):
+                block = await self.block(result)
+            self.assertEqual((block["status"], block["reason"]), ("unavailable", "sanitization_failed"))
+
+    async def test_a_window_larger_than_its_room_is_refused_not_served(self):
+        # The block's own bound holds even if the window's sizing were wrong.
+        def oversized(target, offset, limit, room, head, feature):
+            return {**head, "value": "v" * (room + 1), "omitted": []}
+
+        result = ReadResult("config_entry_diagnostics", core.COMPLETE, value=payload())
+        with patch.object(diagnostics, "_window", oversized), self.assertRaises(GovernanceError) as error:
+            await self.block(result)
+        self.assertEqual(error.exception.details["reason"], "page_exceeds_response_limit")
+
+    async def test_long_text_is_truncated_and_named(self):
+        result = ReadResult("config_entry_diagnostics", core.COMPLETE,
+                            value=payload(text="t" * (diagnostics.MAX_DIAGNOSTICS_TEXT * 2)))
+        block = await self.block(result, path="/data/text")
+        self.assertIn("truncated_text", block["partial_reasons"])
+        # The sanitizer keeps MAX_DIAGNOSTICS_TEXT characters and adds its own marker.
+        self.assertLess(len(block["value"]), diagnostics.MAX_DIAGNOSTICS_TEXT + 64)
+        self.assertTrue(block["value"].startswith("t" * diagnostics.MAX_DIAGNOSTICS_TEXT))
+
+
+DEVICE_ENTITY = "light.synthetic_diagnostics"
+OTHER_DEVICE = "fedcba9876543210fedcba9876543210"
+OTHER_DEVICE_ROUTE = f"/diagnostics/config_entry/{OTHER}/device/{OTHER_DEVICE}"
+
+
+class RouteLeaseTests(unittest.TestCase):
+    """D21: exactly two diagnostics route templates, each sent only under
+    its own declared read, whose lease is the diagnostics profile."""
+
+    def test_paths_carry_exactly_the_two_diagnostics_templates(self):
+        self.assertEqual({t for t in paths.ROUTE_TEMPLATES if t.startswith("/diagnostics/")}, TEMPLATES)
+
+    def test_each_template_belongs_to_one_read_under_the_diagnostics_lease(self):
+        for template, name in (("/diagnostics/config_entry/{}", "config_entry_diagnostics"),
+                               ("/diagnostics/config_entry/{}/device/{}", "device_diagnostics")):
+            with self.subTest(template=template):
+                read = core.READS[name]
+                self.assertEqual((read.transport, read.requirement), ("rest", PROFILE))
+                method, route = read.command.split(" ", 1)
+                self.assertEqual((method, __import__("re").sub(r"\{[a-z_]+\}", "{}", route)),
+                                 ("GET", template))
+
+    def test_list_devices_holds_the_profile_only_on_an_opted_in_exact_lookup(self):
+        plain = routes.static_tool_requirements("list_devices", {"device_id": DEVICE})
+        self.assertNotIn(PROFILE, plain)
+        for lookup in ({"device_id": DEVICE}, {"entity_id": DEVICE_ENTITY}):
+            with self.subTest(lookup=lookup):
+                self.assertEqual(
+                    set(routes.static_tool_requirements("list_devices", {**lookup, "include_diagnostics": True})),
+                    {*routes.static_tool_requirements("list_devices", lookup), PROFILE})
+        for arguments in ({"include_diagnostics": True}, {"device_id": DEVICE, "include_diagnostics": False},
+                          {"device_id": DEVICE, "include_diagnostics": "true"},
+                          {"device_id": "", "include_diagnostics": True},
+                          {"detail_level": "full", "include_diagnostics": True}, None):
+            with self.subTest(arguments=arguments):
+                self.assertNotIn(PROFILE, routes.static_tool_requirements("list_devices", arguments))
+
+
+class DeviceDiagnosticsBase(DiagnosticsBase):
+    """``list_devices`` over the synthetic WebSocket registries and the
+    REST diagnostics read, through the factory ``application.py`` configures."""
+
+    def setUp(self):
+        super().setUp()
+        self.values["config/device_registry/list"] = [
+            core_device(DEVICE, config_entries=[ENTRY], primary_config_entry=ENTRY),
+            core_device(OTHER_DEVICE, config_entries=[ENTRY, OTHER], primary_config_entry=OTHER),
+        ]
+        self.values["config/entity_registry/list"] = [core_entity(DEVICE_ENTITY, DEVICE)]
+        self.values[DEVICE_ROUTE] = payload()
+        self.values[OTHER_DEVICE_ROUTE] = payload()
+
+    def device(self, device_id, **changes):
+        rows = self.values["config/device_registry/list"]
+        for row in rows:
+            if row["id"] == device_id:
+                row.update(changes)
+
+    async def call(self, **arguments):
+        with patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.socket), \
+                patch.object(SEARCH, "session_factory", new=self.factory):
+            return json.loads(await compatibility.list_devices(**arguments))
+
+    async def call_registered(self, **arguments):
+        tool = compatibility.mcp._tool_manager.get_tool("list_devices")
+        with patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.socket), \
+                patch.object(SEARCH, "session_factory", new=self.factory):
+            return json.loads(await tool.fn_metadata.call_fn_with_arg_validation(
+                tool.fn, tool.is_async, arguments, None))
+
+    async def block(self, **arguments):
+        reply = await self.call(**arguments)
+        self.assertIs(reply["success"], True, reply)
+        return reply["data"]
+
+    async def refused(self, field, reason, **arguments):
+        reply = await self.call(**arguments)
+        self.assertIs(reply["success"], False, reply)
+        self.assertEqual(reply["details"], {"field": field, "reason": reason})
+        self.assertEqual(self.calls, [], "a refusal happens before any Core read")
+
+
+class DeviceOptInTests(DeviceDiagnosticsBase):
+    async def test_never_by_default(self):
+        for arguments in ({"device_id": DEVICE}, {"entity_id": DEVICE_ENTITY},
+                          {"device_id": DEVICE, "include_diagnostics": False}, {}):
+            with self.subTest(arguments=arguments):
+                self.calls.clear()
+                data = await self.block(**arguments)
+                self.assertNotIn("diagnostics", data)
+                self.assertEqual(self.rest_sent(), [])
+        self.assertEqual(self.sessions, [])
+
+    async def test_a_lookup_reads_its_devices_download_once_under_its_declared_read(self):
+        for lookup in ({"device_id": DEVICE}, {"entity_id": DEVICE_ENTITY}):
+            with self.subTest(lookup=lookup):
+                self.calls.clear()
+                self.sessions.clear()
+                data = await self.block(include_diagnostics=True, **lookup)
+                self.assertEqual([row["id"] for row in data["devices"]], [DEVICE])
+                block = data["diagnostics"]
+                self.assertEqual((block["status"], block["entry_id"], block["device_id"], block["path"]),
+                                 ("complete", ENTRY, DEVICE, ""))
+                self.assertEqual(block["value"], payload())
+                self.assertEqual(self.rest_sent(), [("GET", DEVICE_ROUTE)])
+                self.assertEqual(self.sessions, [("device_diagnostics",)])
+
+    async def test_the_primary_entry_is_used_for_a_device_in_several(self):
+        data = await self.block(device_id=OTHER_DEVICE, include_diagnostics=True)
+        self.assertEqual(data["diagnostics"]["entry_id"], OTHER)
+        self.assertEqual(self.rest_sent(), [("GET", OTHER_DEVICE_ROUTE)])
+
+    async def test_no_entry_or_an_ambiguous_one_or_no_device_reads_nothing(self):
+        cases = (
+            ({"config_entries": [], "primary_config_entry": None}, DEVICE, "no_config_entry"),
+            ({"config_entries": [ENTRY, OTHER], "primary_config_entry": None}, DEVICE,
+             "config_entry_ambiguous"),
+            ({"config_entries": [ENTRY, OTHER], "primary_config_entry": "01SYNTHETICENTRYCCCCCCCCCC"},
+             DEVICE, "config_entry_ambiguous"),
+            ({}, "0" * 32, "device_not_found"),
+        )
+        for changes, device_id, reason in cases:
+            with self.subTest(reason=reason, changes=changes):
+                self.setUp()
+                self.device(DEVICE, **changes)
+                data = await self.block(device_id=device_id, include_diagnostics=True)
+                self.assertEqual((data["diagnostics"]["status"], data["diagnostics"]["reason"]),
+                                 ("not_applicable", reason))
+                self.assertEqual(self.rest_sent(), [])
+                self.assertEqual(self.sessions, [])
+
+    async def test_a_non_admin_token_is_admin_required_and_the_row_is_served(self):
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.values[DEVICE_ROUTE] = status
+                data = await self.block(device_id=DEVICE, include_diagnostics=True)
+                self.assertEqual([row["id"] for row in data["devices"]], [DEVICE])
+                self.assertEqual((data["diagnostics"]["status"], data["diagnostics"]["reason"]),
+                                 ("unavailable", "admin_required"))
+
+    async def test_no_session_factory_is_authority_unavailable_and_sends_nothing(self):
+        with patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.socket), \
+                patch.object(SEARCH, "session_factory", new=None):
+            reply = json.loads(await compatibility.list_devices(device_id=DEVICE, include_diagnostics=True))
+        self.assertEqual((reply["data"]["diagnostics"]["status"], reply["data"]["diagnostics"]["reason"]),
+                         ("unavailable", "authority_unavailable"))
+        self.assertEqual(self.rest_sent(), [])
+
+    async def test_secrets_never_reach_the_reply(self):
+        self.values[DEVICE_ROUTE] = payload(token=SECRET, nested={"password": PASSWORD_NEEDLE})
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        text = json.dumps(reply)
+        self.assertNotIn(SECRET, text)
+        self.assertNotIn(PASSWORD_NEEDLE, text)
+        self.assertEqual(reply["data"]["diagnostics"]["status"], "partial")
+
+    async def test_the_calls_known_secrets_screen_plain_text(self):
+        # A known secret under a key no name rule redacts: only the call's
+        # known secrets (SEARCH.known_secrets, as application.py sets) catch it.
+        self.values[DEVICE_ROUTE] = payload(nested=[{"note": f"value {SECRET}"}])
+        with patch.object(SEARCH, "known_secrets", new=(SECRET, ID_SECRET)):
+            reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertIs(reply["success"], True, reply)
+        self.assertNotIn(SECRET, json.dumps(reply))
+
+    async def test_a_block_past_its_room_fails_the_read_not_the_device_row(self):
+        # A block a little past the room it was given would push the device
+        # row out of a page that still fits; the read fails instead.
+        async def overshoot(*args, room, **kwargs):
+            return {"status": "complete", "value": "v" * (room - 20)}
+
+        with patch.object(compatibility.native_diagnostics, "read_block", overshoot):
+            reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertIs(reply["success"], False, reply)
+        self.assertEqual(reply["details"], {"feature": "list_devices",
+                                            "reason": "page_exceeds_response_limit"})
+
+    async def test_a_path_and_window_page_the_payload(self):
+        self.values[DEVICE_ROUTE] = payload(nodes=[{"node_id": index} for index in range(5)])
+        data = await self.block(device_id=DEVICE, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                diagnostics_offset=1, diagnostics_limit=2)
+        block = data["diagnostics"]
+        self.assertEqual((block["kind"], block["total"], block["offset"], block["next_offset"]),
+                         ("array", 5, 1, 3))
+        self.assertEqual(block["value"], [{"node_id": 1}, {"node_id": 2}])
+
+    async def test_a_large_payload_pages_inside_the_reply_budget(self):
+        self.values[DEVICE_ROUTE] = payload(nodes=[{"node_id": index, "note": "n" * 400}
+                                                   for index in range(400)])
+        budget = compatibility.SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS
+        seen, offset = [], 0
+        while offset is not None:
+            data = await self.block(device_id=DEVICE, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                    diagnostics_offset=offset)
+            self.assertLessEqual(len(json.dumps(data, separators=(",", ":"))), budget)
+            self.assertEqual(len(data["devices"]), 1)
+            seen += [item["node_id"] for item in data["diagnostics"]["value"]]
+            offset = data["diagnostics"]["next_offset"]
+        self.assertEqual(seen, list(range(400)))
+
+    async def test_a_block_larger_than_its_room_is_refused_not_served(self):
+        async def oversized(*args, **kwargs):
+            return {"status": "complete", "value": "x" * compatibility.SETTINGS.response_size_limit}
+
+        with patch.object(compatibility, "_device_diagnostics", new=oversized):
+            reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertIs(reply["success"], False, reply)
+        self.assertEqual(reply["details"], {"feature": "list_devices", "reason": "page_exceeds_response_limit"})
+
+    async def test_the_block_gets_the_room_the_page_leaves(self):
+        rooms = []
+
+        async def record(target, **kwargs):
+            rooms.append(kwargs["room"])
+            return {"status": "not_applicable"}
+
+        with patch.object(compatibility, "_device_diagnostics", new=record):
+            data = await self.block(device_id=DEVICE, include_diagnostics=True)
+        budget = compatibility.SETTINGS.response_size_limit - paging.ENVELOPE_RESERVE_CHARS
+        page = {key: value for key, value in data.items() if key != "diagnostics"}
+        self.assertEqual(rooms, [budget - len(json.dumps({**page, "diagnostics": None},
+                                                         separators=(",", ":"))) + len("null")])
+
+    async def test_with_the_matter_opt_in_both_blocks_are_served(self):
+        with patch.object(compatibility, "_matter_diagnostics",
+                          new=lambda target: _done({"status": "not_applicable", "reason": "not_a_matter_node"})):
+            data = await self.block(device_id=DEVICE, include_diagnostics=True, include_matter_diagnostics=True)
+        self.assertEqual(data["matter_diagnostics"]["reason"], "not_a_matter_node")
+        self.assertEqual(data["diagnostics"]["device_id"], DEVICE)
+
+
+async def _done(value):
+    return value
+
+
+class DeviceRefusalTests(DeviceDiagnosticsBase):
+    async def test_the_opt_in_needs_an_exact_lookup_without_a_cursor(self):
+        await self.refused("include_diagnostics", "requires_exact_lookup", include_diagnostics=True)
+        await self.refused("include_diagnostics", "requires_exact_lookup", include_diagnostics=True,
+                           detail_level="full")
+        await self.refused("include_diagnostics", "requires_exact_lookup", include_diagnostics=True,
+                           device_id=DEVICE, cursor="synthetic-cursor")
+
+    async def test_a_window_without_the_opt_in_is_refused(self):
+        for field, value in (("diagnostics_path", "/data"), ("diagnostics_offset", 1),
+                             ("diagnostics_limit", 1)):
+            with self.subTest(field=field):
+                await self.refused(field, "requires_include_diagnostics", device_id=DEVICE, **{field: value})
+
+    async def test_bad_types_and_values_are_invalid(self):
+        cases = (("include_diagnostics", "true"), ("include_diagnostics", 1), ("include_diagnostics", None),
+                 ("diagnostics_path", "data"), ("diagnostics_path", 1), ("diagnostics_path", "/a" * 33),
+                 ("diagnostics_offset", -1), ("diagnostics_offset", True), ("diagnostics_offset", "1"),
+                 ("diagnostics_offset", None), ("diagnostics_offset", contracts.MAX_DIAGNOSTICS_OFFSET + 1),
+                 ("diagnostics_limit", 0), ("diagnostics_limit", True), ("diagnostics_limit", 1.0),
+                 ("diagnostics_limit", contracts.MAX_DIAGNOSTICS_OFFSET + 1))
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                await self.refused(field, "invalid", **{"device_id": DEVICE, "include_diagnostics": True,
+                                                        field: value})
+
+    async def test_the_bounds_themselves_are_accepted(self):
+        self.values[DEVICE_ROUTE] = payload(nodes=[1])
+        data = await self.block(device_id=DEVICE, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                diagnostics_offset=1, diagnostics_limit=contracts.MAX_DIAGNOSTICS_OFFSET)
+        self.assertEqual((data["diagnostics"]["offset"], data["diagnostics"]["value"]), (1, []))
+
+    async def test_the_registered_schema_names_the_four_inputs(self):
+        tool = compatibility.mcp._tool_manager.get_tool("list_devices")
+        properties = tool.parameters["properties"]
+        self.assertEqual(properties["include_diagnostics"]["type"], "boolean")
+        self.assertEqual(properties["diagnostics_path"]["maxLength"], 1024)
+        self.assertEqual((properties["diagnostics_offset"]["minimum"],
+                          properties["diagnostics_offset"]["maximum"]),
+                         (0, contracts.MAX_DIAGNOSTICS_OFFSET))
+        self.assertIn({"type": "null"}, properties["diagnostics_limit"]["anyOf"])
+        self.assertIn("admin_required", tool.description)
+        reply = await self.call_registered(device_id=DEVICE, include_diagnostics="true")
+        self.assertEqual(reply["details"], {"field": "include_diagnostics", "reason": "invalid"})
+
+
+class ConfigEntriesToolBase(DiagnosticsBase):
+    async def asyncSetUp(self):
+        runtime = patch.multiple(tool_module.SEARCH, session_factory=self.factory,
+                                 known_secrets=(SECRET, ID_SECRET))
+        runtime.start()
+        self.addCleanup(runtime.stop)
+
+    async def call(self, **arguments):
+        return json.loads(await tool_module.registered_config_entries_tool().run(arguments))
+
+
+class ConfigEntriesToolTests(ConfigEntriesToolBase):
+    """The registered ``list_config_entries`` tool passes the four inputs
+    through, strictly typed, to the service (J17 tool layer)."""
+
+    async def test_the_opt_in_reaches_the_service_through_the_tool(self):
+        self.values[ENTRY_ROUTE] = payload(nodes=[{"node_id": index} for index in range(4)])
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/nodes",
+                                   diagnostics_offset=1, diagnostics_limit=2)
+        block = response["data"]["diagnostics"]
+        self.assertEqual((block["status"], block["path"], block["offset"], block["value"]),
+                         ("complete", "/data/nodes", 1, [{"node_id": 1}, {"node_id": 2}]))
+        self.assertEqual(response["metadata"]["completeness"], "complete")
+        self.assertEqual(self.rest_sent(), [("GET", ENTRY_ROUTE)])
+
+    async def test_without_the_opt_in_the_tool_reads_no_diagnostics(self):
+        response = await self.call(entry_id=ENTRY)
+        self.assertNotIn("diagnostics", response["data"])
+        self.assertEqual(self.rest_sent(), [])
+
+    async def test_a_non_admin_token_is_a_partial_result_with_the_entry(self):
+        self.values[ENTRY_ROUTE] = 403
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+        self.assertEqual(response["data"]["diagnostics"]["reason"], "admin_required")
+        self.assertEqual(response["metadata"]["completeness"], "partial")
+        self.assertEqual(response["warnings"], [tool_module._CONFIG_ENTRIES_PARTIAL])
+        self.assertEqual([row["entry_id"] for row in response["data"]["config_entries"]], [ENTRY])
+
+    async def test_loose_types_are_refused_before_any_read(self):
+        for field, value in (("include_diagnostics", "true"), ("include_diagnostics", 1),
+                             ("diagnostics_path", 1), ("diagnostics_path", "/" + "a" * 1024),
+                             ("diagnostics_offset", True), ("diagnostics_offset", "1"), ("diagnostics_offset", -1),
+                             ("diagnostics_offset", contracts.MAX_DIAGNOSTICS_OFFSET + 1),
+                             ("diagnostics_limit", 0), ("diagnostics_limit", 1.5), ("diagnostics_limit", True)):
+            with self.subTest(field=field, value=value):
+                response = await self.call(**{"entry_id": ENTRY, "include_diagnostics": True, field: value})
+                self.assertEqual((response["error_code"], response["details"]),
+                                 (ErrorCode.INVALID_REQUEST.value, {"reason": "invalid_arguments"}))
+        self.assertEqual(self.calls, [])
+
+    def test_the_schema_names_the_four_inputs(self):
+        properties = tool_module.registered_config_entries_tool().parameters["properties"]
+        self.assertLessEqual({"include_diagnostics", "diagnostics_path", "diagnostics_offset",
+                              "diagnostics_limit"}, set(properties))
+        self.assertIn("admin_required", tool_module.registered_config_entries_tool().description)
+
+
+
+# R713-01 (Codex r1 on PR #713, High): the shared sanitizer has no PIN class
+# and redacts URL userinfo for http(s) only, so a diagnostics-local pass covers
+# PIN/code/passcode-style keys and userinfo in a URL of any scheme, in keys and
+# values, before any text is cut. Synthetic values only; each credential
+# component is checked on its own, never only the whole URL.
+SCHEMES = ("rtsp", "rtsps", "mqtt", "mqtts", "ftp", "sftp", "smb", "redis", "amqp", "ws", "wss",
+           "postgresql", "sip", "http", "https")
+PINS = ("739284", "528461", "640213", "371950", "482615", "915372", "204816", "449127", "118274",
+        "226390", "330481")
+PROSE_USER, PROSE_PASS = "syntheticproseuser", "syntheticprosepass"
+TOKEN_ONLY = "syntheticuserinfotokenonly"
+ENC_USER, ENC_PASS = "syntheticencodeduser", "syntheticencodedpass"
+KEY_USER, KEY_PASS = "synthetickeyuser", "synthetickeypass"
+CUT_USER, CUT_PASS = "syntheticcutuser", "syntheticcutpass"
+
+
+def scheme_userinfo(scheme):
+    return f"synthetic{scheme}user", f"synthetic{scheme}pass"
+
+
+def credential_data():
+    streams = {}
+    for scheme in SCHEMES:
+        user, password = scheme_userinfo(scheme)
+        streams[scheme] = f"{scheme}://{user}:{password}@example.invalid:554/live"
+    return {
+        "pin": PINS[0],
+        "settings": {"alarm_pin": int(PINS[1]), "pin_code": PINS[2], "passcode": int(PINS[3]),
+                     "access_code": PINS[4], "code_format": "number", "error_code": "E42",
+                     "country_code": "US", "code_arm_required": True},
+        "locks": [{"userCode": int(PINS[5]), "name": "Synthetic lock"}, {"code": PINS[6]},
+                  {"alarmPin": int(PINS[7])}],
+        "keypad": {"pins": [int(PINS[8]), PINS[9]], "PIN": PINS[10]},
+        "streams": streams,
+        "prose": f"camera at rtsp://{PROSE_USER}:{PROSE_PASS}@example.invalid/live is up",
+        "token_only": f"mqtt://{TOKEN_ONLY}@example.invalid:1883",
+        "encoded": f"rtsp%3A%2F%2F{ENC_USER}%3A{ENC_PASS}%40example.invalid%2Flive",
+        f"rtsp://{KEY_USER}:{KEY_PASS}@example.invalid/": "stream keyed by its URL",
+    }
+
+
+def credential_components():
+    components = [*PINS, PROSE_USER, PROSE_PASS, TOKEN_ONLY, ENC_USER, ENC_PASS, KEY_USER, KEY_PASS]
+    for scheme in SCHEMES:
+        components.extend(scheme_userinfo(scheme))
+    return components
+
+
+# Non-credential diagnostics the pass keeps.
+KEPT = ("example.invalid:554/live", "Synthetic lock", "stream keyed by its URL", "camera at rtsp://",
+        '"code_format": "number"', '"error_code": "E42"', '"country_code": "US"', '"code_arm_required": true')
+
+
+class CredentialTestsMixin:
+    def assertNoCredential(self, reply, components=None):
+        text = json.dumps(reply)
+        for component in components or credential_components():
+            self.assertNotIn(component, text)
+
+
+class CredentialPassUnitTests(CredentialTestsMixin, unittest.TestCase):
+    def test_pin_code_and_passcode_style_keys_are_credentials(self):
+        for key in ("pin", "PIN", "pins", "alarm_pin", "alarmPin", "pin_code", "pinCode", "pincode", "passcode",
+                    "passkey", "user_code", "userCode", "access_code", "alarm_code", "lock_code", "code",
+                    "codes", "master_code", "Door PIN", "otp", "totp"):
+            with self.subTest(key=key):
+                self.assertTrue(diagnostics.credential_key(key))
+        for key in ("code_format", "error_code", "country_code", "status_code", "zip_code", "language_code",
+                    "code_arm_required", "pinned", "spin", "ping", "mapping", "opinion", "postcode", "barcode",
+                    "unicode", "encoding", "name", 7, None):
+            with self.subTest(key=key):
+                self.assertFalse(diagnostics.credential_key(key))
+
+    def test_values_under_a_credential_key_are_withheld_nested_and_numeric(self):
+        value, count, categories = diagnostics.redact_credentials(
+            {"pin": 739284, "a": [{"b": {"pin_code": "640213"}}], "pins": [118274, "226390"],
+             "code_arm_required": True, "pin_set": None, "user_code": "", "pin_float": 3.5})
+        self.assertNoCredential(value, ("739284", "640213", "118274", "226390", "3.5"))
+        self.assertIs(value["code_arm_required"], True)  # a flag is not a credential
+        self.assertIsNone(value["pin_set"])
+        self.assertEqual(value["user_code"], "")  # an empty value discloses nothing
+        self.assertEqual(count, 5)
+        self.assertEqual(categories, {"pin"})
+
+    def test_a_mapping_under_a_credential_key_is_withheld_at_every_depth(self):
+        # The keys below a PIN key name no credential themselves.
+        value, count, categories = diagnostics.redact_credentials(
+            {"alarm_pin": {"current": "552019", "previous": {"value": 661820}},
+             "keypad": {"master_code": {"digits": ["773310"]}}, "status": {"current": "armed"}})
+        self.assertNoCredential(value, ("552019", "661820", "773310"))
+        self.assertEqual(value["status"], {"current": "armed"})
+        self.assertEqual((count, categories), (3, {"pin"}))
+
+    def test_userinfo_of_any_scheme_is_withheld_in_values_and_keys(self):
+        for scheme in SCHEMES:
+            user, password = scheme_userinfo(scheme)
+            url = f"{scheme}://{user}:{password}@example.invalid/live"
+            with self.subTest(scheme=scheme):
+                value, count, categories = diagnostics.redact_credentials({url: [url, f"see {url} now"]})
+                self.assertNoCredential(value, (user, password))
+                self.assertEqual(categories, {"url_credentials"})
+                (key,) = value
+                self.assertTrue(key.endswith("@example.invalid/live"), key)
+                self.assertEqual(count, 3)
+
+    def test_user_only_and_percent_encoded_userinfo_is_withheld(self):
+        value, _count, _categories = diagnostics.redact_credentials(
+            [f"mqtt://{TOKEN_ONLY}@example.invalid:1883", f"rtsp%3A%2F%2F{ENC_USER}%3A{ENC_PASS}%40example.invalid",
+             f"RTSP://{KEY_USER}:{KEY_PASS}@EXAMPLE.INVALID"])
+        self.assertNoCredential(value, (TOKEN_ONLY, ENC_USER, ENC_PASS, KEY_USER, KEY_PASS))
+        self.assertIn("example.invalid:1883", value[0])
+
+    def test_text_without_userinfo_is_kept(self):
+        kept = ["rtsp://example.invalid/live", "mailto:someone@example.invalid", "a@b",
+                "https://example.invalid/path/user@example.invalid", "rtsp://[REDACTED:url_credentials]@example.invalid"]
+        value, count, categories = diagnostics.redact_credentials(list(kept))
+        self.assertEqual(value, kept)
+        self.assertEqual((count, categories), (0, set()))
+
+    def test_keys_that_redact_alike_both_stay(self):
+        value, count, _categories = diagnostics.redact_credentials(
+            {"rtsp://a1:b1@example.invalid/": 1, "rtsp://a2:b2@example.invalid/": 2})
+        self.assertEqual(sorted(value.values()), [1, 2])
+        self.assertNoCredential(value, ("a1:b1", "a2:b2"))
+        self.assertEqual(count, 2)
+
+    def test_keys_that_cut_alike_both_stay(self):
+        stem = "k" * diagnostics.MAX_DIAGNOSTICS_TEXT
+        value, truncated = diagnostics._cut({stem + "a": 1, stem + "b": 2})
+        self.assertEqual(sorted(value.values()), [1, 2])
+        self.assertEqual(truncated, 2)
+
+
+class CredentialServiceTests(CredentialTestsMixin, DiagnosticsBase):
+    async def test_both_kinds_never_reach_the_reply_and_useful_values_stay(self):
+        self.values[ENTRY_ROUTE] = payload(**credential_data())
+        reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+        block = reply["diagnostics"]
+        self.assertNoCredential(reply)
+        text = json.dumps(block["value"])
+        for kept in KEPT:
+            self.assertIn(kept, text)
+        self.assertEqual(block["status"], "partial")
+        self.assertIn("redacted_by_policy", block["partial_reasons"])
+        self.assertLessEqual({"pin", "url_credentials"}, set(block["redaction"]["categories"]))
+
+    async def test_the_reported_counts_include_the_local_pass(self):
+        # Nothing here is the shared sanitizer's: the counts are the local pass's alone.
+        self.values[ENTRY_ROUTE] = payload(pin=PINS[0], stream=f"rtsp://{PROSE_USER}:{PROSE_PASS}@example.invalid/live")
+        block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True))["diagnostics"]
+        self.assertNoCredential(block)
+        self.assertEqual(block["redaction"]["redacted_field_count"], 2)
+        self.assertEqual(block["redaction"]["categories"], ["pin", "url_credentials"])
+        self.assertEqual(block["partial_reasons"], ["redacted_by_policy"])
+
+    async def test_every_page_of_the_payload_is_clean(self):
+        self.values[ENTRY_ROUTE] = payload(**credential_data())
+        offset, pages, seen = 0, 0, []
+        while offset is not None:
+            reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data",
+                                        diagnostics_offset=offset, diagnostics_limit=1)
+            self.assertNoCredential(reply)
+            block = reply["diagnostics"]
+            seen.extend(block["value"])
+            offset, pages = block["next_offset"], pages + 1
+        self.assertEqual(pages, len(credential_data()))
+        self.assertEqual(len(seen), len(credential_data()))
+
+    async def test_a_credential_across_the_truncation_point_never_reaches_the_reply(self):
+        url = f"rtsp://{CUT_USER}:{CUT_PASS}@example.invalid/live"
+        cap = diagnostics.MAX_DIAGNOSTICS_TEXT
+        for shift in range(0, len(url) + 2):
+            text = "x" * (cap - shift) + url
+            self.values[ENTRY_ROUTE] = payload(text=text, **{text: "keyed"})
+            with self.subTest(shift=shift):
+                reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+                self.assertNoCredential(reply, (CUT_USER, CUT_PASS))
+
+    async def test_refusals_carry_no_credential(self):
+        self.values[ENTRY_ROUTE] = payload(**credential_data())
+        for arguments, reason in (({"diagnostics_path": "/data/missing"}, "path_not_found"),
+                                  ({"diagnostics_path": "/data/pin", "diagnostics_offset": 5}, "offset_out_of_range")):
+            with self.subTest(reason=reason):
+                reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True, **arguments)
+                self.assertEqual(reply["diagnostics"]["reason"], reason)
+                self.assertNoCredential(reply)
+        with self.assertRaises(GovernanceError) as error:
+            await self.run_list(entry_id=ENTRY, include_diagnostics=True, budget=200)
+        self.assertNoCredential([str(error.exception), error.exception.details])
+        self.values[ADMIN_CHECK] = current_user(False)
+        reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True)
+        self.assertEqual(reply["diagnostics"]["reason"], "admin_required")
+        self.assertNoCredential(reply)
+
+
+class CredentialConfigEntriesToolTests(CredentialTestsMixin, ConfigEntriesToolBase):
+    async def test_the_tool_reply_carries_no_credential_on_any_page(self):
+        self.values[ENTRY_ROUTE] = payload(**credential_data())
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+        self.assertNoCredential(response)
+        self.assertIn("example.invalid:554/live", json.dumps(response))
+        offset, pages = 0, 0
+        while offset is not None:
+            response = await self.call(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data",
+                                       diagnostics_offset=offset, diagnostics_limit=1)
+            self.assertNoCredential(response)
+            offset, pages = response["data"]["diagnostics"]["next_offset"], pages + 1
+        self.assertEqual(pages, len(credential_data()))
+
+    async def test_the_tool_truncation_boundary_and_refusal_carry_no_credential(self):
+        url = f"rtsp://{CUT_USER}:{CUT_PASS}@example.invalid/live"
+        self.values[ENTRY_ROUTE] = payload(text="x" * (diagnostics.MAX_DIAGNOSTICS_TEXT - len(url) + 20) + url)
+        self.assertNoCredential(await self.call(entry_id=ENTRY, include_diagnostics=True), (CUT_USER,))
+        self.values[ENTRY_ROUTE] = payload(**credential_data())
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/nope")
+        self.assertEqual(response["data"]["diagnostics"]["reason"], "path_not_found")
+        self.assertNoCredential(response)
+
+
+class CredentialDeviceToolTests(CredentialTestsMixin, DeviceDiagnosticsBase):
+    async def test_the_device_reply_carries_no_credential_on_any_page(self):
+        self.values[DEVICE_ROUTE] = payload(**credential_data())
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertIs(reply["success"], True, reply)
+        self.assertNoCredential(reply)
+        self.assertIn("example.invalid:554/live", json.dumps(reply))
+        offset, pages = 0, 0
+        while offset is not None:
+            reply = await self.call(device_id=DEVICE, include_diagnostics=True, diagnostics_path="/data",
+                                    diagnostics_offset=offset, diagnostics_limit=1)
+            self.assertNoCredential(reply)
+            offset, pages = reply["data"]["diagnostics"]["next_offset"], pages + 1
+        self.assertEqual(pages, len(credential_data()))
+
+    async def test_the_device_truncation_boundary_and_refusals_carry_no_credential(self):
+        url = f"rtsp://{CUT_USER}:{CUT_PASS}@example.invalid/live"
+        self.values[DEVICE_ROUTE] = payload(text="x" * (diagnostics.MAX_DIAGNOSTICS_TEXT - len(url) + 20) + url)
+        self.assertNoCredential(await self.call(device_id=DEVICE, include_diagnostics=True), (CUT_USER,))
+        self.values[DEVICE_ROUTE] = payload(**credential_data())
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True, diagnostics_path="/data/nope")
+        self.assertEqual(reply["data"]["diagnostics"]["reason"], "path_not_found")
+        self.assertNoCredential(reply)
+        self.values[ADMIN_CHECK] = current_user(False)
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertEqual(reply["data"]["diagnostics"]["reason"], "admin_required")
+        self.assertNoCredential(reply)
+
+
+# R713-02 (Codex r1 on PR #713, Medium): admin authority is established before
+# the diagnostics GET, from Core's own ``auth/current_user`` (the constant
+# read the security-metadata reader sends). A non-admin token, or an admin
+# status that cannot be established, is refused and the GET is never sent.
+UNKNOWN_REPLIES = ({}, {"is_admin": "true"}, {"is_admin": 1}, {"is_admin": None}, None, [], "admin",
+                   {k: v for k, v in current_user(True).items() if k != "is_admin"})
+FAILED_CHECKS = ((AuthorizationError("synthetic"), "admin_required"),
+                 (HomeAssistantTimeoutError("synthetic"), "timeout"),
+                 (HomeAssistantUnavailableError("synthetic"), "home_assistant_unavailable"),
+                 (HomeAssistantApiError("synthetic"), "command_failed"))
+
+
+def admin_checks(calls):
+    return [call[1] for call in calls if call[0] == "command" and call[1].get("type") == ADMIN_CHECK]
+
+
+class AdminCheckSessionTests(DiagnosticsBase):
+    async def test_the_admin_check_is_sent_once_before_the_get(self):
+        for name, arguments, route in (("config_entry_diagnostics", (ENTRY,), ENTRY_ROUTE),
+                                       ("device_diagnostics", (ENTRY, DEVICE), None)):
+            with self.subTest(name=name):
+                self.calls.clear()
+                if route is None:
+                    route = f"/diagnostics/config_entry/{ENTRY}/device/{DEVICE}"
+                    self.values[route] = payload()
+                result = await self.factory((name,)).diagnostics(*arguments)
+                self.assertEqual(result.status, core.COMPLETE)
+                # Exactly the constant payload, no caller argument, then the one GET.
+                self.assertEqual(self.calls, [("command", {"type": ADMIN_CHECK}), ("rest", "GET", route)])
+
+    async def test_a_non_admin_token_is_refused_unsent(self):
+        self.values[ADMIN_CHECK] = current_user(False)
+        for name, arguments in (("config_entry_diagnostics", (ENTRY,)), ("device_diagnostics", (ENTRY, DEVICE))):
+            with self.subTest(name=name):
+                self.calls.clear()
+                result = await self.factory((name,)).diagnostics(*arguments)
+                self.assertEqual((result.status, result.reason), (core.UNAVAILABLE, "permission_failure"))
+                self.assertEqual(self.rest_sent(), [])
+
+    async def test_an_unknown_admin_status_is_refused_unsent(self):
+        for reply in UNKNOWN_REPLIES:
+            with self.subTest(reply=reply):
+                self.calls.clear()
+                self.values[ADMIN_CHECK] = reply
+                result = await self.factory(("config_entry_diagnostics",)).diagnostics(ENTRY)
+                self.assertEqual((result.status, result.reason), (core.UNAVAILABLE, "invalid_response"))
+                self.assertEqual(self.rest_sent(), [])
+        for error, reason in FAILED_CHECKS:
+            with self.subTest(error=type(error).__name__):
+                self.calls.clear()
+                self.values[ADMIN_CHECK] = error
+                block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True))["diagnostics"]
+                self.assertEqual((block["status"], block["reason"]), ("unavailable", reason))
+                self.assertEqual(self.rest_sent(), [])
+
+    async def test_the_call_sends_nothing_outside_its_lease(self):
+        # Every command and path a diagnostics read sends is in the profile's
+        # contract: the one admin check and the two GET routes.
+        contract = profiles.INTEGRATION_DIAGNOSTICS_CONTRACT
+        self.assertEqual(contract["admin_check"]["command"], ADMIN_CHECK)
+        self.assertEqual(contract["commands"], [ADMIN_CHECK])
+        self.assertEqual(core.diagnostics_admin_check_payload(), {"type": ADMIN_CHECK})
+        # The REST client adds the "/api" prefix the contract names.
+        routes_ = {route.split(" ", 1)[1].removeprefix("/api").replace("{entry_id}", ENTRY)
+                   .replace("{device_id}", DEVICE) for route in contract["routes"]}
+        self.values[f"/diagnostics/config_entry/{ENTRY}/device/{DEVICE}"] = payload()
+        for admin in (True, False):
+            for name, arguments in (("config_entry_diagnostics", (ENTRY,)),
+                                    ("device_diagnostics", (ENTRY, DEVICE))):
+                with self.subTest(admin=admin, name=name):
+                    self.calls.clear()
+                    self.values[ADMIN_CHECK] = current_user(admin)
+                    await self.factory((name,)).diagnostics(*arguments)
+                    for call in self.calls:
+                        if call[0] == "command":
+                            self.assertIn(call[1]["type"], contract["commands"])
+                            self.assertEqual(call[1], {"type": call[1]["type"]})
+                        else:
+                            self.assertEqual(call[1], "GET")
+                            self.assertIn(call[2], routes_)
+
+
+class AdminCheckToolTests(DeviceDiagnosticsBase):
+    async def test_a_non_admin_device_lookup_sends_no_diagnostics_get(self):
+        self.values[ADMIN_CHECK] = current_user(False)
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertIs(reply["success"], True, reply)
+        self.assertEqual(reply["data"]["diagnostics"]["reason"], "admin_required")
+        self.assertEqual(self.rest_sent(), [])
+        self.assertEqual(len(admin_checks(self.calls)), 1)
+
+    async def test_an_unknown_admin_status_sends_no_diagnostics_get(self):
+        for reply_value in UNKNOWN_REPLIES[:3]:
+            with self.subTest(reply=reply_value):
+                self.calls.clear()
+                self.values[ADMIN_CHECK] = reply_value
+                reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+                self.assertEqual(reply["data"]["diagnostics"]["reason"], "invalid_response")
+                self.assertEqual(self.rest_sent(), [])
+
+    async def test_an_admin_device_lookup_still_reads(self):
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertEqual(reply["data"]["diagnostics"]["status"], "complete")
+        self.assertEqual(self.rest_sent(), [("GET", DEVICE_ROUTE)])
+        self.assertEqual(len(admin_checks(self.calls)), 1)
+
+
+class AdminCheckConfigEntriesToolTests(ConfigEntriesToolBase):
+    async def test_a_non_admin_entry_read_sends_no_diagnostics_get(self):
+        for value in (current_user(False), {"is_admin": "true"}, None):
+            with self.subTest(value=value):
+                self.calls.clear()
+                self.values[ADMIN_CHECK] = value
+                response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+                block = response["data"]["diagnostics"]
+                self.assertIn(block["reason"], ("admin_required", "invalid_response"))
+                self.assertEqual(response["metadata"]["completeness"], "partial")
+                self.assertEqual(self.rest_sent(), [])
+                self.assertEqual(len(admin_checks(self.calls)), 1)
+
+    async def test_an_admin_entry_read_still_reads(self):
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+        self.assertEqual(response["data"]["diagnostics"]["status"], "complete")
+        self.assertEqual(self.rest_sent(), [("GET", ENTRY_ROUTE)])
+        self.assertEqual(len(admin_checks(self.calls)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
