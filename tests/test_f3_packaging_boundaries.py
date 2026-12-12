@@ -125,6 +125,7 @@ ALLOWED_EXPLICIT_F3_IMPORTS = {
     "tests/test_hamcp644_pre_upgrade_plans.py",  # HAMCP-644: f3 operational adapter
     "tests/test_hamcp644_restart_start_evidence.py",  # HAMCP-644: f3 operational strategies
     "tests/test_hamcp641_native_dashboard_save.py",  # HAMCP-641: f3 identifier validation of the save operation
+    "tests/test_hamcp713_backup_predispatch_reads.py",  # HAMCP-713: f3 contracts and operational models
 }
 
 
