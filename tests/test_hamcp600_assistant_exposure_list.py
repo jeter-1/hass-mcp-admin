@@ -7,6 +7,12 @@ entity on the page, and it discloses that an exposure Core keeps outside the
 registry (legacy YAML-only exposure) is not listed. The ``homeassistant/
 expose_entity/list`` command stays never-sent (591 B3). Everything is
 synthetic; no live Home Assistant.
+
+HAMCP-683 (release 2.17.0, D5, ADR-022) supersedes B3 here: the list sends
+Core's admin-only exposure list once per call, lists the entities without
+a registry entry that it shows exposed, and names, states and places each
+row. Its own tests are ``test_hamcp683_exposure_legacy_enrichment``; the
+pins below move with it.
 """
 
 from __future__ import annotations
@@ -37,9 +43,11 @@ from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
 
 LISTING = contracts.ASSISTANT_EXPOSURE_LIST
 GET_ENTRIES = "config/entity_registry/get_entries"
-NEVER_SENT = "homeassistant/expose_entity/list"
+EXPOSE_LIST = "homeassistant/expose_entity/list"
 LAMP, STRIP, GROUP = "light.synthetic_lamp", "light.synthetic_strip", "group.synthetic_lights"
-ROW_KEYS = {"entity_id", "exposed_to", "is_exposed_anywhere", "invalid_fields"}
+# HAMCP-683 adds entity_status and the name, state and place fields.
+ROW_KEYS = {"entity_id", "exposed_to", "is_exposed_anywhere", "invalid_fields", "entity_status",
+            "friendly_name", "state", "area", "floor", "labels"}
 ALL_NONE = {"cloud.alexa": None, "cloud.google_assistant": None, "conversation": None}
 
 
@@ -58,6 +66,8 @@ class ListBase(Base):
     def setUp(self):
         super().setUp()
         self.entries = {}
+        # HAMCP-683: Core's exposure list, here with nothing outside the registry.
+        self.values[EXPOSE_LIST] = {"exposed_entities": {}}
         self.socket.values = self.values
         self.codec = CursorCodec(LISTING.name)
         real = self.socket.command
@@ -99,7 +109,7 @@ class ProjectionTests(ListBase):
     async def test_every_registered_entity_is_listed_with_its_stored_values(self):
         reply = await self.report()
         self.assertEqual((reply["schema"], reply["completeness"], reply["partial_reasons"]),
-                         ("assistant-exposure-list-v1", "complete", []))
+                         ("assistant-exposure-list-v2", "complete", []))
         self.assertEqual((reply["total"], reply["returned"], reply["has_more"], reply["next_cursor"]),
                          (6, 6, False, None))
         rows = self.rows(reply)
@@ -116,8 +126,10 @@ class ProjectionTests(ListBase):
 
     async def test_coverage_discloses_what_is_not_read(self):
         reply = await self.report()
-        self.assertEqual(reply["coverage"], {"source": "entity_registry", "legacy_yaml_exposure": "not_read",
-                                             "entities_without_registry_entry": "not_listed"})
+        # HAMCP-683: the legacy list is read; only a stored false outside the registry is not.
+        self.assertEqual(reply["coverage"], {"source": "entity_registry", "legacy_yaml_exposure": "read",
+                                             "entities_without_registry_entry": "listed_when_exposed",
+                                             "should_expose_false_outside_registry": "not_read"})
         reply["coverage"]["source"] = "changed"
         self.assertEqual(contracts.EXPOSURE_COVERAGE["source"], "entity_registry")
 
@@ -128,12 +140,13 @@ class ProjectionTests(ListBase):
             with self.subTest(needle=needle):
                 self.assertNotIn(needle, rendered)
 
-    async def test_each_listed_entity_is_read_once_and_never_the_list_command(self):
+    async def test_each_listed_entity_is_read_once_and_the_list_command_once_per_call(self):
         await self.report()
         self.assertEqual(sorted(self.sent()), sorted(self.rows(await self.report())))
         commands = [call[1]["type"] for call in self.calls if call[0] == "command"]
-        self.assertNotIn(NEVER_SENT, commands)
-        self.assertEqual(set(commands) - {GET_ENTRIES, "config/entity_registry/list"}, set())
+        # HAMCP-683: Core's exposure list once per call, never per row.
+        self.assertEqual(commands.count(EXPOSE_LIST), 2)
+        self.assertEqual(set(commands) - {GET_ENTRIES, "config/entity_registry/list", EXPOSE_LIST}, set())
 
     async def test_the_per_entity_reads_are_one_merged_source(self):
         reply = await self.report()
@@ -141,7 +154,7 @@ class ProjectionTests(ListBase):
         self.assertEqual(len(sources), 1)
         self.assertEqual(sources[0]["observed"], 6)
         self.assertEqual([source["source"] for source in reply["sources"]],
-                         ["entity_registry", "entity_exposure_entries"])
+                         ["entity_registry", "exposed_entities", "entity_exposure_entries", "states"])
 
     async def test_an_unreadable_entity_has_null_values_and_the_page_is_partial(self):
         self.entries[LAMP] = ["not", "a", "mapping"]
@@ -203,7 +216,9 @@ class ProjectionTests(ListBase):
         registry.append(registry_row("Bad Entity", "synthetic_light"))
         await self.report()
         self.assertNotIn("Bad Entity", self.sent())
-        self.assertNotIn(NEVER_SENT, json.dumps(self.calls))
+        self.assertNotIn("Bad Entity", json.dumps(self.calls))
+        # HAMCP-683: the exposure list takes no argument.
+        self.assertIn(["command", {"type": EXPOSE_LIST}], json.loads(json.dumps(self.calls)))
 
 
 class PagingTests(ListBase):
@@ -250,7 +265,7 @@ class PagingTests(ListBase):
     async def test_every_page_fits_a_small_budget_with_the_coverage(self):
         reply = await self.report(budget=1800)
         self.assertLessEqual(len(json.dumps(reply, separators=(",", ":"))), 1800)
-        self.assertEqual(reply["coverage"]["legacy_yaml_exposure"], "not_read")
+        self.assertEqual(reply["coverage"]["should_expose_false_outside_registry"], "not_read")
 
     async def test_too_small_a_budget_refuses(self):
         with self.assertRaises(GovernanceError):
@@ -293,7 +308,8 @@ class AuthorityTests(ListBase):
         request = contracts.validate_list_arguments({}, LISTING)
         await service.list_assistant_exposure(request, session_factory=factory, known_secrets=(),
                                               codec=self.codec, budget=BUDGET)
-        self.assertEqual(declared, [("entity_registry", "entity_exposure_entries")])
+        self.assertEqual(declared, [("entity_registry", "exposed_entities", "entity_exposure_entries", "states",
+                                     "area_registry", "floor_registry", "label_registry", "device_registry")])
 
 
 class ToolTests(ListBase):
@@ -370,7 +386,8 @@ class RegistrationTests(unittest.TestCase):
                           annotations.idempotentHint, annotations.openWorldHint), (True, False, True, False))
         description = " ".join(tool.description.split())
         self.assertIn("Read-only", tool.description)
-        self.assertIn("legacy YAML-only exposure", description)
+        # HAMCP-683: the accepted loss replaces the 2.15 not-listed disclosure.
+        self.assertIn("a false stored outside the registry is not read", description)
         self.assertIn("Never changes exposure", description)
 
     def test_registered_routed_and_cataloged(self):
@@ -408,33 +425,40 @@ class RegistrationTests(unittest.TestCase):
                 self.assertFalse(routing.native_list_policy_allows_read(LISTING.name))
 
     def test_the_contract_reads_only_the_registry_and_the_per_entity_row(self):
-        self.assertEqual(LISTING.reads, ("entity_registry", "entity_exposure_entries"))
+        self.assertEqual(LISTING.reads, ("entity_registry", "exposed_entities", "entity_exposure_entries", "states",
+                                         "area_registry", "floor_registry", "label_registry", "device_registry"))
         self.assertIs(contracts.CONTRACTS[LISTING.name], LISTING)
         self.assertEqual((LISTING.schema, LISTING.row_key, LISTING.identity),
-                         ("assistant-exposure-list-v1", "entities", "entity_id"))
+                         ("assistant-exposure-list-v2", "entities", "entity_id"))
         self.assertIn("exposure_unavailable", LISTING.partial_reasons)
 
     def test_the_gateway_admission_tuple_is_the_read_contract(self):
         # HAMCP600-R1-1: the routes entry is what the gateway acquires, so it
         # must be exactly the contract's requirements and the pair the read
-        # needs (the websocket read and the non-device registry read).
+        # needs (HAMCP-683: the state read, the websocket read and both
+        # registry reads).
         routed = core_routes.STATIC_TOOL_CORE_REQUIREMENTS[LISTING.name]
-        pair = ("core.basic_websocket_read", "core.non_device_registry_read")
+        pair = ("core.basic_rest_read", "core.basic_websocket_read", "core.non_device_registry_read",
+                "core.direct_device_registry_read")
         self.assertEqual(tuple(routed), pair)
         self.assertEqual(tuple(LISTING.requirements), pair)
         self.assertEqual(tuple(routed), tuple(LISTING.requirements))
         self.assertEqual(tuple(LISTING.requirements), tuple(core.requirements_for(LISTING.reads)))
 
-    def test_the_exposure_list_command_stays_never_sent(self):
-        self.assertIn(NEVER_SENT, security_metadata.NEVER_SENT_COMMANDS)
+    def test_the_exposure_list_command_is_only_its_one_admin_only_read(self):
+        # HAMCP-683 supersedes B3: the command is the ``exposed_entities``
+        # read, admin-only in Core. The security metadata reader's never-sent
+        # list keeps it; that list is scoped to that reader.
+        self.assertIn(EXPOSE_LIST, security_metadata.NEVER_SENT_COMMANDS)
+        self.assertEqual([name for name, read in core.READS.items() if read.command == EXPOSE_LIST],
+                         ["exposed_entities"])
         commands = {read.command for read in core.READS.values()}
-        self.assertNotIn(NEVER_SENT, commands)
         # HAMCP-645: ``person/list`` is the dedicated ``persons`` read (a
         # projection that withholds ``user_id`` and ``picture``); it stays in
         # the governed-payload never-sent list, which this read does not use.
-        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS) - {"person/list"})
+        self.assertFalse(commands & set(security_metadata.NEVER_SENT_COMMANDS) - {"person/list", EXPOSE_LIST})
         [matrix] = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == LISTING.name]
-        self.assertIn(NEVER_SENT, matrix["security_justification"])
+        self.assertIn(f"{EXPOSE_LIST}, admin-only, once per call", matrix["security_justification"])
 
 
 if __name__ == "__main__":

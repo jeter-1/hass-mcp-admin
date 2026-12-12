@@ -35,7 +35,12 @@ from ..capabilities import (
 )
 from ..clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
 from ..clients.rest import carried_provider_reason
-from ..clients.websocket import DISPATCH_AUTHORITY_LOST
+from ..clients.websocket import (
+    CONDITION_REFUSAL_MESSAGE,
+    DISPATCH_AUTHORITY_LOST,
+    TEMPLATE_RENDER_SECONDS,
+    TEMPLATE_REPORT_TEXT_CHARS,
+)
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings, parse_upstream_dashboard_endpoint
@@ -48,6 +53,7 @@ from ..incident_logs.timebasis import load_zone
 from ..dependency import DEPENDENCY_ANALYSIS
 from ..dependency.extraction import extract_document
 from ..errors import (
+    AuthorizationError,
     AutomationNotFoundError,
     EntityNotFoundError,
     ErrorCode,
@@ -66,7 +72,12 @@ from ..mcp_server import create_mcp_server
 from ..models.responses import FailureResponse, dump_json
 from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
-from ..sanitization import REDACTION_MARKER, ReferenceMarkerRegistry, sanitize_untrusted_data
+from ..sanitization import (
+    REDACTION_MARKER,
+    SANITIZATION_FAILURE_MARKER,
+    ReferenceMarkerRegistry,
+    sanitize_untrusted_data,
+)
 from ..search import core_contracts
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..statistics_read import contracts as STATISTICS
@@ -474,12 +485,13 @@ _ATTRIBUTE_KEYS_NO_MATCH = "attribute_keys matched no attribute keys; attributes
 
 
 def _string_list(
-    value: Any, field: str, max_items: int = MAX_STATE_KEYS
+    value: Any, field: str, max_items: int = MAX_STATE_KEYS, min_items: int = 0
 ) -> list[str] | None:
     """ha-mcp 9.2.0's ``parse_string_list_param`` (CSV allowed), bounded.
 
     A list of strings, a JSON array string, or a comma-separated string, at
-    most ``max_items`` long (MAX_STATE_KEYS unless a lookup passes its own cap).
+    most ``max_items`` long (MAX_STATE_KEYS unless a lookup passes its own cap)
+    and at least ``min_items``, so its refusal states the caller's true bound.
     """
     if value is None:
         return None
@@ -493,8 +505,8 @@ def _string_list(
             value = [item.strip() for item in value.split(",") if item.strip()]
     if type(value) is not list or not all(type(item) is str for item in value):
         raise _refuse(field, "not_a_string_list")
-    if len(value) > max_items:
-        raise _refuse(field, "count_out_of_range")
+    if not min_items <= len(value) <= max_items:
+        raise _count_refusal(field, len(value), min_items, max_items)
     if any(len(item) > MAX_STATE_KEY_CHARS for item in value):
         raise _refuse(field, "key_too_long")
     return value
@@ -508,11 +520,11 @@ def _requested_entity_ids(entity_id: Any) -> list[str] | None:
     not a string, or one that is not a valid entity_id.
     """
     if type(entity_id) is str and entity_id.strip().startswith("["):
-        entity_id = _string_list(entity_id, "entity_id", MAX_ENTITY_LOOKUP_IDS)
+        entity_id = _string_list(entity_id, "entity_id", MAX_ENTITY_LOOKUP_IDS, min_items=1)
     if type(entity_id) is not list:
         return None
     if not entity_id or len(entity_id) > MAX_ENTITY_LOOKUP_IDS:
-        raise _refuse("entity_id", "count_out_of_range")
+        raise _count_refusal("entity_id", len(entity_id), 1, MAX_ENTITY_LOOKUP_IDS)
     if not all(type(item) is str for item in entity_id):
         raise _refuse("entity_id", "not_a_string_list")
     return list(dict.fromkeys(require_entity_id(item.strip().lower()) for item in entity_id))
@@ -879,7 +891,7 @@ def _history_request(entity_id, hours, minimal, options) -> dict:
     field = "entity_id" if entity_ids is None else "entity_ids"
     ids = entity_ids if entity_ids is not None else ([entity_id] if entity_id else [])
     if not 1 <= len(ids) <= HISTORY_MAX_ENTITIES:
-        raise _refuse(field, "count_out_of_range")
+        raise _count_refusal(field, len(ids), 1, HISTORY_MAX_ENTITIES)
     if statistics:
         if not all(STATISTICS.valid_statistic_id(value) for value in ids):
             raise _refuse(field, "not_a_statistic_id")
@@ -1259,7 +1271,8 @@ async def get_logbook(
     filter, so the size caps apply to the whole window before the name filter;
     more than 10 entity matches is refused with no logbook read. Any of these
     returns one object with effective_interval, filter, completeness_notes and,
-    when truncated, a continuation window that may overlap returned rows."""
+    when truncated, a continuation window that may overlap returned rows.
+    Whether the reply is complete is in metadata.source_coverage[].completeness."""
     return await LOGBOOK.read(
         REST_CLIENT, hours=hours, entity_id=entity_id,
         response_limit=SETTINGS.response_size_limit,
@@ -1453,10 +1466,40 @@ def _redact_template_reply(
         "applied": True, "classes": named, "categories": list(result.redaction_categories)}
 
 
+def _cut_report(text: str) -> str:
+    """R714-01: screened report ``text`` cut to ``TEMPLATE_REPORT_TEXT_CHARS``.
+
+    Only text already screened whole is cut. A redaction marker the cut
+    would split is dropped whole, so the reply never carries part of one.
+    """
+
+    if len(text) <= TEMPLATE_REPORT_TEXT_CHARS:
+        return text
+    start = text.rfind("[", 0, TEMPLATE_REPORT_TEXT_CHARS)
+    marker = REDACTION_MARKER.match(text, start) if start != -1 else None
+    if marker is not None and marker.end() > TEMPLATE_REPORT_TEXT_CHARS:
+        return text[:start]
+    return text[:TEMPLATE_REPORT_TEXT_CHARS]
+
+
+def _cut_reply_report(payload: dict[str, Any], key: str) -> None:
+    """R714-01: each screened message under ``payload[key]`` cut; a cut is flagged."""
+
+    texts = payload.get(key)
+    if type(texts) is not list:
+        return
+    cut = [_cut_report(text) if type(text) is str else text for text in texts]
+    if any(new is not old for new, old in zip(cut, texts)):
+        payload["report_truncated"] = True
+    payload[key] = cut
+
+
 _TEMPLATE_REJECTION_KEYS = ("status", "method", "endpoint_category", "provider_response_received")
 
 
-def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
+def _template_rejection_details(details: Any, classes, *, reason: str | None = None,
+                                warnings: list | None = None,
+                                message: str | None = None) -> dict[str, Any]:
     """The details of Core's rejection of a template, screened for the reply.
 
     HAMCP-646 (Codex r1 R683-05): the REST client already sanitized Core's
@@ -1468,6 +1511,13 @@ def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
     not know) and joins this request's identity record, so the pass keeps it
     as it is. Any other text is scanned as before. The reply says what was
     redacted under ``redaction``.
+
+    HAMCP-710 (B10): ``reason`` is Engineering's closed classification and
+    ``warnings`` Core's warning text from an evaluation read. R714-01:
+    ``warnings`` and ``message`` (Core's own text, carried as
+    ``provider_reason``) arrive whole. Each is screened whole, for every
+    known secret value and by the shared rules, and the classes it carried
+    are named, before it is cut; a cut warning sets ``report_truncated``.
     """
 
     telemetry = current_telemetry()
@@ -1489,6 +1539,16 @@ def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
                 categories.append(category)
         return registry.register_output(text, known)
 
+    def name_in(text: str) -> None:
+        for name, values in classes:
+            if name not in named and any(secret in text for secret in values):
+                named.append(name)
+
+    def screened(text: str) -> str:
+        name_in(text)
+        safe = sanitize_untrusted_data(text, known_secrets=known, registry=registry).value
+        return safe if type(safe) is str else SANITIZATION_FAILURE_MARKER
+
     def walk(value: Any) -> Any:
         if type(value) is str:
             return trusted(value)
@@ -1504,6 +1564,20 @@ def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
             if type(details.get(key)) in (int, str, bool):
                 kept[key] = details[key]
         kept.update(walk(carried_provider_reason(details)))
+    if type(message) is str:
+        from ..clients.rest import PROVIDER_REASON_MAX_TEXT_CHARS, _reason_text
+        name_in(message)
+        text = _reason_text(message, PROVIDER_REASON_MAX_TEXT_CHARS, known)
+        if text is not None:
+            kept["provider_reason"] = {"message": trusted(text)}
+    if reason is not None:
+        kept["reason"] = reason
+    if warnings is not None:
+        whole = [screened(text) for text in warnings if type(text) is str]
+        cut = [_cut_report(text) for text in whole]
+        kept["template_warnings"] = walk(cut)
+        if any(new is not old for new, old in zip(cut, whole)):
+            kept["report_truncated"] = True
     safe, redaction = _redact_template_reply(kept, classes, registry)
     if redaction is not None or named or categories:
         redaction = redaction or {"applied": True, "classes": [], "categories": []}
@@ -1513,15 +1587,86 @@ def _template_rejection_details(details: Any, classes) -> dict[str, Any]:
     return safe
 
 
+# HAMCP-710 (B10): render_template's evaluation arguments. The caller's timeout
+# is Core's preflight bound (ha-mcp 9.2.0 bounds it to 1..60 seconds); the
+# variables and the condition are bounded as serialized JSON.
+TEMPLATE_TIMEOUT_MAX_SECONDS = 60
+TEMPLATE_ARGUMENT_MAX_CHARS = 65_536
+_TEMPLATE_EVALUATION_REASONS = {
+    "template_error": "template_error",
+    "execution_timeout": "template_execution_timeout",
+}
+# Core 2026.12.2 test_condition refusals (websocket_api/commands.py:1207-1269),
+# named for the caller; the profile core.template_condition pins the same map.
+_CONDITION_REFUSAL_REASONS = {
+    "unknown_command": "condition_test_unavailable",
+    "invalid_format": "condition_invalid",
+    "home_assistant_error": "condition_failed",
+}
+
+
+def _template_argument(name: str, value: Any, kinds: tuple[type, ...]) -> Any:
+    """``value`` when it is one of ``kinds`` and bounded as JSON, else a refusal."""
+    if type(value) not in kinds:
+        raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": name})
+    try:
+        size = len(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError, RecursionError):
+        raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": name}) from None
+    if size > TEMPLATE_ARGUMENT_MAX_CHARS:
+        raise InvalidRequestError(details={"reason": "argument_too_large", "argument": name,
+                                           "max_chars": TEMPLATE_ARGUMENT_MAX_CHARS})
+    return value
+
+
 @mcp.tool()
-async def render_template(template: str) -> str:
+async def render_template(
+    template: Annotated[Any, WithJsonSchema({"type": "string"})] = None,
+    variables: Annotated[Any, WithJsonSchema({"type": "object"})] = None,
+    timeout: Annotated[Any, WithJsonSchema(
+        {"type": "integer", "minimum": 1, "maximum": TEMPLATE_TIMEOUT_MAX_SECONDS})] = None,
+    strict: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
+    report_errors: Annotated[Any, WithJsonSchema({"type": "boolean"})] = False,
+    condition: Annotated[Any, WithJsonSchema({"type": ["object", "array"]})] = None,
+) -> str:
     """Render a Jinja2 template against live HA state. Use this to test
     template logic before putting it in an automation. Returns success,
     result (Core's rendered text, never parsed), template and listeners
     (the entities, domains, all and time the template tracks; null with
     listeners_unavailable when Core's subscription could not be read). A
     template that carries a secret is rendered, and the reply redacts every
-    secret value and names its class under redaction."""
+    secret value and names its class under redaction.
+    Optional, with template: variables (an object the template can use),
+    timeout (1-60 seconds for Core's render, default 3), strict (undefined
+    variables are errors) and report_errors (true adds warnings, Core's
+    warning text). Any of them renders once over Home Assistant's websocket;
+    a failed render is a ha_api_error with reason template_error or
+    template_execution_timeout, Core's message under provider_reason when
+    report_errors is true, and template_warnings.
+    condition (instead of template; ADMIN ONLY: Home Assistant runs it only
+    for an administrator token) tests one automation condition, or a list,
+    with optional variables, and returns condition_result (true or false)
+    and warnings (Core's template errors). A non-admin token is refused with
+    reason condition_test_admin_required; Core's refusals are
+    condition_invalid, condition_failed or condition_test_unavailable."""
+    for name, flag in (("strict", strict), ("report_errors", report_errors)):
+        if type(flag) is not bool:
+            raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": name})
+    if condition is not None:
+        if template is not None or timeout is not None or strict or report_errors:
+            raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": "condition"})
+        return await _test_condition(
+            _template_argument("condition", condition, (dict, list)),
+            None if variables is None else _template_argument("variables", variables, (dict,)))
+    if type(template) is not str:
+        raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": "template"})
+    if variables is not None or timeout is not None or strict or report_errors:
+        if variables is not None:
+            _template_argument("variables", variables, (dict,))
+        if timeout is not None and (type(timeout) is not int
+                                    or not 1 <= timeout <= TEMPLATE_TIMEOUT_MAX_SECONDS):
+            raise InvalidRequestError(details={"reason": "invalid_arguments", "argument": "timeout"})
+        return await _evaluate_template(template, variables, timeout, strict, report_errors)
     # HAMCP-592 A3 (sheet B5: "REST + envelope"): the rendered text keeps
     # its exact characters inside the envelope.
     classes = _template_secret_classes()
@@ -1555,6 +1700,88 @@ async def render_template(template: str) -> str:
     return dump(data)
 
 
+async def _evaluate_template(template: str, variables: dict | None, timeout: int | None,
+                             strict: bool, report_errors: bool) -> str:
+    """HAMCP-710 (B10): one websocket render with the caller's arguments.
+
+    Core renders the template once, with ``variables`` and ``strict``, and
+    the read carries its result, listeners and warning text. Nothing is
+    rendered over REST, so there is no second render to disagree with. The
+    rendered text, the template, the variables' echo in Core's text and the
+    warnings are screened whole for every known secret value, and only then
+    cut (R714-01); a failed render is classified, and Core's message is
+    carried only when ``report_errors``.
+    """
+
+    classes = _template_secret_classes()
+    seconds = float(timeout) if timeout is not None else TEMPLATE_RENDER_SECONDS
+    read = await WEBSOCKET_CLIENT.read_template_render(
+        template, seconds=seconds, variables=variables, strict=strict, report=True)
+    warnings = read.get("warnings", []) if report_errors else None
+    if read["outcome"] != "rendered":
+        details: dict[str, Any] = {"method": "WEBSOCKET", "endpoint_category": "render_template",
+                                   "provider_response_received": True}
+        safe = _template_rejection_details(
+            details, classes, reason=_TEMPLATE_EVALUATION_REASONS[read["outcome"]], warnings=warnings,
+            message=read.get("error") if report_errors else None)
+        if report_errors and read.get("report_truncated"):
+            safe["report_truncated"] = True
+        telemetry = current_telemetry()
+        if telemetry is not None:
+            telemetry.error_code = ErrorCode.HA_API_ERROR.value
+        raise HomeAssistantApiError(details=safe)
+    body: dict[str, Any] = {"result": read["result"], "template": template, "listeners": read["listeners"]}
+    if report_errors:
+        body["warnings"] = warnings
+        if read.get("report_truncated"):
+            body["report_truncated"] = True
+    payload, redaction = _redact_template_reply(body, classes)
+    if report_errors:
+        _cut_reply_report(payload, "warnings")
+    data = {"success": True, **payload}
+    if redaction is not None:
+        data["redaction"] = redaction
+    return dump(data)
+
+
+async def _test_condition(condition: Any, variables: dict | None) -> str:
+    """HAMCP-710 (B10): Core's admin-only ``test_condition``, one command.
+
+    A non-admin token is refused by Core with ``unauthorized``; it is
+    classified ``condition_test_admin_required``. Core's other refusals are
+    classified per ``_CONDITION_REFUSAL_REASONS``, Core's message screened
+    under ``provider_reason``. The reply's template errors are screened
+    whole, then cut (R714-01).
+    """
+
+    classes = _template_secret_classes()
+    try:
+        read = await WEBSOCKET_CLIENT.read_condition_test(condition, variables=variables)
+    except AuthorizationError as error:
+        if error.call_not_sent or not error.details.get("provider_response_received"):
+            raise
+        raise AuthorizationError(details={
+            **{key: error.details[key] for key in _TEMPLATE_REJECTION_KEYS if key in error.details},
+            "reason": "condition_test_admin_required"}) from None
+    except HomeAssistantApiError as error:
+        code = error.details.get("provider_error_code") if isinstance(error.details, Mapping) else None
+        if code not in _CONDITION_REFUSAL_REASONS:
+            raise
+        raise HomeAssistantApiError(details={
+            **_template_rejection_details(error.details, classes, reason=_CONDITION_REFUSAL_REASONS[code],
+                                          message=getattr(error, CONDITION_REFUSAL_MESSAGE, None)),
+            "provider_error_code": code}) from None
+    body: dict[str, Any] = {"condition_result": read["result"], "warnings": read["template_errors"]}
+    if read.get("report_truncated"):
+        body["report_truncated"] = True
+    payload, redaction = _redact_template_reply(body, classes)
+    _cut_reply_report(payload, "warnings")
+    data = {"success": True, **payload}
+    if redaction is not None:
+        data["redaction"] = redaction
+    return dump(data)
+
+
 # HAMCP-592 B5: the trace list pages. The bound and the default are the
 # headers one read keeps (100), so an omitted limit returns what it did
 # before; ha-mcp 9.2.0's limit (1..50, tools_traces.py) is inside it.
@@ -1575,6 +1802,34 @@ _TRACE_SECTION_KEYS = {
 }
 _TRACE_STEP_GROUPS = {"trigger": "trigger", "condition": "conditions", "action": "actions",
                       "sequence": "actions"}
+
+
+async def _automation_trace_get(item_id: Any, run_id: Any) -> Any:
+    """One ``trace/get`` read; Core's not_found becomes a typed not-found.
+
+    HAMCP-707: Core answers an unknown automation or run with ``not_found``,
+    which the WebSocket client carries as status 404 with
+    ``provider_response_received``. A 404 without that marker is the HTTP
+    handshake, not Core's answer. Any other failure is unchanged, and nothing
+    is read again.
+    """
+    try:
+        return await ws_command(
+            {
+                "type": "trace/get",
+                "domain": "automation",
+                "item_id": item_id,
+                "run_id": run_id,
+            }
+        )
+    except HomeAssistantApiError as error:
+        details = error.details if isinstance(error.details, dict) else {}
+        if details.get("status") != 404 or details.get("provider_response_received") is not True:
+            raise
+        raise GovernanceError(
+            ErrorCode.RESOURCE_NOT_FOUND,
+            details={"reason": "trace_not_found", "fallback_occurred": False},
+        ) from None
 
 
 async def _trace_item_id(automation_id: Any) -> tuple[Any, str | None, str | None]:
@@ -1930,14 +2185,7 @@ async def get_automation_trace(
     )
     position = trace_path_summary.open_summary_cursor(GET_AUTOMATION_TRACE_CURSORS, cursor, query)
     item_id, entity_id, unresolved = await _trace_item_id(automation_id)
-    result = await ws_command(
-        {
-            "type": "trace/get",
-            "domain": "automation",
-            "item_id": item_id,
-            "run_id": run_id,
-        }
-    )
+    result = await _automation_trace_get(item_id, run_id)
     sanitized = sanitize_trace_detail(
         result, known_secrets=(ACCESS_SECRET, HA_TOKEN)
     )
@@ -1988,14 +2236,7 @@ async def _automation_trace_full(
     # the automation. HAMCP-592 B5: the selection is cut before the trace exit, so
     # a value outside it never reaches the sanitizer or the reply.
     item_id, entity_id, unresolved = await _trace_item_id(automation_id)
-    result = await ws_command(
-        {
-            "type": "trace/get",
-            "domain": "automation",
-            "item_id": item_id,
-            "run_id": run_id,
-        }
-    )
+    result = await _automation_trace_get(item_id, run_id)
     sanitized = sanitize_trace_detail(
         _trace_selected(result, sections, deduplicate), known_secrets=(ACCESS_SECRET, HA_TOKEN)
     )
@@ -2099,7 +2340,7 @@ _TRACE_NAMING_CAPABILITIES = ("core.non_device_registry_read",)
 MAX_AUTOMATION_REFERENCES = 50
 # Serialized size the enrichment may take in the reply, so it never crowds
 # out the configuration: over it, related, then references, then the entity
-# row are withheld, each with a note.
+# row, then (HAMCP-680) the validation issues are withheld, each with a note.
 MAX_ENRICHMENT_CHARS = 12_000
 _REFERENCE_ID = re.compile(r"[A-Za-z0-9_]{1,64}\Z", re.ASCII)
 _REFERENCE_KEYS = {"device_id": "devices", "area_id": "areas"}
@@ -2108,7 +2349,48 @@ ENRICHMENT_NOTES = (
     "entity_row_unavailable", "related_unavailable", "related_truncated",
     "references_unavailable", "references_truncated", "related_over_budget",
     "references_over_budget", "entity_over_budget",
+    # HAMCP-680
+    "entity_unknown_fields", "validation_unavailable", "validation_over_budget",
 )
+# HAMCP-680: the keys of Core 2026.12.2's registry entry
+# (helpers/entity_registry.py ``RegistryEntry.extended_dict``, 393-441). A
+# key Core does not send there is not served and is named
+# (``entity_unknown_fields``).
+_ENTITY_ENTRY_KEYS = frozenset({
+    "aliases", "area_id", "capabilities", "categories", "config_entry_id", "config_subentry_id",
+    "created_at", "device_class", "device_id", "disabled_by", "entity_category", "entity_id",
+    "hidden_by", "icon", "id", "labels", "modified_at", "name", "next_name_part", "options",
+    "original_device_class", "original_icon", "original_name", "platform", "translation_key",
+    "unique_id",
+})
+
+
+def _optional_text(value: Any) -> bool:
+    return value is None or type(value) is str
+
+
+def _placeholders(value: Any) -> bool:
+    return value is None or (type(value) is dict and all(
+        type(key) is str and type(text) is str for key, text in value.items()))
+
+
+# HAMCP-680: Core 2026.12.2 ``repairs/list_issues`` (repairs/websocket_api.py
+# 90-117, not admin only) sends these twelve fields for each issue; each is
+# served when it has this kind.
+_ISSUE_FIELDS = {
+    "breaks_in_ha_version": _optional_text,
+    "created": lambda value: type(value) is str,
+    "dismissed_version": _optional_text,
+    "domain": lambda value: type(value) is str,
+    "ignored": lambda value: type(value) is bool,
+    "is_fixable": lambda value: type(value) is bool,
+    "issue_domain": _optional_text,
+    "issue_id": lambda value: type(value) is str,
+    "learn_more_url": _optional_text,
+    "severity": lambda value: type(value) is str,
+    "translation_key": _optional_text,
+    "translation_placeholders": _placeholders,
+}
 
 
 # ``frame`` returns this when the enrichment lease refuses a command or its
@@ -2204,14 +2486,56 @@ def _related_buckets(reply: Any, notes: list[str]) -> dict | None:
     return related
 
 
-def _entity_projection(entry: Mapping) -> dict:
-    unique_id, platform = entry.get("unique_id"), entry.get("platform")
-    return {
-        "entity_id": entry["entity_id"],
-        "unique_id": unique_id if type(unique_id) is str and len(unique_id) <= MAX_UNIQUE_ID_CHARS else None,
-        "platform": platform if type(platform) is str and REGISTRY_SLUG.fullmatch(platform) else None,
-        "categories": dict(entry.get("categories", {})),
-    }
+def _entity_projection(entry: Mapping, notes: list[str]) -> dict:
+    """HAMCP-680: Core's whole registry entry for the automation, as Core sent
+    it. ``options`` passes the HAMCP-592 namespace filter (the count withheld
+    is ``options_withheld``); an over-long ``unique_id`` or a ``platform``
+    that is not a slug is null; a key Core 2026.12.2 does not send is not
+    served and is named ``entity_unknown_fields``."""
+    if set(entry) - _ENTITY_ENTRY_KEYS:
+        notes.append("entity_unknown_fields")
+    served = {key: value for key, value in entry.items() if key in _ENTITY_ENTRY_KEYS}
+    if "unique_id" in served:
+        unique_id = served["unique_id"]
+        served["unique_id"] = (unique_id if type(unique_id) is str and len(unique_id) <= MAX_UNIQUE_ID_CHARS
+                               else None)
+    if "platform" in served:
+        platform = served["platform"]
+        served["platform"] = platform if type(platform) is str and REGISTRY_SLUG.fullmatch(platform) else None
+    if "categories" in served:
+        served["categories"] = dict(served["categories"])
+    if "options" in served:
+        served["options"], served["options_withheld"] = _filtered_options(served["options"])
+    return served
+
+
+def _validation_issues(reply: Any, entity_id: str) -> list[dict] | None:
+    """HAMCP-680: the automation's validation repair issues (domain
+    ``automation``, id ``<entity_id>_validation_<status>``, Core 2026.12.2
+    automation/entity.py 212-236), each with Core's twelve fields, in id
+    order; ``[]`` when there is none. The status starts ``failed_``
+    (config.py ``ValidationStatus``; ``ok`` raises no issue) and holds no
+    further ``_validation_``, so the issues of an automation whose entity_id
+    extends this prefix (``<entity_id>_validation_failed_x``) are not matched,
+    as in ha-mcp 9.2.0 (automation_registry_details.py).
+    None when the reply, any row, or a matching issue's field is not of its
+    kind."""
+    issues = reply.get("issues") if type(reply) is dict else None
+    if type(issues) is not list or any(type(row) is not dict for row in issues):
+        return None
+    prefix = f"{entity_id}_validation_"
+    kept = []
+    for row in issues:
+        issue_id = row.get("issue_id")
+        if row.get("domain") != "automation" or type(issue_id) is not str or not issue_id.startswith(prefix):
+            continue
+        status = issue_id[len(prefix):]
+        if not status.startswith("failed_") or "_validation_" in status:
+            continue
+        if not all(check(row[key]) for key, check in _ISSUE_FIELDS.items() if key in row):
+            return None
+        kept.append({key: row[key] for key in _ISSUE_FIELDS if key in row})
+    return sorted(kept, key=lambda row: row["issue_id"])
 
 
 async def _under_enrichment_lease(read, capabilities: tuple[str, ...] = _ENRICHMENT_CAPABILITIES) -> bool:
@@ -2273,11 +2597,12 @@ async def _under_enrichment_lease(read, capabilities: tuple[str, ...] = _ENRICHM
 
 async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | None,
                                  config_id: str | None) -> None:
-    """Add the hash, entity row, category, references and related items to metadata."""
+    """Add the hash, entity row, category, references, related items and
+    (HAMCP-680) validation issues to metadata."""
     notes: list[str] = []
     config_hash, reason = _automation_config_hash(body, metadata.get("config_source"))
     leased = {"automation_id": metadata["automation_id"], "entity": None, "category": None,
-              "related": None}
+              "related": None, "validation": None}
     resolved = entity_id
 
     async def read(frame) -> None:
@@ -2309,17 +2634,28 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
         if entry is None:
             notes.append("entity_row_unavailable")
         else:
-            leased["entity"] = _entity_projection(entry)
+            leased["entity"] = _entity_projection(entry, notes)
             category = entry.get("categories", {}).get("automation")
             leased["category"] = category if type(category) is str else None
         try:
             reply = await frame({"type": "search/related", "item_type": "automation", "item_id": resolved})
         except Exception:
             notes.append("related_unavailable")
-            return
+        else:
+            if reply is _NOT_ADMITTED:
+                return
+            leased["related"] = _related_buckets(reply, notes)
+        # HAMCP-680: the existing READS row ``repair_issues``
+        # (core.basic_websocket_read), inside this lease.
+        try:
+            reply = await frame({"type": "repairs/list_issues"})
+        except Exception:
+            reply = None
         if reply is _NOT_ADMITTED:
             return
-        leased["related"] = _related_buckets(reply, notes)
+        leased["validation"] = _validation_issues(reply, resolved)
+        if leased["validation"] is None:
+            notes.append("validation_unavailable")
 
     try:
         admitted = await _under_enrichment_lease(read)
@@ -2332,7 +2668,7 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
     if not admitted:
         # Nothing read under a lease that did not hold is served.
         leased = {"automation_id": metadata["automation_id"], "entity": None, "category": None,
-                  "related": None}
+                  "related": None, "validation": None}
         if entity_id is None:
             notes.append("entity_not_resolved")
     notes = list(dict.fromkeys(notes))
@@ -2344,10 +2680,11 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
         "category": leased["category"],
         "references": _automation_references(body, leased["automation_id"], notes),
         "related": leased["related"],
+        "validation": leased["validation"],
     })
     for key, note in (("related", "related_over_budget"), ("references", "references_over_budget"),
-                      ("entity", "entity_over_budget")):
-        if len(json.dumps({k: metadata.get(k) for k in ("entity", "references", "related")},
+                      ("entity", "entity_over_budget"), ("validation", "validation_over_budget")):
+        if len(json.dumps({k: metadata.get(k) for k in ("entity", "references", "related", "validation")},
                           default=str)) <= MAX_ENRICHMENT_CHARS:
             break
         metadata[key] = None
@@ -2377,16 +2714,25 @@ async def get_automation_config(automation_id: str) -> str:
     config_hash_unavailable_reason 'loaded_config', 'redacted' or
     'unhashable', when the loaded config was returned, when the reply
     redacts a value in it, or when it cannot be hashed). metadata.entity is
-    the entity registry row (entity_id, unique_id, platform, categories)
-    and metadata.category its automation category id. metadata.references
+    the automation's whole entity registry entry as Home Assistant sends it
+    (options only for the namespaces list_entity_registry serves, with
+    options_withheld counting the rest; a key this version does not know is
+    left out with entity_unknown_fields), and metadata.category its
+    automation category id. metadata.validation lists the automation's
+    validation issues from Home Assistant's repairs (each issue's id,
+    severity, translation key and placeholders with the error text, fix and
+    ignore state, dates and learn_more_url; [] when there is none; null with
+    validation_unavailable when it cannot be read). metadata.references
     lists the entities, devices and areas the config names (up to 50 each),
     and metadata.related the items Home Assistant's search/related links to
     the automation (up to 50 per type). metadata.enrichment_notes names
-    anything left out; when the registry reads are not admitted, entity,
-    category and related are null with 'enrichment_not_admitted', and the
-    config is still returned. If the result contains 'use_blueprint', the
-    actual logic lives in the blueprint — read it with get_blueprint before
-    reasoning about behavior."""
+    anything left out (related_over_budget, references_over_budget,
+    entity_over_budget, then validation_over_budget: each is dropped in that
+    order while together they pass 12,000 characters); when the registry
+    reads are not admitted, entity, category, related and validation are
+    null with 'enrichment_not_admitted', and the config is still returned.
+    If the result contains 'use_blueprint', the actual logic lives in the
+    blueprint — read it with get_blueprint before reasoning about behavior."""
     if type(automation_id) is str and "." in automation_id:
         if not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
             raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
@@ -2845,10 +3191,20 @@ AREA_KEYS = (
 )
 
 
-def _refuse(field: str, reason: str) -> GovernanceError:
+def _refuse(field: str, reason: str, **extra: Any) -> GovernanceError:
     return GovernanceError(
-        ErrorCode.VALIDATION_FAILURE, details={"field": field, "reason": reason}
+        ErrorCode.VALIDATION_FAILURE, details={"field": field, "reason": reason, **extra}
     )
+
+
+def _count_refusal(field: str, count: int, minimum: int, maximum: int | None = None) -> GovernanceError:
+    """HAMCP-707: a count refusal states its bound, and how to split a list that is too long."""
+    bound: dict[str, Any] = {"minimum": minimum}
+    if maximum is not None:
+        bound["maximum"] = maximum
+        if count > maximum:
+            bound["hint"] = f"Pass at most {maximum} per call; split a longer list across calls."
+    return _refuse(field, "count_out_of_range", **bound)
 
 
 def _registry_rows(rows: Any, identity: str, category: str) -> list[dict]:
@@ -2868,7 +3224,7 @@ def _closed_keys(value: Any, field: str, allowed: tuple[str, ...]) -> list[str] 
     if not isinstance(value, list):
         raise _refuse(field, "not_a_list")
     if not value:
-        raise _refuse(field, "count_out_of_range")
+        raise _count_refusal(field, 0, 1)
     if not all(isinstance(key, str) and key in allowed for key in value):
         raise _refuse(field, "unknown_key")
     return list(dict.fromkeys(value))
@@ -3067,9 +3423,32 @@ def _device_config_entries(device: dict) -> list[str]:
     return [entry] if isinstance(entry, str) and entry else []
 
 
+def _device_identifiers(device: dict, kind: str) -> tuple[str | None, str | None]:
+    """HAMCP-677: ``(ieee_address, node_id)`` from ha-mcp 9.2.0 ``_get_device_info``'s
+    sources, from reviewed-format pairs only (anything else gives null).
+
+    ieee_address: a zha identifier, else a Z2M ``zigbee2mqtt_[bridge_]0x...``
+    identifier's EUI-64, else the first ieee connection. node_id: a zwave_js
+    device's node, as a string; reviewed identifiers naming different nodes
+    give null.
+    """
+    identifiers, _ = project_registry_pairs(device.get("identifiers", []), IDENTIFIER_FORMATS)
+    connections, _ = project_registry_pairs(device.get("connections", []), CONNECTION_FORMATS)
+    zha = [value for domain, value in identifiers if domain == "zha"]
+    z2m = [value.rpartition("_")[2] for domain, value in identifiers if domain == "mqtt"]
+    ieee = [value for domain, value in connections if domain == "ieee"]
+    ieee_address = next(iter(zha + z2m + ieee), None)
+    node_id = None
+    if kind == "zwave_js":
+        nodes = {value.split("-")[1] for domain, value in identifiers if domain == "zwave_js"}
+        node_id = nodes.pop() if len(nodes) == 1 else None
+    return ieee_address, node_id
+
+
 def _device_row(device: dict, by_id: dict, entities: dict | None) -> dict:
     """A summary row; with ``entities`` (device id -> entity rows), a full row."""
     kind, sources = _device_integration(device)
+    ieee_address, node_id = _device_identifiers(device, kind)
     row = {
         "id": device["id"],
         "name": device.get("name_by_user") or device.get("name"),
@@ -3082,6 +3461,8 @@ def _device_row(device: dict, by_id: dict, entities: dict | None) -> dict:
         "integration_type": kind,
         "integration_sources": sources,
         "effective_area_id": effective_device_area_id(device, by_id),
+        "ieee_address": ieee_address,
+        "node_id": node_id,
     }
     if entities is None:
         return row
@@ -3168,7 +3549,11 @@ async def list_devices(
     Each row also has sw_version, via_device_id, integration_type (zha,
     zigbee2mqtt, zwave_js, mqtt, else the first identifier domain or
     unknown), integration_sources (the identifier domains) and
-    effective_area_id (the device's area, else its main-device parent's).
+    effective_area_id (the device's area, else its main-device parent's),
+    ieee_address (a zha identifier, else a zigbee2mqtt identifier's EUI-64,
+    else the first ieee connection) and node_id (a zwave_js device's node,
+    as a string); each is null when there is none or the value is not in
+    a reviewed format.
     Filters: area_id (the effective area), integration (zigbee2mqtt, zha or
     zwave_js match that type; any other value matches an identifier domain,
     so mqtt includes zigbee2mqtt devices and unknown matches none) and
@@ -3430,7 +3815,7 @@ def _entity_lookup_arguments(query, entity_ids, unique_id, domain, platform) -> 
             if value:
                 raise _refuse(field, "not_allowed_with_entity_ids")
         if not 1 <= len(entity_ids) <= MAX_ENTITY_LOOKUP_IDS:
-            raise _refuse("entity_ids", "count_out_of_range")
+            raise _count_refusal("entity_ids", len(entity_ids), 1, MAX_ENTITY_LOOKUP_IDS)
         if not all(isinstance(value, str) and STRICT_ENTITY_ID.fullmatch(value) for value in entity_ids):
             raise _refuse("entity_ids", "not_an_entity_id")
     if not isinstance(unique_id, str) or len(unique_id) > MAX_UNIQUE_ID_CHARS or not unique_id.isprintable():

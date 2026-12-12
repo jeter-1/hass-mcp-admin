@@ -32,7 +32,8 @@ The role is **not read-only at the process boundary**. A compromised Engineering
 process could use the broader Core administration permission. The tool itself
 has no caller-controlled host, path, method, source, headers, app slug, credential,
 follow mode, or write operation. It makes one GET to the literal
-`http://supervisor/core/logs`, using only the add-on's existing `SUPERVISOR_TOKEN`.
+`http://supervisor/core/logs` with the one fixed query key `no_colors`, using
+only the add-on's existing `SUPERVISOR_TOKEN`.
 It refuses missing add-on context rather than substituting `HA_TOKEN` or another
 backend. No new credential setting or client-facing connector is introduced.
 
@@ -42,7 +43,7 @@ backend. No new credential setting or client-facing connector is introduced.
 | --- | --- |
 | Inputs | Strict integers: `limit` 2–200, `offset` 0–10000; all other fields rejected before SDK coercion |
 | Provider / transport / source | `supervisor_core_logs` / `supervisor_api` / `core_journal` |
-| Request | Fixed GET; `Range: entries=:-{offset + limit - 1}:{limit}`; no redirects, retries, fallback or automatic paging |
+| Request | Fixed GET `/core/logs?no_colors`; `Range: entries=:-{offset + limit - 1}:{limit}`; no redirects, retries, fallback or automatic paging |
 | Bounds | One concurrent read; network deadline of 10 seconds (or lower configured HA timeout), 256 KiB response body consumed, 32 KiB sanitized log text in the serialized response (lower when response budget requires it) |
 | Representation | UTF-8 `text/plain`, identity encoding; other representations refused |
 | Evidence | Original source order, timestamps and multiline text; no invented event times; arrival time is labeled separately |
@@ -75,6 +76,22 @@ depend on Core. Supervisor authentication and the dedicated native routing
 contract enforce this fixed read. No signed Core
 profile or registry data is added or rewritten, and existing tools retain their
 Core requirements. Signed Core authority does not certify Supervisor semantics.
+
+## Disclosure review (HAMCP-706, 2.17.0)
+
+- **ANSI colour codes are removed by Supervisor.** The request carries the
+  bare `no_colors` key, so Supervisor's `advanced_logs_handler` strips ANSI
+  CSI colour sequences (`ESC [ ... m`) from each message before it is sent.
+  Supervisor checks only whether the key is present (2026.09.1 fragment under
+  `tests/fixtures/supervisor_core_logs_2026_09_1`; Supervisor 2026.12.0
+  `api/host.py:364`). Supervisor removes only those colour sequences.
+- **Public source IP addresses are kept, and flagged here.** Home Assistant
+  logs the client address of failed logins and `ip_ban` events. The reply keeps those addresses as written, because
+  diagnosing invalid-authentication and ban events depends on them. The reply
+  goes only to the administrator's own MCP client. Treat log text that is
+  copied out of that client as containing personal network data. Masking them
+  would be a new sanitizer rule, a redaction-policy change that the 2.17.0
+  review did not choose.
 
 ## Exact upstream evidence
 

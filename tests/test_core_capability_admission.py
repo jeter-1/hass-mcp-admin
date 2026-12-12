@@ -154,7 +154,7 @@ class UnlistedCoreAdmissionTests(AdmissionBase):
     async def test_every_runtime_profile_is_admitted_on_capability_checks(self):
         await self.publish()
         health = await self.reconcile()
-        self.assertEqual(len(RUNTIME_PROFILES), 40)
+        self.assertEqual(len(RUNTIME_PROFILES), 41)  # HAMCP-710: + template condition
         self.assertEqual(self.admitted(), {p.capability_id for p in RUNTIME_PROFILES})
         for capability in WRITE_PROFILES:
             with self.subTest(capability=capability):
@@ -527,12 +527,17 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
                 [p.to_mapping() for p in profiles], sort_keys=True).encode()).hexdigest()
         # HAMCP-641 added exactly one profile (R5 corrected its recovery text); the 39 earlier ones are byte-identical.
         added = "core.dashboard_configuration_operation"
+        # HAMCP-710 added exactly one more; the 40 before it are byte-identical.
+        condition = "core.template_condition"
         self.assertEqual(
-            digest_of([p for p in RUNTIME_PROFILES if p.capability_id != added]),
+            digest_of([p for p in RUNTIME_PROFILES if p.capability_id not in {added, condition}]),
             "04546ad8a5197af4f452e037359b25349ad1d427fc5b63ceec83cb90cd4f5e95")
         self.assertEqual(
-            digest_of(RUNTIME_PROFILES),
+            digest_of([p for p in RUNTIME_PROFILES if p.capability_id != condition]),
             "ab873903694e4236612f18e5a9740f8b80f97475630d410bd37eb059c6a96940")
+        self.assertEqual(
+            digest_of(RUNTIME_PROFILES),
+            "6c20c40665f6651e4e9f082b857af9e62fd485e2f89bc52b157d8ce38ba994f5")
         self.assertEqual(LEGACY_PROBE_PROFILE.contract_fingerprint,
                          "sha256:017d6f12f0363f71385cece5bd72f9f8ddfc9adfec8787026411fe9933d1115a")
         self.assertEqual(CHILD_DEVICES.contract_fingerprint,
@@ -678,7 +683,7 @@ class FourOperationalWritesTests(AdmissionBase):
     def test_twenty_runtime_profiles_are_mutation_capable_and_admitted_on_checks(self):
         capable = {p.capability_id for p in RUNTIME_PROFILES
                    if p.capability_class.mutation_capable}
-        self.assertEqual(len(RUNTIME_PROFILES), 40)
+        self.assertEqual(len(RUNTIME_PROFILES), 41)  # HAMCP-710: + template condition
         self.assertEqual(len(self.DOCUMENTED_MUTATION_CAPABLE), 20)
         self.assertEqual(capable, self.DOCUMENTED_MUTATION_CAPABLE)
         self.assertTrue(self.LEASE <= capable)

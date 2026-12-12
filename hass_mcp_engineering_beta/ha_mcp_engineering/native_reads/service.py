@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import copy
 import json
 import time
 from typing import Any, Callable, Iterable
@@ -564,23 +565,46 @@ def _yaml_helpers(results, session) -> tuple[dict[str, list], set[str]]:
     return items, reasons
 
 
+_YAML_PHASE_DEADLINE = {"success": False, "error_code": "yaml_phase_deadline"}
+
+
+def _drop_late(task: asyncio.Task) -> None:
+    """Retrieve an abandoned read's outcome so it is never logged; the
+    result itself is discarded."""
+
+    if not task.cancelled():
+        task.exception()
+
+
 async def _read_yaml(yaml_reader, helper_types, known_secrets: tuple,
                      clock: Callable[[], float]) -> list[tuple[str, Any]]:
     """``(type, outcome)`` for each YAML domain, read one after another
-    through ``yaml_reader`` (``search.config_files.read_native_yaml_path``,
-    each read bounded by its own deadline). No read starts once the domains
-    have taken ``contracts.YAML_PHASE_SECONDS``; a domain not read is the
-    failure ``yaml_phase_deadline``, and one whose read raised has no
-    outcome."""
+    through ``yaml_reader`` (``search.config_files.read_native_yaml_path``).
+    The domains share ``contracts.YAML_PHASE_SECONDS``: no read starts after
+    it, and a read still running when it ends is abandoned (HAMCP-676 Codex
+    R1-01; the reader's own deadline is checked cooperatively in its worker
+    thread, so it does not bound the wait). A domain not read, or abandoned,
+    is the failure ``yaml_phase_deadline``, and a late result is discarded.
+    A domain whose read raised has no outcome."""
 
     results: list[tuple[str, Any]] = []
     began = clock()
+    expired = False
     for helper_type in helper_types:
-        if clock() - began >= c.YAML_PHASE_SECONDS:
-            results.append((helper_type, {"success": False, "error_code": "yaml_phase_deadline"}))
+        remaining = c.YAML_PHASE_SECONDS - (clock() - began)
+        if expired or remaining <= 0:
+            results.append((helper_type, dict(_YAML_PHASE_DEADLINE)))
+            continue
+        task = asyncio.ensure_future(yaml_reader(helper_type, known_secrets))
+        done, _ = await asyncio.wait((task,), timeout=remaining)
+        if not done:
+            task.cancel()
+            task.add_done_callback(_drop_late)
+            results.append((helper_type, dict(_YAML_PHASE_DEADLINE)))
+            expired = True
             continue
         try:
-            reply = await yaml_reader(helper_type, known_secrets)
+            reply = task.result()
         except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
             reply = None
         results.append((helper_type, reply[0] if type(reply) is tuple and len(reply) == 3 else None))
@@ -685,8 +709,9 @@ async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tup
     reason ``helper_source_unavailable`` and only every list unreadable
     refuses. A storage type's YAML helpers come from ``yaml_reader``
     (``search.config_files.read_native_yaml_path``) per domain, within
-    ``contracts.YAML_PHASE_SECONDS`` on ``yaml_clock``; a flow helper's
-    stored options from ``options_reader`` (D29) only with
+    ``contracts.YAML_PHASE_SECONDS`` (no read starts after it on
+    ``yaml_clock``, and one still running when it ends is abandoned); a flow
+    helper's stored options from ``options_reader`` (D29) only with
     ``include_options``.
     """
 
@@ -907,15 +932,167 @@ async def list_dashboard_resources(request: c.ListRequest, *, session_factory: C
     return {**head, **page}
 
 
+class _Places:
+    """HAMCP-683: an entity's ``friendly_name``, ``state``, effective area,
+    floor and labels from sources each read at most once per call
+    (HAMCP-634: never one request per row).
+
+    The area is the entity's own, else its device's, else the device's main
+    parent's (``effective_entity_area_id``); the labels are the entity's and
+    its device's (ha-mcp 9.2.0 ``_effective_labels_for_entry``), sorted by
+    id. A source that could not be read nulls only the fields it feeds and
+    sets ``unavailable``; a value of the wrong kind is withheld and named.
+    """
+
+    def __init__(self) -> None:
+        self.states = self.devices = self.areas = self.floors = self.labels = None
+        self.device_areas: dict[str, str | None] = {}
+        self.unavailable = False
+
+    @staticmethod
+    def _usable(result) -> bool:
+        return result is not None and result.status != core.UNAVAILABLE
+
+    async def read(self, session, ids, placements) -> "_Places":
+        placements = [place for place in placements if place is not None]
+        if ids:
+            self.states = await session.inventory("states")
+        device_ids = {place["device_id"] for place in placements if type(place["device_id"]) is str}
+        if device_ids:
+            self.devices = await session.inventory("device_registry")
+        if self._usable(self.devices):
+            self.device_areas = {device_id: effective_device_area_id(self.devices.value[device_id],
+                                                                     self.devices.value)
+                                 for device_id in device_ids if device_id in self.devices.value}
+        area_ids = ({place["area_id"] for place in placements if type(place["area_id"]) is str}
+                    | {area for area in self.device_areas.values() if type(area) is str})
+        if area_ids:
+            self.areas = await session.inventory("area_registry")
+        floor_ids = ({self.areas.value[area]["floor_id"] for area in area_ids if area in self.areas.value}
+                     if self._usable(self.areas) else set())
+        if {floor for floor in floor_ids if type(floor) is str}:
+            self.floors = await session.inventory("floor_registry")
+        label_ids = {label for place in placements if type(place["labels"]) is tuple for label in place["labels"]}
+        if self._usable(self.devices):
+            for device_id in device_ids:
+                labels = self.devices.value.get(device_id, {}).get("labels")
+                label_ids |= set(labels) if type(labels) is tuple else set()
+        if label_ids:
+            self.labels = await session.inventory("label_registry")
+        self.unavailable = any(result is not None and result.status == core.UNAVAILABLE
+                               for result in (self.states, self.devices, self.areas, self.floors, self.labels))
+        return self
+
+    @staticmethod
+    def _named(result, key: str, item_id: str, invalid: set[str], field_name: str) -> dict:
+        row = result.value.get(item_id)
+        name = None if row is None else row.get("name")
+        if name is INVALID:
+            invalid.add(field_name)
+            name = None
+        return {key: item_id, "name": name}
+
+    def fields(self, entity_id: str, place, invalid: set[str]) -> dict:
+        name = state = None
+        if self._usable(self.states):
+            row = self.states.value.get(entity_id)
+            if row is not None:
+                state, attributes = row["state"], row["attributes"]
+                if state is INVALID:
+                    invalid.add("state")
+                    state = None
+                if attributes is INVALID:
+                    invalid.add("friendly_name")
+                else:
+                    name = attributes.get("friendly_name")
+                    if name is not None and type(name) is not str:
+                        invalid.add("friendly_name")
+                        name = None
+        area = floor = None
+        labels: list[dict] | None = []
+        if place is not None:
+            area, floor = self._area(place, invalid)
+            labels = self._labels(place, invalid)
+        return {"friendly_name": name, "state": state, "area": area, "floor": floor, "labels": labels}
+
+    def _device(self, place):
+        device_id = place["device_id"]
+        if type(device_id) is not str:
+            return None, False
+        if not self._usable(self.devices):
+            return None, True
+        return self.devices.value.get(device_id), False
+
+    def _area(self, place, invalid: set[str]) -> tuple[dict | None, dict | None]:
+        if place["area_id"] is INVALID or place["device_id"] is INVALID:
+            invalid.add("area")
+            return None, None
+        area_id = place["area_id"]
+        if area_id is None:
+            device, unknown = self._device(place)
+            if unknown:
+                return None, None
+            if device is not None and INVALID in (device["area_id"], device["parent_device_id"]):
+                invalid.add("area")
+                return None, None
+            area_id = self.device_areas.get(place["device_id"]) if device is not None else None
+        if area_id is None or not self._usable(self.areas):
+            return None, None
+        area = self._named(self.areas, "area_id", area_id, invalid, "area")
+        row = self.areas.value.get(area_id)
+        floor_id = None if row is None else row["floor_id"]
+        if floor_id is INVALID:
+            invalid.add("floor")
+            return area, None
+        if floor_id is None or not self._usable(self.floors):
+            return area, None
+        return area, self._named(self.floors, "floor_id", floor_id, invalid, "floor")
+
+    def _labels(self, place, invalid: set[str]) -> list[dict] | None:
+        device, unknown = self._device(place)
+        own = place["labels"]
+        theirs = () if device is None else device["labels"]
+        if own is INVALID or theirs is INVALID:
+            invalid.add("labels")
+            return None
+        label_ids = sorted({*own, *theirs})
+        if unknown or (label_ids and not self._usable(self.labels)):
+            return None
+        return [self._named(self.labels, "label_id", label_id, invalid, "labels") for label_id in label_ids]
+
+
+def _exposed_to(values) -> tuple[dict, list[str], Any]:
+    """Each known assistant's value, the assistants withheld as invalid and
+    ``is_exposed_anywhere``."""
+
+    exposed_to, invalid = {}, []
+    for assistant in core.EXPOSURE_ASSISTANTS:
+        value = None if values is None else values[assistant]
+        if value is INVALID:
+            invalid.append(assistant)
+            value = None
+        exposed_to[assistant] = value
+    found = list(exposed_to.values())
+    anywhere = True if True in found else False if all(value is False for value in found) else None
+    return exposed_to, invalid, anywhere
+
+
+def _legacy_reason(legacy) -> str:
+    # Core's ``require_admin`` refusal is the only classified permission failure.
+    return ("legacy_exposure_admin_required" if legacy.reason == "permission_failure"
+            else "legacy_exposure_unavailable")
+
+
 async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                                  known_secrets: tuple, budget: int) -> dict:
-    """One entity's stored assistant exposure, or a closed
-    ``contracts.refusal``.
+    """One entity's assistant exposure with its name, state, area, floor and
+    labels, or a closed ``contracts.refusal``.
 
-    Each known assistant's value is the registry's stored ``should_expose``,
-    or ``None`` when nothing is stored. An entity without a registry entry
-    has every value ``None``: Core keeps its settings outside the registry,
-    which this read does not reach.
+    A registered entity's values are its registry entry's stored
+    ``should_expose`` (``None`` when nothing is stored), as in Core. For an
+    entity without a registry entry, Core's admin-only exposure list
+    (HAMCP-683) gives the legacy true values; the rest stay ``None``, since
+    Core lists true values only, and the reply stays partial.
     """
 
     contract = c.ASSISTANT_EXPOSURE
@@ -925,27 +1102,36 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
     # One entry: its drift is the reply's own, never another row's.
     reasons = set(entry.partial)
     invalid: list[str] = []
-    if entry.value is None:
-        status = "not_registered"
-        reasons.add("not_in_entity_registry")
-        exposed_to = {assistant: None for assistant in core.EXPOSURE_ASSISTANTS}
-    else:
-        status = "registered"
-        exposed_to = {}
-        for assistant in core.EXPOSURE_ASSISTANTS:
-            value = entry.value[assistant]
-            if value is INVALID:
-                invalid.append(assistant)
-                value = None
-            exposed_to[assistant] = value
+    try:
+        if entry.value is None:
+            status, place = "not_registered", None
+            reasons.add("not_in_entity_registry")
+            legacy = await session.exposed_entities()
+            if legacy.status == core.UNAVAILABLE:
+                reasons.add(_legacy_reason(legacy))
+                values = None
+            else:
+                # The list's drift (an unknown assistant or key) is this reply's too.
+                reasons.update(legacy.partial)
+                values = legacy.value.get(entity_id)
+        else:
+            status, place, values = "registered", entry.placement, entry.value
+        places = await _Places().read(session, (entity_id,), [place])
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    exposed_to, invalid, anywhere = _exposed_to(values)
+    drifted: set[str] = set()
+    enrichment = places.fields(entity_id, place, drifted)
+    invalid = sorted({*invalid, *drifted})
     if invalid:
         reasons.add("field_drift")
-    values = list(exposed_to.values())
-    anywhere = True if True in values else False if all(value is False for value in values) else None
+    if places.unavailable:
+        reasons.add("enrichment_unavailable")
 
     tally = _Tally()
     clean = _Cleaner(known_secrets)
     clean_id = clean(entity_id, str, tally)
+    enrichment = clean(enrichment, dict, tally)
     if tally.redacted:
         reasons.add("redacted_by_policy")
     if tally.truncated:
@@ -962,7 +1148,8 @@ async def get_assistant_exposure(request: c.ListRequest, *, session_factory: Cal
         "entity_status": status,
         "exposed_to": exposed_to,
         "is_exposed_anywhere": anywhere,
-        "invalid_fields": sorted(invalid),
+        "invalid_fields": invalid,
+        **enrichment,
     }
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
@@ -985,16 +1172,22 @@ def _merge_exposure_sources(session, name: str = "entity_exposure_entries") -> N
     session.sources.insert(first, merged)
 
 
+_LEGACY_ONLY = object()  # a list row Core reports exposed that has no registry entry
+
+
 async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                                   known_secrets: tuple, codec: CursorCodec, budget: int) -> dict:
-    """One page of the entity registry with each entity's stored assistant
-    exposure, or a closed ``contracts.refusal``.
+    """One page of assistant exposure, or a closed ``contracts.refusal``.
 
-    The registry is listed and the cursor checked first; the exposure is
-    read, one ``get_entries`` per 50 entities, only for the page's window.
-    An entity whose read fails has every value ``None`` and the result is
-    partial. ``homeassistant/expose_entity/list`` is never sent, so an
-    exposure Core keeps outside the registry is not read (``coverage``).
+    The rows are the registry's entities and (HAMCP-683) each entity without
+    a registry entry that Core's admin-only exposure list reports exposed,
+    in entity id order. The registry and the list are read and the cursor
+    checked first; the stored exposure is read, one ``get_entries`` per 50
+    entities, only for the page's registered entities, and the names,
+    states and registries once for the page. An entity whose read fails has
+    every value ``None`` and the result is partial. A refused list keeps
+    every registry row, is partial (``legacy_exposure_admin_required``) and
+    its coverage says the legacy list was not read.
     """
 
     contract = c.ASSISTANT_EXPOSURE_LIST
@@ -1003,43 +1196,80 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     session, entities = await _read(contract, session_factory,
                                     lambda session: session.inventory("entity_registry"))
     reasons = _source_reasons(entities)
-    rows = list(entities.value.items())
+    try:
+        legacy = await session.exposed_entities()
+    except core.CoreReadError:
+        raise c.refusal("authority_unavailable") from None
+    legacy_only: dict[str, Any] = {}
+    coverage = c.EXPOSURE_COVERAGE
+    if legacy.status == core.UNAVAILABLE:
+        reasons.add(_legacy_reason(legacy))
+        coverage = c.EXPOSURE_COVERAGE_LEGACY_UNREAD
+    else:
+        # Drift: a key that is not an entity id (never listed), an unknown
+        # assistant or an unknown top-level key (never echoed).
+        reasons.update(legacy.partial)
+        legacy_only = {entity_id: values for entity_id, values in legacy.value.items()
+                       if entity_id not in entities.value and any(value is not None for value in values.values())}
+    rows = [*entities.value.items(), *((entity_id, _LEGACY_ONLY) for entity_id in legacy_only)]
     listing = _listing(rows, reasons, position, known_secrets=known_secrets, codec=codec)
     _clean, entries, _digest, offset = listing
-    window = [entry[1] for entry in entries[offset: offset + request.limit]]
-    ids = tuple(dict.fromkeys(entity_id for entity_id in window
-                              if type(entity_id) is str and core.STRICT_ENTITY_ID.fullmatch(entity_id)))
+    window = [entry[1:3] for entry in entries[offset: offset + request.limit]]
+    ids = tuple(dict.fromkeys(entity_id for entity_id, row in window
+                              if row is not _LEGACY_ONLY and type(entity_id) is str
+                              and core.STRICT_ENTITY_ID.fullmatch(entity_id)))
+
+    def placement(row):
+        return None if row is _LEGACY_ONLY else {key: row.get(key, INVALID) for key in ("area_id", "device_id", "labels")}
+
     outcomes: dict[str, Any] = {}
     try:
         if ids:
             outcomes = await session.exposure_entries(ids)
+        places = await _Places().read(session, [entity_id for entity_id, _row in window],
+                                      [placement(row) for _entity_id, row in window])
     except core.CoreReadError:
         raise c.refusal("authority_unavailable") from None
     _merge_exposure_sources(session)
+    if places.unavailable:
+        reasons.add("enrichment_unavailable")
+    # A registry that dropped rows cannot show that a listed entity is absent.
+    unregistered = "unresolved" if entities.dropped else "not_registered"
 
-    def project(entity_id, _row):
+    def project(entity_id, row):
+        drifted: set[str] = set()
+        enrichment = places.fields(entity_id, placement(row), drifted)
+        if row is _LEGACY_ONLY:
+            exposed_to, invalid, anywhere = _exposed_to(legacy_only[entity_id])
+            fields = {"entity_status": unregistered, "exposed_to": exposed_to, "is_exposed_anywhere": anywhere}
+            return {**fields, **enrichment}, sorted({*invalid, *drifted}), set()
         outcome = outcomes.get(entity_id)
         if outcome is None or outcome.status == core.UNAVAILABLE or outcome.value is None:
-            return ({"exposed_to": {assistant: None for assistant in core.EXPOSURE_ASSISTANTS},
-                     "is_exposed_anywhere": None}, [], {"exposure_unavailable"})
-        invalid: list[str] = []
-        exposed_to = {}
-        for assistant in core.EXPOSURE_ASSISTANTS:
-            value = outcome.value[assistant]
-            if value is INVALID:
-                invalid.append(assistant)
-                value = None
-            exposed_to[assistant] = value
-        values = list(exposed_to.values())
-        anywhere = True if True in values else False if all(value is False for value in values) else None
+            exposed_to, _invalid, anywhere = _exposed_to(None)
+            fields = {"entity_status": "registered", "exposed_to": exposed_to, "is_exposed_anywhere": anywhere}
+            return {**fields, **enrichment}, sorted(drifted), {"exposure_unavailable"}
+        exposed_to, invalid, anywhere = _exposed_to(outcome.value)
         own = {"field_drift"} if outcome.status == core.PARTIAL and not invalid else set()
-        return {"exposed_to": exposed_to, "is_exposed_anywhere": anywhere}, sorted(invalid), own
+        fields = {"entity_status": "registered", "exposed_to": exposed_to, "is_exposed_anywhere": anywhere}
+        return {**fields, **enrichment}, sorted({*invalid, *drifted}), own
 
-    head = {"coverage": dict(c.EXPOSURE_COVERAGE)}
+    head = {"coverage": dict(coverage)}
     page = _list(contract, request, rows, project, reasons, session,
                  position=position, fingerprint=fingerprint, known_secrets=known_secrets,
                  codec=codec, budget=budget - len(_compact(head)), listing=listing)
     return {**head, **page}
+
+
+# HAMCP-707: what this read does not carry, and why, stated in every reply.
+SYSTEM_HEALTH_WITHHELD = (
+    {
+        "section": "radio_networks",
+        "domains": ["matter", "thread", "zha", "zwave_js"],
+        "reason": "not_in_this_read_until_2_18",
+        "detail": ("Radio network sections are planned for this read in 2.18; until then "
+                   "ha_get_system_health's radio-network section supplies them."),
+    },
+)
 
 
 async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
@@ -1101,6 +1331,7 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
         "platform": platform,
         "domain_status": statuses,
         "invalid_fields": sorted(invalid),
+        "withheld_sections": copy.deepcopy(list(SYSTEM_HEALTH_WITHHELD)),
     }
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
@@ -1110,6 +1341,27 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
 # HAMCP-681: a stored read that ends in one of these looks the id up in the
 # configuration files; any other failure refuses.
 _SCENE_YAML_FALLBACK = frozenset({"not_found", "permission_failure"})
+
+
+def _scene_hash_withheld(body: Any, known_secrets: tuple) -> str | None:
+    """HAMCP-681 (Codex R1-02): why a stored scene body may not be hashed,
+    or ``None``. The whole body Core returned is checked, the fields the
+    projection drops or withholds as invalid included, under the strict
+    sanitizer with ``known_secrets``: a body it would change in any way
+    (a known secret, a credential-shaped value or key, a marker
+    collision) is ``redacted``, and one it cannot check is ``unhashable``.
+    A hash of such a body would let a caller test guesses of a value the
+    reply never shows."""
+
+    try:
+        result = sanitize_untrusted_data(body, known_secrets=known_secrets)
+    except Exception:  # noqa: BLE001 - fail closed: never hash a body not checked.
+        return "unhashable"
+    if result.failed_closed:
+        return "unhashable"
+    if result.redacted_field_count or result.value != body:
+        return "redacted"
+    return None
 
 
 async def _yaml_scene(yaml_reader, config_id: str, known_secrets: tuple, session, stored_reason: str):
@@ -1131,7 +1383,9 @@ async def _yaml_scene(yaml_reader, config_id: str, known_secrets: tuple, session
         found = project_scene_config({**matches[0], "id": config_id}, config_id)
         if found.status != core.UNAVAILABLE:
             return found, reasons
-    elif not matches and stored_reason == "permission_failure":
+    elif not matches and not reasons and stored_reason == "permission_failure":
+        # Only a complete read with no scene says the files hold none
+        # (Cursor r1 C1-01); an unfinished read falls through.
         raise c.refusal("admin_required")
     elif not matches and not reasons:
         raise c.refusal("not_found")
@@ -1149,14 +1403,16 @@ async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[
     stored scene of the id (404) or refuses the token (401), the id is
     looked up in the configuration files' ``scene:`` items, includes and
     packages too, on the read-only mount (``source: configuration_files``).
-    Found nowhere is ``not_found``; a refused token with no YAML scene is
-    ``admin_required``; a YAML scene found while the stored read was refused
-    is partial (``stored_config_admin_required``). Every key of the body is
-    returned: keys outside the scene schema in ``other_keys``. A value of an
-    unexpected kind is omitted and named in ``invalid_fields``.
+    Found nowhere is ``not_found``; a refused token with no YAML scene, every
+    file read, is ``admin_required``; a YAML scene found while the stored
+    read was refused is partial (``stored_config_admin_required``). Every
+    key of the body is returned: keys outside the scene schema in
+    ``other_keys``. A value of an unexpected kind is omitted and named in
+    ``invalid_fields``.
 
     ``config_hash`` is the automation rule (``tools.compatibility.stored_config_hash``), over a stored
-    body only, withheld when the reply redacts anything.
+    body only, withheld when the reply redacts anything or the whole body,
+    fields not returned included, holds a value the sanitizer would redact.
     """
 
     contract = c.SCENE_CONFIG
@@ -1200,6 +1456,8 @@ async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[
         config_hash, hash_reason = None, "configuration_files"
     elif tally.redacted:
         config_hash, hash_reason = None, "redacted"
+    elif withheld := _scene_hash_withheld(value["body"], known_secrets):
+        config_hash, hash_reason = None, withheld
     else:
         config_hash, hash_reason = stored_config_hash(value["body"])
     reply = {
@@ -1285,7 +1543,9 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
     (sheet B1, "your data to your own AI clients"): each list returns its
     first ``TODO_ITEMS_KEPT`` items' summary, status, due date and
     description; the rest are counted (``items_truncated``,
-    ``todo_items_truncated``). The item ``uid`` is not returned.
+    ``todo_items_truncated``). HAMCP-679: each item also returns its ``uid``
+    and ``completed`` time, and each list its open-count ``state`` with a
+    ``state_reason`` for Core's ``unknown`` or ``unavailable``.
     """
 
     contract = c.TODO_LISTS
@@ -1593,8 +1853,8 @@ async def get_todo_items(request: c.ListRequest, *, session_factory: Callable[[t
     refuses another or an unknown one, so the read refuses with
     ``sources_unavailable``). ``status`` keeps the items with that status
     after the read. Items stay in Core's order: ``item_id`` is the zero-padded
-    position and a short hash of the item's ``uid``, which is never
-    returned.
+    position and a short hash of the item's ``uid``. HAMCP-679: Core's
+    ``uid`` and ``completed`` time are also returned as their own fields.
     """
 
     contract = c.TODO_ITEMS
@@ -1625,7 +1885,8 @@ async def get_calendar_events(request: c.ListRequest, *, session_factory: Callab
 
     One read of Core's calendar events route in Core's order: each event's
     summary, start, end, all-day flag, description, location and whether it
-    recurs; the uid is never returned. A window whose end is not after its
+    recurs, and (HAMCP-678) Core's uid, rrule, recurrence_id and status. A
+    window whose end is not after its
     start, a bound without an offset or an entity that is not a calendar is
     ``invalid_arguments`` before any read.
     """

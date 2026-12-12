@@ -710,5 +710,178 @@ class SkipAccountingTests(unittest.TestCase):
         self.assertEqual(shards.fixture_skipped(cases, result), [])
 
 
+WEIGH_PLAN = {
+    "_comment": "synthetic", "schema_version": 1, "general_shards": 2, "default_module_seconds": 4,
+    "split_modules": ["test_split"],
+    "module_seconds": {"test_alpha": 9, "test_gone": 3, "test_split": 9},
+    "test_seconds": {"test_split.S.test_a": 6},
+}
+
+
+def weigh_run(run_id, shards_durations, attempt="1", successful=True):
+    """Synthetic manifests of one CI run: one {test id: seconds} mapping per shard."""
+
+    return [{"schema_version": 1, "run_id": run_id, "run_attempt": attempt, "shard": shard,
+             "shard_count": len(shards_durations), "assigned": sorted(durations),
+             "durations": dict(durations), "was_successful": successful}
+            for shard, durations in enumerate(shards_durations)]
+
+
+RUN_A = weigh_run("3001", [{"test_alpha.A.test_one": 1.0, "test_alpha.A.test_two": 2.0},
+                           {"test_beta.B.test_one": 0.5, "test_split.S.test_a": 4.0, "test_split.S.test_b": 1.0},
+                           {"test_gamma.G.test_measured": 0.25}])
+RUN_B = weigh_run("3002", [{"test_alpha.A.test_one": 2.0, "test_alpha.A.test_two": 3.0},
+                           {"test_beta.B.test_one": 1.5, "test_split.S.test_a": 6.0, "test_split.S.test_b": 2.0},
+                           {"test_gamma.G.test_measured": 0.75}])
+RUN_C = weigh_run("3003", [{"test_alpha.A.test_one": 10.0, "test_alpha.A.test_two": 10.0},
+                           {"test_split.S.test_a": 5.0, "test_split.S.test_b": 6.0},
+                           {"test_gamma.G.test_measured": 0.5}])
+
+
+class WeighTests(unittest.TestCase):
+    """HAMCP-702: re-derive plan weights from successful CI shard manifests (synthetic only)."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "source"
+        (self.root / "ci").mkdir(parents=True)
+        self.plan_text = json.dumps(WEIGH_PLAN, indent=1) + "\n"
+        (self.root / shards.PLAN_FILE).write_text(self.plan_text)
+        self.manifests = Path(temp.name) / "manifests"
+
+    def cli(self, runs, *args):
+        for run, manifests in enumerate(runs):
+            for index, manifest in enumerate(manifests):
+                path = self.manifests / f"run-{run}" / f"manifest-{index}.json"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(manifest))
+        self.manifests.mkdir(exist_ok=True)
+        return subprocess.run([sys.executable, str(SCRIPT), "weigh", "--manifests", str(self.manifests), *args,
+                               "--repo-root", str(self.root)], capture_output=True, text=True, timeout=120)
+
+    def assertRefused(self, result, category):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("refused: " + category, result.stderr)
+        self.assertEqual((self.root / shards.PLAN_FILE).read_text(), self.plan_text)
+
+    def weighed(self, *runs):
+        return shards.weigh(self.root, [manifest for run in runs for manifest in run])
+
+    def test_module_and_split_test_weights_are_medians_of_per_run_sums(self):
+        value = self.weighed(RUN_A, RUN_B, RUN_C)
+        self.assertEqual(value["module_seconds"], {
+            "test_alpha": 5.0, "test_beta": 1.0, "test_gamma": 0.5, "test_split": 8.0})
+        self.assertEqual(value["test_seconds"], {"test_split.S.test_a": 5.0, "test_split.S.test_b": 2.0})
+
+    def test_even_run_count_takes_the_mean_of_the_middle_pair(self):
+        value = self.weighed(RUN_A, RUN_B)
+        self.assertEqual(value["module_seconds"]["test_alpha"], 4.0)
+        self.assertEqual(value["test_seconds"]["test_split.S.test_b"], 1.5)
+
+    def test_module_missing_from_a_run_is_weighed_over_the_runs_that_ran_it(self):
+        self.assertEqual(self.weighed(RUN_A, RUN_B, RUN_C)["module_seconds"]["test_beta"], 1.0)
+
+    def test_plan_settings_are_kept_and_measured_modules_replace_the_old_weights(self):
+        value = self.weighed(RUN_A)
+        for key in ("schema_version", "general_shards", "default_module_seconds", "split_modules"):
+            self.assertEqual(value[key], WEIGH_PLAN[key])
+        self.assertNotIn("test_gone", value["module_seconds"])
+        self.assertIn("HAMCP-702", value["_comment"])
+        self.assertIn("3001", value["_comment"])
+
+    def test_weights_are_rounded_to_hundredths(self):
+        run = weigh_run("3004", [{"test_alpha.A.test_one": 0.123, "test_alpha.A.test_two": 0.0049},
+                                 {"test_split.S.test_a": 0.006}])
+        value = self.weighed(run)
+        self.assertEqual(value["module_seconds"]["test_alpha"], 0.13)
+        self.assertEqual(value["test_seconds"]["test_split.S.test_a"], 0.01)
+
+    def test_write_replaces_the_plan_with_a_loadable_one(self):
+        result = self.cli([RUN_A, RUN_B, RUN_C], "--write")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.root / shards.PLAN_FILE).read_text()
+        self.assertEqual(json.loads(written), self.weighed(RUN_A, RUN_B, RUN_C))
+        self.assertTrue(written.endswith("}\n"))
+        general, weights, default, split, tests = shards.load_plan_file(self.root)
+        self.assertEqual((general, default, split), (2, 4, frozenset({"test_split"})))
+        self.assertEqual(weights["test_alpha"], 5.0)
+        self.assertIn("3 runs", result.stdout)
+
+    def test_without_write_prints_the_plan_and_leaves_the_file(self):
+        result = self.cli([RUN_A])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), self.weighed(RUN_A))
+        self.assertEqual((self.root / shards.PLAN_FILE).read_text(), self.plan_text)
+
+    def test_attempts_of_one_run_are_separate_runs(self):
+        value = self.weighed(RUN_A, weigh_run("3001", [{"test_alpha.A.test_one": 7.0}], attempt="2"))
+        self.assertEqual(value["module_seconds"]["test_alpha"], 5.0)
+
+    def test_no_manifests_is_refused(self):
+        self.assertRefused(self.cli([], "--write"), "weigh_no_runs")
+
+    def test_incomplete_or_inconsistent_run_is_refused(self):
+        cases = {
+            "missing shard": RUN_A[:2],
+            "duplicate shard": RUN_A + [dict(RUN_A[0])],
+            "shard outside count": [dict(RUN_A[0], shard=3), *RUN_A[1:]],
+            "mixed shard count": [dict(RUN_A[0], shard_count=4), *RUN_A[1:]],
+            "mixed shard count last": [*RUN_A[:2], dict(RUN_A[2], shard_count=4)],
+            "test in two shards": [RUN_A[0], dict(RUN_A[1], assigned=sorted(RUN_A[1]["assigned"] + ["test_alpha.A.test_one"])), RUN_A[2]],
+        }
+        for name, run in cases.items():
+            with self.subTest(name):
+                shutil.rmtree(self.manifests, ignore_errors=True)
+                self.assertRefused(self.cli([run], "--write"), "weigh_run_incomplete")
+
+    def test_unsuccessful_run_is_refused_even_beside_good_runs(self):
+        for bad in (dict(RUN_B[1], was_successful=False), dict(RUN_B[1], was_successful="true")):
+            with self.subTest(bad["was_successful"]):
+                shutil.rmtree(self.manifests, ignore_errors=True)
+                run = [RUN_B[0], bad, RUN_B[2]]
+                self.assertRefused(self.cli([RUN_A, run], "--write"), "weigh_run_unsuccessful")
+
+    def test_malformed_manifest_is_refused(self):
+        good = RUN_A[0]
+        cases = {
+            "not an object": [],
+            "schema": dict(good, schema_version=2),
+            "run id": dict(good, run_id=3001),
+            "attempt": dict(good, run_attempt=None),
+            "shard": dict(good, shard="0"),
+            "shard bool": dict(good, shard=False),
+            "shard count": dict(good, shard_count=0),
+            "assigned": dict(good, assigned="test_alpha.A.test_one", durations={}),
+            "assigned item": dict(good, assigned=[1, *good["assigned"]]),
+            "durations": dict(good, durations=[]),
+            "negative": dict(good, durations={"test_alpha.A.test_one": -1.0}),
+            "nan": dict(good, durations={"test_alpha.A.test_one": float("nan")}),
+            "infinite": dict(good, durations={"test_alpha.A.test_one": float("inf")}),
+            "bool": dict(good, durations={"test_alpha.A.test_one": True}),
+            "string": dict(good, durations={"test_alpha.A.test_one": "1"}),
+            "unassigned": dict(good, durations={"test_alpha.A.test_other": 1.0}),
+            "overflowing sum": dict(good, durations={"test_alpha.A.test_one": 1e308, "test_alpha.A.test_two": 1e308}),
+        }
+        for name, manifest in cases.items():
+            with self.subTest(name):
+                shutil.rmtree(self.manifests, ignore_errors=True)
+                path = self.manifests / "bad" / "m.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(manifest))
+                self.assertRefused(self.cli([RUN_B], "--write"), "weigh_manifest_malformed")
+
+    def test_unreadable_plan_is_refused_before_weighing(self):
+        (self.root / shards.PLAN_FILE).write_text(json.dumps(dict(WEIGH_PLAN, general_shards=0)))
+        self.plan_text = (self.root / shards.PLAN_FILE).read_text()
+        self.assertRefused(self.cli([RUN_A], "--write"), "plan_file_shard_count")
+
+    def test_committed_plan_is_a_weighed_plan(self):
+        value = json.loads((ROOT / shards.PLAN_FILE).read_text())
+        self.assertIn("HAMCP-702", value["_comment"])
+        self.assertEqual(value["general_shards"], 10)
+        shards.check_plan(value)
+
+
 if __name__ == "__main__":
     unittest.main()

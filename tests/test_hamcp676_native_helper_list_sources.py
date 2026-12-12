@@ -21,6 +21,7 @@ live Home Assistant.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import time
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from unittest import mock
 from types import MappingProxyType
 import unittest
@@ -448,6 +450,50 @@ class YamlTests(SourceBase):
                 self.assertEqual((record["status"], record["reason"]), ("partial", "yaml_phase_deadline"))
                 self.assertIn("configuration_files_unavailable", reply["partial_reasons"])
 
+    async def test_active_read_has_a_reply_deadline(self):
+        # Codex R1-01: a read still running when YAML_PHASE_SECONDS ends is
+        # abandoned. Its late result, carrying a canary, never reaches the
+        # reply; no later domain is read; the fast domain's helper is kept.
+        fast, blocked = contracts.YAML_HELPER_TYPES[:2]
+        canary = "synthetic-late-yaml-canary"
+        release, finished = threading.Event(), threading.Event()
+        self.yaml[fast] = yaml_result({"synthetic_fast": {"name": "Synthetic fast"}})
+        raw = self.raw_yaml
+
+        def stalled(*, yaml_path, known_secrets, **reader):
+            result = raw(yaml_path=yaml_path, known_secrets=known_secrets, **reader)
+            if yaml_path != blocked:
+                return result
+            try:
+                release.wait(5.0)
+                return yaml_result({"synthetic_late": {"name": canary}})
+            finally:
+                finished.set()
+        self.raw_yaml = stalled
+        try:
+            with mock.patch.object(contracts, "YAML_PHASE_SECONDS", 0.3):
+                began = time.monotonic()
+                reply = await self.run_list(helper_type="all", limit=contracts.MAX_LIMIT)
+                elapsed = time.monotonic() - began
+        finally:
+            release.set()
+        self.assertLess(elapsed, 2.5)
+        self.assertEqual([path for path, _ in self.yaml_reads], [fast, blocked])
+        record = self.source(reply, "configuration_files")
+        self.assertEqual((record["status"], record["reason"]), ("partial", "yaml_phase_deadline"))
+        self.assertIn(f"yaml:{fast}:synthetic_fast", self.keyed(reply))
+        self.assertNotIn(canary, json.dumps(reply))
+        # The abandoned read completes late; its result is still discarded.
+        self.assertTrue(await asyncio.to_thread(finished.wait, 5.0))
+        await asyncio.sleep(0)
+        self.assertNotIn(canary, json.dumps(reply))
+        self.raw_yaml = raw
+        self.yaml_reads.clear()
+        again = await self.run_list(helper_type="all", limit=contracts.MAX_LIMIT)
+        self.assertEqual([path for path, _ in self.yaml_reads], list(contracts.YAML_HELPER_TYPES))
+        self.assertIn(f"yaml:{fast}:synthetic_fast", self.keyed(again))
+        self.assertNotIn(canary, json.dumps(again))
+
     async def test_one_raising_domain_keeps_the_other_domains_under_all(self):
         self.yaml["timer"] = RuntimeError("synthetic")
         self.yaml["counter"] = yaml_result({"synthetic_yaml_counter": {"name": "Synthetic YAML counter"}})
@@ -560,7 +606,7 @@ class AllTests(SourceBase):
             contracts.helper_reads("synthetic_custom")
 
 
-SECRET_FILE_NEEDLES = ("secret-file-needle", "secret-file-include-needle")
+SECRET_FILE_NEEDLES = ("secret-file-needle", "secret-file-include-needle", "Synthetic Resolved Plain Name")
 INLINE_NEEDLES = ("inline-url-password-needle", "synthetic-url-user", "c3ludGhldGljLXNpZ25hdHVyZS1uZWVkbGU",
                   "inline-password-needle", SECRET)
 
@@ -574,6 +620,7 @@ class SecretLeakTests(SourceBase):
     row the projection keeps."""
 
     SECRETS = ("synthetic_name: secret-file-needle\n"
+               "synthetic_plain_name: Synthetic Resolved Plain Name\n"
                "secret_helper:\n  name: secret-file-include-needle\n")
 
     async def list_mount(self, files, links=()):
@@ -611,6 +658,14 @@ class SecretLeakTests(SourceBase):
             "configuration.yaml": "input_boolean:\n  synthetic_ref:\n    name: !secret synthetic_name\n"})
         row = self.keyed(reply)["yaml:input_boolean:synthetic_ref"]
         self.assertIsNone(row["name"])
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+    async def test_a_plain_secret_value_is_never_resolved(self):
+        """The secret's value is plain text the value sanitizer lets through,
+        so only the reader's non-resolution of ``!secret`` keeps it out."""
+        reply = await self.list_mount({
+            "configuration.yaml": "input_boolean:\n  synthetic_plain_ref:\n    name: !secret synthetic_plain_name\n"})
+        self.assertIsNone(self.keyed(reply)["yaml:input_boolean:synthetic_plain_ref"]["name"])
         self.assertIn("redacted_by_policy", reply["partial_reasons"])
 
     async def test_inline_secret_shaped_values_never_leave(self):
