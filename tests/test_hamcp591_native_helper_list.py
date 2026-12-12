@@ -28,6 +28,7 @@ import dataclasses
 import json
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -145,21 +146,32 @@ class HelperBase(Base):
         # and the stored options reader (unset unless a test sets one).
         self.yaml: dict = {}
         self.yaml_reads: list = []
+        self.yaml_bases: list = []
+        self.yaml_clock = time.monotonic
         self.options_reader = None
 
-    def yaml_reader(self, *, yaml_path, known_secrets):
+    def raw_yaml(self, *, yaml_path, known_secrets, **_reader):
+        # The mount's raw path read, under the real native reader.
         self.yaml_reads.append((yaml_path, known_secrets))
+        self.yaml_bases.append(_reader.get("bases"))
         result = self.yaml.get(yaml_path, yaml_result())
         if isinstance(result, Exception):
             raise result
         return result
+
+    async def yaml_reader(self, yaml_path, known_secrets):
+        # HAMCP-676: the real ``read_native_yaml_path`` over ``raw_yaml``.
+        with patch.object(config_files, "read_yaml_path", self.raw_yaml):
+            return await config_files.read_native_yaml_path(yaml_path, known_secrets, config_files.DEFAULT_BASES,
+                                                            time.monotonic)
 
     async def run_list(self, budget=BUDGET, **arguments):
         arguments.setdefault("helper_type", "input_boolean")
         request = contracts.validate_list_arguments(arguments, HELPERS)
         return await service.list_helpers(request, session_factory=self.factory,
                                           known_secrets=(SECRET, ID_SECRET), codec=self.codec, budget=budget,
-                                          yaml_reader=self.yaml_reader, options_reader=self.options_reader)
+                                          yaml_reader=self.yaml_reader, options_reader=self.options_reader,
+                                          yaml_clock=self.yaml_clock)
 
     async def refused(self, reason, **arguments):
         with self.assertRaises(GovernanceError) as error:
@@ -622,7 +634,7 @@ class ToolTests(HelperBase):
         runtime.start()
         self.addCleanup(runtime.stop)
         # HAMCP-676: the mounted configuration is synthetic too.
-        mount = patch.object(tool_module.config_files, "read_yaml_path", self.yaml_reader)
+        mount = patch.object(tool_module.config_files, "read_yaml_path", self.raw_yaml)
         mount.start()
         self.addCleanup(mount.stop)
 
@@ -638,6 +650,7 @@ class ToolTests(HelperBase):
                           "fallback": "none", "fallback_occurred": False, "completeness": "complete"})
         self.assertEqual(response["warnings"], [])
         self.assertEqual(self.yaml_reads, [("input_boolean", (SECRET, ID_SECRET))])
+        self.assertEqual(self.yaml_bases, [config_files.DEFAULT_BASES])
 
     async def test_partial_results_warn(self):
         self.values[REGISTRY] = RuntimeError("synthetic")

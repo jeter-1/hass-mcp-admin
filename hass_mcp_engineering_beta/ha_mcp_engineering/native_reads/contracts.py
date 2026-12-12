@@ -41,11 +41,12 @@ people), each config-flow helper domain (``config_entries/get`` with
 options opt-in through the D29 stored-options reader) and ``all``. YAML
 helpers of the storage types come from ``configuration.yaml`` (includes
 followed, packages merged) on the add-on's existing read-only mount
-(``search.config_files.read_yaml_path``): only their ids and names, never a
-setting. Home Assistant loads a YAML collection before the storage one and
-keeps both items when they share an id (Core 2026.12.0
-``helpers/collection.py``), so both rows are listed, each with its
-``source``, and neither is joined to an entity (never a guess).
+(``search.config_files.read_native_yaml_path``, the reviewed native YAML
+reader, one domain after another within ``YAML_PHASE_SECONDS``): only their
+ids and names, never a setting. Home Assistant loads a YAML collection
+before the storage one and keeps both items when they share an id (Core
+2026.12.0 ``helpers/collection.py``), so both rows are listed, each with
+its ``source``, and neither is joined to an entity (never a guess).
 
 ``list_dashboard_resources`` lists ``lovelace/resources`` with the resource
 mode from ``lovelace/info`` (Core 2026.11.3 ``components/lovelace``
@@ -176,6 +177,12 @@ HELPER_TYPES = (*STORAGE_HELPER_TYPES, "person", *FLOW_HELPER_TYPES, ALL_HELPERS
 HELPER_TYPE = re.compile("(?:" + "|".join(HELPER_TYPES) + r")\Z")
 # A YAML helper's id: Home Assistant's ``cv.slug`` key.
 YAML_HELPER_ID = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*\Z")
+# The YAML domains' total time: no domain read starts after it (each read
+# is bounded by its own deadline, ``search.config_files.DEADLINE_SECONDS``).
+YAML_PHASE_SECONDS = 10.0
+# The closed reasons of a YAML domain that was not read: the native
+# reader's failure codes, and the phase deadline.
+YAML_READ_FAILURE = re.compile(r"(?:yaml_file_not_found|yaml_parse_error|yaml_read_failed|yaml_phase_deadline)\Z")
 # ``options_status`` of a ``list_helpers`` row with ``include_options``.
 OPTIONS_STATUSES = frozenset({"read", "not_stored", "omitted", "not_read", "not_applicable"})
 BOOLEAN = re.compile(r"(?:true|false)\Z")
