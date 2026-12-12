@@ -294,6 +294,16 @@ class YamlLookupTests(SceneBase):
         self.assertIn("field_drift", reply["partial_reasons"])
         self.assertEqual(reply["other_keys"], {"synthetic_extra": SETTING_NEEDLE})
 
+    async def test_a_yaml_key_that_is_not_text_is_drift_not_another_key(self):
+        # YAML allows a number or a boolean as a key; Core's scene keys are text.
+        scene = yaml_scene(synthetic_extra=True)
+        scene[7] = SETTING_NEEDLE
+        self.scene_yaml = yaml_result([scene])
+        reply = await self.run_read()
+        self.assertIn("field_drift", reply["partial_reasons"])
+        self.assertEqual(reply["other_keys"], {"synthetic_extra": True})
+        self.assertNotIn(SETTING_NEEDLE, repr(reply))
+
     async def test_a_string_the_configuration_read_redacted_is_withheld_whole(self):
         self.scene_yaml = yaml_result([yaml_scene(entities={
             "light.synthetic_a": {"state": "on", "note": "[REDACTED:credential]"},
