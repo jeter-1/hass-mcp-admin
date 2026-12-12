@@ -53,11 +53,12 @@ from tests.test_hamcp591_native_lists import (  # noqa: E402
     ATTRIBUTE_NEEDLE, BUDGET, ID_SECRET, SECRET, registry_row, state, states,
 )
 from ha_mcp_engineering import capabilities  # noqa: E402
-from ha_mcp_engineering.errors import AuthorizationError  # noqa: E402
+from ha_mcp_engineering.errors import AuthorizationError, GovernanceError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.providers import routing  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
+from ha_mcp_engineering.search import core_reads  # noqa: E402
 from ha_mcp_engineering.tools import native_reads as tool_module  # noqa: E402
 
 SINGLE = contracts.ASSISTANT_EXPOSURE
@@ -370,6 +371,113 @@ class BulkTests(HouseBase):
         counts = {frame: sent.count(frame) for frame in set(sent)}
         self.assertLessEqual(counts.pop(GET_ENTRIES), math.ceil(100 / core.EXPOSURE_CHUNK))
         self.assertEqual(set(counts.values()), {1}, counts)
+
+
+class GuardTests(HouseBase):
+    """One test per guard the first mutant run (bc9d9c7c, 24/41) left alive."""
+
+    async def test_a_lease_change_after_the_entry_read_is_refused_not_partial(self):
+        for entity_id, frame in ((YAML, EXPOSE_LIST), (LAMP, "/states")):
+            with self.subTest(entity_id=entity_id):
+                def bump(sent, frame=frame):
+                    if sent == frame:
+                        self.core.generation += 1
+                self.socket.hook = self.rest.hook = bump
+                with self.assertRaises(GovernanceError) as error:
+                    await self.read(entity_id)
+                self.assertRefused("authority_unavailable", error)
+
+    async def test_the_entitys_own_area_wins_over_its_devices(self):
+        self.entries[LAMP] = self.default(LAMP) | {"device_id": "synthetic_main"}
+        reply = await self.read(LAMP)
+        self.assertEqual((reply["area"], reply["floor"]), (KITCHEN, GROUND))
+        self.assertEqual(reply["labels"], [DEVICE_TAG, NIGHT])
+
+    async def test_labels_are_sorted_by_id_whatever_order_core_sends(self):
+        self.entries[LAMP] = self.default(LAMP) | {"labels": ["synthetic_night", "synthetic_device_tag"]}
+        self.assertEqual((await self.read(LAMP))["labels"], [DEVICE_TAG, NIGHT])
+
+    async def test_a_state_or_name_of_the_wrong_kind_is_withheld_and_named(self):
+        rows = [row for row in house_states() if row["entity_id"] != LAMP]
+        self.set_states([*rows, state(LAMP, 5, friendly_name=7)], registry=False)
+        reply = await self.read(LAMP)
+        self.assertEqual((reply["friendly_name"], reply["state"]), (None, None))
+        self.assertEqual(reply["invalid_fields"], ["friendly_name", "state"])
+        self.assertEqual(reply["partial_reasons"], ["field_drift"])
+
+    async def test_a_placement_of_the_wrong_kind_is_withheld_and_named(self):
+        for changed, field in (({"area_id": 5}, "area"), ({"device_id": 5}, "area"),
+                               ({"labels": [5]}, "labels"), ({"labels": "synthetic_night"}, "labels")):
+            with self.subTest(changed=changed):
+                self.entries[LAMP] = self.default(LAMP) | changed
+                reply = await self.read(LAMP)
+                self.assertEqual(reply["invalid_fields"], [field])
+                self.assertEqual(reply["partial_reasons"], ["field_drift"])
+                if field == "area":
+                    self.assertEqual((reply["area"], reply["floor"]), (None, None))
+                    if "area_id" in changed:
+                        self.assertEqual(reply["labels"], [NIGHT])
+                else:
+                    self.assertIsNone(reply["labels"])
+                    self.assertEqual(reply["area"], KITCHEN)
+
+    async def test_legacy_settings_that_are_not_a_mapping_are_every_assistant_invalid(self):
+        self.values[EXPOSE_LIST] = {"exposed_entities": {YAML: "synthetic"}}
+        reply = await self.read(YAML)
+        self.assertEqual((reply["exposed_to"], reply["invalid_fields"]), (ALL_NONE, sorted(ASSISTANTS)))
+        self.assertIn("field_drift", reply["partial_reasons"])
+
+    async def test_a_legacy_row_with_no_value_is_not_listed(self):
+        self.values[EXPOSE_LIST] = {"exposed_entities": {YAML: {}}}
+        reply = await self.report()
+        self.assertNotIn(YAML, self.rows(reply))
+        self.assertEqual(reply["total"], 6)
+
+    async def test_a_legacy_only_row_sends_no_get_entries(self):
+        reply = await self.report()
+        self.assertIn(YAML, self.rows(reply))
+        self.assertNotIn(YAML, self.sent())
+
+    async def test_a_registry_that_dropped_rows_marks_legacy_rows_unresolved(self):
+        self.values["config/entity_registry/list"] = [*house_registry(), "synthetic"]
+        rows = self.rows(await self.report())
+        self.assertEqual((rows[YAML]["entity_status"], rows[LAMP]["entity_status"]), ("unresolved", "registered"))
+
+    async def test_an_unread_device_registry_leaves_device_labels_unknown(self):
+        self.values["config/device_registry/list"] = RuntimeError("synthetic")
+        rows = self.rows(await self.report())
+        self.assertEqual((rows[LAMP]["labels"], rows[STRIP]["labels"], rows[GROUP]["labels"]), ([NIGHT], None, None))
+
+
+class ProjectionGuardTests(unittest.TestCase):
+    """``core_reads.project_exposed_entities``: each drift is named."""
+
+    def project(self, raw):
+        return core_reads.project_exposed_entities(raw)
+
+    def test_a_clean_reply_is_complete(self):
+        result = self.project({"exposed_entities": {YAML: {"conversation": True}}})
+        self.assertEqual((result.status, result.partial), (core.COMPLETE, ()))
+
+    def test_an_unknown_assistant_is_drift_and_the_known_values_stay(self):
+        result = self.project({"exposed_entities": {YAML: {"conversation": True, "synthetic.assistant": True}}})
+        self.assertEqual(result.partial, ("field_drift",))
+        self.assertEqual(dict(result.value[YAML]), {**ALL_NONE, "conversation": True})
+
+    def test_an_unknown_top_level_key_is_drift(self):
+        result = self.project({"exposed_entities": {}, "synthetic": 1})
+        self.assertEqual(result.partial, ("field_drift",))
+
+    def test_settings_that_are_not_a_mapping_are_every_assistant_invalid(self):
+        result = self.project({"exposed_entities": {YAML: ["conversation"]}})
+        self.assertEqual(result.partial, ("field_drift",))
+        self.assertEqual(dict(result.value[YAML]), dict.fromkeys(ASSISTANTS, core_reads.INVALID))
+
+    def test_a_list_over_the_item_bound_is_withheld(self):
+        listed = {f"light.synthetic_{index}": {"conversation": True} for index in range(core.MAX_ITEMS + 1)}
+        result = self.project({"exposed_entities": listed})
+        self.assertEqual((result.status, result.reason, result.value, result.observed),
+                         (core.UNAVAILABLE, "inventory_bound_exceeded", None, core.MAX_ITEMS + 1))
 
 
 class LeaseTests(unittest.TestCase):
