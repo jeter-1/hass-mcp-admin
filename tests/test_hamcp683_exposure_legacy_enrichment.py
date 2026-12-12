@@ -178,6 +178,7 @@ class SingleTests(HouseBase):
     async def test_a_registered_entity_gains_name_state_area_floor_and_labels(self):
         reply = await self.read(LAMP)
         self.assertEqual(set(reply), SINGLE_KEYS)
+        self.assertEqual(reply["schema"], "assistant-exposure-v2")
         self.assertEqual((reply["completeness"], reply["partial_reasons"], reply["entity_status"]),
                          ("complete", [], "registered"))
         self.assertEqual(reply["exposed_to"], {"cloud.alexa": False, "cloud.google_assistant": None,
@@ -272,7 +273,7 @@ class ListTests(HouseBase):
     async def test_legacy_only_entities_are_rows_in_the_main_listing(self):
         reply = await self.report()
         rows = self.rows(reply)
-        self.assertEqual((reply["total"], reply["returned"]), (7, 7))
+        self.assertEqual((reply["schema"], reply["total"], reply["returned"]), ("assistant-exposure-list-v2", 7, 7))
         self.assertEqual(list(rows), sorted(rows))
         self.assertEqual(set(rows[YAML]), ROW_KEYS)
         self.assertEqual((rows[YAML]["entity_status"], rows[YAML]["exposed_to"], rows[YAML]["is_exposed_anywhere"]),
@@ -450,6 +451,10 @@ class TrustWordingTests(unittest.TestCase):
                 self.assertEqual(self.row(contract.name)["trust_profile"], profile)
                 self.assertIn(f"`{profile}`", audit)
                 self.assertNotIn(f"`{profile[:-1]}1`", audit)
+
+    def test_the_reply_schemas_are_v2(self):
+        # Architect 23:33: the coverage meaning changes, so the schema ids move too.
+        self.assertEqual((SINGLE.schema, LISTING.schema), ("assistant-exposure-v2", "assistant-exposure-list-v2"))
 
     def test_each_capability_row_says_admin_only_when_sent_and_refusal_is_partial(self):
         when = {SINGLE.name: "only for an entity without a registry entry", LISTING.name: "once per call"}
