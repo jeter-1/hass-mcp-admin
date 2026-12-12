@@ -101,6 +101,9 @@ EXPECTED_TABLE = {
     "repair_issues": ("websocket", "repairs/list_issues", "core.basic_websocket_read", False, "issues"),
     # HAMCP-645 (D20 P1 and S1-S11; native reads ha-mcp serves today).
     "config_entries": ("websocket", "config_entries/get", "core.basic_websocket_read", False, "rows"),
+    # HAMCP-676: the same command with the fixed type_filter ["helper"]
+    # (Core 2026.12.0 config_entries.py config_entries_get; no admin check).
+    "helper_config_entries": ("websocket", "config_entries/get", "core.basic_websocket_read", False, "rows"),
     "log_levels": ("websocket", "logger/log_info", "core.basic_websocket_read", False, "rows"),
     "entity_registry_rows": ("websocket", "config/entity_registry/list", "core.non_device_registry_read",
                              True, "rows"),
@@ -566,6 +569,8 @@ class InventoryTests(Base):
                 self.calls.clear()
                 result = await session.inventory(name)
                 expected_call = (("rest", "GET", "/states", {}) if name in ("states", "state_rows")
+                                 else ("command", {"type": read.command, "type_filter": ["helper"]})
+                                 if name == "helper_config_entries"
                                  else ("command", {"type": read.command}))
                 self.assertEqual(self.calls, [expected_call])
                 self.assertEqual((result.status, result.reason, result.partial, result.dropped),
@@ -921,7 +926,8 @@ class ReachabilityTests(unittest.TestCase):
             # HAMCP-645: ``datetime`` only to order a calendar window (stdlib).
             ("core_contracts", {"__future__", "dataclasses", "datetime", "re", "types", "entity_ids", "errors"}),
             ("core_reads", {"__future__", "asyncio", "dataclasses", "datetime", "types", "typing",
-                            "clients.paths", "entity_ids", "errors", "observability",
+                            # HAMCP-681: the expected-status marker of the scene GET.
+                            "clients.paths", "clients.rest", "entity_ids", "errors", "observability",
                             "request_context", None}),
         ):
             imported = set()
@@ -1011,9 +1017,14 @@ class ReachabilityTests(unittest.TestCase):
                 "ha_mcp_engineering.search.core_reads.INVALID")),
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search", "ha_mcp_engineering.search.core_contracts")),
+            # HAMCP-676: list_helpers stamps its configuration_files source
+            # with iso (pure function, no I/O). HAMCP-681: get_scene_config
+            # projects a YAML scene with the stored scene's projection (pure,
+            # no I/O).
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search.core_reads",
-                "ha_mcp_engineering.search.core_reads.INVALID")),
+                "ha_mcp_engineering.search.core_reads.INVALID", "ha_mcp_engineering.search.core_reads.iso",
+                "ha_mcp_engineering.search.core_reads.project_scene_config")),
             # HAMCP-591 C8: the overview counts areas with the same effective
             # device and entity area rules (pure functions, no I/O).
             ("ha_mcp_engineering/native_reads/service.py", (
@@ -1043,6 +1054,10 @@ class ReachabilityTests(unittest.TestCase):
                 "ha_mcp_engineering.search.entities",
                 "ha_mcp_engineering.search.entities.effective_device_area_id",
                 "ha_mcp_engineering.search.entities.effective_entity_area_id")),
+            # HAMCP-676: list_helpers wires the reviewed native YAML reader
+            # (config_files.read_native_yaml_path) and names its provider id.
+            ("ha_mcp_engineering/tools/native_reads.py", (
+                "ha_mcp_engineering.search", "ha_mcp_engineering.search.config_files")),
             # HAMCP-537: the tool binds the configuration files read
             # (config_files.read_bodies) with its known secrets.
             ("ha_mcp_engineering/tools/search.py", (

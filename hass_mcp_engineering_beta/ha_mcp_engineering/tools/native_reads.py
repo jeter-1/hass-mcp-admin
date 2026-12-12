@@ -11,6 +11,7 @@ request's Core lease. Nothing falls back to a delegated read.
 
 from __future__ import annotations
 
+import time
 from typing import Annotated, Literal
 
 from mcp.server.fastmcp.tools.base import Tool
@@ -22,6 +23,7 @@ from ..errors import ErrorCode, GovernanceError
 from ..incident_logs.cursor import CursorCodec
 from ..native_reads import contracts, service
 from ..providers.routing import native_list_policy_allows_read
+from ..search import config_files
 from ..request_context import current_telemetry
 from ..tool_framework import run_structured
 from .compatibility import SETTINGS, ListCursor
@@ -45,6 +47,10 @@ THEME_CURSORS = CursorCodec(contracts.THEMES.name)
 TODO_ITEM_CURSORS = CursorCodec(contracts.TODO_ITEMS.name)
 CALENDAR_EVENT_CURSORS = CursorCodec(contracts.CALENDAR_EVENTS.name)
 DATA_PROVIDERS = ("direct_ha_api",)
+# list_helpers also reads YAML helpers (HAMCP-676), and get_scene_config YAML
+# scenes (HAMCP-681), from the read-only configuration mount
+# (``search.config_files``).
+HELPER_DATA_PROVIDERS = ("direct_ha_api", config_files.NATIVE_YAML_PROVIDER)
 
 _READ_ANNOTATIONS = ToolAnnotations(
     readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,
@@ -102,8 +108,8 @@ def _response_limit() -> int:
 
 
 async def _run(contract: contracts.ListContract, summary: str, partial_warning: str,
-               arguments: dict, report) -> str:
-    metadata = {"provider": "engineering", "data_providers": list(DATA_PROVIDERS),
+               arguments: dict, report, *, providers: tuple[str, ...] = DATA_PROVIDERS) -> str:
+    metadata = {"provider": "engineering", "data_providers": list(providers),
                 "fallback": "none", "fallback_occurred": False, "completeness": "failed"}
     warnings: list[str] = []
 
@@ -227,30 +233,50 @@ async def list_groups(
 
 async def list_helpers(
     helper_type: Literal[contracts.HELPER_TYPES],
+    include_options: Annotated[bool | None, Field(strict=True)] = None,
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
-    """List one type of Home Assistant UI (storage) helper. Read-only.
+    """List Home Assistant helpers of one type, or all of them. Read-only.
 
-    Each helper's id (its stored id), helper_type, entity_id, name (the
-    entity registry name, else the registry's original name, else the
-    stored name), original_name (the stored name, only when resolved;
-    otherwise null) and entity_status (resolved, not_registered, or
-    unresolved when the entity registry cannot answer). A tag's name may
-    be null. Every stored setting is withheld. get_helper_settings reads
-    the settings of the input_* types, timer and counter, not those of
-    schedule, zone or tag.
-    person and config-flow helpers (template, group, utility_meter and so
-    on) are not listed here; ha_config_list_helpers still lists them.
-    Pages in id order: pass next_cursor back as cursor while has_more is
-    true; a changed helper set refuses the cursor. An unreadable entity
-    registry or an unexpected field makes the result partial with reasons.
-    Never creates, changes, reloads or deletes a helper.
+    helper_type is a storage type (input_*, counter, timer, schedule, zone,
+    tag), person, a config-flow helper domain (template, group,
+    utility_meter and so on), or all; all also lists config-flow helpers of
+    custom integrations. Each helper's helper_key, id, helper_type, source
+    (storage, yaml from configuration.yaml with its includes and packages,
+    or config_entry), entry_id (a config-flow helper's config entry),
+    entity_id, entity_ids (every entity of the helper, up to 1000, with
+    entity_ids_truncated), name (the entity registry name, else the
+    registry's original name, else the helper's own name), original_name
+    (the helper's own name, only when resolved; otherwise null) and
+    entity_status (resolved, not_registered, or unresolved when the entity
+    registry cannot answer). A tag's name may be null; a YAML name withheld
+    by redaction is null. Every stored setting is withheld. include_options
+    true adds a config-flow helper's stored options (options,
+    options_redacted, options_truncated, options_status), read from the
+    saved config entries; credential-like values are withheld.
+    get_helper_settings reads the settings of the input_* types, timer and
+    counter, not those of schedule, zone or tag. Pages in helper_key order:
+    pass next_cursor back as cursor while has_more is true; a changed helper
+    set refuses the cursor. An unreadable source, entity registry or
+    configuration file or an unexpected field makes the result partial with
+    reasons. Never creates, changes, reloads or deletes a helper.
     """
 
     return await _run(contracts.HELPERS, "Returned helpers.", _HELPERS_PARTIAL,
-                      {"limit": limit, "cursor": cursor, "helper_type": helper_type},
-                      lambda request, **kwargs: service.list_helpers(request, codec=HELPER_CURSORS, **kwargs))
+                      {"limit": limit, "cursor": cursor, "helper_type": helper_type,
+                       **_present(include_options=include_options)},
+                      lambda request, **kwargs: service.list_helpers(
+                          request, codec=HELPER_CURSORS, yaml_reader=_native_yaml_reader,
+                          options_reader=SEARCH.options_reader(), **kwargs),
+                      providers=HELPER_DATA_PROVIDERS)
+
+
+async def _native_yaml_reader(yaml_path: str, known_secrets: tuple):
+    # HAMCP-676: the reviewed native YAML reader, as tools/yaml_config.py
+    # calls it, never the raw path reader (architect ruling, 2.17.0).
+    return await config_files.read_native_yaml_path(yaml_path, known_secrets, config_files.DEFAULT_BASES,
+                                                    time.monotonic)
 
 
 async def list_dashboard_resources(
@@ -582,20 +608,35 @@ async def get_todo_items(
 async def get_scene_config(
     config_id: Annotated[str, Field(strict=True, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")],
 ) -> str:
-    """Read the stored configuration of one Home Assistant UI scene. Read-only.
+    """Read the configuration of one Home Assistant scene by its id. Read-only.
 
-    config_id is the scene's stored id (list_scenes returns it as scene_id).
-    Returns name, icon, entities (each member entity's stored target state and
-    attributes), entity_count and metadata. Home Assistant allows this read to
-    an administrator only, and only for a scene stored in the UI: with any
-    other token, a YAML scene or an unknown id the result is a
+    config_id is the scene's id (list_scenes returns it as scene_id).
+    Returns name, icon, entities (each member entity's target state and
+    attributes), entity_count, metadata, other_keys (every other key of the
+    configuration) and source. source is stored for a scene saved in the UI
+    (scenes.yaml, read through Home Assistant, which allows that read to an
+    administrator only) or configuration_files for a scene under scene: in
+    configuration.yaml, its includes or packages, read from the read-only
+    configuration mount, which is looked up only when Home Assistant has no
+    stored scene of that id or refuses the token. config_hash is the stored
+    configuration's hash (the automation rule); it is null with
+    config_hash_unavailable_reason for a configuration_files scene, or when
+    anything was withheld. Refusals: not_found (no scene of that id), and
+    admin_required (Home Assistant refused this administrator-only read and
+    the configuration files hold no scene of that id); a scene found in the
+    files while the stored read was refused is partial with
+    stored_config_admin_required. More than one scene of the id, or a file,
+    include or package that could not be read when none was found, is a
     sources_unavailable refusal. Credential-like text is withheld and long
     strings are shortened, as redaction reports. Never activates, saves or
     deletes a scene.
     """
 
     return await _run(contracts.SCENE_CONFIG, "Returned the scene configuration.", _SCENE_CONFIG_PARTIAL,
-                      {"config_id": config_id}, service.get_scene_config)
+                      {"config_id": config_id},
+                      lambda request, **kwargs: service.get_scene_config(
+                          request, yaml_reader=_native_yaml_reader, **kwargs),
+                      providers=HELPER_DATA_PROVIDERS)
 
 
 async def get_system_health() -> str:

@@ -36,6 +36,9 @@ from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.tools import registry as tool_registry  # noqa: E402
 
 # tool name -> (contract constant, schema, reads, row list key, identity, Core command or path)
+# HAMCP-681: get_scene_config looks a YAML scene up on the mount.
+MOUNTED = {"get_scene_config": ("mounted_configuration",)}
+
 PROPOSED = {
     "list_config_entries": ("CONFIG_ENTRIES", "config-entry-list-v1", ("config_entries", "log_levels", "config_entry_subentries"),
                             "config_entries", "entry_id", "config_entries/get"),
@@ -45,7 +48,7 @@ PROPOSED = {
                            "dead_entities", "entity_id", "GET /states + config/entity_registry/list"),
     "get_calendar_events": ("CALENDAR_EVENTS", "calendar-event-list-v1", ("calendar_events",), "events",
                             "event_id", "GET /calendars/<id>?start&end"),
-    "get_scene_config": ("SCENE_CONFIG", "scene-config-v1", ("scene_config",), "", "",
+    "get_scene_config": ("SCENE_CONFIG", "scene-config-v2", ("scene_config",), "", "",
                          "GET /config/scene/config/<id>"),
     "get_todo_items": ("TODO_ITEMS", "todo-item-list-v1", ("todo_item_rows",), "items", "item_id",
                        "todo/item/list"),
@@ -105,7 +108,7 @@ class Registration(unittest.TestCase):
                 entry = capabilities.capability_for_tool(name)
                 self.assertEqual((entry["risk"], entry["operation_class"], entry["fallback"],
                                   entry["direct_write_allowed"], entry["data_providers"]),
-                                 ("read", "read", "none", False, ["direct_ha_api"]))
+                                 ("read", "read", "none", False, ["direct_ha_api", *MOUNTED.get(name, ())]))
                 self.assertEqual(set(STATIC_TOOL_CORE_REQUIREMENTS[name]), set(contract.requirements))
 
     def test_each_read_is_a_declared_core_read(self):
@@ -572,7 +575,7 @@ class SceneConfig(Base):
 
     async def test_the_stored_configuration_is_returned_with_its_entities_sorted(self):
         reply = await self.run_read()
-        self.assertEqual((reply["schema"], reply["completeness"]), ("scene-config-v1", "complete"))
+        self.assertEqual((reply["schema"], reply["completeness"]), ("scene-config-v2", "complete"))
         self.assertEqual((reply["config_id"], reply["name"], reply["icon"]),
                          ("synthetic_scene", "Synthetic scene", "mdi:sofa"))
         self.assertEqual(list(reply["entities"]), ["light.synthetic_a", "light.synthetic_b"])

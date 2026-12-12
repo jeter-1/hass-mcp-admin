@@ -288,6 +288,30 @@ on, hidden helpers are listed. The delegated `ha_config_list_helpers`
 stays: it also lists `person` and config-flow helpers, which this tool does
 not read (named-OKs record beside Q-A: "ha_config_list_helpers stays").
 
+2.17.0 (HAMCP-676, plan D2 "nothing lost") widens the list; the delegated
+`ha_config_list_helpers` still stays until the release's retirement row.
+`helper_type` adds `person`, the 17 config-flow helper domains of native
+search (`FLOW_HELPER_DOMAINS`) and `all`. People come from `person/list`
+(storage and YAML lists, without user id, picture or trackers). Config-flow
+helpers come from `config_entries/get` with the fixed `type_filter`
+`["helper"]` (no admin check in Core 2026.12.0), joined to their entities by
+`config_entry_id` through the whole-row entity registry read; a custom
+helper integration appears only under `all`. YAML helpers of the `input_*`
+types, `timer`, `counter`, `schedule` and `zone` come from configuration.yaml,
+its includes and packages, through the reviewed native YAML reader
+(`search.config_files.read_native_yaml_path`) on the existing read-only
+mount, so `routes.STATIC_TOOL_MOUNTED_SOURCES` names `list_helpers` and the
+data providers are `direct_ha_api` and `mounted_configuration`; `all` makes
+up to ten mount reads, one after another, within 10 seconds in all: none
+starts after them, and a read still running at 10 seconds is abandoned, its
+late result discarded (`yaml_phase_deadline`). Only each YAML item's key and name are kept; a withheld name
+is null and the result partial. The opt-in `include_options` returns a
+config-flow helper's stored options through the D29 stored-options reader,
+withheld values as null. The schema is `helper-list-v2`, rows are keyed by
+`helper_key` (`<source>:<type>:<id>`) and carry `source`, `entry_id`,
+`entity_ids` and `entity_ids_truncated`. The lease row is unchanged: both
+new commands are `core.basic_websocket_read`. No new `.storage` file is read.
+
 ## Label, category and group lists (2.14.0 build, HAMCP-591)
 
 `list_labels`, `list_categories` and `list_groups` are native, read-only,
@@ -360,6 +384,34 @@ and never reads a scene body. It does not read ha-mcp's opt-in visibility
 filter (HAMCP-499), so in a house with that filter's enforce mode on, hidden
 scenes and hidden members are listed. The delegated `ha_config_get_scene`
 is unchanged.
+
+2.17.0 (HAMCP-681, plan D2 "nothing lost", rulings 5a and 5b) widens the
+native `get_scene_config` (HAMCP-645); the delegated `ha_config_get_scene`
+still stays until the release's retirement row. Every key of the stored
+body is returned: keys outside the scene schema in `other_keys`.
+`source` is `stored`, and `config_hash` is the automation hash rule
+(`tools.compatibility.stored_config_hash`, D6) over the stored body, null
+with `config_hash_unavailable_reason` when the reply redacts anything, when
+the whole stored body (a field the reply drops or withholds as invalid
+included) holds a value the sanitizer would redact (`redacted`), or the
+body cannot be hashed. Core's scene GET is admin only and reads
+`scenes.yaml` only. On its 404 or 401, and no other failure, the id is
+looked up in configuration.yaml's `scene:` items, its includes and packages,
+through the reviewed native YAML reader
+(`search.config_files.read_native_yaml_path`, one read, abandoned and
+refused if still running at 10 seconds) on the existing read-only mount, so
+`routes.STATIC_TOOL_MOUNTED_SOURCES` names
+`get_scene_config` and the data providers are `direct_ha_api` and
+`mounted_configuration`. One item of the exact id is returned with `source`
+`configuration_files` and no hash; partial `stored_config_admin_required`
+when the stored read was refused, `configuration_files_partial` when a file
+was not read. With no YAML scene of the id and every file read, a refused
+token is the new classified refusal `admin_required` (the description says
+the stored read is admin only), and a 404 is `not_found`. Two items
+of the id, a shape Core would not load, or no match with a file unread are
+`sources_unavailable`. A YAML scene without an `id` cannot be looked up. The
+schema is `scene-config-v2`. The lease row is unchanged (no new Core
+command). It still never saves, activates or deletes a scene.
 
 ## Dashboard view and card slices (2.14.0 build, HAMCP-594)
 

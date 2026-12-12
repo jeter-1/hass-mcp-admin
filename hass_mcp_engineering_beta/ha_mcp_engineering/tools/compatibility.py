@@ -2117,14 +2117,16 @@ ENRICHMENT_NOTES = (
 _NOT_ADMITTED = object()
 
 
-def _automation_config_hash(body: Any, source: str | None) -> tuple[str | None, str | None]:
-    """ha-mcp 9.2.0's ``compute_config_hash``, only over a stored body the reply does not redact.
+def stored_config_hash(body: Any) -> tuple[str | None, str | None]:
+    """The one configuration hash rule (plan D6): ha-mcp 9.2.0's
+    ``compute_config_hash`` (sha256 of the canonical JSON, first 16 hex
+    digits), only over a stored body the reply does not redact.
 
+    ``(hash, None)``, or ``(None, reason)``: ``unhashable`` or ``redacted``.
     A hash of a body whose reply redacts a value would let a caller test
     guesses of that value, so the hash is then withheld with a closed reason.
+    HAMCP-681: ``get_scene_config`` imports it from here.
     """
-    if source != "stored":
-        return None, "loaded_config"
     try:
         canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError, RecursionError):
@@ -2136,6 +2138,17 @@ def _automation_config_hash(body: Any, source: str | None) -> tuple[str | None, 
     ):
         return None, "redacted"
     return hashlib.sha256(canonical.encode()).hexdigest()[:16], None
+
+
+def _automation_config_hash(body: Any, source: str | None) -> tuple[str | None, str | None]:
+    """ha-mcp 9.2.0's ``compute_config_hash``, only over a stored body the reply does not redact.
+
+    HAMCP-681: the rule is ``stored_config_hash``, shared with
+    ``get_scene_config``.
+    """
+    if source != "stored":
+        return None, "loaded_config"
+    return stored_config_hash(body)
 
 
 def _reference_ids(value: Any, found: dict[str, set[str]]) -> None:
