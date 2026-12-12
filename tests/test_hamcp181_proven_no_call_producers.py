@@ -931,9 +931,11 @@ class BackupExclusionTests(_ExclusionCases, f3_integration.F3BackupActivationTes
         real = BackupAdministrationGateway(NativeOperationalProvider(transport), None)
         raised: list[BaseException] = []
 
-        async def create_full_backup(name, *, before_dispatch):
+        async def create_full_backup(name, *, before_dispatch, inputs=None):
             try:
-                return await real.create_full_backup(name, before_dispatch=before_dispatch)
+                return await real.create_full_backup(
+                    name, before_dispatch=before_dispatch, inputs=inputs
+                )
             except BaseException as exc:
                 raised.append(exc)
                 raise

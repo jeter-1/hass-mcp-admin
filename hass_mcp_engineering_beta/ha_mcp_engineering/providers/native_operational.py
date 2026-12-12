@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import inspect
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from ..errors import (
@@ -114,6 +114,19 @@ class NativeBackupResult:
     date: str | None
     size_bytes: int | None
     provider_evidence: NativeProviderEvidence
+
+
+@dataclass(frozen=True)
+class NativeBackupInputs:
+    """The two reads a backup send needs: its agent and Core's default key.
+
+    HAMCP-713: the governed path reads these inside the F3 pre-dispatch read
+    window, before ``before_dispatch``; the send then uses them unchanged.
+    The password never appears in a repr.
+    """
+
+    agent_id: str
+    password: str = field(repr=False)
 
 
 def _constraints(operation: str) -> dict[str, Any]:
@@ -278,13 +291,28 @@ class NativeOperationalProvider:
             response={"success": True, "restart_initiated": True},
         )
 
-    async def create_full_backup(
-        self, name: str, *, before_dispatch: BeforeDispatch
-    ) -> NativeBackupResult:
-        # Reads first: a failure here is provably before any dispatch.
+    async def read_backup_inputs(self) -> NativeBackupInputs:
+        """Read the backup agent and default password; nothing is sent."""
+
         agent_id = await self._backup_agent()
         password = await self._default_password()
-        payload = backup_payload(name, agent_id=agent_id, password=password)
+        return NativeBackupInputs(agent_id=agent_id, password=password)
+
+    async def create_full_backup(
+        self,
+        name: str,
+        *,
+        before_dispatch: BeforeDispatch,
+        inputs: NativeBackupInputs | None = None,
+    ) -> NativeBackupResult:
+        # Reads first: a failure here is provably before any dispatch.  The
+        # governed F3 path passes inputs it read in its pre-dispatch window
+        # (HAMCP-713); None keeps the in-call reads for direct callers.
+        if inputs is None:
+            inputs = await self.read_backup_inputs()
+        payload = backup_payload(
+            name, agent_id=inputs.agent_id, password=inputs.password
+        )
         result = await self._send(payload, before_dispatch)
         job_id = (
             result.get("backup_job_id") if isinstance(result, dict) else None
@@ -383,6 +411,7 @@ __all__ = [
     "NATIVE_PROVIDER_SLUG",
     "NATIVE_RELOAD_DOMAINS",
     "CONFIG_ENTRY_RELOAD_SERVICE",
+    "NativeBackupInputs",
     "NativeBackupResult",
     "NativeDispatchResult",
     "NativeOperationalError",

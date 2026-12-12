@@ -15,6 +15,7 @@ from ..errors import (
 )
 from ..providers.native_operational import (
     BACKUP as NATIVE_BACKUP,
+    NativeBackupInputs,
     NativeBackupResult,
     NativeOperationalError,
     NativeOperationalProvider,
@@ -67,15 +68,26 @@ class BackupAdministrationGateway:
             "baseline": baseline,
         }
 
+    async def read_backup_inputs(self) -> NativeBackupInputs:
+        """The backup's agent and password reads; nothing is sent."""
+
+        try:
+            return await self.provider.read_backup_inputs()
+        except (OperationalBackupProviderError, NativeOperationalError) as exc:
+            raise OperationalGatewayError(
+                exc.category, dispatched=exc.dispatched
+            ) from None
+
     async def create_full_backup(
         self,
         name: str,
         *,
         before_dispatch: Callable[[], None | Awaitable[None]],
+        inputs: NativeBackupInputs | None = None,
     ) -> NativeBackupResult:
         try:
             return await self.provider.create_full_backup(
-                name, before_dispatch=before_dispatch
+                name, before_dispatch=before_dispatch, inputs=inputs
             )
         except (OperationalBackupProviderError, NativeOperationalError) as exc:
             raise OperationalGatewayError(

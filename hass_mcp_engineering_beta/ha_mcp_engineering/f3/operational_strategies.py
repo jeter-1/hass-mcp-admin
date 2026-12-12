@@ -275,11 +275,30 @@ class FullBackupOperationStrategy(OperationalStrategy):
             return False, "stale_baseline", ("backup_inventory",), fresh
         return True, "eligible", (), fresh
 
+    async def _read_backup_inputs(self):
+        # HAMCP-713: the agent and password reads run before the dispatch
+        # authority is consumed, so on a bound Core runtime they need the
+        # pre-dispatch read window, as the input_select drift read does.  A
+        # refused or lost window sends nothing.
+        window = PREDISPATCH_READ_WINDOW.get()
+        if window is None:
+            return await self.gateway.read_backup_inputs()
+        try:
+            async with window():
+                return await self.gateway.read_backup_inputs()
+        except PredispatchAuthorityRefused:
+            raise OperationalGatewayError(
+                PREDISPATCH_AUTHORITY_UNAVAILABLE
+            ) from None
+
     async def dispatch(self, prepared, *, before_dispatch):
+        # Not dispatched on failure: the executor records it pre-dispatch.
+        inputs = await self._read_backup_inputs()
         try:
             result = await self.gateway.create_full_backup(
                 prepared.requested_name,
                 before_dispatch=before_dispatch,
+                inputs=inputs,
             )
         except OperationalGatewayError as exc:
             if not exc.dispatched:
