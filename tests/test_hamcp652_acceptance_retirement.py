@@ -55,7 +55,11 @@ class RetiredReadsOnTheReviewedPolicy(unittest.TestCase):
     def test_nine_retired_reads_are_matched_and_seventeen_remain_delegated(self):
         retired = acceptance.retired_exposed_names(POLICY, frozenset(RETIRED_DELEGATED_READS))
         # ha_get_hacs_info is not an automatic read in 9.2.0 and the YAML reader is the optional reader.
-        self.assertEqual(retired, set(RETIRED_DELEGATED_READS) - {"ha_get_hacs_info", "ha_config_get_yaml"})
+        # HAMCP-690: ha_get_operation_status is retired but held for a canary, not an automatic read.
+        self.assertEqual(
+            retired,
+            set(RETIRED_DELEGATED_READS) - {"ha_get_hacs_info", "ha_config_get_yaml", "ha_get_operation_status"},
+        )
         self.assertEqual(len(retired), 9)
         self.assertEqual(len(automatic()), 17)
         self.assertEqual(automatic() & set(RETIRED_DELEGATED_READS), set())
@@ -110,7 +114,11 @@ class RealHealthProjectionMatchesTheLaneExpectations(adm.Harness):
         self.assertEqual(view["core_withheld_read_count"], len(matched))
         # The acceptance script derives the same exposed count from the policy.
         self.assertEqual(view["dynamically_exposed_count"], len(automatic()))
-        self.assertEqual(matched | {"ha_config_get_yaml", "ha_get_hacs_info"}, set(RETIRED_DELEGATED_READS))
+        # HAMCP-690: the retired ha_get_operation_status is held, not an automatic read, so never matched.
+        self.assertEqual(
+            matched | {"ha_config_get_yaml", "ha_get_hacs_info", "ha_get_operation_status"},
+            set(RETIRED_DELEGATED_READS),
+        )
         # The optional reader is withheld as retired, not counted as exposed or core-withheld.
         self.assertEqual(view["optional_tools"][runners.YAML_READER], runners.YAML_READER_RETIRED_STATE)
         for name in runners.YAML_SIBLINGS:

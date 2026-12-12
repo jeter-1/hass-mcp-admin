@@ -1,5 +1,14 @@
 # Held-read canary error taxonomy
 
+> **Superseded (HAMCP-690, D77, 2.17).** `run_held_read_canary` and the held
+> dispatch path are retired. `ha_get_operation_status` stays `held_for_canary`
+> in the signed 9.2.0 policy, but no Engineering tool dispatches it, so the
+> outcome below is no longer reachable. A call to `run_held_read_canary` or
+> `ha_get_operation_status` over the Engineering endpoint is now refused as
+> `CoreRequirementUnmapped` (`isError` true) before Core and before any provider
+> call; the MCP server itself reports `run_held_read_canary` as an unknown tool.
+> The rest of this page is the historical record.
+
 `run_held_read_canary` is an operator-only evidence surface. It does not publish
 or promote an upstream tool. `ha_get_operation_status` remains
 `held_for_canary`, is absent from ordinary `tools/list`, and can run only when

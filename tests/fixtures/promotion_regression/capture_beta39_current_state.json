@@ -7,7 +7,7 @@
   },
   "capture_schema_version": 1,
   "manifest_version": 2,
-  "manifest_digest": "sha256:141adc8d9603e909926080a05347b4f61c8669c74e5ea6bef2eeb6428c044fab",
+  "manifest_digest": "sha256:37978db33de17ff68093f6b5a7143fc663064f15ee9eef0ebfb641a6eba63071",
   "captured_at": "2026-08-19T12:00:00Z",
   "captured_by": "synthetic offline fixture maintainer",
   "session_id": "fixture-beta39-current-state-v2",
@@ -316,39 +316,6 @@
         "metadata.routing.classification": "direct_ha_required",
         "metadata.routing.provider": "direct_ha_api",
         "metadata.routing.fallback_occurred": false
-      },
-      "absent_paths": []
-    },
-    "held_read_canary_not_found": {
-      "observation_id": "held_read_canary_not_found",
-      "tool": "run_held_read_canary",
-      "arguments": {
-        "upstream_tool_name": "ha_get_operation_status",
-        "arguments": {"operation_id": "hamcp-089-deliberately-nonexistent-operation"},
-        "expected_compatibility_entry_id": "synthetic-fixture-compatibility-entry"
-      },
-      "status": "captured",
-      "evidence": {
-        "success": false,
-        "error": "HeldReadCanaryError",
-        "error_code": "provider_error",
-        "retryable": true,
-        "details.failure_category": "upstream_error",
-        "details.canary_evidence.upstream_tool": "ha_get_operation_status",
-        "details.canary_evidence.expected_compatibility_entry_id": "synthetic-fixture-compatibility-entry",
-        "details.canary_evidence.input_schema_match": true,
-        "details.canary_evidence.annotation_match": true,
-        "details.canary_evidence.security_match": true,
-        "details.canary_evidence.runtime_contract_match": true,
-        "details.canary_evidence.output_contract_match": true,
-        "details.canary_evidence.error_contract.structured_code": "RESOURCE_NOT_FOUND",
-        "details.canary_evidence.reviewed_classification_after": "held_for_canary",
-        "details.canary_evidence.promotion_performed": false,
-        "details.canary_evidence.dispatch_occurred": true,
-        "details.canary_evidence.fallback_occurred": false,
-        "metadata.fallback": "none",
-        "metadata.fallback_occurred": false,
-        "metadata.promotion_performed": false
       },
       "absent_paths": []
     }

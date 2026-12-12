@@ -186,6 +186,11 @@ alternate provider fallback, service execution, or generic write dispatch.
 
 ### Held-read canary boundary
 
+> **Superseded (HAMCP-690, D77, 2.17).** The `run_held_read_canary` tool and
+> its held dispatch path are retired. A `held_for_canary` policy entry is now
+> absent from the dynamic catalog and has no Engineering dispatch path; it
+> neither admits nor runs. The text below records the earlier design.
+
 `held_for_canary` is neither automatic admission nor permanent prohibition. A
 held read remains absent from the dynamic delegated catalog, but the static
 Engineering-native `run_held_read_canary` tool can produce the live evidence

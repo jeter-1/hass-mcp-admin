@@ -193,7 +193,7 @@ class Scope(unittest.TestCase):
             'ha_config_get_yaml', 'ha_config_list_groups',
             'ha_get_automation_traces', 'ha_get_entity', 'ha_get_history',
             'ha_get_skill_guide', 'ha_get_zone',
-            'ha_list_floors_areas'}))  # HAMCP-652
+            'ha_list_floors_areas', 'ha_get_operation_status'}))  # HAMCP-652; HAMCP-690
         # HAMCP-652: the policy still lists the retired reads as routes.
         self.assertEqual(set(policy_read_routes('9.2.0')) - RETIRED_DELEGATED_READS, expected_reads)
         self.assertEqual(len(set(policy_read_routes('9.2.0')) & RETIRED_DELEGATED_READS), 9)

@@ -3,13 +3,13 @@
 Class tests for the retirement: the exact retired set, no listing, aliasing or
 dispatch of a retired name, the kept-until-2.17 reads and the script read still
 delegated (script dependency analysis, HAMCP-687 gap), the add-on tools kept,
-the canary unreachable, and the native twins unaffected.
+and the native twins unaffected.  HAMCP-690 (D77) retired ha_get_operation_status
+with the held read canary; tests/test_hamcp690_held_canary_retired.py covers it.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
 from pathlib import Path
 import sys
 import unittest
@@ -20,13 +20,10 @@ BETA = ROOT / "hass_mcp_engineering_beta"
 sys.path.insert(0, str(BETA))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from ha_mcp_engineering import capabilities  # noqa: E402
-from ha_mcp_engineering import routing as top_routing  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
     DELEGATED_CORE_REQUIREMENTS,
     RETIRED_DELEGATED_READS,
 )
-from ha_mcp_engineering.providers import routing as provider_routing  # noqa: E402
 from ha_mcp_engineering.providers.operational_lifecycle import (  # noqa: E402
     APP_ACTION_TOOL,
     APP_READ_TOOL,
@@ -58,6 +55,8 @@ RETIRED = frozenset({
     "ha_get_automation_traces",
     "ha_get_entity",
     "ha_get_history",
+    # HAMCP-690 (D77, 2.17): leaves with the held read canary.
+    "ha_get_operation_status",
     "ha_get_skill_guide",
     "ha_get_zone",
     "ha_list_floors_areas",
@@ -77,8 +76,6 @@ KEPT_UNTIL_2_17 = frozenset({
     "ha_get_integration",
     "ha_get_blueprint",
     "ha_config_get_script",
-    # The held-read canary dispatches this held route; both leave with HAMCP-690.
-    "ha_get_operation_status",
 })
 
 
@@ -97,22 +94,20 @@ async def _gateway():
 
 
 class RetiredSet(unittest.TestCase):
-    def test_the_retired_set_is_exactly_the_eleven_names(self):
+    def test_the_retired_set_is_exactly_the_twelve_names(self):
         self.assertEqual(RETIRED_DELEGATED_READS, RETIRED)
-        self.assertEqual(len(RETIRED_DELEGATED_READS), 11)
+        self.assertEqual(len(RETIRED_DELEGATED_READS), 12)
 
     def test_no_retired_name_has_a_core_requirement_row(self):
         self.assertEqual(RETIRED & set(DELEGATED_CORE_REQUIREMENTS), set())
 
     def test_the_kept_reads_are_not_retired(self):
         self.assertEqual(RETIRED & KEPT_UNTIL_2_17, set())
-        self.assertEqual(len(KEPT_UNTIL_2_17), 14)
+        self.assertEqual(len(KEPT_UNTIL_2_17), 13)
 
-    def test_the_script_and_operation_status_reads_keep_their_core_requirement_rows(self):
-        for name in ("ha_config_get_script", "ha_get_operation_status"):
-            with self.subTest(tool=name):
-                self.assertIn(name, DELEGATED_CORE_REQUIREMENTS)
-                self.assertNotIn(name, RETIRED_DELEGATED_READS)
+    def test_the_script_read_keeps_its_core_requirement_row(self):
+        self.assertIn("ha_config_get_script", DELEGATED_CORE_REQUIREMENTS)
+        self.assertNotIn("ha_config_get_script", RETIRED_DELEGATED_READS)
 
     def test_the_addon_tools_are_not_retired(self):
         self.assertEqual({APP_ACTION_TOOL, APP_READ_TOOL}, {"ha_manage_app", "ha_get_app"})
@@ -138,12 +133,11 @@ class RetiredReadsAreUnreachable(unittest.IsolatedAsyncioTestCase):
     async def test_the_kept_reads_and_the_gateway_still_publish(self):
         gateway, server, transport = await _gateway()
         tools = registered_tools(server)
-        # ha_get_operation_status is held for the canary, so it is never published.
-        for name in sorted(KEPT_UNTIL_2_17 - {"ha_get_operation_status"}):
+        for name in sorted(KEPT_UNTIL_2_17):
             with self.subTest(tool=name):
                 self.assertIn(name, tools)
-        self.assertNotIn("ha_get_operation_status", tools)
-        self.assertEqual(gateway.health_snapshot()["held_tools"], ["ha_get_operation_status"])
+        # HAMCP-690: nothing is advertised as held once the canary is gone.
+        self.assertEqual(gateway.health_snapshot()["held_tools"], [])
         self.assertEqual(transport.calls, [])
 
     async def test_the_optional_yaml_reader_is_withheld_for_every_purpose(self):
@@ -157,7 +151,7 @@ class RetiredReadsAreUnreachable(unittest.IsolatedAsyncioTestCase):
 
     async def test_script_dependency_analysis_still_has_its_delegated_read(self):
         # HAMCP-687 (2.17): the reader still needs the exposed ha_config_get_script
-        # route; the 11 other retirements must not disturb it.
+        # route; the 12 retirements must not disturb it.
         gateway, _server, _transport = await _gateway()
         self.assertIsNotNone(gateway.script_dependency_reader())
         self.assertNotIn("ha_config_get_script", RETIRED)
@@ -229,26 +223,6 @@ class DispatchTimeRetiredClause(unittest.IsolatedAsyncioTestCase):
         # Past the gate: the call fails on its arguments, before any dispatch.
         self.assertEqual(raised.exception.category, "argument_validation")
         self.assertEqual(transport.calls, [])
-
-
-class HeldCanaryStays(unittest.IsolatedAsyncioTestCase):
-    async def test_the_canary_tool_and_method_remain_and_its_read_is_held_not_retired(self):
-        gateway, server, transport = await _gateway()
-        self.assertTrue(hasattr(gateway, "run_held_read_canary"))
-        # The canary tool is an Engineering static tool, not a gateway-published read.
-        self.assertIn("run_held_read_canary", ENGINEERING_STATIC_TOOL_NAMES)
-        self.assertNotIn("ha_get_operation_status", RETIRED_DELEGATED_READS)
-        self.assertNotIn("ha_get_operation_status", registered_tools(server))
-        self.assertIsNotNone(importlib.util.find_spec("ha_mcp_engineering.tools.canary"))
-        self.assertEqual(transport.calls, [])
-        self.assertEqual(transport.attempts, [])
-
-    def test_routing_and_capabilities_still_name_the_canary(self):
-        for module in (top_routing, provider_routing):
-            source = Path(module.__file__).read_text(encoding="utf-8")
-            self.assertIn("run_held_read_canary", source, module.__name__)
-        registered = {row["tool"] for row in capabilities.CAPABILITIES}
-        self.assertIn("run_held_read_canary", {*registered, *ENGINEERING_STATIC_TOOL_NAMES})
 
 
 class NativeTwinsAreUnaffected(unittest.TestCase):

@@ -43,7 +43,7 @@ delegated in 2.16. `DELEGATED_CORE_REQUIREMENTS` has 20 keys (was 30).
 | 17 | `ha_get_entity_exposure` | kept delegated | native twin lacks legacy YAML exposure and enrichment |
 | 18 | `ha_get_history` | retired | `get_history` (relative times, #681) |
 | 19 | `ha_get_integration` | kept delegated | native twin has no substring filter |
-| 20 | `ha_get_operation_status` | kept delegated | the canary's held route; leaves with the canary (HAMCP-690, D77) |
+| 20 | `ha_get_operation_status` | kept delegated | the canary's held route; HAMCP-690 (D77) retired the canary, and nothing dispatches the held entry |
 | 21 | `ha_get_overview` | kept delegated | native twin withholds 14 fields |
 | 22 | `ha_get_skill_guide` | retired | native `ha_get_skill_guide`, full library (D28, #677) |
 | 23 | `ha_get_state` | kept delegated (D81) | `get_entity` is the native twin; fallback until the post-release live check |
@@ -83,7 +83,7 @@ and fixture evidence only is HAMCP-697 (D82).
 - `ha_get_operation_status` is `held_for_canary` in the policy JSON and is absent from the live listing. The public
   catalog does not list it. `providers/upstream_read_gateway.py` `run_held_read_canary` dispatches it while the policy entry is
   `held_for_canary`; it also appears in `routes.py`, the policy and registry JSON, tests, fixtures, two scripts and docs.
-  `providers/operational_lifecycle.py` uses only `ha_manage_app` / `ha_get_app`. It stays with the canary until HAMCP-690 (2.17; D77).
+  `providers/operational_lifecycle.py` uses only `ha_manage_app` / `ha_get_app`. HAMCP-690 (2.17; D77) retired the canary and its held dispatch path; the policy entry stays `held_for_canary` and nothing dispatches it.
 - `ha_config_get_yaml` has a `routes.py` key and no policy JSON entry (optional reader, HAMCP-162). Live: present.
 - Live count: 27 of the 29 candidates (26 policy-JSON tools plus `ha_config_get_yaml`). The C5 triage counted 26 passthroughs;
   that figure is the orchestrator's and I did not reconcile it line by line against this table.
@@ -111,7 +111,7 @@ and fixture evidence only is HAMCP-697 (D82).
 | 17 | `ha_get_entity_exposure` | `get_assistant_exposure`, `list_assistant_exposure` | full exposure list was moved to 2.15 (HAMCP-600); not re-measured | re-measure | HAMCP-601 PR |
 | 18 | `ha_get_history` | `get_history` | history note and timestamp-format rows (see hints below); 1-8 ids; 168 h window vs twin's 30-day statistics default; 10,000-row plan cap; relative `start_time`/`end_time` added by D43 (`min`, `h`, `d`, `w`, `m` = 30 days; the 168 h window still refuses `1m`, with the chaining recipe) | close or disclose per gap | HAMCP-601 PR |
 | 19 | `ha_get_integration` | `get_integration_inspection` + `list_config_entries` (new, HAMCP-645) | config-entry status for all entries is the missing piece | build in HAMCP-645; `include_subentries` (admin token, id/type/title only) in the HAMCP-601 subentries PR (D31(4)); `include_options` in the HAMCP-643 options-reader follow-up; `include_schema` and `include_subentry_schema` are a disclosed 2.16 loss (D31(3)) | HAMCP-601 PR after HAMCP-645 |
-| 20 | `ha_get_operation_status` | none | `held_for_canary`; absent from the public catalog and the live listing; dispatched only on the held-canary path (`run_held_read_canary`); no add-on use | retired, nothing lost to callers (never exposed) | HAMCP-652 |
+| 20 | `ha_get_operation_status` | none | `held_for_canary`; absent from the public catalog and the live listing; dispatched only on the held-canary path (`run_held_read_canary`, retired by HAMCP-690); no add-on use | retired, nothing lost to callers (never exposed) | HAMCP-652 |
 | 21 | `ha_get_overview` | `get_overview` | personal-data fields moved to 2.15 (HAMCP-599); `OVERVIEW_WITHHELD` names unserved fields | re-measure | HAMCP-601 PR |
 | 22 | `ha_get_skill_guide` | none (S5 scope) | only `SKILL.md` and `references/dashboard-guide.md` ship (Builder C owns that wiring); 13 reference files not carried. **Also a governed-write prerequisite (HAMCP601-R2):** `clients/mcp.py` `execute_best_practices_read` calls it for `references/dashboard-guide.md`, and `best_practices_acknowledgement_key` keeps the text only when it matches `I-HAVE-READ-THE-BEST-PRACTICES-GUIDE-[0-9a-f]{8}`; `best_practice_key` runs that read before a governed dashboard write (`providers/upstream_dashboard.py`, `f3_dashboard/gateway.py`). "Unused" describes the assistant-facing skill catalog only. | **Public tool retired unconditionally, disclosed** (architect ruling relayed; unused as an assistant-facing tool per the architect's reading of the HA Admin audit) [JOSH to confirm loss of the 13 files]. Acknowledgement-key ruling (architect, relayed 2026-12-08): the key is ha-mcp's own precondition. Builder C's native dashboard save (HAMCP-641) removes the step, and the key and the upstream call retire together: `clients/mcp.py` `execute_best_practices_read`, the key regexes (`providers/upstream_dashboard.py` `best_practices_acknowledgement_key`, `clients/mcp.py` `validate_dashboard_write_arguments`, and the adapter refusal `ephemeral_bps_receipt_missing` in `f3_dashboard/adapter.py`) and the `routes.py` row are removed by HAMCP-652 only after HAMCP-641 lands. HAMCP-601 and HAMCP-621 do not edit `clients/mcp.py` or `upstream_dashboard.py`. Until HAMCP-641 lands the governed dashboard write still runs the guide read internally; retiring the public `routes.py` entry does not change that. Test required with HAMCP-652: no governed dashboard write sends a guide read, and none fails for lack of a key. | HAMCP-601 PR (public tool); HAMCP-652 (upstream call and key, after HAMCP-641) |
 | 23 | `ha_get_state` | `get_entity` | 50 vs 100 ids (Q19(c) accepted by Josh); all-missing error shape | accepted, disclosed | after Builder D (HAMCP-601 last) |
@@ -155,7 +155,7 @@ should have a row here (HAMCP601-R3).
 
 ## Notes for the release docs
 
-- `ha_get_operation_status` stays with the canary until HAMCP-690 (2.17); it was never listed live. The skill-guide upstream call
+- `ha_get_operation_status` stayed with the canary until HAMCP-690 (2.17) retired both the canary and its held dispatch path; it was never listed live. The skill-guide upstream call
   is retired (#689) and the native skill guide carries the full library.
 - Parity is judged on data (fields, caps, filters, timestamps, completeness). ha-mcp's envelope and prose hints are
   "presentation, not carried"; hints that carried real information are named in this table and kept as native fields.

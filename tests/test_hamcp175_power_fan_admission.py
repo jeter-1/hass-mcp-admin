@@ -274,8 +274,9 @@ class DependencyScopedAdmission(Harness):
         tools = gateway._registered_tool_registry.snapshot()
         # 25 base reads plus the three exact-bound platform reads (HAMCP-129).
         # HAMCP-290; HAMCP-501 W6; HAMCP-652: the yaml read is not among the
-        # 28, the other retired reads are.
-        retired_in_base = RETIRED_DELEGATED_READS - {'ha_config_get_yaml'}
+        # 28, the other retired reads are. HAMCP-690: nor is the held
+        # ha_get_operation_status.
+        retired_in_base = RETIRED_DELEGATED_READS - {'ha_config_get_yaml', 'ha_get_operation_status'}
         self.assertEqual(len(tools), 28 - len(retired_in_base) - INTERNAL_COUNT)
         self.assertEqual(len(tools), 17)
         self.assertFalse(RETIRED_DELEGATED_READS & set(tools))

@@ -64,7 +64,9 @@ _AUTHORITY_SOURCE_SHA256 = (
     "ff17d026a98ad4f55c8ddc8c3f6131ebbb59bccce6920e1372211c9f9f458ca1"
 )
 _AUTHORITY_PROMOTION_BLOCKERS = frozenset({1, 2, 3, 4, 5})
-_AUTHORITY_TRACKED_NONBLOCKING = frozenset({19})
+# HAMCP-690 (D77) superseded tracked item 19 with the held read canary it
+# observed; the authority snapshot records no tracked nonblocking item now.
+_AUTHORITY_TRACKED_NONBLOCKING: frozenset[int] = frozenset()
 
 _F3_TERMINAL_STATES = frozenset({
     "succeeded_verified",
@@ -338,7 +340,8 @@ def _reference_errors(manifest: dict[str, Any]) -> list[str]:
         )
     if tracked_items != _AUTHORITY_TRACKED_NONBLOCKING:
         errors.append(
-            "product_authority_snapshot: tracked nonblocking inventory must be exactly 19."
+            "product_authority_snapshot: tracked nonblocking inventory must be empty "
+            "(HAMCP-690 superseded item 19)."
         )
     for requirement in blockers:
         if requirement.get("promotion_disposition") != BLOCKING:
@@ -348,7 +351,7 @@ def _reference_errors(manifest: dict[str, Any]) -> list[str]:
     for requirement in tracked:
         if requirement.get("promotion_disposition") != TRACKED_NONBLOCKING:
             errors.append(
-                "product_authority_snapshot: tracked item 19 must be tracked_nonblocking."
+                "product_authority_snapshot: every tracked item must be tracked_nonblocking."
             )
     confirmed = {
         item.get("id")
