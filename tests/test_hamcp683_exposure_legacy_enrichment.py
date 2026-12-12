@@ -45,12 +45,14 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+TOOL_AUDIT = ROOT / "TOOL_AUDIT.md"
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from tests import test_hamcp600_assistant_exposure_list as listing  # noqa: E402
 from tests.test_hamcp591_native_lists import (  # noqa: E402
     ATTRIBUTE_NEEDLE, BUDGET, ID_SECRET, SECRET, registry_row, state, states,
 )
+from ha_mcp_engineering import capabilities  # noqa: E402
 from ha_mcp_engineering.errors import AuthorizationError  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import STATIC_TOOL_CORE_REQUIREMENTS  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
@@ -423,6 +425,50 @@ class DescriptionTests(unittest.TestCase):
                 self.assertIn(EXPOSE_LIST, scope)
                 self.assertNotIn(f"{EXPOSE_LIST} never sent", scope)
 
+
+
+
+class TrustWordingTests(unittest.TestCase):
+    """Architect ruling 23:3x: the trust profiles move to v2, and the READS
+    docstring and both capability rows say plainly that the legacy read is
+    admin-only, when it is sent, and that a refusal never fails the
+    registry part. No "non-admin" wording may cover it."""
+
+    PROFILES = {SINGLE.name: "assistant-exposure-read-v2", LISTING.name: "assistant-exposure-list-read-v2"}
+
+    @staticmethod
+    def row(name):
+        (row,) = [row for row in capabilities.CAPABILITY_PROVIDER_MATRIX if row["tool"] == name]
+        return row
+
+    def test_the_trust_profiles_are_v2_everywhere(self):
+        audit = TOOL_AUDIT.read_text(encoding="utf-8")
+        for contract in (SINGLE, LISTING):
+            with self.subTest(tool=contract.name):
+                profile = self.PROFILES[contract.name]
+                self.assertEqual(contract.profile, profile)
+                self.assertEqual(self.row(contract.name)["trust_profile"], profile)
+                self.assertIn(f"`{profile}`", audit)
+                self.assertNotIn(f"`{profile[:-1]}1`", audit)
+
+    def test_each_capability_row_says_admin_only_when_sent_and_refusal_is_partial(self):
+        when = {SINGLE.name: "only for an entity without a registry entry", LISTING.name: "once per call"}
+        for name in (SINGLE.name, LISTING.name):
+            row = self.row(name)
+            text = " ".join(str(row[key]) for key in ("required_semantics", "completeness",
+                                                      "security_justification"))
+            for words in ("homeassistant/expose_entity/list", "admin-only", when[name],
+                          "legacy_exposure_admin_required", "never fails the registry"):
+                with self.subTest(tool=name, words=words):
+                    self.assertIn(words, text)
+            with self.subTest(tool=name, words="no never-sent claim"):
+                self.assertNotIn("expose_entity/list is never sent", text)
+                self.assertNotIn("non-admin", row["security_justification"])
+
+    def test_the_reads_docstring_says_admin_only(self):
+        text = " ".join((core.__doc__ or "").split())
+        self.assertNotIn("``homeassistant/expose_entity/list`` command is still never sent", text)
+        self.assertRegex(text, r"``exposed_entities`` is ``homeassistant/expose_entity/list``[^.]*admin-only")
 
 
 if __name__ == "__main__":
