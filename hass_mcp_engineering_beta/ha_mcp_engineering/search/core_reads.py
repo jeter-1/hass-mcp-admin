@@ -1107,6 +1107,14 @@ def project_system_health(raw: Any) -> ReadResult:
     return _finished(name, value, partial)
 
 
+# HAMCP-703: a named system caller opens only the reads its purpose needs. The
+# dependency index's startup build has no parent request and reads dashboards
+# under the dashboard reader's own lease; an anonymous caller opens nothing.
+SYSTEM_CALLER_READS = MappingProxyType({
+    "dependency_index": frozenset({"dashboards", "dashboard_config"}),
+})
+
+
 class CoreReadSession:
     """The fixed reads of one search, under one unchanged Core authority."""
 
@@ -1116,7 +1124,9 @@ class CoreReadSession:
         if (not names or not all(type(name) is str and name in c.READS for name in names)
                 or len(set(names)) != len(names)):
             raise c.CoreReadError("invalid_arguments")
-        if current_caller_id() == "anonymous":
+        caller = current_caller_id()
+        allowed = SYSTEM_CALLER_READS.get(caller)
+        if caller == "anonymous" or (allowed is not None and not allowed.issuperset(names)):
             raise c.CoreReadError("authority_unavailable")
         self.rest_client = rest_client
         self.client = websocket_client
