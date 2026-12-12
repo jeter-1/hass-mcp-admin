@@ -235,7 +235,7 @@ BETA_NATIVE_CAPABILITIES: tuple[dict[str, Any], ...] = (
         "tool": "list_helpers", "category": "evidence",
         "status": "beta_native", "risk": "read", "additive": True,
         "operation_class": "read", "routing": "engineering_native",
-        "provider": "engineering", "data_providers": ["direct_ha_api"],
+        "provider": "engineering", "data_providers": ["direct_ha_api", "mounted_configuration"],
         "fallback": "none", "policy": "helper_list_read_v1", "direct_write_allowed": False,
     },
     {
@@ -1354,11 +1354,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_helpers", "capability": "configuration_definitions",
-        "required_semantics": "One storage helper type's ids, names and registry entity ids with an entity status; closed type set without person; PC-1 cursor pages; partial when a field drifts or the entity registry cannot answer.",
+        "required_semantics": "Helper and person ids, names, sources (storage, YAML, config entry) and entity ids with an entity status; opt-in flow-helper options; PC-1 cursor pages; partial when a source or field is unreadable.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
-        "security_justification": "Two fixed reads from search.core_contracts.READS: one <type>/list storage collection (non-admin) and config/entity_registry/list; id and name projection, every stored setting withheld; shared sanitizer; no create, update, reload, delete, service call or fallback.",
+        "security_justification": "Non-admin READS (<type>/list, person/list, helper config_entries/get, entity registry); YAML: read_native_yaml_path, read-only mount; settings withheld, opt-in options via the D29 reader, credentials withheld; shared sanitizer; no write, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "helper-list-read-v1",
     },
     {

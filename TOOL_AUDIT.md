@@ -254,8 +254,8 @@ unchanged.
 (Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; Q-A for its
 three new list-only reads):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
-  data provider `direct_ha_api`, policy `helper_list_read_v1` (trust profile
-  `helper-list-read-v1`);
+  data provider `direct_ha_api` (2.17.0 adds `mounted_configuration`, below),
+  policy `helper_list_read_v1` (trust profile `helper-list-read-v1`);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -285,8 +285,33 @@ reasons; an unreadable helper collection refuses the call. It never creates,
 changes, reloads or deletes a helper. It does not read ha-mcp's opt-in
 visibility filter (HAMCP-499), so in a house with that filter's enforce mode
 on, hidden helpers are listed. The delegated `ha_config_list_helpers`
-stays: it also lists `person` and config-flow helpers, which this tool does
-not read (named-OKs record beside Q-A: "ha_config_list_helpers stays").
+stays (named-OKs record beside Q-A: "ha_config_list_helpers stays"). In
+2.14.0 it also listed `person` and config-flow helpers, which this tool did
+not read; 2.17.0 adds them, below.
+
+2.17.0 (HAMCP-676, plan D2 "nothing lost") widens the list; the delegated
+`ha_config_list_helpers` still stays until the release's retirement row.
+`helper_type` adds `person`, the 17 config-flow helper domains of native
+search (`FLOW_HELPER_DOMAINS`) and `all`. People come from `person/list`
+(storage and YAML lists, without user id, picture or trackers). Config-flow
+helpers come from `config_entries/get` with the fixed `type_filter`
+`["helper"]` (no admin check in Core 2026.12.0), joined to their entities by
+`config_entry_id` through the whole-row entity registry read; a custom
+helper integration appears only under `all`. YAML helpers of the `input_*`
+types, `timer`, `counter`, `schedule` and `zone` come from configuration.yaml,
+its includes and packages, through the reviewed native YAML reader
+(`search.config_files.read_native_yaml_path`) on the existing read-only
+mount, so `routes.STATIC_TOOL_MOUNTED_SOURCES` names `list_helpers` and the
+data providers are `direct_ha_api` and `mounted_configuration`; `all` makes
+up to ten mount reads, one after another, within 10 seconds in all: none
+starts after them, and a read still running at 10 seconds is abandoned, its
+late result discarded (`yaml_phase_deadline`). Only each YAML item's key and name are kept; a withheld name
+is null and the result partial. The opt-in `include_options` returns a
+config-flow helper's stored options through the D29 stored-options reader,
+withheld values as null. The schema is `helper-list-v2`, rows are keyed by
+`helper_key` (`<source>:<type>:<id>`) and carry `source`, `entry_id`,
+`entity_ids` and `entity_ids_truncated`. The lease row is unchanged: both
+new commands are `core.basic_websocket_read`. No new `.storage` file is read.
 
 ## Label, category and group lists (2.14.0 build, HAMCP-591)
 

@@ -31,9 +31,23 @@ joined to ``config/entity_registry/list`` as ha-mcp 9.2.0 does
 (``tools/config_helpers/registry.py`` ``_enrich_helpers_with_current_registry``):
 a registry row matches when its ``platform`` is the helper type and its
 ``unique_id`` is the stored id. Only the id, the names and the entity id are
-returned; every stored setting is withheld. ``person`` is not a type: the
-delegated ``ha_config_list_helpers`` stays routed for it and for flow
-helpers (named-OKs record).
+returned; every stored setting is withheld.
+
+HAMCP-676 (release 2.17.0, row B1; goal D2: nothing lost) adds the helpers
+ha-mcp's ``ha_config_list_helpers`` lists beside the storage collections, and
+the YAML ones it does not: ``person`` (``person/list``, storage and YAML
+people), each config-flow helper domain (``config_entries/get`` with
+``type_filter: ["helper"]``, joined to the registry by ``config_entry_id``,
+options opt-in through the D29 stored-options reader) and ``all``. YAML
+helpers of the storage types come from ``configuration.yaml`` (includes
+followed, packages merged) on the add-on's existing read-only mount
+(``search.config_files.read_native_yaml_path``, the reviewed native YAML
+reader, one domain after another within ``YAML_PHASE_SECONDS``, a read
+still running when it ends abandoned): only their
+ids and names, never a setting. Home Assistant loads a YAML collection
+before the storage one and keeps both items when they share an id (Core
+2026.12.0 ``helpers/collection.py``), so both rows are listed, each with
+its ``source``, and neither is joined to an entity (never a guess).
 
 ``list_dashboard_resources`` lists ``lovelace/resources`` with the resource
 mode from ``lovelace/info`` (Core 2026.11.3 ``components/lovelace``
@@ -146,9 +160,35 @@ ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
 # outside the pattern is still listed, only not selectable by filter.
 LABEL_ID = re.compile(r"[a-z0-9_]{1,255}\Z")
 CATEGORY_ID = re.compile(r"[0-9A-Za-z]{1,64}\Z")
-# ha-mcp 9.2.0 ``StorageHelperType`` without ``person`` (a never-sent command).
-HELPER_TYPES = core.HELPER_LIST_DOMAINS
+# ha-mcp 9.2.0 ``StorageHelperType`` without ``person`` (listed from ``person/list``).
+STORAGE_HELPER_TYPES = core.HELPER_LIST_DOMAINS
+# HAMCP-676: ``search.flow_helpers.FLOW_HELPER_DOMAINS`` (ha-mcp 9.2.0's config
+# flow helper types), sorted. A literal: that module imports this one
+# (test-bound equal).
+FLOW_HELPER_TYPES = (
+    "derivative", "filter", "generic_hygrostat", "generic_thermostat", "group", "history_stats",
+    "integration", "min_max", "mold_indicator", "random", "statistics", "switch_as_x", "template",
+    "threshold", "tod", "trend", "utility_meter",
+)
+# The storage types Home Assistant also loads from ``configuration.yaml``
+# (a tag has no YAML form; YAML people come from ``person/list``).
+YAML_HELPER_TYPES = (*core.HELPER_SETTINGS_DOMAINS, "schedule", "zone")
+ALL_HELPERS = "all"
+HELPER_TYPES = (*STORAGE_HELPER_TYPES, "person", *FLOW_HELPER_TYPES, ALL_HELPERS)
 HELPER_TYPE = re.compile("(?:" + "|".join(HELPER_TYPES) + r")\Z")
+# A YAML helper's id: Home Assistant's ``cv.slug`` key.
+YAML_HELPER_ID = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*\Z")
+# The YAML domains' total time: no domain read starts after it, and a read
+# still running when it ends is abandoned and its late result discarded (the
+# reader's own ``search.config_files.DEADLINE_SECONDS`` is checked
+# cooperatively in its worker thread, so it alone does not bound the wait).
+YAML_PHASE_SECONDS = 10.0
+# The closed reasons of a YAML domain that was not read: the native
+# reader's failure codes, and the phase deadline.
+YAML_READ_FAILURE = re.compile(r"(?:yaml_file_not_found|yaml_parse_error|yaml_read_failed|yaml_phase_deadline)\Z")
+# ``options_status`` of a ``list_helpers`` row with ``include_options``.
+OPTIONS_STATUSES = frozenset({"read", "not_stored", "omitted", "not_read", "not_applicable"})
+BOOLEAN = re.compile(r"(?:true|false)\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,17 +285,26 @@ GROUPS = ListContract(
     identity="entity_id",
     partial_reasons=_ROW_REASONS | {"member_list_truncated"},  # a group listed more than MAX_MEMBERS
 )
-_HELPER_READS = (*(f"{helper_type}_list" for helper_type in HELPER_TYPES), "entity_registry")
+_HELPER_READS = (*(f"{helper_type}_list" for helper_type in STORAGE_HELPER_TYPES), "persons",
+                 "helper_config_entries", "entity_registry", "entity_registry_rows")
 HELPERS = ListContract(
     name="list_helpers",
-    schema="helper-list-v1",
+    schema="helper-list-v2",
     profile="helper-list-read-v1",
     reads=_HELPER_READS,
     requirements=core.requirements_for(_HELPER_READS),
     row_key="helpers",
-    identity="id",
-    partial_reasons=_ROW_REASONS | {"entity_registry_unavailable"},  # entities could not be resolved
-    filters=(Filter("helper_type", HELPER_TYPE, True),),
+    identity="helper_key",
+    partial_reasons=_ROW_REASONS | {
+        "entity_registry_unavailable",      # entities could not be resolved
+        "helper_source_unavailable",        # "all": a collection, person/list or the flow helper read failed
+        "configuration_files_unavailable",  # a configuration.yaml domain could not be read
+        "configuration_files_partial",      # a file or include behind a domain was not read
+        "options_unavailable",              # include_options: the stored options file was not read
+        "member_list_truncated",            # a flow helper had more than MAX_MEMBERS entities
+    },
+    filters=(Filter("helper_type", HELPER_TYPE, True),
+             Filter("include_options", BOOLEAN, False, boolean=True)),
 )
 DASHBOARD_RESOURCES = ListContract(
     name="list_dashboard_resources",
@@ -350,7 +399,6 @@ MAX_SUBENTRY_TEXT = 256
 CONFIG_ENTRY_STATE = re.compile("(?:" + "|".join(sorted(CONFIG_ENTRY_STATES)) + r")\Z")
 # Python ``logging`` levels Core reports as integers (``logger/log_info``).
 LOG_LEVEL_NAMES = {0: "notset", 10: "debug", 20: "info", 30: "warning", 40: "error", 50: "critical"}
-BOOLEAN = re.compile(r"(?:true|false)\Z")
 # The two kinds ``list_dead_entities`` returns: a restored state Core marked
 # unavailable, and a registered entity with no state that is not disabled.
 DEAD_ENTITY_KINDS = ("stale_restored", "orphan")
@@ -529,10 +577,25 @@ RESOURCE_TYPES = frozenset({"js", "css", "module", "html"})
 RESOURCE_MODES = frozenset({"storage", "yaml"})
 
 
-def helper_reads(helper_type: str) -> tuple[str, str]:
-    """The two reads one ``list_helpers`` request declares, in dispatch order."""
+def helper_reads(helper_type: str) -> tuple[str, ...]:
+    """The reads one ``list_helpers`` request declares, in dispatch order.
 
-    return f"{helper_type}_list", "entity_registry"
+    A storage type or ``person`` reads its one list and the registry rows a
+    unique id join needs; a flow helper domain reads the helper config
+    entries and the whole registry rows (their ``config_entry_id``);
+    ``all`` reads every list once and the whole registry rows once.
+    """
+
+    if helper_type in STORAGE_HELPER_TYPES:
+        return f"{helper_type}_list", "entity_registry"
+    if helper_type == "person":
+        return "persons", "entity_registry"
+    if helper_type in FLOW_HELPER_TYPES:
+        return "helper_config_entries", "entity_registry_rows"
+    if helper_type == ALL_HELPERS:
+        return (*(f"{name}_list" for name in STORAGE_HELPER_TYPES), "persons", "helper_config_entries",
+                "entity_registry_rows")
+    raise ValueError(helper_type)
 
 
 # ``unresolved``: the registry was unreadable, dropped rows or drifted, so
