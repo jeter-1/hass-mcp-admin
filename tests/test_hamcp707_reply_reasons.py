@@ -22,6 +22,7 @@ Synthetic fixtures only; no Home Assistant is contacted.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 from pathlib import Path
 import sys
@@ -32,7 +33,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT), str(ROOT / "tests")]
 
-from ha_mcp_engineering.capabilities import GATEWAY_DETAIL_FIELDS  # noqa: E402
+from ha_mcp_engineering.capabilities import GATEWAY_DETAIL_FIELDS, build_capability_catalog  # noqa: E402
 from ha_mcp_engineering.errors import HomeAssistantApiError  # noqa: E402
 from ha_mcp_engineering.impact import service as impact_module  # noqa: E402
 from ha_mcp_engineering.native_reads import service as native_service  # noqa: E402
@@ -43,6 +44,7 @@ from ha_mcp_engineering.trace_snapshots import runtime as runtime_module  # noqa
 from tests.support.trace_registry_lease import trace_request  # noqa: E402
 from tests.test_hamcp601_d43_lookup_caps_relative_time import FixedClock, options  # noqa: E402
 from tests.test_hamcp632_trace_automation_id_config_id import CONFIG_ID, FakeCore  # noqa: E402
+from tests import test_beta58_ha_mcp_8_4_3_continuity as b58  # noqa: E402
 from tests import test_hamcp666_analysis_page_cursor as hamcp666  # noqa: E402
 from tests.test_hamcp666_analysis_page_cursor import dependency_service, impact_service  # noqa: E402
 from test_hamcp591_native_system_health import HealthBase  # noqa: E402
@@ -203,20 +205,24 @@ class EveryCountRefusalStatesItsBound(unittest.TestCase):
 
 
 class TraceCore(FakeCore):
-    def __init__(self, status):
+    def __init__(self, status, provider_response):
         super().__init__()
         self.status = status
+        self.provider_response = provider_response
 
     async def __call__(self, message):
         if message["type"] == "trace/get":
             self.commands.append(message)
-            raise HomeAssistantApiError(details={"status": self.status, "provider_response_received": True})
+            details = {"status": self.status}
+            if self.provider_response:
+                details["provider_response_received"] = True
+            raise HomeAssistantApiError(details=details)
         return await super().__call__(message)
 
 
 class AutomationTraceNotFound(unittest.IsolatedAsyncioTestCase):
-    async def trace(self, status, view):
-        core = TraceCore(status)
+    async def trace(self, status, view, *, provider_response=True):
+        core = TraceCore(status, provider_response)
         with trace_request(), patch.object(compatibility, "ws_command", new=core), \
                 patch.object(runtime_module, "TRACE_SNAPSHOTS", new=runtime_module.TraceSnapshotRuntime()):
             raw = await compatibility.get_automation_trace(automation_id=CONFIG_ID, run_id="run-missing", view=view)
@@ -238,6 +244,17 @@ class AutomationTraceNotFound(unittest.IsolatedAsyncioTestCase):
                 reply, _ = await self.trace(500, view)
                 self.assertIs(reply["success"], False, reply)
                 self.assertEqual(reply["error_code"], "home_assistant_api_error", reply)
+
+    async def test_a_handshake_404_is_not_a_missing_trace(self):
+        # Cursor R1-2: the WebSocket client sets status 404 from an HTTP
+        # handshake too, without provider_response_received (clients/websocket.py).
+        for view in ("summary", "full"):
+            with self.subTest(view=view):
+                reply, core = await self.trace(404, view, provider_response=False)
+                self.assertIs(reply["success"], False, reply)
+                self.assertEqual(reply["error_code"], "home_assistant_api_error", reply)
+                self.assertNotEqual(reply.get("details", {}).get("reason"), "trace_not_found")
+                self.assertEqual([m["type"] for m in core.commands].count("trace/get"), 1)
 
 
 class SystemHealthSaysWhatIsWithheld(HealthBase):
@@ -274,7 +291,9 @@ class GatewayHealthStatesWhyListsAreEmpty(unittest.TestCase):
         reason = public["catalog_name_projection_reason"]
         self.assertEqual(reason["reason"], "per_tool_rows_bounded_out_of_health")
         self.assertEqual(reason["full_lists"],
-                         {"tool": "list_capabilities", "arguments": {"detail_section": "upstream_read_gateway"}})
+                         {"tool": "list_capabilities", "arguments": {"detail_section": "upstream_read_gateway"},
+                          "fields": reason["emptied_fields"]})
+        self.assertEqual(reason["withheld_from_public_catalog"], [])
         for field in reason["emptied_fields"]:
             with self.subTest(field=field):
                 self.assertEqual(public[field], [])
@@ -286,6 +305,87 @@ class GatewayHealthStatesWhyListsAreEmpty(unittest.TestCase):
         public = self.projection()
         self.assertEqual(public["core_withheld_read_count"], 2)
         self.assertIs(public["catalog_name_projection_bounded"], True)
+
+
+# One synthetic row in every per-tool field health empties.
+ROWS = {field: [{"tool": f"ha_synthetic_{field}"}] for field in (
+    "held_tools", "core_withheld_tools", "live_canary_required_tools", "quarantined_tools",
+    "missing_tools", "unreviewed_tools", "exposed_tools", "collision_mappings", "blocked_tools")}
+
+
+class TheReasonAgreesWithTheCatalogFieldByField(unittest.TestCase):
+    """Cursor R1-1: the reason names list_capabilities only for rows that catalog still holds."""
+
+    def catalog_and_reason(self, *, signed):
+        snapshot = {**deepcopy(ROWS), "last_failure_category": None}
+        if signed:
+            # What health_snapshot does when a signed release registry is set.
+            snapshot["automatic_readmission_registry"] = {"synthetic": True}
+            UpstreamReadGateway._sanitize_registry_enabled_health(snapshot)
+        public = UpstreamReadGateway.health_projection(
+            SimpleNamespace(health_snapshot=lambda: deepcopy(snapshot)))
+        return snapshot, public["catalog_name_projection_reason"]
+
+    def assert_agrees(self, catalog, reason):
+        listed = reason["full_lists"]["fields"]
+        withheld = reason["withheld_from_public_catalog"]
+        self.assertEqual(sorted(listed + withheld), sorted(reason["emptied_fields"]))
+        for field in listed:
+            with self.subTest(listed=field):
+                self.assertEqual(catalog[field], ROWS[field])
+        for field in withheld:
+            with self.subTest(withheld=field):
+                self.assertEqual(catalog[field], [])
+
+    def test_registry_unset_every_field_is_listed_in_the_catalog(self):
+        catalog, reason = self.catalog_and_reason(signed=False)
+        self.assert_agrees(catalog, reason)
+        self.assertEqual(reason["withheld_from_public_catalog"], [])
+
+    def test_signed_registry_cleared_fields_are_named_as_withheld(self):
+        catalog, reason = self.catalog_and_reason(signed=True)
+        self.assert_agrees(catalog, reason)
+        self.assertEqual(reason["full_lists"]["fields"], ["core_withheld_tools"])
+        self.assertEqual(set(reason["withheld_from_public_catalog"]), set(ROWS) - {"core_withheld_tools"})
+
+
+class TheReasonMatchesThePublishedGatewayCatalog(unittest.IsolatedAsyncioTestCase):
+    """Cursor R1-1 on a configured gateway: the section list_capabilities publishes."""
+
+    _registry = b58.Beta58HaMcp843ContinuityTests._registry
+    _initialize = b58.Beta58HaMcp843ContinuityTests._initialize
+
+    def setUp(self):
+        b58.Beta58HaMcp843ContinuityTests.setUp(self)
+
+    def published(self, gateway):
+        reason = gateway.health_projection()["catalog_name_projection_reason"]
+        return build_capability_catalog()["upstream_read_gateway"], reason
+
+    async def test_signed_registry_rows_the_catalog_cleared_are_not_pointed_at(self):
+        entry = b58._signed_entry_for(self.release, version=b58.FUTURE)
+        gateway, _, _ = await self._initialize(version=b58.FUTURE, tools=self.capture["tools"], entry=entry)
+        self.assertTrue(gateway._registered_tool_registry.snapshot())  # rows existed to clear
+        catalog, reason = self.published(gateway)
+        self.assertIn("exposed_tools", reason["withheld_from_public_catalog"])
+        self.assertNotIn("exposed_tools", reason["full_lists"]["fields"])
+        for field in reason["withheld_from_public_catalog"]:
+            with self.subTest(field=field):
+                self.assertEqual(catalog[field], [])
+
+    async def test_registry_unset_rows_stay_in_the_catalog_the_reason_names(self):
+        compiled = b58.load_reviewed_upstream_release_registry()
+        transport = b58._GatewayTransport(b58.shipped_capture(b58.SHIPPED)["tools"], version=b58.SHIPPED)
+        gateway = UpstreamReadGateway()
+        gateway.configure(
+            b58.replace(b58._settings(self.signer.public_key_base64), ha_mcp_release_registry_enabled=False),
+            transport=transport, release_registry=compiled, signed_release_registry=None)
+        await gateway.initialize(b58.FastMCP("hamcp707-unsigned-health"))
+        catalog, reason = self.published(gateway)
+        self.assertEqual(reason["withheld_from_public_catalog"], [])
+        self.assertIn("blocked_tools", reason["full_lists"]["fields"])
+        self.assertTrue(catalog["blocked_tools"])
+        self.assertEqual(catalog["blocked_tools"], gateway.health_snapshot()["blocked_tools"])
 
 
 if __name__ == "__main__":

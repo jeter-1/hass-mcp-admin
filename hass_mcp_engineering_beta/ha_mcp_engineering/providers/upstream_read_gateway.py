@@ -1131,6 +1131,21 @@ def _yaml_response_vocabulary(
         }
     )
 
+
+# HAMCP-707: the per-tool rows _sanitize_registry_enabled_health clears from
+# the signed-mode snapshot that list_capabilities publishes.
+SIGNED_MODE_CLEARED_TOOL_FIELDS = frozenset({
+    "held_tools",
+    "live_canary_required_tools",
+    "quarantined_tools",
+    "missing_tools",
+    "unreviewed_tools",
+    "exposed_tools",
+    "collision_mappings",
+    "blocked_tools",
+})
+
+
 class UpstreamReadGateway:
     """Discover and register exact policy-approved pure reads through one provider."""
 
@@ -6345,13 +6360,27 @@ class UpstreamReadGateway:
         value["catalog_name_projection_bounded"] = True
         # HAMCP-707: say why the lists are empty here and where they are; the
         # counts beside them (core_withheld_read_count and the rest) stay.
+        # list_capabilities publishes this same snapshot. In signed mode it
+        # has already cleared some rows (_sanitize_registry_enabled_health,
+        # in the same branch that adds automatic_readmission_registry), so
+        # those fields are named as withheld from the public catalog, not as
+        # listed there.
+        signed = "automatic_readmission_registry" in value
+        withheld = [
+            field for field in tool_fields
+            if signed and field in SIGNED_MODE_CLEARED_TOOL_FIELDS
+        ]
         value["catalog_name_projection_reason"] = {
             "reason": "per_tool_rows_bounded_out_of_health",
             "emptied_fields": list(tool_fields),
             "full_lists": {
                 "tool": "list_capabilities",
                 "arguments": {"detail_section": "upstream_read_gateway"},
+                "fields": [
+                    field for field in tool_fields if field not in withheld
+                ],
             },
+            "withheld_from_public_catalog": withheld,
         }
         for field in tool_fields:
             value[field] = []

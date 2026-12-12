@@ -1583,8 +1583,10 @@ async def _automation_trace_get(item_id: Any, run_id: Any) -> Any:
     """One ``trace/get`` read; Core's not_found becomes a typed not-found.
 
     HAMCP-707: Core answers an unknown automation or run with ``not_found``,
-    which the WebSocket client carries as status 404. Any other failure is
-    unchanged, and nothing is read again.
+    which the WebSocket client carries as status 404 with
+    ``provider_response_received``. A 404 without that marker is the HTTP
+    handshake, not Core's answer. Any other failure is unchanged, and nothing
+    is read again.
     """
     try:
         return await ws_command(
@@ -1597,7 +1599,7 @@ async def _automation_trace_get(item_id: Any, run_id: Any) -> Any:
         )
     except HomeAssistantApiError as error:
         details = error.details if isinstance(error.details, dict) else {}
-        if details.get("status") != 404:
+        if details.get("status") != 404 or details.get("provider_response_received") is not True:
             raise
         raise GovernanceError(
             ErrorCode.RESOURCE_NOT_FOUND,
