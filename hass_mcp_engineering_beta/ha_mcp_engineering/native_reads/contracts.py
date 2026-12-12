@@ -42,13 +42,20 @@ resource has none and is named by its 1-based position. A URL's query,
 fragment and user information are withheld (sheet B2: "query string
 stripped (tokens can live there)"). ``get_assistant_exposure`` reads one
 entity's registry entry and returns each known assistant's stored
-``should_expose`` (sheet B3: "per-entity reads only now"); it is one
-reply, not a paged list. ``list_assistant_exposure`` (HAMCP-600, sheet F1)
-pages ``config/entity_registry/list`` and, for the page's entities only,
-reads each one's stored exposure with the same ``get_entries`` read; it
-never sends ``homeassistant/expose_entity/list`` and so does not see an
-exposure kept outside the registry (legacy YAML-only exposure), which every
-reply discloses in ``coverage``.
+``should_expose``; it is one reply, not a paged list.
+``list_assistant_exposure`` (HAMCP-600, sheet F1) pages
+``config/entity_registry/list`` and, for the page's entities only, reads
+each one's stored exposure with the same ``get_entries`` read (one request
+per 50 entities, HAMCP-634). HAMCP-683 (release 2.17.0, D5) supersedes the
+2.14 sheet B3 "per-entity reads only" rule (ADR-022): the admin-only
+``homeassistant/expose_entity/list`` is read (the single tool only for an
+entity without a registry entry, the list once per call), so an exposure
+Core keeps outside the registry (legacy YAML) is found, and an entity
+without a registry entry that Core reports exposed is a list row. Core
+lists true values only, so a stored false outside the registry is not read
+(an accepted loss, disclosed in ``coverage``). Both tools add the entity's
+``friendly_name`` and ``state`` (one ``GET /api/states``) and its
+effective area, floor and labels (one read of each registry).
 
 ``list_zones`` lists ``zone.*`` rows of ``GET /api/states`` (Core 2026.11.3
 ``components/zone/__init__.py`` ``Zone``: ``latitude``, ``longitude``,
@@ -267,40 +274,60 @@ DASHBOARD_RESOURCES = ListContract(
     identity="resource_id",
     partial_reasons=_ROW_REASONS | {"resource_mode_unavailable"},  # lovelace/info unreadable or drifted
 )
+# HAMCP-683: the exposure tools' reads. ``exposed_entities`` is admin only
+# in Core; a refusal is ``legacy_exposure_admin_required`` and never fails the
+# registry part. The enrichment sources each null only the fields they feed.
+_EXPOSURE_ENRICHMENT = ("states", "area_registry", "floor_registry", "label_registry", "device_registry")
+_EXPOSURE_REASONS = frozenset({
+    "legacy_exposure_admin_required",  # Core refused the admin-only legacy list
+    "legacy_exposure_unavailable",     # the legacy list failed otherwise or was malformed
+    "enrichment_unavailable",          # a name, state, area, floor or label source was unreadable
+})
+_EXPOSURE_READS = ("entity_exposure_entries", "exposed_entities", *_EXPOSURE_ENRICHMENT)
 ASSISTANT_EXPOSURE = ListContract(
     name="get_assistant_exposure",
-    schema="assistant-exposure-v1",
-    profile="assistant-exposure-read-v1",
-    reads=("entity_exposure_entries",),
-    requirements=core.requirements_for(("entity_exposure_entries",)),
+    schema="assistant-exposure-v2",
+    profile="assistant-exposure-read-v2",
+    reads=_EXPOSURE_READS,
+    requirements=core.requirements_for(_EXPOSURE_READS),
     row_key="",
     identity="entity_id",
-    partial_reasons=frozenset({
+    partial_reasons=_EXPOSURE_REASONS | {
         "field_drift",               # a stored setting had an unexpected kind
         "not_in_entity_registry",    # Core keeps this entity's exposure outside the registry
         "redacted_by_policy",
         "truncated_text",
-    }),
+    },
     filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),
     paged=False,
 )
-# Disclosed in every list_assistant_exposure reply (sheet F1): the list reads
-# each registry entity's stored settings, so an exposure Core keeps outside
-# the registry (legacy YAML-only) is not in it.
+# Disclosed in every list_assistant_exposure reply (sheet F1; HAMCP-683, D5
+# item 6): the legacy list is read, an entity without a registry entry is
+# listed when Core reports it exposed, and a stored false outside the
+# registry is not read (Core's list carries true values only).
 EXPOSURE_COVERAGE = {
     "source": "entity_registry",
+    "legacy_yaml_exposure": "read",
+    "entities_without_registry_entry": "listed_when_exposed",
+    "should_expose_false_outside_registry": "not_read",
+}
+# The same reply when this call's legacy read was refused or failed (Cursor
+# #712 r1 R712-01): neither part was read, in the values 2.15 disclosed.
+EXPOSURE_COVERAGE_LEGACY_UNREAD = {
+    **EXPOSURE_COVERAGE,
     "legacy_yaml_exposure": "not_read",
     "entities_without_registry_entry": "not_listed",
 }
+_EXPOSURE_LIST_READS = ("entity_registry", "exposed_entities", "entity_exposure_entries", *_EXPOSURE_ENRICHMENT)
 ASSISTANT_EXPOSURE_LIST = ListContract(
     name="list_assistant_exposure",
-    schema="assistant-exposure-list-v1",
-    profile="assistant-exposure-list-read-v1",
-    reads=("entity_registry", "entity_exposure_entries"),
-    requirements=core.requirements_for(("entity_registry", "entity_exposure_entries")),
+    schema="assistant-exposure-list-v2",
+    profile="assistant-exposure-list-read-v2",
+    reads=_EXPOSURE_LIST_READS,
+    requirements=core.requirements_for(_EXPOSURE_LIST_READS),
     row_key="entities",
     identity="entity_id",
-    partial_reasons=_ROW_REASONS | {
+    partial_reasons=_ROW_REASONS | _EXPOSURE_REASONS | {
         "exposure_unavailable",  # an entity's get_entries read failed or returned no entry
     },
 )

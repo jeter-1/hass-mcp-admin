@@ -13,7 +13,8 @@ count. Contract drafted here:
 * a request that fails makes only its own rows unavailable, with the same
   ``exposure_unavailable`` partial reason, and an id Core answers with no
   entry is unavailable alone;
-* ``homeassistant/expose_entity/list`` stays never sent.
+* ``homeassistant/expose_entity/list`` (since HAMCP-683, 2.17.0) is sent
+  once per call, never once per page row.
 
 Synthetic registry and a fake Core only.
 """
@@ -115,10 +116,11 @@ class RequestCountTests(BulkBase):
         self.assertEqual(reply["returned"], 10)
         self.assertEqual(len(self.requests), 1)
 
-    async def test_the_never_sent_command_stays_never_sent(self):
-        # Green guard.
+    async def test_the_exposure_list_command_is_sent_once_per_page(self):
+        # HAMCP-683 supersedes the never-sent guard: Core's admin-only
+        # exposure list is one request per call, never one per row.
         await self.page()
-        self.assertNotIn(listing.NEVER_SENT, self.dispatched())
+        self.assertEqual(self.dispatched().count(listing.EXPOSE_LIST), 1)
 
 
 class ParityTests(BulkBase):

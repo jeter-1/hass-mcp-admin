@@ -1719,8 +1719,9 @@ Supervisor call, upstream route, fallback or write path.
   already sends. The
   `get_entries` payload is built only from an `entity_id` that matches the
   strict entity-id pattern; any other value refuses as
-  `invalid_arguments` before a read. `homeassistant/expose_entity/list`
-  is never sent (sheet B3). Both tools require only
+  `invalid_arguments` before a read. In 2.14
+  `homeassistant/expose_entity/list` was never sent (sheet B3; HAMCP-683
+  below supersedes this). Both tools require only
   `core.basic_websocket_read`; reads run through native search's Core read
   session under the request's Core lease, as the lists above.
 - **URLs.** A resource URL loses its query string (sheet B2: "query string
@@ -1815,7 +1816,8 @@ fallback or write path. No exposure change is reachable from it.
   lease, and begin only after the cursor is checked. A page has at most 200
   entities (`limit`, default as the lists above). The tool requires
   `core.basic_websocket_read` and `core.non_device_registry_read`.
-  `homeassistant/expose_entity/list` is never sent (sheet B3).
+  In 2.15 `homeassistant/expose_entity/list` was never sent (sheet B3;
+  HAMCP-683 below supersedes this).
 - **Disclosed coverage.** Every reply carries `coverage`:
   `source: entity_registry`, `legacy_yaml_exposure: not_read` and
   `entities_without_registry_entry: not_listed`. An exposure that Core
@@ -1839,6 +1841,42 @@ fallback or write path. No exposure change is reachable from it.
   read ha-mcp's hidden set: a hidden entity id is listed. Under enforce, a
   delegated `ha_get_entity_exposure` call that names one is refused
   instead (HAMCP-499).
+
+The 2.17.0 assistant exposure legacy read and enrichment (HAMCP-683, D5)
+change `get_assistant_exposure` and `list_assistant_exposure`; they add no
+tool, permission, add-on option, client, Supervisor call, upstream route,
+fallback or write path. No exposure change is reachable.
+
+- **One admin-only read.** `homeassistant/expose_entity/list`, the new
+  `exposed_entities` row in native search's closed fixed table, takes no
+  argument. Core 2026.12.2 registers it with `require_admin`
+  (`components/homeassistant/exposed_entities.py` 586-611). A token that is
+  not admin is refused; the tools keep every registry answer and are
+  partial with `legacy_exposure_admin_required` (any other failure:
+  `legacy_exposure_unavailable`). This supersedes the sheet B3 "never sent"
+  rule above (ADR-022). The get tool sends it only for an entity without a
+  registry entry; the list sends it once per call.
+- **Strict projection.** Only keys that match the strict entity-id
+  pattern are kept, and only the known assistants' bool values; another key
+  or value is dropped or withheld and adds `field_drift` to both tools'
+  `partial_reasons`; the unknown name is never returned. When the list read
+  fails, `list_assistant_exposure`'s `coverage` says
+  `legacy_yaml_exposure: not_read` and
+  `entities_without_registry_entry: not_listed`. Core lists true
+  values only, so a false stored outside the registry is not read
+  (accepted loss, D5 item 6). `.storage` is never read.
+- **Enrichment reads.** `GET /api/states` and the area, floor, label and
+  device registry lists, rows native search already declares, each read at
+  most once per call (HAMCP-634); `get_entries` stays one per 50 page
+  entities. Both tools now require `core.basic_rest_read`,
+  `core.basic_websocket_read`, `core.non_device_registry_read` and
+  `core.direct_device_registry_read`, and a test fails if one sends a
+  command outside that lease.
+- **Allowlist projection.** The new fields are `friendly_name`, `state`,
+  `area` (`area_id`, `name`), `floor` (`floor_id`, `name`) and `labels`
+  (`label_id`, `name`). Other state attributes and registry fields are
+  dropped. Names pass the shared sanitizer; a failed source nulls its
+  fields with `enrichment_unavailable`.
 
 HAMCP-599 (2.15.0, Josh's direction: your data to your own AI clients)
 changes what `list_zones` returns; it adds no tool, permission, route,

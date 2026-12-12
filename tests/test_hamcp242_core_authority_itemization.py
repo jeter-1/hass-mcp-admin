@@ -283,6 +283,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "capture_automation_baseline",
         "create_home_assistant_restart_plan",
         "dashboard_integrity_analysis",
+        "get_assistant_exposure",  # HAMCP-683
         "get_automation_run_counts",  # HAMCP-476
         "get_calendar_events",  # HAMCP-645
         "get_configuration_definitions",
@@ -297,6 +298,7 @@ EXPECTED_AFFECTED_TOOLS = {
         "get_state_runs",  # HAMCP-547
         "get_unregistered_entities",
         "ha_search",  # HAMCP-501 W6
+        "list_assistant_exposure",  # HAMCP-683
         "list_dead_entities",  # HAMCP-645
         "list_groups",  # HAMCP-591
         "list_scenes",  # HAMCP-445
@@ -374,8 +376,10 @@ EXPECTED_AFFECTED_TOOLS = {
     ],
     "core.direct_device_registry_read": [
         "capture_automation_baseline",
+        "get_assistant_exposure",  # HAMCP-683
         "get_overview",  # HAMCP-591
         "ha_search",  # HAMCP-501 W6
+        "list_assistant_exposure",  # HAMCP-683
         "list_devices",
     ],
     "core.direct_entity_state_read": ["get_entity", "search_entities"],
@@ -394,6 +398,7 @@ EXPECTED_AFFECTED_TOOLS = {
     "core.non_device_registry_read": [
         "capture_automation_baseline",
         "dashboard_integrity_analysis",
+        "get_assistant_exposure",  # HAMCP-683
         "get_configuration_definitions",
         "get_helper_settings",  # HAMCP-519
         "get_overview",  # HAMCP-591

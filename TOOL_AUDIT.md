@@ -2,6 +2,46 @@
 
 Date: 2026-07-10
 
+## Assistant exposure legacy list and enrichment (2.17.0 build, HAMCP-683)
+
+`get_assistant_exposure` and `list_assistant_exposure` now read Core's
+exposure list, `homeassistant/expose_entity/list` (READS row
+`exposed_entities`), and name, state and place each entity. Decision D5
+(release 2.17.0, "nothing lost", ADR-022) supersedes the 2.14 sheet B3
+rule that the command is never sent. No tool is added and the delegated
+`ha_get_entity_exposure` stays.
+- Trust profiles `assistant-exposure-read-v2` and
+  `assistant-exposure-list-read-v2`; reply schemas `assistant-exposure-v2`
+  and `assistant-exposure-list-v2`. Policies, category, provider, risk,
+  writes (`none`) and fallback (`none`) are unchanged.
+- Core gate (both tools): `core.basic_rest_read`,
+  `core.basic_websocket_read`, `core.non_device_registry_read` and
+  `core.direct_device_registry_read`. A test fails if either tool sends a
+  command outside that lease.
+- The list command is admin-only in Core 2026.12.2 (`require_admin`). A
+  token that is not admin is refused; the tool keeps the registry answer
+  and is partial with `legacy_exposure_admin_required`. Any other failure
+  is `legacy_exposure_unavailable`. Neither fails the registry part. When
+  the list read fails, `list_assistant_exposure`'s `coverage` says so
+  (`legacy_yaml_exposure: not_read`, `entities_without_registry_entry:
+  not_listed`); when it succeeds, `read` and `listed_when_exposed`. A list
+  reply with an unknown assistant or key is partial with `field_drift` in
+  both tools, and the unknown name is never returned.
+- `get_assistant_exposure` sends the list only for an entity without a
+  registry entry; `list_assistant_exposure` sends it once per call and adds
+  a row for each entity without a registry entry that the list shows
+  exposed. Core lists true values only, so a false stored outside the
+  registry is not read (accepted loss, D5 item 6; `coverage`
+  `should_expose_false_outside_registry: not_read`). `.storage` is never
+  read.
+- New fields: `friendly_name` and `state` (one `GET /api/states`), `area`
+  and `floor` (`{area_id, name}`, `{floor_id, name}`; the entity's area,
+  else its device's, else the device's main parent's) and `labels` (the
+  entity's and its device's, `{label_id, name}` by id). Each source is read
+  at most once per call (HAMCP-634); `get_entries` stays one per 50 page
+  entities. A source that fails nulls its fields
+  (`enrichment_unavailable`). Names pass the shared sanitizer.
+
 ## Audit log export (2.15.0 build, HAMCP-615)
 
 `get_audit_log` gains an optional `export` input (a JSON boolean, default
@@ -174,14 +214,16 @@ read-only, Engineering-owned evidence tools (Josh, 2.14.0 decision sheet:
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policies `dashboard_resource_list_read_v1`
   and `assistant_exposure_read_v1` (trust profiles
-  `dashboard-resource-list-read-v1` and `assistant-exposure-read-v1`);
+  `dashboard-resource-list-read-v1` and, since HAMCP-683,
+  `assistant-exposure-read-v2`);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
 - annotations `readOnlyHint` true, `destructiveHint` false,
   `idempotentHint` true and `openWorldHint` false;
-- each mapped to `core.basic_websocket_read` alone in the HAMCP-164 Core
-  gate.
+- in 2.14 each was mapped to `core.basic_websocket_read` alone in the
+  HAMCP-164 Core gate (HAMCP-683 above widens `get_assistant_exposure`'s
+  gate).
 
 `list_dashboard_resources` reads `lovelace/resources` and the resource mode
 from `lovelace/info`. Each resource returns `resource_id` (Core's stored id,
@@ -203,8 +245,8 @@ returns, for `cloud.alexa`, `cloud.google_assistant` and `conversation`,
 the stored `should_expose` (true, false, or null when nothing is stored),
 with `is_exposed_anywhere`. No other registry field is returned. An entity
 without a registry entry is `not_registered`, every value null and the
-result partial. `homeassistant/expose_entity/list` is never sent (sheet B3:
-"per-entity reads only now"). It never changes exposure. Neither tool
+result partial. In 2.14 `homeassistant/expose_entity/list` was never sent
+(sheet B3: "per-entity reads only now"; superseded by HAMCP-683 above). It never changes exposure. Neither tool
 reads ha-mcp's opt-in visibility filter (HAMCP-499), so in a house with that
 filter's enforce mode on, `get_assistant_exposure` answers for a hidden
 entity; `list_dashboard_resources` returns no entity id field, but a
@@ -223,13 +265,14 @@ evidence tool, the paged counterpart of `get_assistant_exposure` (Josh,
 `tools/registry.py`):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
   data provider `direct_ha_api`, policy `assistant_exposure_list_read_v1`
-  (trust profile `assistant-exposure-list-read-v1`);
+  (trust profile, since HAMCP-683, `assistant-exposure-list-read-v2`);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
 - annotations `readOnlyHint` true, `destructiveHint` false,
   `idempotentHint` true and `openWorldHint` false;
-- Core gate: `core.basic_websocket_read` and `core.non_device_registry_read`.
+- Core gate in 2.15: `core.basic_websocket_read` and
+  `core.non_device_registry_read` (HAMCP-683 above widens it).
 
 It lists the entity registry in `entity_id` order and, for the page's
 entities only, reads each entity's stored exposure with one
@@ -241,8 +284,9 @@ registry is read (`source: entity_registry`), so an exposure Core keeps only
 in YAML configuration is not read (`legacy_yaml_exposure: not_read`) and an
 entity without a registry entry is not listed
 (`entities_without_registry_entry: not_listed`). An entity whose read fails
-has null values with the reason `exposure_unavailable`. `homeassistant/expose_entity/list`
-is never sent, and no exposure is created, changed or removed.
+has null values with the reason `exposure_unavailable`. In 2.15
+`homeassistant/expose_entity/list` was never sent (HAMCP-683 above changes
+the coverage), and no exposure is created, changed or removed.
 
 It pages up to 200 (default 100) with the shared PC-1 cursor. The per-entity
 `get_assistant_exposure` and the delegated `ha_get_entity_exposure` stay

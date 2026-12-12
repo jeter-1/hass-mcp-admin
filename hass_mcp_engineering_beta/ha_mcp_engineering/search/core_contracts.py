@@ -107,9 +107,16 @@ search never declares. Core 2026.11.3:
   one entity, projected to each assistant's stored ``should_expose`` in the
   entry's ``options`` (``components/homeassistant/exposed_entities.py``
   ``KNOWN_ASSISTANTS`` 25; ``async_get_entity_settings`` 227-245). The
-  ``homeassistant/expose_entity/list`` command is still never sent (sheet
-  B3). The existing ``entity_registry_entries`` row and its alias
-  projection are unchanged.
+  existing ``entity_registry_entries`` row and its alias projection are
+  unchanged.
+- HAMCP-683 (release 2.17.0, D5): ``exposed_entities`` is
+  ``homeassistant/expose_entity/list``, admin-only in Core 2026.12.2
+  (``require_admin``; ``exposed_entities.py`` ``ws_list_exposed_entities``
+  586-611), so a token that is not admin is refused and the tools report
+  ``legacy_exposure_admin_required``. It replies ``{"exposed_entities":
+  {entity_id: {assistant: True}}}``, true values only, and is projected to
+  strict entity ids and boolean values. This supersedes the 2.14 sheet B3
+  rule that the command is never sent (ADR-022).
 
 HAMCP-591 (Q-A, additive only): ``todo_items`` for ``list_todo_lists``,
 which native search never declares. Core 2026.11.3 ``todo/item/list``
@@ -361,6 +368,10 @@ READS = MappingProxyType({
         CoreRead("dashboard_resource_mode", "websocket", "lovelace/info", BASIC_WEBSOCKET, False, "info"),
         CoreRead("entity_exposure_entries", "websocket", "config/entity_registry/get_entries",
                  BASIC_WEBSOCKET, False, "exposure_entries", argument=STRICT_ENTITY_ID),
+        # HAMCP-683: Core's exposure list, legacy store included. Admin only in
+        # Core 2026.12.2 (``require_admin``): a non-admin token is refused. No argument.
+        CoreRead("exposed_entities", "websocket", "homeassistant/expose_entity/list", BASIC_WEBSOCKET,
+                 False, "exposed_entities"),
         CoreRead("todo_items", "websocket", "todo/item/list", BASIC_WEBSOCKET, False, "todo_items",
                  argument=STRICT_ENTITY_ID),
         CoreRead("system_health", "websocket", "system_health/info", BASIC_WEBSOCKET, False,
