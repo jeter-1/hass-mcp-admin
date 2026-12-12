@@ -487,7 +487,8 @@ class Persons(Base):
 
 
 class TodoItems(Base):
-    """One list's whole item list; the item uid never reaches the reply."""
+    """One list's whole item list; since HAMCP-679 the item uid is its own field,
+    never the page identity."""
 
     def setUp(self):
         super().setUp()
@@ -645,7 +646,8 @@ class SceneConfig(Base):
 
 
 class CalendarEvents(Base):
-    """One calendar's events in one window by one GET; the uid is withheld."""
+    """One calendar's events in one window by one GET; since HAMCP-678 the uid is
+    its own field, never the page identity."""
 
     ROUTE = ("/calendars/calendar.synthetic?start=2026-12-09T00%3A00%3A00Z"
              "&end=2026-12-10T00%3A00%3A00Z")

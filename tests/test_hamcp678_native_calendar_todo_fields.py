@@ -339,6 +339,22 @@ class TrustProfileBump(unittest.TestCase):
                 for stale in ("never read out", "not read out", "never returned"):
                     self.assertNotIn(stale, text)
 
+    def test_the_audit_paragraph_describes_the_returned_fields(self):
+        """Cursor r1 HAMCP701-R1-01: TOOL_AUDIT.md's list_todo_lists paragraph
+        matches the runtime; the 2.15 withholding is dated history only."""
+        audit = (ROOT / "TOOL_AUDIT.md").read_text(encoding="utf-8")
+        start = audit.index("`list_todo_lists` reads the `todo.*` rows")
+        section = " ".join(audit[start:audit.index("\n\n", start)].split())
+        self.assertNotIn("not read out", section)
+        for phrase in (
+            "the list `state`, Core's open-item count, as an int",
+            "`state_reason` `state_unknown` or `state_unavailable`",
+            "named `state` in `invalid_fields`, and gives `field_drift`",
+            "since HAMCP-679 (2.17), Core's `uid` and `completed` time",
+            "from 2.15 until 2.17 the item `uid` was withheld",
+        ):
+            self.assertIn(phrase, section)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -146,10 +146,16 @@ zone.
 page's lists only, `todo/item/list` once per list. Each list returns
 `entity_id`, `name`, `icon`, `supported_features` and `item_counts`
 (`total`, `needs_action`, `completed`, `no_status`, `unrecognized`).
+HAMCP-679 (2.17) also returns the list `state`, Core's open-item count, as
+an int. Core's `unknown` or `unavailable` state is `null` with the list's
+`state_reason` `state_unknown` or `state_unavailable` (not drift); any other
+value is `null`, named `state` in `invalid_fields`, and gives `field_drift`.
 HAMCP-599 (2.15, D19: "599 a") also returns up to 15 items of each list
-in Core's order as `items` (`summary`, `status`, `due`, `description`; the
-item `uid` is not read out), with `items_truncated` and the partial reason
+in Core's order as `items`, with `items_truncated` and the partial reason
 `todo_items_truncated` when more exist (the counts stay the full totals).
+Each kept item returns `summary`, `status`, `due`, `description`, and,
+since HAMCP-679 (2.17), Core's `uid` and `completed` time; from 2.15 until
+2.17 the item `uid` was withheld.
 This replaces sheet C4 ("no item text"). A list returns up to 15 items,
 fewer when text is large (trailing items are dropped by JSON size, counted and flagged), so that a page of
 lists with maximal text still fits the reply limit. Item text is the owner's
