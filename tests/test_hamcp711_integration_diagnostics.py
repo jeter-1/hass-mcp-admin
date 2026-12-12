@@ -1035,6 +1035,15 @@ class CredentialPassUnitTests(CredentialTestsMixin, unittest.TestCase):
         self.assertEqual(count, 5)
         self.assertEqual(categories, {"pin"})
 
+    def test_a_mapping_under_a_credential_key_is_withheld_at_every_depth(self):
+        # The keys below a PIN key name no credential themselves.
+        value, count, categories = diagnostics.redact_credentials(
+            {"alarm_pin": {"current": "552019", "previous": {"value": 661820}},
+             "keypad": {"master_code": {"digits": ["773310"]}}, "status": {"current": "armed"}})
+        self.assertNoCredential(value, ("552019", "661820", "773310"))
+        self.assertEqual(value["status"], {"current": "armed"})
+        self.assertEqual((count, categories), (3, {"pin"}))
+
     def test_userinfo_of_any_scheme_is_withheld_in_values_and_keys(self):
         for scheme in SCHEMES:
             user, password = scheme_userinfo(scheme)
@@ -1068,6 +1077,12 @@ class CredentialPassUnitTests(CredentialTestsMixin, unittest.TestCase):
         self.assertNoCredential(value, ("a1:b1", "a2:b2"))
         self.assertEqual(count, 2)
 
+    def test_keys_that_cut_alike_both_stay(self):
+        stem = "k" * diagnostics.MAX_DIAGNOSTICS_TEXT
+        value, truncated = diagnostics._cut({stem + "a": 1, stem + "b": 2})
+        self.assertEqual(sorted(value.values()), [1, 2])
+        self.assertEqual(truncated, 2)
+
 
 class CredentialServiceTests(CredentialTestsMixin, DiagnosticsBase):
     async def test_both_kinds_never_reach_the_reply_and_useful_values_stay(self):
@@ -1081,6 +1096,15 @@ class CredentialServiceTests(CredentialTestsMixin, DiagnosticsBase):
         self.assertEqual(block["status"], "partial")
         self.assertIn("redacted_by_policy", block["partial_reasons"])
         self.assertLessEqual({"pin", "url_credentials"}, set(block["redaction"]["categories"]))
+
+    async def test_the_reported_counts_include_the_local_pass(self):
+        # Nothing here is the shared sanitizer's: the counts are the local pass's alone.
+        self.values[ENTRY_ROUTE] = payload(pin=PINS[0], stream=f"rtsp://{PROSE_USER}:{PROSE_PASS}@example.invalid/live")
+        block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True))["diagnostics"]
+        self.assertNoCredential(block)
+        self.assertEqual(block["redaction"]["redacted_field_count"], 2)
+        self.assertEqual(block["redaction"]["categories"], ["pin", "url_credentials"])
+        self.assertEqual(block["partial_reasons"], ["redacted_by_policy"])
 
     async def test_every_page_of_the_payload_is_clean(self):
         self.values[ENTRY_ROUTE] = payload(**credential_data())
