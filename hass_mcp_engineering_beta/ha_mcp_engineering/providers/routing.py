@@ -446,7 +446,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "list_todo_lists": {
         "policy_id": "todo_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599), item uid not read out, shared sanitizer, PC-1 cursor paging",
+        "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; the list's open item count, item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599) with each item's uid and completed time (HAMCP-679), shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_config_entries": {
@@ -481,12 +481,12 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_todo_items": {
         "policy_id": "todo_item_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "todo/item/list for one todo.* entity id in search.core_contracts.READS only, under the request's Core lease; each item's summary, status, due date and description, the item uid never read out, shared sanitizer, PC-1 cursor paging",
+        "scope": "todo/item/list for one todo.* entity id in search.core_contracts.READS only, under the request's Core lease; each item's summary, status, due date, description, uid and completed time (HAMCP-679), shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_calendar_events": {
         "policy_id": "calendar_event_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "one GET of /api/calendars/<calendar entity id> with start and end query values in search.core_contracts.READS only, under the request's Core lease; each event's summary, start, end, all-day flag, description, location and recurring flag, the event uid never read out, shared sanitizer, PC-1 cursor paging",
+        "scope": "one GET of /api/calendars/<calendar entity id> with start and end query values in search.core_contracts.READS only, under the request's Core lease; each event's summary, start, end, all-day flag, description, location, recurring flag, uid, rrule, recurrence_id and status (HAMCP-678), shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_scene_config": {

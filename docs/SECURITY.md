@@ -1767,7 +1767,9 @@ fallback or write path.
   "QF 2"). In 2.14 no
   to-do item's text, uid, due date or description is returned; each list
   returns only its item counts by status (C4). HAMCP-599 supersedes this
-  for the item text in 2.15 (see the 2.15 note after this section). The
+  for the item text in 2.15, and HAMCP-679 for the item `uid`, the
+  `completed` time and the list state in 2.17 (see the 2.15 and 2.17 notes
+  after this section). The
   counts and, since 2.15, the kept items are computed in
   `search/core_reads.py` (`project_todo_items`).
 - **Fixed reads.** `list_zones` reads `GET /api/states` and
@@ -1862,7 +1864,8 @@ schema ids are unchanged).
   list, from the start of Core's order, as `items` with `summary`,
   `status`, `due` and `description`, and `items_truncated` with the partial reason
   `todo_items_truncated` when more exist; the counts stay the full totals.
-  The item `uid` is not read out. A list returns up to 15 items, fewer when
+  The item `uid` is not read out in 2.15 (HAMCP-679 returns it in 2.17,
+  see the 2.17 note below). A list returns up to 15 items, fewer when
   text is large: trailing items are dropped (counted, `items_truncated`,
   `todo_items_truncated`) until the kept items' JSON size, measured as the
   reply measures it (non-ASCII text is escaped), is within 30 000 bytes, so
@@ -1883,6 +1886,42 @@ schema ids are unchanged).
 - **Trust profile ids.** The disclosed semantics changed, so the profiles
   are `zone-list-read-v2`, `todo-list-read-v2` and `overview-read-v2`
   (`capabilities.py` and `native_reads/contracts.py` together).
+
+HAMCP-678 and HAMCP-679 (2.17.0, D2 "nothing lost"; Josh, "J8 yes")
+change what `get_calendar_events`, `get_todo_items` and `list_todo_lists`
+return, so the native reads carry the Core facts their delegated twins
+`ha_config_get_calendar_events` and `ha_get_todo` return. They add no tool,
+permission, route, read or write path (the reads already ran; only their
+projection changed), and name the protected files touched:
+`search/core_reads.py`, `native_reads/` (contracts, projections, service),
+`providers/routing.py` (policy scope wording only), `tools/native_reads.py`
+(descriptions) and `capabilities.py` (the three rows' semantics, security
+justification and trust profile only; policy ids and schema ids are
+unchanged).
+
+- **Calendar event fields.** `get_calendar_events` returns each event's
+  `uid`, `rrule`, `recurrence_id` and `status` as Core sent them, from the
+  same `GET /api/calendars/<calendar entity id>` read. `status` is a bounded
+  string and is not filtered to Core's current values. Core's `status` key
+  no longer marks the `calendar_events` source partial with `field_drift`.
+  `event_id` stays the event's position and a short hash.
+- **To-do item fields.** `get_todo_items` and the kept items of
+  `list_todo_lists` return each item's `uid` and `completed` time, from the
+  same `todo/item/list` read. `item_id` stays the item's position and a
+  short hash. The kept items' 30 000-byte measure counts both fields.
+- **To-do list state.** `list_todo_lists` returns each list's `state`,
+  Core's count of its open items, as an integer. Core's `unknown` or
+  `unavailable` is null with `state_reason` `state_unknown` or
+  `state_unavailable` and is not drift; any other value is null, named
+  `state` in `invalid_fields`, and marks the reply partial with
+  `field_drift`.
+- **Same boundary.** The new values are the owner's own data going to the
+  owner's own AI client; they pass the shared sanitizer and the reply bound
+  like every other field, and a wrong-kind value is withheld and named.
+- **Trust profile ids.** The disclosed semantics changed, so the profiles
+  are `calendar-event-list-read-v2`, `todo-item-list-read-v2` and
+  `todo-list-read-v3` (`capabilities.py` and `native_reads/contracts.py`
+  together).
 
 The 2.14.0 system health read (HAMCP-591 PR 5) adds one read-only native
 tool, `get_system_health`, the twin of the delegated `ha_get_system_health`,

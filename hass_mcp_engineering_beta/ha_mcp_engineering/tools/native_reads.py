@@ -353,10 +353,12 @@ async def list_todo_lists(
 ) -> str:
     """List Home Assistant to-do lists with item counts and items. Read-only.
 
-    Each list's entity_id, name, icon, supported_features and item_counts
+    Each list's entity_id, name, icon, supported_features, state (the open
+    item count as an integer; null with state_reason state_unknown or
+    state_unavailable when Home Assistant reports that) and item_counts
     (total, needs_action, completed, no_status, unrecognized), and
-    up to 15 items (summary, status, due, description; fewer when their text is
-    large; the item uid is not returned, items_truncated is true when more
+    up to 15 items (summary, status, due, description, uid, completed; fewer
+    when their text is large; items_truncated is true when more
     exist), read for the page's
     lists only. Item text is the owner's own data. A list whose items
     cannot be read has item_counts and items null and the result is
@@ -541,9 +543,10 @@ async def get_calendar_events(
     entity_id is the calendar (a calendar.* entity); start and end are the
     window, ISO 8601 date-times with an offset or Z (for example
     2026-12-09T00:00:00Z), end after start. Each event's event_id, summary,
-    start, end, all_day, description, location and recurring flag, in Home
-    Assistant's order. event_id is the event's position and a short hash, not
-    Home Assistant's own uid, which is never returned. Pages: pass next_cursor
+    start, end, all_day, description, location, recurring flag, and Home
+    Assistant's uid, rrule, recurrence_id and status (as Home Assistant sends
+    it), in Home Assistant's order. event_id is the event's position and a
+    short hash, not the uid. Pages: pass next_cursor
     back as cursor while has_more is true; a changed event set refuses the
     cursor. Never creates, changes or removes an event.
     """
@@ -565,9 +568,9 @@ async def get_todo_items(
 
     entity_id is the to-do list (see list_todo_lists); status keeps only
     needs_action or completed items. Each item's item_id, summary, status,
-    due and description, in Home Assistant's order. item_id is the item's
-    position and a short hash, not Home Assistant's own uid, which is never
-    returned. A status Home Assistant does not define is withheld and named in
+    due, description, and Home Assistant's uid and completed time, in Home
+    Assistant's order. item_id is the item's position and a short hash, not
+    the uid. A status Home Assistant does not define is withheld and named in
     partial_reasons. Pages: pass next_cursor back as cursor while has_more is
     true; a changed item set refuses the cursor. Never adds, changes or
     removes an item.

@@ -4766,7 +4766,7 @@
    "name": "Zones, to-do lists, calendar events",
    "group": "Integrations, states and services",
    "completeness": "partial",
-   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 1000), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and up to 15 items of each list, fewer when their text is large (summary, status, due, description; no uid). The native lists read Core directly (direct_ha_api); ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes. HAMCP-652: the delegated ha_get_zone is retired (list_zones caps member ids at 1000, a disclosed partial). HAMCP-645: get_todo_items and get_calendar_events read one list's items and one calendar's events natively (item and event uids withheld); ha_get_todo and ha_config_get_calendar_events stay until HAMCP-601 retires them.",
+   "completeness_reason": "Native zone list (list_helpers helper_type zone, HAMCP-591): stored zone ids, entity ids and names, no coordinates. Native list of every zone (list_zones, HAMCP-591; HAMCP-599 adds the personal fields): radius, flags, source, unrounded latitude and longitude and the person and tracker ids with their counts (ids capped at 1000), marked in personal_data. Native to-do list list (list_todo_lists, HAMCP-591; HAMCP-599 adds the item text): lists with item counts by status and up to 15 items of each list, fewer when their text is large (summary, status, due, description, uid, completed; HAMCP-679 adds the uid, the completed time and the list state as an open count). The native lists read Core directly (direct_ha_api); ha_get_todo and ha_config_get_calendar_events are delegated through the generic adapter with sanitization/size bounds; no writes. HAMCP-652: the delegated ha_get_zone is retired (list_zones caps member ids at 1000, a disclosed partial). HAMCP-645: get_todo_items and get_calendar_events read one list's items and one calendar's events natively (HAMCP-679: the item and event uids are returned as their own fields, never as the page identity); ha_get_todo and ha_config_get_calendar_events stay until HAMCP-601 retires them.",
    "read_paths": [
     {
      "tool": "list_zones",
@@ -4836,7 +4836,7 @@
      "purpose_binding": "todo_list_read_v1",
      "admission": "native; core.basic_rest_read + core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-591 PR 4: Engineering-native list of the to-do lists from the todo.* rows of GET /api/states and, for the page's lists only, todo/item/list once per list (search.core_contracts todo_items) under the request's Core lease. Returns entity_id, name, icon, supported_features, item_counts (total, needs_action, completed, no_status, unrecognized), items (up to 15 in Core's order, fewer when their text is large: summary, status, due, description), items_truncated and invalid_fields. HAMCP-599 (Josh, D19 \"599 a\") returns the item text to the owner's own AI client, replacing decision C4 (no item text); the item uid is not returned, secret-bearing text is redacted and long text shortened by the shared sanitizer, a wrong-kind text field is withheld and named items[position].field, and the partial reason todo_items_truncated names a capped list; the state (open item count) is not read. A list whose items cannot be read has item_counts and items null and the result is partial. Pages of at most 200 by entity_id with a set-bound cursor. No item change is reachable. The delegated ha_get_todo stays until 2.15 (decision B1).",
+     "detail": "HAMCP-591 PR 4: Engineering-native list of the to-do lists from the todo.* rows of GET /api/states and, for the page's lists only, todo/item/list once per list (search.core_contracts todo_items) under the request's Core lease. Returns entity_id, name, icon, supported_features, state (the open item count as an integer, HAMCP-679), state_reason (state_unknown or state_unavailable when Core reports that, otherwise null), item_counts (total, needs_action, completed, no_status, unrecognized), items (up to 15 in Core's order, fewer when their text is large: summary, status, due, description, uid, completed), items_truncated and invalid_fields. HAMCP-599 (Josh, D19 \"599 a\") returns the item text to the owner's own AI client, replacing decision C4 (no item text); HAMCP-679 returns the item uid and completed time, secret-bearing text is redacted and long text shortened by the shared sanitizer, a wrong-kind text field is withheld and named items[position].field, and the partial reason todo_items_truncated names a capped list; a state that is neither a count nor unknown or unavailable is withheld and named in invalid_fields. A list whose items cannot be read has item_counts and items null and the result is partial. Pages of at most 200 by entity_id with a set-bound cursor. No item change is reachable. The delegated ha_get_todo stays until 2.15 (decision B1).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4876,7 +4876,7 @@
      "purpose_binding": "todo_item_list_read_v1",
      "admission": "native; core.basic_websocket_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-645 (ha-mcp ha_get_todo replacement): Engineering-native read of one to-do list's items from todo/item/list under the request's Core lease. entity_id is required, status is an optional filter. Returns the items in Core's order with summary, status, due, description and invalid_fields; the item uid is never returned (the page identity is the position plus a short digest of it). A status Core does not define is withheld with the partial reason unrecognized_item_status. Pages of at most 200 with a set-bound cursor. No item can be added, changed or removed.",
+     "detail": "HAMCP-645 (ha-mcp ha_get_todo replacement): Engineering-native read of one to-do list's items from todo/item/list under the request's Core lease. entity_id is required, status is an optional filter. Returns the items in Core's order with summary, status, due, description, uid, completed and invalid_fields; HAMCP-679 returns the uid as its own field, and the page identity stays the position plus a short digest of it. A status Core does not define is withheld with the partial reason unrecognized_item_status. Pages of at most 200 with a set-bound cursor. No item can be added, changed or removed.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -4898,7 +4898,7 @@
      "purpose_binding": "calendar_event_list_read_v1",
      "admission": "native; core.basic_rest_read compiled-active",
      "completeness": "partial",
-     "detail": "HAMCP-645 (ha-mcp ha_config_get_calendar_events replacement): Engineering-native read of one calendar's events between a start and an end from GET /api/calendars/{entity_id} under the request's Core lease (the one /calendars/{} route added to the path table, HAMCP-645 D23). entity_id, start and end are required. Returns summary, start, end, all_day, description, location, recurring (a recurrence rule or id is set) and invalid_fields; the uid, recurrence id and rule text are not returned. Pages of at most 200 with a set-bound cursor. No event can be created, changed or removed.",
+     "detail": "HAMCP-645 (ha-mcp ha_config_get_calendar_events replacement): Engineering-native read of one calendar's events between a start and an end from GET /api/calendars/{entity_id} under the request's Core lease (the one /calendars/{} route added to the path table, HAMCP-645 D23). entity_id, start and end are required. Returns summary, start, end, all_day, description, location, recurring (a recurrence rule or id is set), uid, rrule, recurrence_id, status and invalid_fields (HAMCP-678 adds the last four; event_id stays the page identity, not the uid). Pages of at most 200 with a set-bound cursor. No event can be created, changed or removed.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -7742,7 +7742,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "5ef5a0f4b8d6b55bea84bd0d783cd4983d7410c3372bb063a96c92fa1cee0ab7",
+   "fingerprint": "d0d824f89ef885ceec850f6a81efc4e270c8975995e8ed84af29da15204a5713",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7754,7 +7754,7 @@
     "analytical_policy:get_assistant_exposure": "8a08ea06334e856a",
     "analytical_policy:get_automation_run_counts": "350f1a4f149e30d8",
     "analytical_policy:get_backup_inventory": "430e24fc736585fc",
-    "analytical_policy:get_calendar_events": "ff6f58b478804381",
+    "analytical_policy:get_calendar_events": "270af5cd6ec53455",
     "analytical_policy:get_configuration_definitions": "c7ff1c23f46b9db9",
     "analytical_policy:get_helper_settings": "806569f4d1a2d20a",
     "analytical_policy:get_history_slices": "2f410fee7f655a1c",
@@ -7770,7 +7770,7 @@
     "analytical_policy:get_statistics": "cafc993f8baec3b9",
     "analytical_policy:get_system_health": "2ad5c53be6ebf749",
     "analytical_policy:get_thread_matter_topology": "3bcb9754a1ba2abb",
-    "analytical_policy:get_todo_items": "9e8f3573dbb44a94",
+    "analytical_policy:get_todo_items": "5ff27da7e0ce428e",
     "analytical_policy:get_unregistered_entities": "b401c4783f904deb",
     "analytical_policy:ha_config_get_yaml": "ee28cca15a85efe8",
     "analytical_policy:ha_get_skill_guide": "cf03be794ae0ba83",
@@ -7791,7 +7791,7 @@
     "analytical_policy:list_scenes": "9d43a53525d1a6e1",
     "analytical_policy:list_script_traces": "91923db13fc390cc",
     "analytical_policy:list_themes": "22c09d309fa3d43a",
-    "analytical_policy:list_todo_lists": "def1a5ce5388393d",
+    "analytical_policy:list_todo_lists": "89e00468d69df651",
     "analytical_policy:list_zones": "b922cfe46c82b2ed",
     "direct_ha_tool_exceptions": "332dd28f45c47049",
     "direct_read_policy:check_config": "d7cf1019767c45fe",
@@ -7825,7 +7825,7 @@
     "provider_matrix:get_assistant_exposure": "46c7ef281c5cb607",
     "provider_matrix:get_automation_run_counts": "f4939a817bc72fc2",
     "provider_matrix:get_backup_inventory": "5f1b549a3648492a",
-    "provider_matrix:get_calendar_events": "5f8fb9c1fafba80d",
+    "provider_matrix:get_calendar_events": "4ef136a5576c28ca",
     "provider_matrix:get_configuration_definitions": "cf7bae4a78afe9d2",
     "provider_matrix:get_core_log_history": "b989dec69fd29a1a",
     "provider_matrix:get_dashboard_config": "c2dfd90a28c47001",
@@ -7841,7 +7841,7 @@
     "provider_matrix:get_state_runs": "412bc37b6842917e",
     "provider_matrix:get_statistics": "97ad865bb913b950",
     "provider_matrix:get_system_health": "762e18b18715b7e8",
-    "provider_matrix:get_todo_items": "1e3165aa971212bf",
+    "provider_matrix:get_todo_items": "3d7b78fca759e2d4",
     "provider_matrix:get_trace_snapshot": "e183257486d1b011",
     "provider_matrix:get_unregistered_entities": "8fe52b963d3faa93",
     "provider_matrix:ha_config_get_yaml": "0e27a5c438fb7608",
@@ -7868,7 +7868,7 @@
     "provider_matrix:list_scenes": "72ef9b7c3714e93e",
     "provider_matrix:list_services": "ccad9f364543778c",
     "provider_matrix:list_themes": "94bc3885d28a76d6",
-    "provider_matrix:list_todo_lists": "99b9c22f25c257af",
+    "provider_matrix:list_todo_lists": "4b86cc8ac8d8726d",
     "provider_matrix:list_trace_snapshots": "5e759ff7326b8f19",
     "provider_matrix:list_zones": "07c6420a45b64482",
     "provider_matrix:reverify_configuration_task": "28ef64cbae33f793",
