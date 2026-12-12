@@ -37,6 +37,7 @@ from .operational_models import (
     SET_INPUT_SELECT_OPTION,
     HELPER_VALUE_OPERATIONS,
     PreparedOperationalOperation,
+    reload_lock_key,
 )
 
 
@@ -262,7 +263,7 @@ class OperationalLockSetCalculator:
         elif operation.operation == CONTROLLED_RELOAD:
             requests.append(
                 LockRequest(
-                    key=f"reload:{operation.target.target_id}",
+                    key=reload_lock_key(operation.target.target_id),
                     scopes=(LockScope.RESOURCE,),
                     mode=LockMode.EXCLUSIVE,
                     reason_codes=("configuration_domain_reload",),

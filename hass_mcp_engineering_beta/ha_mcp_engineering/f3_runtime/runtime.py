@@ -87,6 +87,7 @@ from ..f3.operational_models import (
     OperationalAuthoritySnapshot,
     OperationalEvidenceProjection,
     OperationalPreparationRequest,
+    reload_lock_key,
 )
 from ..f3_configuration.adapter import (
     PREDISPATCH_READ_WINDOW,
@@ -3698,7 +3699,7 @@ class F3RuntimeIntegration:
             )
         elif plan.operation == ChangeOperation.CONTROLLED_RELOAD:
             self._merge_lock_mode(
-                values, f"reload:{plan.target_id}", LockMode.EXCLUSIVE
+                values, reload_lock_key(plan.target_id), LockMode.EXCLUSIVE
             )
         elif plan.operation == ChangeOperation.RESTART_ADDON:
             self._merge_lock_mode(
