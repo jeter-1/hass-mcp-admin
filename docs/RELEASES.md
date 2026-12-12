@@ -28,6 +28,7 @@ root README. It does not move earlier records or add narration to the README.
 
 | Version | Release notes | Acceptance |
 | --- | --- | --- |
+| 2.4.2-beta.21 | [`V2_4_2_BETA21_RELEASE_NOTES.md`](V2_4_2_BETA21_RELEASE_NOTES.md) | [`V2_4_2_BETA21_ACCEPTANCE.md`](V2_4_2_BETA21_ACCEPTANCE.md) |
 | 2.4.2-beta.20 | [`V2_4_2_BETA20_RELEASE_NOTES.md`](V2_4_2_BETA20_RELEASE_NOTES.md) | [`V2_4_2_BETA20_ACCEPTANCE.md`](V2_4_2_BETA20_ACCEPTANCE.md) |
 | 2.4.2-beta.19 | [`V2_4_2_BETA19_RELEASE_NOTES.md`](V2_4_2_BETA19_RELEASE_NOTES.md) | [`V2_4_2_BETA19_ACCEPTANCE.md`](V2_4_2_BETA19_ACCEPTANCE.md) |
 | 2.4.2-beta.18 | [`V2_4_2_BETA18_RELEASE_NOTES.md`](V2_4_2_BETA18_RELEASE_NOTES.md) | [`V2_4_2_BETA18_ACCEPTANCE.md`](V2_4_2_BETA18_ACCEPTANCE.md) |
