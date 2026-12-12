@@ -418,13 +418,15 @@ class PowerSignedAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.health_snapshot()['fallback_count'],0)
 
     async def test_unsigned_core_9_2_never_grants_a_new_power_request(self):
-        # S2 A: the 17-profile runtime has no signed typed-operation reference.
+        # S2 A: the base runtime (17 signed profiles plus HAMCP-710's
+        # capability-checked template condition) has no signed typed-operation
+        # reference.
         runtime, _ = await self.fixture.runtime()
         guard = PowerCoreAuthority(runtime)
         for domain in ['light','switch']:
             self.assertIsNone(await guard.acquire(SimpleNamespace(target=SimpleNamespace(target_type=domain,target_id=domain+'.synthetic'))))
         self.assertEqual(runtime.health_snapshot()['issued_lease_count'],0)
-        self.fixture.assert_admitted(runtime,17)
+        self.fixture.assert_capability_check_base(runtime)
 
     async def test_real_retained_revocation_retires_power_authority(self):
         from core_registry_fixtures import core_revocation

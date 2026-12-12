@@ -422,7 +422,9 @@ class ClosedSurfaceTests(unittest.TestCase):
         self.assertEqual(
             public,
             {"websocket_client", "health_snapshot", "probe", "reload",
-             "restart_home_assistant", "create_full_backup"},
+             "restart_home_assistant", "create_full_backup",
+             # HAMCP-713: the backup's two reads, split out for the F3 window.
+             "read_backup_inputs"},
         )
 
     def test_source_names_no_ha_mcp_machinery(self):

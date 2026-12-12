@@ -42,7 +42,8 @@ options opt-in through the D29 stored-options reader) and ``all``. YAML
 helpers of the storage types come from ``configuration.yaml`` (includes
 followed, packages merged) on the add-on's existing read-only mount
 (``search.config_files.read_native_yaml_path``, the reviewed native YAML
-reader, one domain after another within ``YAML_PHASE_SECONDS``): only their
+reader, one domain after another within ``YAML_PHASE_SECONDS``, a read
+still running when it ends abandoned): only their
 ids and names, never a setting. Home Assistant loads a YAML collection
 before the storage one and keeps both items when they share an id (Core
 2026.12.0 ``helpers/collection.py``), so both rows are listed, each with
@@ -55,13 +56,20 @@ resource has none and is named by its 1-based position. A URL's query,
 fragment and user information are withheld (sheet B2: "query string
 stripped (tokens can live there)"). ``get_assistant_exposure`` reads one
 entity's registry entry and returns each known assistant's stored
-``should_expose`` (sheet B3: "per-entity reads only now"); it is one
-reply, not a paged list. ``list_assistant_exposure`` (HAMCP-600, sheet F1)
-pages ``config/entity_registry/list`` and, for the page's entities only,
-reads each one's stored exposure with the same ``get_entries`` read; it
-never sends ``homeassistant/expose_entity/list`` and so does not see an
-exposure kept outside the registry (legacy YAML-only exposure), which every
-reply discloses in ``coverage``.
+``should_expose``; it is one reply, not a paged list.
+``list_assistant_exposure`` (HAMCP-600, sheet F1) pages
+``config/entity_registry/list`` and, for the page's entities only, reads
+each one's stored exposure with the same ``get_entries`` read (one request
+per 50 entities, HAMCP-634). HAMCP-683 (release 2.17.0, D5) supersedes the
+2.14 sheet B3 "per-entity reads only" rule (ADR-022): the admin-only
+``homeassistant/expose_entity/list`` is read (the single tool only for an
+entity without a registry entry, the list once per call), so an exposure
+Core keeps outside the registry (legacy YAML) is found, and an entity
+without a registry entry that Core reports exposed is a list row. Core
+lists true values only, so a stored false outside the registry is not read
+(an accepted loss, disclosed in ``coverage``). Both tools add the entity's
+``friendly_name`` and ``state`` (one ``GET /api/states``) and its
+effective area, floor and labels (one read of each registry).
 
 ``list_zones`` lists ``zone.*`` rows of ``GET /api/states`` (Core 2026.11.3
 ``components/zone/__init__.py`` ``Zone``: ``latitude``, ``longitude``,
@@ -83,8 +91,12 @@ from ``todo/item/list``. HAMCP-599 (sheet B1, Codex subject: "your data to
 your own AI clients") supersedes the 2.14 "no item text" rule (sheet C4):
 the items past the cap, and the trailing ones whose JSON size passes
 ``TODO_ITEMS_MAX_BYTES`` (non-ASCII text is escaped), are counted
-(``items_truncated``, ``todo_items_truncated``). The ``state`` (the open item count) and the item
-``uid`` are withheld.
+(``items_truncated``, ``todo_items_truncated``). HAMCP-679 (release 2.17.0
+B3, D2 "nothing lost") supersedes the withheld ``state`` and item ``uid``:
+each kept item also returns its ``uid`` and ``completed`` time, and each list
+its ``state`` as the int open item count; Core's ``unknown`` or
+``unavailable`` is null with ``state_reason`` ``state_unknown`` or
+``state_unavailable``, any other text is withheld and named.
 
 ``get_system_health`` reads Core's ``system_health/info`` once through the
 bounded subscription in ``clients/websocket.py`` (``read_system_health``,
@@ -194,8 +206,10 @@ HELPER_TYPES = (*STORAGE_HELPER_TYPES, "person", *FLOW_HELPER_TYPES, ALL_HELPERS
 HELPER_TYPE = re.compile("(?:" + "|".join(HELPER_TYPES) + r")\Z")
 # A YAML helper's id: Home Assistant's ``cv.slug`` key.
 YAML_HELPER_ID = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*\Z")
-# The YAML domains' total time: no domain read starts after it (each read
-# is bounded by its own deadline, ``search.config_files.DEADLINE_SECONDS``).
+# The YAML domains' total time: no domain read starts after it, and a read
+# still running when it ends is abandoned and its late result discarded (the
+# reader's own ``search.config_files.DEADLINE_SECONDS`` is checked
+# cooperatively in its worker thread, so it alone does not bound the wait).
 YAML_PHASE_SECONDS = 10.0
 # The closed reasons of a YAML domain that was not read: the native
 # reader's failure codes, and the phase deadline.
@@ -330,40 +344,60 @@ DASHBOARD_RESOURCES = ListContract(
     identity="resource_id",
     partial_reasons=_ROW_REASONS | {"resource_mode_unavailable"},  # lovelace/info unreadable or drifted
 )
+# HAMCP-683: the exposure tools' reads. ``exposed_entities`` is admin only
+# in Core; a refusal is ``legacy_exposure_admin_required`` and never fails the
+# registry part. The enrichment sources each null only the fields they feed.
+_EXPOSURE_ENRICHMENT = ("states", "area_registry", "floor_registry", "label_registry", "device_registry")
+_EXPOSURE_REASONS = frozenset({
+    "legacy_exposure_admin_required",  # Core refused the admin-only legacy list
+    "legacy_exposure_unavailable",     # the legacy list failed otherwise or was malformed
+    "enrichment_unavailable",          # a name, state, area, floor or label source was unreadable
+})
+_EXPOSURE_READS = ("entity_exposure_entries", "exposed_entities", *_EXPOSURE_ENRICHMENT)
 ASSISTANT_EXPOSURE = ListContract(
     name="get_assistant_exposure",
-    schema="assistant-exposure-v1",
-    profile="assistant-exposure-read-v1",
-    reads=("entity_exposure_entries",),
-    requirements=core.requirements_for(("entity_exposure_entries",)),
+    schema="assistant-exposure-v2",
+    profile="assistant-exposure-read-v2",
+    reads=_EXPOSURE_READS,
+    requirements=core.requirements_for(_EXPOSURE_READS),
     row_key="",
     identity="entity_id",
-    partial_reasons=frozenset({
+    partial_reasons=_EXPOSURE_REASONS | {
         "field_drift",               # a stored setting had an unexpected kind
         "not_in_entity_registry",    # Core keeps this entity's exposure outside the registry
         "redacted_by_policy",
         "truncated_text",
-    }),
+    },
     filters=(Filter("entity_id", STRICT_ENTITY_ID, True),),
     paged=False,
 )
-# Disclosed in every list_assistant_exposure reply (sheet F1): the list reads
-# each registry entity's stored settings, so an exposure Core keeps outside
-# the registry (legacy YAML-only) is not in it.
+# Disclosed in every list_assistant_exposure reply (sheet F1; HAMCP-683, D5
+# item 6): the legacy list is read, an entity without a registry entry is
+# listed when Core reports it exposed, and a stored false outside the
+# registry is not read (Core's list carries true values only).
 EXPOSURE_COVERAGE = {
     "source": "entity_registry",
+    "legacy_yaml_exposure": "read",
+    "entities_without_registry_entry": "listed_when_exposed",
+    "should_expose_false_outside_registry": "not_read",
+}
+# The same reply when this call's legacy read was refused or failed (Cursor
+# #712 r1 R712-01): neither part was read, in the values 2.15 disclosed.
+EXPOSURE_COVERAGE_LEGACY_UNREAD = {
+    **EXPOSURE_COVERAGE,
     "legacy_yaml_exposure": "not_read",
     "entities_without_registry_entry": "not_listed",
 }
+_EXPOSURE_LIST_READS = ("entity_registry", "exposed_entities", "entity_exposure_entries", *_EXPOSURE_ENRICHMENT)
 ASSISTANT_EXPOSURE_LIST = ListContract(
     name="list_assistant_exposure",
-    schema="assistant-exposure-list-v1",
-    profile="assistant-exposure-list-read-v1",
-    reads=("entity_registry", "entity_exposure_entries"),
-    requirements=core.requirements_for(("entity_registry", "entity_exposure_entries")),
+    schema="assistant-exposure-list-v2",
+    profile="assistant-exposure-list-read-v2",
+    reads=_EXPOSURE_LIST_READS,
+    requirements=core.requirements_for(_EXPOSURE_LIST_READS),
     row_key="entities",
     identity="entity_id",
-    partial_reasons=_ROW_REASONS | {
+    partial_reasons=_ROW_REASONS | _EXPOSURE_REASONS | {
         "exposure_unavailable",  # an entity's get_entries read failed or returned no entry
     },
 )
@@ -383,7 +417,7 @@ ZONES = ListContract(
 TODO_LISTS = ListContract(
     name="list_todo_lists",
     schema="todo-list-v1",
-    profile="todo-list-read-v2",
+    profile="todo-list-read-v3",
     reads=("states", "todo_items"),
     requirements=core.requirements_for(("states", "todo_items")),
     row_key="todo_lists",
@@ -503,7 +537,7 @@ TODO_STATUS = re.compile("(?:" + "|".join(core.TODO_STATUSES) + r")\Z")
 TODO_ITEMS = ListContract(
     name="get_todo_items",
     schema="todo-item-list-v1",
-    profile="todo-item-list-read-v1",
+    profile="todo-item-list-read-v2",
     reads=("todo_item_rows",),
     requirements=core.requirements_for(("todo_item_rows",)),
     row_key="items",
@@ -516,7 +550,7 @@ TODO_ITEMS = ListContract(
 CALENDAR_EVENTS = ListContract(
     name="get_calendar_events",
     schema="calendar-event-list-v1",
-    profile="calendar-event-list-read-v1",
+    profile="calendar-event-list-read-v2",
     reads=("calendar_events",),
     requirements=core.requirements_for(("calendar_events",)),
     row_key="events",

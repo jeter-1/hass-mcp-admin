@@ -431,12 +431,12 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_assistant_exposure": {
         "policy_id": "assistant_exposure_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "config/entity_registry/get_entries for one strict entity id in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent",
+        "scope": "config/entity_registry/get_entries for one strict entity id, homeassistant/expose_entity/list (admin-only) only when the entity has no registry entry, and states and the area, floor, label and device registries once, in search.core_contracts.READS only, under the request's Core lease; the known assistants' should_expose booleans, name, state, area, floor and labels only; shared sanitizer",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_assistant_exposure": {
         "policy_id": "assistant_exposure_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "config/entity_registry/list and, for the page's entities only, config/entity_registry/get_entries for one strict entity id each, in search.core_contracts.READS only, under the request's Core lease; the known assistants' stored should_expose booleans only; homeassistant/expose_entity/list never sent; shared sanitizer, PC-1 cursor paging",
+        "scope": "config/entity_registry/list and homeassistant/expose_entity/list (admin-only) once per call, config/entity_registry/get_entries for the page's registered entities only, and states and the area, floor, label and device registries once, in search.core_contracts.READS only, under the request's Core lease; the known assistants' should_expose booleans, name, state, area, floor and labels only; shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_zones": {
@@ -446,7 +446,7 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "list_todo_lists": {
         "policy_id": "todo_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599), item uid not read out, shared sanitizer, PC-1 cursor paging",
+        "scope": "GET /api/states (todo rows) and todo/item/list for the page's lists in search.core_contracts.READS only, under the request's Core lease; the list's open item count, item counts by status and up to 15 items' summary, status, due date and description (HAMCP-599) with each item's uid and completed time (HAMCP-679), shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "list_config_entries": {
@@ -481,12 +481,12 @@ ANALYTICAL_PROVIDER_POLICIES = {
     },
     "get_todo_items": {
         "policy_id": "todo_item_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "todo/item/list for one todo.* entity id in search.core_contracts.READS only, under the request's Core lease; each item's summary, status, due date and description, the item uid never read out, shared sanitizer, PC-1 cursor paging",
+        "scope": "todo/item/list for one todo.* entity id in search.core_contracts.READS only, under the request's Core lease; each item's summary, status, due date, description, uid and completed time (HAMCP-679), shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_calendar_events": {
         "policy_id": "calendar_event_list_read_v1", "access": "read", "orchestrator": "engineering",
-        "scope": "one GET of /api/calendars/<calendar entity id> with start and end query values in search.core_contracts.READS only, under the request's Core lease; each event's summary, start, end, all-day flag, description, location and recurring flag, the event uid never read out, shared sanitizer, PC-1 cursor paging",
+        "scope": "one GET of /api/calendars/<calendar entity id> with start and end query values in search.core_contracts.READS only, under the request's Core lease; each event's summary, start, end, all-day flag, description, location, recurring flag, uid, rrule, recurrence_id and status (HAMCP-678), shared sanitizer, PC-1 cursor paging",
         "writes_allowed": "none", "fallback_policy": "none",
     },
     "get_scene_config": {
@@ -654,7 +654,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_entity_state_search",
         "capability": ProviderCapability.BROAD_ENTITY_SEARCH.value,
         "access": "read",
-        "justification": "Bounded entity discovery requires one read-only Home Assistant state inventory while Standard HA MCP delegation is unavailable.",
+        "justification": "Bounded entity discovery reads one read-only Home Assistant state inventory; no reviewed delegated provider supplies this search.",
     },
     "list_automations": {
         "policy_id": "bounded_automation_inventory_read",
