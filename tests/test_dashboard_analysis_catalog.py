@@ -174,7 +174,10 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
                           "get_scene_config",  # + HAMCP-645
                           "ha_config_get_yaml",  # + HAMCP-642
                           "ha_get_skill_guide"})  # + HAMCP-640 (D28)
-        # HAMCP-673 is undone first: it is the newest change to list_devices.
+        # HAMCP-677 is undone first: it is the newest change to list_devices.
+        from hamcp677_descriptor_changes import without_hamcp677_descriptor_changes  # + HAMCP-677
+        current = without_hamcp677_descriptor_changes(self, current)
+        # HAMCP-673 is undone next: it was the newest change to list_devices before 677.
         from hamcp673_descriptor_changes import without_hamcp673_descriptor_changes  # + HAMCP-673
         current = without_hamcp673_descriptor_changes(self, current)
         # HAMCP-640 is undone next: it is the newest change to its two dashboard tools.

@@ -2013,6 +2013,12 @@ write path:
   outside the reviewed HAMCP-319 formats (`registry_pairs_withheld`), and
   `list_entity_registry` returns entity `options` only from a closed
   allowlist (`options_withheld`).
+- **Device identifiers (HAMCP-677, 2.17.0).** Every `list_devices` row
+  adds `ieee_address` and `node_id`, derived only from identifier and
+  connection pairs that pass the reviewed HAMCP-319 formats; a value in any
+  other format gives `null` and is never copied. The read sends no new Core
+  command or REST path, and the tool's lease and static requirements are
+  unchanged.
 - **Dashboard audit (HAMCP-594, #609; Josh, "QE yes", "QE2 a").** The
   `get_dashboard_config` audit row keeps `view`, `card_path` and, on a
   refusal, `url_path` only when the provider's own checks accept them; an
