@@ -30,7 +30,7 @@ from aiohttp import web  # noqa: E402
 
 from ha_mcp_engineering.clients.rest import PROVIDER_REASON_MAX_TEXT_CHARS  # noqa: E402
 from ha_mcp_engineering.clients.websocket import (  # noqa: E402
-    TEMPLATE_EVALUATE_FRAMES, TEMPLATE_REPORT_MESSAGES, TEMPLATE_REPORT_TEXT_CHARS,
+    CONDITION_REFUSAL_MESSAGE, TEMPLATE_EVALUATE_FRAMES, TEMPLATE_REPORT_MESSAGES, TEMPLATE_REPORT_TEXT_CHARS,
     HomeAssistantWebSocketClient,
 )
 from ha_mcp_engineering.errors import (  # noqa: E402
@@ -149,17 +149,24 @@ class EvaluationRead(Loopback):
         await self.closed()
         self.assertEqual(self.peer.received[-1], UNSUBSCRIBE)
 
-    async def test_warnings_are_capped_in_count_and_length_and_flagged(self):
+    async def test_warnings_are_capped_in_count_and_carried_whole(self):
         self.peer.frames = [RESULT, *[warning(f"w{index}") for index in range(TEMPLATE_REPORT_MESSAGES + 3)],
                             VERDICT]
         value = await self.evaluate()
         self.assertEqual(value["warnings"], [f"w{index}" for index in range(TEMPLATE_REPORT_MESSAGES)])
         self.assertIs(value["report_truncated"], True)
         self.peer.done.clear()
+        # R714-01: the tool cuts each message, after screening it whole.
         self.peer.frames = [RESULT, warning("x" * (TEMPLATE_REPORT_TEXT_CHARS + 5)), VERDICT]
         value = await self.evaluate()
-        self.assertEqual(value["warnings"], ["x" * TEMPLATE_REPORT_TEXT_CHARS])
-        self.assertIs(value["report_truncated"], True)
+        self.assertEqual(value["warnings"], ["x" * (TEMPLATE_REPORT_TEXT_CHARS + 5)])
+        self.assertNotIn("report_truncated", value)
+        self.peer.done.clear()
+        self.peer.frames = [RESULT, warning("x" * (TEMPLATE_REPORT_TEXT_CHARS + 5)),
+                            error_event("y" * (TEMPLATE_REPORT_TEXT_CHARS + 5))]
+        value = await self.evaluate()
+        self.assertEqual(value["error"], "y" * (TEMPLATE_REPORT_TEXT_CHARS + 5))
+        self.assertNotIn("report_truncated", value)
 
     async def test_an_error_after_the_result_is_a_template_error_and_still_released(self):
         self.peer.frames = [RESULT, warning(), error_event("synthetic undefined")]
@@ -232,14 +239,18 @@ class ConditionRead(Loopback):
         await self.closed()
         self.assertEqual(self.peer.received, [{"id": 1, "type": "test_condition", "condition": [CONDITION]}])
 
-    async def test_template_errors_are_carried_bounded(self):
+    async def test_template_errors_are_capped_in_count_and_carried_whole(self):
+        # R714-01: the tool cuts each message, after screening it whole.
         errors = ["e" * (TEMPLATE_REPORT_TEXT_CHARS + 1), *[f"e{index}" for index in range(TEMPLATE_REPORT_MESSAGES)]]
         self.peer.frames = [condition_reply({"result": False, "template_errors": errors})]
         value = await self.client.read_condition_test(CONDITION)
         self.assertIs(value["result"], False)
-        self.assertEqual(len(value["template_errors"]), TEMPLATE_REPORT_MESSAGES)
-        self.assertEqual(value["template_errors"][0], "e" * TEMPLATE_REPORT_TEXT_CHARS)
+        self.assertEqual(value["template_errors"], errors[:TEMPLATE_REPORT_MESSAGES])
         self.assertIs(value["report_truncated"], True)
+        self.peer.done.clear()
+        self.peer.frames = [condition_reply({"result": False, "template_errors": errors[:1]})]
+        value = await self.client.read_condition_test(CONDITION)
+        self.assertEqual(value, {"result": False, "template_errors": errors[:1]})
 
     async def test_a_reply_outside_the_contract_is_refused(self):
         for result in ({"result": "true"}, {"result": True, "extra": 1}, {"result": True, "template_errors": "x"},
@@ -257,17 +268,20 @@ class ConditionRead(Loopback):
         self.assertIs(caught.exception.call_not_sent, False)
         self.assertIs(caught.exception.details["provider_response_received"], True)
 
-    async def test_core_refusals_carry_the_code_and_a_sanitized_reason(self):
+    async def test_core_refusals_carry_the_code_and_hold_the_message_outside_the_details(self):
+        # R714-01: the message is held whole for the tool to screen, never cut here.
         for code in ("invalid_format", "home_assistant_error", "unknown_command"):
             with self.subTest(code=code):
                 self.peer.done.clear()
-                self.peer.frames = [refused(code, f"synthetic {code} near {TOKEN}")]
+                message = f"synthetic {code} near {TOKEN} " + "m" * 400
+                self.peer.frames = [refused(code, message)]
                 with self.assertRaises(HomeAssistantApiError) as caught:
                     await self.client.read_condition_test(CONDITION)
                 details = caught.exception.details
                 self.assertEqual(details["provider_error_code"], code)
-                self.assertIn(f"synthetic {code} near", details["provider_reason"]["message"])
+                self.assertNotIn("provider_reason", details)
                 self.assertNotIn(TOKEN, json.dumps(details))
+                self.assertEqual(getattr(caught.exception, CONDITION_REFUSAL_MESSAGE), message)
 
     async def test_another_code_carries_neither_code_nor_message(self):
         self.peer.frames = [refused("unknown_error", "synthetic secret text")]
@@ -486,8 +500,8 @@ class Tool(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(code=code, cls=cls):
                     refusal = HomeAssistantApiError(details={
                         "method": "WEBSOCKET", "endpoint_category": "test_condition",
-                        "provider_response_received": True, "provider_error_code": code,
-                        "provider_reason": {"message": f"synthetic near {value}"}})
+                        "provider_response_received": True, "provider_error_code": code})
+                    setattr(refusal, CONDITION_REFUSAL_MESSAGE, f"synthetic near {value}")
                     reply, text = await self._condition_failure(refusal)
                     self.assertEqual(reply["details"]["reason"], reason)
                     self.assertEqual(reply["details"]["provider_error_code"], code)

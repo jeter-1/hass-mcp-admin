@@ -123,12 +123,19 @@ _TEMPLATE_LISTENER_LISTS = ("domains", "entities")
 TEMPLATE_EVALUATE_MAX_SECONDS = 60.0
 TEMPLATE_EVALUATE_FRAMES = 64  # every frame, the two auth frames included
 TEMPLATE_REPORT_MESSAGES = 16  # warnings kept; more set ``report_truncated``
-TEMPLATE_REPORT_TEXT_CHARS = 1_024  # per message; longer is cut and flagged
+# Per message; the tool cuts longer text and flags it, only after screening
+# the whole text (R714-01). The client carries Core's text whole, frame-bounded.
+TEMPLATE_REPORT_TEXT_CHARS = 1_024
 # Core 2026.12.2 websocket_api/commands.py:897-901, the preflight refusal text.
 TEMPLATE_EXECUTION_TIMEOUT_PREFIX = "Exceeded maximum execution time of "
 # HAMCP-710 (B10): the admin-only condition test (commands.py:1207-1269).
 CONDITION_TEST_COMMAND = "test_condition"
 CONDITION_TEST_ERROR_CODES = frozenset({"invalid_format", "home_assistant_error", "unknown_command"})
+# R714-01: the attribute that holds Core's whole refusal message on a
+# condition-test ``HomeAssistantApiError``. It is never in ``details``; the
+# caller screens it for every known secret before any cut and publishes only
+# that result.
+CONDITION_REFUSAL_MESSAGE = "condition_refusal_message"
 
 
 # HAMCP-646: marks the ``HomeAssistantUnavailableError`` raised when the request's
@@ -593,7 +600,9 @@ class HomeAssistantWebSocketClient:
         HAMCP-710 (B10): ``report`` is the evaluation read. The command also
         carries ``variables`` (a dict) and ``strict`` when given, ``seconds``
         may reach ``TEMPLATE_EVALUATE_MAX_SECONDS`` and the frame cap is
-        ``TEMPLATE_EVALUATE_FRAMES``. Core's text is then carried, bounded:
+        ``TEMPLATE_EVALUATE_FRAMES``. Core's text is then carried whole (each
+        frame is bounded; at most ``TEMPLATE_REPORT_MESSAGES`` warnings, more
+        set ``report_truncated``), for the caller to screen before any cut:
         WARNING events become ``warnings``; the first ERROR event, before or
         after the result, ends the read with ``outcome`` ``template_error``
         and its text under ``error``; a ``template_error`` refusal is the
@@ -622,24 +631,17 @@ class HomeAssistantWebSocketClient:
         warnings: list[str] = []
         truncated = False
 
-        def bounded(text):
-            nonlocal truncated
-            if len(text) > TEMPLATE_REPORT_TEXT_CHARS:
-                truncated = True
-                return text[:TEMPLATE_REPORT_TEXT_CHARS]
-            return text
-
         def note(message):
             nonlocal truncated
             if len(warnings) >= TEMPLATE_REPORT_MESSAGES:
                 truncated = True
             else:
-                warnings.append(bounded(message["event"]["error"]))
+                warnings.append(message["event"]["error"])
 
         def failed(text):
             outcome = ("execution_timeout" if text.startswith(TEMPLATE_EXECUTION_TIMEOUT_PREFIX)
                        else "template_error")
-            reply = {"outcome": outcome, "error": bounded(text), "warnings": list(warnings)}
+            reply = {"outcome": outcome, "error": text, "warnings": list(warnings)}
             if truncated:
                 reply["report_truncated"] = True
             return reply
@@ -1007,15 +1009,14 @@ class HomeAssistantWebSocketClient:
                             payload.get("type") == CONDITION_TEST_COMMAND
                             and error_code in CONDITION_TEST_ERROR_CODES
                         ):
-                            # HAMCP-710 (B10): the code, plus Core's message as one
-                            # sanitized line of at most 256 characters; the caller
-                            # screens it again before it is published.
-                            from .rest import PROVIDER_REASON_MAX_TEXT_CHARS, _reason_text
+                            # HAMCP-710 (B10): the code. R714-01: Core's message is
+                            # held whole beside the details, never cut here; the
+                            # caller screens it for every known secret, then cuts.
                             details["provider_error_code"] = error_code
-                            text = _reason_text(error.get("message"), PROVIDER_REASON_MAX_TEXT_CHARS,
-                                                tuple(t for t in (self.settings.ha_token,) if t))
-                            if text is not None:
-                                details["provider_reason"] = {"message": text}
+                            refusal = HomeAssistantApiError(details=details)
+                            if type(error.get("message")) is str:
+                                setattr(refusal, CONDITION_REFUSAL_MESSAGE, error["message"])
+                            raise refusal
                         raise HomeAssistantApiError(details=details)
         except (asyncio.TimeoutError, TimeoutError) as exc:
             record(timeout=True)
@@ -1056,9 +1057,9 @@ class HomeAssistantWebSocketClient:
         reply must be ``{"result": bool}`` with an optional
         ``template_errors`` list of strings (Core 2026.12.2
         websocket_api/commands.py:1250-1269). It is returned as
-        ``{"result", "template_errors", "report_truncated"?}``, each message
-        cut to ``TEMPLATE_REPORT_TEXT_CHARS`` and at most
-        ``TEMPLATE_REPORT_MESSAGES`` kept. Any other shape is a provider
+        ``{"result", "template_errors", "report_truncated"?}``, at most
+        ``TEMPLATE_REPORT_MESSAGES`` messages kept, each whole for the caller
+        to screen before any cut (R714-01). Any other shape is a provider
         error. A refusal is raised as ``command`` raises it.
         """
         if variables is not None and type(variables) is not dict:
@@ -1074,13 +1075,8 @@ class HomeAssistantWebSocketClient:
             self._set_error(ErrorCode.HA_API_ERROR)
             raise HomeAssistantApiError(details=self._error_details(
                 CONDITION_TEST_COMMAND, provider_response_received=True))
-        truncated = len(errors) > TEMPLATE_REPORT_MESSAGES
-        kept = []
-        for item in errors[:TEMPLATE_REPORT_MESSAGES]:
-            truncated = truncated or len(item) > TEMPLATE_REPORT_TEXT_CHARS
-            kept.append(item[:TEMPLATE_REPORT_TEXT_CHARS])
-        verdict = {"result": reply["result"], "template_errors": kept}
-        if truncated:
+        verdict = {"result": reply["result"], "template_errors": errors[:TEMPLATE_REPORT_MESSAGES]}
+        if len(errors) > TEMPLATE_REPORT_MESSAGES:
             verdict["report_truncated"] = True
         return verdict
 

@@ -35,7 +35,12 @@ from ..capabilities import (
 )
 from ..clients import HomeAssistantRestClient, HomeAssistantWebSocketClient
 from ..clients.rest import carried_provider_reason
-from ..clients.websocket import DISPATCH_AUTHORITY_LOST, TEMPLATE_RENDER_SECONDS
+from ..clients.websocket import (
+    CONDITION_REFUSAL_MESSAGE,
+    DISPATCH_AUTHORITY_LOST,
+    TEMPLATE_RENDER_SECONDS,
+    TEMPLATE_REPORT_TEXT_CHARS,
+)
 from ..clients.logbook import LOGBOOK, resolve_window
 from ..clients.paths import MAX_SEGMENT_LENGTH, Route, UnsafeRequestPathError, rest_path
 from ..configuration import load_settings, parse_upstream_dashboard_endpoint
@@ -67,7 +72,12 @@ from ..mcp_server import create_mcp_server
 from ..models.responses import FailureResponse, dump_json
 from ..request_context import current_request_id, current_telemetry
 from ..providers.routing import statistics_policy_allows_read
-from ..sanitization import REDACTION_MARKER, ReferenceMarkerRegistry, sanitize_untrusted_data
+from ..sanitization import (
+    REDACTION_MARKER,
+    SANITIZATION_FAILURE_MARKER,
+    ReferenceMarkerRegistry,
+    sanitize_untrusted_data,
+)
 from ..search import core_contracts
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from ..statistics_read import contracts as STATISTICS
@@ -1454,11 +1464,40 @@ def _redact_template_reply(
         "applied": True, "classes": named, "categories": list(result.redaction_categories)}
 
 
+def _cut_report(text: str) -> str:
+    """R714-01: screened report ``text`` cut to ``TEMPLATE_REPORT_TEXT_CHARS``.
+
+    Only text already screened whole is cut. A redaction marker the cut
+    would split is dropped whole, so the reply never carries part of one.
+    """
+
+    if len(text) <= TEMPLATE_REPORT_TEXT_CHARS:
+        return text
+    start = text.rfind("[", 0, TEMPLATE_REPORT_TEXT_CHARS)
+    marker = REDACTION_MARKER.match(text, start) if start != -1 else None
+    if marker is not None and marker.end() > TEMPLATE_REPORT_TEXT_CHARS:
+        return text[:start]
+    return text[:TEMPLATE_REPORT_TEXT_CHARS]
+
+
+def _cut_reply_report(payload: dict[str, Any], key: str) -> None:
+    """R714-01: each screened message under ``payload[key]`` cut; a cut is flagged."""
+
+    texts = payload.get(key)
+    if type(texts) is not list:
+        return
+    cut = [_cut_report(text) if type(text) is str else text for text in texts]
+    if any(new is not old for new, old in zip(cut, texts)):
+        payload["report_truncated"] = True
+    payload[key] = cut
+
+
 _TEMPLATE_REJECTION_KEYS = ("status", "method", "endpoint_category", "provider_response_received")
 
 
 def _template_rejection_details(details: Any, classes, *, reason: str | None = None,
-                                warnings: list | None = None) -> dict[str, Any]:
+                                warnings: list | None = None,
+                                message: str | None = None) -> dict[str, Any]:
     """The details of Core's rejection of a template, screened for the reply.
 
     HAMCP-646 (Codex r1 R683-05): the REST client already sanitized Core's
@@ -1472,8 +1511,11 @@ def _template_rejection_details(details: Any, classes, *, reason: str | None = N
     redacted under ``redaction``.
 
     HAMCP-710 (B10): ``reason`` is Engineering's closed classification and
-    ``warnings`` Core's warning text from an evaluation read; the warnings are
-    screened like the reason.
+    ``warnings`` Core's warning text from an evaluation read. R714-01:
+    ``warnings`` and ``message`` (Core's own text, carried as
+    ``provider_reason``) arrive whole. Each is screened whole, for every
+    known secret value and by the shared rules, and the classes it carried
+    are named, before it is cut; a cut warning sets ``report_truncated``.
     """
 
     telemetry = current_telemetry()
@@ -1495,6 +1537,16 @@ def _template_rejection_details(details: Any, classes, *, reason: str | None = N
                 categories.append(category)
         return registry.register_output(text, known)
 
+    def name_in(text: str) -> None:
+        for name, values in classes:
+            if name not in named and any(secret in text for secret in values):
+                named.append(name)
+
+    def screened(text: str) -> str:
+        name_in(text)
+        safe = sanitize_untrusted_data(text, known_secrets=known, registry=registry).value
+        return safe if type(safe) is str else SANITIZATION_FAILURE_MARKER
+
     def walk(value: Any) -> Any:
         if type(value) is str:
             return trusted(value)
@@ -1510,10 +1562,20 @@ def _template_rejection_details(details: Any, classes, *, reason: str | None = N
             if type(details.get(key)) in (int, str, bool):
                 kept[key] = details[key]
         kept.update(walk(carried_provider_reason(details)))
+    if type(message) is str:
+        from ..clients.rest import PROVIDER_REASON_MAX_TEXT_CHARS, _reason_text
+        name_in(message)
+        text = _reason_text(message, PROVIDER_REASON_MAX_TEXT_CHARS, known)
+        if text is not None:
+            kept["provider_reason"] = {"message": trusted(text)}
     if reason is not None:
         kept["reason"] = reason
     if warnings is not None:
-        kept["template_warnings"] = walk([text for text in warnings if type(text) is str])
+        whole = [screened(text) for text in warnings if type(text) is str]
+        cut = [_cut_report(text) for text in whole]
+        kept["template_warnings"] = walk(cut)
+        if any(new is not old for new, old in zip(cut, whole)):
+            kept["report_truncated"] = True
     safe, redaction = _redact_template_reply(kept, classes, registry)
     if redaction is not None or named or categories:
         redaction = redaction or {"applied": True, "classes": [], "categories": []}
@@ -1644,8 +1706,9 @@ async def _evaluate_template(template: str, variables: dict | None, timeout: int
     the read carries its result, listeners and warning text. Nothing is
     rendered over REST, so there is no second render to disagree with. The
     rendered text, the template, the variables' echo in Core's text and the
-    warnings are screened for every known secret value; a failed render is
-    classified, and Core's message is carried only when ``report_errors``.
+    warnings are screened whole for every known secret value, and only then
+    cut (R714-01); a failed render is classified, and Core's message is
+    carried only when ``report_errors``.
     """
 
     classes = _template_secret_classes()
@@ -1656,14 +1719,9 @@ async def _evaluate_template(template: str, variables: dict | None, timeout: int
     if read["outcome"] != "rendered":
         details: dict[str, Any] = {"method": "WEBSOCKET", "endpoint_category": "render_template",
                                    "provider_response_received": True}
-        if report_errors:
-            from ..clients.rest import PROVIDER_REASON_MAX_TEXT_CHARS, _reason_text
-            text = _reason_text(read.get("error"), PROVIDER_REASON_MAX_TEXT_CHARS,
-                                tuple(secret for _name, values in classes for secret in values))
-            if text is not None:
-                details["provider_reason"] = {"message": text}
         safe = _template_rejection_details(
-            details, classes, reason=_TEMPLATE_EVALUATION_REASONS[read["outcome"]], warnings=warnings)
+            details, classes, reason=_TEMPLATE_EVALUATION_REASONS[read["outcome"]], warnings=warnings,
+            message=read.get("error") if report_errors else None)
         if report_errors and read.get("report_truncated"):
             safe["report_truncated"] = True
         telemetry = current_telemetry()
@@ -1676,6 +1734,8 @@ async def _evaluate_template(template: str, variables: dict | None, timeout: int
         if read.get("report_truncated"):
             body["report_truncated"] = True
     payload, redaction = _redact_template_reply(body, classes)
+    if report_errors:
+        _cut_reply_report(payload, "warnings")
     data = {"success": True, **payload}
     if redaction is not None:
         data["redaction"] = redaction
@@ -1688,7 +1748,8 @@ async def _test_condition(condition: Any, variables: dict | None) -> str:
     A non-admin token is refused by Core with ``unauthorized``; it is
     classified ``condition_test_admin_required``. Core's other refusals are
     classified per ``_CONDITION_REFUSAL_REASONS``, Core's message screened
-    under ``provider_reason``. The reply's template errors are screened.
+    under ``provider_reason``. The reply's template errors are screened
+    whole, then cut (R714-01).
     """
 
     classes = _template_secret_classes()
@@ -1705,12 +1766,14 @@ async def _test_condition(condition: Any, variables: dict | None) -> str:
         if code not in _CONDITION_REFUSAL_REASONS:
             raise
         raise HomeAssistantApiError(details={
-            **_template_rejection_details(error.details, classes, reason=_CONDITION_REFUSAL_REASONS[code]),
+            **_template_rejection_details(error.details, classes, reason=_CONDITION_REFUSAL_REASONS[code],
+                                          message=getattr(error, CONDITION_REFUSAL_MESSAGE, None)),
             "provider_error_code": code}) from None
     body: dict[str, Any] = {"condition_result": read["result"], "warnings": read["template_errors"]}
     if read.get("report_truncated"):
         body["report_truncated"] = True
     payload, redaction = _redact_template_reply(body, classes)
+    _cut_reply_report(payload, "warnings")
     data = {"success": True, **payload}
     if redaction is not None:
         data["redaction"] = redaction

@@ -706,6 +706,9 @@ SANITIZER_SITES = {
     # the listeners at the one reply exit (same family as get_blueprint's reply: Core
     # content shown to the caller, not a log line).
     ("tools/compatibility.py", "_redact_template_reply", "sanitize_untrusted_data"): (1, "analysis"),
+    # HAMCP-710 (R714-01): render_template's failure-path warnings, screened whole
+    # before the cut (same family: Core content shown to the caller).
+    ("tools/compatibility.py", "_template_rejection_details.screened", "sanitize_untrusted_data"): (1, "analysis"),
     ("tools/governance.py", "_identifier_is_safe", "sanitize_untrusted_data"): (1, "identifier"),
     ("trace_normalization.py", "fetch_normalized_trace_list", "sanitize_untrusted_data"): (1, "analysis"),
     ("trace_normalization.py", "sanitize_trace_detail", "sanitize_untrusted_data"): (1, "analysis"),
