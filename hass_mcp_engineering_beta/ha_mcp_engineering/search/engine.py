@@ -109,6 +109,15 @@ DEFAULTS = {
     "include_hidden": True, "limit": 10, "offset": 0, "per_domain_limit": None,
     "query": None, "result_fields": None, "search_types": None, "state_filter": None,
 }
+# HAMCP-700: the closed data providers a reply can name, in reply order.
+# ``direct_ha_api`` is Home Assistant Core through the request's
+# ``CoreReadSession``; ``mounted_configuration`` is the add-on's read-only
+# configuration mount (the configuration files and the stored config-entry
+# options). A reply names only the ones its call reached.
+DIRECT_HA_API = "direct_ha_api"
+MOUNTED_CONFIGURATION = "mounted_configuration"
+DATA_PROVIDERS = (DIRECT_HA_API, MOUNTED_CONFIGURATION)
+
 _STRINGS = frozenset({"area_filter", "domain_filter", "query", "state_filter"})
 _STRING_LISTS = frozenset({"fields", "result_fields", "search_types"})
 _FLAGS = frozenset({"exact_match", "group_by_domain", "include_config", "include_hidden"})
@@ -398,8 +407,10 @@ async def search(arguments: Any, *, session_factory: SessionFactory,
     ``config_reader`` reads the mounted configuration files
     (:func:`config_files.read_bodies` with its secrets bound); ``report``,
     when given, receives ``config_bodies`` (True when an automation or script
-    body was searched from the files) and ``config_files`` (the closed audit
-    summary, when automations or scripts were requested).
+    body was searched from the files), ``config_files`` (the closed audit
+    summary, when automations or scripts were requested) and, on success and
+    on refusal alike, ``data_providers``: the providers in
+    :data:`DATA_PROVIDERS` this call reached, in that order (HAMCP-700).
     """
 
     call = parse_call(arguments)
@@ -411,8 +422,29 @@ async def search(arguments: Any, *, session_factory: SessionFactory,
         warnings.append(WARNING_ENTITY_SKIPPED)
     if call.config_skipped:
         warnings.append(WARNING_CONFIG_SKIPPED)
+    used: set = set()
+    try:
+        return await _search(call, entity, config, reasons, warnings, used,
+                             session_factory=session_factory, known_secrets=known_secrets,
+                             config_reader=config_reader, options_reader=options_reader,
+                             report=report, monotonic=monotonic)
+    finally:
+        if report is not None:
+            report["data_providers"] = [name for name in DATA_PROVIDERS if name in used]
+
+
+async def _search(call, entity, config, reasons: Reasons, warnings: list, used: set, *,
+                  session_factory: SessionFactory, known_secrets: tuple,
+                  config_reader: Callable[[], Any] | None,
+                  options_reader: Callable[[], Any] | None,
+                  report: dict | None, monotonic: Callable[[], float]) -> dict:
+    """:func:`search` after parsing; records each provider it reaches in ``used``."""
+
     try:
         session = session_factory(reads_for(entity, config))
+        # A session is opened only under the request's Core lease; every
+        # search reads at least ``states`` through it.
+        used.add(DIRECT_HA_API)
         sources: dict = {}
         for name in reads_for(entity, config):
             if c.READS[name].shape == "rows":
@@ -429,9 +461,13 @@ async def search(arguments: Any, *, session_factory: SessionFactory,
         if config is not None:
             files = None
             if any(search_type in config.search_types for search_type in configs.FILE_TYPES):
+                if config_reader is not None:
+                    used.add(MOUNTED_CONFIGURATION)
                 files = await _read_files(config_reader)
             options = None
             if "helper" in config.search_types:
+                if options_reader is not None:
+                    used.add(MOUNTED_CONFIGURATION)
                 options = await _read_options(options_reader)
             config_outcome = await configs.search_configs(
                 config, states=states, sources=sources, reader=session,

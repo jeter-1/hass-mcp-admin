@@ -96,9 +96,10 @@ class DeclarationTests(unittest.TestCase):
                           "engineering", (), False))
 
     def test_the_provider_names_and_disclosure_value_are_closed(self):
-        # B5: one closed provider name; D-5: one disclosure value.
+        # B5: one closed provider name; D-5: one disclosure value. HAMCP-700:
+        # no upstream_read_gateway; the reply names only what its call reached.
         self.assertEqual(search_module.DATA_PROVIDERS,
-                         ("direct_ha_api", "upstream_read_gateway", "mounted_configuration"))
+                         ("direct_ha_api", "mounted_configuration"))
         self.assertEqual(search_module.CONFIG_BODIES, "files_as_saved")
         # Q24 a: the catalog row names the same closed providers as the reply.
         from ha_mcp_engineering.capabilities import BETA_NATIVE_CAPABILITIES

@@ -4427,7 +4427,7 @@
      "purpose_binding": "native-search-read-v1",
      "admission": "Engineering-native (BETA_NATIVE ha_search); static Core route with the four search.core_contracts profiles, and core.dashboard_configuration_read when dashboards are searched (HAMCP-447), under the request's Core lease; automation and script bodies from the read-only configuration mount (search.core_contracts.CONFIG_FILES, routes.STATIC_TOOL_MOUNTED_SOURCES; no Core API call, HAMCP-537); flow-helper rows from the config_entries Core read (HAMCP-643); no delegated ha_mcp__ha_search, no ha-mcp request and no fallback",
      "completeness": "partial",
-     "detail": "Entity search (name, domain, area, state) and automation, script, scene, helper and dashboard configuration search in one call; 9.2.0 ha_search schema plus the search_types sentence; limit/offset paging; partial and partial_reasons report unsearched, truncated, filtered or unavailable sources; an unreadable source refuses instead of returning an empty result. Automation and script bodies are the configuration files as saved (metadata config_bodies files_as_saved when they were read), scenes are matched from Core state attributes, and flow helpers are native rows from the config_entries read that match by title or by the screened stored options (match_in_config for an options match only; a withheld value never matches; no options text in the row) and disclose not_searched helper_domain_scope (always: flow helpers outside the 17 searched domains are not searched), read_failed, body_source_failed, body_not_read or body_numeric_query (HAMCP-643).",
+     "detail": "Entity search (name, domain, area, state) and automation, script, scene, helper and dashboard configuration search in one call; 9.2.0 ha_search schema plus the search_types sentence; limit/offset paging; partial and partial_reasons report unsearched, truncated, filtered or unavailable sources; an unreadable source refuses instead of returning an empty result. Automation and script bodies are the configuration files as saved (metadata config_bodies files_as_saved when they were read), scenes are matched from Core state attributes, and flow helpers are native rows from the config_entries read that match by title or by the screened stored options (match_in_config for an options match only; a withheld value never matches; no options text in the row) and disclose not_searched helper_domain_scope (always: flow helpers outside the 17 searched domains are not searched), read_failed, body_source_failed, body_not_read or body_numeric_query (HAMCP-643). Reply metadata data_providers names only the providers the call reached: direct_ha_api once the Core read session opens, and mounted_configuration once an automation or script file read or the flow-helper stored-options read starts; a call refused before any read names none, and untrusted_upstream_content is not set (HAMCP-700).",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/search.py",
@@ -7462,7 +7462,7 @@
  },
  "inventory": {
   "tool_catalog": {
-   "fingerprint": "692f1f5c50a268c3907eed267c1b115ddad4c10e5dec7fdbb0ce806d8074bf10",
+   "fingerprint": "24922cea1dc0c382e135f386437a58585319251f2b4d1ca3ab8640e6bc8f35f9",
    "items": {
     "adapter:ha-mcp-8.4.3-platform-apps-v1": "c96ec4d8b2f2fc06",
     "adapter:ha-mcp-8.4.3-platform-health-v1": "73c2eb69c76e7f2b",
@@ -7641,7 +7641,7 @@
     "native:get_unregistered_entities": "0900bfb5774b2aa4",
     "native:ha_config_get_yaml": "594ebb1d9ca70f61",
     "native:ha_get_skill_guide": "1a18249c2100e15f",
-    "native:ha_search": "08aba51fa207ceff",
+    "native:ha_search": "52061db6706c973d",
     "native:handoff_generation": "01d8285c81515dd3",
     "native:incident_correlation": "967ad9c01aee32bb",
     "native:inspect_governance_record": "1ab18bfa64e9988d",
@@ -7742,7 +7742,7 @@
    }
   },
   "provider_registry": {
-   "fingerprint": "5ef5a0f4b8d6b55bea84bd0d783cd4983d7410c3372bb063a96c92fa1cee0ab7",
+   "fingerprint": "409566cdbb37b15da194ca54f14c41f343374d5c8ab324f60778845294fde8b9",
    "items": {
     "analytical_policy:automation_reliability_analysis": "94c8a4aabfe06038",
     "analytical_policy:automation_reliability_batch_analysis": "7233c3d17334b3e6",
@@ -7849,7 +7849,7 @@
     "provider_matrix:ha_get_integration": "2957899469f2bc3a",
     "provider_matrix:ha_get_skill_guide": "2560e00de958aedd",
     "provider_matrix:ha_get_system_health": "a1ce0ad9dd644c25",
-    "provider_matrix:ha_search": "e3b45f9256c2ecbe",
+    "provider_matrix:ha_search": "103d13dc3595ba24",
     "provider_matrix:handoff_generation": "a09ba7747e029885",
     "provider_matrix:incident_correlation": "333171d6247e731f",
     "provider_matrix:list_areas": "8f0fa6b1d409eabd",
