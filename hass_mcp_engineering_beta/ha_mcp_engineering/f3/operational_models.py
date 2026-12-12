@@ -610,6 +610,18 @@ def provider_arguments(
     raise ValueError("unknown operational operation")
 
 
+def reload_lock_key(target_id: str) -> str:
+    """Return the lock key for one controlled reload target.
+
+    HAMCP-712: Core mints config entry ids as upper-case ULIDs while the
+    lock namespace is lower-case only.  Fold case here, for the lock, the
+    manual-review hold and the legacy conflict path alike; the provider still
+    receives Core's exact id.  Keys already lower-case stay byte-identical.
+    """
+
+    return f"reload:{target_id.lower()}"
+
+
 def operational_escalation_policy(
     operation: str, target_id: str
 ) -> tuple[tuple[str, ...], int]:
@@ -625,7 +637,7 @@ def operational_escalation_policy(
             and not is_config_entry_id(target_id)
         ):
             raise ValueError("reload target is invalid")
-        keys = (f"reload:{target_id}",)
+        keys = (reload_lock_key(target_id),)
     elif operation == RESTART_ADDON:
         if not _SLUG.fullmatch(target_id):
             raise ValueError("add-on target is invalid")
@@ -948,4 +960,5 @@ __all__ = [
     "validate_prepared_operational_authority",
     "operational_escalation_policy",
     "operational_policy_expectation_is_valid",
+    "reload_lock_key",
 ]
