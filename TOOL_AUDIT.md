@@ -2,6 +2,35 @@
 
 Date: 2026-07-10
 
+## Overview fields and opt-in entity rows (2.17.0 build, HAMCP-684)
+
+2.17.0 (plan D2 "nothing lost"; D12 J3 for `search/core_reads.py`) widens
+the native `get_overview`; the delegated `ha_get_overview` still stays until
+the release's retirement row. It reads nothing new: the same sends under the
+same lease row. Added:
+- `system_info.state`, Core's run state from `get_config` (for example
+  `RUNNING`); unreadable or absent is `null`, named `core_config.state`.
+- `area_analysis[].name`, the area registry name, sanitized; unreadable is
+  `null`, named `area_registry.name`, and the area is kept.
+- `repairs[].learn_more_url`, Core's link for the issue (an optional row
+  field: an issue without it is not drift, and `list_repairs` still never
+  returns it).
+- `include_entities` (a JSON boolean, opt-in, default false): one page of
+  `entities` rows (`entity_id`, `friendly_name`, null when the entity has
+  none, and `state`) in entity_id order, with `limit` and `cursor`, the
+  overview repeated above each page. `domains` (comma-separated, at most
+  100) keeps only those domains' entity rows; the counts still cover every
+  domain. A cursor is bound to the `domains` and the entity set: another
+  `domains` is `query_mismatch`, a changed set `list_continuity_broken`.
+  `domains` or a `cursor` without `include_entities` is refused as
+  `invalid_arguments` before any read. No other attribute is returned, and
+  the registry `name` ha-mcp adds when it differs stays withheld
+  (`domain_stats.entities.name`).
+
+A call without the new arguments returns the old reply plus the three
+fields above; at every cap (100 domains, 100 areas, 50 repairs, 64 update
+ids) the measured reply is 49,163 of 55,904 characters.
+
 ## Blueprint used_by and the confined blueprint reader (2.17.0 build, HAMCP-686)
 
 2.17.0 (plan D2 "nothing lost", ruling 5, the cautious option) widens the

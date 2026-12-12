@@ -501,9 +501,9 @@ ROW_FIELDS = MappingProxyType({
     "dashboard_resources": MappingProxyType({"id": STR, "type": STR, "url": STR}),
     "dashboard_resource_mode": MappingProxyType({"resource_mode": STR}),
     # HAMCP-591 C8 and HAMCP-599: only the version, location name, time zone
-    # and language leave ``get_config``.
+    # and language leave ``get_config``; HAMCP-684 adds Core's ``state``.
     "core_config": MappingProxyType({"version": STR, "location_name": STR, "time_zone": STR,
-                                     "language": STR}),
+                                     "language": STR, "state": STR}),
     # HAMCP-645: kept whole; the native projections check every field they return.
     "config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
     "helper_config_entries": MappingProxyType({"domain": STR, "title": STR, "state": STR}),
@@ -516,6 +516,8 @@ ROW_FIELDS = MappingProxyType({
         "issue_id": STR, "domain": STR, "severity": OPTIONAL_STR, "translation_key": OPTIONAL_STR,
         "ignored": BOOL, "dismissed_version": OPTIONAL_STR, "is_fixable": OPTIONAL_BOOL,
         "breaks_in_ha_version": OPTIONAL_STR, "created": STR, "issue_domain": OPTIONAL_STR,
+        # HAMCP-684: get_overview keeps it; list_repairs' projection does not.
+        "learn_more_url": OPTIONAL_STR,
     }),
 })
 # Core 2026.11 removed ``has_entity_name`` from the registry wire dicts
@@ -527,6 +529,10 @@ OPTIONAL_FIELDS = MappingProxyType({
     "entity_registry": frozenset({"has_entity_name", "next_name_part"}),
     "device_registry": frozenset({"manufacturer", "model", "next_name_part"}),
     "dashboard_resources": frozenset({"id"}),
+    # HAMCP-684: only get_overview returns it; Core 2026.12.2 sends it on
+    # every issue (repairs/websocket_api.py 96-119), but an issue without it
+    # is not drift for list_repairs, which never returns it.
+    "repair_issues": frozenset({"learn_more_url"}),
 })
 # Rows whose reply is reduced to the fields above; the others keep every field.
 WHOLE_ROWS = frozenset({

@@ -103,8 +103,11 @@ counts, repairs, update_available only"; ``ha_get_overview`` stays until
 sheet B1), entity counts by domain
 (with the ``unavailable`` and ``unknown`` counts), entity counts by registry
 area, the active repair issues and the ``update.*`` entities that are
-``on``. No URL, entity name, state text or attribute is returned; ``OVERVIEW_WITHHELD`` names the twin's fields it
-does not return. It is one reply, not a paged list.
+``on``. HAMCP-684 adds the area name, Core's ``state``, a repair's
+``learn_more_url`` and, opt-in (``include_entities``), each entity's id,
+friendly name and state as paged rows. No base URL is returned;
+``OVERVIEW_WITHHELD`` names the twin's fields it does not return. Without
+``include_entities`` it is one reply, not a paged list.
 """
 
 from __future__ import annotations
@@ -146,13 +149,18 @@ MAX_UPDATE_IDS = 64
 REPAIR_SEVERITIES = frozenset({"critical", "error", "warning"})
 # The twin's ``ha_get_overview`` fields ``get_overview`` does not return
 # (sheet B1 and C8; design section 14.5).
+# HAMCP-684: the area name, the system state, a repair's learn_more_url and
+# the entities of each domain (opt-in ``include_entities``, paged, without
+# the registry ``name`` the twin adds when it differs) are returned.
 OVERVIEW_WITHHELD = (
-    "ai_insights", "area_analysis.domains", "area_analysis.name", "domain_stats.entities",
-    "domain_stats.states_summary", "domain_stats.truncated", "ha_mcp_update", "pagination",
-    "repairs.learn_more_url", "repairs.translation_placeholders", "system_info.base_url",
-    "system_info.state",
+    "ai_insights", "area_analysis.domains", "domain_stats.entities.name", "domain_stats.states_summary",
+    "ha_mcp_update", "pagination", "repairs.translation_placeholders", "system_info.base_url",
     "system_summary.filtered_domains", "system_summary.total_services",
 )
+# HAMCP-684: ``domains`` selects the entity rows by domain, comma separated
+# (ha-mcp 9.2.0 ``ha_get_overview`` ``domains``, "light,sensor"), at most
+# ``MAX_OVERVIEW_DOMAINS``.
+OVERVIEW_DOMAINS = re.compile(r"[a-z0-9_]{1,64}(?:,[a-z0-9_]{1,64}){0,%d}\Z" % (MAX_OVERVIEW_DOMAINS - 1))
 
 ALLOWED_LIST_ARGUMENTS = frozenset({"limit", "cursor"})
 # A label id is Core ``slugify`` output; a category id is a ULID. A stored id
@@ -559,8 +567,10 @@ OVERVIEW = ListContract(
     profile="overview-read-v2",
     reads=_OVERVIEW_READS,
     requirements=core.requirements_for(_OVERVIEW_READS),
-    row_key="",
-    identity="",
+    # HAMCP-684: the opt-in entity rows; without ``include_entities`` the
+    # reply has no row list.
+    row_key="entities",
+    identity="entity_id",
     partial_reasons=frozenset({
         "malformed_rows",           # Core rows or issues without a usable id were dropped
         "duplicate_rows",           # rows or issues claiming one identity were dropped
@@ -575,7 +585,8 @@ OVERVIEW = ListContract(
         "redacted_by_policy",
         "truncated_text",
     }),
-    paged=False,
+    filters=(Filter("include_entities", BOOLEAN, False, boolean=True),
+             Filter("domains", OVERVIEW_DOMAINS, False)),
 )
 CONTRACTS = {contract.name: contract for contract in (
     LABELS, CATEGORIES, GROUPS, SCENES, HELPERS, DASHBOARD_RESOURCES, ASSISTANT_EXPOSURE, ASSISTANT_EXPOSURE_LIST, ZONES, TODO_LISTS,

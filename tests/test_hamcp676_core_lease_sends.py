@@ -27,6 +27,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 import tests.test_hamcp591_native_helper_list as helper_suite  # noqa: E402
 import tests.test_hamcp591_native_overview as overview_suite  # noqa: E402
+import tests.test_hamcp684_overview as overview_fields_suite  # noqa: E402
 import tests.test_hamcp645_native_reads as reads_suite  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.profiles import CORE_RUNTIME_CAPABILITY_PROFILES  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
@@ -218,6 +219,28 @@ class OverviewCaps(LeaseGuard, overview_suite.CapTests):
 
 
 class OverviewTool(LeaseGuard, overview_suite.ToolTests):
+    TOOL = "get_overview"
+
+
+# HAMCP-684: the area name, state, learn_more_url and the opt-in entity pages
+# read nothing new; every send stays in the overview's lease.
+class OverviewAreaNames(LeaseGuard, overview_fields_suite.AreaNameTests):
+    TOOL = "get_overview"
+
+
+class OverviewCoreState(LeaseGuard, overview_fields_suite.CoreStateTests):
+    TOOL = "get_overview"
+
+
+class OverviewLearnMore(LeaseGuard, overview_fields_suite.LearnMoreUrlTests):
+    TOOL = "get_overview"
+
+
+class OverviewEntityPages(LeaseGuard, overview_fields_suite.EntityPageTests):
+    TOOL = "get_overview"
+
+
+class OverviewRefusals(LeaseGuard, overview_fields_suite.RefusalTests):
     TOOL = "get_overview"
 
 
