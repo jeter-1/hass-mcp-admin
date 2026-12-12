@@ -277,11 +277,12 @@ class BlueprintCore920Tests(unittest.IsolatedAsyncioTestCase):
 
     asyncSetUp = core_continuity.CoreContinuityTests.asyncSetUp
     runtime = core_continuity.CoreContinuityTests.runtime
-    assert_admitted = core_continuity.CoreContinuityTests.assert_admitted
+    assert_capability_check_base = (
+        core_continuity.CoreContinuityTests.assert_capability_check_base)
 
     async def test_blueprint_read_retains_core_authority_and_expiry_fence(self):
         core, _ = await self.runtime()
-        self.assert_admitted(core)
+        self.assert_capability_check_base(core)
         g, t = await gateway_920(core_runtime=core)
         original = t.execute_read
 

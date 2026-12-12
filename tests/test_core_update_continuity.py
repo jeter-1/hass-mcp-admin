@@ -27,7 +27,11 @@ from support import ha_mcp_920_receipts
 from support.core_gate import reconcile_through_gate
 from support.core_signed_reference_required import signed_reference_required
 
+from ha_mcp_engineering.ha_core_readmission.profiles import CORE_CAPABILITY_PROFILES
+
 STATE_RECEIPT = "r19-state"
+# HAMCP-710: capability checks admit it wherever a fresh registry is current.
+TEMPLATE_CONDITION = "core.template_condition"
 STATE_ARGUMENTS = ha_mcp_920_receipts.receipt(STATE_RECEIPT)[0]
 
 
@@ -84,6 +88,27 @@ class CoreContinuityTests(unittest.IsolatedAsyncioTestCase):
         health = runtime.health_snapshot()
         self.assertEqual(sum(p["disposition"].startswith("admitted_")
                              for p in health["authority_profiles"]), count, health)
+        self.assertEqual(health["fallback_count"], 0)
+
+    def assert_capability_check_base(self, runtime):
+        """The plain runtime when borrowed without this class's decorator.
+
+        Callers that reuse ``asyncSetUp`` and ``runtime()`` but not ``setUp``
+        run with the production (empty) exclusion set. There, capability checks
+        also admit HAMCP-710's ``core.template_condition``, which the probe
+        evidences beside ``core.template_semantics``. Nothing else is added:
+        no typed, dashboard-save or other runtime-only profile.
+        """
+        health = runtime.health_snapshot()
+        admitted = {p["capability_id"]: p for p in health["authority_profiles"]
+                    if p["disposition"].startswith("admitted_")}
+        self.assertEqual(set(admitted), {p.capability_id for p in CORE_CAPABILITY_PROFILES}
+                         | {TEMPLATE_CONDITION}, health)
+        condition = admitted[TEMPLATE_CONDITION]
+        self.assertEqual((condition["disposition"], condition["authority_source"],
+                          condition["reason_code"]),
+                         ("admitted_compatible", "verified_compatibility",
+                          "verified_capability_checks"))
         self.assertEqual(health["fallback_count"], 0)
 
     def next_journal(self, *, entries=None, revocations=None):
