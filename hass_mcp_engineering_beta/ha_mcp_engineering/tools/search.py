@@ -148,12 +148,12 @@ async def ha_search(arguments: Any) -> str:
     metadata = _metadata()
 
     async def action():
-        if not native_search_policy_allows_read():
-            raise GovernanceError(ErrorCode.PROVIDER_PROHIBITED)
-        engine.parse_call(arguments)
-        runtime = SEARCH.require()
         report: dict = {}
         try:
+            if not native_search_policy_allows_read():
+                raise GovernanceError(ErrorCode.PROVIDER_PROHIBITED)
+            engine.parse_call(arguments)
+            runtime = SEARCH.require()
             reply = await engine.search(
                 arguments, session_factory=runtime.session_factory,
                 known_secrets=runtime.known_secrets, config_reader=runtime.config_reader(),
@@ -161,7 +161,8 @@ async def ha_search(arguments: Any) -> str:
                 report=report,
             )
         finally:
-            # A refusal names what the call reached before it was refused.
+            # A refusal names what the call reached before it was refused, in
+            # the reply and the audit alike, from the first check on.
             used = list(report.get("data_providers", ()))
             metadata["data_providers"] = used
             telemetry = current_telemetry()

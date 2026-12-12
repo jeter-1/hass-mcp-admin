@@ -185,6 +185,24 @@ class AuditAttributionTests(w6.NativeBase):
                 self.assertEqual(result["metadata"]["data_providers"], expected)
                 self.assertEqual(record["analysis_summary"]["data_providers"], expected)
 
+    async def test_a_refusal_audits_what_the_reply_names(self):
+        # Cursor r1 HAMCP700-R1: the audit summary matches the reply on every
+        # exit that enters ha_search, not only on success.
+        arguments = {"query": "kitchen", "search_types": ["automation"]}
+        states, self.values["states"] = self.values["states"], HomeAssistantApiError("synthetic states failure")
+        result, _, record, _ = await self.post(arguments)
+        self.assertIs(result["success"], False, result)
+        self.assertEqual(result["metadata"]["data_providers"], CORE)
+        self.assertEqual(record["analysis_summary"]["data_providers"], CORE)
+        self.values["states"] = states
+        for patcher in (patch.object(search_module, "native_search_policy_allows_read", return_value=False),
+                        patch.multiple(search_module.SEARCH, session_factory=None)):
+            with self.subTest(patcher=patcher), patcher:
+                result, _, record, _ = await self.post(arguments)
+                self.assertIs(result["success"], False, result)
+                self.assertEqual(result["metadata"]["data_providers"], [])
+                self.assertEqual(record["analysis_summary"]["data_providers"], [])
+
 
 
 if __name__ == "__main__":
