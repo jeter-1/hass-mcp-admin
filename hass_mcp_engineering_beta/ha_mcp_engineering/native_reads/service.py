@@ -21,13 +21,14 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
+import time
 from typing import Any, Callable, Iterable
 
 from .. import paging
 from ..errors import GovernanceError
 from ..incident_logs.cursor import CursorCodec
 from ..sanitization import MAX_REDACTION_CATEGORIES, TRUNCATION_SUFFIX, ReferenceMarkerRegistry, sanitize_untrusted_data
-from ..search import config_files, core_contracts as core
+from ..search import core_contracts as core
 from ..search.core_reads import INVALID, iso
 from ..search.entities import effective_device_area_id, effective_entity_area_id
 from . import contracts as c
@@ -532,19 +533,17 @@ _OPTIONS_SOURCE = "stored_options"
 
 def _yaml_helpers(results, session) -> tuple[dict[str, list], set[str]]:
     """The YAML helpers of each read domain and their reasons, recorded in
-    ``session.sources`` as the ``configuration_files`` source."""
+    ``session.sources`` as the ``configuration_files`` source. A failed
+    domain's reason is the reader's closed ``error_code``."""
 
     items: dict[str, list] = {}
     reasons: set[str] = set()
     failed = []
-    for helper_type, result in results:
-        if type(result) is not config_files.YamlPathResult:
-            found, own = [], {"configuration_files_unavailable"}
-        else:
-            found, own = project_yaml_helpers(helper_type, result)
+    for helper_type, outcome in results:
+        found, own = project_yaml_helpers(helper_type, outcome)
         if "configuration_files_unavailable" in own:
-            failed.append(result.cause if type(result) is config_files.YamlPathResult
-                          and type(result.cause) is str else "read_failed")
+            code = outcome.get("error_code") if type(outcome) is dict else None
+            failed.append(code if type(code) is str and c.YAML_READ_FAILURE.fullmatch(code) else "read_failed")
         items[helper_type] = found
         reasons |= own
     status = (core.UNAVAILABLE if results and len(failed) == len(results)
@@ -557,23 +556,27 @@ def _yaml_helpers(results, session) -> tuple[dict[str, list], set[str]]:
     return items, reasons
 
 
-async def _read_yaml(yaml_reader, helper_types, known_secrets: tuple) -> list[tuple[str, Any]]:
-    """``(type, result)`` for each YAML domain, read in one worker thread
-    (the reader is blocking); a domain whose read raised has no result."""
+async def _read_yaml(yaml_reader, helper_types, known_secrets: tuple,
+                     clock: Callable[[], float]) -> list[tuple[str, Any]]:
+    """``(type, outcome)`` for each YAML domain, read one after another
+    through ``yaml_reader`` (``search.config_files.read_native_yaml_path``,
+    each read bounded by its own deadline). No read starts once the domains
+    have taken ``contracts.YAML_PHASE_SECONDS``; a domain not read is the
+    failure ``yaml_phase_deadline``, and one whose read raised has no
+    outcome."""
 
-    def read_all() -> list[tuple[str, Any]]:
-        results = []
-        for helper_type in helper_types:
-            try:
-                results.append((helper_type, yaml_reader(yaml_path=helper_type, known_secrets=known_secrets)))
-            except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
-                results.append((helper_type, None))
-        return results
-
-    try:
-        return await asyncio.to_thread(read_all)
-    except Exception:  # noqa: BLE001 - fail closed
-        return [(helper_type, None) for helper_type in helper_types]
+    results: list[tuple[str, Any]] = []
+    began = clock()
+    for helper_type in helper_types:
+        if clock() - began >= c.YAML_PHASE_SECONDS:
+            results.append((helper_type, {"success": False, "error_code": "yaml_phase_deadline"}))
+            continue
+        try:
+            reply = await yaml_reader(helper_type, known_secrets)
+        except Exception:  # noqa: BLE001 - fail closed; the reader logs its causes.
+            reply = None
+        results.append((helper_type, reply[0] if type(reply) is tuple and len(reply) == 3 else None))
+    return results
 
 
 async def _read_entry_options(options_reader, session) -> OptionsRead | None:
@@ -664,7 +667,8 @@ def _flow_index(registry) -> tuple[dict[str, list[str]], bool]:
 
 async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                        known_secrets: tuple, codec: CursorCodec, budget: int,
-                       yaml_reader: Callable[..., Any], options_reader: Callable[[], Any] | None) -> dict:
+                       yaml_reader: Callable[..., Any], options_reader: Callable[[], Any] | None,
+                       yaml_clock: Callable[[], float] = time.monotonic) -> dict:
     """One page of one helper type, of ``all``, or a closed ``contracts.refusal``.
 
     The session declares only ``contracts.helper_reads(helper_type)``. A
@@ -672,7 +676,8 @@ async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tup
     the registry is read; under ``all`` an unreadable list is the partial
     reason ``helper_source_unavailable`` and only every list unreadable
     refuses. A storage type's YAML helpers come from ``yaml_reader``
-    (``search.config_files.read_yaml_path``) per domain; a flow helper's
+    (``search.config_files.read_native_yaml_path``) per domain, within
+    ``contracts.YAML_PHASE_SECONDS`` on ``yaml_clock``; a flow helper's
     stored options from ``options_reader`` (D29) only with
     ``include_options``.
     """
@@ -732,7 +737,7 @@ async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tup
 
     yaml_types = c.YAML_HELPER_TYPES if every else tuple(t for t in c.YAML_HELPER_TYPES if t == helper_type)
     if yaml_types:
-        found, yaml_reasons = _yaml_helpers(await _read_yaml(yaml_reader, yaml_types, known_secrets), session)
+        found, yaml_reasons = _yaml_helpers(await _read_yaml(yaml_reader, yaml_types, known_secrets, yaml_clock), session)
         reasons |= yaml_reasons
         for yaml_type in yaml_types:
             helpers.extend(_Helper("yaml", yaml_type, item_id, name, state)

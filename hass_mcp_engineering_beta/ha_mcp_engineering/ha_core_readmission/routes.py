@@ -547,7 +547,7 @@ CORE_INDEPENDENCE_BASES = frozenset(
 # test pins it.  It is not a Core-independence entry and changes no Core
 # requirement: ha_search keeps its Core lease and CORE_REQUIREMENTS entry.
 # HAMCP-676: list_helpers reads YAML helpers from the same mounted files
-# (search.config_files.read_yaml_path); its lease row is unchanged.
+# (search.config_files.read_native_yaml_path); its lease row is unchanged.
 STATIC_TOOL_MOUNTED_SOURCES: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {"ha_search": ("config_files",), "list_helpers": ("config_files",)}
 )

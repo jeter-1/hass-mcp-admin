@@ -2557,8 +2557,9 @@ class SourceGuardTests(unittest.TestCase):
             # read_bodies stays search-only.
             "providers/core_dashboard.py",
             # HAMCP-676: list_helpers reads the YAML-defined helpers through
-            # the one reader; read_bodies stays search-only.
-            "native_reads/service.py", "tools/native_reads.py"})
+            # the reviewed native reader (read_native_yaml_path); read_bodies
+            # stays search-only.
+            "tools/native_reads.py"})
         self.assertEqual(callers, {"tools/search.py"})
 
     def test_closed_causes(self):

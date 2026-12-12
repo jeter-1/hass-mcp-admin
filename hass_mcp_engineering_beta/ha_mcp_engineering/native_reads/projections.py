@@ -200,27 +200,32 @@ def _yaml_name(conf: Any) -> tuple[str | None, str]:
     return name, "ok"
 
 
-def project_yaml_helpers(helper_type: str, result: Any) -> tuple[list[tuple[str, str | None, str]], set[str]]:
+def project_yaml_helpers(helper_type: str, outcome: Any) -> tuple[list[tuple[str, str | None, str]], set[str]]:
     """HAMCP-676: one YAML helper domain's ``(id, name, name_state)`` items
-    from a ``search.config_files.read_yaml_path`` result, and its reasons.
+    from a ``search.config_files.read_native_yaml_path`` outcome, and its
+    reasons.
 
-    Only the ids and names leave; every setting stays in the result. A
-    failed or unsanitized read is ``configuration_files_unavailable``; a
-    file, include or package not read is ``configuration_files_partial``.
-    A key that is not a slug, or an item that is not a mapping (or null, for
-    a keyed domain), is dropped (``malformed_rows``). A zone list item is
-    named by its 1-based position (``position-00001``), as Core gives a YAML
-    zone no id.
+    Only the ids and names leave; every setting stays in the outcome. Any
+    outcome but ``success`` with a well-typed sealed envelope (the reader
+    fails closed on a failed or unsanitized read) is
+    ``configuration_files_unavailable``; a file, include or package not read
+    is ``configuration_files_partial``. A key that is not a slug, or an item
+    that is not a mapping (or null, for a keyed domain), is dropped
+    (``malformed_rows``). A zone list item is named by its 1-based position
+    (``position-00001``), as Core gives a YAML zone no id.
     """
 
-    if result.outcome != "read" or result.sanitization_failed:
+    data = outcome.get("data") if type(outcome) is dict and outcome.get("success") is True else None
+    if (type(data) is not dict or type(data.get("not_read")) is not list
+            or type(data.get("limitations")) is not list
+            or not all(type(name) is str for name in (*data["not_read"], *data["limitations"]))):
         return [], {"configuration_files_unavailable"}
     reasons: set[str] = set()
-    if (set(result.not_read) & _YAML_INCOMPLETE
-            or any(limitation not in _YAML_WHOLE_LIMITATIONS for limitation in result.limitations)):
+    if (set(data["not_read"]) & _YAML_INCOMPLETE
+            or any(limitation not in _YAML_WHOLE_LIMITATIONS for limitation in data["limitations"])):
         reasons.add("configuration_files_partial")
-    value = result.value
-    if not result.found or value is None:
+    value = data.get("value")
+    if data.get("found") is not True or value is None:
         return [], reasons
     if helper_type == "zone":
         listed = value if type(value) is list else [value]

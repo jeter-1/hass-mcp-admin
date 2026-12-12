@@ -298,11 +298,12 @@ helpers come from `config_entries/get` with the fixed `type_filter`
 `config_entry_id` through the whole-row entity registry read; a custom
 helper integration appears only under `all`. YAML helpers of the `input_*`
 types, `timer`, `counter`, `schedule` and `zone` come from configuration.yaml,
-its includes and packages, through the one YAML reader
-(`search.config_files.read_yaml_path`) on the existing read-only mount, so
-`routes.STATIC_TOOL_MOUNTED_SOURCES` names `list_helpers` and the data
-providers are `direct_ha_api` and `mounted_configuration`; `all` makes up to
-ten mount reads. Only each YAML item's key and name are kept; a withheld name
+its includes and packages, through the reviewed native YAML reader
+(`search.config_files.read_native_yaml_path`) on the existing read-only
+mount, so `routes.STATIC_TOOL_MOUNTED_SOURCES` names `list_helpers` and the
+data providers are `direct_ha_api` and `mounted_configuration`; `all` makes
+up to ten mount reads, one after another, and starts none after 10 seconds
+(`yaml_phase_deadline`). Only each YAML item's key and name are kept; a withheld name
 is null and the result partial. The opt-in `include_options` returns a
 config-flow helper's stored options through the D29 stored-options reader,
 withheld values as null. The schema is `helper-list-v2`, rows are keyed by
