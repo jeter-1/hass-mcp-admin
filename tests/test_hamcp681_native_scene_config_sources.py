@@ -357,6 +357,16 @@ class YamlLookupTests(SceneBase):
         # Codex R1-01: a scene read still running when YAML_PHASE_SECONDS
         # ends is abandoned and the read refuses, closed; its late result,
         # carrying a canary, never reaches the refusal. A fast read still finds.
+        # Codex r2: on Core's 401 the refusal is admin_required, as for a 401
+        # with no YAML scene.
+        for status, refusal in ((404, "sources_unavailable"), (401, "admin_required")):
+            with self.subTest(status=status):
+                await self.blocked_read(status, refusal)
+
+    async def blocked_read(self, status, refusal):
+        self.values[ROUTE] = ExpectedHttpStatus(status)
+        self.yaml_reads = []
+        self.scene_yaml = yaml_result()
         canary = "synthetic-late-scene-canary"
         release, finished = threading.Event(), threading.Event()
         raw = self.raw_yaml
@@ -385,8 +395,9 @@ class YamlLookupTests(SceneBase):
                 elapsed = time.monotonic() - began
         finally:
             release.set()
+            self.raw_yaml = raw
         self.assertLess(elapsed, 2.5)
-        self.assertRefused("sources_unavailable", error)
+        self.assertRefused(refusal, error)
         [files] = [record for record in records if record["source"] == "configuration_files"]
         self.assertEqual((files["status"], files["reason"]), (core.UNAVAILABLE, "yaml_phase_deadline"))
         self.assertEqual(self.yaml_reads, [("scene", (SECRET, ID_SECRET))])
@@ -395,10 +406,10 @@ class YamlLookupTests(SceneBase):
         await asyncio.sleep(0)
         for text in (str(error.exception), repr(getattr(error.exception, "details", None)), json.dumps(records)):
             self.assertNotIn(canary, text)
-        self.raw_yaml = raw
         self.scene_yaml = yaml_result([yaml_scene()])
         reply = await self.run_read()
         self.assertEqual((reply["source"], reply["name"]), ("configuration_files", "Synthetic YAML scene"))
+        self.assertEqual("stored_config_admin_required" in reply["partial_reasons"], status == 401)
 
     async def test_a_malformed_reader_outcome_is_unavailable(self):
         envelope = {"found": True, "value": [yaml_scene()], "not_read": [], "limitations": []}
