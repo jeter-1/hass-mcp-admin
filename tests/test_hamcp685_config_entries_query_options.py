@@ -124,6 +124,8 @@ class QueryTests(EntryBase):
         self.values[ENTRIES][3]["title"] = 7
         self.assertEqual(self.ids(await self.run_list(query="synthetic_other")), ["01SYNTHD"])
         self.assertEqual(self.ids(await self.run_list(query="7")), [])
+        # A drifted title is the INVALID sentinel; its text is never matched.
+        self.assertEqual(self.ids(await self.run_list(query="invalid")), [])
 
     async def test_the_query_combines_with_the_other_filters(self):
         self.assertEqual(self.ids(await self.run_list(query="weather", domain="synthetic_zwave")), ["01SYNTHC"])

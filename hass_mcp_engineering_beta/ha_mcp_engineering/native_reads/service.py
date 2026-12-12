@@ -1322,7 +1322,8 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
 
 def _query_matches(row: Any, query: str) -> bool:
     # ha-mcp 9.2.0 ``_filter_by_query`` with ``exact_match``: the stripped,
-    # lower-cased query is a substring of the lower-cased domain or title.
+    # lower-cased query is a substring of the lower-cased domain or title. A
+    # blank query is a substring of every text, so it keeps every entry.
     return any(query in (text.lower() if type(text) is str else "")
                for text in (row.get("domain"), row.get("title")))
 
@@ -1380,7 +1381,7 @@ async def list_config_entries(request: c.ListRequest, *, session_factory: Callab
             if (domain is None or row.get("domain") == domain)
             and (wanted_state is None or row.get("state") == wanted_state)
             and (wanted_entry is None or entry_id == wanted_entry)
-            and (not query or _query_matches(row, query))]
+            and _query_matches(row, query)]
     options = None
     if include_options and rows and options_reader is not None:
         options = await _read_entry_options(options_reader, session)
