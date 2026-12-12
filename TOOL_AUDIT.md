@@ -405,9 +405,9 @@ refused if still running at 10 seconds) on the existing read-only mount, so
 `mounted_configuration`. One item of the exact id is returned with `source`
 `configuration_files` and no hash; partial `stored_config_admin_required`
 when the stored read was refused, `configuration_files_partial` when a file
-was not read. With no YAML scene of the id, a refused token is the new
-classified refusal `admin_required` (the description says the stored read
-is admin only), and a 404 is `not_found` when every file was read. Two items
+was not read. With no YAML scene of the id and every file read, a refused
+token is the new classified refusal `admin_required` (the description says
+the stored read is admin only), and a 404 is `not_found`. Two items
 of the id, a shape Core would not load, or no match with a file unread are
 `sources_unavailable`. A YAML scene without an `id` cannot be looked up. The
 schema is `scene-config-v2`. The lease row is unchanged (no new Core

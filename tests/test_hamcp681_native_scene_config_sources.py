@@ -357,9 +357,10 @@ class YamlLookupTests(SceneBase):
         # Codex R1-01: a scene read still running when YAML_PHASE_SECONDS
         # ends is abandoned and the read refuses, closed; its late result,
         # carrying a canary, never reaches the refusal. A fast read still finds.
-        # Codex r2: on Core's 401 the refusal is admin_required, as for a 401
-        # with no YAML scene.
-        for status, refusal in ((404, "sources_unavailable"), (401, "admin_required")):
+        # Codex r2 asked for the 401 case too. Cursor r1 C1-01: an unfinished
+        # read never says the files hold no scene, so a 401 is also
+        # sources_unavailable, never admin_required.
+        for status, refusal in ((404, "sources_unavailable"), (401, "sources_unavailable")):
             with self.subTest(status=status):
                 await self.blocked_read(status, refusal)
 
@@ -513,11 +514,18 @@ class AdminTests(SceneBase):
                          ("configuration_files", "partial", ["stored_config_admin_required"]))
         self.assertEqual(self.source(reply, "scene_config")["reason"], "permission_failure")
 
-    async def test_admin_required_wins_over_an_unreadable_configuration(self):
-        self.scene_yaml = yaml_result(outcome="source_failed", cause="mount_unavailable", found=False)
-        await self.refused("admin_required")
-        self.scene_yaml = yaml_result([yaml_scene(), yaml_scene()])
-        await self.refused("sources_unavailable")
+    async def test_an_unreadable_or_incomplete_configuration_is_never_admin_required(self):
+        # Cursor r1 C1-01: admin_required says the files hold no scene of the
+        # id, so only a complete read with no match may give it.
+        for result in (yaml_result(outcome="source_failed", cause="mount_unavailable", found=False),
+                       yaml_result([], not_read=("outside_mount",)), yaml_result([], not_read=("unreadable",)),
+                       yaml_result([], limitations=("synthetic_limitation",)),
+                       yaml_result([yaml_scene(), yaml_scene()])):
+            with self.subTest(result=result):
+                self.scene_yaml = result
+                await self.refused("sources_unavailable", ErrorCode.ANALYSIS_UNAVAILABLE)
+        self.scene_yaml = yaml_result([], limitations=("package_merge_shape_inferred",))
+        await self.refused("admin_required", ErrorCode.UNSUPPORTED_OPERATION)
 
 
 class RealMountTests(SceneBase):

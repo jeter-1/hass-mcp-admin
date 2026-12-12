@@ -1176,7 +1176,9 @@ async def _yaml_scene(yaml_reader, config_id: str, known_secrets: tuple, session
         found = project_scene_config({**matches[0], "id": config_id}, config_id)
         if found.status != core.UNAVAILABLE:
             return found, reasons
-    elif not matches and stored_reason == "permission_failure":
+    elif not matches and not reasons and stored_reason == "permission_failure":
+        # Only a complete read with no scene says the files hold none
+        # (Cursor r1 C1-01); an unfinished read falls through.
         raise c.refusal("admin_required")
     elif not matches and not reasons:
         raise c.refusal("not_found")
@@ -1194,11 +1196,12 @@ async def get_scene_config(request: c.ListRequest, *, session_factory: Callable[
     stored scene of the id (404) or refuses the token (401), the id is
     looked up in the configuration files' ``scene:`` items, includes and
     packages too, on the read-only mount (``source: configuration_files``).
-    Found nowhere is ``not_found``; a refused token with no YAML scene is
-    ``admin_required``; a YAML scene found while the stored read was refused
-    is partial (``stored_config_admin_required``). Every key of the body is
-    returned: keys outside the scene schema in ``other_keys``. A value of an
-    unexpected kind is omitted and named in ``invalid_fields``.
+    Found nowhere is ``not_found``; a refused token with no YAML scene, every
+    file read, is ``admin_required``; a YAML scene found while the stored
+    read was refused is partial (``stored_config_admin_required``). Every
+    key of the body is returned: keys outside the scene schema in
+    ``other_keys``. A value of an unexpected kind is omitted and named in
+    ``invalid_fields``.
 
     ``config_hash`` is the automation rule (``tools.compatibility.stored_config_hash``), over a stored
     body only, withheld when the reply redacts anything or the whole body,
