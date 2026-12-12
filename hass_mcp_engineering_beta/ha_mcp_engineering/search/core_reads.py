@@ -27,7 +27,7 @@ envelope sanitizes it, as every Engineering tool does.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable
@@ -105,6 +105,10 @@ class ReadResult:
     # HAMCP-599: ``todo_items`` only; each kept item's fields and the names of
     # its fields withheld as invalid, in Core's order.
     entries: tuple = ()
+    # HAMCP-683: ``entity_exposure_entries`` only; the entry's ``area_id``,
+    # ``device_id`` and ``labels``, each ``INVALID`` when absent or of the
+    # wrong kind. Never part of ``value``.
+    placement: Any = None
 
 
 def utc_now() -> datetime:
@@ -373,7 +377,22 @@ def _exposure_result(name: str, entry: Any, partial: set[str]) -> ReadResult:
                     for assistant in c.EXPOSURE_ASSISTANTS}
         if any(value is INVALID for value in settings.values()):
             partial.add("field_drift")
-    return _finished(name, MappingProxyType(settings), partial)
+    return replace(_finished(name, MappingProxyType(settings), partial), placement=_placement(entry))
+
+
+def _placement(entry: dict) -> MappingProxyType:
+    """HAMCP-683: where a registry entry sits. Core 2026.12.2 always sends
+    the three keys (``helpers/entity_registry.py`` ``extended_dict``); the
+    caller decides what an ``INVALID`` one withholds."""
+
+    placement: dict[str, Any] = {}
+    for key in ("area_id", "device_id"):
+        value = entry.get(key, INVALID)
+        placement[key] = value if value is None or type(value) is str else INVALID
+    labels = entry.get("labels", INVALID)
+    placement["labels"] = (tuple(labels) if type(labels) is list and all(type(item) is str for item in labels)
+                           else INVALID)
+    return MappingProxyType(placement)
 
 
 def project_exposure(entity_id: str, raw: Any) -> ReadResult:
@@ -403,6 +422,46 @@ def project_exposure_chunk(chunk: tuple[str, ...], raw: Any) -> dict[str, ReadRe
     return {entity_id: (_exposure_result(name, raw[entity_id], {"field_drift"} if drift else set())
                         if entity_id in raw else _unavailable(name, "invalid_response"))
             for entity_id in chunk}
+
+
+def project_exposed_entities(raw: Any) -> ReadResult:
+    """HAMCP-683: Core's ``homeassistant/expose_entity/list`` reply, keyed by
+    strict entity id; each known assistant's value is ``True`` or ``False``
+    as sent, ``None`` when absent and ``INVALID`` when not a bool. Core sends
+    only true values (``ws_list_exposed_entities`` 586-611), so ``None`` is
+    "not true", never "false". A key that is not a strict entity id is
+    dropped and counted; an entity whose value is not a mapping has every
+    assistant ``INVALID``."""
+
+    name = "exposed_entities"
+    if type(raw) is not dict or type(raw.get("exposed_entities")) is not dict:
+        return _unavailable(name, "invalid_response")
+    listed = raw["exposed_entities"]
+    if len(listed) > c.MAX_ITEMS:
+        return ReadResult(name, c.UNAVAILABLE, "inventory_bound_exceeded", observed=len(listed))
+    partial: set[str] = set() if set(raw) == {"exposed_entities"} else {"field_drift"}
+    entities: dict[str, MappingProxyType] = {}
+    dropped = 0
+    for entity_id, settings in listed.items():
+        if type(entity_id) is not str or STRICT_ENTITY_ID.fullmatch(entity_id) is None:
+            partial.add("field_drift")
+            dropped += 1
+            continue
+        if type(settings) is not dict:
+            partial.add("field_drift")
+            entities[entity_id] = MappingProxyType(dict.fromkeys(c.EXPOSURE_ASSISTANTS, INVALID))
+            continue
+        if not set(settings) <= set(c.EXPOSURE_ASSISTANTS):
+            partial.add("field_drift")
+        values = {}
+        for assistant in c.EXPOSURE_ASSISTANTS:
+            value = settings.get(assistant)
+            if value is not None and type(value) is not bool:
+                partial.add("field_drift")
+                value = INVALID
+            values[assistant] = value
+        entities[entity_id] = MappingProxyType(values)
+    return _finished(name, MappingProxyType(entities), partial, dropped)
 
 
 # HAMCP-599: the items one list keeps; the rest are counted, not returned.
@@ -1325,6 +1384,14 @@ class CoreReadSession:
             for entity_id in chunk:
                 outcomes[entity_id] = self._record(projected[entity_id])
         return outcomes
+
+    async def exposed_entities(self) -> ReadResult:
+        """HAMCP-683: Core's whole exposure list, legacy store included; one
+        read, admin only in Core (a non-admin token is ``permission_failure``)."""
+
+        read = self._declared("exposed_entities", "exposed_entities")
+        raw, reason = await self._dispatch(lambda: self.client.command({"type": read.command}))
+        return self._record(_unavailable(read.name, reason) if reason else project_exposed_entities(raw))
 
     async def todo_item_counts(self, entity_ids) -> ReadResult:
         """HAMCP-591/599: the item counts and first items of up to

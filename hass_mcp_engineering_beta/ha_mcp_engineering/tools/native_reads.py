@@ -284,12 +284,18 @@ async def get_assistant_exposure(
     exposed_to has cloud.alexa, cloud.google_assistant and conversation
     (Assist): true or false as stored in the entity registry, or null when
     nothing is stored there (Core then decides on the assistant's first
-    use, by its default rules). is_exposed_anywhere is
-    true when any value is true, false when all are false, else null. An
-    entity without a registry entry (entity_status not_registered) keeps
-    its settings outside the registry, which this tool does not read: every
-    value is null and the result is partial. Lists no other entity. Never
-    changes exposure.
+    use, by its default rules). is_exposed_anywhere is true when any value
+    is true, false when all are false, else null. friendly_name and state
+    come from the entity's state (null without one); area is the entity's
+    own, else its device's, with its floor; labels are the entity's and
+    its device's. An entity without a registry entry (entity_status
+    not_registered) is read from Core's exposure list, which is
+    admin-only: a token that is not admin gets
+    legacy_exposure_admin_required. That list gives true values only, so
+    a false stored outside the registry is not read and shows as null; the
+    result is partial. A source that cannot be read nulls its fields
+    (enrichment_unavailable). Lists no other entity. Never changes
+    exposure.
     """
 
     return await _run(contracts.ASSISTANT_EXPOSURE, "Returned assistant exposure.", _EXPOSURE_PARTIAL,
@@ -300,20 +306,23 @@ async def list_assistant_exposure(
     limit: Annotated[int, Field(ge=1, le=contracts.MAX_LIMIT)] = contracts.DEFAULT_LIMIT,
     cursor: ListCursor = "",
 ) -> str:
-    """List each registered entity's assistant exposure. Read-only.
+    """List each entity's assistant exposure. Read-only.
 
-    Pages the entity registry in entity_id order and reads each entity's
-    stored should_expose on the page: exposed_to has cloud.alexa,
-    cloud.google_assistant and conversation (Assist), true or false as
-    stored, or null when nothing is stored (Core then decides on the
-    assistant's first use, by its default rules); is_exposed_anywhere is
-    true when any value is true, false when all are false, else null.
-    coverage discloses the limit: only the entity registry is read, so an
-    exposure Core keeps outside it (legacy YAML-only exposure) is not
-    listed. Pass next_cursor back as cursor while has_more is true; a
-    changed entity set refuses the cursor. An entity whose exposure cannot
-    be read has null values and makes the result partial. Never changes
-    exposure.
+    Pages the entity registry, and each entity without a registry entry
+    that Core's exposure list shows exposed, in entity_id order. exposed_to
+    has cloud.alexa, cloud.google_assistant and conversation (Assist),
+    true or false as stored, or null when nothing is stored (Core then
+    decides on the assistant's first use, by its default rules);
+    is_exposed_anywhere is true when any value is true, false when all are
+    false, else null. Each entity has friendly_name and state, its area
+    (its own, else its device's) and floor, and its and its device's
+    labels. Core's exposure list is admin-only: a token that is not admin
+    gets every registry entity, without the others, and
+    legacy_exposure_admin_required. That list gives true values only, so a
+    false stored outside the registry is not read (see coverage). Pass
+    next_cursor back as cursor while has_more is true; a changed entity set
+    refuses the cursor. A value that cannot be read is null and makes the
+    result partial. Never changes exposure.
     """
 
     return await _run(contracts.ASSISTANT_EXPOSURE_LIST, "Returned assistant exposure list.",
