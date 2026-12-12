@@ -21,6 +21,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from pydantic import ValidationError
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
@@ -304,6 +306,24 @@ class ToolTests(EntryBase):
         self.assertIn("include_options", properties)
         self.assertNotIn("data, options and unique_id are never", tool.description)
         self.assertIn("include_options adds each entry's options", tool.description)
+
+    def test_the_argument_boundary_is_strict_and_published(self):
+        # The search layer refuses these too; the published schema and the
+        # argument model are the first boundary and stay closed on their own.
+        tool = tool_module.registered_config_entries_tool()
+        query = tool.parameters["properties"]["query"]["anyOf"][0]
+        self.assertEqual((query["pattern"], query["minLength"], query["maxLength"]),
+                         ("^[^\\x00-\\x1f\\x7f]+$", 1, 200))
+        self.assertEqual(tool.parameters["properties"]["include_options"]["anyOf"][0],
+                         {"type": "boolean"})
+        model = tool.fn_metadata.arg_model
+        self.assertIs(model.model_validate({"include_options": True}).include_options, True)
+        self.assertEqual(model.model_validate({"query": "weather"}).query, "weather")
+        for arguments in ({"include_options": "true"}, {"include_options": 1},
+                          {"query": "x\n"}, {"query": "x\x7f"}, {"query": 7}):
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(ValidationError):
+                    model.model_validate(arguments)
 
 
 class DeclarationTests(unittest.TestCase):
