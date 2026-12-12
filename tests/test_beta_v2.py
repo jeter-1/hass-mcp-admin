@@ -723,6 +723,8 @@ class ToolParityTests(unittest.TestCase):
         # attribute_keys (asserted by the helper).
         # HAMCP-673 adds the optional include_matter_diagnostics input to list_devices
         # (asserted by the helper); it is the newest change to that tool, undone first.
+        from tests.hamcp686_descriptor_changes import without_hamcp686_schema_changes
+        beta_schemas = without_hamcp686_schema_changes(self, beta_schemas)
         from tests.hamcp673_descriptor_changes import without_hamcp673_schema_changes
         beta_schemas = without_hamcp673_schema_changes(self, beta_schemas)
         from tests.hamcp582_descriptor_changes import without_hamcp582_schema_changes

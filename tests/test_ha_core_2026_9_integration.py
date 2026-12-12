@@ -3752,14 +3752,16 @@ class Core20269StaticRouteTests(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
-            blueprint = base / "automation" / "synthetic.yaml"
+            # HAMCP-686: the confined reader's mount root.
+            (base / "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
+            blueprint = base / "blueprints" / "automation" / "synthetic.yaml"
             blueprint.parent.mkdir(parents=True)
             blueprint.write_text(
                 "blueprint:\n  name: Synthetic\n", encoding="utf-8"
             )
             with (
                 patch.object(
-                    compatibility, "_blueprint_base", return_value=str(base)
+                    compatibility, "BLUEPRINT_SOURCE_BASES", ((str(base), "mount_synthetic"),)
                 ),
                 patch.object(compatibility, "rest", new_callable=AsyncMock) as rest,
                 patch.object(

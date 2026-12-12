@@ -1048,7 +1048,7 @@
    "name": "Blueprints",
    "group": "Automations, scripts, scenes, groups and blueprints",
    "completeness": "partial",
-   "completeness_reason": "Source and inventory readable for automation/script domains; no write path (no governed blueprint file operation); dependency index resolves automation blueprints only.",
+   "completeness_reason": "Source and inventory readable for automation/script domains, and with list_blueprints include_used_by=true the automations or scripts that use each blueprint; no write path (no governed blueprint file operation); dependency index resolves automation blueprints only.",
    "read_paths": [
     {
      "tool": "get_blueprint",
@@ -1056,7 +1056,7 @@
      "purpose_binding": "bounded_blueprint_source_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native; CORE_INDEPENDENT_STATIC_TOOLS basis mounted_read_only_source (no Core API call)",
      "completeness": "partial",
-     "detail": "YAML of one blueprint from mounted /homeassistant/blueprints or /config/blueprints; realpath-confined, .yaml/.yml only. HAMCP-592 PR-6: data is the file text after sanitize_untrusted_data with the request's known secrets and no string bound (Josh, Q-N: \"QN 1\"); a clean file is byte-identical. Metadata adds path, domain, name, blueprint_metadata, inputs and config, parsed file-only with a private SafeLoader (!input named, other tags None, alias-expanded node and depth bounds) and sanitized (max_string 2,048). The whole file is sanitized, then cut at MAX_CHARS (60,000) characters with a marker appended, and there is no continuation argument, so the read is complete only below that bound; a truncated source is not parsed. used_by is not served (RCG-095).",
+     "detail": "YAML of one blueprint under blueprints/<domain> of the mount root that holds configuration.yaml (/homeassistant or /config). HAMCP-686 (2.17.0): read through config_files.read_blueprint_source, the confined reader of the YAML tools: realpath inside blueprints/<domain>, the resolved file opened with O_NOFOLLOW and checked as a regular file, the deny floor and the secrets names refused before any open, at most 4 MiB (MAX_FILE_BYTES), .yaml/.yml only, UTF-8 only; refusals carry the reader's cause. HAMCP-592 PR-6: data is the file text after sanitize_untrusted_data with the request's known secrets and no string bound (Josh, Q-N: \"QN 1\"); a clean file is byte-identical. Metadata adds path, domain, name, blueprint_metadata, inputs and config, parsed file-only with a private SafeLoader (!input named, other tags None, alias-expanded node and depth bounds) and sanitized (max_string 2,048). The whole file is sanitized, then cut at MAX_CHARS (60,000) characters with a marker appended, and there is no continuation argument, so the read is complete only below that bound; a truncated source is not parsed. The parse reads the sanitized text with each redaction marker held as a per-read token, so a redacted scalar keeps its type and its surrounding text. used_by is not served here; its warning names list_blueprints include_used_by=true.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -1077,6 +1077,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
        "anchor": "def _blueprint_reply("
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/search/config_files.py",
+       "anchor": "def read_blueprint_source("
       }
      ]
     },
@@ -1086,7 +1090,7 @@
      "purpose_binding": "bounded_blueprint_inventory_read (DIRECT_HA_READ_POLICIES)",
      "admission": "native (TRANSITIONAL_DIRECT); core.basic_websocket_read (compiled-active; signed in registry seq 15 for Core 2026.10.0/.1/.3 (deployed registry state unknown))",
      "completeness": "partial",
-     "detail": "WebSocket blueprint/list for domain automation or script (inventory metadata, no source). Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
+     "detail": "WebSocket blueprint/list for domain automation or script (inventory metadata, no source). HAMCP-686 (2.17.0): include_used_by=true (opt-in) adds used_by to each blueprint: the sorted automation (or script) entity ids in the <domain> bucket of one search/related read per blueprint (item_type <domain>_blueprint, item_id its path; the declared search_related read under the same core.basic_websocket_read lease), at most 100 reads; a read not answered gives used_by null and used_by_unavailable_reason from a closed set (command_failed, permission_failure, timeout, home_assistant_unavailable, invalid_response, invalid_path, not_attempted, read_limit_exceeded). Delivery is truncated at MAX_CHARS (60,000) characters with a marker and no continuation argument, so the read is complete only below that bound.",
      "refs": [
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/providers/routing.py",
@@ -1103,6 +1107,10 @@
       {
        "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
        "anchor": "def dump(data: Any) -> str:"
+      },
+      {
+       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
+       "anchor": "async def _blueprint_used_by("
       }
      ]
     },
@@ -1191,21 +1199,6 @@
      "requirement": "No blueprint write path exists or is planned in source; decide if required",
      "register": [],
      "refs": []
-    },
-    {
-     "id": "RCG-095",
-     "missing": "get_blueprint used_by (the automations and scripts that use a blueprint)",
-     "requirement_type": "feature_work",
-     "requirement": "get_blueprint reads the file only, without Home Assistant Core, and names the gap in a warning; serving used_by needs a Core-backed read.",
-     "register": [
-      "HAMCP-601"
-     ],
-     "refs": [
-      {
-       "path": "hass_mcp_engineering_beta/ha_mcp_engineering/tools/compatibility.py",
-       "anchor": "BLUEPRINT_USED_BY_WARNING = ("
-      }
-     ]
     }
    ]
   },

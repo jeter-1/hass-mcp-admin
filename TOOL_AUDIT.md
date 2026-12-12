@@ -2,6 +2,41 @@
 
 Date: 2026-07-10
 
+## Blueprint used_by and the confined blueprint reader (2.17.0 build, HAMCP-686)
+
+2.17.0 (plan D2 "nothing lost", ruling 5, the cautious option) widens the
+native blueprint reads; the delegated `ha_get_blueprint` still stays until the
+release's retirement row. `list_blueprints` gains `include_used_by` (a JSON
+boolean, opt-in, default false). When it is true, each blueprint gains
+`used_by`: the sorted automation (or script) entity ids in the `<domain>`
+bucket of one Home Assistant `search/related` read (`item_type`
+`<domain>_blueprint`, `item_id` the blueprint path), as ha-mcp 9.2.0
+`_blueprint_consumers` reads it. The send is the declared `search_related`
+read under the tool's existing `core.basic_websocket_read` lease (not
+admin-only in Core 2026.11.3); the lease row is unchanged. At most 100 reads
+per call. A read that is not answered leaves `used_by` null with
+`used_by_unavailable_reason` from a closed set (`command_failed`,
+`permission_failure`, `timeout`, `home_assistant_unavailable`,
+`invalid_response`, `invalid_path`, `not_attempted`, `read_limit_exceeded`);
+an empty list means Core answered and nothing uses the blueprint. After a
+transport failure the later blueprints are not sent (`not_attempted`); lost
+dispatch authority still fails the whole call. Without the flag the sends
+and the reply are unchanged.
+
+`get_blueprint` now reads through `config_files.read_blueprint_source`, the
+confined reader of the YAML tools, and stays Core-independent. Visible
+changes: the mount root must hold `configuration.yaml`; a file over 4 MiB,
+a deny-floor path or a `secrets` name (also as a symlink target) is refused
+with the reader's cause, and a non-UTF-8 file is refused (`not_utf8`)
+instead of failing as an internal error. As before, a symlink whose target
+stays inside `blueprints/<domain>` is read and the reply's `path` is the
+target's. The parse
+holds each redaction marker as a per-read token, so a redacted scalar keeps
+its type and surrounding text; two keys that differ only by a redacted
+secret keep the later value. `used_by`'s warning now names
+`list_blueprints include_used_by=true`. `file_stem_name`, `list_count`,
+`request_echoes` and `yaml_source` are presentation and are not served.
+
 ## Config entry list query and stored options (2.17.0 build, HAMCP-685, HAMCP-669)
 
 2.17.0 (plan D2 "nothing lost", rulings 8a and 8b) widens the native
@@ -626,7 +661,8 @@ sections above.
 - **`get_blueprint` (HAMCP-592; Josh, "QN 1").** `data` is the file text
   after the strict sanitizer; `metadata` adds `path`, `domain`, `name`,
   `blueprint_metadata`, `inputs` and `config`. A failed scan returns `data`
-  `[REDACTED:sanitization_failure]`. `used_by` is not served (HAMCP-601).
+  `[REDACTED:sanitization_failure]`. `used_by` is not served (HAMCP-601;
+  2.17.0 serves it on `list_blueprints include_used_by=true`, HAMCP-686).
   The description still says raw YAML (a pinned public descriptor).
 - **`entity_dependency_analysis` (HAMCP-592; Josh, "QI approve", "QL a",
   "QM 2").** Stored scripts are read natively (`stored_native`, provider

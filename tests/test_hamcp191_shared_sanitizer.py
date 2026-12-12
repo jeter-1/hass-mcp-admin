@@ -699,8 +699,9 @@ SANITIZER_SITES = {
     ("state_runs/service.py", "_finish", "sanitize_untrusted_data"): (1, "analysis"),
     # HAMCP-231: the native get_thread_matter_topology free-text screen.
     ("thread_matter_topology.py", "_Screen.apply", "sanitize_untrusted_data"): (1, "identifier"),
-    # HAMCP-592 PR-6: get_blueprint's parsed fields and, per Q-N 1, its source text.
-    ("tools/compatibility.py", "_blueprint_reply", "sanitize_untrusted_data"): (2, "analysis"),
+    # HAMCP-592 PR-6: get_blueprint's parsed fields. Its source text (Q-N 1) is
+    # sanitized whole by the confined reader since HAMCP-686.
+    ("tools/compatibility.py", "_blueprint_reply", "sanitize_untrusted_data"): (1, "analysis"),
     ("tools/compatibility.py", "get_error_log.action", "sanitize_untrusted_data"): (1, "logs"),
     # HAMCP-646: render_template redacts Core's rendered text, the echoed template and
     # the listeners at the one reply exit (same family as get_blueprint's reply: Core
