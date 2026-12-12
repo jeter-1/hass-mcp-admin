@@ -2797,8 +2797,6 @@ _DEVICE_CONTRACT_SCENARIOS = frozenset(
         "component_lookup",
         "composite_core_authority",
         "child_consumer_catalog",
-        "child_consumer_ha_get_device",
-        "child_consumer_ha_get_entity_exposure",
         "child_consumer_ha_get_overview",
         "child_consumer_ha_search",
         "child_device_registry",
@@ -4062,7 +4060,8 @@ async def _run_core_2026_9_child_contract(
         # so neither is among the 27.
         # Derived from the reviewed policy of the release under test, not
         # from a literal.  9.2.0: 27 policy read routes - 1 internal-only
-        # (ha_search) - 9 retired reads that are policy read routes = 17 listed.
+        # (ha_search) - 20 retired reads that are policy read routes (9 in
+        # 2.16, HAMCP-652; 11 in 2.17, HAMCP-730) = 6 listed.
         # ha_get_hacs_info (unsupported) and ha_config_get_yaml (the optional
         # reader) are retired but are not read routes, so they do not count.
         reviewed_reads = {
@@ -4129,8 +4128,9 @@ async def _run_core_2026_9_child_contract(
             "child_consumer_catalog",
             missing_key="retired_not_listed",
         )
+        # HAMCP-730 (D10, 2.17): ha_get_device and ha_get_entity_exposure are
+        # retired delegated reads, so they are no longer child consumers.
         calls = {
-            "ha_get_device": {"device_id": child_id},
             "ha_get_overview": {
                 "detail_level": "full",
                 "domains": ["switch"],
@@ -4144,7 +4144,6 @@ async def _run_core_2026_9_child_contract(
                 "result_fields": ["entity_id", "area"],
                 "limit": 20,
             },
-            "ha_get_entity_exposure": {"entity_id": child_entity_id},
         }
         results: dict[str, dict[str, Any]] = {}
         for name, arguments in calls.items():
@@ -4244,12 +4243,7 @@ async def _run_core_2026_9_child_contract(
             "child_entity",
             diagnostic=child_entity_diagnostic,
         )
-        device_result = results["ha_get_device"]
-        _assert_device_contract(
-            _contains_exact_projection(device_result, child_id),
-            "child_device_registry",
-        )
-        for name in ("ha_get_device", "ha_get_overview", "ha_search"):
+        for name in ("ha_get_overview", "ha_search"):
             _assert_device_contract(
                 _contains_exact_projection(results[name], created_area_id)
                 or _contains_exact_projection(results[name], area_name),
