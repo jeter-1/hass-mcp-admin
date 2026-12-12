@@ -49,7 +49,9 @@ BODY = {"id": "gateway_fixture", "alias": "Gateway Fixture",
         "description": "Synthetic read-only acceptance automation.", "mode": "single",
         "triggers": [], "conditions": [], "actions": []}
 REGISTRY = [{"entity_id": ENTITY_ID, "platform": "automation", "unique_id": "gateway_fixture"}]
-ENRICHMENT_FRAMES = {"config/entity_registry/get_entries", "search/related", "config/entity_registry/list"}
+# HAMCP-680: the issue read is an enrichment frame too (Cursor r1, R705-01).
+ENRICHMENT_FRAMES = {"config/entity_registry/get_entries", "search/related", "config/entity_registry/list",
+                     "repairs/list_issues"}
 # ha-mcp 9.2.0 ``compute_config_hash`` over each body, computed by the upstream
 # function itself (dev checkout e9fbd011, the same function as 9.2.0's).
 GOLDENS = {
@@ -112,12 +114,16 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lease.calls[0], ("acquire", ("core.basic_websocket_read",
                                                       "core.non_device_registry_read")))
         self.assertEqual(lease_steps(lease), ["acquire", "consume", "finish"])
+        # HAMCP-680: the whole registry entry, options through the HAMCP-592 filter.
         self.assertEqual(reply["metadata"]["entity"], {"entity_id": ENTITY_ID, "unique_id": "gateway_fixture",
-                                                       "platform": "automation", "categories": {}})
+                                                       "platform": "automation", "categories": {},
+                                                       "aliases": [], "labels": [], "options": {},
+                                                       "options_withheld": 0})
         self.assertIsNotNone(reply["metadata"]["related"])
+        self.assertEqual(reply["metadata"]["validation"], [])
         self.assertEqual(reply["metadata"]["enrichment_notes"], [])
         self.assertEqual(frame_types(rest), ["automation/config", "config/entity_registry/get_entries",
-                                             "search/related"])
+                                             "search/related", "repairs/list_issues"])
 
     async def test_not_admitted_sends_no_enrichment_frame_in_either_form(self):
         for name, call in (("entity_id", by_entity_id), ("storage_id", by_storage_id)):
@@ -128,7 +134,7 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply["data"], BODY)
                 self.assertFalse(set(frame_types(rest)) & ENRICHMENT_FRAMES)
                 self.assertIn("enrichment_not_admitted", reply["metadata"]["enrichment_notes"])
-                for key in ("entity", "category", "related"):
+                for key in ("entity", "category", "related", "validation"):
                     self.assertIsNone(reply["metadata"][key], key)
                 self.assertEqual(lease_steps(lease), ["acquire"])
 
@@ -155,6 +161,7 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
             ("before_the_first_frame", by_entity_id, [False]),
             ("after_the_entity_row", by_entity_id, [True, False]),
             ("after_related", by_entity_id, [True, True, True, False]),
+            ("after_the_issue_read", by_entity_id, [True, True, True, True, True, False]),
             ("after_resolution", by_storage_id, [True, False]),
         ):
             with self.subTest(case=name):
@@ -162,7 +169,7 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
                 reply, _ = await call(lease=lease)
                 self.assertTrue(reply["success"], reply)
                 self.assertIn("enrichment_not_admitted", reply["metadata"]["enrichment_notes"])
-                for key in ("entity", "category", "related"):
+                for key in ("entity", "category", "related", "validation"):
                     self.assertIsNone(reply["metadata"][key], key)
                 if call is by_storage_id:
                     self.assertEqual(reply["metadata"]["automation_id"], "gateway_fixture")
@@ -172,14 +179,18 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
         # Each frame revalidates before it is sent and after its reply. A
         # refusal stops the read there: no later frame is sent, and no note
         # but the lease's own is added.
-        entries, related, listing = ("config/entity_registry/get_entries", "search/related",
-                                     "config/entity_registry/list")
+        entries, related, listing, issues = ("config/entity_registry/get_entries", "search/related",
+                                             "config/entity_registry/list", "repairs/list_issues")
         for name, call, revalidations, sent, notes in (
             ("before_the_first_frame", by_entity_id, [False], [], ["enrichment_not_admitted"]),
             ("after_the_entity_row", by_entity_id, [True, False], [entries], ["enrichment_not_admitted"]),
             ("before_related", by_entity_id, [True, True, False], [entries], ["enrichment_not_admitted"]),
             ("after_related", by_entity_id, [True, True, True, False], [entries, related],
              ["enrichment_not_admitted"]),
+            ("before_the_issue_read", by_entity_id, [True, True, True, True, False], [entries, related],
+             ["enrichment_not_admitted"]),
+            ("after_the_issue_read", by_entity_id, [True, True, True, True, True, False],
+             [entries, related, issues], ["enrichment_not_admitted"]),
             ("after_resolution", by_storage_id, [True, False], [listing],
              ["enrichment_not_admitted", "entity_not_resolved"]),
         ):
@@ -310,7 +321,8 @@ class StorageIdResolutionTests(unittest.IsolatedAsyncioTestCase):
         reply, rest = await by_storage_id()
         self.assertEqual(reply["metadata"]["automation_id"], ENTITY_ID)
         self.assertEqual(frame_types(rest), ["config/entity_registry/list",
-                                             "config/entity_registry/get_entries", "search/related"])
+                                             "config/entity_registry/get_entries", "search/related",
+                                             "repairs/list_issues"])  # + HAMCP-680
 
     async def test_anything_but_one_match_is_not_resolved_and_reads_no_further(self):
         other = {"entity_id": "automation.synthetic_twin", "platform": "automation",
@@ -356,14 +368,18 @@ class EntityRowTests(unittest.IsolatedAsyncioTestCase):
                 # Related items are still read.
                 self.assertIsNotNone(reply["metadata"]["related"])
 
-    async def test_the_row_is_projected_to_four_fields(self):
+    async def test_the_row_is_served_whole_with_the_unique_id_and_platform_guards(self):
+        # HAMCP-680: the whole entry, no longer four fields; the unique_id and
+        # platform guards stay.
         entry = dict(ENTITY_ROW, unique_id="u" * 300, platform="Not A Slug", name="Synthetic name",
                      labels=["synthetic_label"], categories={"automation": "synthetic_category",
                                                               "script": "synthetic_other"})
         reply, _ = await by_entity_id(frames=enrichment(entry=entry))
         self.assertEqual(reply["metadata"]["entity"], {
             "entity_id": ENTITY_ID, "unique_id": None, "platform": None,
-            "categories": {"automation": "synthetic_category", "script": "synthetic_other"}})
+            "categories": {"automation": "synthetic_category", "script": "synthetic_other"},
+            "name": "Synthetic name", "labels": ["synthetic_label"], "aliases": [], "options": {},
+            "options_withheld": 0})
         self.assertEqual(reply["metadata"]["category"], "synthetic_category")
         self.assertNotIn("category", reply["data"])
 
@@ -475,7 +491,8 @@ class RelatedTests(unittest.IsolatedAsyncioTestCase):
             "scene": [], "not_modelled": ["x"]}))
         self.assertEqual(reply["metadata"]["related"], {"entity": ["light.synthetic_a", "light.synthetic_b"],
                                                         "scene": []})
-        self.assertEqual(rest.ws.await_args_list[-1].args[0],
+        # HAMCP-680: repairs/list_issues follows search/related.
+        self.assertEqual(rest.ws.await_args_list[-2].args[0],
                          {"type": "search/related", "item_type": "automation", "item_id": ENTITY_ID})
 
     async def test_a_malformed_reply_is_withheld_with_a_note(self):

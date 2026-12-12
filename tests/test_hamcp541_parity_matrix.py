@@ -15,7 +15,10 @@ the native reply's root, ``data...`` or ``metadata...``, or None, status):
 - ``accepted``: an Engineering reply field with no Core value behind it (the
   gateway projection counts, pair 2's ``success`` and ``action`` echoes). Josh
   accepted these as gaps on 2026-11-30 (2.13.0 Q19(c)): native does not carry
-  them.
+  them;
+- ``derived`` (HAMCP-680): the native path carries the whole Core record the
+  delegated value is cut from, and DERIVATIONS names the function that cuts
+  it, pinned below.
 
 The completeness tests fail when a delegated reply or input schema grows a
 field without a row, so the matrix cannot go stale silently. Open containers
@@ -39,7 +42,10 @@ automation not found and native returns the loaded config (``config_source``
 ``loaded``).
 
 HAMCP-582 (2.14.0 B6) closes the gaps HAMCP-541 named, except ``validation``
-(the repairs read stays a named gap). ``get_entity`` takes a list of up to 100
+(the repairs read stayed a named gap until HAMCP-680, 2.17.0, closed it as
+``derived``: native serves the automation's whole validation repair issues at
+``metadata.validation``, ``[]`` when there is none, where ha-mcp serves the
+first issue's status and error, null when there is none). ``get_entity`` takes a list of up to 100
 ids and the ``fields`` and ``attribute_keys`` filters. ``get_automation_config``
 serves ``config_hash`` (only over a stored body the reply does not redact),
 the entity registry row, the category in metadata (not in Core's document),
@@ -84,7 +90,7 @@ from ha_mcp_engineering.request_context import begin_request, end_request  # noq
 from ha_mcp_engineering.tools import compatibility, registered_tools  # noqa: E402
 from ha_mcp_engineering.tools.registry import get_registered_server  # noqa: E402
 
-PARITY, GAP, ACCEPTED, EQUIVALENT = "parity", "gap", "accepted", "equivalent"
+PARITY, GAP, ACCEPTED, EQUIVALENT, DERIVED = "parity", "gap", "accepted", "equivalent", "derived"
 # HAMCP-582: the one-sentence meaning of ``equivalent``; the PR body carries
 # the same sentence.
 EQUIVALENT_MEANS = (
@@ -145,7 +151,7 @@ AUTOMATION = {
     "entity.unique_id": ("metadata.entity.unique_id", PARITY),
     "entity.platform": ("metadata.entity.platform", PARITY),
     "entity.categories": ("metadata.entity.categories", PARITY),
-    "validation": (None, GAP),
+    "validation": ("metadata.validation", DERIVED),
     "references.entities": ("metadata.references.entities", PARITY),
     "references.devices": ("metadata.references.devices", PARITY),
     "references.areas": ("metadata.references.areas", PARITY),
@@ -172,12 +178,32 @@ CATEGORY_IN_CONFIG = "registry_category_injected_into_config"
 STORAGE_ID_ECHO = "automation_id_resolved_from_a_storage_id"
 LOADED_WHEN_NOT_STORED = "loaded_config_served_when_nothing_is_stored"
 
-VERDICT = "GAPS"
+VERDICT = "NO_GAPS"  # HAMCP-680 closed the last named gap, validation.
 PAIR_1_GAPS: list[str] = []
-PAIR_2_GAPS = ["validation"]
+PAIR_2_GAPS: list[str] = []
 # Which matrix rows each named gap covers, so the list and the rows agree.
-GAP_ROWS = {
-    "validation": [("out", "automation", "validation")],
+GAP_ROWS: dict[str, list] = {}
+
+
+def ha_mcp_validation(issues, entity_id):
+    """ha-mcp 9.2.0's ``validation`` cut from native's ``metadata.validation``.
+
+    ``repair_validation`` (automation_registry_details.py) serves the first
+    ``<entity_id>_validation_failed_*`` issue as ``{status, error}``, the error
+    from its translation placeholders, and None when there is none.
+    """
+    prefix = f"{entity_id}_validation_"
+    for issue in issues:
+        status = issue["issue_id"].removeprefix(prefix)
+        if status.startswith("failed_") and "_validation_" not in status:
+            return {"status": status, "error": (issue["translation_placeholders"] or {}).get("error")}
+    return None
+
+
+# HAMCP-680: each derived row and the function that cuts the delegated value
+# from the native one, given the automation's entity_id.
+DERIVATIONS = {
+    ("automation", "validation"): ha_mcp_validation,
 }
 # HAMCP-582 (2.14.0 B6): how each gap HAMCP-541 named was closed. Each is
 # pinned below. Where native differs by Josh's B6 decision the entry says so.
@@ -194,6 +220,8 @@ CLOSED = {
     STORAGE_ID_ECHO: "parity: the storage id resolves to its entity_id through the entity registry",
     LOADED_WHEN_NOT_STORED: "native still serves the loaded config with config_source loaded "
                             "where ha-mcp reports not found (B6 features-first)",
+    "validation": "derived at metadata.validation: the automation's whole validation repair issues from "
+                  "repairs/list_issues, from which ha-mcp's {status, error} is cut (HAMCP-680)",
 }
 # HAMCP-582: get_entity with a list where every id is missing. This is an
 # error-path difference, not an accepted field: ha-mcp succeeds with an empty
@@ -329,8 +357,8 @@ class MatrixShapeTests(unittest.TestCase):
     def test_statuses_are_closed(self):
         for table in (STATE_SINGLE, STATE_BULK, AUTOMATION):
             for path, (native_path, status) in table.items():
-                self.assertIn(status, (PARITY, EQUIVALENT, GAP, ACCEPTED), path)
-                self.assertEqual(native_path is not None, status in (PARITY, EQUIVALENT), path)
+                self.assertIn(status, (PARITY, EQUIVALENT, DERIVED, GAP, ACCEPTED), path)
+                self.assertEqual(native_path is not None, status in (PARITY, EQUIVALENT, DERIVED), path)
                 if status == EQUIVALENT:
                     # Same field, same path: only the wording may differ.
                     self.assertEqual(native_path, path, path)
@@ -377,9 +405,15 @@ class MatrixShapeTests(unittest.TestCase):
         self.assertEqual(accepted, expected)
 
     def test_verdict_is_gaps_with_the_exact_list(self):
-        self.assertEqual(VERDICT, "GAPS")
+        self.assertEqual(VERDICT, "NO_GAPS")
         self.assertEqual(PAIR_1_GAPS, [])
-        self.assertEqual(PAIR_2_GAPS, ["validation"])
+        self.assertEqual(PAIR_2_GAPS, [])
+
+    def test_every_derived_row_has_its_derivation(self):
+        derived = {(name, path) for name, table in (("single", STATE_SINGLE), ("bulk", STATE_BULK),
+                                                     ("automation", AUTOMATION))
+                   for path, (_, status) in table.items() if status == DERIVED}
+        self.assertEqual(derived, set(DERIVATIONS))
 
     def test_every_gap_hamcp541_named_is_closed_or_still_named(self):
         hamcp541 = {
@@ -593,11 +627,12 @@ ENTITY_ROW = {"entity_id": "automation.gateway_fixture", "unique_id": "gateway_f
 RELATED = {"entity": ["light.synthetic_lamp"], "area": ["synthetic_area"], "not_modelled": ["x"]}
 
 
-def enrichment(entry=ENTITY_ROW, related=RELATED, registry=None):
+def enrichment(entry=ENTITY_ROW, related=RELATED, registry=None, issues=()):
     """Core's replies to the enrichment frames, for an admitted lease."""
     frames = {
         "config/entity_registry/get_entries": {entry["entity_id"]: entry},
         "search/related": related,
+        "repairs/list_issues": {"issues": list(issues)},  # + HAMCP-680
     }
     if registry is not None:
         frames["config/entity_registry/list"] = registry
@@ -608,7 +643,8 @@ def frame_types(rest):
     return [call.args[0]["type"] for call in rest.ws.await_args_list]
 
 
-ENRICHMENT_FRAMES = {"config/entity_registry/get_entries", "search/related", "config/entity_registry/list"}
+ENRICHMENT_FRAMES = {"config/entity_registry/get_entries", "search/related", "config/entity_registry/list",
+                     "repairs/list_issues"}
 
 
 class Pair2AutomationTests(cfg._Base):
@@ -633,12 +669,16 @@ class Pair2AutomationTests(cfg._Base):
                                    frames=enrichment(), lease=FakeCore(admit=True))
         self.assertTrue(reply["success"], reply)
         self.assertEqual(frame_types(rest), ["automation/config", "config/entity_registry/get_entries",
-                                             "search/related"])
+                                             "search/related", "repairs/list_issues"])
         self.assertEqual(rest_paths(rest), ["/config/automation/config/" + structured["config"]["id"]])
         for path, (native_path, status) in AUTOMATION.items():
             with self.subTest(path=path):
                 if status == PARITY:
                     self.assertEqual(at(reply, native_path), at(delegated["data"], path))
+                if status == DERIVED:
+                    self.assertEqual(DERIVATIONS[("automation", path)](at(reply, native_path),
+                                                                       arguments["identifier"]),
+                                     at(delegated["data"], path))
         # The native-only fields: no delegated field carries them.
         for path in NATIVE_ONLY_AUTOMATION:
             self.assertTrue(has(reply, path), path)
@@ -659,16 +699,42 @@ class Pair2AutomationTests(cfg._Base):
                 if status == PARITY:
                     self.assertEqual(at(by_storage_id, native_path), at(delegated["data"], path))
 
-    async def test_only_validation_is_absent_from_native(self):
+    async def test_validation_is_derived_from_the_whole_issues(self):
+        # HAMCP-680: ha-mcp 9.2.0 serves the first validation issue's status
+        # and error (null when none); native serves every validation issue
+        # whole, [] when none, and the delegated value is cut from it.
+        self.assertIn("validation", CLOSED)
+        self.assertEqual([path for path, (_, status) in AUTOMATION.items() if status == GAP], [])
         _, structured = await self.delegated()
+        error = "Synthetic validation error: unknown action 'synthetic.missing'"
+        issue = {"breaks_in_ha_version": None, "created": "2026-12-09T10:15:00+00:00", "dismissed_version": None,
+                 "domain": "automation", "ignored": False, "is_fixable": False, "issue_domain": None,
+                 "issue_id": "automation.gateway_fixture_validation_failed_actions", "learn_more_url": None,
+                 "severity": "error", "translation_key": "validation_failed_actions",
+                 "translation_placeholders": {"entity_id": "automation.gateway_fixture", "error": error,
+                                              "name": "Gateway Fixture"}}
+        payload = deepcopy(structured)
+        payload["validation"] = {"status": "failed_actions", "error": error}
+        delegated, _ = await self.delegated(payload)
+        # The delegated gateway projection withholds both of its fields.
+        self.assertEqual(delegated["data"]["validation"], {})
+        self.assertEqual(delegated["data"]["fields_withheld"], 2)
+        reply, _ = await native(lambda: compatibility.get_automation_config("automation.gateway_fixture"),
+                                ws=structured["config"], core=structured["config"],
+                                frames=enrichment(issues=[issue]), lease=FakeCore(admit=True))
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual(reply["metadata"]["validation"], [issue])
+        self.assertEqual(ha_mcp_validation(reply["metadata"]["validation"], "automation.gateway_fixture"),
+                         payload["validation"])
+        # None: [] natively, null delegated.
         reply, _ = await native(lambda: compatibility.get_automation_config("automation.gateway_fixture"),
                                 ws=structured["config"], core=structured["config"],
                                 frames=enrichment(), lease=FakeCore(admit=True))
-        self.assertEqual([path for path, (_, status) in AUTOMATION.items() if status == GAP], ["validation"])
-        self.assertNotIn("validation", reply["data"])
-        self.assertNotIn("validation", reply["metadata"])
+        self.assertEqual(reply["metadata"]["validation"], [])
+        self.assertIsNone(structured["validation"])
         # Native data is the Core document: none of the envelope keys appear.
         self.assertEqual(reply["data"], structured["config"])
+        self.assertNotIn("validation", reply["data"])
 
     async def test_input_rows_cover_the_delegated_schema(self):
         tool = self.gateway._registered_tool_registry.snapshot()[cfg.AUTOMATION]
@@ -713,7 +779,7 @@ class Pair2AutomationTests(cfg._Base):
         self.assertEqual(reply["metadata"]["automation_id"], "automation.synthetic_matrix")
         self.assertEqual(reply["metadata"]["entity"]["entity_id"], "automation.synthetic_matrix")
         self.assertEqual(frame_types(rest), ["config/entity_registry/list", "config/entity_registry/get_entries",
-                                             "search/related"])
+                                             "search/related", "repairs/list_issues"])
         # Not admitted: the storage id is echoed and the note says why.
         reply, rest = await native(lambda: compatibility.get_automation_config("synthetic_matrix"),
                                    core=structured["config"], frames=enrichment(entry=entry, registry=registry))
@@ -815,7 +881,7 @@ class Pair2AutomationTests(cfg._Base):
         self.assertTrue(reply["success"], reply)
         self.assertFalse(set(frame_types(rest)) & ENRICHMENT_FRAMES)
         self.assertEqual(reply["metadata"]["enrichment_notes"], ["enrichment_not_admitted"])
-        for key in ("entity", "category", "related"):
+        for key in ("entity", "category", "related", "validation"):
             self.assertIsNone(reply["metadata"][key], key)
         # Hash and references need no Core read and are still served.
         self.assertEqual(reply["metadata"]["config_hash"], structured["config_hash"])

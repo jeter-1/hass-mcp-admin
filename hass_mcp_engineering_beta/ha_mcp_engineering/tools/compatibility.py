@@ -2099,7 +2099,7 @@ _TRACE_NAMING_CAPABILITIES = ("core.non_device_registry_read",)
 MAX_AUTOMATION_REFERENCES = 50
 # Serialized size the enrichment may take in the reply, so it never crowds
 # out the configuration: over it, related, then references, then the entity
-# row are withheld, each with a note.
+# row, then (HAMCP-680) the validation issues are withheld, each with a note.
 MAX_ENRICHMENT_CHARS = 12_000
 _REFERENCE_ID = re.compile(r"[A-Za-z0-9_]{1,64}\Z", re.ASCII)
 _REFERENCE_KEYS = {"device_id": "devices", "area_id": "areas"}
@@ -2108,7 +2108,48 @@ ENRICHMENT_NOTES = (
     "entity_row_unavailable", "related_unavailable", "related_truncated",
     "references_unavailable", "references_truncated", "related_over_budget",
     "references_over_budget", "entity_over_budget",
+    # HAMCP-680
+    "entity_unknown_fields", "validation_unavailable", "validation_over_budget",
 )
+# HAMCP-680: the keys of Core 2026.12.2's registry entry
+# (helpers/entity_registry.py ``RegistryEntry.extended_dict``, 393-441). A
+# key Core does not send there is not served and is named
+# (``entity_unknown_fields``).
+_ENTITY_ENTRY_KEYS = frozenset({
+    "aliases", "area_id", "capabilities", "categories", "config_entry_id", "config_subentry_id",
+    "created_at", "device_class", "device_id", "disabled_by", "entity_category", "entity_id",
+    "hidden_by", "icon", "id", "labels", "modified_at", "name", "next_name_part", "options",
+    "original_device_class", "original_icon", "original_name", "platform", "translation_key",
+    "unique_id",
+})
+
+
+def _optional_text(value: Any) -> bool:
+    return value is None or type(value) is str
+
+
+def _placeholders(value: Any) -> bool:
+    return value is None or (type(value) is dict and all(
+        type(key) is str and type(text) is str for key, text in value.items()))
+
+
+# HAMCP-680: Core 2026.12.2 ``repairs/list_issues`` (repairs/websocket_api.py
+# 90-117, not admin only) sends these twelve fields for each issue; each is
+# served when it has this kind.
+_ISSUE_FIELDS = {
+    "breaks_in_ha_version": _optional_text,
+    "created": lambda value: type(value) is str,
+    "dismissed_version": _optional_text,
+    "domain": lambda value: type(value) is str,
+    "ignored": lambda value: type(value) is bool,
+    "is_fixable": lambda value: type(value) is bool,
+    "issue_domain": _optional_text,
+    "issue_id": lambda value: type(value) is str,
+    "learn_more_url": _optional_text,
+    "severity": lambda value: type(value) is str,
+    "translation_key": _optional_text,
+    "translation_placeholders": _placeholders,
+}
 
 
 # ``frame`` returns this when the enrichment lease refuses a command or its
@@ -2191,14 +2232,56 @@ def _related_buckets(reply: Any, notes: list[str]) -> dict | None:
     return related
 
 
-def _entity_projection(entry: Mapping) -> dict:
-    unique_id, platform = entry.get("unique_id"), entry.get("platform")
-    return {
-        "entity_id": entry["entity_id"],
-        "unique_id": unique_id if type(unique_id) is str and len(unique_id) <= MAX_UNIQUE_ID_CHARS else None,
-        "platform": platform if type(platform) is str and REGISTRY_SLUG.fullmatch(platform) else None,
-        "categories": dict(entry.get("categories", {})),
-    }
+def _entity_projection(entry: Mapping, notes: list[str]) -> dict:
+    """HAMCP-680: Core's whole registry entry for the automation, as Core sent
+    it. ``options`` passes the HAMCP-592 namespace filter (the count withheld
+    is ``options_withheld``); an over-long ``unique_id`` or a ``platform``
+    that is not a slug is null; a key Core 2026.12.2 does not send is not
+    served and is named ``entity_unknown_fields``."""
+    if set(entry) - _ENTITY_ENTRY_KEYS:
+        notes.append("entity_unknown_fields")
+    served = {key: value for key, value in entry.items() if key in _ENTITY_ENTRY_KEYS}
+    if "unique_id" in served:
+        unique_id = served["unique_id"]
+        served["unique_id"] = (unique_id if type(unique_id) is str and len(unique_id) <= MAX_UNIQUE_ID_CHARS
+                               else None)
+    if "platform" in served:
+        platform = served["platform"]
+        served["platform"] = platform if type(platform) is str and REGISTRY_SLUG.fullmatch(platform) else None
+    if "categories" in served:
+        served["categories"] = dict(served["categories"])
+    if "options" in served:
+        served["options"], served["options_withheld"] = _filtered_options(served["options"])
+    return served
+
+
+def _validation_issues(reply: Any, entity_id: str) -> list[dict] | None:
+    """HAMCP-680: the automation's validation repair issues (domain
+    ``automation``, id ``<entity_id>_validation_<status>``, Core 2026.12.2
+    automation/entity.py 212-236), each with Core's twelve fields, in id
+    order; ``[]`` when there is none. The status starts ``failed_``
+    (config.py ``ValidationStatus``; ``ok`` raises no issue) and holds no
+    further ``_validation_``, so the issues of an automation whose entity_id
+    extends this prefix (``<entity_id>_validation_failed_x``) are not matched,
+    as in ha-mcp 9.2.0 (automation_registry_details.py).
+    None when the reply, any row, or a matching issue's field is not of its
+    kind."""
+    issues = reply.get("issues") if type(reply) is dict else None
+    if type(issues) is not list or any(type(row) is not dict for row in issues):
+        return None
+    prefix = f"{entity_id}_validation_"
+    kept = []
+    for row in issues:
+        issue_id = row.get("issue_id")
+        if row.get("domain") != "automation" or type(issue_id) is not str or not issue_id.startswith(prefix):
+            continue
+        status = issue_id[len(prefix):]
+        if not status.startswith("failed_") or "_validation_" in status:
+            continue
+        if not all(check(row[key]) for key, check in _ISSUE_FIELDS.items() if key in row):
+            return None
+        kept.append({key: row[key] for key in _ISSUE_FIELDS if key in row})
+    return sorted(kept, key=lambda row: row["issue_id"])
 
 
 async def _under_enrichment_lease(read, capabilities: tuple[str, ...] = _ENRICHMENT_CAPABILITIES) -> bool:
@@ -2260,11 +2343,12 @@ async def _under_enrichment_lease(read, capabilities: tuple[str, ...] = _ENRICHM
 
 async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | None,
                                  config_id: str | None) -> None:
-    """Add the hash, entity row, category, references and related items to metadata."""
+    """Add the hash, entity row, category, references, related items and
+    (HAMCP-680) validation issues to metadata."""
     notes: list[str] = []
     config_hash, reason = _automation_config_hash(body, metadata.get("config_source"))
     leased = {"automation_id": metadata["automation_id"], "entity": None, "category": None,
-              "related": None}
+              "related": None, "validation": None}
     resolved = entity_id
 
     async def read(frame) -> None:
@@ -2296,17 +2380,28 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
         if entry is None:
             notes.append("entity_row_unavailable")
         else:
-            leased["entity"] = _entity_projection(entry)
+            leased["entity"] = _entity_projection(entry, notes)
             category = entry.get("categories", {}).get("automation")
             leased["category"] = category if type(category) is str else None
         try:
             reply = await frame({"type": "search/related", "item_type": "automation", "item_id": resolved})
         except Exception:
             notes.append("related_unavailable")
-            return
+        else:
+            if reply is _NOT_ADMITTED:
+                return
+            leased["related"] = _related_buckets(reply, notes)
+        # HAMCP-680: the existing READS row ``repair_issues``
+        # (core.basic_websocket_read), inside this lease.
+        try:
+            reply = await frame({"type": "repairs/list_issues"})
+        except Exception:
+            reply = None
         if reply is _NOT_ADMITTED:
             return
-        leased["related"] = _related_buckets(reply, notes)
+        leased["validation"] = _validation_issues(reply, resolved)
+        if leased["validation"] is None:
+            notes.append("validation_unavailable")
 
     try:
         admitted = await _under_enrichment_lease(read)
@@ -2319,7 +2414,7 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
     if not admitted:
         # Nothing read under a lease that did not hold is served.
         leased = {"automation_id": metadata["automation_id"], "entity": None, "category": None,
-                  "related": None}
+                  "related": None, "validation": None}
         if entity_id is None:
             notes.append("entity_not_resolved")
     notes = list(dict.fromkeys(notes))
@@ -2331,10 +2426,11 @@ async def _automation_enrichment(metadata: dict, body: Any, entity_id: str | Non
         "category": leased["category"],
         "references": _automation_references(body, leased["automation_id"], notes),
         "related": leased["related"],
+        "validation": leased["validation"],
     })
     for key, note in (("related", "related_over_budget"), ("references", "references_over_budget"),
-                      ("entity", "entity_over_budget")):
-        if len(json.dumps({k: metadata.get(k) for k in ("entity", "references", "related")},
+                      ("entity", "entity_over_budget"), ("validation", "validation_over_budget")):
+        if len(json.dumps({k: metadata.get(k) for k in ("entity", "references", "related", "validation")},
                           default=str)) <= MAX_ENRICHMENT_CHARS:
             break
         metadata[key] = None
@@ -2364,16 +2460,25 @@ async def get_automation_config(automation_id: str) -> str:
     config_hash_unavailable_reason 'loaded_config', 'redacted' or
     'unhashable', when the loaded config was returned, when the reply
     redacts a value in it, or when it cannot be hashed). metadata.entity is
-    the entity registry row (entity_id, unique_id, platform, categories)
-    and metadata.category its automation category id. metadata.references
+    the automation's whole entity registry entry as Home Assistant sends it
+    (options only for the namespaces list_entity_registry serves, with
+    options_withheld counting the rest; a key this version does not know is
+    left out with entity_unknown_fields), and metadata.category its
+    automation category id. metadata.validation lists the automation's
+    validation issues from Home Assistant's repairs (each issue's id,
+    severity, translation key and placeholders with the error text, fix and
+    ignore state, dates and learn_more_url; [] when there is none; null with
+    validation_unavailable when it cannot be read). metadata.references
     lists the entities, devices and areas the config names (up to 50 each),
     and metadata.related the items Home Assistant's search/related links to
     the automation (up to 50 per type). metadata.enrichment_notes names
-    anything left out; when the registry reads are not admitted, entity,
-    category and related are null with 'enrichment_not_admitted', and the
-    config is still returned. If the result contains 'use_blueprint', the
-    actual logic lives in the blueprint — read it with get_blueprint before
-    reasoning about behavior."""
+    anything left out (related_over_budget, references_over_budget,
+    entity_over_budget, then validation_over_budget: each is dropped in that
+    order while together they pass 12,000 characters); when the registry
+    reads are not admitted, entity, category, related and validation are
+    null with 'enrichment_not_admitted', and the config is still returned.
+    If the result contains 'use_blueprint', the actual logic lives in the
+    blueprint — read it with get_blueprint before reasoning about behavior."""
     if type(automation_id) is str and "." in automation_id:
         if not _AUTOMATION_ENTITY_ID.fullmatch(automation_id):
             raise UnsafeRequestPathError("invalid_identifier", field="automation_id")
