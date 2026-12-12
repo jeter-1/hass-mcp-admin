@@ -1311,19 +1311,19 @@ class AcceptanceTarget(unittest.TestCase):
         return patch.object(support_window, 'load', return_value=window)
 
     def test_committed_window_takes_the_reviewed_anchor_over_its_newest_signed_core(self):
-        # HAMCP-656/663: the committed current 2026.12.1 is unsigned; its reviewed binding
+        # HAMCP-656/663/698: the committed current 2026.12.2 is unsigned; its reviewed binding
         # makes it a new reviewed anchor over the newest signed entry 2026.11.3.
         prepared, values = self.prepare()
-        self.assertEqual(values['release'], '2026.12.1')
+        self.assertEqual(values['release'], '2026.12.2')
         negative = e.read_json(prepared / 'negative.json')
-        self.assertEqual((negative['predecessor'], negative['release'], negative['inherited']), ('2026.11.3', '2026.12.1', False))
-        self.assertEqual(len(negative['differing_files']), 162)
+        self.assertEqual((negative['predecessor'], negative['release'], negative['inherited']), ('2026.11.3', '2026.12.2', False))
+        self.assertEqual(len(negative['differing_files']), 163)
         coverage, fixture = e.read_json(prepared / 'coverage.json'), e.read_json(prepared / 'fixture.json')
-        self.assertEqual((coverage['provenance']['version'], coverage['predecessor'], coverage['mode']), ('2026.12.1', '2026.11.3', 'main'))
+        self.assertEqual((coverage['provenance']['version'], coverage['predecessor'], coverage['mode']), ('2026.12.2', '2026.11.3', 'main'))
         self.assertEqual((fixture['predecessor'], fixture['mode'], fixture['fixture']), ('2026.11.2', 'derived', True))
         self.assertEqual(fixture['provenance']['version'], '2026.11.3')
         self.assertEqual(e.read_json(prepared / 'baseline.json')['version'], '2026.11.3')
-        self.assertEqual({r['ha_version'] for r in json.loads(values['matrix'])['include']}, {'2026.11.3', '2026.12.1'})
+        self.assertEqual({r['ha_version'] for r in json.loads(values['matrix'])['include']}, {'2026.11.3', '2026.12.2'})
 
     def test_signed_current_keeps_the_real_run_over_its_signed_predecessor(self):
         with self.signed_current():
@@ -1364,7 +1364,7 @@ class AcceptanceTarget(unittest.TestCase):
                 ({'core': {'current': None}}, signed, W), ({'core': {'current': {}}}, signed, W),
                 (self.window('2026.11'), signed, W), (self.window('2026.11.3b0'), signed, W),
                 (self.window(20261103), signed, W),
-                (self.window('2026.12.2'), signed, 'reviewed binding'),
+                (self.window('2026.12.3'), signed, 'reviewed binding'),
                 (self.window('2026.10.3'), signed, 'signed predecessor'),
                 (self.window('2026.11.3'), self.entries('2026.11.2', '2026.11.3'), 'no free synthetic'),
                 (self.window('2026.11.1'), self.entries('2026.11.0', '2026.11.1'), 'no free synthetic')]:
@@ -1381,8 +1381,8 @@ class AcceptanceTarget(unittest.TestCase):
     def test_window_naming_an_unreviewed_unsigned_current_refuses_prepare(self):
         # HAMCP-656: unsigned is accepted only with a reviewed binding (tests/test_core_evidence_unsigned_current.py).
         import support_window
-        with patch.object(support_window, 'load', return_value=self.window('2026.12.2')):
-            with self.assertRaisesRegex(ValueError, 'reviewed binding: 2026.12.2'):
+        with patch.object(support_window, 'load', return_value=self.window('2026.12.3')):
+            with self.assertRaisesRegex(ValueError, 'reviewed binding: 2026.12.3'):
                 self.prepare()
 
     def test_inherited_negative_refuses(self):
