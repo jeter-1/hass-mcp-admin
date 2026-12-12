@@ -126,7 +126,7 @@ refused by the prevalidation fence). Pinned by
 | 52 | `render_template` | Mapped | `core.template_semantics` | Unchanged. |
 | 53 | `reverify_configuration_task` | Core-independent (allowlist) | `downstream_core_authority` | Read-back verification acquires its exact F3 Core authority before each observation and holds the result when unavailable. |
 | 54 | `rollback_change` | Core-independent (allowlist) | `downstream_core_authority` | Rollback executes through the governed F3 path, which acquires its exact Core authority per step before dispatch. |
-| 55 | `run_held_read_canary` (retired by HAMCP-690, 2.17) | Core-independent (allowlist) | `downstream_core_authority` | The upstream read gateway acquires the held route's delegated Core requirements before dispatch and refuses when unavailable. |
+| 55 | `run_held_read_canary` (retired by HAMCP-690, 2.17) | Core-independent (allowlist) until 2.17 | `downstream_core_authority` | The upstream read gateway acquired the held route's delegated Core requirements before dispatch and refused when unavailable. Since HAMCP-690 the name is off the allowlist and unregistered, and an HTTP call is refused as `CoreRequirementUnmapped` before Core and before any provider call. |
 | 56 | `search_entities` | Mapped | `core.direct_entity_state_read` | Unchanged. |
 | 57 | `search_services` | Mapped | `core.state_service_discovery` | Unchanged. |
 | 58 | `server_info` | Mapped; Core-independent when `check_ha=false` | `core.basic_rest_read` | `check_ha=false` makes no Home Assistant call (unchanged). |

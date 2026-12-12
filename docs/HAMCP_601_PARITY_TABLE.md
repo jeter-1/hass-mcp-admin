@@ -20,7 +20,8 @@ retire on data parity alone. The 2.16.0 release notes disclose this rule (data p
 
 Derived from #689 (HAMCP-652; D74, D77, D81) and the item pull requests. Ten delegated reads are retired. `ha_get_hacs_info`
 was retired earlier (HAMCP-290), so the `RETIRED_DELEGATED_READ_TOOLS` set has eleven names. Everything else is still
-delegated in 2.16. `DELEGATED_CORE_REQUIREMENTS` has 20 keys (was 30).
+delegated in 2.16. `DELEGATED_CORE_REQUIREMENTS` has 20 keys (was 30). In 2.17, HAMCP-690 (D77) also retires
+`ha_get_operation_status`: the set has twelve names and `DELEGATED_CORE_REQUIREMENTS` has 19 keys.
 
 | # | Delegated tool | Disposition | Native twin / reason |
 |---|---|---|---|
@@ -43,7 +44,7 @@ delegated in 2.16. `DELEGATED_CORE_REQUIREMENTS` has 20 keys (was 30).
 | 17 | `ha_get_entity_exposure` | kept delegated | native twin lacks legacy YAML exposure and enrichment |
 | 18 | `ha_get_history` | retired | `get_history` (relative times, #681) |
 | 19 | `ha_get_integration` | kept delegated | native twin has no substring filter |
-| 20 | `ha_get_operation_status` | kept delegated | the canary's held route; HAMCP-690 (D77) retired the canary, and nothing dispatches the held entry |
+| 20 | `ha_get_operation_status` | retired (HAMCP-690, 2.17) | the canary's held route; HAMCP-690 (D77) retired the canary and this read with it, and nothing dispatches the held entry |
 | 21 | `ha_get_overview` | kept delegated | native twin withholds 14 fields |
 | 22 | `ha_get_skill_guide` | retired | native `ha_get_skill_guide`, full library (D28, #677) |
 | 23 | `ha_get_state` | kept delegated (D81) | `get_entity` is the native twin; fallback until the post-release live check |

@@ -47,7 +47,9 @@ rows 20 -> 19; Core-independent static tools 26 -> 25. The read coverage matrix
 drops the canary and the retired read: `tool_catalog` 219 -> 218,
 `provider_registry` 306 -> 304.
 
-`provider_matrix` `_rendered_chars`: 55,994 before and after (budget 56,000).
+`provider_matrix` `_rendered_chars`: 55,862 at the release tip `fa90ff9c` and
+55,862 after the merge at `6f3d085d` (budget 56,000). The earlier 55,994 before
+and after was measured at base `1732732e`.
 
 ## Guard mutants
 
@@ -61,6 +63,10 @@ was run, and the file was restored from Git (clean afterwards).
 | M3 held list not filtered by retired reads | `upstream_read_gateway.py:214` | killed (2 tests) |
 | M4 empty `held_for_canary` bucket kept, configure-time snapshot | `upstream_read_gateway.py:1466` | killed |
 | M5 empty `held_for_canary` bucket kept, discovery-generation snapshot | `upstream_read_gateway.py:2560` | killed |
+
+Rerun at the merged head `6f3d085d` in a fresh clone, after a passing baseline:
+all five killed. The sites there are `routes.py:282` (M1), `routes.py:316` (M2),
+and `upstream_read_gateway.py:214`, `:1481` and `:2575` (M3 to M5).
 
 ## Validation
 
