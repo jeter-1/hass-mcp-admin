@@ -99,8 +99,10 @@ class LargeHandoffProvider(handoff_fixtures.FakeProvider):
         return result
 
 
-def handoff_service(budget, count=HANDOFF_ITEMS, **kwargs):
-    provider = LargeHandoffProvider(item_count=count, **kwargs)
+def handoff_service(budget, count=HANDOFF_ITEMS, short=False, **kwargs):
+    # short: the plain fixture's small items, which fill a page close enough
+    # to the ceiling that the envelope reserve decides whether it fits.
+    provider = (handoff_fixtures.FakeProvider if short else LargeHandoffProvider)(item_count=count, **kwargs)
     service = HandoffGenerationService(
         provider, cursor_key=b"synthetic-hamcp704-handoff-key-0", response_limit=budget,
     )
@@ -117,10 +119,11 @@ async def handoff_reply(service, *, budget, **arguments):
 
 
 class HandoffPageFitTests(ReplyBound):
-    async def walk(self, *, budget, detail_level="standard", output_format="structured", **kwargs):
-        service, provider = handoff_service(budget, **kwargs)
+    async def walk(self, *, budget, detail_level="standard", output_format="structured",
+                   count=HANDOFF_ITEMS, **kwargs):
+        service, provider = handoff_service(budget, count=count, **kwargs)
         cursor, ids, replies = "", [], []
-        for _ in range(HANDOFF_ITEMS + 1):
+        for _ in range(count + 1):
             raw, reply = await handoff_reply(
                 service, budget=budget, detail_level=detail_level,
                 output_format=output_format, cursor=cursor)
@@ -134,8 +137,8 @@ class HandoffPageFitTests(ReplyBound):
                 break
         else:
             self.fail("the walk did not end")
-        self.assertEqual(len(ids), HANDOFF_ITEMS, (detail_level, output_format, budget))
-        self.assertEqual(len(set(ids)), HANDOFF_ITEMS, "an item was delivered twice")
+        self.assertEqual(len(ids), count, (detail_level, output_format, budget))
+        self.assertEqual(len(set(ids)), count, "an item was delivered twice")
         self.assertEqual(provider.calls, 1)
         return replies
 
@@ -153,6 +156,16 @@ class HandoffPageFitTests(ReplyBound):
 
     async def test_standard_detail_walks_whole_under_a_small_ceiling(self):
         await self.walk(budget=SMALL_LIMIT, detail_level="standard")
+
+    async def test_short_items_leave_room_for_the_envelope(self):
+        # Cursor r1 H704-RESERVE: large items never fill a page close enough to
+        # the ceiling to need the envelope reserve; many short items do, and
+        # without it the reply trimmer cuts items the cursor has passed.
+        replies = await self.walk(budget=SMALL_LIMIT, count=80, short=True)
+        self.assertGreater(len(replies), 1)
+        # The pages are full: a first page within one envelope of the ceiling.
+        first = json.dumps(replies[0], separators=(",", ":"))
+        self.assertGreater(len(first), SMALL_LIMIT - handoff_module.ENVELOPE_RESERVE_CHARS - 2_000)
 
     async def test_a_small_handoff_is_one_whole_page(self):
         service, _provider = handoff_service(LIMIT, count=3)
