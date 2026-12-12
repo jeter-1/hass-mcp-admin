@@ -707,8 +707,7 @@ async def list_helpers(request: c.ListRequest, *, session_factory: Callable[[tup
         for name in lists:
             result = await (session.person_rows() if name == "persons" else session.inventory(name))
             if result.status == core.UNAVAILABLE:
-                if not every:
-                    raise c.refusal("sources_unavailable")
+                # A single type has one list, so it refuses below.
                 reasons.add("helper_source_unavailable")
                 continue
             available += 1
