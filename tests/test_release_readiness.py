@@ -24,7 +24,9 @@ WINDOW = support_window.load()
 CORE = WINDOW["core"]["current"]["version"]
 LANES = readiness.full_tier_lanes(WINDOW)
 GROUPS = readiness.lane_groups()
-CORE_JOBS = readiness.core_jobs(CORE, "pull_request", GROUPS)
+# HAMCP-701: the fixture case runs at the workflow's acceptance target, not always the current Core.
+FIXTURE = readiness.fixture_version(WINDOW)
+CORE_JOBS = readiness.core_jobs(CORE, "pull_request", GROUPS, FIXTURE)
 RELEASE_JOBS = readiness.core_jobs(CORE, "workflow_dispatch", GROUPS)
 MARKER = "INJECTED|response-text"
 
@@ -99,7 +101,8 @@ class ReadinessTests(unittest.TestCase):
         self.assertIn(f"| Contract matrix | ready | run {CI_RUN} attempt 1 (pull_request): validate and "
                       f"{', '.join(LANES)} succeeded |", text)
         self.assertIn(f"| Core evidence | ready | run {CORE_RUN} attempt 1 (pull_request): every lane-group and "
-                      f"lanes job of coverage and fixture proved Core {CORE} |", text)
+                      f"lanes job of coverage and fixture succeeded; coverage proved Core {CORE}, the fixture case ran over "
+                      f"Core {FIXTURE} |", text)
         self.assertIn("Checked parts ready: 3 of 3. Every checked part is ready.", text)
         # Only these four GETs; nothing is dispatched, rerun or written.
         self.assertEqual(github.calls, [CI_RUNS, jobs_route(CI_RUN), CORE_RUNS, jobs_route(CORE_RUN)])
@@ -126,7 +129,10 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(CORE_JOBS, [f"Core evidence group coverage {group}" for group in GROUPS]
                          + [f"Core evidence coverage {CORE}"]
                          + [f"Core evidence group fixture {group}" for group in GROUPS]
-                         + [f"Core evidence fixture {CORE}"])
+                         + [f"Core evidence fixture {FIXTURE}"])
+        # The pull-request fixture case has no version of its own; it must be derived, never defaulted.
+        with self.assertRaisesRegex(ValueError, "fixture case needs its Core version"):
+            readiness.core_jobs(CORE, "pull_request", GROUPS)
         # A scheduled or dispatched run proves the release case after selecting the release.
         self.assertEqual(RELEASE_JOBS, [f"core-release-attempt-{CORE}"]
                          + [f"Core evidence group release {group}" for group in GROUPS]
@@ -339,6 +345,117 @@ class NamedContractRunTests(unittest.TestCase):
         self.assertIn(f"| Contract matrix | ready | run {CI_RUN} attempt 1 (workflow_dispatch): validate and ",
                       out.getvalue())
         self.assertEqual(github.calls, [self.ROUTE, jobs_route(CI_RUN), CORE_RUNS, jobs_route(CORE_RUN)])
+
+def with_core(version):
+    return {**WINDOW, "core": {**WINDOW["core"], "current": {**WINDOW["core"]["current"], "version": version}}}
+
+
+def version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+class FixtureTargetTests(unittest.TestCase):
+    """HAMCP-701: readiness names the fixture case at the Core core_evidence_workflow.prepare runs it over."""
+
+    @classmethod
+    def setUpClass(cls):
+        import core_evidence_workflow as workflow
+        signed, _ = workflow.journal((ROOT / "upstream-trust/ha-core-release-registry.json").read_bytes())
+        cls.signed = sorted((entry.version for entry in signed.accepted.entries), key=version_key)
+        cls.denied = sorted(workflow.denied_core_versions(signed), key=version_key)
+
+    def test_a_signed_current_is_its_own_fixture_target(self):
+        derived = 0
+        for version in self.signed[1:]:
+            with self.subTest(version=version):
+                try:
+                    self.assertEqual(readiness.fixture_version(with_core(version)), version)
+                    derived += 1
+                except ValueError as exc:
+                    # Adjacent signed patches leave no synthetic version between them; the workflow refuses too.
+                    self.assertIn("no free synthetic version", str(exc))
+        self.assertTrue(derived)
+
+    def test_an_unsigned_reviewed_current_uses_the_newest_signed_entry_below_it(self):
+        from core_lane_bindings import REVIEWED_CORE_BINDINGS
+        unsigned = [version for version in REVIEWED_CORE_BINDINGS
+                    if version not in self.signed and version_key(version) > version_key(self.signed[-1])]
+        self.assertTrue(unsigned)
+        for version in unsigned:
+            with self.subTest(version=version):
+                below = max((v for v in self.signed if version_key(v) < version_key(version)), key=version_key)
+                self.assertEqual(readiness.fixture_version(with_core(version)), below)
+        # The checkout's own window is judged the same way.
+        self.assertEqual(FIXTURE, CORE if CORE in self.signed else
+                         max((v for v in self.signed if version_key(v) < version_key(CORE)), key=version_key))
+
+    def test_the_workflow_refusals_are_raised(self):
+        self.assertTrue(self.denied)
+        cases = ((with_core("2099.1.0"), "a signed current Core or a reviewed binding"),
+                 (with_core(self.denied[-1]), "core_release_revoked"),
+                 (with_core(self.signed[0]), "signed predecessor below"),
+                 (with_core(None), "support window's current Core"))
+        for window, expected in cases:
+            with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, expected):
+                readiness.fixture_version(window)
+
+    def test_the_pull_request_fixture_case_is_judged_at_the_derived_core(self):
+        other = "2001.2.3"
+        seen = []
+
+        def target(window):
+            seen.append(window)
+            return other
+        routes = ready_routes()
+        routes[jobs_route(CORE_RUN)] = jobs(["prepare", *readiness.core_jobs(CORE, "pull_request", GROUPS, other)])
+        report, _ = sweep(routes, fixture_target=target)
+        self.assertTrue(report["ready"])
+        self.assertEqual(seen, [WINDOW])
+        self.assertEqual(detail(report, "Core evidence"), (
+            "ready", f"run {CORE_RUN} attempt 1 (pull_request): every lane-group and lanes job of coverage and "
+                     f"fixture succeeded; coverage proved Core {CORE}, the fixture case ran over Core {other}"))
+        # A fixture case named for any other Core, the current included, proves nothing about this target.
+        for named in {CORE, FIXTURE}:
+            with self.subTest(named=named):
+                routes[jobs_route(CORE_RUN)] = jobs(readiness.core_jobs(CORE, "pull_request", GROUPS, named))
+                report, _ = sweep(routes, fixture_target=target)
+                self.assertFalse(report["ready"])
+                self.assertEqual(detail(report, "Core evidence"), (
+                    "not ready", f"run {CORE_RUN} attempt 1 (pull_request): Core evidence fixture {other}: absent"))
+
+    def test_a_signed_current_names_the_fixture_case_at_the_current(self):
+        routes = ready_routes()
+        routes[jobs_route(CORE_RUN)] = jobs(readiness.core_jobs(CORE, "pull_request", GROUPS, CORE))
+        report, _ = sweep(routes, fixture_target=lambda window: CORE)
+        self.assertTrue(report["ready"])
+
+    def test_an_underivable_fixture_target_is_not_ready_and_reads_no_jobs(self):
+        for exc, reason in ((ValueError("acceptance requires a signed predecessor below 2026.1.0"),
+                             "acceptance requires a signed predecessor below 2026.1.0"),
+                            (OSError(MARKER), "OSError"),
+                            (ModuleNotFoundError(MARKER), "ModuleNotFoundError")):
+            def refuse(window, exc=exc):
+                raise exc
+            with self.subTest(reason=reason):
+                report, github = sweep(ready_routes(), fixture_target=refuse)
+                self.assertFalse(report["ready"])
+                self.assertEqual(detail(report, "Core evidence"), (
+                    "not ready", f"run {CORE_RUN} attempt 1 (pull_request): fixture case Core not derived: {reason}"))
+                self.assertEqual(detail(report, "Contract matrix")[0], "ready")
+                self.assertNotIn(jobs_route(CORE_RUN), github.calls)
+                self.assertNotIn(MARKER, json.dumps(report))
+
+    def test_the_release_case_needs_no_fixture_target(self):
+        def refuse(window):
+            raise AssertionError("the release case derived a fixture target")
+        for event in ("workflow_dispatch", "schedule"):
+            with self.subTest(event=event):
+                routes = ready_routes()
+                routes[f"repos/{REPO}/actions/runs/{CORE_RUN}"] = core_run(CORE_RUN, event=event)
+                routes[jobs_route(CORE_RUN)] = jobs(RELEASE_JOBS)
+                report, _ = sweep(routes, core_run=str(CORE_RUN), fixture_target=refuse)
+                self.assertTrue(report["ready"])
+
 
 class CoreEvidenceTests(unittest.TestCase):
     def assert_core(self, routes, expected, **options):

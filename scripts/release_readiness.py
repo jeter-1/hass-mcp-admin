@@ -21,6 +21,11 @@ Assistant or MCP access. Three parts are checked:
   ``coverage`` and ``fixture`` for a pull request, or ``release`` and its
   selected-release job for a scheduled or dispatched run. Scheduled runs only
   try Core releases newer than the window, so they rarely prove its Core.
+  The pull-request ``fixture`` case runs over its own Core, derived from the
+  checkout's signed journal as ``core_evidence_workflow.acceptance_target``
+  derives it (HAMCP-701): the current when signed, else the newest signed
+  entry below it. That derivation imports the Engineering runtime; when it
+  refuses or cannot import, Core evidence is not ready.
 
 The other sweep parts need their owners; they are listed, never reported as
 ready. A part that cannot be read, or whose result is missing, is not ready.
@@ -268,16 +273,34 @@ def lane_groups():
     return [group for group in core_release_evidence.groups() if group in core_release_evidence.LANE_GROUPS]
 
 
-def core_jobs(version, event, groups):
-    """The jobs core-release-evidence.yml names when a run of ``event`` proves Core ``version``."""
+def fixture_version(window):
+    """The Core the pull-request fixture case runs over, derived as core_evidence_workflow.prepare does (HAMCP-701).
 
+    A signed current is its own target; an unsigned current with a reviewed binding runs the fixture case over
+    the newest signed entry below it. The signed journal is the checkout's own registry, verified with its
+    committed key; a refusal raises ValueError. Parsing the journal imports the Engineering runtime.
+    """
+    import core_evidence_workflow as workflow
+    signed, _ = workflow.journal((SCRIPTS.parent / "upstream-trust/ha-core-release-registry.json").read_bytes())
+    entries = [entry.to_mapping() for entry in signed.accepted.entries]
+    return workflow.acceptance_target(entries, window, workflow.denied_core_versions(signed)).fixture_target["version"]
+
+
+def core_jobs(version, event, groups, fixture=None):
+    """The jobs core-release-evidence.yml names when a run of ``event`` proves Core ``version``.
+
+    The pull-request fixture case's lanes job is named for its own Core, ``fixture`` (see fixture_version).
+    """
+    if event == "pull_request" and fixture is None:
+        raise ValueError("the pull-request fixture case needs its Core version")
     names = [] if event == "pull_request" else [f"core-release-attempt-{version}"]
     for case in CORE_CASES[event]:
-        names += [f"Core evidence group {case} {group}" for group in groups] + [f"Core evidence {case} {version}"]
+        ran = fixture if case == "fixture" else version
+        names += [f"Core evidence group {case} {group}" for group in groups] + [f"Core evidence {case} {ran}"]
     return names
 
 
-def core_evidence(read, repository, head, version, groups, core_run=None):
+def core_evidence(read, repository, head, version, groups, core_run=None, fixture=None):
     name = "Core evidence"
     if core_run is None:
         run = newest_run(read, repository, CORE_WORKFLOW, head, {"pull_request"})
@@ -292,14 +315,24 @@ def core_evidence(read, repository, head, version, groups, core_run=None):
     problem = other_head(run, head) or run_complete(run)
     if problem:
         return part(name, NOT_READY, problem)
+    fixture_core = None
+    if run["event"] == "pull_request":
+        try:
+            fixture_core = fixture()
+        except (ValueError, OSError, ImportError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            return part(name, NOT_READY, f"{label}: fixture case Core not derived: {reason}")
     jobs = latest_jobs(read, repository, run["id"])
-    expected = core_jobs(version, run["event"], groups)
+    expected = core_jobs(version, run["event"], groups, fixture_core)
     if run["event"] != "pull_request" and expected[0] not in jobs:
         return part(name, NOT_READY, f"{label}: did not select Core {version}")
     gaps = job_gaps(jobs, expected)
     if gaps:
         return part(name, NOT_READY, f"{label}: " + "; ".join(gaps))
     cases = " and ".join(CORE_CASES[run["event"]])
+    if fixture_core is not None:
+        return part(name, READY, f"{label}: every lane-group and lanes job of {cases} succeeded; coverage proved "
+                                 f"Core {version}, the fixture case ran over Core {fixture_core}")
     return part(name, READY, f"{label}: every lane-group and lanes job of {cases} proved Core {version}")
 
 
@@ -310,7 +343,8 @@ def guarded(name, check, *args):
         return part(name, NOT_READY, f"unreadable: {exc}")
 
 
-def sweep(repository, head, read=github_read, core_run=None, load_window=support_window.load, contract_run=None):
+def sweep(repository, head, read=github_read, core_run=None, load_window=support_window.load, contract_run=None,
+          fixture_target=fixture_version):
     # The checkout's own declarations come first; without them nothing is read.
     try:
         window = load_window()
@@ -328,7 +362,8 @@ def sweep(repository, head, read=github_read, core_run=None, load_window=support
         pair = {"core": core, "ha_mcp": ha_mcp}
         parts = [part("Support window", READY, f"current pair Core {core} with ha-mcp {ha_mcp}"),
                  guarded("Contract matrix", contract_matrix, read, repository, head, lanes, contract_run),
-                 guarded("Core evidence", core_evidence, read, repository, head, core, groups, core_run)]
+                 guarded("Core evidence", core_evidence, read, repository, head, core, groups, core_run,
+                         lambda: fixture_target(window))]
     return {"schema_version": SCHEMA_VERSION, "repository": repository, "head": head, "pair": pair,
             "ready": all(item["status"] == READY for item in parts), "parts": parts, "manual": list(MANUAL)}
 

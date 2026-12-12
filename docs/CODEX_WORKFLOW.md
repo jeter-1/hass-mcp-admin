@@ -1381,7 +1381,12 @@ ha-mcp pair; the head's newest full-tier `ci.yml` run, which is a scheduled or
 dispatched run, or the newest pull-request run only when there is none
 (`validate` and every full-tier `Real HA` lane; HAMCP-588); and the head's
 newest `core-release-evidence.yml` pull-request run (each lane-group and lanes
-job of the `coverage` and `fixture` cases). `--contract-run <id>` names another
+job of the `coverage` and `fixture` cases; the `fixture` case runs over the
+Core `core_evidence_workflow.acceptance_target` derives from the signed journal,
+the current when signed, else the newest signed entry below it, HAMCP-701). That
+derivation imports the Engineering runtime, so run the command with the
+repository's test environment; a refused or unimportable derivation is not
+ready. `--contract-run <id>` names another
 `ci.yml` run of the same head, and `--core-run <id>` another Core evidence run;
 a run of any other commit is not ready, and a scheduled or dispatched Core run
 counts only when it selected the window's current Core. A part
