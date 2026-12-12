@@ -2088,7 +2088,10 @@ class DirectHaDependencyProvider(DependencySourceProvider):
             coverage.append(
                 SourceCoverageItem(
                     source_type, "none", f"{source_type}_configuration", "unavailable", 0, 0,
-                    [f"Reliable {source_type} configuration access is not available in this beta."], 0.0,
+                    # HAMCP-707: say what this row covers, not a beta limit.
+                    [f"The dependency index itself does not read {source_type} configuration; "
+                     f"{source_type} references appear only when the separate {source_type} source read supplies them."],
+                    0.0,
                 )
             )
         coverage.append(

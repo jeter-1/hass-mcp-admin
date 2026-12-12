@@ -15,12 +15,14 @@ Synthetic values only; nothing is contacted.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -140,6 +142,55 @@ class StoredTests(SceneBase):
         self.values[ROUTE]["entities"]["light.synthetic_a"] = {"state": "on", "note": SECRET}
         reply = await self.run_read()
         self.assertEqual((reply["config_hash"], reply["config_hash_unavailable_reason"]), (None, "redacted"))
+
+    async def test_a_secret_in_a_field_not_returned_withholds_the_hash(self):
+        # Codex R1-02: the projection drops a malformed entity entry and
+        # withholds a name, icon or metadata of the wrong kind before its
+        # sanitizer runs; the hash covers the whole body, so a secret there
+        # withholds it, with a closed reason.
+        url = "https://synthetic-url-user:inline-url-password-needle@example.invalid/"
+        cases = (("icon", {"password": "1234"}), ("name", [SECRET]), ("name", {"token": "synthetic-1234"}),
+                 ("metadata", f"synthetic note {SECRET}"), ("metadata", [url]),
+                 ("entities", {"synthetic not an entity": {"note": SECRET}}),
+                 ("entities", {"Synthetic.Bad": {"password": "1234"}}),
+                 ("entities", {"synthetic_bad": url}))
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                body = json.loads(json.dumps(self.body))
+                if key == "entities":
+                    body["entities"].update(value)
+                else:
+                    body[key] = value
+                self.values[ROUTE] = body
+                reply = await self.run_read()
+                self.assertEqual((reply["config_hash"], reply["config_hash_unavailable_reason"]), (None, "redacted"))
+                self.assertEqual(reply["redaction"]["redacted_field_count"], 0)
+                text = json.dumps(reply)
+                for needle in (SECRET, "inline-url-password-needle", "synthetic-url-user"):
+                    self.assertNotIn(needle, text)
+                # The configured upstream secret paths alone would hash it.
+                self.assertIsNotNone(compatibility.stored_config_hash(body)[0])
+
+    async def test_a_safe_body_with_fields_not_returned_is_still_hashed(self):
+        # The safe-body control: a dropped entity entry and a withheld icon
+        # without a secret keep the canonical hash of the whole body.
+        body = json.loads(json.dumps(self.body))
+        body["icon"] = {"synthetic": "plain"}
+        body["entities"]["synthetic not an entity"] = {"state": "on"}
+        self.values[ROUTE] = body
+        reply = await self.run_read()
+        self.assertEqual((reply["config_hash"], reply["config_hash_unavailable_reason"]),
+                         (canonical_hash(body), None))
+        self.assertEqual(reply["invalid_fields"], ["icon"])
+
+    def test_a_body_the_sanitizer_cannot_check_is_not_hashed(self):
+        class Failed:
+            failed_closed, redacted_field_count, value = True, 0, None
+        with patch.object(service, "sanitize_untrusted_data", return_value=Failed()):
+            self.assertEqual(service._scene_hash_withheld(dict(self.body), (SECRET,)), "unhashable")
+        with patch.object(service, "sanitize_untrusted_data", side_effect=RecursionError):
+            self.assertEqual(service._scene_hash_withheld(dict(self.body), (SECRET,)), "unhashable")
+        self.assertIsNone(service._scene_hash_withheld(dict(self.body), (SECRET,)))
 
     async def test_an_unhashable_body_has_a_closed_reason(self):
         with patch.object(service, "stored_config_hash", return_value=(None, "unhashable")):
@@ -302,6 +353,65 @@ class YamlLookupTests(SceneBase):
                 self.scene_yaml = result
                 self.assertEqual(await self.unavailable_reason(), reason)
 
+    async def test_active_read_has_a_reply_deadline(self):
+        # Codex R1-01: a scene read still running when YAML_PHASE_SECONDS
+        # ends is abandoned and the read refuses, closed; its late result,
+        # carrying a canary, never reaches the refusal. A fast read still finds.
+        # Codex r2 asked for the 401 case too. Cursor r1 C1-01: an unfinished
+        # read never says the files hold no scene, so a 401 is also
+        # sources_unavailable, never admin_required.
+        for status, refusal in ((404, "sources_unavailable"), (401, "sources_unavailable")):
+            with self.subTest(status=status):
+                await self.blocked_read(status, refusal)
+
+    async def blocked_read(self, status, refusal):
+        self.values[ROUTE] = ExpectedHttpStatus(status)
+        self.yaml_reads = []
+        self.scene_yaml = yaml_result()
+        canary = "synthetic-late-scene-canary"
+        release, finished = threading.Event(), threading.Event()
+        raw = self.raw_yaml
+
+        def stalled(**reader):
+            raw(**reader)
+            try:
+                release.wait(5.0)
+                return yaml_result([yaml_scene(name=canary)])
+            finally:
+                finished.set()
+        self.raw_yaml = stalled
+        records = []
+        original = service._yaml_scene
+
+        async def spy(*args):
+            try:
+                return await original(*args)
+            finally:
+                records.extend(args[3].sources)
+        try:
+            with patch.object(contracts, "YAML_PHASE_SECONDS", 0.3), patch.object(service, "_yaml_scene", spy):
+                began = time.monotonic()
+                with self.assertRaises(GovernanceError) as error:
+                    await self.run_read()
+                elapsed = time.monotonic() - began
+        finally:
+            release.set()
+            self.raw_yaml = raw
+        self.assertLess(elapsed, 2.5)
+        self.assertRefused(refusal, error)
+        [files] = [record for record in records if record["source"] == "configuration_files"]
+        self.assertEqual((files["status"], files["reason"]), (core.UNAVAILABLE, "yaml_phase_deadline"))
+        self.assertEqual(self.yaml_reads, [("scene", (SECRET, ID_SECRET))])
+        # The abandoned read completes late; its result is still discarded.
+        self.assertTrue(await asyncio.to_thread(finished.wait, 5.0))
+        await asyncio.sleep(0)
+        for text in (str(error.exception), repr(getattr(error.exception, "details", None)), json.dumps(records)):
+            self.assertNotIn(canary, text)
+        self.scene_yaml = yaml_result([yaml_scene()])
+        reply = await self.run_read()
+        self.assertEqual((reply["source"], reply["name"]), ("configuration_files", "Synthetic YAML scene"))
+        self.assertEqual("stored_config_admin_required" in reply["partial_reasons"], status == 401)
+
     async def test_a_malformed_reader_outcome_is_unavailable(self):
         envelope = {"found": True, "value": [yaml_scene()], "not_read": [], "limitations": []}
         for outcome in ({"success": False, "error_code": "synthetic_unknown"}, {"success": "true", "data": envelope},
@@ -404,11 +514,18 @@ class AdminTests(SceneBase):
                          ("configuration_files", "partial", ["stored_config_admin_required"]))
         self.assertEqual(self.source(reply, "scene_config")["reason"], "permission_failure")
 
-    async def test_admin_required_wins_over_an_unreadable_configuration(self):
-        self.scene_yaml = yaml_result(outcome="source_failed", cause="mount_unavailable", found=False)
-        await self.refused("admin_required")
-        self.scene_yaml = yaml_result([yaml_scene(), yaml_scene()])
-        await self.refused("sources_unavailable")
+    async def test_an_unreadable_or_incomplete_configuration_is_never_admin_required(self):
+        # Cursor r1 C1-01: admin_required says the files hold no scene of the
+        # id, so only a complete read with no match may give it.
+        for result in (yaml_result(outcome="source_failed", cause="mount_unavailable", found=False),
+                       yaml_result([], not_read=("outside_mount",)), yaml_result([], not_read=("unreadable",)),
+                       yaml_result([], limitations=("synthetic_limitation",)),
+                       yaml_result([yaml_scene(), yaml_scene()])):
+            with self.subTest(result=result):
+                self.scene_yaml = result
+                await self.refused("sources_unavailable", ErrorCode.ANALYSIS_UNAVAILABLE)
+        self.scene_yaml = yaml_result([], limitations=("package_merge_shape_inferred",))
+        await self.refused("admin_required", ErrorCode.UNSUPPORTED_OPERATION)
 
 
 class RealMountTests(SceneBase):

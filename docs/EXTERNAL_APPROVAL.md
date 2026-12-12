@@ -140,6 +140,35 @@ It cannot approve through MCP or through a direct listener request. The optional
 `approval_note` is untrusted request context and is neither an approval,
 credential, nor approver identity.
 
+**Challenge IDs in read replies are kept, and flagged here (HAMCP-706,
+2.17.0).** These replies return `challenge_id` in clear, including after the
+challenge is consumed:
+
+- `get_change_plan`, under `approval.challenge_id` and
+  `approval.elevated_risk_acknowledgement.challenge_id`;
+- a governance execution task from `get_execution_task` or
+  `list_execution_tasks`, under `approval_reference.challenge_id` and
+  `approval_reference.elevated_risk_acknowledgement.challenge_id`.
+
+Other replies do not carry it. A `list_change_plans` row has only the boolean
+`approval_challenge_created`. When `get_change_plan` compacts its reply to fit
+the response budget, the compacted plan core has no `approval` object. A fan
+task receipt from `get_execution_task` has no challenge ID.
+
+Keeping the ID is deliberate:
+
+- a challenge is single-use, and a consumed, expired or invalidated one grants
+  nothing;
+- a pending one grants nothing without the administrator-only Ingress session
+  and its CSRF token, and the read projection never returns `csrf_digest`,
+  `csrf_issued_at` or `approver_principal`;
+- the ID is the key that ties a plan, its execution task, its audit records
+  and the Ingress approval page together.
+
+Replacing it with a derived reference would be a governance projection
+change, which the 2.17.0 review did not choose. Persisted records are
+unchanged.
+
 Each challenge is cryptographically random and bound to plan ID, plan version,
 exact plan and policy-decision hashes, policy class, approval action and kind,
 target type and ID, operation, risk, request time, and expiry. Its lifetime is
