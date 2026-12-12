@@ -6343,6 +6343,16 @@ class UpstreamReadGateway:
         except Exception:
             value["catalog_name_projection_fingerprint"] = None
         value["catalog_name_projection_bounded"] = True
+        # HAMCP-707: say why the lists are empty here and where they are; the
+        # counts beside them (core_withheld_read_count and the rest) stay.
+        value["catalog_name_projection_reason"] = {
+            "reason": "per_tool_rows_bounded_out_of_health",
+            "emptied_fields": list(tool_fields),
+            "full_lists": {
+                "tool": "list_capabilities",
+                "arguments": {"detail_section": "upstream_read_gateway"},
+            },
+        }
         for field in tool_fields:
             value[field] = []
         # HAMCP-319 section 3.3: fixed operator remediation for the closed
