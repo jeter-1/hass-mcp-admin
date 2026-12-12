@@ -20,6 +20,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from urllib.parse import quote
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +38,7 @@ from ha_mcp_engineering.errors import (  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission import profiles, routes, source  # noqa: E402
 from ha_mcp_engineering.ha_core_readmission.probe_profiles import CHILD_DEVICE_NAME_PARTS_PROBE_PROFILE  # noqa: E402
 from ha_mcp_engineering.native_reads import contracts, diagnostics, service  # noqa: E402
+from ha_mcp_engineering.sanitization import sanitize_untrusted_data  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
 from ha_mcp_engineering.search.core_reads import ReadResult  # noqa: E402
 from ha_mcp_engineering.tools import compatibility  # noqa: E402
@@ -703,6 +705,7 @@ class DeviceOptInTests(DeviceDiagnosticsBase):
                 data = await self.block(**arguments)
                 self.assertNotIn("diagnostics", data)
                 self.assertEqual(self.rest_sent(), [])
+                self.assertEqual(admin_checks(self.calls), [])
         self.assertEqual(self.sessions, [])
 
     async def test_a_lookup_reads_its_devices_download_once_under_its_declared_read(self):
@@ -922,6 +925,7 @@ class ConfigEntriesToolTests(ConfigEntriesToolBase):
         response = await self.call(entry_id=ENTRY)
         self.assertNotIn("diagnostics", response["data"])
         self.assertEqual(self.rest_sent(), [])
+        self.assertEqual(admin_checks(self.calls), [])
 
     async def test_a_non_admin_token_is_a_partial_result_with_the_entry(self):
         self.values[ENTRY_ROUTE] = 403
@@ -960,6 +964,8 @@ SCHEMES = ("rtsp", "rtsps", "mqtt", "mqtts", "ftp", "sftp", "smb", "redis", "amq
            "postgresql", "sip", "http", "https")
 PINS = ("739284", "528461", "640213", "371950", "482615", "915372", "204816", "449127", "118274",
         "226390", "330481")
+# Codex r2 R713-01: PINs that are the keys of a mapping under a credential key.
+KEY_PINS = ("604917", "813526", "290734", "457182")
 PROSE_USER, PROSE_PASS = "syntheticproseuser", "syntheticprosepass"
 TOKEN_ONLY = "syntheticuserinfotokenonly"
 ENC_USER, ENC_PASS = "syntheticencodeduser", "syntheticencodedpass"
@@ -999,6 +1005,90 @@ def credential_components():
     return components
 
 
+def key_pin_data():
+    return {"pins": {KEY_PINS[0]: True, KEY_PINS[1]: {"slot": 2}}, "alarm": {"user_codes": {KEY_PINS[2]: "slot 3"}},
+            "codes": [{KEY_PINS[3]: None}], "status": {"current": "armed"}}
+
+
+# An entry under a PIN key too large for any reply: its stub names it by its
+# withheld key, never by the PIN. Its own keys are PIN-like numbers too.
+BIG_KEY_ENTRIES = 6_000
+
+
+def big_key_pin_data():
+    return {"pins": {KEY_PINS[0]: {str(100_000 + index): index for index in range(BIG_KEY_ENTRIES)},
+                     KEY_PINS[1]: True}}
+
+
+def big_key_components():
+    return (*KEY_PINS[:2], "100000", "100001", str(100_000 + BIG_KEY_ENTRIES - 1))
+
+
+# Cursor r2 on PR #713 (Cursor-R713-03): URL userinfo in mixed percent-encoding,
+# and a password with an interior "@". A path "@" is not userinfo. The inputs are
+# Cursor's: quote(url), quote(url, safe="/:"), an encoded scheme separator with
+# raw userinfo, and rtsp://admin:p@ssw0rd@cam/live.
+MIXED = {name: (f"syntheticmixed{name}user", f"syntheticmixed{name}pass") for name in
+         ("quoted", "quotedcolon", "encodedscheme", "httpsquoted")}
+AT_USER, AT_HEAD, AT_TAIL = "syntheticatuser", "syntheticathead", "syntheticattail"
+HTTPS_AT_USER, HTTPS_AT_HEAD, HTTPS_AT_TAIL = "synthetichttpsatuser", "synthetichttpsathead", "synthetichttpsattail"
+CURSOR_INTERIOR_AT = "rtsp://admin:p@ssw0rd@cam/live"
+PATH_EMAIL = "https://example.invalid/path/user@example.invalid"
+
+
+def mixed_userinfo_data():
+    quoted_user, quoted_pass = MIXED["quoted"]
+    colon_user, colon_pass = MIXED["quotedcolon"]
+    scheme_user, scheme_pass = MIXED["encodedscheme"]
+    https_user, https_pass = MIXED["httpsquoted"]
+    return {
+        # quote(url): "/" stays, ":" and "@" are encoded.
+        "quoted": quote(f"rtsp://{quoted_user}:{quoted_pass}@example.invalid/live"),
+        # quote(url, safe="/:"): only "@" is encoded.
+        "quoted_colon": quote(f"rtsp://{colon_user}:{colon_pass}@example.invalid/live", safe="/:"),
+        # The scheme separator encoded, the userinfo and "@" raw.
+        "encoded_scheme": f"rtsp%3A%2F%2F{scheme_user}:{scheme_pass}@example.invalid/live",
+        "https_quoted": quote(f"https://{https_user}:{https_pass}@example.invalid/live"),
+        "interior_at": f"rtsp://{AT_USER}:{AT_HEAD}@{AT_TAIL}@camera.invalid/live",
+        # https: the shared sanitizer withholds up to the first "@" first.
+        "https_interior_at": f"https://{HTTPS_AT_USER}:{HTTPS_AT_HEAD}@{HTTPS_AT_TAIL}@camera.invalid/live",
+        "cursor_interior_at": CURSOR_INTERIOR_AT,
+        "path_email": PATH_EMAIL,
+    }
+
+
+def mixed_components():
+    return (*(part for pair in MIXED.values() for part in pair), AT_USER, AT_HEAD, AT_TAIL,
+            HTTPS_AT_USER, HTTPS_AT_HEAD, HTTPS_AT_TAIL, "admin:p", "ssw0rd")
+
+
+# D25 item 5: PIN-, code- and password-style query parameters, in a URL of any
+# scheme, plain and quote()d. The shared sanitizer already takes password=,
+# token= and the like; these are the names it does not know.
+QUERY_SECRETS = {name: f"syntheticquery{name}" for name in
+                 ("pin", "rtsppin", "quotedpin", "alarmcode", "usercode", "passcode", "pwd", "pass", "camelpin")}
+
+
+def query_secret_data():
+    q = QUERY_SECRETS
+    return {
+        "https_url": f"https://camera.invalid/api?channel=1&pin={q['pin']}&format=json",
+        "rtsp_url": f"rtsp://camera.invalid:554/live?pin={q['rtsppin']}",
+        "quoted_url": quote(f"rtsp://camera.invalid/live?channel=2&pin={q['quotedpin']}"),
+        "panel_url": f"tcp://panel.invalid:4025/?alarm_code={q['alarmcode']}",
+        "lock_url": f"https://lock.invalid/set#user_code={q['usercode']}",
+        "onvif_url": f"onvif://camera.invalid/profile;passcode={q['passcode']}",
+        "cgi_url": f"rtsp://camera.invalid/cgi?user=viewer&pwd={q['pwd']}",
+        "snapshot_url": f"http://camera.invalid/snapshot.cgi?user=viewer&pass={q['pass']}",
+        "camel_url": f"https://camera.invalid/api?alarmPin={q['camelpin']}",
+    }
+
+
+# Query parameters that name no secret stay whole.
+KEPT_QUERY = ("https://camera.invalid/api?channel=1&code_format=number&error_code=E42",
+              "rtsp://camera.invalid/live?subtype=0&spin=1&ping=2")
+
+
 # Non-credential diagnostics the pass keeps.
 KEPT = ("example.invalid:554/live", "Synthetic lock", "stream keyed by its URL", "camera at rtsp://",
         '"code_format": "number"', '"error_code": "E42"', '"country_code": "US"', '"code_arm_required": true')
@@ -1036,13 +1126,41 @@ class CredentialPassUnitTests(CredentialTestsMixin, unittest.TestCase):
         self.assertEqual(categories, {"pin"})
 
     def test_a_mapping_under_a_credential_key_is_withheld_at_every_depth(self):
-        # The keys below a PIN key name no credential themselves.
+        # The keys below a PIN key name no credential themselves; they are
+        # withheld all the same (Codex r2 R713-01), and counted: 3 values, 4 keys.
         value, count, categories = diagnostics.redact_credentials(
             {"alarm_pin": {"current": "552019", "previous": {"value": 661820}},
              "keypad": {"master_code": {"digits": ["773310"]}}, "status": {"current": "armed"}})
         self.assertNoCredential(value, ("552019", "661820", "773310"))
         self.assertEqual(value["status"], {"current": "armed"})
-        self.assertEqual((count, categories), (3, {"pin"}))
+        self.assertEqual(value["alarm_pin"], {"[REDACTED:pin]": "[REDACTED:pin]",
+                                              "[REDACTED:pin] (2)": {"[REDACTED:pin]": "[REDACTED:pin]"}})
+        self.assertEqual((count, categories), (7, {"pin"}))
+
+    def test_keys_under_a_credential_key_are_withheld(self):
+        # Codex r2 R713-01: {"pins": {"739284": true}} carries the PIN in the key.
+        value, _count, categories = diagnostics.redact_credentials(key_pin_data())
+        self.assertNoCredential(value, KEY_PINS)
+        self.assertEqual(len(value["pins"]), 2)  # every entry stays, under a withheld key
+        self.assertEqual(len(value["alarm"]["user_codes"]), 1)
+        self.assertEqual(len(value["codes"][0]), 1)
+        self.assertEqual(value["status"], {"current": "armed"})
+        self.assertIn("pin", categories)
+
+    def test_keys_under_a_credential_key_that_disclose_nothing_stay(self):
+        value, count, _categories = diagnostics.redact_credentials(
+            {"pins": {"": True, diagnostics.CORE_REDACTED: True, "[REDACTED:pin]": True}})
+        self.assertEqual(set(value["pins"]), {"", diagnostics.CORE_REDACTED, "[REDACTED:pin]"})
+        self.assertEqual(count, 0)  # no key, and a flag value discloses nothing
+
+    def test_withheld_keys_never_merge_with_each_other_or_a_taken_key(self):
+        value, count, _categories = diagnostics.redact_credentials(
+            {"pins": {KEY_PINS[0]: 1, "[REDACTED:pin] (2)": 2, KEY_PINS[1]: 3}})
+        self.assertEqual(len(value["pins"]), 3)
+        self.assertNoCredential(value, KEY_PINS[:2])
+        # Three values and three keys: a suffixed marker is not Engineering's
+        # own marker, so it is withheld like any other key.
+        self.assertEqual(count, 6)
 
     def test_userinfo_of_any_scheme_is_withheld_in_values_and_keys(self):
         for scheme in SCHEMES:
@@ -1106,6 +1224,29 @@ class CredentialServiceTests(CredentialTestsMixin, DiagnosticsBase):
         self.assertEqual(block["redaction"]["categories"], ["pin", "url_credentials"])
         self.assertEqual(block["partial_reasons"], ["redacted_by_policy"])
 
+    async def test_a_pin_used_as_a_key_never_reaches_any_page(self):
+        # Codex r2 R713-01, through the service: the whole reply, then every page.
+        self.values[ENTRY_ROUTE] = payload(**key_pin_data())
+        self.assertNoCredential(await self.run_list(entry_id=ENTRY, include_diagnostics=True), KEY_PINS)
+        for path in ("/data", "/data/pins"):
+            offset = 0
+            while offset is not None:
+                with self.subTest(path=path, offset=offset):
+                    reply = await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path=path,
+                                                diagnostics_offset=offset, diagnostics_limit=1)
+                    self.assertNoCredential(reply, KEY_PINS)
+                    offset = reply["diagnostics"]["next_offset"]
+
+    async def test_an_omitted_entry_under_a_pin_key_is_named_by_its_withheld_key(self):
+        self.values[ENTRY_ROUTE] = payload(**big_key_pin_data())
+        block = (await self.run_list(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/pins",
+                                     budget=20_000))["diagnostics"]
+        self.assertNoCredential(block, big_key_components())
+        self.assertIn("entries_omitted", block["partial_reasons"])
+        (stub,) = block["omitted"]
+        self.assertEqual((stub["at"], stub["kind"], stub["size"]), ("[REDACTED:pin]", "object", BIG_KEY_ENTRIES))
+        self.assertEqual(block["value"], {"[REDACTED:pin] (2)": True})  # a flag value is kept
+
     async def test_every_page_of_the_payload_is_clean(self):
         self.values[ENTRY_ROUTE] = payload(**credential_data())
         offset, pages, seen = 0, 0, []
@@ -1160,6 +1301,24 @@ class CredentialConfigEntriesToolTests(CredentialTestsMixin, ConfigEntriesToolBa
             offset, pages = response["data"]["diagnostics"]["next_offset"], pages + 1
         self.assertEqual(pages, len(credential_data()))
 
+    async def test_the_tool_reply_carries_no_pin_used_as_a_key(self):
+        # Codex r2 R713-01, through list_config_entries.
+        self.values[ENTRY_ROUTE] = payload(**key_pin_data())
+        self.assertNoCredential(await self.call(entry_id=ENTRY, include_diagnostics=True), KEY_PINS)
+        offset = 0
+        while offset is not None:
+            response = await self.call(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/pins",
+                                       diagnostics_offset=offset, diagnostics_limit=1)
+            self.assertNoCredential(response, KEY_PINS)
+            offset = response["data"]["diagnostics"]["next_offset"]
+
+    async def test_the_tool_names_an_omitted_entry_by_its_withheld_key(self):
+        self.values[ENTRY_ROUTE] = payload(**big_key_pin_data())
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True, diagnostics_path="/data/pins")
+        self.assertNoCredential(response, big_key_components())
+        block = response["data"]["diagnostics"]
+        self.assertEqual([stub["at"] for stub in block["omitted"]], ["[REDACTED:pin]"])
+
     async def test_the_tool_truncation_boundary_and_refusal_carry_no_credential(self):
         url = f"rtsp://{CUT_USER}:{CUT_PASS}@example.invalid/live"
         self.values[ENTRY_ROUTE] = payload(text="x" * (diagnostics.MAX_DIAGNOSTICS_TEXT - len(url) + 20) + url)
@@ -1184,6 +1343,26 @@ class CredentialDeviceToolTests(CredentialTestsMixin, DeviceDiagnosticsBase):
             self.assertNoCredential(reply)
             offset, pages = reply["data"]["diagnostics"]["next_offset"], pages + 1
         self.assertEqual(pages, len(credential_data()))
+
+    async def test_the_device_reply_carries_no_pin_used_as_a_key(self):
+        # Codex r2 R713-01, through list_devices.
+        self.values[DEVICE_ROUTE] = payload(**key_pin_data())
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertIs(reply["success"], True, reply)
+        self.assertNoCredential(reply, KEY_PINS)
+        offset = 0
+        while offset is not None:
+            reply = await self.call(device_id=DEVICE, include_diagnostics=True, diagnostics_path="/data/pins",
+                                    diagnostics_offset=offset, diagnostics_limit=1)
+            self.assertNoCredential(reply, KEY_PINS)
+            offset = reply["data"]["diagnostics"]["next_offset"]
+
+    async def test_the_device_tool_names_an_omitted_entry_by_its_withheld_key(self):
+        self.values[DEVICE_ROUTE] = payload(**big_key_pin_data())
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True, diagnostics_path="/data/pins")
+        self.assertIs(reply["success"], True, reply)
+        self.assertNoCredential(reply, big_key_components())
+        self.assertEqual([stub["at"] for stub in reply["data"]["diagnostics"]["omitted"]], ["[REDACTED:pin]"])
 
     async def test_the_device_truncation_boundary_and_refusals_carry_no_credential(self):
         url = f"rtsp://{CUT_USER}:{CUT_PASS}@example.invalid/live"
@@ -1299,6 +1478,19 @@ class AdminCheckToolTests(DeviceDiagnosticsBase):
                 self.assertEqual(reply["data"]["diagnostics"]["reason"], "invalid_response")
                 self.assertEqual(self.rest_sent(), [])
 
+    async def test_a_failed_admin_check_sends_no_diagnostics_get(self):
+        # Codex r2 R713-02: every failed check, through list_devices.
+        for error, reason in FAILED_CHECKS:
+            with self.subTest(error=type(error).__name__):
+                self.calls.clear()
+                self.values[ADMIN_CHECK] = error
+                reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+                self.assertIs(reply["success"], True, reply)
+                block = reply["data"]["diagnostics"]
+                self.assertEqual((block["status"], block["reason"]), ("unavailable", reason))
+                self.assertEqual(self.rest_sent(), [])
+                self.assertEqual(len(admin_checks(self.calls)), 1)
+
     async def test_an_admin_device_lookup_still_reads(self):
         reply = await self.call(device_id=DEVICE, include_diagnostics=True)
         self.assertEqual(reply["data"]["diagnostics"]["status"], "complete")
@@ -1319,11 +1511,143 @@ class AdminCheckConfigEntriesToolTests(ConfigEntriesToolBase):
                 self.assertEqual(self.rest_sent(), [])
                 self.assertEqual(len(admin_checks(self.calls)), 1)
 
+    async def test_a_failed_admin_check_sends_no_diagnostics_get(self):
+        # Codex r2 R713-02: every failed check, through list_config_entries.
+        for error, reason in FAILED_CHECKS:
+            with self.subTest(error=type(error).__name__):
+                self.calls.clear()
+                self.values[ADMIN_CHECK] = error
+                response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+                block = response["data"]["diagnostics"]
+                self.assertEqual((block["status"], block["reason"]), ("unavailable", reason))
+                self.assertEqual(response["metadata"]["completeness"], "partial")
+                self.assertEqual([row["entry_id"] for row in response["data"]["config_entries"]], [ENTRY])
+                self.assertEqual(self.rest_sent(), [])
+                self.assertEqual(len(admin_checks(self.calls)), 1)
+
     async def test_an_admin_entry_read_still_reads(self):
         response = await self.call(entry_id=ENTRY, include_diagnostics=True)
         self.assertEqual(response["data"]["diagnostics"]["status"], "complete")
         self.assertEqual(self.rest_sent(), [("GET", ENTRY_ROUTE)])
         self.assertEqual(len(admin_checks(self.calls)), 1)
+
+
+class MixedEncodingUserinfoUnitTests(CredentialTestsMixin, unittest.TestCase):
+    """Cursor-R713-03 (Cursor r2 on PR #713, High): red-first."""
+
+    def test_mixed_encoding_and_an_interior_at_are_withheld(self):
+        for name, text in mixed_userinfo_data().items():
+            if name == "path_email":
+                continue
+            with self.subTest(name=name):
+                clean = sanitize_untrusted_data({"stream": text}, max_string=None)
+                value, count, categories = diagnostics.redact_credentials(clean.value)
+                self.assertNoCredential(value, mixed_components())
+                self.assertEqual((count + clean.redacted_field_count >= 1, categories),
+                                 (True, {"url_credentials"}))
+
+    def test_cursors_interior_at_keeps_the_host_and_path(self):
+        value, count, _categories = diagnostics.redact_credentials({"stream": CURSOR_INTERIOR_AT})
+        self.assertEqual((value, count), ({"stream": "rtsp://[REDACTED:url_credentials]@cam/live"}, 1))
+
+    def test_each_encoding_keeps_its_own_delimiter(self):
+        data = mixed_userinfo_data()
+        value, _count, _categories = diagnostics.redact_credentials(
+            {name: data[name] for name in ("quoted", "quoted_colon", "encoded_scheme")})
+        self.assertEqual(value, {
+            "quoted": "rtsp%3A//[REDACTED:url_credentials]%40example.invalid/live",
+            "quoted_colon": "rtsp://[REDACTED:url_credentials]%40example.invalid/live",
+            "encoded_scheme": "rtsp%3A%2F%2F[REDACTED:url_credentials]@example.invalid/live",
+        })
+
+    def test_a_path_at_is_kept(self):
+        for link in (PATH_EMAIL, quote(PATH_EMAIL), quote(PATH_EMAIL, safe=""), "rtsp://cam/live@2x",
+                     "https://example.invalid/?mail=user@example.invalid", "https://example.invalid#a@b"):
+            with self.subTest(link=link):
+                value, count, _categories = diagnostics.redact_credentials({"link": link})
+                self.assertEqual((value, count), ({"link": link}, 0))
+
+    def test_a_key_carrying_mixed_userinfo_is_withheld(self):
+        data = mixed_userinfo_data()
+        value, count, _categories = diagnostics.redact_credentials(
+            {data[name]: index for index, name in enumerate(("quoted", "quoted_colon", "encoded_scheme"))})
+        self.assertNoCredential(value, mixed_components())
+        self.assertEqual((sorted(value.values()), count), ([0, 1, 2], 3))
+
+
+class QueryParameterUnitTests(CredentialTestsMixin, unittest.TestCase):
+    """D25 item 5: credential query parameters on any scheme: red-first."""
+
+    def test_pin_code_and_password_parameters_are_withheld(self):
+        for name, text in query_secret_data().items():
+            with self.subTest(name=name):
+                clean = sanitize_untrusted_data({"stream": text}, max_string=None)
+                value, count, categories = diagnostics.redact_credentials(clean.value)
+                self.assertNoCredential(value, tuple(QUERY_SECRETS.values()))
+                self.assertEqual(count, 1)
+                self.assertLessEqual(categories, {"pin", "password"})
+                self.assertTrue(categories)
+
+    def test_the_rest_of_the_url_is_kept(self):
+        data = query_secret_data()
+        value, _count, categories = diagnostics.redact_credentials(
+            {name: data[name] for name in ("https_url", "quoted_url", "cgi_url")})
+        self.assertEqual(value, {
+            "https_url": "https://camera.invalid/api?channel=1&pin=[REDACTED:pin]&format=json",
+            "quoted_url": "rtsp%3A//camera.invalid/live%3Fchannel%3D2%26pin%3D[REDACTED:pin]",
+            "cgi_url": "rtsp://camera.invalid/cgi?user=viewer&pwd=[REDACTED:password]",
+        })
+        self.assertEqual(categories, {"pin", "password"})
+
+    def test_parameters_that_name_no_secret_are_kept(self):
+        for link in KEPT_QUERY:
+            with self.subTest(link=link):
+                value, count, _categories = diagnostics.redact_credentials({"link": link})
+                self.assertEqual((value, count), ({"link": link}, 0))
+
+    def test_userinfo_and_a_pin_parameter_in_one_url_count_once(self):
+        value, count, categories = diagnostics.redact_credentials(
+            {"stream": "rtsp://syntheticbothuser:syntheticbothpass@cam/live?pin=syntheticbothpin"})
+        self.assertEqual(value, {"stream": "rtsp://[REDACTED:url_credentials]@cam/live?pin=[REDACTED:pin]"})
+        self.assertEqual((count, categories), (1, {"url_credentials", "pin"}))
+
+
+class MixedEncodingUserinfoToolTests(CredentialTestsMixin, ConfigEntriesToolBase):
+    async def test_the_tool_reply_carries_no_mixed_encoding_userinfo(self):
+        self.values[ENTRY_ROUTE] = payload(**mixed_userinfo_data())
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+        self.assertNoCredential(response, mixed_components())
+        self.assertIn(PATH_EMAIL, json.dumps(response))
+        self.assertEqual(response["data"]["diagnostics"]["status"], "partial")
+
+    async def test_the_tool_reply_carries_no_credential_query_parameter(self):
+        self.values[ENTRY_ROUTE] = payload(**query_secret_data(), kept=list(KEPT_QUERY))
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+        self.assertNoCredential(response, tuple(QUERY_SECRETS.values()))
+        for link in KEPT_QUERY:
+            self.assertIn(link, json.dumps(response))
+        block = response["data"]["diagnostics"]
+        self.assertEqual(block["status"], "partial")
+        self.assertLessEqual({"pin", "password"}, set(block["redaction"]["categories"]))
+
+
+class MixedEncodingUserinfoDeviceTests(CredentialTestsMixin, DeviceDiagnosticsBase):
+    async def test_the_device_reply_carries_no_mixed_encoding_userinfo(self):
+        self.values[DEVICE_ROUTE] = payload(**mixed_userinfo_data())
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertIs(reply["success"], True, reply)
+        self.assertNoCredential(reply, mixed_components())
+        self.assertIn(PATH_EMAIL, json.dumps(reply))
+        self.assertEqual(reply["data"]["diagnostics"]["status"], "partial")
+
+    async def test_the_device_reply_carries_no_credential_query_parameter(self):
+        self.values[DEVICE_ROUTE] = payload(**query_secret_data(), kept=list(KEPT_QUERY))
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True)
+        self.assertIs(reply["success"], True, reply)
+        self.assertNoCredential(reply, tuple(QUERY_SECRETS.values()))
+        for link in KEPT_QUERY:
+            self.assertIn(link, json.dumps(reply))
+        self.assertEqual(reply["data"]["diagnostics"]["status"], "partial")
 
 
 if __name__ == "__main__":

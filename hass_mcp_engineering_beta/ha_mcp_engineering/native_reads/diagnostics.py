@@ -9,10 +9,11 @@ is not uniform. Engineering therefore sanitizes the whole payload with the
 shared sanitizer before any of it is shown, then returns one window of it.
 
 The shared sanitizer has no PIN class and withholds URL userinfo for http(s)
-only (HAMCP-545 closes that gap there, in 2.19). A diagnostics-local pass runs
-after it (R713-01): every value under a PIN/code/passcode-style key, and the
-userinfo of a URL of any scheme, in keys and values, become Engineering
-markers. Text is cut to ``MAX_DIAGNOSTICS_TEXT`` only after both passes, so no
+only (HAMCP-545 closes that gap there, in 2.18). A diagnostics-local pass runs
+after it (R713-01): every value and every key under a PIN/code/passcode-style
+key, the userinfo of a URL of any scheme in any mix of percent-encoding, and
+the value of a PIN-, code- or password-style URL parameter, in keys and values,
+become Engineering markers. Text is cut to ``MAX_DIAGNOSTICS_TEXT`` only after both passes, so no
 cut can split a credential the passes would have found.
 
 The window is like ha-mcp's ``diagnostics_data_path`` with offset and limit:
@@ -32,6 +33,7 @@ import hashlib
 import json
 import re
 from typing import Any, Callable
+from urllib.parse import unquote
 
 from .. import paging
 from ..sanitization import REDACTION_MARKER, TRUNCATION_SUFFIX, sanitize_untrusted_data
@@ -68,6 +70,7 @@ _WORST_OFFSET = 10 ** 12  # sizes the head as if ``next_offset`` were this long
 # the like name no secret and are kept.
 PIN_CATEGORY = "pin"
 URL_CREDENTIALS_CATEGORY = "url_credentials"
+PASSWORD_CATEGORY = "password"
 _KEY_TOKEN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 _PIN_TOKENS = frozenset({"pin", "pins", "pincode", "pincodes", "passcode", "passcodes", "passkey",
                          "otp", "totp"})
@@ -75,12 +78,22 @@ _CODE_TOKENS = frozenset({"code", "codes"})
 _CODE_QUALIFIERS = frozenset({"access", "admin", "alarm", "auth", "door", "entry", "guest", "keypad", "lock",
                               "master", "pairing", "pass", "pin", "secret", "security", "setup", "unlock",
                               "user", "verification"})
-# Userinfo of a URL of any scheme, plain and percent-encoded: what follows
-# "://" up to "@". The scheme is not read, so one glued to other text is
-# covered too. Userinfo holds no "/", "?", "#" or "@", so a path's "@" is not
-# taken for one.
-_URL_USERINFO = re.compile(r"(://)([^/?#@\s]+)@")
-_ENCODED_URL_USERINFO = re.compile(r"(?i)(%3A%2F%2F)((?:(?!%2F|%3F|%23|%40)[^/?#@\s])+)%40")
+# Userinfo of a URL of any scheme, in any mix of percent-encoding (R713-01,
+# Cursor-R713-03): "://" with each of its characters plain or encoded, as
+# ``quote(url)`` (``%3A//``), ``quote(url, safe="/:")`` and a fully encoded URL
+# write it, then the authority, which ends at the first "/", "?", "#" or space,
+# plain or encoded. The userinfo is the authority up to its LAST "@" or "%40",
+# so a password holding an "@" is withheld whole; an "@" in the path, query or
+# fragment is outside the authority and is kept. The scheme is not read, so one
+# glued to other text is covered too.
+_URL_USERINFO = re.compile(r"(?i)((?::|%3A)(?:/|%2F){2})((?:(?!%2F|%3F|%23)[^/?#\s])+)(@|%40)")
+# A URL parameter, after "?", "&", "#" or ";" (plain or encoded) and before
+# "=" (plain or encoded); its value runs to the next separator. The shared
+# sanitizer withholds token, password and key parameters; this pass adds the
+# names ``credential_key`` takes and the short password names.
+_URL_PARAMETER = re.compile(
+    r"(?i)((?:[?&#;]|%3F|%26|%23|%3B)((?:[A-Za-z0-9_.~-]|%5F)+)(?:=|%3D))((?:(?!%26|%23|%3B)[^&#;\s])+)")
+_PASSWORD_PARAMETERS = frozenset({"pass", "pwd", "passwd", "passphrase", "password"})
 
 
 def _compact(value: Any) -> str:
@@ -141,11 +154,15 @@ def _withheld(item: Any) -> bool:
 
 
 def redact_credentials(value: Any) -> tuple[Any, int, set]:
-    """``value`` with PIN-style values and URL userinfo of any scheme withheld,
-    with the count of fields withheld and their categories (R713-01).
+    """``value`` with PIN-style values, URL userinfo of any scheme and
+    PIN-, code- or password-style URL parameters withheld, with the count of
+    fields withheld and their categories (R713-01).
 
     A value under a credential key is withheld wherever it sits below it, in
-    lists and mappings alike; numbers too. Keys are scanned like values.
+    lists and mappings alike; numbers too. So is every key below it, since a
+    mapping there may be keyed by the PIN itself (``{"pins": {"739284":
+    true}}``); each entry stays, under its own marker. Other keys are scanned
+    like values.
     """
 
     categories: set = set()
@@ -155,18 +172,29 @@ def redact_credentials(value: Any) -> tuple[Any, int, set]:
         nonlocal count
         found = False
 
-        def userinfo(match: re.Match, at: str) -> str:
+        def userinfo(match: re.Match) -> str:
             nonlocal found
             if REDACTION_MARKER.fullmatch(match.group(2)):
                 return match.group(0)
             found = True
-            return f"{match.group(1)}[REDACTED:{URL_CREDENTIALS_CATEGORY}]{at}"
+            categories.add(URL_CREDENTIALS_CATEGORY)
+            return f"{match.group(1)}[REDACTED:{URL_CREDENTIALS_CATEGORY}]{match.group(3)}"
 
-        text = _URL_USERINFO.sub(lambda match: userinfo(match, "@"), text)
-        text = _ENCODED_URL_USERINFO.sub(lambda match: userinfo(match, "%40"), text)
+        def parameter(match: re.Match) -> str:
+            nonlocal found
+            name = unquote(match.group(2))
+            category = (PIN_CATEGORY if credential_key(name)
+                        else PASSWORD_CATEGORY if name.lower() in _PASSWORD_PARAMETERS else None)
+            if category is None or REDACTION_MARKER.fullmatch(match.group(3)):
+                return match.group(0)
+            found = True
+            categories.add(category)
+            return f"{match.group(1)}[REDACTED:{category}]"
+
+        text = _URL_USERINFO.sub(userinfo, text)
+        text = _URL_PARAMETER.sub(parameter, text)
         if found:
             count += 1
-            categories.add(URL_CREDENTIALS_CATEGORY)
         return text
 
     def walk(item: Any, secret: bool) -> Any:
@@ -175,9 +203,14 @@ def redact_credentials(value: Any) -> tuple[Any, int, set]:
             out: dict = {}
             taken = set(item)
             for key, inner in item.items():
-                new = scrub(key) if type(key) is str else key
-                if new != key:
-                    new = _unique(new, taken | set(out))
+                if secret and not _withheld(key):
+                    count += 1
+                    categories.add(PIN_CATEGORY)
+                    new = _unique(f"[REDACTED:{PIN_CATEGORY}]", taken | set(out))
+                else:
+                    new = scrub(key) if type(key) is str else key
+                    if new != key:
+                        new = _unique(new, taken | set(out))
                 out[new] = walk(inner, secret or credential_key(key))
             return out
         if type(item) is list:
