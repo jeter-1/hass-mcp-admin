@@ -20,6 +20,11 @@ from ha_mcp_engineering.dependency.provider import DirectHaDependencyProvider
 from ha_mcp_engineering.dependency.service import EntityDependencyAnalysisService
 from ha_mcp_engineering.errors import GovernanceError
 from ha_mcp_engineering.governance.helper_dependency import build_helper_dependency_risk_binding
+from ha_mcp_engineering.ha_core_readmission.routes import (
+    DELEGATED_CORE_REQUIREMENTS,
+    RETIRED_DELEGATED_READS,
+)
+from ha_mcp_engineering.providers import upstream_read_gateway as gw
 from ha_mcp_engineering.providers.upstream_read_gateway import UpstreamReadGateway
 from ha_mcp_engineering.request_context import begin_request, end_request, current_telemetry
 from ha_mcp_engineering.upstream_tool_policy import load_reviewed_upstream_release_registry
@@ -416,6 +421,27 @@ class ScriptGatewayTests(unittest.IsolatedAsyncioTestCase):
         # HAMCP-510: production reads run inside a parent request with Core
         # dispatch authority; the no-parent refusal has its own tests.
         self.parent = enter_authorized_parent(self)
+        # HAMCP-730 (D10, 2.17): ha_config_get_script is a retired delegated
+        # read, so the gateway's own script reader is withheld (production
+        # dependency analysis reads scripts through the native
+        # script_config.script_dependency_reader). The reader stays in source
+        # until it is removed; these tests keep its guards pinned with the
+        # retirement lifted for this one route and its pre-2.17 Core
+        # requirement row restored.
+        # test_retired_script_read_withholds_the_gateway_reader runs unpatched.
+        for lifted in (
+            patch.object(
+                gw,
+                "RETIRED_DELEGATED_READS",
+                gw.RETIRED_DELEGATED_READS - {"ha_config_get_script"},
+            ),
+            patch.dict(
+                DELEGATED_CORE_REQUIREMENTS,
+                {"ha_config_get_script": ("core.basic_websocket_read",)},
+            ),
+        ):
+            lifted.start()
+            self.addCleanup(lifted.stop)
 
     async def gateway(self, payload=None, core=None):
         entry = policy_entry("ha_config_get_script", reviewed_schema=schema("script_id"))
@@ -525,7 +551,17 @@ class ScriptGatewayTests(unittest.IsolatedAsyncioTestCase):
     async def test_unconfigured_gateway_never_supplies_a_reader(self):
         self.assertIsNone(UpstreamReadGateway().script_dependency_reader())
 
-    async def test_actual_reviewed_920_catalog_and_contract_supply_internal_read(self):
+    async def test_retired_script_read_withholds_the_gateway_reader(self):
+        # HAMCP-730: with the real retired set, the reviewed 9.2.0 catalog
+        # supplies no gateway script reader and nothing is dispatched.
+        with patch.object(gw, "RETIRED_DELEGATED_READS", RETIRED_DELEGATED_READS):
+            self.assertIn("ha_config_get_script", gw.RETIRED_DELEGATED_READS)
+            DELEGATED_CORE_REQUIREMENTS.pop("ha_config_get_script")
+            gateway, transport = await self.reviewed_920_gateway()
+            self.assertIsNone(gateway.script_dependency_reader())
+        self.assertEqual(transport.calls, [])
+
+    async def reviewed_920_gateway(self):
         compiled = load_reviewed_upstream_release_registry()
         release = compiled.by_version["9.2.0"]
         capture = json.loads((ROOT / release.capture_resource).read_text())
@@ -548,6 +584,10 @@ class ScriptGatewayTests(unittest.IsolatedAsyncioTestCase):
         gateway = UpstreamReadGateway()
         gateway.configure(fixture_settings, release_registry=compiled, transport=transport)
         await gateway.initialize(FastMCP("script-920-fixture"))
+        return gateway, transport
+
+    async def test_actual_reviewed_920_catalog_and_contract_supply_internal_read(self):
+        gateway, transport = await self.reviewed_920_gateway()
         reader = gateway.script_dependency_reader()
         self.assertIsNotNone(reader)
         result = await reader.read("script.renamed")

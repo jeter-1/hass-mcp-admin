@@ -281,7 +281,7 @@ class PublicBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(withheld & set(descriptors))
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertEqual(len(descriptors), 28 - len(withheld_in_baseline))
-        self.assertEqual(len(descriptors), 17)
+        self.assertEqual(len(descriptors), 6)  # HAMCP-730: 11 more retired in 2.17
         kept = {name: value for name, value in baseline["descriptors"].items() if name not in withheld}
         # Every kept descriptor is still the c82 baseline (the HAMCP-437 skill
         # guide description change no longer applies: its delegated read is

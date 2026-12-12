@@ -56,7 +56,9 @@ WRITE_PROFILES = (
     "core.scene_configuration_operation",
     "core.scene_create_delete_operation",
 )
-DEVICE_TOOL = "ha_get_device"
+# HAMCP-730: ha_get_device is retired (D10); the internal-only ha_search keeps
+# the same delegated device capability row and stays delegated.
+DEVICE_TOOL = "ha_search"
 DEVICE_CAPABILITY = "core.delegated_device_effective_area"
 STALE = "signed_reference_stale"
 MATCHED = "verified_compatible_contract_matched"
