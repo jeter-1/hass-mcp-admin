@@ -20,7 +20,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1688,6 +1688,228 @@ class MixedEncodingUserinfoDeviceTests(CredentialTestsMixin, DeviceDiagnosticsBa
         for link in KEPT_QUERY:
             self.assertIn(link, json.dumps(reply))
         self.assertEqual(reply["data"]["diagnostics"]["status"], "partial")
+
+
+
+# Round 4 (Codex r3 R713-04/05/06, and the author's round-3 class sweep): a
+# string, key or value at any depth, whose repeatedly percent-decoded form
+# holds URL userinfo, a credential-named parameter or assignment, is withheld
+# WHOLE. The inputs below are Codex's verbatim, then the sweep's (published as
+# ~/handoffs/hass-mcp-admin-713-r4-sweep-probe.py). Synthetic values only.
+R4_SECRET, R4_QUERY, R4_HEAD, R4_TAIL = "739284", "syntheticQuerySecret", "syntheticHead", "syntheticTail"
+R4_USER, R4_PASS = "syntheticUser", "syntheticPass"
+CODEX_R4 = (  # R713-04: encoded parameter names and encoded separators inside a value
+    f"rtsp://camera.invalid/live?%70in={R4_SECRET}",
+    f"rtsp://camera.invalid/live?%70wd={R4_QUERY}",
+    f"rtsp://camera.invalid/live?pwd={R4_HEAD}%26{R4_TAIL}",
+)
+CODEX_R5 = (  # R713-05: encoded userinfo boundaries and double encoding
+    f"rtsp://{R4_USER}:{R4_HEAD}%2F{R4_TAIL}@camera.invalid/live",
+    f"rtsp://{R4_USER}:{R4_HEAD}%23{R4_TAIL}@[2001:db8::1]/live",
+    f"rtsp://{R4_USER}:{R4_PASS}%2540camera.invalid/live",
+    f"rtsp%253A%252F%252F{R4_USER}%253A{R4_PASS}%2540camera.invalid%252Flive",
+)
+CODEX_R6_PINS = ("739284", "528461", "640213")  # R713-06: PIN assignments in text and keys
+CODEX_R6_TEXT = ("pin=739284", "alarm_pin=528461", "pin=640213")
+CODEX_COMPONENTS = (R4_SECRET, R4_QUERY, R4_HEAD, R4_TAIL, R4_USER, R4_PASS, *CODEX_R6_PINS)
+
+
+def codex_r6_data():
+    return {"message": "pin=739284", "items": ["alarm_pin=528461"], "pin=640213": True}
+
+
+SW_PIN, SW_PW, SW_TAIL, SW_USER = "739284", "syntheticPwSecret", "syntheticTail", "syntheticUser"
+SWEEP_COMPONENTS = (SW_PIN, SW_PW, SW_TAIL, SW_USER)
+SWEEP = (
+    # A: encoded parameter names
+    f"rtsp://cam.invalid/live?%70in={SW_PIN}", f"rtsp://cam.invalid/live?p%69n={SW_PIN}",
+    f"rtsp://cam.invalid/live?%50%49%4E={SW_PIN}", f"rtsp://cam.invalid/live?%70wd={SW_PW}",
+    f"rtsp://cam.invalid/live?pass%77ord={SW_PW}", f"rtsp://cam.invalid/live?alarm%2Dpin={SW_PIN}",
+    f"rtsp://cam.invalid/live?%2570in={SW_PIN}", f"rtsp%253A%252F%252Fcam.invalid%252Flive%253Fpin%253D{SW_PIN}",
+    f"rtsp://cam.invalid/live?door%255Fpin={SW_PIN}", f"rtsp://cam.invalid/live?user_code%3D{SW_PIN}",
+    # B: separators inside a value, encoded and plain
+    f"rtsp://cam.invalid/live?pwd={SW_PW}%26{SW_TAIL}", f"rtsp://cam.invalid/live?pin={SW_PIN}%23{SW_TAIL}",
+    f"rtsp://cam.invalid/live?password={SW_PW}%3B{SW_TAIL}", f"rtsp://cam.invalid/live?password={SW_PW};{SW_TAIL}",
+    f"rtsp://cam.invalid/live?pin={SW_PIN}#{SW_TAIL}", f"rtsp://cam.invalid/live?pwd={SW_PW}%2526{SW_TAIL}",
+    f"rtsp://cam.invalid/live?pwd={SW_PW}%20{SW_TAIL}", f"rtsp://cam.invalid/live?pwd={SW_PW}+{SW_TAIL}",
+    # C: userinfo
+    f"rtsp://{SW_USER}:{SW_PW}%2F{SW_TAIL}@cam.invalid/live", f"rtsp://{SW_USER}:{SW_PW}%23{SW_TAIL}@[2001:db8::1]/live",
+    f"rtsp://{SW_USER}:{SW_PW}%3F{SW_TAIL}@cam.invalid/live", f"rtsp://{SW_USER}:{SW_PW}%2540cam.invalid/live",
+    f"rtsp%253A%252F%252F{SW_USER}%253A{SW_PW}%2540cam.invalid%252Flive",
+    f"rtsp%25253A%25252F%25252F{SW_USER}%25253A{SW_PW}%252540cam.invalid",
+    f"rtsp://{SW_USER}:{SW_PW}#{SW_TAIL}@cam.invalid/live", f"rtsp://{SW_USER}:{SW_PW}?{SW_TAIL}@cam.invalid/live",
+    f"rtsp://{SW_USER}:{SW_PW}/{SW_TAIL}@cam.invalid/live", f"//{SW_USER}:{SW_PW}@cam.invalid/live",
+    f"broker {SW_USER}:{SW_PW}@10.0.0.9:1883", f"rtsp://{SW_USER}:{SW_PW} {SW_TAIL}@cam.invalid/live",
+    f"rtsp://{SW_USER}:{SW_PW}%20{SW_TAIL}@cam.invalid/live", f"rtsp:\\\\{SW_USER}:{SW_PW}@cam.invalid/live",
+    f"rtsp:\\/\\/{SW_USER}:{SW_PW}@cam.invalid", f"rtsp://{SW_USER}:{SW_PW}%252F{SW_TAIL}@cam.invalid/live",
+    # D: assignments in ordinary text
+    f"pin={SW_PIN}", f"alarm_pin={SW_PIN} ", f"pin: {SW_PIN}", f"PIN {SW_PIN}", f"user_code={SW_PIN}",
+    f"passcode:{SW_PIN}", json.dumps({"pin": SW_PIN}), json.dumps({"alarm_code": int(SW_PIN)}),
+    f"password={SW_PW}", f"pwd={SW_PW}", f"password: {SW_PW}", f"set lock code {SW_PIN} for slot 2",
+    f'pin="{SW_PIN}"', f"name: x\npin: {SW_PIN}\n", f"Setting user code slot=3 code={SW_PIN}",
+    f"pin%3D{SW_PIN}", repr({"pin": SW_PIN}),
+)
+
+# Credential-named keys of a mapping, the same name families with any prefix
+# (round-4 sweep): each value is withheld, and a mapping below one too.
+STRUCTURED = {"doorpin": "604001", "alarmpin": 604002, "pwd": "syntheticstructpwd", "pass": "syntheticstructpass",
+              "my_token": "syntheticstructtoken", "lockcode": "604003", "usercode": "604004",
+              "error_code": "604005", "pin1": "604006", "frontDoorPin": "604007",
+              "device": {"doorpin": {"slot": "604008"}}}
+STRUCTURED_COMPONENTS = ("604001", "604002", "syntheticstructpwd", "syntheticstructpass", "syntheticstructtoken",
+                         "604003", "604004", "604005", "604006", "604007", "604008")
+
+# G3: diagnostics with no credential shape stay, verbatim.
+G3_KEPT = {"status_code": 404, "http_code": "500", "error_code": "E42", "error_note": "error_code=500",
+           "status_note": "status_code: 404", "http_note": "http_code=503 after retry",
+           "users_me": "https://example.invalid/users/@me", "params": "rtsp://camera.invalid:554/live?channel=1&format=json",
+           "port": "rtsp://camera.invalid:554/live", "token_type": "bearer"}
+G3_TEXT = ('"status_code": 404', '"http_code": "500"', '"error_code": "E42"', "error_code=500", "status_code: 404",
+           "http_code=503 after retry", "https://example.invalid/users/@me",
+           "rtsp://camera.invalid:554/live?channel=1&format=json", '"token_type": "bearer"')
+
+
+def every_position(texts):
+    """Each text as a value, a list item, a key, and a key and value nested
+    two levels down: one top-level entry, so one page, each."""
+
+    data = {}
+    for index, text in enumerate(dict.fromkeys(texts)):
+        data[f"v{index}"] = text
+        data[f"l{index}"] = ["kept", text]
+        data[text] = index
+        data[f"n{index}"] = {"deep": [{text: text}]}
+    return data
+
+
+def decoded_forms(reply):
+    text = json.dumps(reply)
+    forms = [text, json.dumps(reply, ensure_ascii=False)]
+    for _ in range(4):
+        text = unquote(text)
+        forms.append(text)
+    return forms
+
+
+class RoundFourWrapperMixin(CredentialTestsMixin):
+    """Codex r3's three named tests, and the sweep, through one wrapper on every page."""
+
+    def assertWithheld(self, reply, components):
+        # Raw, unescaped and repeatedly decoded: no component survives in any form.
+        for form in decoded_forms(reply):
+            for component in components:
+                self.assertNotIn(component, form)
+
+    async def every_page(self, data, components, path="/data"):
+        self.values[self.ROUTE] = payload(**data)
+        whole = await self.read()
+        self.assertWithheld(whole, components)
+        offset, pages = 0, 0
+        while offset is not None:
+            reply = await self.read(diagnostics_path=path, diagnostics_offset=offset, diagnostics_limit=1)
+            with self.subTest(offset=offset):
+                self.assertWithheld(reply, components)
+            offset, pages = reply["data"]["diagnostics"]["next_offset"], pages + 1
+        self.assertEqual(pages, len(data))
+        return whole
+
+    async def test_encoded_parameter_names_and_values_on_every_page(self):
+        await self.every_page(every_position(CODEX_R4), CODEX_COMPONENTS)
+
+    async def test_encoded_userinfo_boundaries_on_every_page(self):
+        await self.every_page(every_position(CODEX_R5), CODEX_COMPONENTS)
+
+    async def test_pin_assignments_in_text_and_keys_on_every_page(self):
+        await self.every_page(codex_r6_data(), CODEX_R6_PINS)
+        await self.every_page(every_position(CODEX_R6_TEXT), CODEX_R6_PINS)
+
+    async def test_the_round_three_sweep_shapes_on_every_page(self):
+        await self.every_page(every_position(SWEEP), SWEEP_COMPONENTS)
+
+    async def test_credential_named_keys_on_every_page(self):
+        await self.every_page(STRUCTURED, STRUCTURED_COMPONENTS)
+
+    async def test_codex_inputs_across_every_truncation_position(self):
+        cap = diagnostics.MAX_DIAGNOSTICS_TEXT
+        for text in (*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT):
+            for shift in range(0, len(text) + 2):
+                long = "x" * (cap - shift) + text
+                self.values[self.ROUTE] = payload(text=long, items=[long], **{long: "keyed"})
+                with self.subTest(text=text, shift=shift):
+                    self.assertWithheld(await self.read(), CODEX_COMPONENTS)
+
+    async def test_an_omitted_entry_under_a_credential_string_key_is_named_by_its_withheld_key(self):
+        for text in (*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT):
+            self.values[self.ROUTE] = payload(**{text: {str(100_000 + i): i for i in range(BIG_KEY_ENTRIES)}})
+            with self.subTest(text=text):
+                reply = await self.read(diagnostics_path="/data")
+                self.assertWithheld(reply, CODEX_COMPONENTS)
+                (stub,) = reply["data"]["diagnostics"]["omitted"]
+                self.assertRegex(stub["at"], r"^\[REDACTED:[a-z_]+\]$")
+
+    async def test_refusals_carry_no_round_four_input(self):
+        data = every_position((*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT))
+        self.values[self.ROUTE] = payload(**data)
+        for arguments, reason in (({"diagnostics_path": "/data/missing"}, "path_not_found"),
+                                  ({"diagnostics_path": "/data/v0", "diagnostics_offset": 5}, "offset_out_of_range")):
+            with self.subTest(reason=reason):
+                reply = await self.read(**arguments)
+                self.assertEqual(reply["data"]["diagnostics"]["reason"], reason)
+                self.assertWithheld(reply, CODEX_COMPONENTS)
+        self.values[ADMIN_CHECK] = current_user(False)
+        reply = await self.read()
+        self.assertEqual(reply["data"]["diagnostics"]["reason"], "admin_required")
+        self.assertWithheld(reply, CODEX_COMPONENTS)
+
+    async def test_diagnostics_with_no_credential_shape_survive(self):
+        self.values[self.ROUTE] = payload(**G3_KEPT)
+        reply = await self.read()
+        text = json.dumps(reply)
+        for kept in G3_TEXT:
+            self.assertIn(kept, text)
+        self.assertEqual(reply["data"]["diagnostics"]["status"], "complete")
+
+
+class RoundFourConfigEntriesToolTests(RoundFourWrapperMixin, ConfigEntriesToolBase):
+    ROUTE = ENTRY_ROUTE
+
+    async def read(self, **arguments):
+        return await self.call(entry_id=ENTRY, include_diagnostics=True, **arguments)
+
+
+class RoundFourDeviceToolTests(RoundFourWrapperMixin, DeviceDiagnosticsBase):
+    ROUTE = DEVICE_ROUTE
+
+    async def read(self, **arguments):
+        reply = await self.call(device_id=DEVICE, include_diagnostics=True, **arguments)
+        self.assertIs(reply["success"], True, reply)
+        return reply
+
+
+class RoundFourUnitTests(CredentialTestsMixin, unittest.TestCase):
+    """Each Codex r3 input, sanitized as the read does, is ONE marker: as a
+    value, a list item and a key."""
+
+    def withheld(self, text):
+        clean = sanitize_untrusted_data({"v": text, "l": [text], text: 1}, max_string=None)
+        value, _count, _categories = diagnostics.redact_credentials(clean.value)
+        return value
+
+    def test_each_codex_input_comes_back_as_one_marker(self):
+        for text in (*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT):
+            with self.subTest(text=text):
+                value = self.withheld(text)
+                self.assertRegex(value["v"], r"^\[REDACTED:[a-z_]+\]$")
+                self.assertRegex(value["l"][0], r"^\[REDACTED:[a-z_]+\]$")
+                (key,) = (key for key in value if key not in ("v", "l"))
+                self.assertRegex(key, r"^\[REDACTED:[a-z_]+\]( \(\d+\))?$")
+
+    def test_each_sweep_shape_comes_back_as_one_marker(self):
+        for text in SWEEP:
+            with self.subTest(text=text):
+                value = self.withheld(text)
+                self.assertRegex(value["v"], r"^\[REDACTED:[a-z_]+\]$")
+                self.assertRegex(value["l"][0], r"^\[REDACTED:[a-z_]+\]$")
 
 
 if __name__ == "__main__":
