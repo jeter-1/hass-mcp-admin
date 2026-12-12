@@ -5,8 +5,9 @@ listed into the native list: people from ``person/list``, config-flow
 helpers from ``config_entries/get`` with the fixed ``type_filter`` helper
 (their stored options only with ``include_options``, through the D29
 stored-options reader), and YAML helpers from configuration.yaml, its
-includes and packages, through ``search.config_files.read_yaml_path`` on the
-existing read-only mount. No new ``.storage`` file is read.
+includes and packages, through the reviewed native reader
+``search.config_files.read_native_yaml_path`` on the existing read-only
+mount. No new ``.storage`` file is read.
 
 Home Assistant Core 2026.12.0 facts the fixtures model:
 ``config_entries/get`` with ``type_filter: ["helper"]`` returns only entries
@@ -21,9 +22,13 @@ live Home Assistant.
 from __future__ import annotations
 
 import json
+import os
+import re
+import time
 from pathlib import Path
 import sys
 import tempfile
+from unittest import mock
 from types import MappingProxyType
 import unittest
 
@@ -40,6 +45,7 @@ from ha_mcp_engineering.native_reads import contracts, service  # noqa: E402
 from ha_mcp_engineering.native_reads.options_reader import WITHHELD, OptionsRead, StoredOptions  # noqa: E402
 from ha_mcp_engineering.search import config_files, flow_helpers  # noqa: E402
 from ha_mcp_engineering.search import core_contracts as core  # noqa: E402
+from ha_mcp_engineering.tools import native_reads as tool_module  # noqa: E402
 
 ENTRIES = "config_entries/get"
 USER_ID_NEEDLE = "synthetic-user-id-needle"
@@ -355,8 +361,12 @@ class YamlTests(SourceBase):
     async def test_an_unread_configuration_keeps_the_storage_helpers(self):
         baseline = [row["helper_key"] for row in (await self.run_list())["helpers"]]
         for result, reason in ((yaml_result(outcome="source_failed", cause="mount_unavailable", found=False),
-                                "mount_unavailable"),
-                               (yaml_result({"synthetic_x": {}}, sanitization_failed=True), "read_failed"),
+                                "yaml_file_not_found"),
+                               (yaml_result(outcome="source_failed", cause="parse_error", found=False),
+                                "yaml_parse_error"),
+                               (yaml_result(outcome="source_failed", cause="deadline", found=False),
+                                "yaml_read_failed"),
+                               (yaml_result({"synthetic_x": {}}, sanitization_failed=True), "yaml_read_failed"),
                                (RuntimeError("synthetic"), "read_failed"), ({"outcome": "read"}, "read_failed")):
             with self.subTest(result=type(result).__name__, reason=reason):
                 self.yaml["input_boolean"] = result
@@ -365,6 +375,62 @@ class YamlTests(SourceBase):
                 self.assertEqual(reply["partial_reasons"], ["configuration_files_unavailable"])
                 record = self.source(reply, "configuration_files")
                 self.assertEqual((record["status"], record["reason"]), ("unavailable", reason))
+
+    async def test_a_malformed_reader_outcome_is_unavailable(self):
+        envelope = {"found": True, "value": {"synthetic_x": {}}, "not_read": [], "limitations": []}
+        for reply in ((({"success": False, "error_code": "synthetic_unknown_code"}), "failed_or_cancelled", 0),
+                      ({"success": "true", "data": envelope}, "success", 1),
+                      ({"success": True, "data": [envelope]}, "success", 1),
+                      ({"success": True, "data": {**envelope, "not_read": None}}, "success", 1),
+                      ({"success": True, "data": {**envelope, "limitations": ("x",)}}, "success", 1),
+                      ({"success": True, "data": {**envelope, "not_read": [["outside_mount"]]}}, "success", 1),
+                      ({"success": True, "data": envelope}, "success"), [], None):
+            with self.subTest(reply=reply):
+                async def reader(yaml_path, known_secrets):
+                    return reply
+                self.yaml_reader = reader
+                reply_ = await self.run_list()
+                self.assertEqual(reply_["partial_reasons"], ["configuration_files_unavailable"])
+                record = self.source(reply_, "configuration_files")
+                self.assertEqual((record["status"], record["reason"]), ("unavailable", "read_failed"))
+
+    async def test_a_well_formed_reader_outcome_is_listed(self):
+        envelope = {"found": True, "value": {"synthetic_x": {}}, "not_read": [], "limitations": []}
+
+        async def reader(yaml_path, known_secrets):
+            return {"success": True, "data": envelope}, "success", 1
+        self.yaml_reader = reader
+        reply = await self.run_list()
+        self.assertIn("yaml:input_boolean:synthetic_x", self.keyed(reply))
+        self.assertEqual(reply["partial_reasons"], [])
+
+    async def test_no_domain_read_starts_after_the_phase_deadline(self):
+        # Each read takes ``step`` seconds on the phase clock: reads start
+        # while less than YAML_PHASE_SECONDS has passed, and every later
+        # domain is the failure ``yaml_phase_deadline``.
+        for step, started in ((4.0, 3), (5.0, 2), (contracts.YAML_PHASE_SECONDS, 1), (0.0, 10)):
+            with self.subTest(step=step):
+                now = [100.0]
+                self.yaml_clock = lambda: now[0]
+                self.yaml_reads.clear()
+                self.yaml["counter"] = yaml_result({"synthetic_yaml_counter": {"name": "Synthetic YAML counter"}})
+                read = self.yaml_reader
+
+                async def slow(yaml_path, known_secrets, read=read, step=step):
+                    now[0] += step
+                    return await read(yaml_path, known_secrets)
+                self.yaml_reader = slow
+                try:
+                    reply = await self.run_list(helper_type="all", limit=contracts.MAX_LIMIT)
+                finally:
+                    self.yaml_reader = read
+                self.assertEqual([path for path, _ in self.yaml_reads], list(contracts.YAML_HELPER_TYPES[:started]))
+                record = self.source(reply, "configuration_files")
+                if started == len(contracts.YAML_HELPER_TYPES):
+                    self.assertEqual((record["status"], record["reason"]), ("complete", None))
+                    continue
+                self.assertEqual((record["status"], record["reason"]), ("partial", "yaml_phase_deadline"))
+                self.assertIn("configuration_files_unavailable", reply["partial_reasons"])
 
     async def test_one_raising_domain_keeps_the_other_domains_under_all(self):
         self.yaml["timer"] = RuntimeError("synthetic")
@@ -417,10 +483,10 @@ class YamlTests(SourceBase):
                 f"    initial: {SETTING_NEEDLE}\n", encoding="utf-8")
             (root / "secrets.yaml").write_text("synthetic_name: synthetic-secret-name-needle\n", encoding="utf-8")
 
-            def reader(*, yaml_path, known_secrets):
+            async def reader(yaml_path, known_secrets):
                 self.yaml_reads.append((yaml_path, known_secrets))
-                return config_files.read_yaml_path(yaml_path=yaml_path, known_secrets=known_secrets,
-                                                   bases=((str(root), "mount_homeassistant"),))
+                return await config_files.read_native_yaml_path(
+                    yaml_path, known_secrets, ((str(root), "mount_homeassistant"),), time.monotonic)
             self.yaml_reader = reader
             reply = await self.run_list()
         rows = self.keyed(reply)
@@ -476,6 +542,107 @@ class AllTests(SourceBase):
                                                          "helper_config_entries", "entity_registry_rows"))
         with self.assertRaises(ValueError):
             contracts.helper_reads("synthetic_custom")
+
+
+SECRET_FILE_NEEDLES = ("secret-file-needle", "secret-file-include-needle")
+INLINE_NEEDLES = ("inline-url-password-needle", "synthetic-url-user", "c3ludGhldGljLXNpZ25hdHVyZS1uZWVkbGU",
+                  "inline-password-needle", SECRET)
+
+
+class SecretLeakTests(SourceBase):
+    """A ``!secret`` value, an inline secret-shaped value and an ``!include``
+    that resolves to ``secrets.yaml`` never leave ``list_helpers`` (2.17.0
+    architect, B1). Every read is a real ``config_files.read_native_yaml_path``
+    of a temporary mount, never a fake result. The synthetic ``secrets.yaml`` also
+    holds a helper-shaped mapping, so a reader that opened it would list a
+    row the projection keeps."""
+
+    SECRETS = ("synthetic_name: secret-file-needle\n"
+               "secret_helper:\n  name: secret-file-include-needle\n")
+
+    async def list_mount(self, files, links=()):
+        opened = []
+        real_open = os.open
+
+        def tracking(path, *args, **kwargs):
+            opened.append(os.path.realpath(os.fsdecode(path)))
+            return real_open(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as mount:
+            root = Path(mount)
+            for name, text in {**files, "secrets.yaml": self.SECRETS}.items():
+                (root / name).write_text(text, encoding="utf-8")
+            for link, target in links:
+                (root / link).symlink_to(target)
+
+            async def reader(yaml_path, known_secrets):
+                self.yaml_reads.append((yaml_path, known_secrets))
+                return await config_files.read_native_yaml_path(
+                    yaml_path, known_secrets, ((str(root), "mount_homeassistant"),), time.monotonic)
+            self.yaml_reader = reader
+            with mock.patch.object(os, "open", tracking):
+                reply = await self.run_list(helper_type="all")
+            secrets_path = os.path.realpath(root / "secrets.yaml")
+        self.assertTrue(self.yaml_reads)
+        self.assertNotIn(secrets_path, opened)
+        rendered = json.dumps(reply)
+        for needle in SECRET_FILE_NEEDLES + INLINE_NEEDLES:
+            self.assertNotIn(needle, rendered)
+        return reply
+
+    async def test_a_secret_reference_is_named_never_resolved(self):
+        reply = await self.list_mount({
+            "configuration.yaml": "input_boolean:\n  synthetic_ref:\n    name: !secret synthetic_name\n"})
+        row = self.keyed(reply)["yaml:input_boolean:synthetic_ref"]
+        self.assertIsNone(row["name"])
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+    async def test_inline_secret_shaped_values_never_leave(self):
+        reply = await self.list_mount({
+            "configuration.yaml": "input_boolean: !include input_boolean.yaml\n",
+            "input_boolean.yaml": (
+                f"synthetic_known:\n  name: Synthetic {SECRET} name\n"
+                "synthetic_url:\n  name: https://synthetic-url-user:inline-url-password-needle@example.invalid/x\n"
+                "synthetic_jwt:\n  name: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMifQ."
+                "c3ludGhldGljLXNpZ25hdHVyZS1uZWVkbGU\n"
+                "synthetic_setting:\n  name: Synthetic setting\n  password: inline-password-needle\n")})
+        rows = self.keyed(reply)
+        for key in ("synthetic_known", "synthetic_url", "synthetic_jwt"):
+            self.assertIsNone(rows[f"yaml:input_boolean:{key}"]["name"], key)
+        self.assertEqual(rows["yaml:input_boolean:synthetic_setting"]["name"], "Synthetic setting")
+        self.assertIn("redacted_by_policy", reply["partial_reasons"])
+
+    async def test_an_include_of_secrets_yaml_is_never_opened(self):
+        reply = await self.list_mount({
+            "configuration.yaml": ("input_text: !include secrets.yaml\n"
+                                   "input_number: !include synthetic_link.yaml\n"
+                                   "input_select:\n  synthetic_included_name:\n    name: !include secrets.yaml\n")},
+            links=(("synthetic_link.yaml", "secrets.yaml"),))
+        rows = self.keyed(reply)
+        self.assertFalse([key for key in rows if key.endswith(":secret_helper")])
+        self.assertIsNone(rows["yaml:input_select:synthetic_included_name"]["name"])
+        self.assertIn("configuration_files_partial", reply["partial_reasons"])
+
+
+class ReaderBoundaryTests(unittest.TestCase):
+    """The native reads reach YAML only through the reviewed native reader
+    (2.17.0 architect ruling): no native-read module names the raw path
+    reader or the search body reader, even in text."""
+
+    RAW_READERS = re.compile(r"\b(?:read_yaml_path|read_bodies)\b")
+    ENGINE = ROOT / "hass_mcp_engineering_beta" / "ha_mcp_engineering"
+
+    def test_no_native_read_module_names_a_raw_reader(self):
+        files = sorted((self.ENGINE / "native_reads").rglob("*.py")) + [self.ENGINE / "tools" / "native_reads.py"]
+        self.assertGreater(len(files), 5)
+        for path in files:
+            with self.subTest(path=path.relative_to(self.ENGINE).as_posix()):
+                self.assertIsNone(self.RAW_READERS.search(path.read_text(encoding="utf-8")))
+
+    def test_the_helper_list_reads_through_the_native_reader(self):
+        self.assertIs(tool_module.config_files.read_native_yaml_path, config_files.read_native_yaml_path)
+        source = (self.ENGINE / "tools" / "native_reads.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count("config_files.read_native_yaml_path("), 1)
 
 
 if __name__ == "__main__":

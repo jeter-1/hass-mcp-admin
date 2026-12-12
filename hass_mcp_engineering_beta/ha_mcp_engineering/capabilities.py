@@ -1358,7 +1358,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
-        "security_justification": "Non-admin READS (<type>/list, person/list, helper config_entries/get, entity registry); YAML via read_yaml_path on the read-only mount; settings withheld, opt-in options via the D29 reader, credentials withheld; shared sanitizer; no write, service call or fallback.",
+        "security_justification": "Non-admin READS (<type>/list, person/list, helper config_entries/get, entity registry); YAML: read_native_yaml_path, read-only mount; settings withheld, opt-in options via the D29 reader, credentials withheld; shared sanitizer; no write, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "helper-list-read-v1",
     },
     {
@@ -1475,7 +1475,7 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts",
-        "security_justification": "One admin-only fixed GET, one id; POST and DELETE unreachable; on 404 or 401 only, configuration.yaml scenes via read_yaml_path on the read-only mount; shared sanitizer; no save, activation, deletion, service call or fallback.",
+        "security_justification": "One admin-only fixed GET, one id; POST and DELETE unreachable; on 404 or 401 only, configuration.yaml scenes: read_native_yaml_path, read-only mount; shared sanitizer; no save, activation, deletion, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "scene-config-read-v1",
     },
     {
