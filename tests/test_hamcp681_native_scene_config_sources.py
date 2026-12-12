@@ -15,12 +15,14 @@ Synthetic values only; nothing is contacted.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -301,6 +303,53 @@ class YamlLookupTests(SceneBase):
             with self.subTest(reason=reason, result=result):
                 self.scene_yaml = result
                 self.assertEqual(await self.unavailable_reason(), reason)
+
+    async def test_active_read_has_a_reply_deadline(self):
+        # Codex R1-01: a scene read still running when YAML_PHASE_SECONDS
+        # ends is abandoned and the read refuses, closed; its late result,
+        # carrying a canary, never reaches the refusal. A fast read still finds.
+        canary = "synthetic-late-scene-canary"
+        release, finished = threading.Event(), threading.Event()
+        raw = self.raw_yaml
+
+        def stalled(**reader):
+            raw(**reader)
+            try:
+                release.wait(5.0)
+                return yaml_result([yaml_scene(name=canary)])
+            finally:
+                finished.set()
+        self.raw_yaml = stalled
+        records = []
+        original = service._yaml_scene
+
+        async def spy(*args):
+            try:
+                return await original(*args)
+            finally:
+                records.extend(args[3].sources)
+        try:
+            with patch.object(contracts, "YAML_PHASE_SECONDS", 0.3), patch.object(service, "_yaml_scene", spy):
+                began = time.monotonic()
+                with self.assertRaises(GovernanceError) as error:
+                    await self.run_read()
+                elapsed = time.monotonic() - began
+        finally:
+            release.set()
+        self.assertLess(elapsed, 2.5)
+        self.assertRefused("sources_unavailable", error)
+        [files] = [record for record in records if record["source"] == "configuration_files"]
+        self.assertEqual((files["status"], files["reason"]), (core.UNAVAILABLE, "yaml_phase_deadline"))
+        self.assertEqual(self.yaml_reads, [("scene", (SECRET, ID_SECRET))])
+        # The abandoned read completes late; its result is still discarded.
+        self.assertTrue(await asyncio.to_thread(finished.wait, 5.0))
+        await asyncio.sleep(0)
+        for text in (str(error.exception), repr(getattr(error.exception, "details", None)), json.dumps(records)):
+            self.assertNotIn(canary, text)
+        self.raw_yaml = raw
+        self.scene_yaml = yaml_result([yaml_scene()])
+        reply = await self.run_read()
+        self.assertEqual((reply["source"], reply["name"]), ("configuration_files", "Synthetic YAML scene"))
 
     async def test_a_malformed_reader_outcome_is_unavailable(self):
         envelope = {"found": True, "value": [yaml_scene()], "not_read": [], "limitations": []}
