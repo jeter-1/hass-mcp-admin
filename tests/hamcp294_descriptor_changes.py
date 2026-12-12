@@ -1,4 +1,4 @@
-"""The reviewed HAMCP-294 public descriptor change (and HAMCP-577's rewrite of it).
+"""The reviewed HAMCP-294 public descriptor change (and HAMCP-577's and HAMCP-707's edits to it).
 
 HAMCP-294 adds ``get_logbook``'s optional ``start_time``, ``end_time``,
 ``entity_ids`` and ``name`` inputs and appends one paragraph to the
@@ -6,7 +6,8 @@ description. ``hours`` (default ``12``, v1.1.2 parity) and ``entity_id`` are
 unchanged; the helper asserts that.
 Historical descriptor pins remove exactly that change, asserting each added
 part is present once and has the reviewed shape, so every other byte of the
-old descriptor stays pinned.
+old descriptor stays pinned. HAMCP-707 later appends one sentence naming
+where completeness is stated; the pins remove it first.
 """
 
 import json
@@ -61,6 +62,20 @@ HAMCP577_TEXT = (
 )
 
 
+# HAMCP-707 appended one sentence after the HAMCP-577 tail.
+HAMCP707_TEXT = (
+    "\n    Whether the reply is complete is in metadata.source_coverage[].completeness."
+)
+
+
+def without_hamcp707_description_change(case, description):
+    """``description`` with the reviewed HAMCP-707 sentence removed."""
+
+    case.assertEqual(description.count(HAMCP707_TEXT), 1)
+    case.assertTrue(description.endswith(HAMCP707_TEXT))
+    return description[: -len(HAMCP707_TEXT)]
+
+
 def without_hamcp577_description_change(case, description):
     """``description`` with the reviewed HAMCP-577 rewrite undone."""
 
@@ -86,7 +101,8 @@ def without_hamcp294_descriptor_change(case, descriptor):
     descriptor = json.loads(json.dumps(descriptor))
     key = "inputSchema"
     descriptor[key] = without_hamcp294_inputs(case, descriptor[key])
-    description = without_hamcp577_description_change(case, descriptor["description"])
+    description = without_hamcp707_description_change(case, descriptor["description"])
+    description = without_hamcp577_description_change(case, description)
     case.assertEqual(description.count(HAMCP294_DESCRIPTION_PARAGRAPH), 1)
     case.assertTrue(description.endswith(HAMCP294_DESCRIPTION_PARAGRAPH))
     descriptor["description"] = description[: -len(HAMCP294_DESCRIPTION_PARAGRAPH)]
