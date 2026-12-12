@@ -97,8 +97,9 @@ class RealNinetwoShapes(unittest.TestCase):
         self.surface = Surface()
 
     def test_the_real_9_2_0_numbers(self):
-        self.assertEqual(len(self.surface.retired), 9)
-        self.assertEqual(len(self.surface.automatic), 17)
+        # HAMCP-730 (2.17): 9 retired reads matched in 2.16 plus 11 in 2.17; 6 stay delegated.
+        self.assertEqual(len(self.surface.retired), 20)
+        self.assertEqual(len(self.surface.automatic), 6)
         self.assertEqual(
             self.surface.retired & set(BASE) | (set(RETIRED_DELEGATED_READS) & set(BASE)),
             {"ha_get_skill_guide", "ha_config_get_yaml"},
@@ -148,10 +149,10 @@ class RealNinetwoShapes(unittest.TestCase):
         self.assertEqual(raised.exception.observed, {"unexpected": ["ha_unreviewed_tool"]})
         self.assertEqual(raised.exception.expected, {"missing": []})
         with self.assertRaises(acceptance.AcceptanceFailure) as raised:
-            self.surface.check(names - {"ha_get_state"})
-        self.assertEqual(raised.exception.expected, {"missing": ["ha_get_state"]})
+            self.surface.check(names - {"ha_get_blueprint"})
+        self.assertEqual(raised.exception.expected, {"missing": ["ha_get_blueprint"]})
 
-    def test_the_17_read_calls_cover_exactly_the_exposed_set(self):
+    def test_the_6_read_calls_cover_exactly_the_exposed_set(self):
         calls = {
             name
             for name in {

@@ -2425,10 +2425,18 @@ async def inspect_engineering(
                     "alias": None,
                 }
 
+            # HAMCP-730 (D10, 2.17): ha_get_state is a retired delegated read,
+            # so the prevalidation probe uses ha_get_blueprint, which every
+            # reviewed release lists and which stays listed into 2.18.
+            require(
+                "ha_get_blueprint" in automatic,
+                "the prevalidation probe read is not automatically exposed",
+            )
+            prevalidation_probe = wire_names["ha_get_blueprint"]
             stats_before_invalid = fixture_stats(fixture_stats_url)
             invalid = decode_tool_result(
-                await session.call_tool("ha_get_state", {"unknown": "value"}),
-                context="prevalidation:ha_get_state",
+                await session.call_tool(prevalidation_probe, {"unknown": "value"}),
+                context=f"prevalidation:{prevalidation_probe}",
             )
             require(invalid.get("success") is False, "invalid arguments unexpectedly succeeded")
             require(invalid.get("error_code") == "invalid_request", "invalid arguments were not prevalidated")
