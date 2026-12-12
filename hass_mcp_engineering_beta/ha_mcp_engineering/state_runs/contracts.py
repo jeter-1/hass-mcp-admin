@@ -79,6 +79,9 @@ READ_BUSY_SCOPES = frozenset({"caller", "global"})
 ALLOWED_ARGUMENTS = frozenset({"entity_id", "start", "end", "match", "source", "statistic", "top"})
 REQUIRED_ARGUMENTS = frozenset({"entity_id", "start", "end", "match"})
 MATCH_KEYS = frozenset({"states", "below", "above"})
+# HAMCP-707: the closed names an invalid_arguments refusal may point to.
+# "arguments" is the argument object itself; a caller's value never appears.
+PARAMETERS = ALLOWED_ARGUMENTS | {"arguments"}
 
 
 class StateRunsError(GovernanceError):
@@ -90,7 +93,7 @@ class StateRunsError(GovernanceError):
     })
 
     def __init__(self, reason: str, *, scope: str = "global", cause: str | None = None,
-                 detail: str | None = None, source: str | None = None):
+                 detail: str | None = None, source: str | None = None, parameter: str | None = None):
         if reason not in self.REASONS:
             reason, cause = "state_runs_unavailable", None
         code = {
@@ -100,7 +103,9 @@ class StateRunsError(GovernanceError):
         }.get(reason, ErrorCode.ANALYSIS_UNAVAILABLE)
         details: dict[str, Any] = {"reason": reason, "fallback_occurred": False}
         message = None
-        if reason == "window_too_large":
+        if reason == "invalid_arguments" and parameter in PARAMETERS:
+            details["parameter"] = parameter
+        elif reason == "window_too_large":
             details["max_days"] = MAX_DAYS.get(source, MAX_HISTORY_DAYS)
         elif reason == "read_in_progress":
             # The shared read_busy code, as history slices (HAMCP-527).
@@ -131,53 +136,54 @@ class StateRunsRequest:
 
 def _threshold(value: Any) -> float:
     if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > MAX_THRESHOLD:
-        raise StateRunsError("invalid_arguments")
+        raise StateRunsError("invalid_arguments", parameter="match")
     return float(value)
 
 
-def _instant_us(value: Any, *, round_up: bool = False) -> int:
+def _instant_us(value: Any, parameter: str, *, round_up: bool = False) -> int:
     try:
         return parse_timestamp_ms(value, round_up=round_up) * 1000
     except ValueError:
-        raise StateRunsError("invalid_arguments") from None
+        raise StateRunsError("invalid_arguments", parameter=parameter) from None
 
 
 def validate_arguments(arguments: Any, *, now_ms: int | None = None) -> StateRunsRequest:
     """Validate raw caller arguments before the SDK can coerce them.
 
     ``None`` counts as absent. A refused value is never reflected: every
-    refusal is the closed ``invalid_arguments`` reason, except a window
-    longer than its source allows (``window_too_large``, with the limit).
+    refusal is the closed ``invalid_arguments`` reason, naming only the closed
+    parameter it concerns (HAMCP-707), except a window longer than its source
+    allows (``window_too_large``, with the limit).
     """
 
     if type(arguments) is not dict or not set(arguments) <= ALLOWED_ARGUMENTS:
-        raise StateRunsError("invalid_arguments")
+        raise StateRunsError("invalid_arguments", parameter="arguments")
     given = {key: value for key, value in arguments.items() if value is not None}
     if not REQUIRED_ARGUMENTS <= set(given):
-        raise StateRunsError("invalid_arguments")
+        raise StateRunsError("invalid_arguments", parameter=min(REQUIRED_ARGUMENTS - set(given)))
     entity_id = given["entity_id"]
     if not valid_entity_id(entity_id):
-        raise StateRunsError("invalid_arguments")
+        raise StateRunsError("invalid_arguments", parameter="entity_id")
     source = given.get("source", "history")
     if type(source) is not str or source not in SOURCES:
-        raise StateRunsError("invalid_arguments")
+        raise StateRunsError("invalid_arguments", parameter="source")
     top = given.get("top", DEFAULT_TOP)
     if type(top) is not int or not 1 <= top <= MAX_TOP:
-        raise StateRunsError("invalid_arguments")
+        raise StateRunsError("invalid_arguments", parameter="top")
 
     match = given["match"]
     if type(match) is not dict or not set(match) <= MATCH_KEYS:
-        raise StateRunsError("invalid_arguments")
+        raise StateRunsError("invalid_arguments", parameter="match")
     match = {key: value for key, value in match.items() if value is not None}
     if len(match) != 1:
-        raise StateRunsError("invalid_arguments")
+        raise StateRunsError("invalid_arguments", parameter="match")
     [(kind, value)] = match.items()
     states = below = above = None
     if kind == "states":
         if (type(value) is not list or not 1 <= len(value) <= MAX_STATES
                 or not all(type(item) is str and 1 <= len(item) <= MAX_STATE_CHARS for item in value)
                 or len(set(value)) != len(value)):
-            raise StateRunsError("invalid_arguments")
+            raise StateRunsError("invalid_arguments", parameter="match")
         states = tuple(value)
     elif kind == "below":
         below = _threshold(value)
@@ -187,21 +193,24 @@ def validate_arguments(arguments: Any, *, now_ms: int | None = None) -> StateRun
     statistic = given.get("statistic")
     if source == "history":
         if statistic is not None:
-            raise StateRunsError("invalid_arguments")
+            raise StateRunsError("invalid_arguments", parameter="statistic")
     else:
         # Statistics are numbers: a state list cannot match them.
         if states is not None:
-            raise StateRunsError("invalid_arguments")
+            raise StateRunsError("invalid_arguments", parameter="match")
         if statistic is None:
             statistic = DEFAULT_STATISTIC[kind]
         if type(statistic) is not str or statistic not in STATISTICS:
-            raise StateRunsError("invalid_arguments")
+            raise StateRunsError("invalid_arguments", parameter="statistic")
 
-    start_us, end_us = _instant_us(given["start"]), _instant_us(given["end"], round_up=True)
+    start_us, end_us = _instant_us(given["start"], "start"), _instant_us(given["end"], "end", round_up=True)
     if now_ms is None:
         now_ms = int(time.time() * 1000)
-    if start_us < 0 or end_us <= start_us or end_us > (now_ms + MAX_FUTURE_SKEW_SECONDS * 1000) * 1000:
-        raise StateRunsError("invalid_arguments")
+    if start_us < 0:
+        raise StateRunsError("invalid_arguments", parameter="start")
+    # An end at or before the start, or past the allowed clock skew.
+    if end_us <= start_us or end_us > (now_ms + MAX_FUTURE_SKEW_SECONDS * 1000) * 1000:
+        raise StateRunsError("invalid_arguments", parameter="end")
     if end_us - start_us > MAX_DAYS[source] * DAY_US:
         raise StateRunsError("window_too_large", source=source)
     return StateRunsRequest(entity_id, start_us, end_us, source, states, below, above, statistic, top)
