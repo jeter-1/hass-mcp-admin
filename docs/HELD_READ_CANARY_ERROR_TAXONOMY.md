@@ -7,7 +7,9 @@
 > `ha_get_operation_status` over the Engineering endpoint is now refused as
 > `CoreRequirementUnmapped` (`isError` true) before Core and before any provider
 > call; the MCP server itself reports `run_held_read_canary` as an unknown tool.
-> The rest of this page is the historical record.
+> The promotion manifest and its synthetic Beta 39 capture no longer carry the
+> held-read observation or its sentinels. The rest of this page is the
+> historical record.
 
 `run_held_read_canary` is an operator-only evidence surface. It does not publish
 or promote an upstream tool. `ha_get_operation_status` remains
