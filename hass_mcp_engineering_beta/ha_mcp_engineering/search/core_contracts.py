@@ -735,6 +735,20 @@ def service_translations_payload(language) -> dict:
     return {"type": read.command, "language": language, "category": "services"}
 
 
+# R713-02: Core's record of the token's own user, read before a diagnostics
+# download so a token that is not admin is refused with nothing sent to
+# ``/api/diagnostics``. The constant read the security-metadata reader sends;
+# it takes no argument.
+DIAGNOSTICS_ADMIN_CHECK = "auth/current_user"
+
+
+def diagnostics_admin_check_payload() -> dict:
+    """R713-02: the one ``auth/current_user`` read before a diagnostics
+    download, the type alone."""
+
+    return {"type": DIAGNOSTICS_ADMIN_CHECK}
+
+
 def diagnostics_arguments(entry_id, device_id=None) -> tuple[str, str | None]:
     """HAMCP-711: the config entry id, and the device registry id when a
     device's diagnostics are read, of one diagnostics download; refuses any

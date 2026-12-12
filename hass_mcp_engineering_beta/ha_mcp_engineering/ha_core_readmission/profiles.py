@@ -1489,9 +1489,48 @@ CORE_STORAGE_HELPER_CONFIGURATION_PROFILES = (
 # ``diagnostics``; never by an exact Core version pin.  Core 2026.12.2 serves
 # the download on REST only (``diagnostics/__init__.py`` ``DownloadDiagnosticsView``)
 # and only to an administrator (``@http.require_admin``): a refused token is
-# the classified reason ``admin_required``, never a retry.  Each integration
+# the classified reason ``admin_required``, never a retry.  R713-02: before the
+# GET, one constant ``auth/current_user`` read (the security-metadata reader's)
+# establishes that the token's user is an admin; not admin, or a status that
+# cannot be established, is refused with the GET never sent.  Each integration
 # redacts its own payload, so Engineering sanitizes the whole payload before
-# any of it is returned.
+# any of it is returned, then withholds PIN-style values and URL userinfo of
+# any scheme (R713-01), then cuts text.
+# Every command and route a diagnostics read may send; the tests check each
+# call against it.
+INTEGRATION_DIAGNOSTICS_CONTRACT: dict[str, Any] = {
+    "commands": ["auth/current_user"],
+    "admin_check": {
+        "command": "auth/current_user",
+        "payload": "constant_type_only_no_caller_argument",
+        "order": "once_before_every_diagnostics_get",
+        "refusals": {
+            "is_admin_false": "admin_required",
+            "is_admin_not_bool_or_reply_not_mapping": "invalid_response",
+            "check_failed": "classified_reason_get_never_sent",
+        },
+    },
+    "routes": [
+        "GET /api/diagnostics/config_entry/{entry_id}",
+        "GET /api/diagnostics/config_entry/{entry_id}/device/{device_id}",
+    ],
+    "arguments": {"entry_id": "config_entry_id_pattern", "device_id": "32_lowercase_hex"},
+    "result": {
+        "keys": ["home_assistant", "custom_components", "integration_manifest", "setup_times",
+                 "data", "issues"],
+        "required": ["data"],
+        "unexpected_top_level_key": "field_drift",
+    },
+    "admin_only": True,
+    "refusals": {
+        "unauthorized": "admin_required",
+        "forbidden": "admin_required",
+        "not_found": "diagnostics_not_available",
+    },
+    "body_bound": "single_read_max_read_bytes",
+    "sanitization": "whole_payload_shared_sanitizer_then_pin_and_any_scheme_userinfo_then_cut_before_window",
+    "dispatch": "admin_check_then_at_most_once_per_call_read_only",
+}
 CORE_INTEGRATION_DIAGNOSTICS_PROFILES = (
     _contract(
         "core.integration_diagnostics_read",
@@ -1499,28 +1538,7 @@ CORE_INTEGRATION_DIAGNOSTICS_PROFILES = (
         "compiled-core-integration-diagnostics-read-v1",
         ("rest_config_version_match", "rest_config_components_include_diagnostics"),
         provider_boundary="direct_ha_api",
-        response_contract={
-            "routes": [
-                "GET /api/diagnostics/config_entry/{entry_id}",
-                "GET /api/diagnostics/config_entry/{entry_id}/device/{device_id}",
-            ],
-            "arguments": {"entry_id": "config_entry_id_pattern", "device_id": "32_lowercase_hex"},
-            "result": {
-                "keys": ["home_assistant", "custom_components", "integration_manifest", "setup_times",
-                         "data", "issues"],
-                "required": ["data"],
-                "unexpected_top_level_key": "field_drift",
-            },
-            "admin_only": True,
-            "refusals": {
-                "unauthorized": "admin_required",
-                "forbidden": "admin_required",
-                "not_found": "diagnostics_not_available",
-            },
-            "body_bound": "single_read_max_read_bytes",
-            "sanitization": "whole_payload_shared_sanitizer_before_window",
-            "dispatch": "at_most_once_per_call_read_only",
-        },
+        response_contract=INTEGRATION_DIAGNOSTICS_CONTRACT,
     ),
 )
 CORE_RUNTIME_CAPABILITY_PROFILES = (

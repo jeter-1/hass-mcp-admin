@@ -8,6 +8,13 @@ and each integration redacts its own payload (``**REDACTED**``), so redaction
 is not uniform. Engineering therefore sanitizes the whole payload with the
 shared sanitizer before any of it is shown, then returns one window of it.
 
+The shared sanitizer has no PIN class and withholds URL userinfo for http(s)
+only (HAMCP-545 closes that gap there, in 2.19). A diagnostics-local pass runs
+after it (R713-01): every value under a PIN/code/passcode-style key, and the
+userinfo of a URL of any scheme, in keys and values, become Engineering
+markers. Text is cut to ``MAX_DIAGNOSTICS_TEXT`` only after both passes, so no
+cut can split a credential the passes would have found.
+
 The window is like ha-mcp's ``diagnostics_data_path`` with offset and limit:
 ``path`` is a JSON Pointer (RFC 6901) into the sanitized payload, so a key
 with a dot in it is still reachable. The value at ``path`` is shown whole
@@ -23,16 +30,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any, Callable
 
 from .. import paging
-from ..sanitization import sanitize_untrusted_data
+from ..sanitization import REDACTION_MARKER, TRUNCATION_SUFFIX, sanitize_untrusted_data
 from ..search import core_contracts as core
 from . import contracts as c
 
 
 # Diagnostics text (a firmware string, a node dump) is kept to this length;
-# a longer string is shortened by the sanitizer and counted as truncated.
+# a longer string or key is shortened after both redaction passes and counted
+# as truncated.
 MAX_DIAGNOSTICS_TEXT = c.MAX_REGISTRY_TEXT
 # The marker Core's ``async_redact_data`` writes (``diagnostics/const.py:7``).
 CORE_REDACTED = "**REDACTED**"
@@ -44,12 +53,34 @@ UNAVAILABLE_REASONS = frozenset({
     *core.UNAVAILABLE_REASONS,
 }) - {"permission_failure"}
 PARTIAL_REASONS = frozenset({
-    "redacted_by_policy",   # the shared sanitizer withheld text somewhere in the payload
-    "truncated_text",       # the shared sanitizer shortened text somewhere in the payload
+    "redacted_by_policy",   # a redaction pass withheld text somewhere in the payload
+    "truncated_text",       # text was shortened somewhere in the payload
     "field_drift",          # the payload has a top-level key Core 2026.12.2 does not write
     "entries_omitted",      # an entry too large for any reply is named in ``omitted``
 })
 _WORST_OFFSET = 10 ** 12  # sizes the head as if ``next_offset`` were this long
+
+# R713-01, the local pass. A key is split into lowercase word tokens
+# (``alarmPin`` and ``alarm_pin`` both give ``alarm``, ``pin``). It names a
+# credential when a token is PIN-like, or when it is a bare ``code``/``codes``
+# or a code with a qualifier that makes it a secret (``user_code``,
+# ``access_code``). ``code_format``, ``error_code``, ``code_arm_required`` and
+# the like name no secret and are kept.
+PIN_CATEGORY = "pin"
+URL_CREDENTIALS_CATEGORY = "url_credentials"
+_KEY_TOKEN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_PIN_TOKENS = frozenset({"pin", "pins", "pincode", "pincodes", "passcode", "passcodes", "passkey",
+                         "otp", "totp"})
+_CODE_TOKENS = frozenset({"code", "codes"})
+_CODE_QUALIFIERS = frozenset({"access", "admin", "alarm", "auth", "door", "entry", "guest", "keypad", "lock",
+                              "master", "pairing", "pass", "pin", "secret", "security", "setup", "unlock",
+                              "user", "verification"})
+# Userinfo of a URL of any scheme, plain and percent-encoded: what follows
+# "://" up to "@". The scheme is not read, so one glued to other text is
+# covered too. Userinfo holds no "/", "?", "#" or "@", so a path's "@" is not
+# taken for one.
+_URL_USERINFO = re.compile(r"(://)([^/?#@\s]+)@")
+_ENCODED_URL_USERINFO = re.compile(r"(?i)(%3A%2F%2F)((?:(?!%2F|%3F|%23|%40)[^/?#@\s])+)%40")
 
 
 def _compact(value: Any) -> str:
@@ -75,6 +106,119 @@ def _resolve(value: Any, segments: tuple[str, ...]) -> tuple[bool, Any]:
         else:
             return False, None
     return True, value
+
+
+def credential_key(key: Any) -> bool:
+    """True when ``key`` names a PIN, passcode or secret code (R713-01)."""
+
+    if type(key) is not str:
+        return False
+    tokens = {token.lower() for token in _KEY_TOKEN.findall(key)}
+    if tokens & _PIN_TOKENS:
+        return True
+    return bool(tokens & _CODE_TOKENS) and (tokens <= _CODE_TOKENS or bool(tokens & _CODE_QUALIFIERS))
+
+
+def _unique(key: str, taken: set) -> str:
+    """``key``, or ``key`` with the first free " (n)" suffix: two keys that
+    redact or cut alike both stay."""
+
+    if key not in taken:
+        return key
+    n = 2
+    while f"{key} ({n})" in taken:
+        n += 1
+    return f"{key} ({n})"
+
+
+def _withheld(item: Any) -> bool:
+    """A value already withheld by Core or the shared sanitizer, or one that
+    discloses nothing (a flag, null, empty text)."""
+
+    if type(item) is str:
+        return item == "" or item == CORE_REDACTED or REDACTION_MARKER.fullmatch(item) is not None
+    return type(item) not in (int, float)
+
+
+def redact_credentials(value: Any) -> tuple[Any, int, set]:
+    """``value`` with PIN-style values and URL userinfo of any scheme withheld,
+    with the count of fields withheld and their categories (R713-01).
+
+    A value under a credential key is withheld wherever it sits below it, in
+    lists and mappings alike; numbers too. Keys are scanned like values.
+    """
+
+    categories: set = set()
+    count = 0
+
+    def scrub(text: str) -> str:
+        nonlocal count
+        found = False
+
+        def userinfo(match: re.Match, at: str) -> str:
+            nonlocal found
+            if REDACTION_MARKER.fullmatch(match.group(2)):
+                return match.group(0)
+            found = True
+            return f"{match.group(1)}[REDACTED:{URL_CREDENTIALS_CATEGORY}]{at}"
+
+        text = _URL_USERINFO.sub(lambda match: userinfo(match, "@"), text)
+        text = _ENCODED_URL_USERINFO.sub(lambda match: userinfo(match, "%40"), text)
+        if found:
+            count += 1
+            categories.add(URL_CREDENTIALS_CATEGORY)
+        return text
+
+    def walk(item: Any, secret: bool) -> Any:
+        nonlocal count
+        if type(item) is dict:
+            out: dict = {}
+            taken = set(item)
+            for key, inner in item.items():
+                new = scrub(key) if type(key) is str else key
+                if new != key:
+                    new = _unique(new, taken | set(out))
+                out[new] = walk(inner, secret or credential_key(key))
+            return out
+        if type(item) is list:
+            return [walk(inner, secret) for inner in item]
+        if secret and not _withheld(item):
+            count += 1
+            categories.add(PIN_CATEGORY)
+            return f"[REDACTED:{PIN_CATEGORY}]"
+        return scrub(item) if type(item) is str else item
+
+    return walk(value, False), count, categories
+
+
+def _cut(value: Any) -> tuple[Any, int]:
+    """``value`` with every string and key longer than ``MAX_DIAGNOSTICS_TEXT``
+    shortened, after both redaction passes, and the count shortened."""
+
+    count = 0
+
+    def cut(text: str) -> str:
+        nonlocal count
+        if len(text) <= MAX_DIAGNOSTICS_TEXT:
+            return text
+        count += 1
+        return text[:MAX_DIAGNOSTICS_TEXT] + TRUNCATION_SUFFIX
+
+    def walk(item: Any) -> Any:
+        if type(item) is dict:
+            out: dict = {}
+            taken = set(item)
+            for key, inner in item.items():
+                new = cut(key) if type(key) is str else key
+                if new != key:
+                    new = _unique(new, taken | set(out))
+                out[new] = walk(inner)
+            return out
+        if type(item) is list:
+            return [walk(inner) for inner in item]
+        return cut(item) if type(item) is str else item
+
+    return walk(value), count
 
 
 def _core_redacted(value: Any) -> int:
@@ -173,11 +317,17 @@ async def read_block(session_factory: Callable[[tuple], Any], entry_id: str, dev
         return unavailable(error.reason, entry_id, device_id)
     if result.status == core.UNAVAILABLE:
         return unavailable(result.reason, entry_id, device_id, session.sources)
-    clean = sanitize_untrusted_data(result.value, known_secrets=tuple(known_secrets),
-                                    max_string=MAX_DIAGNOSTICS_TEXT)
+    # Shared sanitizer, then the local credential pass, then the cut: the
+    # whole payload, before any window of it is chosen.
+    clean = sanitize_untrusted_data(result.value, known_secrets=tuple(known_secrets), max_string=None)
     if clean.failed_closed or type(clean.value) is not dict:
         return unavailable("sanitization_failed", entry_id, device_id, session.sources)
-    payload = clean.value
+    try:
+        redacted, local_count, local_categories = redact_credentials(clean.value)
+        payload, truncated = _cut(redacted)
+    except RecursionError:
+        return unavailable("sanitization_failed", entry_id, device_id, session.sources)
+    redacted_count = clean.redacted_field_count + local_count
     found, target = _resolve(payload, path_segments(path))
     if not found:
         return unavailable("path_not_found", entry_id, device_id, session.sources)
@@ -185,9 +335,9 @@ async def read_block(session_factory: Callable[[tuple], Any], entry_id: str, dev
         return unavailable("offset_out_of_range", entry_id, device_id, session.sources)
 
     reasons = set(result.partial) & {"field_drift"}
-    if clean.redacted_field_count:
+    if redacted_count:
         reasons.add("redacted_by_policy")
-    if clean.truncated_field_count:
+    if truncated:
         reasons.add("truncated_text")
     text = _compact(payload)
     head = {
@@ -195,9 +345,9 @@ async def read_block(session_factory: Callable[[tuple], Any], entry_id: str, dev
         "entry_id": entry_id, "device_id": device_id, "path": path,
         "payload_sha256": hashlib.sha256(text.encode()).hexdigest(), "payload_chars": len(text),
         "redaction": {
-            "redacted_field_count": clean.redacted_field_count,
-            "categories": sorted(clean.redaction_categories),
-            "truncated_field_count": clean.truncated_field_count,
+            "redacted_field_count": redacted_count,
+            "categories": sorted(set(clean.redaction_categories) | local_categories),
+            "truncated_field_count": truncated,
             "core_redacted_field_count": _core_redacted(result.value),
         },
         "sources": [dict(source) for source in session.sources],

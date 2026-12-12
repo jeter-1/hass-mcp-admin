@@ -555,7 +555,8 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
                 [p.to_mapping() for p in profiles], sort_keys=True).encode()).hexdigest()
         # HAMCP-641 added exactly one profile (R5 corrected its recovery text); the 39 earlier ones are byte-identical.
         added = "core.dashboard_configuration_operation"
-        # HAMCP-711 added exactly one more; the 40 before it are byte-identical.
+        # HAMCP-711 added exactly one more (R713-02 added its admin check to
+        # its contract); the 40 before it are byte-identical.
         diagnostics = "core.integration_diagnostics_read"
         self.assertEqual(
             digest_of([p for p in RUNTIME_PROFILES if p.capability_id not in {added, diagnostics}]),
@@ -565,7 +566,7 @@ class UnverifiableProfileMechanismTests(AdmissionBase):
             "ab873903694e4236612f18e5a9740f8b80f97475630d410bd37eb059c6a96940")
         self.assertEqual(
             digest_of(RUNTIME_PROFILES),
-            "43c45327a3079ff60b1ab904412eb7191000291aee5150cbeeaeb0b37530b434")
+            "77df0b3232b036b139da24a3790f5d7b4658d545cb9e75b246584df0b712cf63")
         self.assertEqual(LEGACY_PROBE_PROFILE.contract_fingerprint,
                          "sha256:017d6f12f0363f71385cece5bd72f9f8ddfc9adfec8787026411fe9933d1115a")
         self.assertEqual(CHILD_DEVICES.contract_fingerprint,

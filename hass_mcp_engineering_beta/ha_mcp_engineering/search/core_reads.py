@@ -1440,11 +1440,26 @@ class CoreReadSession:
         unreachable Core (``home_assistant_unavailable``). A non-admin token
         (401 or 403) is ``permission_failure``; a 404 is
         ``diagnostics_not_available``. The production callers are the
-        ``include_diagnostics`` opt-ins, once per call, never by default."""
+        ``include_diagnostics`` opt-ins, once per call, never by default.
+
+        R713-02: before the GET, one ``auth/current_user`` read establishes
+        that the token's user is an admin. ``is_admin`` other than ``True``
+        is ``permission_failure``; a reply without a bool ``is_admin`` is
+        ``invalid_response``; a failed check keeps its own reason. In each
+        case the GET is never sent."""
 
         name = "config_entry_diagnostics" if device_id is None else "device_diagnostics"
         self._declared(name, "diagnostics")
         route = rest_route(name, entry_id) if device_id is None else rest_route(name, entry_id, device_id)
+
+        user, reason = await self._dispatch(lambda: self.client.command(c.diagnostics_admin_check_payload()))
+        if reason:
+            return self._record(_unavailable(name, reason))
+        is_admin = user.get("is_admin") if type(user) is dict else None
+        if type(is_admin) is not bool:
+            return self._record(_unavailable(name, "invalid_response"))
+        if is_admin is not True:
+            return self._record(_unavailable(name, "permission_failure"))
 
         async def call():
             token = SINGLE_READ.set(True)
