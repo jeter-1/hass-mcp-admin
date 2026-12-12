@@ -254,8 +254,8 @@ unchanged.
 (Josh, 2.14.0 decision sheet: "Approve sheet as recommended"; Q-A for its
 three new list-only reads):
 - category `evidence`, routing `engineering_native`, provider `engineering`,
-  data provider `direct_ha_api`, policy `helper_list_read_v1` (trust profile
-  `helper-list-read-v1`);
+  data provider `direct_ha_api` (2.17.0 adds `mounted_configuration`, below),
+  policy `helper_list_read_v1` (trust profile `helper-list-read-v1`);
 - capability `configuration_definitions` (reused, so the provider models are
   unchanged);
 - risk `read`, writes `none`, fallback `none`, additive;
@@ -285,8 +285,9 @@ reasons; an unreadable helper collection refuses the call. It never creates,
 changes, reloads or deletes a helper. It does not read ha-mcp's opt-in
 visibility filter (HAMCP-499), so in a house with that filter's enforce mode
 on, hidden helpers are listed. The delegated `ha_config_list_helpers`
-stays: it also lists `person` and config-flow helpers, which this tool does
-not read (named-OKs record beside Q-A: "ha_config_list_helpers stays").
+stays (named-OKs record beside Q-A: "ha_config_list_helpers stays"). In
+2.14.0 it also listed `person` and config-flow helpers, which this tool did
+not read; 2.17.0 adds them, below.
 
 2.17.0 (HAMCP-676, plan D2 "nothing lost") widens the list; the delegated
 `ha_config_list_helpers` still stays until the release's retirement row.
