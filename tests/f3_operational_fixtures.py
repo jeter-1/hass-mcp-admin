@@ -42,6 +42,7 @@ from ha_mcp_engineering.f3.persistence import DurableExecutionRepository
 from ha_mcp_engineering.providers.native_operational import (
     NATIVE_OPERATIONS,
     NATIVE_PROVIDER_SLUG,
+    NativeBackupInputs,
     native_provider_evidence,
 )
 from ha_mcp_engineering.governance.helper_dependency import (
@@ -764,6 +765,8 @@ class FakeBackupGateway:
         self.inventory_reads = 0
         self.new_backup = False
         self.trace = trace
+        self.input_reads = 0
+        self.send_inputs: list[Any] = []
 
     async def planning_evidence(self):
         self.inventory_reads += 1
@@ -771,7 +774,13 @@ class FakeBackupGateway:
             raise OperationalGatewayError("provider_unavailable")
         return {"provider": deepcopy(self.evidence), "baseline": deepcopy(self.baseline)}
 
-    async def create_full_backup(self, name, *, before_dispatch):
+    async def read_backup_inputs(self):
+        # HAMCP-713: the agent and password reads, before before_dispatch.
+        self.input_reads += 1
+        return NativeBackupInputs(agent_id="hassio.local", password="synthetic-key")
+
+    async def create_full_backup(self, name, *, before_dispatch, inputs=None):
+        self.send_inputs.append(inputs)
         await before_dispatch()
         self.trace.append("provider")
         self.provider_dispatches += 1
