@@ -531,6 +531,21 @@ sections above.
   enrichment lease; when that is not admitted they are null with
   `enrichment_not_admitted`. `tests/test_hamcp541_parity_matrix.py` marks
   each delegated field parity, equivalent, gap or accepted.
+- **`get_automation_config` (HAMCP-680, 2.17).** `metadata.entity` is the
+  automation's whole Core registry entry (Core 2026.12.2 `extended_dict`:
+  aliases, labels, dates, original name and icon, and the rest), no longer
+  four fields; `options` keeps the `list_entity_registry` namespace filter
+  (`options_withheld`), the `unique_id` and `platform` guards stay, and a
+  key Core 2026.12.2 does not send is left out and named
+  (`entity_unknown_fields`). `metadata.validation` is new: the automation's
+  validation repair issues (`<entity_id>_validation_failed_*`, domain
+  `automation`) from `repairs/list_issues`, each with Core's twelve issue
+  fields, in id order; `[]` when there is none, and null with
+  `validation_unavailable` when the read fails or a matching issue has a
+  field of the wrong kind. The issue read is one extra read-only WebSocket
+  command, not admin-only, sent once inside the existing enrichment lease
+  (`core.basic_websocket_read`); it counts in the 12,000-character
+  enrichment budget and is dropped last (`validation_over_budget`).
 - **`list_entity_registry` and `list_areas` (HAMCP-592).** Exact lookup by
   `entity_ids` (up to 50) or `unique_id` returning the full row with
   effective area, floor and label names; exact `domain` and `platform`

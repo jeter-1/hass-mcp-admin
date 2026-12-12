@@ -445,6 +445,28 @@ class DescriptionTests(unittest.TestCase):
                 self.assertIn(word, text)
         self.assertNotIn("(entity_id, unique_id, platform, categories)", text)
 
+    def _bullet(self, path, start):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        begin = text.index(start)
+        end = text.find("\n- ", begin + 1)
+        return " ".join(text[begin:end if end != -1 else None].split())
+
+    def test_the_audit_and_security_notes_describe_the_entry_and_the_issue_read(self):
+        audit = self._bullet("TOOL_AUDIT.md", "- **`get_automation_config` (HAMCP-680, 2.17).**")
+        security = self._bullet("docs/SECURITY.md",
+                                "- **Automation registry entry and validation issues (HAMCP-680, 2.17).**")
+        for name, text in (("audit", audit), ("security", security)):
+            for phrase in ("repairs/list_issues", "not admin-only", "core.basic_websocket_read",
+                           "12,000-character"):
+                with self.subTest(note=name, phrase=phrase):
+                    self.assertIn(phrase, text)
+        for phrase in ("entity_unknown_fields", "options_withheld", "validation_unavailable",
+                       "validation_over_budget", "twelve issue fields"):
+            with self.subTest(note="audit", phrase=phrase):
+                self.assertIn(phrase, audit)
+        self.assertIn("refused lease sends nothing", security)
+        self.assertIn("No write path.", security)
+
 
 if __name__ == "__main__":
     unittest.main()

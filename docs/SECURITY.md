@@ -2263,6 +2263,19 @@ One newly reachable deletion is limited to Engineering's own trace store
   requirement adds `core.basic_rest_read`. `get_automation_config` by
   entity_id uses the read-only `automation/config` WebSocket command, then
   the stored automation read it already used. No write path.
+- **Automation registry entry and validation issues (HAMCP-680, 2.17).**
+  `get_automation_config` returns the automation's whole entity registry
+  entry from the `config/entity_registry/get_entries` read it already
+  made; entity `options` stay filtered to the `list_entity_registry`
+  namespaces and the `unique_id` and `platform` guards stay. It sends one
+  new read-only WebSocket command, `repairs/list_issues` (Core: not
+  admin-only), once per call, inside the enrichment lease it already holds
+  (`core.basic_websocket_read`, the existing `repair_issues` read); a
+  refused lease sends nothing and serves nothing leased. Only this
+  automation's validation issues are kept. The issue text, including
+  Core's validation error in `translation_placeholders`, is the owner's
+  own data; it passes the shared sanitizer and the 12,000-character
+  enrichment budget like the other enrichment. No write path.
 - **Registry and logbook (HAMCP-578, HAMCP-577).** `entity_category` comes
   from the registry rows `list_entity_registry` already reads. Logbook name
   mode reads the same window as before and filters it in Engineering; the
