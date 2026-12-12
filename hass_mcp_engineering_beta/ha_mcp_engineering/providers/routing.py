@@ -654,7 +654,7 @@ DIRECT_HA_READ_POLICIES = {
         "policy_id": "bounded_entity_state_search",
         "capability": ProviderCapability.BROAD_ENTITY_SEARCH.value,
         "access": "read",
-        "justification": "Bounded entity discovery requires one read-only Home Assistant state inventory while Standard HA MCP delegation is unavailable.",
+        "justification": "Bounded entity discovery reads one read-only Home Assistant state inventory; no reviewed delegated provider supplies this search.",
     },
     "list_automations": {
         "policy_id": "bounded_automation_inventory_read",
