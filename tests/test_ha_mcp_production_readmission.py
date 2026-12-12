@@ -84,6 +84,23 @@ from ha_mcp_engineering.ha_core_readmission.routes import (  # noqa: E402
 # admitted internal-only on every reviewed release (the native ha_search
 # replaces it), so it is matched but never dynamically exposed.
 INTERNAL_COUNT = len(INTERNAL_ONLY_DELEGATED_READS)
+# HAMCP-730 (D10): the probe read the signed-route tests dispatch. It needs no
+# argument and stays delegated into 2.18; ha_list_services, the earlier
+# probe, is retired.
+KEPT_PROBE_READ = "ha_get_blueprint"
+
+
+def _first_exposed_automatic_read(release) -> str:
+    """The first automatic read the gateway exposes: not retired, not internal."""
+    return next(
+        item.upstream_name
+        for item in release.policy.tools
+        if item.classification == "automatic_read"
+        and item.upstream_name not in RETIRED_DELEGATED_READS
+        and item.upstream_name not in INTERNAL_ONLY_DELEGATED_READS
+    )
+
+
 from ha_mcp_engineering.configuration import Settings  # noqa: E402
 from ha_mcp_engineering.application import validate_settings  # noqa: E402
 from ha_mcp_engineering.errors import ConfigurationError  # noqa: E402
@@ -2471,10 +2488,13 @@ def _signed_entry_for(
                 ),
             }
         )
+    # HAMCP-730: the constraint binds an exposed read, so drift withholds one.
     first_name = next(
         item["tool_name"]
         for item in contracts
         if item["policy_classification"] == "automatic_read"
+        and item["tool_name"] not in RETIRED_DELEGATED_READS
+        and item["tool_name"] not in INTERNAL_ONLY_DELEGATED_READS
     )
     return {
         "entry_id": f"ha-mcp-v{version}-synthetic-signed",
@@ -2734,7 +2754,7 @@ class SignedGatewayReadmissionTests(
         self.assertFalse(set(registered) & INTERNAL_ONLY_DELEGATED_READS)
         self.assertEqual(set(gateway._internal), set(INTERNAL_ONLY_DELEGATED_READS))
         self.assertFalse(set(registered) & RETIRED_DELEGATED_READS)
-        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 130)  # HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17); HAMCP-621: + list_themes
+        self.assertEqual(ENGINEERING_STATIC_TOOL_COUNT + len(registered), 119)  # HAMCP-730 (D10): the 8.2.0 catalog exposes 3 delegated reads (ha_eval_template, ha_get_blueprint, ha_get_overview), so 116 + 3; HAMCP-644: + create_config_entry_reload_plan; HAMCP-445: + scene list; HAMCP-231: + thread/matter topology; HAMCP-476: + automation run counts; HAMCP-519: + helper settings; HAMCP-547: + statistics, state runs; HAMCP-591: + label, category, group lists; HAMCP-591: + helper list; HAMCP-591: + dashboard resource list, assistant exposure; HAMCP-591: + zone list, to-do list list, system health, overview; HAMCP-592 PR-5: + script config; HAMCP-600: + list_assistant_exposure; HAMCP-645: + 8 native reads; HAMCP-642: + native ha_config_get_yaml (its delegated route stays aliased until HAMCP-652); HAMCP-640: + ha_get_skill_guide (native skill library); HAMCP-652 ruling A: ha_config_get_script stays delegated (kept until 2.17); HAMCP-621: + list_themes
         self.assertNotIn("ha_get_operation_status", registered)
         for policy_entry in self.release.policy.tools:
             if (policy_entry.classification != "automatic_read"
@@ -2873,11 +2893,7 @@ class SignedGatewayReadmissionTests(
 
     async def test_changed_signed_read_is_quarantined_but_siblings_return(self):
         version = "8.2.1"
-        automatic = next(
-            item.upstream_name
-            for item in self.release.policy.tools
-            if item.classification == "automatic_read"
-        )
+        automatic = _first_exposed_automatic_read(self.release)  # HAMCP-730
         entry = _signed_entry_for(
             self.release,
             version=version,
@@ -2894,11 +2910,7 @@ class SignedGatewayReadmissionTests(
 
     async def test_each_signed_contract_component_is_independently_required(self):
         version = "8.2.1"
-        automatic = next(
-            item.upstream_name
-            for item in self.release.policy.tools
-            if item.classification == "automatic_read"
-        )
+        automatic = _first_exposed_automatic_read(self.release)  # HAMCP-730
         fields = (
             "input_schema_fingerprint",
             "description_fingerprint",
@@ -2943,8 +2955,10 @@ class SignedGatewayReadmissionTests(
         self.assertEqual(snapshot["dynamically_exposed_count"], 24 - RETIRED_COUNT)  # HAMCP-290
         self.assertNotIn("ha_search", registered)
         self.assertNotIn("ha_search", gateway._internal)
-        self.assertIn("ha_get_state", registered)
-        self.assertIn("ha_config_get_automation", registered)
+        # HAMCP-730: the other error-bound reads (ha_get_state,
+        # ha_config_get_automation) are retired; the unbound kept reads stay.
+        for kept in ("ha_eval_template", "ha_get_blueprint", "ha_get_overview"):
+            self.assertIn(kept, registered)
         # HAMCP-652: ha_get_entity is a retired delegated read, never exposed.
         self.assertNotIn("ha_get_entity", registered)
         self.assertEqual(snapshot["fallback_count"], 0)
@@ -2959,7 +2973,7 @@ class SignedGatewayReadmissionTests(
             version=version,
         )
         registered = gateway._registered_tool_registry.snapshot()
-        self.assertEqual(snapshot["dynamically_exposed_count"], 21 - RETIRED_COUNT + 1)  # HAMCP-290; HAMCP-652: ha_get_entity is both error-bound and retired
+        self.assertEqual(snapshot["dynamically_exposed_count"], 21 - RETIRED_COUNT + 3)  # HAMCP-290; HAMCP-652: ha_get_entity is both error-bound and retired; HAMCP-730: so are ha_get_state and ha_config_get_automation
         for affected in (
             "ha_search",
             "ha_get_state",
@@ -2967,6 +2981,9 @@ class SignedGatewayReadmissionTests(
             "ha_get_entity",
         ):
             self.assertNotIn(affected, registered)
+        # HAMCP-730: the reads no error probe binds stay exposed.
+        for kept in ("ha_eval_template", "ha_get_blueprint", "ha_get_overview"):
+            self.assertIn(kept, registered)
         self.assertEqual(snapshot["fallback_count"], 0)
         self.assertEqual(transport.calls, 0)
 
@@ -2986,7 +3003,7 @@ class SignedGatewayReadmissionTests(
         # HAMCP-501 W6: the sibling ha_search stays admitted, internal-only.
         self.assertNotIn("ha_search", registered)
         self.assertIn("ha_search", gateway._internal)
-        self.assertIn("ha_get_state", registered)
+        self.assertIn(KEPT_PROBE_READ, registered)  # HAMCP-730: ha_get_state is retired
         self.assertEqual(snapshot["fallback_count"], 0)
         self.assertEqual(transport.calls, 0)
 
@@ -3007,7 +3024,8 @@ class SignedGatewayReadmissionTests(
     async def test_future_release_executes_selected_compiled_adapter(self):
         # HAMCP-290: formerly exercised the removed HACS envelope adapter on
         # ha_get_hacs_info, now a retired delegated read; the compiled
-        # adapter selection is proven on ha_get_state, whose payload passes
+        # adapter selection was proven on ha_get_state; HAMCP-730 retired it,
+        # so it is proven on the kept probe read, whose payload passes
         # through unchanged.
         version = "8.2.1"
         entry = _signed_entry_for(self.release, version=version)
@@ -3044,12 +3062,12 @@ class SignedGatewayReadmissionTests(
         snapshot = await gateway.initialize(server)
         self.assertEqual(snapshot["dynamically_exposed_count"], 24 - INTERNAL_COUNT - RETIRED_COUNT_920)  # HAMCP-501 W6; HAMCP-652
         self.assertNotIn("ha_get_hacs_info", gateway._exposed)
-        route = gateway._exposed["ha_get_state"]
+        route = gateway._exposed[KEPT_PROBE_READ]
         self.assertEqual(route.server_version, version)
         self.assertEqual(route.adapter_version, "8.2.0")
         encoded = await gateway._registered_tool_registry.snapshot()[
-            "ha_get_state"
-        ].run({"entity_id": "sun.sun"})
+            KEPT_PROBE_READ
+        ].run({"domain": "automation"})
         value = json.loads(encoded)
         self.assertTrue(value["success"], value)
         self.assertEqual(value["data"], payload)
@@ -3057,11 +3075,7 @@ class SignedGatewayReadmissionTests(
 
     async def test_changed_argument_restriction_withholds_only_that_read(self):
         version = "8.2.1"
-        automatic = next(
-            item.upstream_name
-            for item in self.release.policy.tools
-            if item.classification == "automatic_read"
-        )
+        automatic = _first_exposed_automatic_read(self.release)  # HAMCP-730
         entry = _signed_entry_for(self.release, version=version)
         contract = next(
             item
@@ -3108,11 +3122,7 @@ class SignedGatewayReadmissionTests(
         version = "8.2.1"
         entry = _signed_entry_for(self.release, version=version)
         raw = self._raw(entry=entry)
-        selected_name = next(
-            item.upstream_name
-            for item in self.release.policy.tools
-            if item.classification == "automatic_read"
-        )
+        selected_name = _first_exposed_automatic_read(self.release)  # HAMCP-730
         selected = next(
             item
             for item in self.capture["tools"]
@@ -3218,7 +3228,7 @@ class SignedGatewayReadmissionTests(
         )
         self.assertEqual(first["dynamically_exposed_count"], 25 - RETIRED_COUNT - INTERNAL_COUNT)  # HAMCP-290; HAMCP-501 W6
         old_tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
 
         with patch.object(
@@ -3365,7 +3375,7 @@ class SignedGatewayReadmissionTests(
         )
         self.assertEqual(first_snapshot["dynamically_exposed_count"], 25 - RETIRED_COUNT - INTERNAL_COUNT)  # HAMCP-290; HAMCP-501 W6
         old_tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
         self.assertTrue(await registry.refresh())
         for _candidate in candidates[1:]:
@@ -3477,7 +3487,7 @@ class SignedGatewayReadmissionTests(
         )
         self.assertEqual(snapshot["dynamically_exposed_count"], 25 - RETIRED_COUNT - INTERNAL_COUNT)  # HAMCP-290; HAMCP-501 W6
         old_tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
         with patch(
             "ha_mcp_engineering.ha_mcp_readmission.registry.os.replace",
@@ -3937,7 +3947,7 @@ class SignedGatewayReadmissionTests(
         )
         self.assertEqual(snapshot["dynamically_exposed_count"], 25 - RETIRED_COUNT - INTERNAL_COUNT)  # HAMCP-290; HAMCP-501 W6
         tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
         await tool.run({})
         self.assertEqual(transport.calls, 1)
@@ -3955,7 +3965,7 @@ class SignedGatewayReadmissionTests(
         )
         original_generation = snapshot["readmission_generation"]
         tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
         transport.catalog = replace(
             transport.catalog,
@@ -3982,7 +3992,7 @@ class SignedGatewayReadmissionTests(
             version=version,
         )
         tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
 
         self.now = self.now + timedelta(days=2)
@@ -4002,7 +4012,7 @@ class SignedGatewayReadmissionTests(
             version=version,
         )
         tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
         transport.catalog = McpReadCatalog(
             protocol_version=transport.catalog.protocol_version,
@@ -4013,7 +4023,7 @@ class SignedGatewayReadmissionTests(
                     **deepcopy(item),
                     **(
                         {"inputSchema": "invalid"}
-                        if item.get("name") == "ha_list_services"
+                        if item.get("name") == KEPT_PROBE_READ
                         else {}
                     ),
                 }
@@ -4079,7 +4089,7 @@ class SignedGatewayReadmissionTests(
         self.assertLessEqual(len(audit), 8)
 
         tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
         telemetry, token = begin_request("signed-release-audit-redaction")
         try:
@@ -4103,7 +4113,7 @@ class SignedGatewayReadmissionTests(
             )
         )
         compiled_tool = compiled_gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
         compiled_telemetry, compiled_token = begin_request(
             "compiled-release-audit-redaction"
@@ -4310,7 +4320,7 @@ class CompiledExact920SignedRegistryTests(unittest.IsolatedAsyncioTestCase):
         first_snapshot = await gateway.initialize(server)
         self.assertEqual(first_snapshot["dynamically_exposed_count"], self.automatic)
         old_tool = gateway._registered_tool_registry.snapshot()[
-            "ha_list_services"
+            KEPT_PROBE_READ
         ]
         with patch.object(
             registry,

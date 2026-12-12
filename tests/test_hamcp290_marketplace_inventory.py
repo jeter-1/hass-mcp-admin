@@ -1447,15 +1447,17 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(reviewed=reviewed):
                 server = _native_server("hamcp290-impostor")
                 original = registered_tools(server).get(TOOL)
-                entries = [policy_entry("ha_get_state")]
+                # HAMCP-730: ha_get_state is a retired delegated read, so the
+                # kept sibling read is ha_get_system_health (listed into 2.18).
+                entries = [policy_entry("ha_get_system_health")]
                 if reviewed:
                     # Even a reviewed upstream entry under the native name is
                     # aliased, never published in the native tool's place.
                     entries.append(policy_entry(TOOL))
                 gateway, server, transport = await initialize(
-                    entries, [catalog_tool("ha_get_state"), catalog_tool(TOOL)], server=server)
+                    entries, [catalog_tool("ha_get_system_health"), catalog_tool(TOOL)], server=server)
                 self.assertIs(registered_tools(server).get(TOOL), original)
-                self.assertIsNotNone(registered_tools(server).get("ha_get_state"))
+                self.assertIsNotNone(registered_tools(server).get("ha_get_system_health"))
                 self.assertEqual(transport.calls, [])
 
     def assert_blocked_920(self, gateway, server):
@@ -1511,10 +1513,10 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                     # ha_get_hacs_info is unsupported, ha_get_operation_status is
                     # held_for_canary and the optional ha_config_get_yaml reader is
                     # not a policy row, so none is a matched read to withhold; the
-                    # other nine are.
+                    # other nine are. HAMCP-730: with the 11 retired in 2.17, 20.
                     retired_in_capture = {tool["name"] for tool in tools} & RETIRED_DELEGATED_READS
                     withheld = retired_in_capture - {RETIRED, "ha_get_operation_status", "ha_config_get_yaml"}
-                    self.assertEqual(len(withheld), 9)
+                    self.assertEqual(len(withheld), 20)
                     self.assertEqual(health["core_withheld_read_count"], len(withheld))
                     self.assertEqual({item["tool"] for item in health["core_withheld_tools"]},
                                      withheld)
@@ -1558,7 +1560,8 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
 
         tools = capture("9.2.0")["tools"]
         by_name = {tool["name"]: tool for tool in tools}
-        names = (RETIRED, "ha_get_state")
+        # HAMCP-730: ha_get_state is retired, so the kept read is ha_get_system_health.
+        names = (RETIRED, "ha_get_system_health")
 
         def entries():
             return [policy_entry(name, reviewed_schema=by_name[name]["inputSchema"],
@@ -1590,7 +1593,7 @@ class GatewayRetirementTests(unittest.IsolatedAsyncioTestCase):
                 gateway, server, transport = await initialize(entries(), tools, server=server, **reviewed)
                 self.assertEqual(gateway.health_snapshot()["quarantine_reason_counts"], {})
                 self.assert_retired(gateway, server, matched=2)
-                self.assertIsNotNone(registered_tools(server).get("ha_get_state"))
+                self.assertIsNotNone(registered_tools(server).get("ha_get_system_health"))
                 self.assertEqual(transport.calls, [])
         # Non-vacuous: without the retirement this exact descriptor is admitted.
         with mock.patch.object(gw, "RETIRED_DELEGATED_READS", frozenset()):

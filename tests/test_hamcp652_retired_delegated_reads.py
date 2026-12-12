@@ -1,9 +1,12 @@
 """HAMCP-652: retired delegated reads (D74).
 
 Class tests for the retirement: the exact retired set, no listing, aliasing or
-dispatch of a retired name, the kept-until-2.17 reads and the script read still
-delegated (script dependency analysis, HAMCP-687 gap), the add-on tools kept,
-the canary unreachable, and the native twins unaffected.
+dispatch of a retired name, the kept-until-2.17 reads still delegated, the
+add-on tools kept, the canary unreachable, and the native twins unaffected.
+
+HAMCP-730 (D10, 2.17) retired 11 of the kept-until-2.17 reads, the script read
+among them; test_hamcp730_retired_delegated_reads.py covers that set. This
+module keeps the 2.16 set retired and checks the reads still kept.
 """
 
 from __future__ import annotations
@@ -62,7 +65,8 @@ RETIRED = frozenset({
     "ha_get_zone",
     "ha_list_floors_areas",
 })
-# Delegated reads whose native twin is not yet equal: kept until 2.17.
+# Delegated reads whose native twin was not yet equal in 2.16: kept until 2.17.
+# HAMCP-730 retires the ones whose gap row merged (RETIRED_DELEGATED_READS).
 KEPT_UNTIL_2_17 = frozenset({
     "ha_get_system_health",
     "ha_config_list_helpers",
@@ -97,9 +101,10 @@ async def _gateway():
 
 
 class RetiredSet(unittest.TestCase):
-    def test_the_retired_set_is_exactly_the_eleven_names(self):
-        self.assertEqual(RETIRED_DELEGATED_READS, RETIRED)
-        self.assertEqual(len(RETIRED_DELEGATED_READS), 11)
+    def test_the_eleven_names_stay_retired(self):
+        # HAMCP-730: the 2.17 retirements join them; that module pins the union.
+        self.assertLessEqual(RETIRED, RETIRED_DELEGATED_READS)
+        self.assertEqual(len(RETIRED), 11)
 
     def test_no_retired_name_has_a_core_requirement_row(self):
         self.assertEqual(RETIRED & set(DELEGATED_CORE_REQUIREMENTS), set())
@@ -108,11 +113,13 @@ class RetiredSet(unittest.TestCase):
         self.assertEqual(RETIRED & KEPT_UNTIL_2_17, set())
         self.assertEqual(len(KEPT_UNTIL_2_17), 14)
 
-    def test_the_script_and_operation_status_reads_keep_their_core_requirement_rows(self):
-        for name in ("ha_config_get_script", "ha_get_operation_status"):
-            with self.subTest(tool=name):
-                self.assertIn(name, DELEGATED_CORE_REQUIREMENTS)
-                self.assertNotIn(name, RETIRED_DELEGATED_READS)
+    def test_the_operation_status_read_keeps_its_core_requirement_row(self):
+        # HAMCP-730 (D10): ha_config_get_script is retired in 2.17, so it has no
+        # row; ha_get_operation_status keeps its row until HAMCP-690.
+        self.assertIn("ha_get_operation_status", DELEGATED_CORE_REQUIREMENTS)
+        self.assertNotIn("ha_get_operation_status", RETIRED_DELEGATED_READS)
+        self.assertIn("ha_config_get_script", RETIRED_DELEGATED_READS)
+        self.assertNotIn("ha_config_get_script", DELEGATED_CORE_REQUIREMENTS)
 
     def test_the_addon_tools_are_not_retired(self):
         self.assertEqual({APP_ACTION_TOOL, APP_READ_TOOL}, {"ha_manage_app", "ha_get_app"})
@@ -139,9 +146,13 @@ class RetiredReadsAreUnreachable(unittest.IsolatedAsyncioTestCase):
         gateway, server, transport = await _gateway()
         tools = registered_tools(server)
         # ha_get_operation_status is held for the canary, so it is never published.
-        for name in sorted(KEPT_UNTIL_2_17 - {"ha_get_operation_status"}):
+        # HAMCP-730: the kept reads it retires in 2.17 are not published either.
+        for name in sorted(KEPT_UNTIL_2_17 - RETIRED_DELEGATED_READS - {"ha_get_operation_status"}):
             with self.subTest(tool=name):
                 self.assertIn(name, tools)
+        for name in sorted(KEPT_UNTIL_2_17 & RETIRED_DELEGATED_READS):
+            with self.subTest(tool=name):
+                self.assertNotIn(name, tools)
         self.assertNotIn("ha_get_operation_status", tools)
         self.assertEqual(gateway.health_snapshot()["held_tools"], ["ha_get_operation_status"])
         self.assertEqual(transport.calls, [])
@@ -155,12 +166,16 @@ class RetiredReadsAreUnreachable(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(gateway.yaml_config_reader(purpose=purpose))
         self.assertEqual(transport.calls, [])
 
-    async def test_script_dependency_analysis_still_has_its_delegated_read(self):
-        # HAMCP-687 (2.17): the reader still needs the exposed ha_config_get_script
-        # route; the 11 other retirements must not disturb it.
-        gateway, _server, _transport = await _gateway()
-        self.assertIsNotNone(gateway.script_dependency_reader())
+    async def test_script_dependency_analysis_does_not_need_a_delegated_read(self):
+        # HAMCP-730 (D10, 2.17): ha_config_get_script is retired with its route,
+        # so the gateway's own script reader is gone. Dependency analysis reads
+        # stored scripts natively (application.py wires
+        # script_config.script_dependency_reader, HAMCP-592 Q-I; HAMCP-687).
+        gateway, _server, transport = await _gateway()
+        self.assertIsNone(gateway.script_dependency_reader())
         self.assertNotIn("ha_config_get_script", RETIRED)
+        self.assertIn("ha_config_get_script", RETIRED_DELEGATED_READS)
+        self.assertEqual(transport.calls, [])
 
 
 class DispatchTimeRetiredClause(unittest.IsolatedAsyncioTestCase):
@@ -178,10 +193,11 @@ class DispatchTimeRetiredClause(unittest.IsolatedAsyncioTestCase):
         gateway, _server, transport = await _gateway()
         policy = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy
         entry = policy.by_name[upstream_name]
+        # HAMCP-730: ha_get_device is retired, so the template is ha_get_overview.
         template = next(
             route
             for route in gateway._exposed.values()
-            if route.entry.upstream_name == "ha_get_device"
+            if route.entry.upstream_name == "ha_get_overview"
         )
         route = dataclasses.replace(template, entry=entry)
         gateway._exposed[f"planted_{upstream_name}"] = route
@@ -219,9 +235,9 @@ class DispatchTimeRetiredClause(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_same_planting_for_a_kept_read_passes_the_gate(self):
         gateway, _server, transport = await _gateway()
-        entry = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy.by_name["ha_get_device"]
+        entry = load_reviewed_upstream_release_registry().by_version["9.2.0"].policy.by_name["ha_get_overview"]
         route = next(
-            r for r in gateway._exposed.values() if r.entry.upstream_name == "ha_get_device"
+            r for r in gateway._exposed.values() if r.entry.upstream_name == "ha_get_overview"
         )
         name = next(n for n, r in gateway._exposed.items() if r is route)
         with self.assertRaises(_GatewayFailure) as raised:
