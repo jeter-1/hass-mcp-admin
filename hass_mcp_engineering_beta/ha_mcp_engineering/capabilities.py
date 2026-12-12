@@ -1354,11 +1354,11 @@ CAPABILITY_PROVIDER_MATRIX: tuple[dict[str, Any], ...] = (
     },
     {
         "tool": "list_helpers", "capability": "configuration_definitions",
-        "required_semantics": "One helper type's, or every helper's, ids, names, sources (storage, configuration.yaml with includes and packages, or config entry) and registry entity ids with an entity status, covering storage, person and config-flow helpers; opt-in stored config-flow options; PC-1 cursor pages; partial when a source, file or field cannot be read or the entity registry cannot answer.",
+        "required_semantics": "Helper and person ids, names, sources (storage, YAML, config entry) and entity ids with an entity status; opt-in flow-helper options; PC-1 cursor pages; partial when a source or field is unreadable.",
         "standard_ha_mcp_coverage": "semantically_unsuitable", "direct_ha_coverage": "reviewed_fixed_reads",
         "selected_provider": "engineering", "fallback_policy": "none",
         "completeness": "partial_with_reasons_when_field_drifts_or_registry_unavailable",
-        "security_justification": "Fixed non-admin reads from search.core_contracts.READS chosen by helper type: the <type>/list storage collections, person/list, config_entries/get with the fixed type_filter helper, and config/entity_registry/list; configuration.yaml helper domains read through search.config_files.read_yaml_path on the read-only mount (secrets never opened); opt-in options from the D29 stored-options reader, credential-like values withheld; id and name projection, every stored setting withheld; shared sanitizer; no create, update, reload, delete, service call or fallback.",
+        "security_justification": "Non-admin READS (<type>/list, person/list, helper config_entries/get, entity registry); YAML via read_yaml_path on the read-only mount; settings withheld, opt-in options via the D29 reader, credentials withheld; shared sanitizer; no write, service call or fallback.",
         "trust_mode": "reviewed_native_read", "trust_profile": "helper-list-read-v1",
     },
     {
