@@ -112,12 +112,16 @@ class EnrichmentLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lease.calls[0], ("acquire", ("core.basic_websocket_read",
                                                       "core.non_device_registry_read")))
         self.assertEqual(lease_steps(lease), ["acquire", "consume", "finish"])
+        # HAMCP-680: the whole registry entry, options through the HAMCP-592 filter.
         self.assertEqual(reply["metadata"]["entity"], {"entity_id": ENTITY_ID, "unique_id": "gateway_fixture",
-                                                       "platform": "automation", "categories": {}})
+                                                       "platform": "automation", "categories": {},
+                                                       "aliases": [], "labels": [], "options": {},
+                                                       "options_withheld": 0})
         self.assertIsNotNone(reply["metadata"]["related"])
+        self.assertEqual(reply["metadata"]["validation"], [])
         self.assertEqual(reply["metadata"]["enrichment_notes"], [])
         self.assertEqual(frame_types(rest), ["automation/config", "config/entity_registry/get_entries",
-                                             "search/related"])
+                                             "search/related", "repairs/list_issues"])
 
     async def test_not_admitted_sends_no_enrichment_frame_in_either_form(self):
         for name, call in (("entity_id", by_entity_id), ("storage_id", by_storage_id)):
@@ -310,7 +314,8 @@ class StorageIdResolutionTests(unittest.IsolatedAsyncioTestCase):
         reply, rest = await by_storage_id()
         self.assertEqual(reply["metadata"]["automation_id"], ENTITY_ID)
         self.assertEqual(frame_types(rest), ["config/entity_registry/list",
-                                             "config/entity_registry/get_entries", "search/related"])
+                                             "config/entity_registry/get_entries", "search/related",
+                                             "repairs/list_issues"])  # + HAMCP-680
 
     async def test_anything_but_one_match_is_not_resolved_and_reads_no_further(self):
         other = {"entity_id": "automation.synthetic_twin", "platform": "automation",
@@ -356,14 +361,18 @@ class EntityRowTests(unittest.IsolatedAsyncioTestCase):
                 # Related items are still read.
                 self.assertIsNotNone(reply["metadata"]["related"])
 
-    async def test_the_row_is_projected_to_four_fields(self):
+    async def test_the_row_is_served_whole_with_the_unique_id_and_platform_guards(self):
+        # HAMCP-680: the whole entry, no longer four fields; the unique_id and
+        # platform guards stay.
         entry = dict(ENTITY_ROW, unique_id="u" * 300, platform="Not A Slug", name="Synthetic name",
                      labels=["synthetic_label"], categories={"automation": "synthetic_category",
                                                               "script": "synthetic_other"})
         reply, _ = await by_entity_id(frames=enrichment(entry=entry))
         self.assertEqual(reply["metadata"]["entity"], {
             "entity_id": ENTITY_ID, "unique_id": None, "platform": None,
-            "categories": {"automation": "synthetic_category", "script": "synthetic_other"}})
+            "categories": {"automation": "synthetic_category", "script": "synthetic_other"},
+            "name": "Synthetic name", "labels": ["synthetic_label"], "aliases": [], "options": {},
+            "options_withheld": 0})
         self.assertEqual(reply["metadata"]["category"], "synthetic_category")
         self.assertNotIn("category", reply["data"])
 
@@ -475,7 +484,8 @@ class RelatedTests(unittest.IsolatedAsyncioTestCase):
             "scene": [], "not_modelled": ["x"]}))
         self.assertEqual(reply["metadata"]["related"], {"entity": ["light.synthetic_a", "light.synthetic_b"],
                                                         "scene": []})
-        self.assertEqual(rest.ws.await_args_list[-1].args[0],
+        # HAMCP-680: repairs/list_issues follows search/related.
+        self.assertEqual(rest.ws.await_args_list[-2].args[0],
                          {"type": "search/related", "item_type": "automation", "item_id": ENTITY_ID})
 
     async def test_a_malformed_reply_is_withheld_with_a_note(self):
