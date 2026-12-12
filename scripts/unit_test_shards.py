@@ -33,6 +33,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -49,6 +50,8 @@ REAL_TIME_ATTRIBUTE = "__hamcp_real_time_measurement__"
 SUCCESS_OUTCOMES = frozenset({"success", "skipped", "expected_failure"})
 FAILED_IMPORT_PREFIXES = ("unittest.loader._FailedTest.", "unittest.loader.ModuleImportFailure.")
 MAX_MANIFEST = 4_000_000
+# HAMCP-702: one test's recorded seconds; refuses NaN, infinity and sums that overflow.
+MAX_TEST_SECONDS = 86_400
 
 
 class Refusal(ValueError):
@@ -103,7 +106,10 @@ def is_real_time(case):
 def load_plan_file(root):
     path = Path(root, PLAN_FILE)
     require(path.is_file() and not path.is_symlink(), "plan_file_unavailable")
-    value = json.loads(path.read_text(encoding="utf-8"))
+    return check_plan(json.loads(path.read_text(encoding="utf-8")))
+
+
+def check_plan(value):
     require(isinstance(value, dict) and value.get("schema_version") == 1, "plan_file_schema")
     general = value.get("general_shards")
     require(type(general) is int and 1 <= general <= 16, "plan_file_shard_count")
@@ -496,6 +502,64 @@ def load_manifests(directory):
     return manifests
 
 
+def weigh(root, manifests):
+    """Return the plan with weights re-derived from successful CI shard manifests (HAMCP-702).
+
+    Manifests are grouped into runs by (run_id, run_attempt). Every run must be
+    complete (shards exactly 0..N-1, each test assigned to one shard) and
+    successful. A module weighs the median over the runs that ran it of its
+    summed test seconds; a test of a split module weighs its own median. The
+    shard count, default weight and split modules are kept from the current plan.
+    """
+
+    general, _, default, split, _ = load_plan_file(root)
+    current = json.loads(Path(root, PLAN_FILE).read_text(encoding="utf-8"))
+    runs = {}
+    for manifest in manifests:
+        require(isinstance(manifest, dict) and manifest.get("schema_version") == 1
+                and all(isinstance(manifest.get(key), str) for key in ("run_id", "run_attempt"))
+                and all(type(manifest.get(key)) is int for key in ("shard", "shard_count"))
+                and manifest["shard_count"] >= 1
+                and isinstance(manifest.get("assigned"), list)
+                and all(isinstance(test_id, str) for test_id in manifest["assigned"])
+                and isinstance(manifest.get("durations"), dict)
+                and all(type(seconds) in {int, float} and 0 <= seconds <= MAX_TEST_SECONDS
+                        for seconds in manifest["durations"].values())
+                and set(manifest["durations"]) <= set(manifest["assigned"]), "weigh_manifest_malformed")
+        runs.setdefault((manifest["run_id"], manifest["run_attempt"]), []).append(manifest)
+    require(runs, "weigh_no_runs")
+    module_runs, test_runs = {}, {}
+    for run in runs.values():
+        count = run[0]["shard_count"]
+        assigned = [test_id for manifest in run for test_id in manifest["assigned"]]
+        require(all(manifest["shard_count"] == count for manifest in run)
+                and sorted(manifest["shard"] for manifest in run) == list(range(count))
+                and len(assigned) == len(set(assigned)), "weigh_run_incomplete")
+        require(all(manifest["was_successful"] is True for manifest in run), "weigh_run_unsuccessful")
+        sums = {}
+        for manifest in run:
+            for test_id, seconds in manifest["durations"].items():
+                sums[module_of(test_id)] = sums.get(module_of(test_id), 0.0) + seconds
+                if module_of(test_id) in split:
+                    test_runs.setdefault(test_id, []).append(seconds)
+        for module, seconds in sums.items():
+            module_runs.setdefault(module, []).append(seconds)
+    names = sorted(f"{run_id} attempt {attempt}" for run_id, attempt in runs)
+    value = {
+        "_comment": "Median CI seconds per test module (and per test for split_modules) over "
+        + f"{len(runs)} runs ({', '.join(names)}) by `unit_test_shards.py weigh` (HAMCP-702). Re-weigh from "
+        + "fresh successful CI manifests; any change here changes the plan identity bound into every shard manifest.",
+        "schema_version": 1,
+        "general_shards": general,
+        "default_module_seconds": default,
+        "split_modules": current.get("split_modules", []),
+        "module_seconds": {module: round(statistics.median(values), 2) for module, values in sorted(module_runs.items())},
+        "test_seconds": {test_id: round(statistics.median(values), 2) for test_id, values in sorted(test_runs.items())},
+    }
+    check_plan(value)
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="operation", required=True)
@@ -509,7 +573,10 @@ def main():
     aggregate.add_argument("--binding", choices=("commit", "tree"), default="commit",
                            help="bind the manifests to this checkout's HEAD commit (CI) or HEAD tree (HAMCP-365 reuse)")
     describe = commands.add_parser("describe", help="print the module plan for review")
-    for command in (ceilings, count, run, aggregate, describe):
+    weigh_command = commands.add_parser("weigh", help="re-derive the plan weights from successful CI shard manifests")
+    weigh_command.add_argument("--manifests", type=Path, required=True)
+    weigh_command.add_argument("--write", action="store_true", help=f"replace {PLAN_FILE} instead of printing it")
+    for command in (ceilings, count, run, aggregate, describe, weigh_command):
         command.add_argument("--repo-root", type=Path, default=Path.cwd())
     for command in (count, run, aggregate):
         command.add_argument("--expected-source-sha", help="require the exact release checkout, independent of GITHUB_SHA")
@@ -528,6 +595,15 @@ def main():
             _, _, _, bound = identity(args.repo_root, cases)
             units, _, _ = plan(args.repo_root, cases)
             print(json.dumps({**bound, "units": units}, sort_keys=True, indent=1))
+        elif args.operation == "weigh":
+            value = weigh(args.repo_root, load_manifests(args.manifests))
+            text = json.dumps(value, indent=1) + "\n"
+            if args.write:
+                Path(args.repo_root, PLAN_FILE).write_text(text, encoding="utf-8")
+                print(f"Wrote {PLAN_FILE} ({len(value['module_seconds'])} modules, "
+                      f"{len(value['test_seconds'])} split tests): {value['_comment']}")
+            else:
+                print(text, end="")
         elif args.operation == "run":
             manifest = run_shard(args.repo_root, args.shard, os.environ, args.output)
             print(f"Shard {args.shard}: {len(manifest['executed'])} of {manifest['discovered_count']} tests executed.")
