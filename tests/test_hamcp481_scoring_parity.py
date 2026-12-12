@@ -456,7 +456,10 @@ class ReachabilityTests(unittest.TestCase):
             ("ha_mcp_engineering/native_reads/service.py", (
                 "ha_mcp_engineering.search.core_reads",
                 "ha_mcp_engineering.search.core_reads.INVALID",
-                "ha_mcp_engineering.search.core_reads.iso")),
+                "ha_mcp_engineering.search.core_reads.iso",
+                # HAMCP-681: the YAML lookup after a 404 projects the matched scene
+                # with the same core_reads projection the Core read uses.
+                "ha_mcp_engineering.search.core_reads.project_scene_config")),
             # HAMCP-591 C8: the overview counts areas with the same effective
             # device and entity area rules (pure functions, no I/O).
             ("ha_mcp_engineering/native_reads/service.py", (
