@@ -82,7 +82,9 @@ class RegistryTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIs(reply["success"], False)
         self.assertEqual((reply["error"], reply["error_code"]),
                          (GovernanceError.__name__, ErrorCode.VALIDATION_FAILURE.value))
-        self.assertEqual(reply["details"], {"field": field, "reason": reason})
+        # HAMCP-707: a count refusal states its bound, so a reason may be the full details.
+        expected = {"reason": reason} if isinstance(reason, str) else reason
+        self.assertEqual(reply["details"], {"field": field, **expected})
         self.assertEqual((rest.await_count, ws.await_count), (0, 0))
 
     async def malformed(self, call, ws_map, category):
@@ -390,9 +392,9 @@ class EntityRefusalTests(RegistryTestCase):
             ({"unique_id": "u", "query": "lamp"}, "query", "not_allowed_with_lookup"),
             ({"entity_ids": [ENTITY], "domain": "light"}, "domain", "not_allowed_with_entity_ids"),
             ({"entity_ids": [ENTITY], "platform": "hue"}, "platform", "not_allowed_with_entity_ids"),
-            ({"entity_ids": []}, "entity_ids", "count_out_of_range"),
+            ({"entity_ids": []}, "entity_ids", {"reason": "count_out_of_range", "minimum": 1, "maximum": 100}),
             ({"entity_ids": [f"light.synthetic_{n}" for n in range(101)]}, "entity_ids",
-             "count_out_of_range"),
+             {"reason": "count_out_of_range", "minimum": 1, "maximum": 100, "hint": "Pass at most 100 per call; split a longer list across calls."}),
             ({"entity_ids": ["Light.Synthetic"]}, "entity_ids", "not_an_entity_id"),
             ({"entity_ids": ["light.synthetic__lamp"]}, "entity_ids", "not_an_entity_id"),
             ({"entity_ids": [7]}, "entity_ids", "not_an_entity_id"),
@@ -417,7 +419,8 @@ class EntityRefusalTests(RegistryTestCase):
             ({"entity_ids": [ENTITY], "query": "lamp", "domain": "light"}, "query",
              "not_allowed_with_lookup"),
             ({"entity_ids": [], "domain": "light"}, "domain", "not_allowed_with_entity_ids"),
-            ({"entity_ids": ["Light.Synthetic"] * 101}, "entity_ids", "count_out_of_range"),
+            ({"entity_ids": ["Light.Synthetic"] * 101}, "entity_ids",
+             {"reason": "count_out_of_range", "minimum": 1, "maximum": 100, "hint": "Pass at most 100 per call; split a longer list across calls."}),
             ({"unique_id": "x" * 256, "domain": "Light"}, "unique_id", "invalid"),
             ({"domain": "Light", "platform": "synthetic platform"}, "domain", "invalid"),
         ]
@@ -559,7 +562,7 @@ class AreaFloorsTests(RegistryTestCase):
                 ({"fields": ["floors"]}, "fields", "not_allowed_with_areas_view"),
                 ({"area_fields": ["name"]}, "area_fields", "not_allowed_with_areas_view"),
                 ({"view": "floors", "fields": ["message"]}, "fields", "unknown_key"),
-                ({"view": "floors", "fields": []}, "fields", "count_out_of_range"),
+                ({"view": "floors", "fields": []}, "fields", {"reason": "count_out_of_range", "minimum": 1}),
                 ({"view": "floors", "fields": "floors"}, "fields", "not_a_list"),
                 ({"view": "floors", "area_fields": ["synthetic_typo"]}, "area_fields", "unknown_key"),
                 ({"view": "floors", "area_fields": [1]}, "area_fields", "unknown_key")):

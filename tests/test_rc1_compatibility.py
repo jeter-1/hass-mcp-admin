@@ -347,7 +347,7 @@ class RC1PublicContractTests(unittest.TestCase):
                 "policy_id": "bounded_entity_state_search",
                 "capability": "broad_entity_search",
                 "access": "read",
-                "justification": "Bounded entity discovery requires one read-only Home Assistant state inventory while Standard HA MCP delegation is unavailable.",
+                "justification": "Bounded entity discovery reads one read-only Home Assistant state inventory; no reviewed delegated provider supplies this search.",
             },
         )
         self.assertEqual(

@@ -105,7 +105,9 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.assertIs(reply.get("success"), False, reply)
         self.assertEqual((reply["error"], reply["error_code"]),
                          (GovernanceError.__name__, ErrorCode.VALIDATION_FAILURE.value))
-        self.assertEqual(reply["details"], {"field": field, "reason": reason})
+        # HAMCP-707: a count refusal states its bound, so a reason may be the full details.
+        expected = {"reason": reason} if isinstance(reason, str) else reason
+        self.assertEqual(reply["details"], {"field": field, **expected})
 
     def assert_malformed(self, reply, category):
         self.assertIs(reply.get("success"), False, reply)
@@ -257,10 +259,11 @@ class HistoryTests(Case):
                 ({"entity_id": TEMPERATURE, "entity_ids": [HUMIDITY]},
                  "entity_ids", "exclusive_with_entity_id"),
                 ({"entity_ids": TEMPERATURE}, "entity_ids", "not_a_list"),
-                ({"entity_ids": []}, "entity_ids", "count_out_of_range"),
+                ({"entity_ids": []}, "entity_ids", {"reason": "count_out_of_range", "minimum": 1, "maximum": 8}),
                 # The 8-id cap.
-                ({"entity_ids": nine}, "entity_ids", "count_out_of_range"),
-                ({"entity_id": "", "limit": 5}, "entity_id", "count_out_of_range"),
+                ({"entity_ids": nine}, "entity_ids",
+                 {"reason": "count_out_of_range", "minimum": 1, "maximum": 8, "hint": "Pass at most 8 per call; split a longer list across calls."}),
+                ({"entity_id": "", "limit": 5}, "entity_id", {"reason": "count_out_of_range", "minimum": 1, "maximum": 8}),
                 ({"entity_ids": ["Sensor.Bad"]}, "entity_ids", "not_an_entity_id"),
                 ({"entity_id": "sensor.a,sensor.b", "limit": 5}, "entity_id", "not_an_entity_id"),
                 ({"entity_ids": long_ids}, "entity_ids", "too_long"),
@@ -275,7 +278,7 @@ class HistoryTests(Case):
                 ({"entity_id": TEMPERATURE, "significant_changes_only": "yes"},
                  "significant_changes_only", "not_a_boolean"),
                 ({"entity_id": TEMPERATURE, "fields": ["statistic_types"]}, "fields", "unknown_key"),
-                ({"entity_id": TEMPERATURE, "fields": []}, "fields", "count_out_of_range"),
+                ({"entity_id": TEMPERATURE, "fields": []}, "fields", {"reason": "count_out_of_range", "minimum": 1}),
                 ({"entity_id": TEMPERATURE, "fields": "entities"}, "fields", "not_a_list"),
         ):
             with self.subTest(kwargs=kwargs):
@@ -689,7 +692,8 @@ class StatisticsSourceTests(Case):
         nine = [f"sensor.synthetic_{index}" for index in range(9)]
         for kwargs, field, reason in (
                 # The 8-id cap.
-                ({"entity_ids": nine}, "entity_ids", "count_out_of_range"),
+                ({"entity_ids": nine}, "entity_ids",
+                 {"reason": "count_out_of_range", "minimum": 1, "maximum": 8, "hint": "Pass at most 8 per call; split a longer list across calls."}),
                 ({"entity_ids": ["not an id"]}, "entity_ids", "not_a_statistic_id"),
                 ({"entity_id": s547.TEMP, "significant_changes_only": True},
                  "significant_changes_only", "history_source_only"),
@@ -699,7 +703,7 @@ class StatisticsSourceTests(Case):
                 ({"entity_id": s547.TEMP, "statistic_types": ["median"]},
                  "statistic_types", "unknown_key"),
                 ({"entity_id": s547.TEMP, "statistic_types": []},
-                 "statistic_types", "count_out_of_range"),
+                 "statistic_types", {"reason": "count_out_of_range", "minimum": 1}),
                 ({"entity_id": s547.TEMP, "fields": ["states"]}, "fields", "unknown_key"),
         ):
             with self.subTest(kwargs=kwargs):
@@ -922,7 +926,7 @@ class ListServicesTests(Case):
                 ({"query": "q" * 201}, "query", "invalid"),
                 ({"detail_level": "brief"}, "detail_level", "not_a_detail_level"),
                 ({"service_fields": ["translations"]}, "service_fields", "unknown_key"),
-                ({"service_fields": []}, "service_fields", "count_out_of_range"),
+                ({"service_fields": []}, "service_fields", {"reason": "count_out_of_range", "minimum": 1}),
                 ({"service_fields": ["name"], "detail_level": "full"},
                  "service_fields", "exclusive_with_detail_level"),
                 ({"fields": ["services"]}, "fields", "unknown_key"),

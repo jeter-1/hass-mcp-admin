@@ -186,8 +186,10 @@ class HundredIdCapTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(kept["ids"]), 8)
             with self.assertRaises(Exception) as caught:
                 compatibility._history_request("", 24, True, options(entity_ids=ids))
+        # HAMCP-707: the refusal names the bound and the split.
         self.assertEqual(caught.exception.details,
-                         {"field": "entity_ids", "reason": "count_out_of_range"})
+                         {"field": "entity_ids", "reason": "count_out_of_range", "minimum": 1,
+                          "maximum": 8, "hint": "Pass at most 8 per call; split a longer list across calls."})
 
     async def test_registry_lookup_accepts_one_hundred_ids_in_one_frame(self):
         ids = [f"light.synthetic_{n}" for n in range(100)]
@@ -203,7 +205,8 @@ class HundredIdCapTests(unittest.IsolatedAsyncioTestCase):
         reply, rest, ws = await native(
             lambda: compatibility.list_entity_registry(entity_ids=ids), ws_map={})
         self.assertIs(reply["success"], False)
-        self.assertEqual(reply["details"], {"field": "entity_ids", "reason": "count_out_of_range"})
+        self.assertEqual(reply["details"], {"field": "entity_ids", "reason": "count_out_of_range", "minimum": 1,
+                                            "maximum": 100, "hint": "Pass at most 100 per call; split a longer list across calls."})
         self.assertEqual((rest.await_count, ws.await_count), (0, 0))
 
     async def test_get_entity_reads_one_hundred_ids_and_refuses_one_hundred_and_one(self):
@@ -249,7 +252,8 @@ class HundredIdCapTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(string_caught.exception.details, list_caught.exception.details)
         self.assertEqual(str(string_caught.exception), str(list_caught.exception))
         self.assertEqual(string_caught.exception.details,
-                         {"field": "entity_id", "reason": "count_out_of_range"})
+                         {"field": "entity_id", "reason": "count_out_of_range", "minimum": 1, "maximum": 100,
+                          "hint": "Pass at most 100 per call; split a longer list across calls."})
 
     async def test_get_entity_accepts_a_json_string_of_one_hundred_ids(self):
         state = {"entity_id": "light.synthetic_lamp", "state": "on", "attributes": {},
@@ -263,7 +267,8 @@ class HundredIdCapTests(unittest.IsolatedAsyncioTestCase):
         reply, rest, _ = await native(
             lambda: compatibility.get_entity(self._json_list(101)), rest_map=rest_map)
         self.assertFalse(reply["success"])
-        self.assertEqual(reply["details"], {"field": "entity_id", "reason": "count_out_of_range"})
+        self.assertEqual(reply["details"], {"field": "entity_id", "reason": "count_out_of_range", "minimum": 1,
+                                            "maximum": 100, "hint": "Pass at most 100 per call; split a longer list across calls."})
         rest.assert_not_awaited()
 
     async def test_the_other_lookup_paths_take_no_string_encoded_list(self):
@@ -292,7 +297,8 @@ class HundredIdCapTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertRaises(Exception) as caught:
                             compatibility._string_list(text, field)
                         self.assertEqual(caught.exception.details,
-                                         {"field": field, "reason": "count_out_of_range"})
+                                         {"field": field, "reason": "count_out_of_range", "minimum": 0, "maximum": 64,
+                                          "hint": "Pass at most 64 per call; split a longer list across calls."})
 
     def test_the_default_cap_of_the_shared_helper_is_unchanged(self):
         self.assertEqual(inspect.signature(compatibility._string_list).parameters["max_items"].default,

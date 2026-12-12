@@ -305,8 +305,12 @@ class EntityDependencyAnalysisService:
                     "requested_limit": requested_limit,
                     "effective_limit": effective_limit,
                     "maximum_limit": 100,
-                    "clamped": effective_limit != requested_limit,
-                    "clamp_reason": "maximum_limit" if effective_limit != requested_limit else None,
+                    # HAMCP-707: a page the reply budget cut says so; that
+                    # reason outranks the maximum_limit clamp.
+                    "clamped": len(page) < len(window) or effective_limit != requested_limit,
+                    "clamp_reason": (
+                        "response_size_limit" if len(page) < len(window)
+                        else "maximum_limit" if effective_limit != requested_limit else None),
                     "returned": len(page),
                     "total": len(findings),
                     "total_complete": not indirect_gaps,

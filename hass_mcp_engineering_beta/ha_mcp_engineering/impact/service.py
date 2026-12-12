@@ -451,7 +451,11 @@ class ChangeImpactAnalysisService:
                 detail_level=validated["detail_level"],
             )
             data["pagination"].update(
-                returned=len(page), has_more=more, next_cursor=cursor if more else None
+                returned=len(page), has_more=more, next_cursor=cursor if more else None,
+                # HAMCP-707: a page the reply budget cut says so; that reason
+                # outranks the limit clamps.
+                clamped=count < len(window) or validated["limit"] != effective_limit,
+                clamp_reason="response_size_limit" if count < len(window) else clamp_reason,
             )
             return more
 
@@ -749,8 +753,10 @@ class ChangeImpactAnalysisService:
                         "effective_payload_cap": DETAIL_RESULT_CAPS[
                             snapshot.detail_level
                         ],
-                        "clamped": limit != effective_limit,
-                        "clamp_reason": clamp_reason,
+                        # HAMCP-707: a page the reply budget cut says so.
+                        "clamped": len(page) < len(window) or limit != effective_limit,
+                        "clamp_reason": (
+                            "response_size_limit" if len(page) < len(window) else clamp_reason),
                         "returned": len(page),
                         "total": len(snapshot.findings),
                         "has_more": has_more,

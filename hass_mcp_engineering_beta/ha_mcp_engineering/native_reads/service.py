@@ -18,6 +18,7 @@ source) are request-wide.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import copy
 import json
 from typing import Any, Callable, Iterable
 
@@ -778,6 +779,18 @@ async def list_assistant_exposure(request: c.ListRequest, *, session_factory: Ca
     return {**head, **page}
 
 
+# HAMCP-707: what this read does not carry, and why, stated in every reply.
+SYSTEM_HEALTH_WITHHELD = (
+    {
+        "section": "radio_networks",
+        "domains": ["matter", "thread", "zha", "zwave_js"],
+        "reason": "not_in_this_read_until_2_18",
+        "detail": ("Radio network sections are planned for this read in 2.18; until then "
+                   "ha_get_system_health's radio-network section supplies them."),
+    },
+)
+
+
 async def get_system_health(request: c.ListRequest, *, session_factory: Callable[[tuple], Any],
                             known_secrets: tuple, budget: int) -> dict:
     """Core's system health in ``ha_get_system_health``'s ``platform``
@@ -837,6 +850,7 @@ async def get_system_health(request: c.ListRequest, *, session_factory: Callable
         "platform": platform,
         "domain_status": statuses,
         "invalid_fields": sorted(invalid),
+        "withheld_sections": copy.deepcopy(list(SYSTEM_HEALTH_WITHHELD)),
     }
     if len(_compact(reply)) > budget:
         raise c.refusal("sources_unavailable")
