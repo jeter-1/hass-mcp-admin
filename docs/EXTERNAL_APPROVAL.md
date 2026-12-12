@@ -141,9 +141,21 @@ It cannot approve through MCP or through a direct listener request. The optional
 credential, nor approver identity.
 
 **Challenge IDs in read replies are kept, and flagged here (HAMCP-706,
-2.17.0).** `list_change_plans`, `get_change_plan`, `list_execution_tasks` and
-`get_execution_task` return `challenge_id` in clear, including after the
-challenge is consumed. That is deliberate:
+2.17.0).** These replies return `challenge_id` in clear, including after the
+challenge is consumed:
+
+- `get_change_plan`, under `approval.challenge_id` and
+  `approval.elevated_risk_acknowledgement.challenge_id`;
+- a governance execution task from `get_execution_task` or
+  `list_execution_tasks`, under `approval_reference.challenge_id` and
+  `approval_reference.elevated_risk_acknowledgement.challenge_id`.
+
+Other replies do not carry it. A `list_change_plans` row has only the boolean
+`approval_challenge_created`. When `get_change_plan` compacts its reply to fit
+the response budget, the compacted plan core has no `approval` object. A fan
+task receipt from `get_execution_task` has no challenge ID.
+
+Keeping the ID is deliberate:
 
 - a challenge is single-use, and a consumed, expired or invalidated one grants
   nothing;
