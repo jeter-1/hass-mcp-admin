@@ -7,8 +7,11 @@ complete, or shorter than the limit asked for with a stated clamp reason, or
 refused with a typed reason when even one row cannot fit. A walk must deliver
 every row exactly once.
 
-All values are synthetic. The house is large enough that a page at the
-detail level's cap does not fit the ceiling. These tests cover
+All values are synthetic. The house is large enough that the ceiling, not
+only the detail level's cap, shortens pages: a cap-sized summary, standard or
+compact page, and the first evidence page, do not fit. An evidence
+continuation page at its cap of 20 does fit, and states the detail cap as its
+clamp reason. These tests cover
 configuration_integrity_analysis; handoff_generation's walk lands with its
 HAMCP-704 runtime fix.
 """
