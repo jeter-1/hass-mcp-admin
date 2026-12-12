@@ -953,7 +953,9 @@ async def list_todo_lists(request: c.ListRequest, *, session_factory: Callable[[
     (sheet B1, "your data to your own AI clients"): each list returns its
     first ``TODO_ITEMS_KEPT`` items' summary, status, due date and
     description; the rest are counted (``items_truncated``,
-    ``todo_items_truncated``). The item ``uid`` is not returned.
+    ``todo_items_truncated``). HAMCP-679: each item also returns its ``uid``
+    and ``completed`` time, and each list its open-count ``state`` with a
+    ``state_reason`` for Core's ``unknown`` or ``unavailable``.
     """
 
     contract = c.TODO_LISTS
@@ -1233,8 +1235,8 @@ async def get_todo_items(request: c.ListRequest, *, session_factory: Callable[[t
     refuses another or an unknown one, so the read refuses with
     ``sources_unavailable``). ``status`` keeps the items with that status
     after the read. Items stay in Core's order: ``item_id`` is the zero-padded
-    position and a short hash of the item's ``uid``, which is never
-    returned.
+    position and a short hash of the item's ``uid``. HAMCP-679: Core's
+    ``uid`` and ``completed`` time are also returned as their own fields.
     """
 
     contract = c.TODO_ITEMS
@@ -1265,7 +1267,8 @@ async def get_calendar_events(request: c.ListRequest, *, session_factory: Callab
 
     One read of Core's calendar events route in Core's order: each event's
     summary, start, end, all-day flag, description, location and whether it
-    recurs; the uid is never returned. A window whose end is not after its
+    recurs, and (HAMCP-678) Core's uid, rrule, recurrence_id and status. A
+    window whose end is not after its
     start, a bound without an offset or an entity that is not a calendar is
     ``invalid_arguments`` before any read.
     """

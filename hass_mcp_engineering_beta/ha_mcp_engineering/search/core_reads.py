@@ -46,9 +46,11 @@ from . import core_contracts as c
 
 
 _PERSON_SOURCES = ("storage", "config")
-# The fields of Core's calendar event (``CalendarEvent``).
+# The fields of Core's calendar event (``CalendarEvent``). HAMCP-678: Core
+# 2026.12.2 ``api_event_dict_factory`` keeps None values, so ``status`` is on
+# every event (``confirmed``, ``tentative`` or null).
 _CALENDAR_EVENT_KEYS = frozenset({
-    "start", "end", "summary", "description", "location", "uid", "recurrence_id", "rrule"})
+    "start", "end", "summary", "description", "location", "uid", "recurrence_id", "rrule", "status"})
 # The closed keys of a stored scene configuration (Core's scene platform schema).
 _SCENE_CONFIG_KEYS = frozenset({"id", "name", "icon", "entities", "metadata"})
 
@@ -462,8 +464,9 @@ def _todo_entry_bytes(fields: dict[str, Any]) -> int:
 
 
 def _todo_entry(position: int, item: Any) -> tuple[dict[str, Any], tuple[str, ...]]:
-    """One kept item's ``summary``, ``status``, ``due`` and ``description``
-    (the item's ``uid`` is not kept). An absent or null value is ``None``. A
+    """One kept item's ``summary``, ``status``, ``due``, ``description``,
+    ``uid`` and ``completed`` (HAMCP-679: Core's ``uid`` and completion time,
+    as ha-mcp returns them). An absent or null value is ``None``. A
     text field of the wrong kind is withheld and named as
     ``items[position].<field>``. A status Core does not define, and an item
     that is not a mapping, are withheld unnamed: ``project_todo_items``
@@ -472,7 +475,7 @@ def _todo_entry(position: int, item: Any) -> tuple[dict[str, Any], tuple[str, ..
     source = item if type(item) is dict else {}
     invalid: list[str] = []
     fields: dict[str, Any] = {}
-    for key in ("summary", "status", "due", "description"):
+    for key in ("summary", "status", "due", "description", "uid", "completed"):
         value = source.get(key)
         if key == "status":
             if value is not None and not (type(value) is str and value in c.TODO_STATUSES):
@@ -488,11 +491,12 @@ def project_todo_items(raw: Any) -> ReadResult:
     """HAMCP-591/599: one list's ``todo/item/list`` reply reduced to its item
     counts by status and its first ``TODO_ITEMS_KEPT`` items' ``summary``,
     ``status``, ``due`` and ``description`` (sheet B1, Codex subject: "your
-    data to your own AI clients"). An item that is not a mapping, or whose
+    data to your own AI clients"), and since HAMCP-679 their ``uid`` and
+    ``completed``. An item that is not a mapping, or whose
     status Core does not define, counts as ``unrecognized`` and is drift; an
     item without a status counts as ``no_status``. The items past the cap, and
     the trailing kept items whose JSON size would pass ``TODO_ITEMS_MAX_BYTES``,
-    are counted in ``dropped``; the item ``uid`` is never kept."""
+    are counted in ``dropped``."""
 
     name = "todo_items"
     items = raw.get("items") if type(raw) is dict else None

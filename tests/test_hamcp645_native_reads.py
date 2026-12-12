@@ -514,8 +514,12 @@ class TodoItems(Base):
                          ("2026-12-09", "synthetic note"))
         self.assertEqual(self.calls, [("command", {"type": "todo/item/list", "entity_id": "todo.synthetic"})])
 
-    async def test_the_item_uid_never_reaches_the_reply(self):
-        self.assertNotIn(UID_NEEDLE, repr(await self.run_list()))
+    async def test_the_item_uid_is_its_own_field_not_the_item_id(self):
+        # HAMCP-679 (release 2.17.0 B3) supersedes "never returned": Core's
+        # uid is returned as ``uid``; ``item_id`` stays position and hash.
+        rows = (await self.run_list())["items"]
+        self.assertEqual([row["uid"] for row in rows], [UID_NEEDLE + suffix for suffix in ("-1", "-2", "-3")])
+        self.assertFalse([row for row in rows if UID_NEEDLE in row["item_id"]])
 
     async def test_a_status_filter_narrows_the_items(self):
         reply = await self.run_list(status="completed")
@@ -678,8 +682,12 @@ class CalendarEvents(Base):
                          ("2026-12-09", "2026-12-10", True, False))
         self.assertEqual(self.calls, [("rest", "GET", self.ROUTE)])
 
-    async def test_the_event_uid_never_reaches_the_reply(self):
-        self.assertNotIn(EVENT_UID_NEEDLE, repr(await self.run_list()))
+    async def test_the_event_uid_is_its_own_field_not_the_event_id(self):
+        # HAMCP-678 (release 2.17.0 B3) supersedes "never returned": Core's
+        # uid is returned as ``uid``; ``event_id`` stays position and hash.
+        rows = (await self.run_list())["events"]
+        self.assertEqual([row["uid"] for row in rows], [EVENT_UID_NEEDLE + "-1", EVENT_UID_NEEDLE + "-2"])
+        self.assertFalse([row for row in rows if EVENT_UID_NEEDLE in row["event_id"]])
 
     async def test_a_window_that_is_not_ordered_or_not_a_timestamp_is_refused_before_any_dispatch(self):
         for bad in ({"start": self.END, "end": self.START}, {"end": self.START},

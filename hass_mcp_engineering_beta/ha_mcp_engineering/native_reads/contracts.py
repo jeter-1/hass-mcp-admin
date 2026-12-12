@@ -70,8 +70,12 @@ from ``todo/item/list``. HAMCP-599 (sheet B1, Codex subject: "your data to
 your own AI clients") supersedes the 2.14 "no item text" rule (sheet C4):
 the items past the cap, and the trailing ones whose JSON size passes
 ``TODO_ITEMS_MAX_BYTES`` (non-ASCII text is escaped), are counted
-(``items_truncated``, ``todo_items_truncated``). The ``state`` (the open item count) and the item
-``uid`` are withheld.
+(``items_truncated``, ``todo_items_truncated``). HAMCP-679 (release 2.17.0
+B3, D2 "nothing lost") supersedes the withheld ``state`` and item ``uid``:
+each kept item also returns its ``uid`` and ``completed`` time, and each list
+its ``state`` as the int open item count; Core's ``unknown`` or
+``unavailable`` is null with ``state_reason`` ``state_unknown`` or
+``state_unavailable``, any other text is withheld and named.
 
 ``get_system_health`` reads Core's ``system_health/info`` once through the
 bounded subscription in ``clients/websocket.py`` (``read_system_health``,
