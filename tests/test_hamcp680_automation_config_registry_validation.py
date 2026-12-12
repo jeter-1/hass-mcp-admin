@@ -131,6 +131,10 @@ OTHER_ISSUES = [
     # domain with this id, and this automation's non-validation issue.
     issue(entity_id="automation.synthetic_other"),
     issue(entity_id=ENTITY_ID + "_two"),
+    # An automation whose entity_id extends this one's issue prefix: its id
+    # starts with ``<entity_id>_validation_`` but its status is not one word
+    # (ha-mcp 9.2.0 automation_registry_details.py guards the same case).
+    issue(entity_id=ENTITY_ID + "_validation_failed_actions"),
     issue(domain="synthetic_integration"),
     issue(issue_id=f"{ENTITY_ID}_service_not_found_synthetic.missing", translation_key="service_not_found"),
 ]
