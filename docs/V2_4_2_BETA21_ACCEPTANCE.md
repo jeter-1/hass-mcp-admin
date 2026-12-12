@@ -11,8 +11,9 @@ See also the release notes:
 
 **Release target.** `2.4.2-beta.21`, following 2.4.2-beta.20. The approved
 2.17.0 plan names this version. The change to `config.yaml` and `version.py`
-is a protected-file edit and waits for the owner's named decision; it is not
-in this commit. "2.17.0" names the build, not the version string.
+is a protected-file edit. The owner named it: decision D17 (Josh,
+2026-12-12, "J12 yes"), recorded in the owner decision record kept outside
+this repository. "2.17.0" names the build, not the version string.
 
 **Why the version is materialized now.** `main` carries 2.4.2-beta.20 (#691).
 CI requires a pull request that changes Engineering runtime files to carry a
