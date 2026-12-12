@@ -28,6 +28,7 @@ sys.path[:0] = [str(ROOT / "hass_mcp_engineering_beta"), str(ROOT)]
 
 from aiohttp import web  # noqa: E402
 
+from ha_mcp_engineering.clients.rest import PROVIDER_REASON_MAX_TEXT_CHARS  # noqa: E402
 from ha_mcp_engineering.clients.websocket import (  # noqa: E402
     TEMPLATE_EVALUATE_FRAMES, TEMPLATE_REPORT_MESSAGES, TEMPLATE_REPORT_TEXT_CHARS,
     HomeAssistantWebSocketClient,
@@ -618,6 +619,139 @@ class Lease(Loopback):
         self.assertEqual(set(static_tool_requirements("render_template", {"template": TEMPLATE,
                                                                           "condition": None})),
                          {"core.template_semantics"})
+
+
+# R714-01: secrets placed so Core's text crosses a cut. Distinct prefixes, so
+# a leaked leading slice is never confused with other synthetic text.
+CUT_ACCESS = "kq3v-access-710-secret-straddle"
+CUT_TOKEN = "mw8p-token-710-secret-straddle"
+CUT_ENDPOINT = "zr5tendpoint710secretstraddle"
+CUT_CLASSES = (("access_secret", CUT_ACCESS), ("ha_token", CUT_TOKEN), ("endpoint_secret", CUT_ENDPOINT))
+PATTERN_ONLY = "uq9zpatternonly710value"  # known to no class; the shared rules withhold it
+
+
+class SecretAcrossTheCut(Loopback):
+    """R714-01: the real websocket client and the registered tool together.
+
+    Core's warning, error, template_errors and refusal text is screened for
+    every known secret class whole, and only then cut, so a secret that
+    crosses ``TEMPLATE_REPORT_TEXT_CHARS`` or ``PROVIDER_REASON_MAX_TEXT_CHARS``
+    leaves no leading slice. A secret inside the window is still redacted.
+    """
+
+    async def tool(self, frames, **arguments):
+        self.peer.frames = frames
+        self.peer.received.clear()
+        self.peer.done.clear()
+        endpoint = f"https://synthetic-ha.invalid/{CUT_ENDPOINT}/mcp"
+        with patch.object(compatibility, "rest", new=AsyncMock(return_value="unused")), \
+                patch.object(compatibility, "WEBSOCKET_CLIENT", new=self.client), \
+                patch.object(compatibility, "ACCESS_SECRET", CUT_ACCESS), \
+                patch.object(compatibility, "HA_TOKEN", CUT_TOKEN), \
+                patch.object(compatibility, "SETTINGS", dataclasses.replace(
+                    compatibility.SETTINGS, upstream_dashboard_mcp_url=endpoint)):
+            text = await compatibility.render_template(**arguments)
+        return json.loads(text), text
+
+    @staticmethod
+    def across(value, cut, lead="w"):
+        # The secret starts 16 characters before the cut.
+        return lead * (cut - 16) + value + " tail"
+
+    def assert_screened(self, text, value, redaction, cls):
+        self.assertNotIn(value[:8], text)
+        self.assertIn(cls, redaction["classes"])
+
+    async def test_a_warning_across_the_cut_leaves_no_slice(self):
+        for cls, value in CUT_CLASSES:
+            for placed in (self.across(value, TEMPLATE_REPORT_TEXT_CHARS), f"near {value} tail"):
+                with self.subTest(cls=cls, placed=len(placed)):
+                    reply, text = await self.tool([RESULT, warning(placed), VERDICT],
+                                                  template=TEMPLATE, report_errors=True)
+                    self.assertIs(reply["data"]["success"], True, reply)
+                    self.assertIn("[REDACTED", reply["data"]["warnings"][0])
+                    self.assert_screened(text, value, reply["data"]["redaction"], cls)
+
+    async def test_a_warning_beside_a_failed_render_leaves_no_slice(self):
+        for cls, value in CUT_CLASSES:
+            for placed in (self.across(value, TEMPLATE_REPORT_TEXT_CHARS), f"near {value} tail"):
+                with self.subTest(cls=cls, placed=len(placed)):
+                    reply, text = await self.tool([RESULT, warning(placed), error_event("synthetic undefined")],
+                                                  template=TEMPLATE, report_errors=True)
+                    self.assertEqual(reply["details"]["reason"], "template_error")
+                    self.assertIn("[REDACTED", reply["details"]["template_warnings"][0])
+                    self.assert_screened(text, value, reply["details"]["redaction"], cls)
+
+    async def test_a_render_error_across_the_cut_leaves_no_slice(self):
+        # Whitespace runs collapse in the reason line, so text past 1024
+        # characters can reach the 256-character reason.
+        for cls, value in CUT_CLASSES:
+            for placed in ("lead" + self.across(value, TEMPLATE_REPORT_TEXT_CHARS - 4, " "), f"near {value} tail"):
+                with self.subTest(cls=cls, placed=len(placed)):
+                    reply, text = await self.tool([RESULT, error_event(placed)],
+                                                  template=TEMPLATE, report_errors=True)
+                    self.assertEqual(reply["details"]["reason"], "template_error")
+                    self.assertIn("[REDACTED", reply["details"]["provider_reason"]["message"])
+                    self.assert_screened(text, value, reply["details"]["redaction"], cls)
+
+    async def test_a_template_error_across_the_cut_leaves_no_slice(self):
+        for cls, value in CUT_CLASSES:
+            for placed in (self.across(value, TEMPLATE_REPORT_TEXT_CHARS), f"near {value} tail"):
+                with self.subTest(cls=cls, placed=len(placed)):
+                    reply, text = await self.tool(
+                        [condition_reply({"result": False, "template_errors": [placed]})], condition=CONDITION)
+                    self.assertIs(reply["data"]["condition_result"], False, reply)
+                    self.assertIn("[REDACTED", reply["data"]["warnings"][0])
+                    self.assert_screened(text, value, reply["data"]["redaction"], cls)
+
+    async def test_a_condition_refusal_across_the_cut_leaves_no_slice(self):
+        for cls, value in CUT_CLASSES:
+            for placed in (self.across(value, PROVIDER_REASON_MAX_TEXT_CHARS), f"near {value} tail"):
+                with self.subTest(cls=cls, placed=len(placed)):
+                    reply, text = await self.tool([refused("invalid_format", placed)], condition=CONDITION)
+                    self.assertEqual(reply["details"]["reason"], "condition_invalid")
+                    self.assertIn("[REDACTED", reply["details"]["provider_reason"]["message"])
+                    self.assert_screened(text, value, reply["details"]["redaction"], cls)
+
+    async def test_long_report_text_is_still_cut_and_flagged(self):
+        long = "x" * (TEMPLATE_REPORT_TEXT_CHARS + 5)
+        reply, _ = await self.tool([RESULT, warning(long), VERDICT], template=TEMPLATE, report_errors=True)
+        self.assertEqual(reply["data"]["warnings"], ["x" * TEMPLATE_REPORT_TEXT_CHARS])
+        self.assertIs(reply["data"]["report_truncated"], True)
+        reply, _ = await self.tool([RESULT, warning(long), error_event("synthetic undefined")],
+                                   template=TEMPLATE, report_errors=True)
+        self.assertEqual(reply["details"]["template_warnings"], ["x" * TEMPLATE_REPORT_TEXT_CHARS])
+        self.assertIs(reply["details"]["report_truncated"], True)
+        reply, _ = await self.tool([condition_reply({"result": True, "template_errors": [long]})],
+                                   condition=CONDITION)
+        self.assertEqual(reply["data"]["warnings"], ["x" * TEMPLATE_REPORT_TEXT_CHARS])
+        self.assertIs(reply["data"]["report_truncated"], True)
+        reply, _ = await self.tool([refused("invalid_format", long)], condition=CONDITION)
+        self.assertLessEqual(len(reply["details"]["provider_reason"]["message"]), PROVIDER_REASON_MAX_TEXT_CHARS)
+
+    async def test_a_cut_never_splits_a_redaction_marker(self):
+        # The marker for a secret 4 characters before the cut would cross it.
+        for offset in range(TEMPLATE_REPORT_TEXT_CHARS - 12, TEMPLATE_REPORT_TEXT_CHARS):
+            placed = "w" * offset + CUT_TOKEN + " tail"
+            with self.subTest(offset=offset):
+                for frames, key in (([RESULT, warning(placed), VERDICT], "data"),
+                                    ([RESULT, warning(placed), error_event("synthetic undefined")], "details")):
+                    reply, text = await self.tool(frames, template=TEMPLATE, report_errors=True)
+                    kept = reply[key]["warnings" if key == "data" else "template_warnings"][0]
+                    self.assertLessEqual(len(kept), TEMPLATE_REPORT_TEXT_CHARS)
+                    self.assertNotIn(CUT_TOKEN[:4], text)
+                    tail = kept[kept.rfind("["):] if "[" in kept else ""
+                    self.assertTrue(tail == "" or tail.endswith("]"), tail)
+
+    async def test_a_warning_on_either_path_gets_the_shared_rules(self):
+        placed = f"see http://synthetic.invalid/cam?token={PATTERN_ONLY} now"
+        reply, text = await self.tool([RESULT, warning(placed), VERDICT], template=TEMPLATE, report_errors=True)
+        self.assertNotIn(PATTERN_ONLY, text)
+        self.assertIn("redaction", reply["data"])
+        reply, text = await self.tool([RESULT, warning(placed), error_event("synthetic undefined")],
+                                      template=TEMPLATE, report_errors=True)
+        self.assertNotIn(PATTERN_ONLY, text)
+        self.assertIn("redaction", reply["details"])
 
 
 class Profile(unittest.TestCase):
