@@ -1084,6 +1084,18 @@ def query_secret_data():
     }
 
 
+# Parameter names percent-encoded on the plain and the encoded URL (round-3 sweep, mutant M17).
+ENCODED_NAME_SECRETS = ("syntheticencodedpin", "syntheticencodedcode", "syntheticwholepin")
+ENCODED_NAME_QUERY = (
+    "rtsp://camera.invalid/live?door%5Fpin=syntheticencodedpin&user%5Fcode=syntheticencodedcode",
+    "rtsp%3A//camera.invalid/live%3Fdoor%5Fpin%3Dsyntheticwholepin",
+)
+
+# A password parameter the shared pass already withholds (round-3 sweep, mutant M18).
+SHARED_PASSWORD = "syntheticsharedpassword"
+SHARED_PASSWORD_URL = f"rtsp://camera.invalid/live?password={SHARED_PASSWORD}&channel=1"
+
+
 # Query parameters that name no secret stay whole.
 KEPT_QUERY = ("https://camera.invalid/api?channel=1&code_format=number&error_code=E42",
               "rtsp://camera.invalid/live?subtype=0&spin=1&ping=2")
@@ -1611,6 +1623,20 @@ class QueryParameterUnitTests(CredentialTestsMixin, unittest.TestCase):
         self.assertEqual(value, {"stream": "rtsp://[REDACTED:url_credentials]@cam/live?pin=[REDACTED:pin]"})
         self.assertEqual((count, categories), (1, {"url_credentials", "pin"}))
 
+    def test_a_percent_encoded_parameter_name_is_still_read(self):
+        for text in ENCODED_NAME_QUERY:
+            with self.subTest(text=text):
+                clean = sanitize_untrusted_data({"stream": text}, max_string=None)
+                value, count, categories = diagnostics.redact_credentials(clean.value)
+                self.assertNoCredential(value, ENCODED_NAME_SECRETS)
+                self.assertEqual((count, categories), (1, {"pin"}))
+
+    def test_a_value_the_shared_pass_withheld_is_not_counted_again(self):
+        clean = sanitize_untrusted_data({"stream": SHARED_PASSWORD_URL}, max_string=None)
+        self.assertNotIn(SHARED_PASSWORD, json.dumps(clean.value))
+        value, count, categories = diagnostics.redact_credentials(clean.value)
+        self.assertEqual((value, count, categories), (clean.value, 0, set()))
+
 
 class MixedEncodingUserinfoToolTests(CredentialTestsMixin, ConfigEntriesToolBase):
     async def test_the_tool_reply_carries_no_mixed_encoding_userinfo(self):
@@ -1629,6 +1655,20 @@ class MixedEncodingUserinfoToolTests(CredentialTestsMixin, ConfigEntriesToolBase
         block = response["data"]["diagnostics"]
         self.assertEqual(block["status"], "partial")
         self.assertLessEqual({"pin", "password"}, set(block["redaction"]["categories"]))
+
+    async def test_the_tool_reply_carries_no_pin_behind_an_encoded_parameter_name(self):
+        self.values[ENTRY_ROUTE] = payload(**{f"stream{n}": text for n, text in enumerate(ENCODED_NAME_QUERY)})
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+        self.assertNoCredential(response, ENCODED_NAME_SECRETS)
+        self.assertIn("pin", response["data"]["diagnostics"]["redaction"]["categories"])
+
+    async def test_a_value_the_shared_pass_withheld_is_counted_once(self):
+        self.values[ENTRY_ROUTE] = payload(stream=SHARED_PASSWORD_URL)
+        response = await self.call(entry_id=ENTRY, include_diagnostics=True)
+        self.assertNoCredential(response, (SHARED_PASSWORD,))
+        redaction = response["data"]["diagnostics"]["redaction"]
+        self.assertNotIn("password", redaction["categories"])
+        self.assertEqual(redaction["redacted_field_count"], 1)
 
 
 class MixedEncodingUserinfoDeviceTests(CredentialTestsMixin, DeviceDiagnosticsBase):
