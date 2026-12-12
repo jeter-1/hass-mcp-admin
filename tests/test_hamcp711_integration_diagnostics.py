@@ -1750,6 +1750,21 @@ SWEEP = (
     f"pin%3D{SW_PIN}", repr({"pin": SW_PIN}),
 )
 
+# Cursor r3 (R713-04, R713-05 in Cursor's numbering), its inputs with
+# synthetic values: userinfo holding %2F, %3F or %23 before the last @, a
+# user-only userinfo, an interior @, quote() of a password holding "/", and a
+# pwd, pass, pin or code parameter value holding %26, %23 or %3B.
+CR_USER, CR_PASS, CR_TOK, CR_TAIL = "syntheticCursorUser", "syntheticCursorPass", "syntheticCursorTok", "syntheticCursorTail"
+CURSOR_R3 = (
+    f"rtsp://{CR_USER}:p%2F{CR_PASS}@cam.invalid/live", f"rtsp://{CR_USER}:p%3F{CR_PASS}@cam.invalid/live",
+    f"rtsp://{CR_USER}:p%23{CR_PASS}@cam.invalid/live", f"https://{CR_TOK}%2Fen@cam.invalid/live",
+    f"https://{CR_USER}:p@{CR_PASS}%2Fword@cam.invalid/live", quote(f"rtsp://{CR_USER}:p/{CR_PASS}@cam.invalid/live"),
+    f"rtsp://cam.invalid/cgi?user=viewer&pwd=p%26{CR_TAIL}&channel=1", f"rtsp://cam.invalid/live?pass=hello%23{CR_TAIL}",
+    f"rtsp://cam.invalid/live?pin=7392%26{CR_TAIL}", f"rtsp://cam.invalid/live;passcode=ab%3B{CR_TAIL}",
+    f"rtsp://cam.invalid/live?alarm_code=sec%26{CR_TAIL}", f"rtsp://cam.invalid/live#user_code=sec%23{CR_TAIL}",
+)
+CURSOR_COMPONENTS = (CR_USER, CR_PASS, CR_TOK, CR_TAIL)
+
 # Credential-named keys of a mapping, the same name families with any prefix
 # (round-4 sweep): each value is withheld, and a mapping below one too.
 STRUCTURED = {"doorpin": "604001", "alarmpin": 604002, "pwd": "syntheticstructpwd", "pass": "syntheticstructpass",
@@ -1826,40 +1841,50 @@ class RoundFourWrapperMixin(CredentialTestsMixin):
     async def test_the_round_three_sweep_shapes_on_every_page(self):
         await self.every_page(every_position(SWEEP), SWEEP_COMPONENTS)
 
+    async def test_the_cursor_round_three_inputs_on_every_page(self):
+        await self.every_page(every_position(CURSOR_R3), CURSOR_COMPONENTS)
+
+    async def test_cursors_regression_string_is_withheld_whole(self):
+        # Cursor r3 R713-04 verbatim: fb87dd69's plain pattern withheld it, 962eefcd returned it.
+        text = "rtsp://syntheticuser:p%2Fass@cam.invalid/live"
+        whole = await self.every_page({"url": text, "urls": [text], text: 1}, ("syntheticuser", "p%2Fass", "p/ass"))
+        self.assertEqual(whole["data"]["diagnostics"]["status"], "partial")
+        self.assertIn("redacted_by_policy", whole["data"]["diagnostics"]["partial_reasons"])
+
     async def test_credential_named_keys_on_every_page(self):
         await self.every_page(STRUCTURED, STRUCTURED_COMPONENTS)
 
     async def test_codex_inputs_across_every_truncation_position(self):
         cap = diagnostics.MAX_DIAGNOSTICS_TEXT
-        for text in (*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT):
+        for text in (*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT, *CURSOR_R3):
             for shift in range(0, len(text) + 2):
                 long = "x" * (cap - shift) + text
                 self.values[self.ROUTE] = payload(text=long, items=[long], **{long: "keyed"})
                 with self.subTest(text=text, shift=shift):
-                    self.assertWithheld(await self.read(), CODEX_COMPONENTS)
+                    self.assertWithheld(await self.read(), (*CODEX_COMPONENTS, *CURSOR_COMPONENTS))
 
     async def test_an_omitted_entry_under_a_credential_string_key_is_named_by_its_withheld_key(self):
-        for text in (*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT):
+        for text in (*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT, *CURSOR_R3):
             self.values[self.ROUTE] = payload(**{text: {str(100_000 + i): i for i in range(BIG_KEY_ENTRIES)}})
             with self.subTest(text=text):
                 reply = await self.read(diagnostics_path="/data")
-                self.assertWithheld(reply, CODEX_COMPONENTS)
+                self.assertWithheld(reply, (*CODEX_COMPONENTS, *CURSOR_COMPONENTS))
                 (stub,) = reply["data"]["diagnostics"]["omitted"]
                 self.assertRegex(stub["at"], r"^\[REDACTED:[a-z_]+\]$")
 
     async def test_refusals_carry_no_round_four_input(self):
-        data = every_position((*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT))
+        data = every_position((*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT, *CURSOR_R3))
         self.values[self.ROUTE] = payload(**data)
         for arguments, reason in (({"diagnostics_path": "/data/missing"}, "path_not_found"),
                                   ({"diagnostics_path": "/data/v0", "diagnostics_offset": 5}, "offset_out_of_range")):
             with self.subTest(reason=reason):
                 reply = await self.read(**arguments)
                 self.assertEqual(reply["data"]["diagnostics"]["reason"], reason)
-                self.assertWithheld(reply, CODEX_COMPONENTS)
+                self.assertWithheld(reply, (*CODEX_COMPONENTS, *CURSOR_COMPONENTS))
         self.values[ADMIN_CHECK] = current_user(False)
         reply = await self.read()
         self.assertEqual(reply["data"]["diagnostics"]["reason"], "admin_required")
-        self.assertWithheld(reply, CODEX_COMPONENTS)
+        self.assertWithheld(reply, (*CODEX_COMPONENTS, *CURSOR_COMPONENTS))
 
     async def test_diagnostics_with_no_credential_shape_survive(self):
         self.values[self.ROUTE] = payload(**G3_KEPT)
@@ -1897,6 +1922,15 @@ class RoundFourUnitTests(CredentialTestsMixin, unittest.TestCase):
 
     def test_each_codex_input_comes_back_as_one_marker(self):
         for text in (*CODEX_R4, *CODEX_R5, *CODEX_R6_TEXT):
+            with self.subTest(text=text):
+                value = self.withheld(text)
+                self.assertRegex(value["v"], r"^\[REDACTED:[a-z_]+\]$")
+                self.assertRegex(value["l"][0], r"^\[REDACTED:[a-z_]+\]$")
+                (key,) = (key for key in value if key not in ("v", "l"))
+                self.assertRegex(key, r"^\[REDACTED:[a-z_]+\]( \(\d+\))?$")
+
+    def test_each_cursor_input_comes_back_as_one_marker(self):
+        for text in CURSOR_R3:
             with self.subTest(text=text):
                 value = self.withheld(text)
                 self.assertRegex(value["v"], r"^\[REDACTED:[a-z_]+\]$")
