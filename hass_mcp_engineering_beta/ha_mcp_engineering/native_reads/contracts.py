@@ -42,7 +42,8 @@ options opt-in through the D29 stored-options reader) and ``all``. YAML
 helpers of the storage types come from ``configuration.yaml`` (includes
 followed, packages merged) on the add-on's existing read-only mount
 (``search.config_files.read_native_yaml_path``, the reviewed native YAML
-reader, one domain after another within ``YAML_PHASE_SECONDS``): only their
+reader, one domain after another within ``YAML_PHASE_SECONDS``, a read
+still running when it ends abandoned): only their
 ids and names, never a setting. Home Assistant loads a YAML collection
 before the storage one and keeps both items when they share an id (Core
 2026.12.0 ``helpers/collection.py``), so both rows are listed, each with
@@ -177,8 +178,10 @@ HELPER_TYPES = (*STORAGE_HELPER_TYPES, "person", *FLOW_HELPER_TYPES, ALL_HELPERS
 HELPER_TYPE = re.compile("(?:" + "|".join(HELPER_TYPES) + r")\Z")
 # A YAML helper's id: Home Assistant's ``cv.slug`` key.
 YAML_HELPER_ID = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*\Z")
-# The YAML domains' total time: no domain read starts after it (each read
-# is bounded by its own deadline, ``search.config_files.DEADLINE_SECONDS``).
+# The YAML domains' total time: no domain read starts after it, and a read
+# still running when it ends is abandoned and its late result discarded (the
+# reader's own ``search.config_files.DEADLINE_SECONDS`` is checked
+# cooperatively in its worker thread, so it alone does not bound the wait).
 YAML_PHASE_SECONDS = 10.0
 # The closed reasons of a YAML domain that was not read: the native
 # reader's failure codes, and the phase deadline.

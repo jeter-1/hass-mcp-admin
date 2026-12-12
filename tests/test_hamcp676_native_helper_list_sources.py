@@ -21,6 +21,7 @@ live Home Assistant.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -28,6 +29,7 @@ import time
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from unittest import mock
 from types import MappingProxyType
 import unittest
@@ -447,6 +449,50 @@ class YamlTests(SourceBase):
                     continue
                 self.assertEqual((record["status"], record["reason"]), ("partial", "yaml_phase_deadline"))
                 self.assertIn("configuration_files_unavailable", reply["partial_reasons"])
+
+    async def test_active_read_has_a_reply_deadline(self):
+        # Codex R1-01: a read still running when YAML_PHASE_SECONDS ends is
+        # abandoned. Its late result, carrying a canary, never reaches the
+        # reply; no later domain is read; the fast domain's helper is kept.
+        fast, blocked = contracts.YAML_HELPER_TYPES[:2]
+        canary = "synthetic-late-yaml-canary"
+        release, finished = threading.Event(), threading.Event()
+        self.yaml[fast] = yaml_result({"synthetic_fast": {"name": "Synthetic fast"}})
+        raw = self.raw_yaml
+
+        def stalled(*, yaml_path, known_secrets, **reader):
+            result = raw(yaml_path=yaml_path, known_secrets=known_secrets, **reader)
+            if yaml_path != blocked:
+                return result
+            try:
+                release.wait(5.0)
+                return yaml_result({"synthetic_late": {"name": canary}})
+            finally:
+                finished.set()
+        self.raw_yaml = stalled
+        try:
+            with mock.patch.object(contracts, "YAML_PHASE_SECONDS", 0.3):
+                began = time.monotonic()
+                reply = await self.run_list(helper_type="all", limit=contracts.MAX_LIMIT)
+                elapsed = time.monotonic() - began
+        finally:
+            release.set()
+        self.assertLess(elapsed, 2.5)
+        self.assertEqual([path for path, _ in self.yaml_reads], [fast, blocked])
+        record = self.source(reply, "configuration_files")
+        self.assertEqual((record["status"], record["reason"]), ("partial", "yaml_phase_deadline"))
+        self.assertIn(f"yaml:{fast}:synthetic_fast", self.keyed(reply))
+        self.assertNotIn(canary, json.dumps(reply))
+        # The abandoned read completes late; its result is still discarded.
+        self.assertTrue(await asyncio.to_thread(finished.wait, 5.0))
+        await asyncio.sleep(0)
+        self.assertNotIn(canary, json.dumps(reply))
+        self.raw_yaml = raw
+        self.yaml_reads.clear()
+        again = await self.run_list(helper_type="all", limit=contracts.MAX_LIMIT)
+        self.assertEqual([path for path, _ in self.yaml_reads], list(contracts.YAML_HELPER_TYPES))
+        self.assertIn(f"yaml:{fast}:synthetic_fast", self.keyed(again))
+        self.assertNotIn(canary, json.dumps(again))
 
     async def test_one_raising_domain_keeps_the_other_domains_under_all(self):
         self.yaml["timer"] = RuntimeError("synthetic")
