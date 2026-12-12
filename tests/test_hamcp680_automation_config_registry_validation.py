@@ -278,6 +278,48 @@ class ValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(reply["metadata"]["validation"])
         self.assertIn("validation_unavailable", reply["metadata"]["enrichment_notes"])
 
+    async def test_each_field_of_the_wrong_kind_is_withheld_and_named(self):
+        # One wrong-kind field at a time, so each field's own check is proved.
+        cases = {
+            "breaks_in_ha_version": 7, "created": None, "dismissed_version": 7, "ignored": "no",
+            "is_fixable": "no", "issue_domain": 7, "learn_more_url": 7, "severity": 7,
+            "translation_key": 7, "translation_placeholders": "synthetic",
+        }
+        placeholders = {"placeholder_value": {"name": 7}, "placeholder_key": {7: "name"}}
+        rows = {name: issue(**{name: value}) for name, value in cases.items()}
+        rows.update({name: issue(translation_placeholders=value) for name, value in placeholders.items()})
+        for name, row in rows.items():
+            with self.subTest(field=name):
+                reply, _ = await by_entity_id(frames=frames(issues=[row] + OTHER_ISSUES))
+                self.assertTrue(reply["success"], reply)
+                self.assertIsNone(reply["metadata"]["validation"])
+                self.assertIn("validation_unavailable", reply["metadata"]["enrichment_notes"])
+
+    async def test_a_status_that_is_not_a_failure_is_not_a_validation_issue(self):
+        # Core raises no issue for ``ok``; an id with another status is not
+        # this automation's validation issue.
+        rows = [issue("ok"), issue("synthetic_status")]
+        reply, _ = await by_entity_id(frames=frames(issues=rows + OTHER_ISSUES))
+        self.assertEqual(reply["metadata"]["validation"], [])
+        self.assertEqual(reply["metadata"]["enrichment_notes"], [])
+
+    async def test_a_key_core_does_not_send_is_not_served(self):
+        reply, _ = await by_entity_id(frames=frames(issues=[issue(synthetic_extra=SECRET)]))
+        self.assertEqual(reply["metadata"]["validation"], [served_issue(issue())])
+        self.assertNotIn(SECRET, json.dumps(reply))
+
+    async def test_the_issue_read_still_runs_when_the_related_read_fails(self):
+        async def fails(_payload):
+            raise RuntimeError("synthetic failure")
+
+        found = frames()
+        found["search/related"] = fails
+        reply, rest = await by_entity_id(frames=found)
+        self.assertTrue(reply["success"], reply)
+        self.assertIn("repairs/list_issues", frame_types(rest))
+        self.assertEqual(reply["metadata"]["validation"], [served_issue(issue())])
+        self.assertIn("related_unavailable", reply["metadata"]["enrichment_notes"])
+
     async def test_not_admitted_sends_no_issue_read_and_serves_none(self):
         reply, rest = await by_entity_id(frames=frames(), lease=CountingCore(admit=False))
         self.assertTrue(reply["success"], reply)
@@ -293,6 +335,8 @@ class ValidationTests(unittest.IsolatedAsyncioTestCase):
         for key in ("entity", "category", "related", "validation"):
             self.assertIsNone(reply["metadata"][key], key)
         self.assertIn("enrichment_not_admitted", reply["metadata"]["enrichment_notes"])
+        # A refused issue reply is not read as a malformed one.
+        self.assertNotIn("validation_unavailable", reply["metadata"]["enrichment_notes"])
 
     async def test_a_secret_in_the_error_text_is_redacted_and_the_hash_stays(self):
         secret_paths.configure(f"http://127.0.0.1:9680/{SECRET}/mcp")
